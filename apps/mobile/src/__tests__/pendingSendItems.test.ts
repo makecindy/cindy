@@ -660,6 +660,21 @@ describe('pending bubble source labels', () => {
     expect(items[1].source?.label).toBe('由自动化「巡检」发送');
   });
 
+  // Unit: cindy_exec background-command wakeups should never surface as a
+  // 「系统指令」 pending bubble on mobile, and visible rows keep contiguous queueIndex.
+  it('omits remote-exec background wakeups from queue and settling while keeping contiguous queueIndex', () => {
+    const bgQueued = queued('remote-exec-bg:batch-1', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`);
+    const bgSettling = queued('remote-exec-bg:batch-0', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_0 exited.`);
+    const items = build({
+      settling: [bgSettling],
+      queue: [bgQueued, queued('user-1', '继续检查'), queued('user-2', '补一下测试')],
+    });
+    expect(items.map((item) => ({ clientId: item.clientId, queueIndex: item.queueIndex }))).toEqual([
+      { clientId: 'user-1', queueIndex: 1 },
+      { clientId: 'user-2', queueIndex: 2 },
+    ]);
+  });
+
   it('keeps local outbox rows unlabeled', () => {
     const [bubble] = build({ outbox: [outboxItem('o1')] });
     expect(bubble.source).toBeNull();

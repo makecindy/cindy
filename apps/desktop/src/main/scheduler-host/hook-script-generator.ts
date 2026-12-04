@@ -21,7 +21,12 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pluginSkillProjectionRoot, matchSkillProjection, shellQuotePath } from './hookCommandCore.js';
-export { stabilizeManagedSkillLinks, stabilizeHookCommand } from './hookCommandCore.js';
+export {
+  remapMissingPluginSkillProjection,
+  stabilizeManagedSkillLinks,
+  stabilizeHookCommand,
+  type PluginSkillProjectionRemapTarget,
+} from './hookCommandCore.js';
 
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import type { PreRunHookRunResult } from '@cindy/maker-scheduler';
@@ -74,8 +79,7 @@ export interface HookScriptGeneratorDeps {
   ) => Promise<UtilityTextResult>;
   /**
    * 测试注入;缺省走 hook-runtimes.hasSystemNode(探测系统 node)。
-   * false → 生成的命令用 `xdt-node` 前缀(app 自带 Electron 运行时兜底,
-   * 见 pre-run-hook.resolveHookCommand),裸机用户也能跑。
+   * false → 保留 xdt-node 命令格式，执行时再查找可用的 Node。
    */
   hasSystemNode?: () => Promise<boolean>;
 }
@@ -294,7 +298,7 @@ export function resolveHookScriptPath(input: {
 
 /**
  * 由落盘路径拼回命令(可测):项目内用相对路径(cwd=workingDir),否则绝对
- * 路径做平台 shell 转义。runner='xdt-node' = 系统无 node 时的 app 自带运行时兜底前缀。
+ * 路径做平台 shell 转义。runner='xdt-node' 保留旧命令格式。
  */
 export function buildHookCommand(
   filePath: string,
@@ -318,7 +322,7 @@ export function buildHookCommand(
 }
 
 /**
- * 选定脚本执行方:系统 node 可用 → 'node';否则 'xdt-node'(app 自带运行时兜底)。
+ * 选定命令前缀：系统 node 可用时用 'node'，否则用 'xdt-node'。
  * 探测异常时维持 'node' 旧行为(探测函数本身不 throw,此兜底只防测试桩异常)。
  */
 async function resolveRunner(deps: HookScriptGeneratorDeps): Promise<'node' | 'xdt-node'> {

@@ -4,7 +4,11 @@ import { constants as fsConstants, promises as fsp, statSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+import type Database from 'better-sqlite3';
+
+import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
 import type { NormalizedMessage } from '../types.js';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -99,10 +103,38 @@ const CINDY_HOST_BLOCK = /<(cindy-[a-z0-9-]+|bot_persona)>[\s\S]*?<\/\1>\s*/g;
 const CINDY_TAGGED_PARAGRAPH = /^\[(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\][^\n]*(?:\n(?!\n)[^\n]*)*\n*/gm;
 
 /** 识别只看开头标记（记录里的摘要常被截断，结束标记不一定在）。 */
-const CINDY_MARKER = /\[UI language\] System note appended each turn|<(?:cindy-[a-z0-9-]+|bot_persona)>|(?:^|\n)\[(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\]/;
+const CINDY_MARKER = new RegExp(
+  [
+    String.raw`\[UI language\] System note appended each turn`,
+    String.raw`<(?:cindy-[a-z0-9-]+|bot_persona|ghost-roster|cindy-skills)>`,
+    String.raw`(?:^|\n)\[(?:(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\]|From Orca Worker |From Orca Lead\b|Auto-bridged:)`,
+    String.raw`(?:^|\n)# Maker Memory\b`,
+    String.raw`\bmcp__(?:cindy_[a-z0-9_]+|orca_worker_bridge|companion_import|lizi_[a-z0-9_]+)__`,
+  ].join('|'),
+);
+
+/** Cindy 专属 MCP 工具名前缀（Claude `mcp__cindy_*__`、Antigravity `mcp_cindy_*`、Codex / Pi 同理）。 */
+const CINDY_TOOL_NAME = /^(?:mcp_+)?(?:cindy_[a-z0-9_]+|orca_worker_bridge|companion_import|lizi_[a-z0-9_]+)(?:_+|$)/i;
 
 export function hasCindyInjection(text: string): boolean {
   return CINDY_MARKER.test(text);
+}
+
+export function isCindyToolName(name: string): boolean {
+  return !!name && CINDY_TOOL_NAME.test(name.trim());
+}
+
+/** 助手消息里的 tool_use / toolCall 是否调用了 Cindy 专属 MCP 工具。 */
+export function hasCindyToolCall(content: unknown): boolean {
+  if (!Array.isArray(content)) return false;
+  for (const block of content) {
+    if (!isRecord(block)) continue;
+    const bt = str(block.type);
+    if ((bt === 'tool_use' || bt === 'toolCall' || bt === 'function_call') && isCindyToolName(str(block.name))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** 去掉 Cindy 附加给模型的说明，只留下用户实际写的内容。 */
@@ -298,6 +330,58 @@ export async function snapshotSqlite(dbPath: string): Promise<{ file: string; di
     await dispose();
     throw err;
   }
+}
+
+/** 只读打开一个 SQLite 库快照，回调结束后自动关闭并删除临时副本。 */
+export async function withSqliteSnapshot<T>(dbPath: string, fn: (db: Database.Database) => T): Promise<T | null> {
+  const snap = await snapshotSqlite(dbPath);
+  if (!snap) return null;
+  let db: Database.Database | null = null;
+  try {
+    db = createBetterSqliteDatabase(snap.file, { readonly: true, fileMustExist: true });
+    db.pragma('busy_timeout = 3000');
+    return fn(db);
+  } finally {
+    try { db?.close(); } catch { /* ignore */ }
+    await snap.dispose();
+  }
+}
+
+/** 把 `file:///...` URI 转为本机绝对路径；非 file URI 或无效格式返回 null。 */
+export function fileUriToPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('file://')) return path.isAbsolute(trimmed) ? trimmed : null;
+  try {
+    return fileURLToPath(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+/** 主流 VS Code 家族编辑器的 `User/globalStorage` 目录（跨平台 macOS / Windows / Linux）。 */
+export function editorGlobalStorageDirs(homeDir: string, productNames: readonly string[]): string[] {
+  const bases: string[] = [];
+  if (process.platform === 'darwin') {
+    bases.push(path.join(homeDir, 'Library', 'Application Support'));
+  } else if (process.platform === 'win32') {
+    const appData = envDir('APPDATA', homeDir) ?? path.join(homeDir, 'AppData', 'Roaming');
+    bases.push(appData);
+  } else {
+    bases.push(envDir('XDG_CONFIG_HOME', homeDir) ?? path.join(homeDir, '.config'));
+  }
+  const dirs: string[] = [];
+  for (const base of bases) {
+    for (const product of productNames) {
+      dirs.push(path.join(base, product, 'User', 'globalStorage'));
+    }
+  }
+  return dirs;
+}
+
+/** 主流 VS Code 家族编辑器的 `User/workspaceStorage` 目录（跨平台）。 */
+export function editorWorkspaceStorageDirs(homeDir: string, productNames: readonly string[]): string[] {
+  return editorGlobalStorageDirs(homeDir, productNames).map((d) => path.join(path.dirname(d), 'workspaceStorage'));
 }
 
 export interface ImageLike {

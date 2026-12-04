@@ -1,6 +1,6 @@
 import { Plus, ChevronUp } from 'lucide-react';
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { useChatReactions } from './useChatReactions';
+import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { recentGroupReactions, type useChatReactions } from './useChatReactions';
 import { ReactionBadgeGlyph, ReactionGlyph } from './ChatReactionMotion';
 import { ChatReactionButton, type ReactorReads } from './ChatReactionButton';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +17,6 @@ import type { BotGroupDetail, BotGroupMemberView, BotGroupMessageView } from '..
 export { chatErrorKey } from './chatError';
 
 const key = (name: string) => `bots.groupChat.server.${name}`;
-const quickReactions = ['👍', '❤️', '😂', '🎉', '👀', '🙏'];
 const FullReactionPicker = lazy(() => import('./FullReactionPicker'));
 const iconClass = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50';
 
@@ -109,6 +108,9 @@ function ReactionDetailsPopover({ children, align, label, renderBadges }: {
 function ReactionPicker({ controls, onChoose }: { controls: ReturnType<typeof useChatReactions>; onChoose: (emoji: string, from?: DOMRect) => void }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const owner = controls.owner.dataOwnerId;
+  useEffect(() => { void recentGroupReactions.load(owner); }, [owner]);
+  const quickReactions = useSyncExternalStore(recentGroupReactions.subscribe, () => recentGroupReactions.choices(owner));
   function choice(emoji: string) {
     const selected = controls.reactions.some(r => r.emoji === emoji && r.me);
     return <button key={emoji} type="button" aria-label={emoji} aria-pressed={selected}

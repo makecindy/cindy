@@ -5,9 +5,14 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   activeContentFilterCount,
+  activeHideCount,
+  activeNarrowFilterCount,
   buildHomeSessionInfoPieces,
+  normalizeVendorFilter,
+  serializeVendorFilter,
   toggleProjectFilter,
   toggleTaskInfoField,
+  toggleVendorFilter,
   type HomeContentFilters,
 } from '@/session/homeDisplaySettings';
 import { applyHomeContentFilters, filterSharedHomeRows } from '@/session/homeContentFilters';
@@ -48,7 +53,13 @@ const DAY = 24 * 60 * 60 * 1000;
 
 function item(
   id: string,
-  options: { daysAgo?: number; agentKind?: string; createdDaysAgo?: number } = {},
+  options: {
+    daysAgo?: number;
+    agentKind?: string;
+    providerId?: string;
+    createdDaysAgo?: number;
+    createdBySession?: { sessionId: string; title?: string };
+  } = {},
 ): RemoteSessionListItem {
   const activity = new Date(NOW - (options.daysAgo ?? 0) * DAY).toISOString();
   return {
@@ -56,6 +67,8 @@ function item(
     pendingInteractionCount: 0,
     session: {
       agentKind: options.agentKind ?? 'cc',
+      ...(options.providerId ? { providerId: options.providerId } : {}),
+      ...(options.createdBySession ? { createdBySession: options.createdBySession } : {}),
       createdAt: new Date(NOW - (options.createdDaysAgo ?? options.daysAgo ?? 0) * DAY).toISOString(),
       id,
     },
@@ -134,20 +147,107 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(activeContentFilterCount(NO_FILTERS)).toBe(0);
   });
 
-  it('narrows by harness outside the pinned section and drops emptied projects', () => {
-    const result = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'codex' }, NOW);
+  it('narrows by multi-select harness and specific plugin providerId outside pinned rows', () => {
+    const result = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW);
     expect(result.chats.map((entry) => entry.session.id)).toEqual(['chat-codex']);
     // 与桌面一致:筛选不作用于置顶区。
     expect(result.pinned).toBe(fixture.pinned);
     expect(result.projects).toEqual([]);
 
-    const withAcp = home({
-      chats: [item('chat-cc'), item('chat-acp', { agentKind: 'acp' })],
+    // Multiple built-in harnesses union together.
+    const multi = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex', 'pi'] }, NOW);
+    expect(multi.chats.map((entry) => entry.session.id)).toEqual(['chat-codex']);
+    expect(multi.projects.map((entry) => entry.key)).toEqual(['p2']);
+
+    // Plugin harnesses distinguish by providerId; legacy 'acp' matches any plugin harness.
+    const withPlugins = home({
+      chats: [
+        item('chat-cc'),
+        item('chat-ag', { agentKind: 'acp', providerId: 'acp-plugin:antigravity:default' }),
+        item('chat-demo', { agentKind: 'acp', providerId: 'acp-plugin:demo:runner' }),
+      ],
     });
-    expect(applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'cc' }, NOW).chats.map((e) => e.session.id))
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['cc'] }, NOW).chats.map((e) => e.session.id))
       .toEqual(['chat-cc']);
-    expect(applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'acp' }, NOW).chats.map((e) => e.session.id))
-      .toEqual(['chat-acp']);
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['acp-plugin:antigravity:default'] }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-ag']);
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['cc', 'acp-plugin:demo:runner'] }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-cc', 'chat-demo']);
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['acp'] }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-ag', 'chat-demo']);
+  });
+
+  // Unit: hideTaskCreated hides sessions created by another task while keeping pinned rows,
+  // and narrow vs hide filter counts stay separate for the Filter summary vs Hide summary.
+  it('hides tasks created by other tasks without hiding pinned rows and splits narrow/hide counts', () => {
+    const regular = item('regular');
+    const child = item('child', { createdBySession: { sessionId: 'regular', title: 'Parent' } });
+    const input = home({ pinned: [child], projects: [project('p', [regular, child])] });
+    const filters: HomeContentFilters = { ...NO_FILTERS, hideTaskCreated: true };
+    const filtered = applyHomeContentFilters(input, filters, NOW);
+    expect(filtered.pinned).toEqual([child]);
+    expect(filtered.projects[0]).toMatchObject({ sessions: [regular], sessionCount: 1 });
+    expect(activeNarrowFilterCount(filters)).toBe(0);
+    expect(activeHideCount(filters)).toBe(1);
+    expect(activeContentFilterCount(filters)).toBe(1);
+
+    const combined: HomeContentFilters = {
+      ...NO_FILTERS,
+      projects: ['p'],
+      teammates: 'none',
+      hideAutomations: true,
+      hideTaskCreated: true,
+    };
+    expect(activeNarrowFilterCount(combined)).toBe(1);
+    expect(activeHideCount(combined)).toBe(3);
+    expect(activeContentFilterCount(combined)).toBe(4);
+  });
+
+  it.each([
+    { vendor: ['codex'] },
+    { lastActivity: '7d' },
+  ] satisfies Partial<HomeContentFilters>[])('filters each task by its own fields with %j', (selection) => {
+    const source = item('source', { agentKind: 'cc', daysAgo: 14 });
+    const child = item('child', { agentKind: 'codex', createdBySession: { sessionId: 'source' } });
+    const dialogueChild = item('dialogue-child', { agentKind: 'codex', createdBySession: { sessionId: 'source' } });
+    const unloadedSourceChild = item('unloaded-source-child', {
+      agentKind: 'codex', createdBySession: { sessionId: 'unloaded-source' },
+    });
+    const unknownOrigin = item('unknown-origin', { agentKind: 'codex' });
+    const input = home({
+      chats: [dialogueChild, unloadedSourceChild, unknownOrigin],
+      projects: [project('p', [source, child])],
+    });
+    const sharedRows = [source, child, unknownOrigin].map(item => ({ item }));
+    const filters = { ...NO_FILTERS, ...selection };
+
+    const visible = applyHomeContentFilters(input, filters, NOW);
+    expect(visible.projects[0]?.sessions).toEqual([child]);
+    expect(visible.chats).toEqual([dialogueChild, unloadedSourceChild, unknownOrigin]);
+    expect(filterSharedHomeRows(sharedRows, filters, NOW).map(row => row.item)).toEqual([child, unknownOrigin]);
+
+    const hide = { ...filters, hideTaskCreated: true };
+    const hidden = applyHomeContentFilters(input, hide, NOW);
+    expect(hidden.projects).toEqual([]);
+    expect(hidden.chats).toEqual([unknownOrigin]);
+    expect(filterSharedHomeRows(sharedRows, hide, NOW).map(row => row.item)).toEqual([unknownOrigin]);
+  });
+
+  it('normalizes, serializes and toggles multi-select harness filters compatibly', () => {
+    expect(normalizeVendorFilter('all')).toBe('all');
+    expect(normalizeVendorFilter('codex')).toEqual(['codex']);
+    expect(normalizeVendorFilter('acp')).toEqual(['acp']);
+    expect(normalizeVendorFilter(['cc', 'acp-plugin:demo:e1', 'bogus'])).toEqual(['cc', 'acp-plugin:demo:e1']);
+    expect(normalizeVendorFilter('gemini')).toBe('all');
+    expect(normalizeVendorFilter([])).toBe('all');
+    expect(serializeVendorFilter('all')).toBeUndefined();
+    expect(serializeVendorFilter(['codex'])).toBe('codex');
+    expect(serializeVendorFilter(['cc', 'codex'])).toEqual(['cc', 'codex']);
+    expect(serializeVendorFilter(['acp-plugin:demo:e1'])).toEqual(['acp-plugin:demo:e1']);
+    expect(toggleVendorFilter('all', 'cc')).toEqual(['cc']);
+    expect(toggleVendorFilter(['cc'], 'codex')).toEqual(['cc', 'codex']);
+    expect(toggleVendorFilter(['cc', 'codex'], 'cc')).toEqual(['codex']);
+    expect(toggleVendorFilter(['codex'], 'codex')).toBe('all');
   });
 
   it('keeps plugin-engine (acp) tasks separate from Claude Code in harness filtering', () => {
@@ -155,10 +255,10 @@ describe('home content filters (desktop 筛选 parity)', () => {
       chats: [item('chat-cc'), item('chat-acp', { agentKind: 'acp' })],
       projects: [project('p-acp', [item('p-acp-1', { agentKind: 'acp' })])],
     });
-    const onlyAcp = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'acp' }, NOW);
+    const onlyAcp = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: ['acp'] }, NOW);
     expect(onlyAcp.chats.map((entry) => entry.session.id)).toEqual(['chat-acp']);
     expect(onlyAcp.projects.map((entry) => entry.key)).toEqual(['p-acp']);
-    const onlyCc = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: 'cc' }, NOW);
+    const onlyCc = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: ['cc'] }, NOW);
     expect(onlyCc.chats.map((entry) => entry.session.id)).toEqual(['chat-cc']);
     expect(onlyCc.projects).toEqual([]);
   });
@@ -178,7 +278,7 @@ describe('home content filters (desktop 筛选 parity)', () => {
     const chatsOnly = applyHomeContentFilters(fixture, { ...NO_FILTERS, projects: ['dialogue'] }, NOW);
     expect(chatsOnly.projects).toEqual([]);
     expect(chatsOnly.chats).toHaveLength(2);
-    expect(activeContentFilterCount({ lastActivity: '1d', projects: ['p2'], vendor: 'pi' })).toBe(3);
+    expect(activeContentFilterCount({ lastActivity: '1d', projects: ['p2'], vendor: ['pi'] })).toBe(3);
   });
 
   // Unit, task-inbox.md: exercise real Home grouping before filtering. The fixtures above
@@ -214,7 +314,7 @@ describe('home content filters (desktop 筛选 parity)', () => {
       applyHomeContentFilters(input, filters, NOW).chats.map(row => row.session.id);
     expect(ids({ ...NO_FILTERS, plugins })).toEqual(['a', 'b']);
     expect(ids({ ...NO_FILTERS, plugins, lastActivity: '7d' })).toEqual(['a']);
-    expect(ids({ ...NO_FILTERS, plugins, vendor: 'cc' })).toEqual([]);
+    expect(ids({ ...NO_FILTERS, plugins, vendor: ['cc'] })).toEqual([]);
     expect(ids({ ...NO_FILTERS, plugins: 'ordinary' })).toEqual(['ordinary']);
     expect(applyHomeContentFilters(input, { ...NO_FILTERS, plugins }, NOW).pinned).toBe(input.pinned);
   });
@@ -227,15 +327,15 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(group.automationGroup?.items).toHaveLength(3);
     const fixture = home({ chats: [group] });
 
-    const codex = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'codex' }, NOW).chats;
+    const codex = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW).chats;
     expect(codex).toHaveLength(1);
     expect(codex[0].automationGroup?.items.map((entry) => entry.session.id)).toEqual(['new-codex-1', 'new-codex-2']);
     expect(codex[0].automationGroup?.sessionCount).toBe(2);
     expect(codex[0].automationGroup?.key).toBe(group.automationGroup?.key);
 
-    const cc = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'cc' }, NOW).chats;
+    const cc = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['cc'] }, NOW).chats;
     expect(cc.map((entry) => [entry.session.id, !!entry.automationGroup])).toEqual([['old-cc', false]]);
-    expect(applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'pi' }, NOW).chats).toEqual([]);
+    expect(applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['pi'] }, NOW).chats).toEqual([]);
   });
 
   it('counts the runs of a filtered automation group in the project total', () => {
@@ -244,7 +344,7 @@ describe('home content filters (desktop 筛选 parity)', () => {
       NOW,
     );
     const fixture = home({ projects: [project('p', [group, item('plain-cc'), item('plain-codex', { agentKind: 'codex' })])] });
-    const [filtered] = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'codex' }, NOW).projects;
+    const [filtered] = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW).projects;
     expect(filtered.sessions).toHaveLength(2);
     // 自动化组行剩 2 次运行 + 1 条普通任务。
     expect(filtered.sessionCount).toBe(3);
@@ -258,7 +358,7 @@ describe('home content filters (desktop 筛选 parity)', () => {
     ];
     expect(filterSharedHomeRows(rows, NO_FILTERS, NOW)).toBe(rows);
     expect(filterSharedHomeRows(rows, { ...NO_FILTERS, projects: ['p1'] }, NOW)).toBe(rows);
-    expect(filterSharedHomeRows(rows, { ...NO_FILTERS, vendor: 'codex' }, NOW).map((row) => row.key)).toEqual(['a', 'c']);
+    expect(filterSharedHomeRows(rows, { ...NO_FILTERS, vendor: ['codex'] }, NOW).map((row) => row.key)).toEqual(['a', 'c']);
   });
 
   it('toggles projects like the desktop: first pick narrows, last un-pick restores all', () => {
@@ -321,7 +421,7 @@ describe('task info and retained Home behavior', () => {
   it('counts each dialogue automation run in the actual display-menu input', () => {
     const projectFilterUniverse = { chats: [item('normal'), { ...item('automation'), automationGroup: { sessionCount: 4 } }], projects: [] };
     const options = surfaceValue('homeDisplayPullDownActions', { useMemo, projectFilterUniverse,
-      selectedDeviceId: null, teammateOptions: [], pluginSourceOptions: [], displayMenuState: {}, t: (key: string) => key,
+      selectedDeviceId: null, teammateOptions: [], pluginSourceOptions: [], pluginHarnessOptions: [], displayMenuState: {}, t: (key: string) => key,
       buildHomeDisplayPullDownActions: (value: unknown) => value });
     expect(options.dialogueCount).toBe(5);
   });

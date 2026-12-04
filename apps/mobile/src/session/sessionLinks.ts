@@ -119,17 +119,20 @@ export function parseSessionDeepLinkUrl(url: string): SessionDeepLinkTarget | nu
  * (re-link 后深链冻结的 `?device=` 可能已过期);列表里没有(已归档 / 尚未同步)
  * 时用冻结值,再退回当前任务所在设备。同账号远程任务链接会冻结 `?device=`;
  * 显式的共享任务链接始终保留自己的权限范围，包括同 ID 任务已同步到列表的情况。
+ * MCP App 未指定设备时，查看端使用 View 绑定的执行电脑并随路由保留其归属。
  */
 export function resolveSessionLinkDeviceId({
   listedDeviceId,
   linkedDeviceId,
   currentDeviceId,
+  deviceIdSource,
 }: {
   listedDeviceId?: string | null;
   linkedDeviceId?: string | null;
   currentDeviceId?: string | null;
+  deviceIdSource?: string | null;
 }): string | null {
-  if (linkedDeviceId && isSharedTaskPeer(linkedDeviceId)) return linkedDeviceId;
+  if (linkedDeviceId && (deviceIdSource === 'mcp-app' || isSharedTaskPeer(linkedDeviceId))) return linkedDeviceId;
   return listedDeviceId || linkedDeviceId || currentDeviceId || null;
 }
 

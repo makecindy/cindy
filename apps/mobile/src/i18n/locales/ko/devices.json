@@ -53,7 +53,105 @@
       "memory": "메모리",
       "lastSeen": "최근 접속",
       "deviceId": "기기 ID"
-    }
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "클라우드 컴퓨터",
+      "unknown": "컴퓨터"
+    },
+    "connection": {
+      "direct": "E2EE 직접 연결",
+      "relay": "E2EE 릴레이",
+      "deviceLink": "Device Link",
+      "offline": "오프라인",
+      "pending": "경로 미확인"
+    },
+    "signal": {
+      "excellent": "매우 좋음",
+      "good": "좋음",
+      "fair": "보통",
+      "slow": "느림",
+      "unavailable": "지연 시간 미측정",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "상대 측 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "빠른 작업",
+    "infoSection": "기기 정보",
+    "manageSection": "관리",
+    "liveStatus": {
+      "sectionTitle": "실시간 상태",
+      "refreshA11y": "실시간 상태 새로고침",
+      "loading": "실시간 상태를 불러오는 중…",
+      "updateRequired": "실시간 상태를 보려면 이 컴퓨터의 Cindy를 업데이트하세요.",
+      "unavailable": "지금은 실시간 상태를 불러올 수 없습니다.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "메모리",
+      "diskLabel": "디스크",
+      "cpuValue": "{{percent}}% · {{cores}}코어",
+      "cpuCoresOnly": "{{cores}}코어",
+      "memoryValue": "여유 {{available}} / {{total}}",
+      "diskValue": "여유 {{free}} / {{total}}",
+      "activeNow": "사용 중",
+      "idleMinutes": "{{count}}분 유휴",
+      "idleHours": "{{count}}시간 유휴",
+      "onBattery": "배터리",
+      "onBatteryShort": "배터리",
+      "pluggedIn": "전원 연결됨",
+      "noRunningTasks": "유휴",
+      "runningTasksCount": "{{count}}개 실행 중",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "메모리 여유 {{size}}",
+      "compactDiskFree": "디스크 여유 {{size}}",
+      "availableShort": "여유",
+      "freeShort": "여유",
+      "totalAndUsed": "총 {{total}} · 사용 {{percent}}%",
+      "totalOnly": "총 {{total}}",
+      "coresMeta": "{{cores}}코어",
+      "loadMeta": "부하 {{load}}",
+      "refreshShort": "새로고침"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Cindy 업데이트",
+      "checking": "업데이트 확인 중…",
+      "availableTitle": "버전 {{version}} 사용 가능",
+      "currentVersion": "현재 버전 {{version}}",
+      "action": "업데이트",
+      "actionA11y": "Cindy를 {{version}}(으)로 업데이트",
+      "downloading": "{{version}} 다운로드 중…",
+      "relaunching": "{{version}} 설치를 위해 재시작 중…",
+      "updatingShort": "업데이트 중",
+      "updatingFooter": "재시작 후 자동으로 다시 연결됩니다. 이 화면을 나가도 됩니다.",
+      "upToDate": "최신 버전입니다",
+      "recheckA11y": "업데이트 다시 확인",
+      "checkFailed": "업데이트를 확인할 수 없습니다.",
+      "listBadgeA11y": "{{name}}의 Cindy를 {{version}}(으)로 업데이트",
+      "confirm": {
+        "title": "“{{name}}”의 Cindy를 업데이트할까요?",
+        "description": "Cindy가 {{from}}에서 {{to}}(으)로 업데이트되고 해당 기기에서 재시작됩니다. 원격 연결이 잠시 끊깁니다.",
+        "busyWarning": "해당 기기에서 실행 중인 작업이나 백그라운드 작업이 재시작으로 중단됩니다.",
+        "linuxPermissionHint": "관리형 Linux 설치에서는 대상 컴퓨터에서 시스템 비밀번호를 요구할 수 있습니다.",
+        "windowsPermissionHint": "보호된 폴더에 설치된 경우 대상 컴퓨터에서 시스템 권한 확인이 필요할 수 있습니다.",
+        "action": "지금 업데이트"
+      },
+      "feedback": {
+        "started": "“{{name}}”을(를) {{version}}(으)로 업데이트하는 중입니다",
+        "relaunching": "“{{name}}”이(가) {{version}} 설치를 위해 재시작 중입니다",
+        "versionChanged": "“{{name}}”의 사용 가능한 버전이 변경되었습니다. 다시 확인하세요.",
+        "noUpdate": "“{{name}}”에 설치할 수 있는 업데이트가 없습니다.",
+        "busy": "“{{name}}”에서 이미 업데이트가 진행 중입니다. 잠시 후 다시 시도하세요.",
+        "failed": "“{{name}}”의 Cindy를 업데이트하지 못했습니다."
+      }
+    },
+    "systemSection": "시스템 및 버전"
   },
   "common": {
     "cancel": "취소",
@@ -443,7 +541,8 @@
       "view": {
         "card": "카드",
         "text": "텍스트",
-        "list": "리스트"
+        "list": "리스트",
+        "avatars": "아바타"
       },
       "taskInfoHeading": "작업 정보",
       "taskInfo": {
@@ -521,6 +620,32 @@
       "taskListMode": {
         "enterInbox": "받은 편지함으로 전환",
         "leaveInbox": "작업 목록으로 전환"
+      },
+      "sortByHeading": "정렬",
+      "groupHint": {
+        "device": "최상위",
+        "dialogue": "프로젝트가 없는 세션",
+        "automation": "자동화 실행"
+      },
+      "sortByHint": {
+        "priority": "확인이 필요한 항목 먼저",
+        "recency": "최근 활동 먼저",
+        "created": "새로 만든 항목 먼저"
+      },
+      "projectOrderHint": {
+        "custom": "프로젝트 행 길게 눌러 끌기"
+      },
+      "filterSelectedHarnesses": "{{count}}개 선택됨",
+      "filterVendorPluginHeading": "플러그인 제공",
+      "hideHeading": "숨기기",
+      "hideOptions": {
+        "automations": "자동화 작업",
+        "taskCreated": "다른 작업에서 만든 작업",
+        "teammates": "동반자의 작업"
+      },
+      "taskInfoSection": {
+        "identity": "세션 표시",
+        "meta": "오른쪽 정보 · 선택한 순서대로 표시"
       }
     },
     "search": {
@@ -571,6 +696,8 @@
       "saveA11y": "기기 이름 저장"
     },
     "renameSession": {
+      "aiAction": "AI로 이름 바꾸기",
+      "aiGenerate": "AI로 생성",
       "title": "세션 이름 변경",
       "placeholder": "세션 제목",
       "savingA11y": "세션 제목 저장 중",
@@ -900,7 +1027,7 @@
   "companionImport": {
     "title": "동반자 가져오기",
     "entry": "Agent에서 가져오기",
-    "description": "Hermes 또는 OpenClaw에서 가져올 내용을 선택하세요.",
+    "description": "Hermes, OpenClaw 또는 Grok Bot에서 가져올 항목을 선택하세요.",
     "empty": "이 컴퓨터에서 설치된 Agent를 찾지 못했습니다.",
     "personality": "성격과 업무 습관",
     "memory": "기억",
@@ -964,7 +1091,12 @@
     "bots": "메시지 봇",
     "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
     "sourceDisabled": "이미 사용 중지됨",
-    "botOwner": "소유자 ID {{id}}"
+    "botOwner": "소유자 ID {{id}}",
+    "grokBotExportInvalid": "유효한 Grok Bot 내보내기 데이터를 읽지 못했습니다. Bot의 전체 JSON 답변을 복사하거나 내보내기 파일(.json / .zip)을 선택하세요.",
+    "grokBotExportSecrets": "내보내기 데이터에 키 또는 토큰이 포함되어 있어 차단되었습니다. 민감한 정보를 제거한 뒤 다시 내보내세요.",
+    "grokBotReviewNote": "선택하지 않은 기억과 자동화는 바로 기록되지 않으며, 생성 후 대화에서 동반자가 맥락을 함께 검토해 정리합니다.",
+    "grokBotPausedNote": "직접 가져온 자동화는 일시 중지 상태로 생성됩니다. 여기에서 켜기 전에 Grok Bot의 기존 작업을 먼저 꺼 주세요.",
+    "loading": "설치된 Agent 확인 중…"
   },
   "glance": {
     "open": "{{name}}의 근황",

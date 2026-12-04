@@ -1,11 +1,11 @@
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useNavigate } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 /** Group progress stays with the timeline. Each execution opens its original standard
  * task, locally or on its authenticated home computer; confirmations stay inline. */
 import { useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -85,7 +85,7 @@ export function BotGroupSpeakingLine({ speaker, showStatus = true }: { speaker: 
               <span className="flex min-w-0 items-center gap-1 text-[var(--text-secondary)]">
                 {/* 呼吸只挂在 HTML 包装层上(DESIGN §7:常驻动画 compositor-only)。 */}
                 <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-                  <Sparkles size={12} />
+                  <RunningSparkle size={12} />
                 </span>
                 <span className="min-w-0 truncate">
                   {speakerActivity === 'planning' ? (
@@ -164,6 +164,7 @@ interface BotGroupProgressStripProps {
   step: (BotGroupRunningStep & { member: BotGroupMemberView | undefined; displayName: string }) | null;
   speakers: readonly BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
+  onViewSession?: (sessionId: string, deviceId?: string) => void;
   canStop?: boolean;
   stopping: boolean;
 }
@@ -172,6 +173,7 @@ function BotGroupSingleProgressStrip({
   step,
   speakers,
   onStop,
+  onViewSession,
   canStop = true,
   stopping,
   showStop = !!onStop,
@@ -239,7 +241,12 @@ function BotGroupSingleProgressStrip({
         </> }]} />
           <span className="flex shrink-0 items-center gap-1">
             {canView ? (
-              <Button type="button" variant="secondary" tone="quiet" size="sm" compact onClick={() => sessionId && navigate(standardSessionRoute(sessionId, lead?.target?.deviceId))}>
+              <Button type="button" variant="secondary" tone="quiet" size="sm" compact onClick={() => {
+                if (!sessionId) return;
+                const deviceId = lead?.target?.deviceId ?? undefined;
+                if (onViewSession) onViewSession(sessionId, deviceId);
+                else navigate(standardSessionRoute(sessionId, deviceId));
+              }}>
                 {t('bots.groupChat.progress.viewProcess')}
               </Button>
             ) : null}
@@ -296,7 +303,7 @@ export function BotGroupHeaderStatusText({ text, className }: { text: string; cl
   return (
     <span className={cn('flex min-w-0 items-center gap-1 text-[var(--status-bar-accent)]', className)}>
       <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-        <Sparkles size={11} />
+        <RunningSparkle size={11} />
       </span>
       <span className="min-w-0 truncate">{text}</span>
     </span>

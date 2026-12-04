@@ -156,6 +156,41 @@ function attachAbortMetadata(
   }
 }
 
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    onAbort?.();
+    return Promise.reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      onAbort?.();
+      reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(value => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
+  });
+}
+
 async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawResponse<T>> {
   opts.signal?.throwIfAborted();
   const baseUrl = typeof opts.baseUrl === 'function' ? opts.baseUrl() : opts.baseUrl;
@@ -194,13 +229,16 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
   let responseStatus: number | undefined;
   try {
     const body = opts.bodyFactory ? opts.bodyFactory() : opts.body;
-    const response = await ports.fetch(url, {
+    const fetchPromise = ports.fetch(url, {
       method,
       headers,
       cache: opts.cache,
       ...(opts.redirect ? { redirect: opts.redirect } : {}),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller?.signal,
+    });
+    const response = await raceWithAbort(fetchPromise, controller?.signal, () => {
+      void fetchPromise.then(res => res.body?.cancel().catch(() => undefined), () => undefined);
     });
     // 限流期限必须在**读响应体之前**从响应头取:响应体可能整个卡住(超时),那时这一跳
     // 走的是下面的 catch,状态被归一成 0 —— 期限跟着一起丢掉,调用方就不知道服务端让它
@@ -220,7 +258,9 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     }
     let data: T | null = null;
     try {
-      data = (await response.json()) as T;
+      data = (await raceWithAbort(response.json(), controller?.signal, () => {
+        void response.body?.cancel().catch(() => undefined);
+      })) as T;
     } catch (error) {
       // 调用方的总期限在这一跳到期:中止原因里要带着这一跳拿到的限流期限、
       // 服务线路与已知的响应状态(见 attachAbortMetadata)。

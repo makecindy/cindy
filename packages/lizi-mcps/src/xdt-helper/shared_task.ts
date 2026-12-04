@@ -56,6 +56,9 @@ export function registerSharedTaskTools(
       handler: async () => {
         try {
           const context = getContext();
+          if (!context.sessionId && context.hostCaller?.kind === 'plugin') {
+            return errorPayload('UNSUPPORTED_CAPABILITY', 'Sharing applies to the calling task; plugins have none.');
+          }
           if (!context.sessionId || !context.sessionInstanceId) {
             return errorPayload('NO_SESSION_CONTEXT', '无法确认当前任务，请在原任务中调用。');
           }

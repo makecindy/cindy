@@ -30,6 +30,8 @@ import type {
 } from '../../cindy-brain/ghostSetupCoordinator';
 import { t } from '../../i18n.desktop';
 import { Session } from '@cindy/maker-core';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -38,6 +40,7 @@ import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallCo
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
+import type { GhostManager } from '../../cindy-brain/GhostManager.js';
 
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-workdir-gate-'));
 const prefsFile = () => path.join(tmpUserData, 'ghost-workdir-prefs.json');
@@ -128,6 +131,7 @@ const callEvaluateMock = vi.fn();
 const readEvaluationImageFileMock = vi.fn();
 vi.mock('../../cindy-evaluate/runtime.js', () => ({ callEvaluate: callEvaluateMock, readEvaluationImageFile: readEvaluationImageFileMock }));
 const dirDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'dir-ticket' } }));
+const isPathInsideDirMock = vi.fn<(parent: string, child: string) => boolean>(() => false);
 const saveDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
 const liveGrantStateMock = vi.fn();
 const alsSessionContextMock = vi.fn();
@@ -188,6 +192,7 @@ const listInstalledAsyncMock = vi.fn(async () => listMock());
 const findInstalledInstanceMock = vi.fn((id: string) =>
   listMock().find(ghost => installedGhostStoragePart(ghost as InstalledGhost) === id));
 const approvedReceiptMock = vi.fn<(...args: unknown[]) => { manifest: InstalledGhost["manifest"] } | null>(() => null);
+const forgeSampleManagerMock = vi.fn<() => GhostManager | undefined>();
 const activeSessionAvailableMock = vi.fn<(ghostId: string) => boolean>(() => true);
 const dispatchMock = vi.fn<GhostPipeDispatcher['callGhostTool']>(async () => ({ ok: true, result: 'done' }));
 const setupAssessmentMock = vi.fn((_ghostId: string): GhostSetupAssessment => {
@@ -220,7 +225,7 @@ const sessionSnapshotMock = vi.fn(async (): Promise<{
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
   connectGhostGithubAccount: githubConnectMock,
-  getGhostManager: () => ({ list: listInstalledMock,
+  getGhostManager: () => forgeSampleManagerMock() ?? ({ list: listInstalledMock,
     findInstalledInstance: findInstalledInstanceMock,
     readApprovedInstallReceipt: approvedReceiptMock, managedRootDirs: () => [] }),
   listInstalledGhostsAsync: listInstalledAsyncMock,
@@ -257,7 +262,7 @@ vi.mock('../../cindy-brain/dirDeposit.js', () => ({
   collectDirFiles: () => ({ ok: true, files: [], totalBytes: 0 }),
   getDirDepositVault: () => ({ deposit: dirDepositMock }),
   getSaveDepositVault: () => ({ deposit: saveDepositMock }),
-  isPathInsideDir: () => false,
+  isPathInsideDir: isPathInsideDirMock,
   isDepositExcludedFileName: (name: string) => name === '.env' || name.startsWith('.env.'),
 }));
 vi.mock('../../cindy-brain/ghostGrantConfirmBridge.js', () => ({
@@ -325,11 +330,43 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
 
 const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider } = await import('../ghost.desktop');
 const { publishTargetsFromPort } = await import('../ghost');
+const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
+  await import('../hostMcpPresentationStore');
 const { createCindyGhostsMcpServer, handleGhostList, handleGhostInfo, handleGhostCall, handleGhostManual } = await import('cindy-tools');
 const chatAttachments = await import('../../cindy-media/chatAttachments');
 const { setGhostDisabledForWorkdir, listDisabledGhostIdsForWorkdir, isGhostDisabledForWorkdir } =
   await import('../../cindy-brain/ghostWorkdirPrefs');
 import type { LiziMcpSessionContext } from '@cindy/mcps';
+
+it.each(['local', 'remote'] as const)('retires the only Claude ghost_call presentation receipt (%s)', async (route) => {
+  const sessionId = 'claude-presentation-' + route;
+  const context = { agentKind: 'claude-code', workingDir: WORKDIR, sessionId };
+  const remote = route === 'remote';
+  const deps = getCindyGhostsMcpDeps(remote ? {
+    agentKind: 'codex', workingDir: '',
+    getSessionContext: () => ({ ...context, remoteHostId: 'ssh-test' }),
+  } : context);
+  const input = { ghost_id: 'art', tool: 'run', args: {} };
+  const toolUseId = 'toolu_first';
+  const recover = (id: string) => recoverHostMcpPresentationResult({
+    sessionId, toolUseId: id, toolName: 'mcp:cindy:ghost_call', input, content: '<persisted-output/>',
+  });
+  try {
+    const result = await handleGhostCall({
+      ...deps, callGhostTool: async () => ({ ok: true, result: { xdt_card_id: 'first-card' } }),
+    }, input, toolUseId);
+    const block = result.content[0];
+    expect(block.type).toBe('text');
+    if (block.type !== 'text') throw new Error('Expected a text receipt');
+    if (remote) recordHostMcpPresentationReceipt({
+      sessionId, serverName: 'cindy', toolName: 'ghost_call', input, fullText: block.text,
+    });
+    expect(recover(toolUseId)).toBe(block.text);
+    expect(recover('toolu_next')).toBeNull();
+  } finally {
+    clearHostMcpPresentationReceipts(sessionId);
+  }
+});
 
 function chipGhost(
   id: string,
@@ -414,6 +451,7 @@ beforeEach(() => {
   fs.mkdirSync(outsideDir, { recursive: true });
   approvedReceiptMock.mockReset();
   approvedReceiptMock.mockReturnValue(null);
+  forgeSampleManagerMock.mockReset();
   listInstalledMock.mockClear();
   listInstalledAsyncMock.mockClear();
   findInstalledInstanceMock.mockClear();
@@ -687,6 +725,97 @@ describe('Forge session workdir gate', () => {
       publishTargets: ['organization', 'public'],
     });
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
+  });
+
+  // Value: the public author sample must work from real Forge packaging and a
+  // Host receipt through the advertised MCP tool. Separate unit cases cannot
+  // prove the instance returned by installation is accepted by this tool.
+  // Minimum failure: the sample cannot be replayed or replay touches the live
+  // dispatcher or task data. Tier: integration, tmpdir and MCP only.
+  it('installs the author sample and simulates it through MCP without connecting a real plugin or task', async () => {
+    const fixture = new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
+    const workdir = fs.realpathSync.native(tmpUserData);
+    const dir = path.join(workdir, 'forge-simulation-source');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const file of ['ghost.json', 'main.js']) fs.copyFileSync(new URL(file, fixture), path.join(dir, file));
+    const [
+      { packGhostDir }, { isPathInsideDir }, { GhostManager }, { runGhostSnapshotWorkerRequest },
+    ] = await Promise.all([
+      vi.importActual<typeof import('../../cindy-brain/forge.js')>('../../cindy-brain/forge.js'),
+      vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js'),
+      import('../../cindy-brain/GhostManager.js'),
+      import('../../cindy-brain/ghostSnapshotWorkerProcess.js'),
+    ]);
+    packGhostDirMock.mockImplementationOnce(packGhostDir);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(workdir, 'forge-simulation-install'),
+      mutateSnapshot: async ({ parentDir, ...request }) => { await runGhostSnapshotWorkerRequest(request, parentDir); },
+    });
+    forgeSampleManagerMock.mockReturnValue(manager);
+    forgeInstallPackageMock.mockImplementationOnce(async (file: string, expected: { packageSha256: string }) => {
+      const result = await manager.install(file, {
+        namespace: 'local', installOrigin: 'agent-forge',
+        approvedControlPoints: ['will-schedule-run'], expectedPackageSha256: expected.packageSha256,
+      });
+      if ('rejection' in result) throw new Error(result.rejection.reason);
+      return { action: 'installed', ghost: result.ghost };
+    });
+    sessionSnapshotMock.mockResolvedValueOnce({
+      workingDir: workdir, permissionMode: 'bypassPermissions', planModeEnabled: false, remoteHostId: null,
+    });
+    let callerCurrent = true;
+    const deps = getCindyGhostsMcpDeps({
+      agentKind: 'claude-code', workingDir: workdir, sessionId: 'forge-test-task', sessionInstanceId: 'forge-test-instance',
+    }, {
+      getLiveSessionGrantState: liveGrantStateMock,
+      pluginDevices: {
+        getLocalDeviceId: () => 'test-desktop', deviceLabel: id => id,
+        captureCaller: () => () => { if (!callerCurrent) throw new Error('Not current account input'); },
+        captureTarget: () => () => { throw new Error('Unexpected remote target'); },
+        invoke: async () => { throw new Error('Unexpected device transport'); },
+        withAccountAccess: async () => { throw new Error('Unexpected real task lookup'); },
+      },
+    });
+    const server = createCindyGhostsMcpServer(deps);
+    const client = new Client({ name: 'forge-sample', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const invoke = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      const content = result.content as Array<{ text: string }>;
+      return JSON.parse(content[0].text);
+    };
+    const scenario = (file: string) => JSON.parse(fs.readFileSync(new URL(file, fixture), 'utf8'));
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      let installed: { ok: boolean; instanceId: string } | undefined;
+      await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+        installed = await invoke('ghost_forge_install', { dir });
+      });
+      expect(installed, JSON.stringify(installed)).toMatchObject({ ok: true, instanceId: expect.stringContaining('forge-simulation-example') });
+      sessionSnapshotMock.mockClear();
+      const simulate = (scenario: unknown) => invoke('ghost_forge_simulate', { instance_id: installed?.instanceId, scenario });
+      const event = scenario('event.json');
+      const point = scenario('control-point.json');
+      await expect(simulate(event)).resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'none' });
+      await expect(simulate(point)).resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'skip' });
+      const readInstall = vi.spyOn(manager, 'findInstalledInstance');
+      try {
+        await expect(simulate({ ...event, data: { ...event.data, sessionId: 'real-task' } }))
+          .resolves.toMatchObject({ ok: false, errorCode: 'INVALID_SIMULATION' });
+        callerCurrent = false;
+        await expect(simulate(event)).resolves.toMatchObject({ ok: false, errorCode: 'SIMULATION_AUTHORITY_CHANGED' });
+        expect(readInstall).not.toHaveBeenCalled();
+      } finally {
+        readInstall.mockRestore();
+      }
+      expect(sessionSnapshotMock).not.toHaveBeenCalled();
+      expect(dispatchMock).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+      manager.disposeNotificationIndex();
+    }
   });
 
   it('releases the owner lease before waiting for install confirmation', async () => {

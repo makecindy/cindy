@@ -250,7 +250,7 @@ export function isSameUserDataDir(a: string, b: string, platform: NodeJS.Platfor
     : ra === rb;
 }
 
-function instancePidFromRecordName(name: string): number | null {
+export function instancePidFromRecordName(name: string): number | null {
   const match = /^(\d+)\.json$/.exec(name);
   if (!match) return null;
   const pid = Number(match[1]);

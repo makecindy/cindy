@@ -113,6 +113,159 @@ function Fixture({ question, voice, multi, form = false, speakerFiltered = false
   </main>;
 }
 
+function MultiStepUnlabeledFixture() {
+  const [viewerState, setViewerState] = useState<AskUserViewerState>('expanded');
+  const [draft, setDraft] = useState<AskUserDraft | null>({
+    requestId: 'multi-unlabeled',
+    currentIndex: 2,
+    answers: {
+      q1: '按周汇总并保留摘要',
+      q2: '仅提醒阻塞超过 24 小时的 PR',
+    },
+    confirmedKeys: ['q1', 'q2'],
+    selectedLabels: [],
+    customInput: '',
+    showCustomInput: true,
+    started: true,
+  });
+  return (
+    <main className="mx-auto w-full max-w-[780px] min-w-0 p-4">
+      <AskUserQuestionPrompt
+        sessionId="question-evidence"
+        workingDir="/project"
+        pending={{
+          requestId: 'multi-unlabeled',
+          delivery: 'async',
+          questions: [
+            { id: 'q1', question: '周报汇总的频率与粒度？', options: [{ label: '按周汇总并保留摘要' }, { label: '每日简要播报' }] },
+            { id: 'q2', question: '超期提醒的触发阈值？', options: [{ label: '仅提醒阻塞超过 24 小时的 PR' }, { label: '有新评论立即提醒' }] },
+            {
+              id: 'q3',
+              question: '关于「PR 维护及合并」，是否需要同时覆盖你自己提交的 PR？',
+              options: [
+                { label: '(Recommended) 对齐 XDial + 轻量维护：同事 PR 全流程自动审核/催修/合入；你自己的 PR 继续交给各任务 /pr 心跳（防双写），但若超过 7 天无动静或冲突无心跳时做一次性低噪提醒' },
+                { label: '严格对齐 XDial：只处理同事 PR，完全不介入你自己的 PR' },
+                { label: '全部 PR 一起管：同事 PR 自动审核合并，你自己的开放 PR（无活跃 /pr 心跳时）也纳入统一审核、解决状态巡检并在满足门禁时合并' },
+              ],
+            },
+            { id: 'q4', question: '静默时段是否延后通知？', options: [{ label: '夜间静默，次日早间汇总' }, { label: '保持实时通知' }] },
+          ],
+        }}
+        onAnswer={forbid('answer multi-step')}
+        draft={draft}
+        onDraftChange={setDraft}
+        viewerState={viewerState}
+        onViewerStateChange={setViewerState}
+      />
+    </main>
+  );
+}
+
+function AsyncQueueMultiFixture({ narrow }: { narrow: boolean }) {
+  const [viewerState, setViewerState] = useState<AskUserViewerState>('expanded');
+  const [selectedId, setSelectedId] = useState('queue-1');
+  const [draft, setDraft] = useState<AskUserDraft | null>({
+    requestId: 'queue-1',
+    currentIndex: 1,
+    answers: { s1: '灰度 10%' },
+    confirmedKeys: ['s1'],
+    selectedLabels: [],
+    customInput: '',
+    showCustomInput: false,
+    started: true,
+  });
+  const pendingList = [
+    {
+      requestId: 'queue-1',
+      delivery: 'async' as const,
+      questions: [
+        { id: 's1', header: '发布范围', question: '本批先发布到哪些环境？', options: [{ label: '灰度 10%' }, { label: '全量发布' }] },
+        { id: 's2', header: '回滚策略', question: '若灰度期间错误率上升，是否自动回滚到上一个稳定版本？', options: [{ label: '自动回滚并通知' }, { label: '仅告警，等待人工确认' }] },
+        { id: 's3', header: '通知群组', question: '发布完成后同步到哪个群？', options: [{ label: '发布值班群' }, { label: '不发送通知' }] },
+      ],
+    },
+    {
+      requestId: 'queue-2',
+      delivery: 'async' as const,
+      questions: [
+        { id: 'b1', header: '权限核对', question: '是否允许本次巡检跳过归档仓库？', options: [{ label: '跳过归档仓库' }, { label: '包含全部仓库' }] },
+      ],
+    },
+    ...(narrow ? Array.from({ length: 10 }, (_, index) => ({
+      requestId: `queue-${index + 3}`,
+      delivery: 'async' as const,
+      questions: [{ id: 'check', header: `发布检查清单 · 第 ${index + 3} 批`, question: '是否通过当前批次的发布检查？' }],
+    })) : []),
+  ];
+  const activePending = pendingList.find((item) => item.requestId === selectedId) ?? pendingList[0]!;
+  return (
+    <main className={`mx-auto w-full max-w-[760px] min-w-0 p-4 ${narrow ? 'fixed inset-x-0 bottom-0' : ''}`}>
+      <AskUserQuestionPrompt
+        sessionId="question-evidence"
+        workingDir="/project"
+        pending={activePending}
+        pendingQuestions={pendingList}
+        onSelectQuestion={setSelectedId}
+        sourceContextTarget={{ clientId: 'msg-source-img', kind: 'image' }}
+        onJumpToMessage={() => {}}
+        onAnswer={forbid('answer async-queue')}
+        draft={draft}
+        onDraftChange={setDraft}
+        viewerState={viewerState}
+        onViewerStateChange={setViewerState}
+      />
+    </main>
+  );
+}
+
+function HistoryFollowUpFixture() {
+  return (
+    <main className="mx-auto flex w-full max-w-[720px] flex-col gap-3 p-4">
+      <AskUserQuestionBubble
+        sessionId="question-evidence"
+        message={{
+          clientId: 'hist-unanswered-no-badge',
+          role: 'ask_user',
+          content: '',
+          askUserRequestId: 'req-hist-1',
+          askUserStatus: 'expired',
+          askUserQuestions: [
+            {
+              id: 'q1',
+              question: '是否保留当前草稿并继续执行后续发布检查？',
+              options: [
+                { label: '继续执行', description: '沿用当前配置跑完剩余检查。' },
+                { label: '先暂停', description: '等确认新方案后再继续。' },
+              ],
+            },
+          ],
+          askUserAnswers: {},
+        }}
+        onFollowUp={() => true}
+      />
+      <AskUserQuestionBubble
+        sessionId="question-evidence"
+        message={{
+          clientId: 'hist-partial-with-badges',
+          role: 'ask_user',
+          content: '',
+          askUserRequestId: 'req-hist-2',
+          askUserStatus: 'expired',
+          askUserQuestions: [
+            { id: 'p1', question: '确认构建渠道？' },
+            { id: 'p2', question: '是否开启静默推送？', options: [{ label: '开启' }, { label: '关闭' }] },
+          ],
+          askUserAnswers: { p1: '内部 Beta 渠道' },
+        }}
+        followUpEntry={{ status: 'sent', clientId: 'msg-fu-2' }}
+        sourceContextTarget={{ clientId: 'msg-src-2', kind: 'image' }}
+        onJumpToMessage={() => {}}
+        onFollowUp={() => true}
+      />
+    </main>
+  );
+}
+
 void mountPage({
   host: {
     voiceInput: {
@@ -133,7 +286,7 @@ void mountPage({
         : { status: 'unique', candidates: [href.startsWith('/') ? href : '/project/' + href], kind: 'file' },
     ])),
   },
-  render: (ctx) => ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
+  render: (ctx) => ctx.case === 'multi-step-unlabeled' ? <MultiStepUnlabeledFixture /> : ctx.case.startsWith('async-queue-') ? <AsyncQueueMultiFixture narrow={ctx.case === 'async-queue-narrow'} /> : ctx.case === 'history-followup' ? <HistoryFollowUpFixture /> : ctx.case === 'input-plan' ? <main className="w-full p-4"><PlanActionCard requestId="plan" onRespond={forbid('respond plan')} /></main> : ctx.case === 'unanswered' ? <main className="p-4"><AskUserQuestionBubble message={{
     clientId: 'question-history', role: 'ask_user', content: '', timestamp: Date.now(),
     askUserStatus: 'expired', askUserQuestions: [{ question: String(ctx.data.question) }],
   } as ChatMessage} /></main> : ctx.case === 'answered-images' ? <main className="mx-auto flex w-full max-w-[720px] flex-col gap-3 p-4">

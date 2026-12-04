@@ -396,7 +396,12 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     context.workspace.setVirtualRoot('/agent/runs/task-1');
     const reply = async (id: number, line: Record<string, unknown>) => {
       spawned.outputs[0].write(JSON.stringify({ id, ...line }) + '\n');
-      await vi.waitFor(() => expect(context.replies.some((item) => item.id === id)).toBe(true));
+      // 回包经过真实的异步路径投影；Windows 还要解析长路径和 8.3 短名。
+      // CI 的 1s 查询期限会先于文件系统返回；只为 Windows 留出 5s，仍要求对应 id 到达。
+      await vi.waitFor(() => expect(
+        context.replies.some((item) => item.id === id),
+        `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}`,
+      ).toBe(true), { timeout: process.platform === 'win32' ? 5_000 : 1_000 });
       return context.replies.find((item) => item.id === id)!;
     };
     return { ...context, shadow, project, reply, uri: (agentPath: string) => `file://${agentPath}` };
@@ -463,5 +468,57 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       send({ id: 2, method: 'fs/canonicalize', params: { path: canonical, sandbox: null } });
       expect(await reply(2, native)).toEqual({ id: 2, result: { path: canonical } });
     } finally { relay.close(); }
+  });
+});
+
+// 回归 #12707：现有慢推送统计要等 push 返回。unit，通过子进程 stdout 和未决 push 分别控制两个等待点。
+describe('pending exec-server reads', () => {
+  it('reports only the observed phase and elapsed time, and cancels finished or closed reads', async () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    let delivered!: () => void;
+    const pushing = new Promise<void>((resolve) => { delivered = resolve; });
+    let started!: () => void;
+    const pushStarted = new Promise<void>((resolve) => { started = resolve; });
+    const relay = new ExecServerRelay({
+      codexPath: 'codex', cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }),
+      authorize: (action) => ({ ok: !(action.kind === 'read' && action.path.endsWith('denied')), reason: 'private-reason' }), log: { warn },
+      push: async () => { started(); await pushing; },
+    });
+    const read = (id: string, file = 'private-file') => relay.handle({ t: 'ws', connId: 'c1', kind: 'message',
+      data: JSON.stringify({ id, method: 'fs/readFile', params: { path: path.join(root, file) } }) });
+    const reply = (id: string) => spawned.outputs[0].write(JSON.stringify({ id, result: 'private-content' }) + '\n');
+    try {
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      read('private-pending');
+      read('private-reply');
+      reply('private-reply');
+      await pushStarted;
+      read('private-denied-id', 'denied');
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warn.mock.calls).toEqual([
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-child-reply', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
+      ]);
+      delivered();
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(2));
+      read('completed');
+      reply('completed');
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(3));
+      warn.mockClear();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warn).not.toHaveBeenCalled();
+      read('closed');
+      relay.close();
+      warn.mockClear();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(warn).not.toHaveBeenCalled();
+      expect(spawned.lines).toHaveLength(4);
+    } finally {
+      delivered();
+      relay.close();
+      vi.useRealTimers();
+    }
   });
 });

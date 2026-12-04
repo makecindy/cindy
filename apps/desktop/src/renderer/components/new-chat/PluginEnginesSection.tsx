@@ -17,6 +17,10 @@
  * only asks main to have the engine plugins republish their models (with a per-plugin cooldown).
  */
 import {
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
+import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
   pickPluginEngineQuotaPools,
@@ -34,6 +38,8 @@ import { useTranslation } from 'react-i18next';
 import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
+import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -130,6 +136,11 @@ export interface PluginEngineSessionPickerProps {
    * (picker stays open). Without a level the engine keeps its own.
    */
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  /**
+   * Adjusts only the reasoning effort of the current model without changing model/provider or
+   * detaching an active smart-route binding (marks taskEffort on the binding).
+   */
+  onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
 
 /** A plugin engine chosen for an existing task's next message; the switch applies when it is sent. */
@@ -181,7 +192,11 @@ function engineMatches(
   defaultLabel: string,
 ): PluginEngineModelRow[] {
   if (!needle) return [...rows];
-  if (engine.name.toLowerCase().includes(needle) || engine.deviceName?.toLowerCase().includes(needle)) return [...rows];
+  if (
+    engine.name.toLowerCase().includes(needle)
+    || pluginEngineHarnessName(engine).toLowerCase().includes(needle)
+    || engine.deviceName?.toLowerCase().includes(needle)
+  ) return [...rows];
   return rows.filter((row) =>
     [row.isDefault ? defaultLabel : row.name, row.description].some((text) => text?.toLowerCase().includes(needle)));
 }
@@ -203,7 +218,7 @@ export function matchPluginEngineRows(
 
 /** Favorites actions injected by UnifiedModelPanel (or PluginEngineSessionPanel). */
 export interface PluginEngineFavoritesController {
-  canFavorite(engine: PluginEngineChoice): boolean;
+  canFavorite(engine: PluginEngineChoice, modelId?: string): boolean;
   addFavorite(
     engine: PluginEngineChoice,
     modelId: string,
@@ -689,6 +704,9 @@ function EngineBlock({
   const effortLabel = usePluginEngineEffortLabel();
   // An engine of another computer carries that computer's name, like a provider of another computer.
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const mixed = useMixedBalanceLookup()(engine.providerId);
   const { usage, now } = usePluginEngineUsage(engine, usageScope);
   // The configuration flyout of one row (reasoning level), placed like a built-in row's flyout.
@@ -703,7 +721,6 @@ function EngineBlock({
   const [quickMenu, setQuickMenu] = useState<{ rowId: string; element: HTMLElement } | null>(null);
   const quickMenuRow = quickMenu ? rows.find((row) => row.id === quickMenu.rowId) : undefined;
   const selectable = isPluginEngineSelectable(engine);
-  const canFavoriteEngine = selectable && !!favorites?.canFavorite(engine);
   const configurationEnabled = favorites?.configurationEnabled ?? true;
   const interactionDisabled = favorites?.interactionDisabled ?? false;
   const hint = selectable
@@ -743,6 +760,7 @@ function EngineBlock({
           onChoose(row.id);
         };
         const rowEffort = selectable ? effortOf(row) : null;
+        const canFavoriteRow = selectable && !!favorites?.canFavorite(engine, row.id);
         // Like a built-in row: the slider only exists when the model really offers ≥2 levels.
         const adjustable = selectable && configurationEnabled && row.efforts.length > 1;
         const open = flyout?.rowId === row.id;
@@ -792,10 +810,16 @@ function EngineBlock({
             <div className="flex items-center gap-2">
               {/* 18×18 mark box, so the second line's 26px indent lines up with the name. */}
               <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
-                <PluginEngineIcon size={15} iconDataUrl={engine.iconDataUrl} />
+                {isSourceRouteProviderId(engine.providerId) ? (
+                  <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
+                    <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} />
+                  </RouteSourceMark>
+                ) : (
+                  <PluginEngineIcon size={15} iconDataUrl={engine.iconDataUrl} />
+                )}
               </span>
               <span title={label} className="min-w-0 truncate font-medium leading-5">{label}</span>
-              {canFavoriteEngine && favorites && (
+              {canFavoriteRow && favorites && (
                 <button
                   type="button"
                   disabled={interactionDisabled}
@@ -930,6 +954,7 @@ function EngineBlock({
         >
           {(() => {
             const currentEffort = effortOf(flyoutRow);
+            const canFavoriteFlyout = selectable && !!favorites?.canFavorite(engine, flyoutRow.id);
             const customized =
               currentEffort !== null &&
               flyoutRow.defaultEffort != null &&
@@ -943,11 +968,11 @@ function EngineBlock({
                 effort={currentEffort}
                 effortLabel={effortLabel}
                 state={customized ? 'customized' : 'recommended'}
-                canFavorite={canFavoriteEngine}
+                canFavorite={canFavoriteFlyout}
                 justFavorited={favorites?.justFavoritedKey === flashKey}
                 disabled={interactionDisabled}
                 onChange={(effort) => onChooseEffort(flyoutRow.id, effort)}
-                {...(canFavoriteEngine && favorites
+                {...(canFavoriteFlyout && favorites
                   ? {
                       onAddFavorite: () =>
                         favorites.addFavorite(engine, flyoutRow.id, currentEffort, flashKey),
@@ -1000,6 +1025,9 @@ export function PluginEngineModelConfig({
 }) {
   const { t } = useTranslation();
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const starred = state === 'favorite' || justFavorited;
   const showStar = state === 'favorite' ? !!onRemoveFavorite : canFavorite && !!onAddFavorite;
   const showFooter = state === 'favorite' || canFavorite || !!onResetToRecommended;
@@ -1036,8 +1064,20 @@ export function PluginEngineModelConfig({
           </button>
         )}
       </div>
-      <div className="truncate border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
-        {engineLabel}
+      <div className="flex items-center gap-1.5 border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
+        <span className="min-w-0 truncate">{engineLabel}</span>
+        {showHarness && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              data-plugin-engine-harness
+              className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]"
+            >
+              <PluginEngineIcon size={12} iconDataUrl={harnessIconDataUrl} className="text-current" />
+              <span>{harnessName}</span>
+            </span>
+          </>
+        )}
       </div>
       {row.efforts.length > 1 && (
         // 与行尾强度标、内置模型的配置浮层同一份拉杆(引擎没有速度档)。
@@ -1180,7 +1220,13 @@ export function PluginEngineFavoriteRow({
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
           {!measurementOnly && (
-            <PluginEngineIcon size={15} iconDataUrl={resolved.engine.iconDataUrl} />
+            isSourceRouteProviderId(resolved.engine.providerId) ? (
+              <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
+                <PluginEngineIcon size={14} iconDataUrl={resolved.engine.iconDataUrl} />
+              </RouteSourceMark>
+            ) : (
+              <PluginEngineIcon size={15} iconDataUrl={resolved.engine.iconDataUrl} />
+            )
           )}
         </span>
         <span
@@ -1336,7 +1382,8 @@ export function PluginEnginesSection({
     .map((engine) => {
       const activeModelId = activePluginEngineModelId(picker.active, engine);
       const running = isSamePluginEngineChoice(picker.running, engine) ? picker.running : null;
-      const effort = running ? running.effort : activeModelId !== null ? picker.active?.effort : undefined;
+      // active 反映已选/待生效意图（含刚调的思考强度），优先于仍在运行的旧档位。
+      const effort = activeModelId !== null ? (picker.active?.effort ?? running?.effort) : running?.effort;
       const purpose = running ? 'session' as const : 'new-task' as const;
       return {
         engine,

@@ -6,21 +6,40 @@
  * 本机选择器「其他电脑」那几段各有一格列那台电脑自己的模式(model-groups.md §6.3)：选中后由那台选来源，
  * 这些行不带 ☆(收藏只记本机的模式)，也没有管理入口(那台的模式在那台上改)。
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Settings2, Sparkles, Star } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
 import { COMPOSER_MENU_ROW, menuRowAttrs } from '@/components/ui/menu-row';
 import { toggleModelGroupFavorite, useModelGroupFavorites } from '@/features/model-groups/modelGroupFavorites';
+import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
 
 import {
+  MODEL_GROUP_EFFORTS,
   modelGroupUniformEffort,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups';
+import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
+
+export interface ModelGroupQuickEffortConfig {
+  label: string;
+  title: string;
+  efforts: readonly Effort[];
+  effort: Effort | null;
+  recommended: Effort | null;
+  recommendedLabel?: string;
+  unselectedLabel?: string | null;
+  labelOf: (effort: Effort) => string;
+  onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
+  hint?: string | null;
+  resetAction?: { label: string; onClick: () => void } | null;
+  action?: { label: string; onClick: () => void } | null;
+  disabled?: boolean;
+}
 
 export interface ModelGroupsPickerProps {
   config: ModelGroupsConfig;
@@ -32,17 +51,28 @@ export interface ModelGroupsPickerProps {
    */
   onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
   /**
+   * 进行中的任务在待切换自定义路由（pendingSwitch）上清除已写入的待切换推理强度覆盖（deferredEffort），
+   * 恢复按路由默认或各来源独立设置生效。
+   */
+  onResetDeferredEffort?(): void | boolean | Promise<void | boolean>;
+  /**
    * 进行中的任务处于智能路由持续托管时的元信息：按钮显示实际运行的模型 + 路由标记，
    * 选择器顶部显示当前托管路由并提供显式「解除托管」入口(2026-11-27)。
    */
   managedMeta?: ModelGroupSessionBindingView | null;
   /** 显式解除当前任务的智能路由持续托管，保留当前具体模型。 */
-  onDetach?(): void;
+  onDetach?(): void | boolean;
+  detachDisabled?: boolean;
+  /**
+   * 当前记着的选择是用户在某个供应商自己那一格里选的(「只用这一家」)：它已并进一条合并的供应商时，面板也不把它
+   * 显示成那条路由下的一行。不带 = 升级前存下的选择，照旧算作交给路由。
+   */
+  memberPinned?: boolean;
   /**
    * 新任务草稿才传：选了供应商路由下的一个模型后，只记下「这次由这条路由决定用哪个成员」，不动刚选好的模型、
    * 思考深度与 Fast。传了它，面板就把供应商路由当成普通供应商列出来(sourceRouteProviders.ts)。
    */
-  onAttach?(selection: ModelGroupSelection): void;
+  onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
   /**
    * 进行中的任务才传(与 onAttach 二选一)：面板同样把供应商路由当成普通供应商列出来，但选中其中一个模型时不先换到某个成员，
    * 而是交给这里——按路由在任务所在的位置挑成员再换，带上用户在那一行选的思考深度与 Fast。
@@ -50,26 +80,26 @@ export interface ModelGroupsPickerProps {
    */
   onPickMerged?(
     selection: ModelGroupSelection,
-    context: { effort?: string; fastMode?: true | 'ultrafast' },
+    context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): void | boolean | Promise<void | boolean>;
   /**
    * 合并的供应商和它的成员都列出来(与 onPickMerged 一起用)：路由编辑器里选来源时，既能选整个合并的供应商的模型，
    * 也能钉死某一个成员。
    */
   listMembers?: boolean;
-  /** 打开设置里的「模型组」。组属于另一台电脑(远程控制它的伙伴)时不传：这台电脑的设置管不到那边的组。 */
-  onManage?(): void;
+  /** 打开设置里的「智能路由」（可选传入 routeId 直达该路由详情）。组属于另一台电脑时不传：这台电脑的设置管不到那边的组。 */
+  onManage?(routeId?: string): void;
   /** 另一台电脑自己的模式，每台一格；只列有模式的电脑。选中的 selection 带上那台的 deviceId。 */
   devices?: readonly ModelGroupsPickerDevice[];
   /**
    * 新任务草稿选中智能路由时，底栏拉杆只改这个任务的推理强度，不改路由本身(2026-11-29 用户裁决)。
-   * value null = 没调过，按来源 / 路由的推理强度。发出后由主进程记在任务的托管绑定上，之后换来源也沿用。
+   * value null = 没调过，按路由默认推理强度；拖回路由默认档时传 null 清除覆盖。发出后由主进程记在任务的托管绑定上。
    */
-  taskEffort?: { value: string | null; onChange(effort: string): void };
+  taskEffort?: { value: string | null; onChange(effort: string | null): void };
 }
 
-/** 智能路由可选的推理强度档(设置页与底栏共用)。选中的模型不支持某一档时按它自己的默认档运行。 */
-export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** 智能路由可选的推理强度档(设置页与底栏共用，定义见 shared/modelGroups.ts)。 */
+export { MODEL_GROUP_EFFORTS };
 
 export interface ModelGroupsPickerDevice {
   deviceId: string;
@@ -85,6 +115,8 @@ interface PickerRow {
   selection: ModelGroupSelection;
   name: string;
   hint: string;
+  /** 不含静态推理强度的副标题（来源数 · 选法），行尾显示实时强度按钮时避免副标题与之冲突。 */
+  hintWithoutEffort: string;
   /** 启用来源共同的推理强度(显示名)。按钮上写在路由名后面。 */
   effortLabel?: string;
   /** 供应商路由在这个模型上的展开：列在那条供应商路由的名字下面。 */
@@ -101,15 +133,20 @@ export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunctio
   // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
   return config.routes.filter((route) => !route.hidden).map((route) => {
     const effort = modelGroupUniformEffort(route);
-    const effortLabel = effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : undefined;
+    const effortLabel = effort
+      ? t(`effortLevels.${effort}`, { defaultValue: effort })
+      : !route.parent
+        ? t('modelGroups.picker.customEffort')
+        : undefined;
+    const baseParts = [
+      t('modelGroups.sourceCount', { count: route.candidates.length }),
+      t(`modelGroups.strategy.${route.strategy}.title`),
+    ];
     return {
       selection: { type: 'route', id: route.id, ...(deviceId ? { deviceId } : {}) },
       name: route.name,
-      hint: [
-        t('modelGroups.sourceCount', { count: route.candidates.length }),
-        t(`modelGroups.strategy.${route.strategy}.title`),
-        effortLabel,
-      ].filter(Boolean).join(' · '),
+      hint: [...baseParts, effortLabel].filter(Boolean).join(' · '),
+      hintWithoutEffort: baseParts.filter(Boolean).join(' · '),
       ...(effortLabel ? { effortLabel } : {}),
       ...(route.parent ? { parent: route.parent } : {}),
     };
@@ -126,9 +163,19 @@ export function matchModelGroupRows(rows: readonly PickerRow[], query: string): 
   return matches(rows, query).length;
 }
 
+/** 临时偏好覆写（如插件表单 / 选模弹窗内点星标只留在当前草稿，不写全局 localStorage）。 */
+export interface ModelGroupFavoritesOverride {
+  items: readonly string[];
+  toggle(id: string): void;
+}
+
 /** 「收藏」里有几个收藏的模式(已删除的模式不算)。 */
-export function useFavoriteModelGroupCount(config: ModelGroupsConfig): number {
-  const favorites = useModelGroupFavorites();
+export function useFavoriteModelGroupCount(
+  config: ModelGroupsConfig,
+  favoriteIds?: readonly string[],
+): number {
+  const storedFavorites = useModelGroupFavorites();
+  const favorites = favoriteIds ?? storedFavorites;
   return config.routes.filter((route) => favorites.includes(route.id)).length;
 }
 
@@ -148,6 +195,10 @@ export function ModelGroupsPickerSection({
   onPicked,
   variant = 'rail',
   deviceId,
+  hideSectionTitle = false,
+  activeEffort = null,
+  overlayClassName,
+  favoritesOverride,
 }: {
   picker: ModelGroupsPickerProps;
   query: string;
@@ -155,10 +206,18 @@ export function ModelGroupsPickerSection({
   variant?: ModelGroupsPickerVariant;
   /** 列另一台电脑的模式(picker.devices 里的那台)。 */
   deviceId?: string;
+  /** 在「自动」二级标签内单列自定义路由时隐藏重复的「智能路由」分组标题。 */
+  hideSectionTitle?: boolean;
+  /** 当前选中自定义路由的行尾实时思考强度快捷菜单（草稿或进行中托管任务，交互与普通模型行一致）。 */
+  activeEffort?: ModelGroupQuickEffortConfig | null;
+  overlayClassName?: string;
+  /** 可选临时收藏存储；传入时星标只改当前草稿，不写全局 localStorage。 */
+  favoritesOverride?: ModelGroupFavoritesOverride;
 }) {
   const { t } = useTranslation();
   const selectionInFlight = useRef(false);
   const mountedRef = useRef(true);
+  const [quickEffortOpen, setQuickEffortOpen] = useState<{ rowKey: string; anchor: HTMLElement } | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -168,7 +227,8 @@ export function ModelGroupsPickerSection({
   const device = deviceId ? picker.devices?.find((item) => item.deviceId === deviceId) : undefined;
   const rows = useModelGroupPickerRows(device?.config ?? picker.config, device?.deviceId);
   const starEnabled = !device;
-  const favorites = useModelGroupFavorites();
+  const storedFavorites = useModelGroupFavorites();
+  const favorites = favoritesOverride?.items ?? storedFavorites;
   const shown = variant === 'favorites'
     ? favorites.flatMap((id) => rows.filter((row) => row.selection.id === id))
     : matches(rows, query);
@@ -191,10 +251,14 @@ export function ModelGroupsPickerSection({
     onPicked();
   };
   const detach = () => {
-    picker.onDetach?.();
+    if (selectionInFlight.current || picker.detachDisabled || picker.onDetach?.() === false) return;
     onPicked();
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
+  const activeEffortCanOpen = !!activeEffort && activeEffort.efforts.length >= 2;
+  useEffect(() => {
+    if (!activeEffortCanOpen) setQuickEffortOpen(null);
+  }, [activeEffortCanOpen]);
   if (searchOnly && groups.length === 0 && !showManagedBanner) return null;
   return (
     <>
@@ -212,8 +276,9 @@ export function ModelGroupsPickerSection({
           <button
             type="button"
             data-model-group-detach
+            disabled={picker.detachDisabled}
             onClick={detach}
-            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:text-[var(--text-tertiary)]"
           >
             {t('modelGroups.picker.detach')}
           </button>
@@ -224,19 +289,28 @@ export function ModelGroupsPickerSection({
           {t('modelGroups.picker.empty')}
         </div>
       )}
-      {groups.map((group) => (
+      {groups.map((group) => {
+        const omitHeader = hideSectionTitle && group.key === 'modes' && groups.length === 1;
+        return (
         <div key={group.key} role="group" aria-label={group.label}>
-          <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta,var(--text-tertiary))]">
-            <span title={group.label} className="truncate">{group.label}</span>
-          </div>
+          {!omitHeader && (
+            <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta,var(--text-tertiary))]">
+              <span title={group.label} className="truncate">{group.label}</span>
+            </div>
+          )}
           {group.rows.map((row) => {
+            const rowKey = `${row.selection.deviceId ?? ''}:${row.selection.id}`;
             const selected = isModelGroupSelected(picker.active, row.selection);
+            const showRowQuickEffort = selected && !row.parent && activeEffortCanOpen;
+            const rowQuickOpen = showRowQuickEffort && quickEffortOpen?.rowKey === rowKey;
+            const rowSubtitle = showRowQuickEffort ? row.hintWithoutEffort : row.hint;
             const favorite = starEnabled && favorites.includes(row.selection.id);
             const starLabel = favorite
               ? t('newChat.modelSelector.unified.removeFavorite')
               : t('newChat.modelSelector.unified.addFavorite');
             const choose = () => {
               if (selectionInFlight.current) return;
+              setQuickEffortOpen(null);
               const result = picker.onSelect(row.selection);
               if (result && typeof result === 'object' && 'then' in result) {
                 selectionInFlight.current = true;
@@ -256,12 +330,12 @@ export function ModelGroupsPickerSection({
             };
             return (
               <div
-                key={`${row.selection.deviceId ?? ''}:${row.selection.id}`}
+                key={rowKey}
                 role="option"
                 aria-selected={selected}
                 tabIndex={0}
                 data-model-group={`${row.selection.type}:${row.selection.id}`}
-                data-state={selected ? 'checked' : undefined}
+                data-state={rowQuickOpen ? 'open' : selected ? 'checked' : undefined}
                 {...menuRowAttrs()}
                 onClick={choose}
                 onKeyDown={(event) => {
@@ -280,38 +354,90 @@ export function ModelGroupsPickerSection({
                     <ModelGroupIcon size={16} />
                   </span>
                   <span title={row.name} className="min-w-0 truncate font-medium leading-5">{row.name}</span>
-                  {/* 与模型行的 ☆ 同一个样子：收藏后常亮，未收藏的悬停或键盘聚焦时出现。 */}
-                  {starEnabled && <button
-                    type="button"
-                    data-model-group-favorite={row.selection.id}
-                    aria-pressed={favorite}
-                    title={starLabel}
-                    aria-label={starLabel}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      toggleModelGroupFavorite(row.selection.id);
-                    }}
-                    onKeyDown={(event) => event.stopPropagation()}
-                    className={cn(
-                      'ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded-lg transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
-                      favorite
-                        ? 'text-[var(--favorite-star)] opacity-100'
-                        : 'text-[var(--text-tertiary)] opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-[var(--favorite-star)]',
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {/* 与模型行的 ☆ 同一个样子：收藏后常亮，未收藏的悬停或键盘聚焦时出现。 */}
+                    {starEnabled && <button
+                      type="button"
+                      data-model-group-favorite={row.selection.id}
+                      aria-pressed={favorite}
+                      title={starLabel}
+                      aria-label={starLabel}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (favoritesOverride) favoritesOverride.toggle(row.selection.id);
+                        else toggleModelGroupFavorite(row.selection.id);
+                      }}
+                      onKeyDown={(event) => event.stopPropagation()}
+                      className={cn(
+                        'flex h-5 w-5 shrink-0 items-center justify-center rounded-lg transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
+                        favorite
+                          ? 'text-[var(--favorite-star)] opacity-100'
+                          : 'text-[var(--text-tertiary)] opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-[var(--favorite-star)]',
+                      )}
+                    >
+                      <Star size={14} fill={favorite ? 'currentColor' : 'none'} aria-hidden />
+                    </button>}
+                    {showRowQuickEffort && activeEffort && (
+                      <RowQuickConfigButton
+                        open={rowQuickOpen}
+                        title={activeEffort.title}
+                        aria-label={`${t('newChat.modelSelector.effortLabel')} · ${activeEffort.title}`}
+                        data-model-group-row-effort
+                        disabled={activeEffort.disabled}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const target = event.currentTarget;
+                          setQuickEffortOpen((current) =>
+                            current?.rowKey === rowKey ? null : { rowKey, anchor: target },
+                          );
+                        }}
+                      >
+                        <span className="truncate">{activeEffort.label}</span>
+                      </RowQuickConfigButton>
                     )}
-                  >
-                    <Star size={14} fill={favorite ? 'currentColor' : 'none'} aria-hidden />
-                  </button>}
+                  </span>
                 </div>
-                {row.hint && (
-                  <div title={row.hint} className="min-w-0 max-w-[36ch] truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]">
-                    {row.hint}
+                {rowSubtitle && (
+                  <div title={rowSubtitle} className="min-w-0 max-w-[36ch] truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]">
+                    {rowSubtitle}
                   </div>
                 )}
               </div>
             );
           })}
         </div>
-      ))}
+        );
+      })}
+      {quickEffortOpen && activeEffort && activeEffortCanOpen && (
+        <EffortQuickMenuPopover
+          anchor={quickEffortOpen.anchor}
+          label={`${t('newChat.modelSelector.effortLabel')} · ${activeEffort.title}`}
+          className={overlayClassName}
+          onClose={() => setQuickEffortOpen(null)}
+        >
+          <EffortQuickMenu
+            efforts={activeEffort.efforts}
+            effort={activeEffort.effort}
+            recommended={activeEffort.recommended}
+            recommendedLabel={activeEffort.recommendedLabel}
+            unselectedLabel={activeEffort.unselectedLabel ?? null}
+            labelOf={activeEffort.labelOf}
+            onEffortChange={activeEffort.onEffortChange}
+            speed={null}
+            hint={activeEffort.hint}
+            resetAction={activeEffort.resetAction ?? null}
+            action={activeEffort.action ? {
+              label: activeEffort.action.label,
+              onClick: () => {
+                setQuickEffortOpen(null);
+                onPicked();
+                activeEffort.action?.onClick();
+              },
+            } : null}
+            disabled={activeEffort.disabled}
+          />
+        </EffortQuickMenuPopover>
+      )}
       {!searchOnly && !device && picker.onManage && (
         <div
           role="option"

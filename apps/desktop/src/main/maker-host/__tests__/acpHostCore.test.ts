@@ -74,6 +74,24 @@ afterEach(() => {
 });
 
 describe('plugin engine turn tracking', () => {
+  it('meters prompts written by the exact installed engine with only a normalized source', () => {
+    const onTurnStarted = vi.fn();
+    const observeEngineTurn = vi.fn(() => onTurnStarted);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      observeEngineTurn,
+    });
+    const onPromptSent = capturedDeps[0].observeTurnStart?.('_root__engine-plugin:agy', 'task');
+    expect(observeEngineTurn).toHaveBeenCalledExactlyOnceWith('_root__engine-plugin', 'task');
+    expect(onTurnStarted).not.toHaveBeenCalled();
+    onPromptSent?.(undefined, 'desktop');
+    onPromptSent?.('scheduler', 'desktop');
+    onPromptSent?.();
+    expect(onTurnStarted.mock.calls).toEqual([['user'], ['automatic'], ['unspecified']]);
+  });
   it('reports a running turn for the plugin instance until the task session closes', async () => {
     const agent = buildAcpAgentCore({
       logger: { child: () => ({}) } as never,

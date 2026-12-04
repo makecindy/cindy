@@ -54,8 +54,7 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
       } }),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       // A deliberate choice becomes the task's own; this boundary does not inspect that bookkeeping.
-      updateScheduledPreference: async () => true,
-      reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+      keepSessionTaskChoice: async () => {},
       agentSwitchDeps: {
         getSessionRow: async () => {
           if (point === 'harness-read') revoked = true;
@@ -86,7 +85,7 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
       },
     };
     const host = createSessionControlRuntimeWriter(deps as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
-    const control = createSessionControlService({ sessionExists: async () => true, getLiveSession: () => null, setSessionRuntime: host } as never);
+    const control = createSessionControlService({ sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => null, setSessionRuntime: host } as never);
     try {
       const authority = await authorizeGroupTool('route-group', 'bot-route', 'owner-action');
       const action = control.setSessionRuntime({ targetSessionId: 'route-child', expectedGeneration: controlSnapshot.generation,

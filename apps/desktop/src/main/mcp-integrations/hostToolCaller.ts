@@ -12,6 +12,8 @@ export interface PluginHostToolCaller {
   server: string;
   tool: string;
   argsJson: string;
+  /** Optional originating plugin tool-call ID; verified against PipeDispatcher before use. */
+  callId?: string;
   /** Existing scheduler execution precondition, valid only for this invocation. */
   scheduleGuard?: ScheduleMutationGuard;
   /** Revalidates owner, installed revision, group and per-call confirmation. */
@@ -50,6 +52,14 @@ export function setHostToolProviders(current: readonly LiziMcpProvider[], owner:
   providers = current;
   providerOwner = owner;
   if (hostServiceCatalog.replace(current)) getGhostSetupChangeBus().emitAll({ source: 'host_config', ref: 'host-services' });
+}
+
+/** Drop Host-tool providers and active computer runtimes when Maker is reset. */
+export function clearHostToolProviders(): void {
+  for (const id of computerRuntimes.keys()) disposePluginHostTools(id);
+  providers = [];
+  providerOwner = null;
+  if (hostServiceCatalog.replace([])) getGhostSetupChangeBus().emitAll({ source: 'host_config', ref: 'host-services' });
 }
 
 /** The existing stable-owner commit hook may retain a live Maker after recovery. */

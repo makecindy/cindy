@@ -185,6 +185,24 @@ test('questions and plan reviews use shared cancellation and unattended rules', 
     assert.deepEqual(await session.listener({ requestId: 'timer', kind: 'ask_user_question' }),
       { kind: 'ask_user_question', answers: {}, dismissed: true });
     assert.deepEqual(broker.pending(session.id), []);
+
+    // Non-blocking async questions stay open during a scheduled turn so the user can answer later.
+    const asyncPending = session.listener({
+      requestId: 'timer-async',
+      kind: 'ask_user_question',
+      delivery: 'async',
+      questions: [{ question: 'Keep slim bundle?' }],
+    });
+    assert.equal(broker.pending(session.id).length, 1);
+    assert.equal(broker.pending(session.id)[0].requestId, 'timer-async');
+    assert.equal(broker.respond(session.id, 'timer-async', {
+      kind: 'ask_user_question',
+      answers: { 'Keep slim bundle?': 'Yes' },
+    }), true);
+    assert.deepEqual(await asyncPending, {
+      kind: 'ask_user_question',
+      answers: { 'Keep slim bundle?': 'Yes' },
+    });
   } finally { end(); broker.dispose(); }
 });
 

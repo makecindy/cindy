@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type {
@@ -39,6 +40,7 @@ export class PluginUsageService {
       const reporting = deps.reporting;
       this.reporter = new PluginUsageBuckets({
         scope: () => !this.stopped && deps.isCurrent() ? reporting.scope() : null,
+        resolveFormat: reporting.resolveFormat,
         send: reporting.send,
       });
     }
@@ -152,6 +154,7 @@ export class PluginUsageService {
     occurredAt: number,
     entryKind: PluginUsageEntryKind = 'tool',
     admission = this.captureReporting(),
+    source: PluginUsageSource = 'unspecified',
   ): void {
     const target = admission === null ? null : this.deps.reporting?.target(handle.identity);
     void this.enqueue(async () => {
@@ -173,7 +176,7 @@ export class PluginUsageService {
         refreshed?.recorded && target && handle.identity.releaseId &&
         !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId)
       ) {
-        this.reporter?.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt);
+        this.reporter?.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt, entryKind, source);
       }
       const current = this.handles.get(handle.identity.ghostId);
       if (
@@ -250,7 +253,8 @@ export class PluginUsageService {
         SELECT s.recording_started_at AS recordingStartedAt,MAX(e.occurred_at) AS lastUsedAt,
           COUNT(e.call_id) AS totalCalls,
           COALESCE(SUM(CASE WHEN e.occurred_at>=? AND e.occurred_at<? THEN 1 ELSE 0 END),0) AS callsLast7Days
-        FROM plugin_usage_subjects s LEFT JOIN plugin_usage_events e ON e.subject_id=s.id
+        FROM plugin_usage_subjects s LEFT JOIN plugin_usage_events e
+          ON e.subject_id=s.id AND e.entry_kind IN ('tool','execution')
         WHERE s.id=? GROUP BY s.id`,
         [until - 168 * 60 * 60 * 1000, until, subjectId],
       );
@@ -260,7 +264,7 @@ export class PluginUsageService {
         `
         SELECT t.id AS sessionId,t.title,MAX(e.occurred_at) AS lastUsedAt
         FROM plugin_usage_events e JOIN sessions t ON t.id=e.session_id
-        WHERE e.subject_id=? AND t.status<>'deleted'
+        WHERE e.subject_id=? AND e.entry_kind IN ('tool','execution') AND t.status<>'deleted'
         GROUP BY t.id ORDER BY lastUsedAt DESC,t.id LIMIT 3`,
         [subjectId],
       );

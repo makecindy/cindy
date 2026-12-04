@@ -1,4 +1,4 @@
-import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { randomUUID } from 'node:crypto';
 import { effectiveSourceIdForModel, isModelVisible, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import type { resolveNewMakerDefaultTuple } from '../../shared/newMakerDefaultTuple.js';
@@ -210,7 +210,7 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
       return route;
     }
     if (route.agentDeviceId) {
-      const { readRemoteProviderRoute } = await import('../remote-agent/controller/deviceCatalog.js');
+      const { readRemoteProviderRoute } = await import('../remote-agent/controller/deviceCatalog.desktop.js');
       // An unavailable saved source must leave the form open for reselection.
       // Owner changes still invalidate the whole read, including failed requests.
       const assertOwner = () => {

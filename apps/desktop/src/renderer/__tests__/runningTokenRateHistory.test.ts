@@ -7,7 +7,7 @@ import {
   recordTokenSpeed,
   saveCachedRateHistory,
 } from '@/features/cc-agent/lib/runningTokenRateHistory';
-import { binThinkingMarks, formatThinkingShare, readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, thinkingStrokeLength, traceHasChart } from '@cindy/maker-shared/usage-format';
+import { binThinkingMarks, formatThinkingShare, readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, thinkingStrokeLength, traceHasChart, traceHasPlot } from '@cindy/maker-shared/usage-format';
 
 const input = { startedAt: 1, outputTokens: 0, generationDurationMs: 0, generationReliable: true };
 const begin = () => recordRunningTokenRate(emptyRateHistory(null), input);
@@ -546,6 +546,10 @@ describe('finished requests on the speed chart', () => {
     expect(traceHasChart({ ...base, speed: [[400, 40], [800, 50]], marks: [[900, -1, 1]] })).toBe(true);
     // A reported zero is still something to show: the request answered without thinking.
     expect(traceHasChart({ ...base, speed: [], marks: [[900, 0, 1]] })).toBe(true);
+    // Whole-turn reportedThinkingTokens (e.g. multi-step ACP) qualifies for summary without fabricating a plot.
+    const turnOnly = { durationMs: 900, requests: 2, speed: [] as Array<[number, number]>, marks: [[900, -1, 1]] as Array<[number, number, number]>, reportedOutputTokens: 300, reportedThinkingTokens: 210 };
+    expect(traceHasPlot(turnOnly)).toBe(false);
+    expect(traceHasChart(turnOnly)).toBe(true);
   });
 
   it('keeps a request without reasoning visible beside a very long think', () => {
@@ -603,4 +607,32 @@ it.each([1_000, 3_000_000])('preserves expiry across local rendering and replay 
   const duplicate = receiveTokenSpeedSnapshot(raw, received, 200_000)!;
   const opened = recordTokenSpeed(emptyRateHistory(null), { startedAt: 1, speed: duplicate, now: 210_000 });
   expect(opened.latestSampleAt).toBe(80_000);
+});
+
+// Production entry: readTokenSpeedSnapshot + recordTokenSpeed.
+// Bug basis: multi-step ACP turns report whole-turn reportedThinkingTokens while marks remain -1;
+// recordTokenSpeed previously summed marks and produced 0% instead of the reported whole-turn share.
+// Minimal failing input: trace with marks=-1, reportedOutputTokens=3096, reportedThinkingTokens=2793 (and 0). Tier: unit.
+it.each([
+  { reportedThinkingTokens: 2_793, reportedOutputTokens: 3_096, expectedShare: '90%' },
+  { reportedThinkingTokens: 0, reportedOutputTokens: 500, expectedShare: '0%' },
+])('restores whole-turn reasoning share from trace.reportedThinkingTokens ($expectedShare) when marks are unsplit', ({
+  reportedThinkingTokens,
+  reportedOutputTokens,
+  expectedShare,
+}) => {
+  const speed = readTokenSpeedSnapshot({
+    rate: 45, average: 45, tokens: reportedOutputTokens, elapsedMs: 10_000, streaming: false,
+    trace: {
+      durationMs: 10_000, requests: 2, speed: [[5_000, 40], [10_000, 45]],
+      marks: [[5_000, -1, 1], [10_000, -1, 1]],
+      reportedOutputTokens, reportedThinkingTokens,
+    },
+  })!;
+  expect(speed.trace?.reportedThinkingTokens).toBe(reportedThinkingTokens);
+  const restored = recordTokenSpeed(emptyRateHistory(1), { startedAt: 1, speed });
+  expect(restored.turnThinkingTokens).toBe(reportedThinkingTokens);
+  expect(restored.turnThinkingOutputTokens).toBe(reportedOutputTokens);
+  expect(formatThinkingShare(restored.turnThinkingTokens!, restored.turnThinkingOutputTokens!)).toBe(expectedShare);
+  expect(restored.marks?.every((mark) => mark.thinkingTokens === null)).toBe(true);
 });
