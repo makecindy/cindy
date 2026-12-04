@@ -79,6 +79,7 @@ import {
 import {
   DEFAULT_PLUGIN_ENGINE_ACCOUNT,
   effectivePluginEnginePool,
+  hasPluginEngineAccountBinding,
   readPluginEngineBinding,
   readPluginEnginePool,
   updatePluginEnginePool,
@@ -1526,7 +1527,9 @@ export async function readPluginEngineSessionAccount(
   if (!remoteRouteAdmits() || !finalAccount || resolveBinding()?.accountId !== latestAccount.id) {
     return { providerId, state: 'unavailable' };
   }
-  const siblings = providerAccounts(finalPool, accountSuffix(finalPool, finalAccount.id));
+  const suffix = accountSuffix(finalPool, finalAccount.id);
+  const siblings = displayedPluginEngineAccounts(state, ref.engineKey,
+    providerAccounts(finalPool, suffix), suffix, finalAccount.id);
   const index = siblings.findIndex(entry => entry.id === finalAccount.id);
   return {
     providerId,
@@ -1735,6 +1738,24 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
   };
 }
 
+function displayedPluginEngineAccounts(
+  state: RuntimeState,
+  engineKey: string,
+  accounts: PluginEngineAccountConfig[],
+  suffix: string | null,
+  boundAccountId?: string,
+): PluginEngineAccountConfig[] {
+  if (suffix !== null || accounts.length < 2 || boundAccountId === 'default') return accounts;
+  const original = accounts.find(account => account.id === 'default');
+  const key = accountKey(engineKey, 'default');
+  if (!original || !isUntouchedDefaultAccount(original)
+    || !isConfirmedSignedOutDefault(state.status.get(key))
+    || (state.running.get(key)?.size ?? 0) > 0
+    || hasActiveLogin(state, engineKey, 'default')
+    || hasPluginEngineAccountBinding(engineKey, 'default')) return accounts;
+  return accounts.filter(account => account !== original);
+}
+
 /** The pool of one provider of a plugin engine, in the built-in pool's view shape. */
 export async function readPluginEnginePoolView(
   providerId: string,
@@ -1762,7 +1783,8 @@ export async function readPluginEnginePoolView(
     configured: true,
     strategy: providerStrategy(pool, ref.suffix),
     ...(taskId !== undefined ? { boundAccountId: bound?.accountId ?? null } : {}),
-    accounts: accounts.map(account => accountView(state, ref, account)),
+    accounts: displayedPluginEngineAccounts(state, ref.engineKey, accounts, ref.suffix, bound?.accountId)
+      .map(account => accountView(state, ref, account)),
     pluginEngine: {
       engineKey: ref.engineKey,
       methods: engine.accounts.methods.map(method => ({ ...method })),
@@ -1787,6 +1809,24 @@ function requireAccount(pool: PluginEnginePoolConfig, ref: PluginEngineProviderR
   return account;
 }
 
+function hasActiveLogin(state: RuntimeState, engineKey: string, accountId: string): boolean {
+  return [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === accountId);
+}
+
+function isUntouchedDefaultAccount(account: PluginEngineAccountConfig): boolean {
+  return account.id === 'default'
+    && !account.paused
+    && !Number.isFinite(effectiveConcurrencyLimit(account))
+    && account.weight === 1
+    && !account.label
+    && !account.lastConfirmedIdentity
+    && !account.reloginIdentity;
+}
+
+function isConfirmedSignedOutDefault(snapshot: StatusSnapshot | undefined): boolean {
+  return !!snapshot && !snapshot.failed && snapshot.status?.state === 'signed-out' && !displayIdentity(snapshot.status);
+}
+
 async function runLogin(
   state: RuntimeState,
   ref: PluginEngineProviderRef,
@@ -1798,7 +1838,7 @@ async function runLogin(
   beforeLogin?: () => Promise<void>,
 ): Promise<void> {
   const fullKey = `${ref.engineKey}|${loginKey}`;
-  if (state.logins.has(fullKey) || [...state.logins.values()].some(login => login.engineKey === ref.engineKey && login.accountId === accountId))
+  if (state.logins.has(fullKey) || hasActiveLogin(state, ref.engineKey, accountId))
     throw new Error('login_in_progress');
   const dir = dirOf(ref, accountId);
   const login: LoginState = { engineKey: ref.engineKey, accountId, dir, created };
@@ -1895,7 +1935,9 @@ export async function runPluginEngineAccountCommand(
         };
       });
       void clearPluginEngineAccountCooling(ref.engineKey, accountId);
-      return readPluginEnginePoolView(command.providerId);
+      const retryStatus = ref.suffix === null && pool.accounts.length === 1 && pool.accounts[0]?.id === 'default'
+        ? 'default' : undefined;
+      return readPluginEnginePoolView(command.providerId, undefined, { retryStatus });
     }
     case 'login': {
       if (!multi) throw new Error('Account not found');

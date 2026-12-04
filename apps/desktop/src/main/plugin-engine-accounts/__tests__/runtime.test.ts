@@ -699,7 +699,7 @@ describe('plugin engine account pool', () => {
       return { ok: true };
     });
     const added = await runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k1', methodId: 'api-key', secret: 'sk-test' });
-    expect(added.accounts.map(account => account.identity)).toEqual([undefined, 'a@example.com', 'b@example.com', 'c@example.com']);
+    expect(added.accounts.map(account => account.identity)).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
     expect(added.pluginEngine?.methods.map(method => method.id)).toEqual(['api-key']);
 
     // #13706: a failed worker reply can include private data. Only the fixed reason may escape.
@@ -714,7 +714,133 @@ describe('plugin engine account pool', () => {
         .rejects.toMatchObject({ message: reason });
     }
     const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
-    expect(after.accounts).toHaveLength(4);
+    expect(after.accounts).toHaveLength(3);
+  });
+
+  // 2026-12-04 (unit): adding the first account to a plugin engine whose CLI default login was never
+  // signed in persisted the synthetic `default` placeholder alongside the new account, so the
+  // settings page suddenly showed an extra "Account 1 · Sign in required" row above it.
+  // Minimal failing input: no saved pool and `default` confirmed `signed-out`, then `action: 'add'`.
+  it('hides the unused signed-out default placeholder when adding the first account, while showing real or uncertain defaults', async () => {
+    h.files.clear();
+    h.status.clear();
+    h.status.set('default', { state: 'signed-out' });
+    // Mirror the settings page reading the empty slot before the user clicks Add account.
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'first@example.com' } });
+      return { ok: true };
+    });
+
+    const first = await runPluginEngineAccountCommand({
+      action: 'add', providerId: PROVIDER, loginKey: 'first', methodId: 'api-key', secret: 'sk-first',
+    });
+    expect(first.accounts.map(account => ({ id: account.id, identity: account.identity, status: account.status }))).toEqual([
+      { id: expect.stringMatching(/^cindy-/), identity: 'first@example.com', status: 'ready' },
+    ]);
+    expect(readPluginEnginePool(ENGINE)?.accounts.map(account => account.id)).toEqual(['default', first.accounts[0]!.id]);
+
+    const keepCases: Array<{
+      name: string;
+      prepare: () => Promise<void>;
+      expectedDefaultStatus: 'ready' | 'unavailable' | 'signed-out';
+    }> = [
+      {
+        name: 'default signed in via terminal after an earlier signed-out read',
+        prepare: async () => {
+          h.status.set('default', { state: 'signed-out' });
+          await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+          h.status.set('default', { state: 'signed-in', identity: { email: 'orig@example.com' } });
+        },
+        expectedDefaultStatus: 'ready',
+      },
+      {
+        name: 'default status probe fails (unknown original login)',
+        prepare: async () => {
+          h.status.delete('default');
+        },
+        expectedDefaultStatus: 'unavailable',
+      },
+      {
+        name: 'default was previously confirmed and then signed out',
+        prepare: async () => {
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: [{ id: 'default', paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'orig@example.com' }],
+          }));
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+      {
+        name: 'default has an existing task binding',
+        prepare: async () => {
+          await writePluginEngineBindings(ENGINE, ['task:existing'], 'default', PROVIDER);
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+      {
+        name: 'default has an explicit user setting (paused)',
+        prepare: async () => {
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: [{ id: 'default', paused: true, limit: 4, weight: 1 }],
+          }));
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+    ];
+
+    for (const entry of keepCases) {
+      h.files.clear();
+      h.status.clear();
+      resetPluginEngineAccountsRuntimeForTests();
+      await entry.prepare();
+      h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+        h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'added@example.com' } });
+        return { ok: true };
+      });
+      const view = await runPluginEngineAccountCommand({
+        action: 'add', providerId: PROVIDER, loginKey: 'k-keep', methodId: 'api-key', secret: 'sk-keep',
+      });
+      expect(view.accounts.map(account => account.id), entry.name).toEqual(['default', expect.stringMatching(/^cindy-/)]);
+      expect(view.accounts[0]?.status, entry.name).toBe(entry.expectedDefaultStatus);
+    }
+  });
+
+  it('resumes an unbound legacy native session in the original CLI profile after adding the first account', async () => {
+    h.files.clear();
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'added@example.com' } });
+      return { ok: true };
+    });
+    const added = await runPluginEngineAccountCommand({
+      action: 'add', providerId: PROVIDER, loginKey: 'first', methodId: 'api-key', secret: 'sk-first',
+    });
+    expect(added.accounts.map(account => account.id)).toEqual([expect.stringMatching(/^cindy-/)]);
+    const addedAccountId = added.accounts[0]!.id;
+    await writePluginEngineBindings(ENGINE, ['task:new-task'], addedAccountId, PROVIDER);
+    expect(await readPluginEngineSessionAccount(PROVIDER, { sessionId: 'new-task' })).toMatchObject({
+      state: 'bound', account: { number: 1, isDefault: false },
+    });
+
+    h.status.set('default', { state: 'signed-in' });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const start = vi.fn(async (_options: StartSessionOptions) => ({ id: 'legacy-native' } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const resumed = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'legacy-task', resumeSessionId: 'legacy-native', model: 'default', workingDir: '/w',
+    });
+    expect(resumed.id).toBe('legacy-native');
+    expect(start.mock.calls[0]?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]).toMatchObject({
+      id: 'plugin-engine:default', defaultProfile: true,
+    });
+
+    h.status.set('default', { state: 'signed-out' });
+    const after = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(after.accounts.map(account => account.id)).toEqual(['default', addedAccountId]);
   });
 
   // 2026-11-29 (unit): a Google account added to Antigravity signed in fine, but Google refused its
