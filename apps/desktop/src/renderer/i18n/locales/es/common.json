@@ -1923,6 +1923,7 @@
       "devicesOffline": "Sin conexión",
       "devicesOtherOnline_one": "{{n}} dispositivo más en línea",
       "devicesOtherOnline_other": "{{n}} dispositivos más en línea",
+      "devicesOtherOnline_many": "{{n}} dispositivos más en línea",
       "devicesNoneOnline": "No hay otros dispositivos en línea",
       "devicesControlledHelp": "{{names}} está controlando este equipo",
       "deviceThisComputer": "Este equipo",

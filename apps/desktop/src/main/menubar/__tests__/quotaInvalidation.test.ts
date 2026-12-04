@@ -717,7 +717,8 @@ it.each([true, false])('lights only for active controllers and clears on exit (p
 // unit: real QuotaPanelController -> overview -> device directory. The chip and its page list the
 // account's devices from the directory the overview already reads for shared quota, so they add no
 // server read; another person's share device stays out, and Hide personal information names each
-// device by its kind. Minimal input: this computer, a phone, an offline PC and a share host.
+// device by its kind. Minimal input: this computer, a phone, an offline PC and a share host; then
+// every directory read failing for half an hour.
 it('lists the account devices from the directory the overview already reads', async () => {
   overview = new QuotaOverviewService();
   mocks.deviceLink = true;
@@ -751,6 +752,12 @@ it('lists the account devices from the directory the overview already reads', as
   ]);
   expect(JSON.stringify(published.at(-1))).not.toMatch(/Studio|iPhone|Office PC/);
   expect(mocks.listDevices).toHaveBeenCalledTimes(1);
+  // Review (2026-12-05): reads failing for good (this computer offline) kept republishing the last
+  // directory, so the chip went on counting devices as online. Past two closed-panel reads it goes.
+  mocks.listDevices.mockRejectedValue(new Error('offline'));
+  await vi.advanceTimersByTimeAsync(31 * 60_000);
+  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(1);
+  expect(published.at(-1)?.devices).toEqual([]);
   panel.stop();
 });
 function clearQuota() {

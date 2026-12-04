@@ -1923,6 +1923,7 @@
       "devicesOffline": "Offline",
       "devicesOtherOnline_one": "Mais {{n}} dispositivo online",
       "devicesOtherOnline_other": "Mais {{n}} dispositivos online",
+      "devicesOtherOnline_many": "Mais {{n}} dispositivos online",
       "devicesNoneOnline": "Nenhum outro dispositivo online",
       "devicesControlledHelp": "Este computador está a ser controlado por {{names}}",
       "deviceThisComputer": "Este computador",

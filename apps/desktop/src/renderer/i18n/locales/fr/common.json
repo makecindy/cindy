@@ -1923,6 +1923,7 @@
       "devicesOffline": "Hors ligne",
       "devicesOtherOnline_one": "{{n}} autre appareil en ligne",
       "devicesOtherOnline_other": "{{n}} autres appareils en ligne",
+      "devicesOtherOnline_many": "{{n}} autres appareils en ligne",
       "devicesNoneOnline": "Aucun autre appareil en ligne",
       "devicesControlledHelp": "Cet ordinateur est contrôlé par {{names}}",
       "deviceThisComputer": "Cet ordinateur",

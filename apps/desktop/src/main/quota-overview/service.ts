@@ -140,6 +140,11 @@ const REMOTE_FRESH_WHILE_OPEN_MS = 60_000;
 const REMOTE_FRESH_WHILE_CLOSED_MS = 10 * 60_000;
 /** After a failed read (a computer still connecting, a timeout) try again sooner. */
 const REMOTE_RETRY_MS = 60_000;
+/**
+ * The panel's devices page stops showing a directory this old: two closed-panel reads in a row have
+ * failed (this computer offline, say), and its Online and Busy states can no longer be vouched for.
+ */
+const DEVICE_DIRECTORY_MAX_AGE_MS = 2 * REMOTE_FRESH_WHILE_CLOSED_MS;
 const RESETS_FRESH_WHILE_OPEN_MS = 3 * 60_000;
 const RESETS_FRESH_WHILE_CLOSED_MS = 30 * 60_000;
 /** A build this recent answers a remote request without waiting for another. */
@@ -777,7 +782,8 @@ export class QuotaOverviewService {
       stale,
       builtAtMs: Date.now(),
       ownerId: getActiveAppSession().dataOwnerId,
-      devices: !gate && this.deviceDirectory?.ownerId === getActiveAppSession().dataOwnerId ? this.deviceDirectory.value : null,
+      devices: !gate && this.deviceDirectory?.ownerId === getActiveAppSession().dataOwnerId
+        && Date.now() - this.deviceDirectory.readAtMs <= DEVICE_DIRECTORY_MAX_AGE_MS ? this.deviceDirectory.value : null,
     };
     this.lastBuild = build;
     for (const listener of [...this.listeners]) {

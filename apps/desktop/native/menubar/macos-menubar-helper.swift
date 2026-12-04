@@ -1026,6 +1026,8 @@ final class MenubarStore: ObservableObject {
     }
     if case .detail(let id) = page, next.details[id] == nil { page = .main }
     if next.gate != nil, page == .usage { page = .main }
+    // Signed out, or the account's devices gone with device link: nothing left to list.
+    if page == .devices, next.gate != nil || (next.devices ?? []).isEmpty { page = .main }
     reconcileRoute(next.routing)
     let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routeLayer($0)?.expiringItems } ?? next.expiringItems ?? []
     if showingExpiring && activeExpiring.isEmpty { showingExpiring = false }
@@ -5629,7 +5631,7 @@ struct DevicesPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
+        .accessibilityHint(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
         if store.offlineDevicesShown {
           VStack(spacing: 0) {
             ForEach(offline) { DeviceRow(store: store, device: $0, controllers: controllers) }
