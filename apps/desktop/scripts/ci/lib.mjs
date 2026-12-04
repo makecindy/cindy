@@ -5,7 +5,7 @@
 // 主流程逻辑由 build-* / publish-* 各自负责。
 // =============================================================================
 
-import { execSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -879,9 +879,12 @@ export function signMacAppWithIdentity(
     for (const name of fs.readdirSync(plugInsDir).filter((entry) => entry.endsWith('.appex'))) {
       const appex = path.join(plugInsDir, name);
       const entitlements = name === DESKTOP_WIDGETS_EXTENSION
-        ? '--preserve-metadata=entitlements'
-        : `--entitlements "${APP_EXTENSION_ENTITLEMENTS_PATH}"`;
-      exec(`${signBase} ${entitlements} "${appex}"`);
+        ? ['--preserve-metadata=entitlements']
+        : ['--entitlements', APP_EXTENSION_ENTITLEMENTS_PATH];
+      // The name comes from the bundle (an unsigned build-stage zip on the signer), so no shell.
+      const args = ['--force', '--timestamp', '--options', 'runtime', '--sign', identity.signIdentity, ...entitlements, appex];
+      console.log(`    $ /usr/bin/codesign ${args.join(' ')}`);
+      execFileSync('/usr/bin/codesign', args, { stdio: 'inherit' });
     }
   }
 
