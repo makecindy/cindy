@@ -4261,14 +4261,17 @@ describe('BillingPage order history', () => {
     expect(screen.queryByRole('heading', { name: 'billing.orders.title' })).toBeNull();
   });
 
-  // Unit/jsdom: the real page must apply an order refresh without undoing a
-  // later write. The older pagination tests only vary read completion order.
+  // Unit/jsdom: on the real page, the latest invoice wins in either completion
+  // order. The older pagination tests only vary read completion order.
   it.each([
-    { action: 'submit', laterStatus: null, expectedStatus: 'REQUESTED' },
-    { action: 'withdraw', laterStatus: 'REQUESTED', expectedStatus: null },
-    { action: 'submit', laterStatus: 'ISSUED', expectedStatus: 'ISSUED' },
-  ] as const)('reconciles a pending history response with a $action receipt ($laterStatus)', async ({
-    action, laterStatus, expectedStatus,
+    { action: 'submit', readFirst: false, readStatus: null, expectedStatus: 'REQUESTED' },
+    { action: 'withdraw', readFirst: false, readStatus: 'REQUESTED', expectedStatus: null },
+    { action: 'submit', readFirst: false, readStatus: 'ISSUED', expectedStatus: 'ISSUED' },
+    { action: 'submit', readFirst: true, readStatus: 'ISSUED', expectedStatus: 'ISSUED' },
+    { action: 'withdraw', readFirst: true, readStatus: 'ISSUED', expectedStatus: 'ISSUED' },
+    { action: 'withdraw', readFirst: true, readStatus: 'REQUESTED', expectedStatus: null },
+  ] as const)('reconciles a $action receipt and $readStatus history (read first: $readFirst)', async ({
+    action, readFirst, readStatus, expectedStatus,
   }) => {
     const history = install([order()]);
     const [first] = (await history()).records;
@@ -4276,15 +4279,17 @@ describe('BillingPage order history', () => {
     const invoice = requestedInvoice(first.sourceId);
     const withdrawing = action === 'withdraw';
     let finishRefresh!: (value: unknown) => void;
+    let finishWrite!: (value: { ok: true; invoice: BillingTaxInvoice }) => void;
     history.mockResolvedValueOnce({
       records: [{ ...first, taxInvoice: withdrawing ? invoice : null }],
       nextCursor: null,
       taxInvoiceSupported: true,
     }).mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
-    window.electronAPI.billing.createTaxInvoice = vi.fn().mockResolvedValue({ ok: true, invoice });
-    window.electronAPI.billing.cancelTaxInvoice = vi.fn().mockResolvedValue({
-      ok: true, invoice: { ...invoice, status: 'CANCELED', updatedAt: '2026-08-01T15:00:00.000Z' },
-    });
+    const write = vi.fn(() => new Promise<{ ok: true; invoice: BillingTaxInvoice }>((resolve) => {
+      finishWrite = resolve;
+    }));
+    if (withdrawing) window.electronAPI.billing.cancelTaxInvoice = write;
+    else window.electronAPI.billing.createTaxInvoice = write;
 
     render(<BillingPage />);
     const invoiceAction = withdrawing ? 'billing.orders.invoice.selfService.statuses.REQUESTED' : 'billing.orders.invoice.action';
@@ -4302,22 +4307,69 @@ describe('BillingPage order history', () => {
     }
     const submit = withdrawing ? 'cancelAction' : 'submitAction';
     fireEvent.click(within(dialog).getByRole('button', { name: `billing.orders.invoice.selfService.${submit}` }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(write).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      const taxInvoice = laterStatus === 'ISSUED'
-        ? { ...invoice, status: laterStatus, updatedAt: '2026-08-01T16:00:00.000Z' }
-        : laterStatus === 'REQUESTED' ? invoice : null;
+    const resolveRead = () => act(async () => {
+      const taxInvoice = readStatus === 'ISSUED'
+        ? { ...invoice, status: readStatus, updatedAt: '2026-08-01T16:00:00.000Z' }
+        : readStatus === 'REQUESTED' ? invoice : null;
       finishRefresh({
         records: [{ ...first, amount: '44', amountPaidMinor: 4400, taxInvoice }],
         nextCursor: null,
         taxInvoiceSupported: true,
       });
     });
+    const resolveWrite = () => act(async () => {
+      const updatedInvoice: BillingTaxInvoice = withdrawing
+        ? { ...invoice, status: 'CANCELED', updatedAt: '2026-08-01T15:00:00.000Z' }
+        : invoice;
+      finishWrite({ ok: true, invoice: updatedInvoice });
+    });
+
+    if (readFirst) {
+      await resolveRead();
+      expect(screen.getByText('CN¥44.00')).toBeTruthy();
+      await resolveWrite();
+    } else {
+      await resolveWrite();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await resolveRead();
+    }
     expect(screen.getByText('CN¥44.00')).toBeTruthy();
+    if (withdrawing && readFirst && readStatus === 'ISSUED') {
+      // The newer detail replaced the dialog that started the withdrawal.
+      const details = within(screen.getByRole('dialog'));
+      expect(details.getByText('billing.orders.invoice.selfService.statuses.ISSUED')).toBeTruthy();
+      expect(details.queryByRole('button', { name: 'billing.orders.invoice.selfService.cancelAction' })).toBeNull();
+      fireEvent.click(details.getByRole('button', { name: 'billing.actions.close' }));
+    }
     expect(screen.getByRole('button', {
       name: expectedStatus ? `billing.orders.invoice.selfService.statuses.${expectedStatus}` : 'billing.orders.invoice.action',
     })).toBeTruthy();
+    expect(history).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the visible invoice version when the same order is refreshed with an older snapshot', async () => {
+    const history = install([order()]);
+    const [first] = (await history()).records;
+    history.mockClear();
+    const invoice = requestedInvoice(first.sourceId);
+    const issued = { ...invoice, status: 'ISSUED', updatedAt: '2026-08-01T16:00:00.000Z' };
+    history.mockResolvedValueOnce({
+      records: [{ ...first, taxInvoice: issued }], nextCursor: null, taxInvoiceSupported: true,
+    }).mockResolvedValueOnce({
+      records: [{ ...first, amount: '44', amountPaidMinor: 4400, taxInvoice: invoice }],
+      nextCursor: null,
+      taxInvoiceSupported: true,
+    });
+
+    render(<BillingPage />);
+    const issuedLabel = 'billing.orders.invoice.selfService.statuses.ISSUED';
+    await screen.findByRole('button', { name: issuedLabel });
+    fireEvent.click(screen.getByRole('button', { name: 'billing.actions.refreshCatalog' }));
+    await screen.findByText('CN¥44.00');
+    expect(screen.getByRole('button', { name: issuedLabel })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.invoice.selfService.statuses.REQUESTED' })).toBeNull();
     expect(history).toHaveBeenCalledTimes(2);
   });
 

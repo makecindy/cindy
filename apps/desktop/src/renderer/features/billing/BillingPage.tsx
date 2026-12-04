@@ -133,6 +133,20 @@ function maskedOrderId(orderId: string): string {
   return `${orderId.slice(0, visibleEdgeLength)}****${orderId.slice(-visibleEdgeLength)}`;
 }
 
+function isCurrentTaxInvoice(
+  candidate: BillingTaxInvoice | null | undefined,
+  current: BillingTaxInvoice | null | undefined,
+): candidate is BillingTaxInvoice {
+  // Both timestamps are validated as canonical UTC ISO strings in main.
+  return Boolean(candidate && (!current || candidate.updatedAt >= current.updatedAt));
+}
+
+function mergeTaxInvoice(order: BillingPaymentHistoryRecord, candidate?: BillingTaxInvoice | null) {
+  return isCurrentTaxInvoice(candidate, order.taxInvoice) && candidate !== order.taxInvoice
+    ? { ...order, taxInvoice: candidate }
+    : order;
+}
+
 function decimalParts(value: string): { value: bigint; scale: number } | null {
   const match = /^(0|[1-9]\d{0,14})(?:\.(\d{1,9}))?$/.exec(value.trim());
   if (!match) return null;
@@ -469,20 +483,16 @@ export function BillingSettingsSection({
     try {
       const list = await billingApi.listPaymentHistory(ORDER_HISTORY_LIMIT, cursor);
       if (ordersRequestRef.current !== request) return;
-      const records = invoiceChanges.size === 0 ? list.records : list.records.map((order) => {
-        const updated = invoiceChanges.get(order.recordId);
-        // Billing projects both timestamps as canonical UTC ISO strings.
-        return updated && (!order.taxInvoice || updated.updatedAt >= order.taxInvoice.updatedAt)
-          ? { ...order, taxInvoice: updated }
-          : order;
-      });
-      setOrderHistory({
+      setOrderHistory((current) => ({
         ...list,
-        records,
+        records: list.records.map((order) => {
+          const displayed = current.records.find(({ recordId }) => recordId === order.recordId);
+          return mergeTaxInvoice(mergeTaxInvoice(order, displayed?.taxInvoice), invoiceChanges.get(order.recordId));
+        }),
         ...(invoiceChanges.size > 0 && { taxInvoiceSupported: true }),
         cursor,
         previousCursors,
-      });
+      }));
     } catch {
       if (ordersRequestRef.current === request) setOrdersError(true);
     } finally {
@@ -1363,11 +1373,14 @@ export function BillingSettingsSection({
             loading={loadingOrders}
             error={ordersError}
             onTaxInvoiceChange={(recordId, invoice) => {
-              ordersRequestRef.current.invoiceChanges?.set(recordId, invoice);
+              const pendingChanges = ordersRequestRef.current.invoiceChanges;
+              if (pendingChanges && isCurrentTaxInvoice(invoice, pendingChanges.get(recordId))) {
+                pendingChanges.set(recordId, invoice);
+              }
               setOrderHistory((current) => ({
                 ...current,
                 records: current.records.map((item) =>
-                  item.recordId === recordId ? { ...item, taxInvoice: invoice } : item,
+                  item.recordId === recordId ? mergeTaxInvoice(item, invoice) : item,
                 ),
               }));
             }}
