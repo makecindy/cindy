@@ -2576,6 +2576,8 @@ const serverDeps = {
     && runtime.state !== 'ready'
     && !runtime.unavailable
     && !isAppSessionBoundaryPending()
+    && !accountSwitcher.isBusy()
+    && !loginFlow.isCommitSealed()
     && !invalidation,
   // Why the start failed or was refused (start-failure.ts), the same code as the auth state's
   // `hostUnavailable`. A start refused by a desktop on this profile (coexistence plan A) also says what to do.
