@@ -970,6 +970,7 @@
     "hint": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · C 複製顏色 · Esc 結束",
     "hintWithLast": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · R 上次區域 · C 複製顏色 · Esc 結束",
     "copy": "複製",
+    "composerEntry": "截圖…",
     "cancel": "結束截圖",
     "captureFailed": "無法擷取螢幕",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "問 {{appName}}",
+      "attach": "加入輸入框",
       "translate": "翻譯",
       "explain": "解釋",
       "extract": "擷取文字"
@@ -1739,7 +1741,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "插件引擎"
     },
     "usage": {
       "recordedSpend": "已記錄支出 {{amount}}",
@@ -1811,7 +1814,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "插件引擎"
       },
       "dailyAverage": "日均",
       "paid": "實付",
@@ -4482,6 +4486,7 @@
           "engines": "引擎支援",
           "enginesHint": "相容模式由 Cindy 在本機轉換請求，預設關閉，可依需要開啟。",
           "engineUnsupported": "不支援",
+          "searchModelUnavailable": "此模型需要在 Chat Completions 請求中使用 web_search_options。Cindy 的對話引擎目前無法傳送此參數。",
           "engineNotConfigured": "尚未設定",
           "engineNoFast": "無 Fast",
           "vision": {
@@ -17881,7 +17886,7 @@
         }
       },
       "compact": {
-        "savedTokens": "節省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手動壓縮",
         "auto": "自動壓縮",
         "aria": "對話已壓縮"
@@ -24161,6 +24166,12 @@
     "presetReference": "資料"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "允許傳送檔案到 Slack",
+    "slackAccess": "允許在 {{team}} 工作區傳送檔案。",
+    "slackDm": "指定私訊",
+    "slackChannel": "指定頻道",
+    "slackSendThread": "授權後，會在 {{team}} 工作區的{{target}}討論串中回覆並附上 {{file}}。",
+    "slackSend": "授權後會將 {{file}} 傳送到 {{team}} 工作區的 {{target}}。",
     "title": "授權插件登入",
     "description": "在這台裝置開啟 {{host}}，為執行此任務的插件授權。憑證保存在發起授權的裝置上。"
   },
@@ -25304,6 +25315,10 @@
       "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
+      "invalidKey": "金鑰失效",
+      "temporarilyUnavailable": "暫時無法使用",
+      "billingRecovery": "餘額不足，測試連線成功後恢復",
+      "quotaResetTime": "配額用完，{{time}} 重設",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",

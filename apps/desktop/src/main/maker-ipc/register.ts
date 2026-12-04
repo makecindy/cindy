@@ -404,6 +404,7 @@ import {
   createSelectSameAgentModel,
 } from './sessionRuntimeSelectionLanding.js';
 import { captureModelChoice } from '../product-token-usage/reporting.js';
+import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution.js';
 import { createTurnModelAttribution } from './turnModelAttribution.js';
 import { createUserMessageDurableWrite } from './userMessageDurableWrite.js';
 import { createInterruptedTurnAutoResumeHooks } from './interruptedTurnAutoResumeHooks.js';
@@ -870,7 +871,8 @@ import { companionProfileUiMock } from '../companion-cloud/uiMock.js';
 import type { CompanionCloudActionResult, CompanionCloudFailureCode, CompanionHomeChoices, CompanionMergeResult, CompanionSwitchOptions } from '../../shared/companionCloud.js';
 import { botGroups as localBotGroups } from '../localDb/schema.js';
 import { createBotGroupPlanDecider } from './botGroupPlanDecider.js';
-import { modelDisplayNames, usageModelKey } from '../menubar/collect.js';
+import { modelDisplayNames } from '../menubar/collect.js';
+import { usageModelIdentity } from '../../shared/usageModelLabel.js';
 import { botGroupMembersVisibleRemotely, registerBotGroupRemoteResourceProvider } from './botGroupRemoteResourceProvider.js';
 import { broadcastBotGroupRemoteResourceChanged } from './botGroupRemoteResourceInvalidation.js';
 import { getBotGroupStepNotificationBody, getInputHandoffNotificationBody } from '../sessionNotificationCopy.js';
@@ -1533,6 +1535,7 @@ import { resolveModelDefaultContextWindow } from '../maker-host/catalog-to-descr
 import {
   isModelContextLimitCustomized,
   readModelContextLimit,
+  readModelContextLimits,
   readModelCompactionPct,
   stageProviderModelCompactionClear,
   resolveModelCompactionPct,
@@ -8469,6 +8472,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const piTargets = targets.filter(target => target.agent === 'pi');
       if (piTargets.length) await refreshContextSettings(piTargets);
     }),
+    readModelContextLimits,
     readModelContextLimit: (target) => ({
       limit: readModelContextLimit(target.agent, target.providerId, target.modelId),
       isCustomized: isModelContextLimitCustomized(
@@ -15681,7 +15685,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row || row.status === 'deleted') return null;
       // The model as the model picker names it, else its id; only its reader asks (task cards never show it).
       const providers = options?.model ? await getDesktopProviderService().listProviders({ allowSideEffects: false }).catch(() => []) : [];
-      const model = options?.model ? modelDisplayNames(providers).get(usageModelKey(row.model)) ?? row.model : undefined;
+      const model = options?.model ? modelDisplayNames(providers).get(usageModelIdentity(row.model)) ?? row.model : undefined;
       const runtime = await tryGetOrcaCollabService()?.getSessionRuntime({ targetSessionId: taskId }).catch(() => undefined);
       const phase = runtime?.ok && typeof runtime.runtime.phase === 'string' ? runtime.runtime.phase : 'idle';
       const pr = (await listPrRefs(taskId).catch(() => [])).find(ref => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(ref.url));
@@ -21383,7 +21387,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
     },
     onModelDispatched: recordDispatchedModelHolder = withModelGroupStartSettlement(createTurnModelAttribution({
-      captureModelChoice,
+      captureModelChoice, pluginTokenAttribution,
       maker, getSessionProvider, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
       enqueueDurableWrite, patchMessageAgentMeta, createDbMessage, log,
     })),
@@ -22968,9 +22972,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
         // 协同 Worker 的终态与 error 行按同一次登记结算：换成了不回报这次异常终止，没换成才回报给 Lead。
         const recoveryOwner = activeOwnerScopeKey();
-        hooks = {
-          ...hooks,
-          notHandled: (token) => recoveryOwner === activeOwnerScopeKey() && inputCoordinator.resumeAfterProviderGroupDeclined(
+        const transferRecovery = (token: number) => recoveryOwner === activeOwnerScopeKey() && inputCoordinator.resumeAfterProviderGroupDeclined(
             sessionId, token, signals, (attemptToken) => {
               const detail = providerGroupHeldErrors.takeForRecovery(sessionId, holdId);
               if (detail) autoResumeBookkeeping.stashSuppressedError(sessionId, detail, attemptToken);
@@ -22978,7 +22980,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               if (terminal?.orcaTerminal) autoResumeBookkeeping.stashOrcaSuppressedTerminal(sessionId, terminal.orcaTerminal);
               if (terminal?.groupTerminal) autoResumeBookkeeping.stashBotGroupSuppressedTerminal(sessionId, terminal.groupTerminal);
             },
-          ),
+          );
+        hooks = {
+          ...hooks,
+          notHandled: transferRecovery,
+          ...(modelGroupInputs.get(item.createOpts) === 'enabled' ? { accountsExhausted: transferRecovery } : {}),
           beforeFallback: () => releaseProviderGroupHeld(sessionId, holdId),
           resumed: () => discardProviderGroupHeld(sessionId, holdId),
           // 先等原电脑恢复时进行中行显示「重新连接中 n/5」(收到重启通知时带重启提示)，开始换电脑时改回「正在换一台电脑继续」。

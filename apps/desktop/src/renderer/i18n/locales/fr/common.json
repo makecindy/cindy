@@ -999,6 +999,7 @@
     "hint": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · C : copier la couleur · Échap : quitter",
     "hintWithLast": "Cliquez pour sélectionner une fenêtre ou un élément, ou faites glisser pour sélectionner une zone · Faites défiler pour changer la portée · Espace : sélectionner toute la fenêtre · R : dernière zone · C : copier la couleur · Échap : quitter",
     "copy": "Copier",
+    "composerEntry": "Faire une capture d'écran…",
     "cancel": "Quitter la capture d'écran",
     "captureFailed": "Impossible de capturer l'écran",
     "permission": {
@@ -1037,6 +1038,7 @@
     },
     "ai": {
       "ask": "Demander à {{appName}}",
+      "attach": "Ajouter à la saisie",
       "translate": "Traduire",
       "explain": "Expliquer",
       "extract": "Extraire le texte"
@@ -1795,7 +1797,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Moteur de plugin"
     },
     "usage": {
       "recordedSpend": "Dépenses enregistrées {{amount}}",
@@ -1872,7 +1875,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Moteur de plugin"
       },
       "dailyAverage": "Moy. quotidienne",
       "paid": "Payé",
@@ -4584,6 +4588,7 @@
           "engines": "Prise en charge des moteurs",
           "enginesHint": "Le mode de compatibilité convertit les requêtes localement dans Cindy. Il est désactivé par défaut et peut être activé au besoin.",
           "engineUnsupported": "Non pris en charge",
+          "searchModelUnavailable": "Ce modèle nécessite le paramètre web_search_options de Chat Completions. Les moteurs de conversation de Cindy ne l’envoient pas.",
           "engineNotConfigured": "Non configuré",
           "engineNoFast": "Pas de Fast",
           "vision": {
@@ -18091,7 +18096,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} jetons économisés",
+        "tokensBeforeAfter": "{{before}} → {{after}} jetons",
         "manual": "Compaction manuelle",
         "auto": "Compaction automatique",
         "aria": "Conversation compactée"
@@ -24501,6 +24506,12 @@
     "presetReference": "Référence"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Autoriser l’envoi de fichiers sur Slack",
+    "slackAccess": "Autoriser l’envoi de fichiers dans {{team}}.",
+    "slackDm": "la conversation privée sélectionnée",
+    "slackChannel": "le canal sélectionné",
+    "slackSendThread": "Après autorisation dans {{team}}, {{file}} sera envoyé en réponse dans le fil de discussion. Destination : {{target}}.",
+    "slackSend": "Après autorisation, {{file}} sera envoyé à {{target}} dans {{team}}.",
     "title": "Autoriser la connexion du plugin",
     "description": "Ouvrez {{host}} sur cet appareil pour autoriser le plugin qui exécute cette tâche. Ses identifiants restent sur l'appareil d'origine."
   },
@@ -25680,6 +25691,10 @@
       "effortHint": "Valeur par défaut pour les sources suivant la route ; si un modèle ne prend pas en charge un niveau, il utilise le plus proche compatible.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
+      "invalidKey": "Clé API invalide",
+      "temporarilyUnavailable": "Temporairement indisponible",
+      "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
+      "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",

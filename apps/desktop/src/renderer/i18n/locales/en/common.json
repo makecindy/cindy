@@ -982,6 +982,7 @@
     "hint": "Click to select a window or element, or drag to select an area · Scroll to change scope · Space: select whole window · C: copy color · Esc: exit",
     "hintWithLast": "Click to select a window or element, or drag to select an area · Scroll to change scope · Space: select whole window · R: last area · C: copy color · Esc: exit",
     "copy": "Copy",
+    "composerEntry": "Take a screenshot…",
     "cancel": "Exit Screenshot",
     "captureFailed": "Could not capture the screen",
     "permission": {
@@ -1020,9 +1021,10 @@
     },
     "ai": {
       "ask": "Ask {{appName}}",
+      "attach": "Add to composer",
       "translate": "Translate",
       "explain": "Explain",
-      "extract": "Extract Text"
+      "extract": "Extract text"
     },
     "size": {
       "stroke": {
@@ -1763,7 +1765,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Plugin engine"
     },
     "usage": {
       "recordedSpend": "Recorded spend {{amount}}",
@@ -1840,7 +1843,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin engine"
       },
       "dailyAverage": "Daily avg",
       "paid": "Paid",
@@ -4527,6 +4531,7 @@
           "engines": "Engine support",
           "enginesHint": "Compatibility mode converts requests locally in Cindy. It is off by default and can be enabled when needed.",
           "engineUnsupported": "Not supported",
+          "searchModelUnavailable": "This model requires Chat Completions with web_search_options. Cindy’s chat engines do not send that parameter.",
           "engineNotConfigured": "Not configured",
           "engineNoFast": "No Fast",
           "vision": {
@@ -17958,7 +17963,7 @@
         }
       },
       "compact": {
-        "savedTokens": "saved {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "Manual compact",
         "auto": "Auto compact",
         "aria": "Chat compacted"
@@ -24265,6 +24270,12 @@
     "presetReference": "Reference"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Allow Slack file uploads",
+    "slackAccess": "Allow file uploads in {{team}}.",
+    "slackDm": "the selected DM",
+    "slackChannel": "the selected channel",
+    "slackSendThread": "After authorization in {{team}}, reply to the thread in {{target}} with {{file}}.",
+    "slackSend": "After authorization in {{team}}, send {{file}} to {{target}}.",
     "title": "Authorize Plugin Login",
     "description": "Open {{host}} on this device to authorize the plugin running this task. Its credentials stay on the originating device."
   },
@@ -25415,6 +25426,10 @@
       "effortHint": "Default for sources set to follow the route; if a model does not support a level, it uses the closest supported level.",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
+      "invalidKey": "Invalid API key",
+      "temporarilyUnavailable": "Temporarily unavailable",
+      "billingRecovery": "Insufficient balance. A successful connection test restores allocation.",
+      "quotaResetTime": "Quota exhausted · resets at {{time}}",
       "weightHint": "With “Split by ratio”, a higher value gets more new tasks. 1–1000.",
       "sources": "Sources it can use",
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",

@@ -40,6 +40,7 @@ import {
 } from './mcp-tool-approval-policy.js';
 import type { NodeWorkerProcess } from '../cindy-brain/nodeRuntimeBroker.js';
 import { createAcpProcessTransport } from './acp-transport.js';
+import { registerAgentProcess } from '../process-monitor/codex-process-registry.js';
 import { withPluginEngineAccounts } from '../plugin-engine-accounts/agent.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 
@@ -80,6 +81,10 @@ export interface BuildAcpAgentCoreOpts {
     key: string,
     route: { providerId: string; model?: string },
   ): Promise<PluginHarnessModelProxyHandle>;
+  /** Resolves the localized display name of a plugin engine (used by process monitor). */
+  resolveHarnessDisplayName?(key: string): string | null;
+  /** Optional override for registering locally spawned ACP harness PIDs with the process monitor. */
+  registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
   /** Optional in-task account verification recovery hook (Desktop only). */
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   /** Optional host persistence for ACP context compaction watermarks across cold resume. */
@@ -179,6 +184,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           }
         }
         let proc: NodeWorkerProcess;
+        let transport: ReturnType<typeof createAcpProcessTransport>;
         try {
           const spawnOptions: PluginHarnessSpawnOptions = {
             ...(options?.remoteWorkspace ? { remoteWorkspace: true } : {}),
@@ -196,11 +202,23 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           proc = Object.keys(spawnOptions).length
             ? await opts.spawnHarness(key, spawnOptions)
             : await opts.spawnHarness(key);
+          const pid = proc.pid;
+          if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && !proc.killed) {
+            const info = {
+              pid,
+              sessionId: options?.sessionId ?? null,
+              label: opts.resolveHarnessDisplayName?.(key) ?? null,
+            };
+            const dispose = opts.registerAcpProcess
+              ? opts.registerAcpProcess(info)
+              : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
+            if (dispose) proc.once('exit', dispose);
+          }
+          transport = createAcpProcessTransport(proc, logger);
         } catch (error) {
           if (modelProxy) await modelProxy.close().catch(() => {});
           throw error;
         }
-        const transport = createAcpProcessTransport(proc, logger);
         if (!modelProxy) return transport;
         const activeProxy = modelProxy;
         let proxyClosePromise: Promise<void> | null = null;
@@ -353,6 +371,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
+      resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),
       observeEngineTurn: opts.observeEngineTurn,
     });

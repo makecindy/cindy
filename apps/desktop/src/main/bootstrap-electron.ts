@@ -771,6 +771,7 @@ import { sidebarWindowExpansion } from './sidebarWindowExpansion';
 import { registerSidebarWindowExpansionIpc } from './sidebarWindowExpansionIpc';
 import { registerWindowMaximizedStateIpc } from './windowMaximizedStateIpc';
 import { WindowManualDragController } from './windowManualDrag';
+import { registerWindowManualDragIpc } from './windowManualDragIpc';
 import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './windowsTaskbarNative';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
@@ -1407,6 +1408,7 @@ import {
   getGhostLastActivityAt,
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
+  peekLivePluginHarnessPids,
 } from './cindy-brain/index.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
@@ -2953,7 +2955,7 @@ void reapHistoricalClaudeOrphans().catch((err: unknown) => {
 // 设置(processPriority)为 normal 且无欠恢复进程时,每 tick 零成本(不扫进程表);
 // interval 已 unref,进程退出不被它拖住。所有失败 best-effort,不影响启动。
 try {
-  startAgentProcessPriorityWatcher();
+  startAgentProcessPriorityWatcher({ listAcpHarnessPids: peekLivePluginHarnessPids });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
 }
@@ -6974,7 +6976,7 @@ const registerIpcHandlers = () => {
     }
   });
   // 手动窗口拖拽:no-drag 元素(会话标题文字等,需要同时响应双击)按住移动
-  // 时由 renderer 发起,main 用光标位置驱动窗口跟随;pointerup 后 stop。
+  // 时由 renderer 发起,Windows 交给系统移动循环，其余路径跟随光标直到 stop。
   // 详见 windowManualDrag.ts 头注释。
   let nativeWindowDrag: Awaited<ReturnType<typeof loadWindowsTaskbarNative>> | null = null;
   if (process.platform === 'win32') {
@@ -6989,26 +6991,14 @@ const registerIpcHandlers = () => {
       const native = nativeWindowDrag;
       const handle = win.getNativeWindowHandle?.();
       if (!native || !handle) return null;
+      if (native.startWindowDrag(handle)) return 'system';
       const offset = native.windowDragOffset(handle);
       return () => native.moveWindowAtCursor(handle, offset.x, offset.y);
     } : undefined, (error: unknown) => {
       windowDragLog.warn('Windows native window drag initialization failed; using DIP bounds fallback', error);
     });
 
-  // start / stop 都严格绑定 sender 窗口,解析不到(窗口销毁中)直接忽略,
-  // 不 fallback 主窗:多窗口下副窗的延迟消息若落到主窗上,start 会让主窗
-  // 意外粘附光标并误停他窗的合法拖拽,stop 会误停主窗拖拽。已销毁窗口的
-  // 拖拽由 controller 的 isDestroyed 巡检自停,无需兜底。
-  ipcMain.on('window-drag-move-start', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
-    windowManualDrag.start(win);
-  });
-  ipcMain.on('window-drag-move-stop', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
-    windowManualDrag.stop(win);
-  });
+  registerWindowManualDragIpc(windowManualDrag);
   // 关闭语义按窗口区分:
   //  - 主窗(Windows): 走 win.close() 触发 close handler,由 handler 决定托盘隐藏或退出。
   //  - 主窗(或解析不到 sender 的兜底,Windows 之外): 自定义 X 语义是"退出 app",

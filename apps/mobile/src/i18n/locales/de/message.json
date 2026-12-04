@@ -439,7 +439,7 @@
       "handoffTitleEnglishSource": "Übergabe — die Kontextzusammenfassung für den nächsten Abschnitt dieser Unterhaltung (nicht Teil des Chatverlaufs; nur hier angezeigt)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} Tokens gespart",
+      "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
       "manual": "Manuelle Komprimierung",
       "auto": "Automatische Komprimierung",
       "aria": "Chat komprimiert"

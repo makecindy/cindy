@@ -146,6 +146,11 @@ export interface AcpEndpointConnectOptions {
    * through a single-session loopback proxy (`acp-plugin:<key>@<hostProviderId>`).
    */
   hostModelRoute?: { providerId: string; model?: string };
+  /**
+   * Local Cindy session id for this task (omitted for device-hosted tasks whose session lives on
+   * another computer). Used by the host's process monitor to associate the ACP tree with its title.
+   */
+  sessionId?: string;
 }
 
 /** Host side: starts the endpoint process for one task and adapts it to a line transport. */
@@ -508,6 +513,7 @@ export class AcpAgent extends BaseAgent {
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(accountDir ? { accountDir } : {}),
       ...(hostProviderId ? { hostModelRoute: { providerId: hostProviderId, ...(opts.model ? { model: opts.model } : {}) } } : {}),
+      ...(!hosted && opts.sessionId ? { sessionId: opts.sessionId } : {}),
     };
     // A task hosted for another computer (the same account's or a provider-share guest's) gets the
     // personal instructions that computer sent with the task (`userPrompt` of the remote-agent start

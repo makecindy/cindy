@@ -3,7 +3,33 @@ import { discoveredMagpieSource } from './modelSource.js';
 import {
   pickModelMetadata,
   type DiscoveredModel,
+  type ModelMetadata,
 } from "./modelMetadataLayers.js";
+
+/** Public OpenAI's ID-only catalog omits the endpoint required by these models. */
+export function openAiSpecializedModelDefaults(id: string, baseUrl: string | undefined): ModelMetadata | undefined {
+  if (!baseUrl || !id.startsWith('gpt-')) return undefined;
+  try {
+    const url = new URL(baseUrl);
+    if (url.origin !== 'https://api.openai.com' || url.pathname.replace(/\/+$/, '') !== '/v1'
+        || url.username || url.password || url.search || url.hash) return undefined;
+  } catch {
+    return undefined;
+  }
+  switch (id) {
+    case 'gpt-5-search-api':
+      return { mode: 'web_search', nativeApi: 'openai-completions' };
+    case 'gpt-transcribe':
+      return { mode: 'audio_transcription', nativeApi: 'openai-audio-transcriptions' };
+    case 'gpt-live-transcribe':
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['text'] } };
+    case 'gpt-realtime-translate':
+      // The translation session has its own endpoint and cannot run a voice-agent session.
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['audio', 'text'] } };
+    default:
+      return undefined;
+  }
+}
 
 /** The official Copilot account endpoints share one models discovery contract. */
 export function copilotModelsUrl(value: string): URL | undefined {

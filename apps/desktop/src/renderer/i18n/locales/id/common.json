@@ -982,6 +982,7 @@
     "hint": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · C: salin warna · Esc: keluar",
     "hintWithLast": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · R: area terakhir · C: salin warna · Esc: keluar",
     "copy": "Salin",
+    "composerEntry": "Ambil tangkapan layar…",
     "cancel": "Keluar dari tangkapan layar",
     "captureFailed": "Gagal menangkap layar",
     "permission": {
@@ -1020,6 +1021,7 @@
     },
     "ai": {
       "ask": "Tanya {{appName}}",
+      "attach": "Tambahkan ke penyusun pesan",
       "translate": "Terjemahkan",
       "explain": "Jelaskan",
       "extract": "Ekstrak teks"
@@ -1763,7 +1765,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Mesin plugin"
     },
     "usage": {
       "recordedSpend": "Pengeluaran tercatat {{amount}}",
@@ -1840,7 +1843,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Mesin plugin"
       },
       "dailyAverage": "Rata-rata harian",
       "paid": "Dibayar",
@@ -4524,6 +4528,7 @@
           "engines": "Dukungan engine",
           "enginesHint": "Mode kompatibilitas mengonversi permintaan secara lokal di Cindy, nonaktif secara default, dan bisa diaktifkan bila diperlukan.",
           "engineUnsupported": "Tidak didukung",
+          "searchModelUnavailable": "Model ini memerlukan web_search_options dalam permintaan Chat Completions. Mesin obrolan Cindy tidak mengirim parameter ini.",
           "engineNotConfigured": "Belum dikonfigurasi",
           "engineNoFast": "Tanpa Fast",
           "vision": {
@@ -17955,7 +17960,7 @@
         }
       },
       "compact": {
-        "savedTokens": "Hemat {{tokens}} token",
+        "tokensBeforeAfter": "{{before}} → {{after}} token",
         "manual": "Pemadatan manual",
         "auto": "Pemadatan otomatis",
         "aria": "Obrolan dipadatkan"
@@ -24262,6 +24267,12 @@
     "presetReference": "Referensi"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Izinkan unggahan berkas ke Slack",
+    "slackAccess": "Izinkan unggahan berkas di {{team}}.",
+    "slackDm": "pesan langsung yang dipilih",
+    "slackChannel": "kanal yang dipilih",
+    "slackSendThread": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim sebagai balasan di utas dalam {{target}}.",
+    "slackSend": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim ke {{target}}.",
     "title": "Otorisasi Masuk Plugin",
     "description": "Buka {{host}} di perangkat ini untuk memberi otorisasi pada Plugin yang menjalankan tugas ini. Kredensialnya disimpan di perangkat asalnya."
   },
@@ -25412,6 +25423,10 @@
       "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
+      "invalidKey": "Kunci API tidak valid",
+      "temporarilyUnavailable": "Sementara tidak tersedia",
+      "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
+      "quotaResetTime": "Kuota habis, direset pukul {{time}}",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",

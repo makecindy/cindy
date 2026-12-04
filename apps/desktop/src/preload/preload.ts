@@ -338,6 +338,7 @@ import {
 } from '../shared/secondaryWindow';
 import type {
   SidebarTabReturnedPayload,
+  SidebarTabWindowFocusOptions,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -375,6 +376,7 @@ import { BILLING_INVOKE, type BillingRendererApi } from '../shared/billing';
 import {
   REGION_SCREENSHOT_COMPOSE_CHANNEL,
   type RegionScreenshotComposeRequest,
+  type RegionScreenshotComposeTarget,
 } from '../shared/regionScreenshot';
 import {
   REMOTE_PRECREATED_WORKTREE_LEDGER_CHANNELS,
@@ -2651,7 +2653,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 把页签弹出到独立窗口;已弹出则聚焦。 */
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: { userInitiated?: boolean }): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     /** 页签已在侧边栏关闭:销毁其弹出窗口,不交回。 */
     closeForTab: (tabId: string): Promise<void> =>
@@ -4925,7 +4927,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
 
-  // 全局截图交给新任务: main 入仓后唤醒, MainLayout 挂载与每次唤醒时取走一次。
+  // 全局截图交给主窗口: main 入仓后唤醒, MainLayout 挂载与每次唤醒时取走一次。
+  // start: 输入框「+」菜单发起截图, 完成后添加到该输入框 (只认主窗口)。
   regionScreenshotCompose: {
     onWake: (callback: () => void): (() => void) => {
       const listener = () => callback();
@@ -4934,6 +4937,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     take: (): Promise<RegionScreenshotComposeRequest | null> =>
       ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.TAKE),
+    start: (target: RegionScreenshotComposeTarget): Promise<boolean> =>
+      ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.START, target),
   },
 
   // ── TextLightbox (text-lightbox F4/F5) ──
