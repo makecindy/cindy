@@ -731,7 +731,7 @@ class Builder {
       return name.endsWith(suffix) ? name : `${name}${suffix}`;
     }
     if (source.kind === 'balance') return this.t('balance.short');
-    return source.name;
+    return this.sourceTitle(source);
   }
 
   private who(source: MenubarSourceInput): string {
@@ -754,7 +754,7 @@ class Builder {
   private sourceTitle(source: MenubarSourceInput): string {
     if (source.kind === 'subscription') return this.who(source);
     if (source.kind === 'balance') return this.t(source.quota ? 'balance.quotaName' : 'balance.name');
-    return source.name;
+    return this.maskCustomText(source.name) ?? source.name;
   }
 
   // ── Judgment ──────────────────────────────────────────────────────────────
@@ -1015,6 +1015,7 @@ class Builder {
       cell: (source, models) => this.routedCell(source, models, roomy),
       remaining: (source, models) => this.routedRemaining(source, models),
       shortDuration: (ms) => this.shortDuration(ms),
+      displayName: (name) => this.maskCustomText(name) ?? name,
       providerName: (source) => this.providerLabel(source),
       expiringMeta: (source, models) => this.expiringMeta(source, models),
       flat,
@@ -1044,10 +1045,11 @@ class Builder {
     const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
+      const name = this.sourceTitle(source);
       return {
         ...base,
         emphasized: false,
-        name: source.name,
+        name,
         value: null,
         valueUnit: null,
         valueLabel: label,
@@ -1056,7 +1058,7 @@ class Builder {
         reserve: false,
         when: this.t(source.billing === 'api' ? 'cell.noBalance' : 'cell.unknown'),
         whenLevel: 'normal',
-        accessibilityLabel: this.t(source.billing === 'api' ? 'a11y.payg' : 'a11y.plan', { name: source.name }),
+        accessibilityLabel: this.t(source.billing === 'api' ? 'a11y.payg' : 'a11y.plan', { name }),
       };
     }
     if (source.kind === 'balance') {
@@ -1285,10 +1287,11 @@ class Builder {
   private paygDetail(source: MenubarPaygInput): MenubarDetail {
     const api = source.billing === 'api';
     const hidden = this.isHidden(source);
+    const name = this.sourceTitle(source);
     return {
       id: source.id,
       logoSvg: source.logoSvg,
-      title: source.name,
+      title: name,
       plan: api ? this.t('detail.apiKey') : this.t('detail.subscription'),
       rings: [{ fraction: 0, color: 'ink3' }],
       bigValue: '—',
@@ -1297,7 +1300,7 @@ class Builder {
       bigCompact: false,
       bigCaption: this.t(api ? 'detail.noBalance' : 'detail.unknownRemaining'),
       legend: [],
-      sayPrimary: this.t(api ? 'say.payg' : 'say.plan', { name: source.name }),
+      sayPrimary: this.t(api ? 'say.payg' : 'say.plan', { name }),
       saySecondary: this.t(api ? 'say.paygSub' : 'say.planSub'),
       facts: [
         { label: this.t('fact.billing'), value: this.t(api ? 'fact.perUse' : 'fact.subscription'), sub: this.t('fact.connected') },

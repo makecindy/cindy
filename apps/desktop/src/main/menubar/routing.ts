@@ -175,6 +175,7 @@ export interface MenubarRoutingHost {
   remaining(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): number | null;
   /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
   shortDuration(ms: number): string;
+  displayName(name: string): string;
   /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
   providerName?(source: MenubarSourceInput): string | null;
   /** Title, optional model/pool subtitle and detail pool id for an expiring account leaf. */
@@ -257,7 +258,7 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
   if (routes.length === 0 || host.visible.length === 0) return undefined;
-  const { t } = host;
+  const { t, displayName } = host;
   const nodes: Record<string, MenubarRouteNode> = {};
   const builtById = new Map<string, Built>();
   const keep = (built: Built): Built => {
@@ -469,6 +470,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const mergedBuilt: Built[] = [];
   const routeBuilt: Built[] = [];
   for (const route of routes) {
+    const routeName = displayName(route.name);
     if (route.kind === 'merged') {
       // One tube per connection (a provider on one computer); a local pool's accounts sit below it.
       const byConnection = new Map<string, MenubarRouteMemberInput[]>();
@@ -480,7 +482,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       // A member the panel reads nothing for is left out rather than listed as unreadable: an
       // account signed in on two computers is one source here, and its second member is not missing.
       const connections = [...byConnection.values()].flatMap((members, index) =>
-        memberNode(`${id}/s:${index}`, members, members[0]!.name, members[0]!.logoSvg, { sources: host.visible, listUnread: false, parentName: route.name }) ?? []);
+        memberNode(`${id}/s:${index}`, members, displayName(members[0]!.name), members[0]!.logoSvg, { sources: host.visible, listUnread: false, parentName: routeName }) ?? []);
       if (connections.length === 0) continue;
       if (connections.length === 1 && connections[0]!.node.childIds.length === 0) {
         // One account is all there is to read: it keeps its own tube instead of a merged tube of one.
@@ -499,15 +501,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         const lifted = only.node.childIds.map((childId) => builtById.get(childId)!);
         delete nodes[only.node.id];
         builtById.delete(only.node.id);
-        mergedBuilt.push(group(id, route.name, only.node.cell.logoSvg, lifted, 'routing.accounts'));
+        mergedBuilt.push(group(id, routeName, only.node.cell.logoSvg, lifted, 'routing.accounts'));
       } else {
-        const logo = connections.find((child) => child.node.cell.logoSvg)?.node.cell.logoSvg ?? monogramLogo(route.name);
-        mergedBuilt.push(group(id, route.name, logo, connections, 'routing.sources'));
+        const logo = connections.find((child) => child.node.cell.logoSvg)?.node.cell.logoSvg ?? monogramLogo(routeName);
+        mergedBuilt.push(group(id, routeName, logo, connections, 'routing.sources'));
       }
     } else {
       const id = `r:${route.id}`;
       const rows = route.sources.map((source, index) => {
-        const title = t('routing.modelSource', { model: source.model.name, name: source.name });
+        const title = t('routing.modelSource', { model: source.model.name, name: displayName(source.name) });
         // Every row the user put in the route is listed, readable or not: the route is their own list.
         const built = memberNode(`${id}/c:${index}`, source.members, title, source.logoSvg, { sources: host.routable, listUnread: true })!;
         const resolvedTitle = built.node.childIds.length > 0 ? built.node.title : title;
@@ -522,7 +524,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         };
         return keep({ ...built, node });
       });
-      routeBuilt.push(group(id, route.name, host.routeLogo, rows, 'routing.models'));
+      routeBuilt.push(group(id, routeName, host.routeLogo, rows, 'routing.models'));
     }
   }
 
@@ -554,7 +556,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const first = members[0]!;
     const id = `p:${poolIndex++}`;
     const name = first.kind === 'subscription'
-      ? [first.providerName?.trim() || first.brand, first.device?.name].filter(Boolean).join(' · ')
+      ? [displayName(first.providerName?.trim() || first.brand), first.device?.name].filter(Boolean).join(' · ')
       : '';
     loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source)), 'routing.accounts'));
   }

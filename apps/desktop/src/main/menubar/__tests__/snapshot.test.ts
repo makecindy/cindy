@@ -917,6 +917,41 @@ describe('buildMenubarView routing tree', () => {
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic']);
   });
 
+  it('uses the flat privacy mask in routing titles, unread rows and source details', () => {
+    const providerName = 'provider-team@example.test';
+    const unknownName = 'missing-team@example.test';
+    const routeName = 'daily-driver@example.test';
+    const mergedName = 'combined-team@example.test';
+    const apiName = 'api-team@example.test';
+    const sources: MenubarSourceInput[] = [
+      ...anthropicPool.map((source) => ({ ...source, providerName })),
+      codex('solo', 20),
+      { kind: 'payg', id: 'api-1', providerId: 'api-1', logoSvg: '', name: apiName, billing: 'api' },
+    ];
+    const route: MenubarRouteInput = { kind: 'custom', id: 'daily', name: routeName, sources: [
+      { model: fable, name: providerName, logoSvg: '', members: [member('anthropic', undefined, { name: providerName })] },
+      { model: fable, name: unknownName, logoSvg: '', members: [] },
+      { model: fable, name: apiName, logoSvg: '', members: [member('api-1')] },
+    ] };
+    const merged: MenubarRouteInput = { kind: 'merged', id: 'team', name: mergedName, members: [
+      member('anthropic', undefined, { name: providerName }), member('codex-solo'),
+    ] };
+    const visible = routed(sources, [merged, route], { privacy: false });
+    const masked = routed(sources, [merged, route], { privacy: true });
+    const privateView = JSON.stringify(masked);
+    for (const name of [providerName, unknownName, routeName, mergedName, apiName]) {
+      expect(JSON.stringify(visible)).toContain(name);
+      expect(privateView).not.toContain(name);
+    }
+    expect(masked.routing?.nodes['r:daily/c:0']).toMatchObject({
+      title: 'Fable 5.2 · p•••m@example.test',
+      headlinePrimary: 'Fable 5.2 · p•••m@example.test has 46% left.',
+    });
+    expect(masked.routing?.nodes['m:team/s:0'].title).toBe('p•••m@example.test');
+    expect(masked.details['api-1'].title).toBe('a•••m@example.test');
+    expect(routed(sources, [route], { privacy: true }).routing?.nodes['p:0'].title).toBe('p•••m@example.test');
+  });
+
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
     const engine: MenubarSubscriptionInput = { ...codex('plugin:antigravity', 0), providerId: 'plugin:antigravity', family: 'plugin', brand: 'Antigravity', windows: [
       { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 92, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
