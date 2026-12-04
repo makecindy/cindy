@@ -6,8 +6,12 @@ import { cn } from '@/lib/utils';
 
 interface SendButtonProps {
   disabled: boolean;
-  /** The event lets callers read modifier keys (modifier+click sends the other way). */
-  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+  /**
+   * The event lets callers read modifier keys (modifier+click sends the other way).
+   * Returning `false` reports that the click was not accepted (e.g. a blocked default
+   * delivery mode while an alternate mode keeps the button enabled), skipping launch motion.
+   */
+  onClick: (event: MouseEvent<HTMLButtonElement>) => boolean | void;
   /** When true, renders the streaming Stop variant. */
   isStreaming?: boolean;
   /** Highlighted while voice long-press is hovering over this button as a release target. */
@@ -39,21 +43,48 @@ export function CreateAgentSendIcon() {
  * Covers the settle choreography in globals.css (`.composer-send[data-settling]`): the stop
  * square leaves, the plane glides back after --motion-instant, the button dims after
  * --motion-enter, and the working glow keeps turning while it fades out.
+ * All JS timers scale with the live `--motion-base` CSS token so `settings.motion`
+ * (0..2x) never truncates animations mid-flight.
  */
-const SETTLE_MS = 700;
-/** Full 380ms plane-exit + brief ~55ms breath + Stop-square reel-in choreography in globals.css. */
-const LAUNCH_REEL_MS = 400;
+const DEFAULT_MOTION_BASE_MS = 200;
+const SETTLE_MULTIPLIER = 3.5;
+/** Matches `calc(var(--motion-base) * 1.9)` in globals.css plus a small settle buffer. */
+const LAUNCH_REEL_MULTIPLIER = 1.9;
+const LAUNCH_REEL_BUFFER_MS = 20;
 /** Max extra wait for slow send IPC before falling back to a plane return. */
 const LAUNCH_STREAM_WAIT_MS = 650;
-/** Kinetic plane reel-in from the left rim only when a send genuinely stays non-streaming. */
-const LAUNCH_RETURN_MS = 260;
+/** Matches `calc(var(--motion-base) * 1.25)` in globals.css plus a small settle buffer. */
+const LAUNCH_RETURN_MULTIPLIER = 1.25;
+const LAUNCH_RETURN_BUFFER_MS = 10;
 
-function prefersReducedMotion(): boolean {
-  return (
+function readMotionBaseMs(element?: HTMLElement | null): number {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return DEFAULT_MOTION_BASE_MS;
+  }
+  const target = element ?? document.documentElement;
+  const raw = window.getComputedStyle(target).getPropertyValue('--motion-base').trim();
+  if (!raw) return DEFAULT_MOTION_BASE_MS;
+  const match = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(raw);
+  if (!match) return DEFAULT_MOTION_BASE_MS;
+  const value = Number(match[1]);
+  return match[2] === 's' ? value * 1000 : value;
+}
+
+function isMotionReduced(element?: HTMLElement | null): boolean {
+  if (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+  ) {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.cindyReducedMotion === 'true'
+  ) {
+    return true;
+  }
+  return readMotionBaseMs(element) <= 0;
 }
 
 /**
@@ -77,6 +108,12 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   ref,
 ) {
   const { t } = useTranslation();
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const setButtonRef = (node: HTMLButtonElement | null) => {
+    buttonRef.current = node;
+    if (typeof ref === 'function') ref(node);
+    else if (ref) ref.current = node;
+  };
   const isVoice = action === 'voice' && !isStreaming;
   const currentAction = isStreaming ? 'stop' : action;
   const pressedAction = useRef<typeof currentAction | null>(null);
@@ -86,7 +123,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
   const canLaunch = currentAction === 'send' && !showAlternate;
   // Derived during render so data-settling / data-launch-phase land in the same commit
-  // as isStreaming transitions (no 1-frame glow jump or stale launch after fast turns).
+  // as isStreaming / action transitions (no 1-frame glow jump or stale launch overlap).
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
   const [prevCanLaunch, setPrevCanLaunch] = useState(canLaunch);
   const [settling, setSettling] = useState(false);
@@ -104,7 +141,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       setSettling(false);
       if (launch?.phase === 'return') {
         setLaunch(null);
-      } else if (launch === null && prevCanLaunch && !prefersReducedMotion()) {
+      } else if (launch === null && prevCanLaunch && !isMotionReduced(buttonRef.current)) {
         setLaunch({ phase: 'depart', source: 'stream', startedAt: performance.now() });
       }
     }
@@ -112,29 +149,43 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   if (prevCanLaunch !== canLaunch) {
     setPrevCanLaunch(canLaunch);
   }
+  // Launch choreography is only valid while sending or handing off to streaming Stop;
+  // cancel immediately if the slot switches to voice, save, or an alternate delivery glyph.
+  if (!canLaunch && !isStreaming && launch !== null) {
+    setLaunch(null);
+  }
   useEffect(() => {
     if (!launch) return undefined;
+    const motionBaseMs = readMotionBaseMs(buttonRef.current);
+    const reelMs =
+      motionBaseMs <= 0
+        ? 0
+        : Math.ceil(motionBaseMs * LAUNCH_REEL_MULTIPLIER) + LAUNCH_REEL_BUFFER_MS;
+    const returnMs =
+      motionBaseMs <= 0
+        ? 0
+        : Math.ceil(motionBaseMs * LAUNCH_RETURN_MULTIPLIER) + LAUNCH_RETURN_BUFFER_MS;
     if (launch.phase === 'depart') {
       const elapsed = performance.now() - launch.startedAt;
       if (isStreaming) {
-        const timer = window.setTimeout(
-          () => setLaunch(null),
-          Math.max(0, LAUNCH_REEL_MS - elapsed),
-        );
+        const timer = window.setTimeout(() => setLaunch(null), Math.max(0, reelMs - elapsed));
         return () => window.clearTimeout(timer);
       }
+      const streamWaitMs = Math.max(LAUNCH_STREAM_WAIT_MS, reelMs);
       const timer = window.setTimeout(
         () => setLaunch({ phase: 'return', source: launch.source, startedAt: performance.now() }),
-        Math.max(0, LAUNCH_STREAM_WAIT_MS - elapsed),
+        Math.max(0, streamWaitMs - elapsed),
       );
       return () => window.clearTimeout(timer);
     }
-    const timer = window.setTimeout(() => setLaunch(null), LAUNCH_RETURN_MS);
+    const timer = window.setTimeout(() => setLaunch(null), returnMs);
     return () => window.clearTimeout(timer);
   }, [launch, isStreaming]);
   useEffect(() => {
     if (!settling) return undefined;
-    const timer = window.setTimeout(() => setSettling(false), SETTLE_MS);
+    const motionBaseMs = readMotionBaseMs(buttonRef.current);
+    const settleMs = motionBaseMs <= 0 ? 0 : Math.ceil(motionBaseMs * SETTLE_MULTIPLIER);
+    const timer = window.setTimeout(() => setSettling(false), settleMs);
     return () => window.clearTimeout(timer);
   }, [settling]);
   const iconTransition =
@@ -142,7 +193,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const hiddenIcon = 'scale-[0.55] opacity-0';
   return (
     <button
-      ref={ref}
+      ref={setButtonRef}
       type="button"
       disabled={disabled}
       data-send-action={currentAction}
@@ -180,13 +231,13 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         const initialAction = pressedAction.current;
         pressedAction.current = null;
         if (initialAction !== null && initialAction !== currentAction) return;
-        if (canLaunch && !prefersReducedMotion()) {
+        const accepted = onClick(event);
+        if (accepted !== false && canLaunch && !isMotionReduced(buttonRef.current)) {
           setSettling(false);
           setLaunch(
             (prev) => prev ?? { phase: 'depart', source: 'click', startedAt: performance.now() },
           );
         }
-        onClick(event);
       }}
       className={cn(
         'composer-send relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full',
@@ -254,6 +305,14 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           )}
           <span
             data-send-icon="plane"
+            onAnimationEnd={(event) => {
+              if (
+                launch?.phase === 'return' &&
+                event.animationName === 'composer-send-plane-return'
+              ) {
+                setLaunch(null);
+              }
+            }}
             className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
           >
             {action === 'save' ? (
@@ -275,6 +334,15 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           <span
             // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
             data-send-icon="stop"
+            onAnimationEnd={(event) => {
+              if (
+                launch?.phase === 'depart' &&
+                isStreaming &&
+                event.animationName === 'composer-send-stop-reel-in'
+              ) {
+                setLaunch(null);
+              }
+            }}
             className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
           />
         </span>

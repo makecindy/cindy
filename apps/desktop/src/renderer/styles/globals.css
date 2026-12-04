@@ -867,14 +867,14 @@ html:lang(ko) {
   transform: translate3d(-1px, 0, 0);
   transition:
     opacity var(--motion-fast) var(--motion-ease-out),
-    transform var(--motion-enter) cubic-bezier(0.22, 1, 0.36, 1);
+    transform var(--motion-enter) var(--motion-ease-out);
 }
 .composer-send[data-send-action='send']:not([data-send-alternate='true']):not([data-launch-phase]):not([data-settling='true']):enabled:active
   [data-send-icon='plane'] {
   transform: translate3d(-1.8px, 0, 0) scale(0.95, 1.02);
   transition:
     opacity var(--motion-instant) var(--motion-ease-out),
-    transform var(--motion-instant) cubic-bezier(0.2, 0, 0, 1);
+    transform var(--motion-instant) var(--motion-ease-out);
 }
 /* Resting state off-stage positions for left→right conveyor continuity. */
 .composer-send[data-send-action='stop'] [data-send-icon='plane'] {
@@ -896,15 +896,15 @@ html:lang(ko) {
   opacity: 0;
   transform: translate3d(20px, 0, 0) scaleX(1.08);
   transition:
-    opacity var(--motion-fast) cubic-bezier(0.32, 0, 0.2, 1),
-    transform var(--motion-fast) cubic-bezier(0.32, 0, 0.2, 1);
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
 }
 .composer-send[data-send-action='stop'] [data-send-icon='stop'] {
   opacity: 1;
   transform: translate3d(0, 0, 0) scaleX(1);
   transition:
-    opacity var(--motion-base) cubic-bezier(0.22, 1, 0.36, 1),
-    transform var(--motion-base) cubic-bezier(0.22, 1, 0.36, 1);
+    opacity var(--motion-base) var(--motion-ease-out),
+    transform var(--motion-base) var(--motion-ease-out);
 }
 /* 380ms conveyor relay: plane exits right (0..38%) -> ~55ms crisp breath -> Stop reels in from left (50..100%). */
 .composer-send[data-launch-phase='depart'] [data-send-icon='plane'] {
@@ -920,7 +920,7 @@ html:lang(ko) {
   0% {
     opacity: 1;
     transform: translate3d(-1.8px, 0, 0) scale(0.95, 1.02);
-    animation-timing-function: cubic-bezier(0.34, 0, 0.14, 1);
+    animation-timing-function: var(--motion-ease-move);
   }
   38% {
     opacity: 1;
@@ -936,12 +936,12 @@ html:lang(ko) {
   0% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scaleX(1);
-    animation-timing-function: cubic-bezier(0.36, 0, 0.2, 1);
+    animation-timing-function: var(--motion-ease-move);
   }
   12% {
     opacity: 1;
     transform: translate3d(-1.5px, 0, 0) scale(0.96, 1.015);
-    animation-timing-function: cubic-bezier(0.34, 0, 0.14, 1);
+    animation-timing-function: var(--motion-ease-move);
   }
   42% {
     opacity: 1;
@@ -964,7 +964,7 @@ html:lang(ko) {
   50% {
     opacity: 0;
     transform: translate3d(-20px, 0, 0) scaleX(1.08);
-    animation-timing-function: cubic-bezier(0.18, 1, 0.32, 1);
+    animation-timing-function: var(--motion-ease-out);
   }
   58% {
     opacity: 1;
@@ -972,7 +972,7 @@ html:lang(ko) {
   82% {
     opacity: 1;
     transform: translate3d(1.5px, 0, 0) scaleX(0.96);
-    animation-timing-function: cubic-bezier(0.25, 0.8, 0.35, 1);
+    animation-timing-function: var(--motion-ease-out);
   }
   100% {
     opacity: 1;
@@ -986,7 +986,7 @@ html:lang(ko) {
   0%,
   56% {
     opacity: 0;
-    animation-timing-function: ease-out;
+    animation-timing-function: var(--motion-ease-out);
   }
   100% {
     opacity: 1;
@@ -1029,12 +1029,12 @@ html:lang(ko) {
   6% {
     opacity: 0;
     transform: translate3d(-14px, 0, 0) scaleX(0.35);
-    animation-timing-function: ease-out;
+    animation-timing-function: var(--motion-ease-out);
   }
   24% {
     opacity: 0.56;
     transform: translate3d(0px, 0, 0) scaleX(1.25);
-    animation-timing-function: ease-in;
+    animation-timing-function: var(--motion-ease-in);
   }
   48%,
   100% {
@@ -1047,12 +1047,12 @@ html:lang(ko) {
   12% {
     opacity: 0;
     transform: translate3d(-15px, 0, 0) scaleX(0.35);
-    animation-timing-function: ease-out;
+    animation-timing-function: var(--motion-ease-out);
   }
   30% {
     opacity: 0.4;
     transform: translate3d(-2px, 0, 0) scaleX(1.15);
-    animation-timing-function: ease-in;
+    animation-timing-function: var(--motion-ease-in);
   }
   54%,
   100% {
@@ -1069,7 +1069,7 @@ html:lang(ko) {
   0% {
     opacity: 0;
     transform: translate3d(-20px, 0, 0) scaleX(1.08);
-    animation-timing-function: cubic-bezier(0.18, 1, 0.32, 1);
+    animation-timing-function: var(--motion-ease-out);
   }
   22% {
     opacity: 1;
@@ -1077,7 +1077,7 @@ html:lang(ko) {
   70% {
     opacity: 1;
     transform: translate3d(1.5px, 0, 0) scaleX(0.97);
-    animation-timing-function: ease-out;
+    animation-timing-function: var(--motion-ease-out);
   }
   100% {
     opacity: 1;

@@ -10865,15 +10865,26 @@ export function ChatInput({
                               deliveryChoiceAvailable && alternateSendPreview ? alternateDeliveryMode : null
                             }
                             onClick={(event) => {
-                              if (mainSlotIsStop) handleStop();
-                              else if (mainSlotIsVoice) onStartVoiceConversation?.();
-                              else if (
+                              if (mainSlotIsStop) {
+                                handleStop();
+                                return true;
+                              }
+                              if (mainSlotIsVoice) {
+                                onStartVoiceConversation?.();
+                                return true;
+                              }
+                              if (
                                 deliveryChoiceAvailable &&
                                 modifierSendsAlternate &&
                                 hasComposerModifier(event, window.electronAPI?.platform)
                               ) {
-                                if (!modeBlocked(alternateDeliveryMode)) void handleClickSend(alternateDeliveryMode);
-                              } else if (!sendButtonDisabled) void handleDefaultSend();
+                                if (modeBlocked(alternateDeliveryMode)) return false;
+                                void handleClickSend(alternateDeliveryMode);
+                                return true;
+                              }
+                              if (sendButtonDisabled) return false;
+                              void handleDefaultSend();
+                              return true;
                             }}
                           />
                         </span>
