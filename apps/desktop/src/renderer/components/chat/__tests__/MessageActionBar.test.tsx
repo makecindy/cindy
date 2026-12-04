@@ -343,6 +343,21 @@ describe('MessageActionBar', () => {
   });
 
   // 任务运行中编辑不外显(点编辑不中断任务),只能从 More 菜单进入;停下后按钮回到操作行。
+  // The latest displayed user row can belong to a queue batch without its
+  // own native boundary. The reason is visible and click cannot begin edit.
+  it('disables editing with the queued-turn explanation', () => {
+    const onEdit = vi.fn();
+    render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body"
+      align="right" hovered onEdit={onEdit} editDisabledReason="Rewind the full turn first" />);
+    const edit = screen.getByRole('button', { name: 'chat.messageActionBar.edit' }) as HTMLButtonElement;
+    expect(edit.disabled).toBe(true);
+    expect(edit.getAttribute('aria-description')).toBe('Rewind the full turn first');
+    // DESIGN §14.6: the shared Tip explains it; a native title would show a second tooltip.
+    expect(edit.closest('[title]')).toBeNull();
+    fireEvent.click(edit);
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
   it('moves edit into the More menu while the task is running', () => {
     const onEdit = vi.fn();
     render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align="right" hovered onEdit={onEdit} editInMenu />);

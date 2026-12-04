@@ -1091,8 +1091,7 @@ export function getMaker(): Maker {
 
     // 图片送进模型前的 last-mile resize (省 vision token)。host 注入 logger
     // 让 sharp 失败 / 超时 / LRU 淘汰等告警进项目日志, 而不是默默丢黑洞。
-    // 阈值/缓存策略走 image-resizer.ts 的默认 (1568px / WebP q=85 / ≤500KB
-    // 跳过 / 200MB 全局 LRU / 并发 2 / 5s 超时)。
+    // 预览预算、并发与缓存策略由共享 resizer 管理。
     configureDefaultImageResizer({
       logger: desktopMakerLogger.child('image-resizer'),
     });

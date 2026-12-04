@@ -103,6 +103,7 @@ export const appearanceSettings = defineSettings({
       'settings.appearance.wallpaper.blurHint',
       'settings.appearance.wallpaper.desktopVisibilityLabel',
       'settings.appearance.wallpaper.desktopVisibilityHint',
+      'settings.appearance.wallpaper.desktopVisibilityHintWindows',
       'settings.appearance.wallpaper.desktopBlurLabel',
       'settings.appearance.wallpaper.desktopBlurHint',
       'settings.appearance.wallpaper.desktopBlurSwitchHint',

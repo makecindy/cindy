@@ -210,6 +210,7 @@
     "readError": "No se pudo leer la vista previa de rebobinado. Sincroniza nuevamente y vuelve a intentarlo.",
     "noFilesNote": "No se detectaron cambios en el archivo del proyecto después de este mensaje. Continuar eliminará el chat posterior.",
     "conversationOnlyNote": "Los archivos del proyecto no se pueden restaurar porque no hay ningún punto de guardado de Git disponible. Continuar eliminará el chat después de este mensaje; los archivos no volverán a su estado anterior.",
+    "queuedBatchMessages": "Se retirarán juntos estos mensajes del mismo turno:",
     "gitSafetyDisabledNote": "Los puntos de guardado de seguridad de Git están deshabilitados, por lo que los archivos del proyecto no se pueden restaurar. Habilítalos en la Configuración de tu computadora; continuar eliminará el chat después de este mensaje.",
     "moreFiles": "{{count}} archivos más",
     "stats": "{{count}} archivos · +{{insertions}} / -{{deletions}} líneas",

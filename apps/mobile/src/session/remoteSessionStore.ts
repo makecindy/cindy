@@ -167,6 +167,10 @@ export function resolveSessionWriteDevices(
 
 export interface RemoteSessionRunStatus {
   isRunning: boolean;
+  /** Local display evidence from maker status / list-active.isTurnRunning only.
+   * Activity's running preview also covers enqueue and cold startup. Keep this
+   * separate from the maker-event boundary used to clear stale turn content. */
+  runtimeTurnRunning?: boolean;
   /** Terminal failure remains sticky until the next run, even after read acknowledgement. */
   hasTerminalError?: boolean;
   /** Existing maker:event identity, retained locally for live/history error deduplication. */
@@ -771,6 +775,11 @@ const sessionInteractionSources = new Map<string, string>();
 // may clear an older transient reconnect attempt, but must not erase a newer retry event that
 // arrived after the request started.
 const sessionMakerActivityEpochs = new Map<string, number>();
+// Authoritative turn start/stop transitions (`maker:status`, `done`, terminal
+// `error`, terminal activity). Kept distinct from broad activity/stream pushes
+// so a mid-fetch `session-activity(running)` or `tool_use` does not discard a
+// reconnect snapshot that proves `isTurnRunning: true`.
+const sessionTurnBoundaryEpochs = new Map<string, number>();
 let makerActivityEpoch = 0;
 const sessionMessageSyncMarkers = new Map<string, SessionMessageSyncMarker>();
 /**
@@ -1491,6 +1500,7 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     writeSessionRunStatus(sessionId, EMPTY_SESSION_RUN_STATUS);
     writeMakerTurnRunning(sessionId, false);
     sessionMakerActivityEpochs.delete(sessionId);
+    sessionTurnBoundaryEpochs.delete(sessionId);
   }
 }
 
@@ -1584,6 +1594,7 @@ function removeSessionRuntimeState(sessionId: string): void {
   if (sessionRunning.delete(sessionId)) bumpHomeStatusVersion();
   sessionRunStatus.delete(sessionId);
   sessionMakerActivityEpochs.delete(sessionId);
+  sessionTurnBoundaryEpochs.delete(sessionId);
   sessionMakerTurnRunning.delete(sessionId);
   sessionMessageLifecycle.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
@@ -3790,6 +3801,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
     changed = sessionTaskUpdates.delete(sessionId) || changed;
     changed = sessionParkedTaskUpdates.delete(sessionId) || changed;
     changed = sessionMakerActivityEpochs.delete(sessionId) || changed;
+    changed = sessionTurnBoundaryEpochs.delete(sessionId) || changed;
     changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
     changed = clearStreamingAssistantPointer(sessionId) || changed;
     // The message window survives a soft offline transition, so both pending
@@ -5101,11 +5113,13 @@ export const remoteSessionStore = {
     const streamingChanged = running
       ? false
       : flushAndFinalizeRemoteStreamingMessages(sessionId, boundaryAgentMeta);
+    markSessionTurnBoundary(sessionId);
     const turnBoundaryChanged = writeMakerTurnRunning(sessionId, running);
     const current = readSessionRunStatus(sessionId);
     const next = clearLiveGenerationOnWideRunStart(current, {
       ...current,
       isRunning: running,
+      runtimeTurnRunning: running,
       reconnectAttempt: running ? current.reconnectAttempt : null,
       sideTaskRunning: running ? current.sideTaskRunning : false,
       startedAt: running ? (current.startedAt ?? Date.now()) : null,
@@ -5159,14 +5173,21 @@ export const remoteSessionStore = {
     }
     let changed = false;
     for (const [sessionId, { running, activityPhase, activityAttention }] of snapshotStates) {
+      const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
+        > activityEpochAtFetchStart;
+      const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
+        > activityEpochAtFetchStart;
+      // A snapshot requested before a live turn start/stop must not undo it, and
+      // an older idle snapshot must not roll back newer live activity. Mid-fetch
+      // non-boundary pushes (activity preview, tool_use, text) still allow an
+      // authoritative `isTurnRunning: true` snapshot to restore run evidence.
+      const skipRunStatus = hasNewerTurnBoundary || (!running && hasNewerMakerActivity);
       acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources);
-      if (!running) {
+      if (!running && !skipRunStatus) {
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
       }
       const current = readSessionRunStatus(sessionId);
-      const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
-        > activityEpochAtFetchStart;
       // A fresh host snapshot can repair a missed activity clear while the phone was
       // backgrounded. Old hosts omit these optional fields, so keep their push-only path.
       if (!hasNewerMakerActivity && typeof activityAttention === 'boolean'
@@ -5186,14 +5207,17 @@ export const remoteSessionStore = {
           changed = deleteSessionLiveActivity(sessionId) || changed;
         }
       }
-      const next = clearLiveGenerationOnWideRunStart(current, {
-        ...current,
-        isRunning: running,
-        reconnectAttempt: running && hasNewerMakerActivity ? current.reconnectAttempt : null,
-        sideTaskRunning: running ? current.sideTaskRunning : false,
-        startedAt: running ? (current.startedAt ?? Date.now()) : null,
-      });
-      changed = writeSessionRunStatus(sessionId, next) || changed;
+      if (!skipRunStatus) {
+        const next = clearLiveGenerationOnWideRunStart(current, {
+          ...current,
+          isRunning: running,
+          runtimeTurnRunning: running,
+          reconnectAttempt: running && hasNewerMakerActivity ? current.reconnectAttempt : null,
+          sideTaskRunning: running ? current.sideTaskRunning : false,
+          startedAt: running ? (current.startedAt ?? Date.now()) : null,
+        });
+        changed = writeSessionRunStatus(sessionId, next) || changed;
+      }
     }
     if (completeResponse) {
       for (const sessionId of sessionDeviceIndex.keys()) {
@@ -5747,6 +5771,7 @@ export const remoteSessionStore = {
       }
       // 权威 idle 恢复路径(completed / error 活动推送)同步关闭 maker turn 边界(只关不开):
       // 后台/断连错过终态 maker 事件后,边界会卡在 true、孤儿渲染 gate 常开,stale 得以重放。
+      markSessionTurnBoundary(sessionId);
       changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
       changed = writeMakerTurnRunning(sessionId, false) || changed;
       const current = readSessionRunStatus(sessionId);
@@ -6069,8 +6094,12 @@ export const remoteSessionStore = {
           isRecord(event.agentMeta) ? event.agentMeta : null,
         );
       }
+      if (typeof data?.isRunning === 'boolean') {
+        markSessionTurnBoundary(sessionId);
+      }
       const next: RemoteSessionRunStatus = {
         isRunning,
+        runtimeTurnRunning: typeof data?.isRunning === 'boolean' ? data.isRunning : current.runtimeTurnRunning,
         ...(current.hasTerminalError !== undefined ? { hasTerminalError: current.hasTerminalError } : {}),
         ...(current.terminalError !== undefined ? { terminalError: current.terminalError } : {}),
         reconnectAttempt: null,
@@ -6242,6 +6271,7 @@ export const remoteSessionStore = {
     sessionRuntimeSources.clear();
     sessionInteractionSources.clear();
     sessionMakerActivityEpochs.clear();
+    sessionTurnBoundaryEpochs.clear();
     makerActivityEpoch = 0;
     sessionMessageSyncMarkers.clear();
     pendingRefreshSessions.clear();
@@ -6693,6 +6723,12 @@ function markSessionMakerActivity(sessionId: string): void {
   sessionMakerActivityEpochs.set(sessionId, makerActivityEpoch);
 }
 
+function markSessionTurnBoundary(sessionId: string): void {
+  makerActivityEpoch += 1;
+  sessionMakerActivityEpochs.set(sessionId, makerActivityEpoch);
+  sessionTurnBoundaryEpochs.set(sessionId, makerActivityEpoch);
+}
+
 function parseAttemptPair(
   match: RegExpExecArray | null,
 ): { attempt: number; maxAttempts: number } | null {
@@ -6783,6 +6819,9 @@ function writeMakerTurnRunning(sessionId: string, running: boolean): boolean {
 
 function writeSessionRunStatus(sessionId: string, next: RemoteSessionRunStatus): boolean {
   const current = readSessionRunStatus(sessionId);
+  // All existing terminal/reset paths clear execution evidence together. A later
+  // enqueue preview must not inherit the previous turn's runtime state.
+  if (!next.isRunning && next.runtimeTurnRunning) next = { ...next, runtimeTurnRunning: false };
   if (next.isRunning && !current.isRunning && current.hasTerminalError) {
     next = { ...next, hasTerminalError: false, terminalError: null };
   }

@@ -210,6 +210,7 @@
     "readError": "Não foi possível ler a pré-visualização da reversão. Sincronize e tente novamente.",
     "noFilesNote": "Não foram detetadas alterações nos ficheiros do projeto após esta mensagem. Continuar irá remover a conversa posterior.",
     "conversationOnlyNote": "Não é possível restaurar os ficheiros do projeto porque não existe um ponto de restauro Git disponível. Continuar irá remover a conversa após esta mensagem; os ficheiros não voltarão ao estado anterior.",
+    "queuedBatchMessages": "Estas mensagens do mesmo turno serão retiradas em conjunto:",
     "gitSafetyDisabledNote": "Os pontos de restauro de segurança Git estão desativados, pelo que não é possível restaurar os ficheiros do projeto. Ative-os nas Definições do seu computador; continuar irá remover a conversa após esta mensagem.",
     "moreFiles": "Mais {{count}} ficheiros",
     "stats": "{{count}} ficheiros · +{{insertions}} / -{{deletions}} linhas",

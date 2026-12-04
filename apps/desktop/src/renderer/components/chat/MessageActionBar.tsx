@@ -131,6 +131,7 @@ interface MessageActionBarProps {
   /** When provided, render an Edit (Pencil) button (last user message only).
    *  Click is fire-and-forget — the parent owns the inline edit lifecycle. */
   onEdit?: () => void;
+  editDisabledReason?: string;
   /** Move Edit from the bar into the More menu (the task is running: editing
    *  does not stop it, and the visible button returns once it stops). */
   editInMenu?: boolean;
@@ -189,6 +190,7 @@ export function MessageActionBar({
   reactionAction,
   onDelete,
   onEdit,
+  editDisabledReason,
   editInMenu = false,
   onRewind,
   rewindInFlight = false,
@@ -658,18 +660,20 @@ export function MessageActionBar({
   // Edit (Pencil) button — last user message only. Enters the inline edit
   // state owned by UserMessage; keep it disabled while any message action is
   // in flight so editing cannot race with Fork's history read or a menu action.
-  const editBtn = onEdit && !editInMenu && (
+  const editBtn = (onEdit || editDisabledReason) && !editInMenu && (
     <Tooltip.Root key="edit">
       <Tooltip.Trigger asChild>
+        <span className="inline-flex">
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            onEdit();
+            onEdit?.();
           }}
-          disabled={inFlight}
+          disabled={inFlight || !!editDisabledReason}
           className={actionButtonClass}
           aria-label={t('chat.messageActionBar.edit')}
+          aria-description={editDisabledReason}
         >
           <Pencil
             size={14}
@@ -677,8 +681,9 @@ export function MessageActionBar({
             className={actionIconClass}
           />
         </button>
+        </span>
       </Tooltip.Trigger>
-      <Tooltip.Content>{t('chat.messageActionBar.edit')}</Tooltip.Content>
+      <Tooltip.Content>{editDisabledReason ?? t('chat.messageActionBar.edit')}</Tooltip.Content>
     </Tooltip.Root>
   );
 

@@ -26,6 +26,7 @@ import {
   AGENT_NET_SWITCH_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
+  WOL_WAKE_CHANNEL,
   FILE_PEER_CHANNEL,
   isFilePeerStreamTransfer,
   REMOTE_AGENT_CHANNEL,
@@ -351,6 +352,25 @@ export interface DeviceRemoteSettingsRemoteHandler {
     raw: unknown,
     controllerDeviceId: string,
     assertAccessCurrent: () => void,
+  ): Promise<unknown>;
+}
+
+export interface WolRemoteHandlerContext {
+  controllerPlatform: string | null;
+  isMobileController: boolean;
+  assertAccessCurrent: () => void;
+}
+
+/**
+ * 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环：仅同账号设备可用，
+ * 共享任务访客与供应商分享受邀者在 dispatch 拦截拒绝；原始网卡资料（op: 'profile'）
+ * 仅允许同账号获准桌面/Host 代理拉取，手机仅可获取脱敏摘要（op: 'probe'）。
+ */
+export interface WolRemoteHandler {
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    context?: WolRemoteHandlerContext,
   ): Promise<unknown>;
 }
 
@@ -1021,6 +1041,11 @@ let deviceRemoteSettingsRemoteHandler: DeviceRemoteSettingsRemoteHandler | null 
 
 function setDeviceRemoteSettingsRemoteHandler(handler: DeviceRemoteSettingsRemoteHandler | null): void {
   deviceRemoteSettingsRemoteHandler = handler;
+}
+let wolRemoteHandler: WolRemoteHandler | null = null;
+
+function setWolRemoteHandler(handler: WolRemoteHandler | null): void {
+  wolRemoteHandler = handler;
 }
 
 const cloudPrivateInvokeHandlers = new Map<string, CloudPrivateInvokeHandler>();
@@ -6647,6 +6672,59 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       };
     }
   }
+  if (payload.channel === WOL_WAKE_CHANNEL) {
+    // 仅限同账号设备：严禁向共享任务访客与供应商分享受邀者开放 WOL 信息或唤醒/电源指令。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    const rawRequest = payload.args?.[0];
+    const controllerPlatform = getControllerPlatform(src) ?? null;
+    const isMobileController = isMobilePlatform(controllerPlatform);
+    if (
+      isMobileController
+      && rawRequest
+      && typeof rawRequest === 'object'
+      && (rawRequest as { op?: unknown }).op === 'profile'
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[WOL_PROFILE_FORBIDDEN] Raw Wake-on-LAN network profiles are restricted to trusted desktop/host proxies',
+        },
+      };
+    }
+    const handler = wolRemoteHandler;
+    if (!handler) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[WOL_UNAVAILABLE] wake-on-lan handler not ready yet' } };
+    }
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('[WOL_ACCESS_REVOKED] remote control access revoked');
+      }
+    };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => handler.handle(rawRequest, src, {
+          controllerPlatform,
+          isMobileController,
+          assertAccessCurrent,
+        })),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = /\b(WOL_[A-Z_]+)\b/.exec(message)?.[1] ?? 'WOL_UNAVAILABLE';
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: /^\[WOL_[A-Z_]+\]/.test(message) ? message : `[${code}] wake-on-lan request failed`,
+        },
+      };
+    }
+  }
   if (payload.channel === PLUGIN_OAUTH_CHANNEL) {
     if (payload.args?.length !== 1) return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid OAuth transaction' } };
     try { return { ok: true, result: await requestPluginOauth(src, payload.args[0]) }; }
@@ -7229,6 +7307,7 @@ const __testing = {
     providerShareDenialLoggedAt.clear();
     providerGroupRemoteHandler = null;
     deviceRemoteSettingsRemoteHandler = null;
+    wolRemoteHandler = null;
     cloudPrivateInvokeHandlers.clear();
     completedRemoteInvokeResultBytes = 0;
     inFlightRemoteInvokeResults.clear();
@@ -7372,6 +7451,7 @@ return {
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
   setDeviceRemoteSettingsRemoteHandler,
+  setWolRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,

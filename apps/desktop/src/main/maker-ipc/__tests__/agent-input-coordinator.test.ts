@@ -139,14 +139,21 @@ const mocks = vi.hoisted(() => {
 // Older tests only settle explicit withdrawals and do not exercise dispatch at equality.
 describe('session delivery deadline', () => {
   // #15217 review: both recovery paths copy the accepted input back to the queue.
-  it.each([false, true])('recovers an accepted turn after its deadline (progress=%s)', async progress => {
+  it.each([{ progress: false, batch: false }, { progress: true, batch: false }, { progress: false, batch: true }])
+    ('recovers accepted input after its deadline (%j)', async ({ progress, batch }) => {
     let now = 999;
     const h = createHarness({ now: () => now });
     h.setHasAssistantProgressAfter(async () => progress);
     const sid = 'deadline-recovery';
     await h.coordinator.ensureQueueRestored(sid);
-    h.coordinator.enqueue(sid, makeItem('accepted', 'original', { expiresAtMs: 1000,
-      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'original' } }));
+    if (batch) {
+      h.setRunning(true);
+      for (const key of ['a', 'b']) h.coordinator.enqueue(sid, makeSessionBatchItem(key, { expiresAtMs: 1000 }));
+      finishTurn(h, sid);
+    } else {
+      h.coordinator.enqueue(sid, makeItem('accepted', 'original', { expiresAtMs: 1000,
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'original' } }));
+    }
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     now = 1000;
@@ -156,6 +163,7 @@ describe('session delivery deadline', () => {
     await h.coordinator.retryLastError(sid);
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    if (batch) expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toHaveLength(2);
     expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
   });
 
@@ -194,6 +202,31 @@ describe('session delivery deadline', () => {
     expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('B');
     expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'A' }), { expired: true });
   });
+
+  // #15231 / #15299: a valid head must not pull an expired follower into the native send.
+  // Feed a busy queue with valid/expired/valid rows from the same source; ordinary drain
+  // settles the expired row once, both other rows dispatch in FIFO order. tier: unit.
+  it('skips an expired session batch follower exactly once', async () => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    const sid = 'deadline-batch';
+    await h.coordinator.ensureQueueRestored(sid);
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    for (const key of ['a', 'b', 'c']) h.coordinator.enqueue(sid, makeSessionBatchItem(key,
+      key === 'b' ? { expiresAtMs: 1000 } : {}));
+    now = 1000;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await dispatched.next('a');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a']);
+    finishTurn(h, sid);
+    await dispatched.next('c');
+    expect(h.sendToAgent.mock.calls.map(call => queuedSendClientIds(call[3]))).toEqual([['a'], ['c']]);
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledExactlyOnceWith(sid,
+      expect.objectContaining({ clientId: 'b' }), { expired: true });
+  });
+
 });
 
 describe('task action dispatch authorization', () => {
@@ -2382,6 +2415,16 @@ function makeOrcaBatchItem(clientId: string, text: string, patch: Partial<AgentI
   });
 }
 
+// Real send_to_session receipts (no owner delegation). Every row can have
+// an independent delivery grant, bound below through the production guard.
+function makeSessionBatchItem(clientId: string, patch: Partial<AgentInputQueuedMessage> = {}) {
+  return makeItem(clientId, clientId, {
+    origin: { kind: 'session', senderSessionId: 'sender-task', displayText: clientId },
+    autoReviewUserText: { kind: 'agent-request', request: { plainBody: true, sessionId: 'sender-task', clientId: 'source-input' } },
+    ...patch,
+  });
+}
+
 async function persistQueuedUserMessage(
   sessionId: string,
   sendOpts: Parameters<AgentInputCoordinatorDeps['sendToAgent']>[3],
@@ -2592,6 +2635,7 @@ function createHarness(opts?: {
   claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
+  remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -2763,6 +2807,7 @@ function createHarness(opts?: {
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
     ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
+    ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
       return liveRunningOverride === null ? running : liveRunningOverride;
@@ -8589,7 +8634,7 @@ describe('AgentInputCoordinator send transaction', () => {
   // Phase-one scope, orca-team-architecture 1d: the production drain must
   // retain the original one-turn-per-user-input behavior even for identical
   // settings. Three queued rows distinguish a batch from serial dispatch (unit).
-  it.each([undefined, { kind: 'desktop' } as unknown as AgentInputQueuedMessage['origin'], { kind: 'session', senderSessionId: 'task', displayText: 'body' } as const])('dispatches consecutive non-Orca messages one at a time (%s)', async origin => {
+  it.each([undefined, { kind: 'desktop' } as unknown as AgentInputQueuedMessage['origin']])('dispatches consecutive personal messages one at a time (%s)', async origin => {
     const h = createHarness();
     const sid = 'personal-serial';
     await h.coordinator.ensureQueueRestored(sid);
@@ -8604,6 +8649,112 @@ describe('AgentInputCoordinator send transaction', () => {
       expect(queuedSendClientIds(h.sendToAgent.mock.calls[index]![3])).toEqual([id]);
       expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['one', 'two', 'three'].slice(index + 1));
     }
+  });
+
+  // Authority is per delivery, not per turn (agent-user-parity, queued
+  // taskActionInputGuard). Existing tests check a single guard only.
+  // Minimum: 3 independent grants; rejecting any one must leave a two-row
+  // native send, a transient failure must leave every row retryable (unit).
+  it.each([
+    { id: 'none', stage: 0, failure: 'none' },
+    { id: 'a', stage: 1, failure: 'revoked' },
+    { id: 'b', stage: 1, failure: 'revoked' },
+    { id: 'c', stage: 2, failure: 'revoked' },
+    { id: 'b', stage: 2, failure: 'revoked' },
+    { id: 'b', stage: 1, failure: 'unavailable' },
+    { id: 'b', stage: 2, failure: 'unavailable' },
+    { id: 'b', stage: 1, failure: 'missing' },
+  ] as const)('checks each session grant independently (%j)', async ({ id, stage, failure }) => {
+    const h = createHarness();
+    const sid = 'session-delivery-grants';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const guards = new Map<string, ReturnType<typeof vi.fn>>();
+    const receipts = new Map<string, ReturnType<typeof vi.fn>>();
+    const screened: string[] = [];
+    const vendorInputs: unknown[] = [];
+    h.setScreenUserMessage(async (_session, _text, row) => {
+      screened.push(row.clientId);
+      return { action: 'allow' };
+    });
+    h.onDiscardedQueuedMessage.mockImplementation((_session, item) => { void settleTaskActionInput(item); });
+    h.onDispatchedUserTurn.mockImplementation(async (_session, item) => { await settleTaskActionInput(item); });
+    h.sendToAgent.mockImplementation(async (_session, message, _create, opts) => {
+      await opts[MCP_APP_MESSAGE_GUARD]?.();
+      await persistQueuedUserMessage(sid, opts);
+      await opts[MCP_APP_MESSAGE_GUARD]?.();
+      vendorInputs.push(message);
+      h.setRunning(true);
+      return sendSuccess();
+    });
+    for (const key of ['a', 'b', 'c']) {
+      const row = makeSessionBatchItem(key);
+      const settled = vi.fn(async () => {});
+      const guard = vi.fn(async () => {
+        if (id !== key || guard.mock.calls.length !== stage) return;
+        throw new Error(failure === 'revoked' ? 'TASK_ACTION_AUTHORIZATION_EXPIRED' : 'verification unavailable');
+      });
+      guards.set(key, guard);
+      receipts.set(key, settled);
+      if (id === key && failure === 'missing') row.taskActionRequiresAuthorization = true;
+      else bindTaskActionInput(sid, row, Object.assign(guard, { onSettled: settled }));
+      h.coordinator.enqueue(sid, row);
+    }
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    if (failure === 'unavailable') {
+      await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'a' }));
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['a', 'b', 'c']);
+      expect(vendorInputs).toEqual([]);
+      expect(mocks.createMessage).not.toHaveBeenCalled();
+      expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+      expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+      if (stage === 1) expect(screened).toEqual([]);
+      return;
+    }
+    const expected = ['a', 'b', 'c'].filter(key => key !== id);
+    await vi.waitFor(() => expect(h.onDispatchedUserTurn.mock.calls.map(([, row]) => row.clientId)).toEqual(expected));
+    expect(vendorInputs).toEqual([{ type: 'user', content: `[${expected.length} queued messages, in the order they were sent]\n\n` +
+      expected.map((key, index) => `[Message ${index + 1} of ${expected.length}]\n${key}`).join('\n\n---\n\n') }]);
+    expect(mocks.createMessage.mock.calls.map(([, row]) => (row as { clientId: string }).clientId)).toEqual(expected);
+    for (const key of expected) {
+      expect(guards.get(key)!.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(receipts.get(key)).toHaveBeenCalledOnce();
+    }
+    expect(h.onDiscardedQueuedMessage.mock.calls.map(([, row]) => row.clientId)).toEqual(id === 'none' ? [] : [id]);
+    if (failure === 'revoked') expect(receipts.get(id)).toHaveBeenCalledOnce();
+    if (stage === 1) expect(screened).not.toContain(id);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [], error: null, recovery: null });
+  });
+
+  // Session-source grouping is independent of the Orca rule and must not
+  // group owner delegation or independently routed messages (unit).
+  it.each([
+    { origin: { kind: 'session', senderSessionId: 'other-task', displayText: 'c' } },
+    { origin: { kind: 'session', senderSessionId: 'sender-task', senderBotId: 'other-bot', displayText: 'c' } },
+    { origin: { kind: 'session', senderSessionId: 'sender-task', displayText: 'c', pluginReply: { pluginId: 'plugin' } } },
+    { origin: { kind: 'session', senderSessionId: 'sender-task', displayText: 'c', groupThread: { groupId: 'g', speakerId: 'u' } } },
+    { origin: { kind: 'session', senderSessionId: 'sender-task', displayText: 'c', groupRequest: { groupId: 'g', speakerId: 'u' } } },
+    { autoReviewUserText: { kind: 'agent-request', request: { plainBody: true, sessionId: 'owner-task', clientId: 'owner-input', delegatedText: 'owner request' } } },
+    { origin: undefined },
+    { effort: 'high' },
+    { held: true },
+  ] satisfies Partial<AgentInputQueuedMessage>[])('stops a task-source batch at a route, authority or setting boundary (%j)', async boundary => {
+    const h = createHarness();
+    const sid = 'session-batch-boundary';
+    h.setRunning(true);
+    for (const key of ['a', 'b', 'c']) {
+      const row = makeSessionBatchItem(key, key === 'c' ? boundary : {});
+      bindTaskActionInput(sid, row, async () => {});
+      h.coordinator.enqueue(sid, row);
+    }
+    if (boundary.held) h.coordinator.hold(sid, 'c');
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['c']);
   });
 
   // 新批次契约（orca-team-architecture 1d）；原单条派发用例不能验证同轮筛查、
@@ -8734,6 +8885,54 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(dispatched.keys).toEqual(['copy:a', 'copy:b']);
     expect(h.sendToAgent.mock.calls.slice(1).flatMap(call => queuedSendClientIds(call[3]))).not.toContain('b');
     expect(h.supersedeRetriedUserTurn.mock.calls.map(([, ids]) => ids.supersededUserClientId)).toEqual(['a', 'b']);
+  });
+
+  // #15299: Stop while a guarded follower is writing does not prove acceptance.
+  // Two rows, the second write fails after Stop and the grant is revoked; a new
+  // input must not send the unaccepted recovery copy under waived authorization. tier: unit.
+  it('rechecks a guarded follower whose interrupted row write fails', async () => {
+    const h = createHarness();
+    const sid = 'guarded-follower-write';
+    await h.coordinator.ensureQueueRestored(sid);
+    let current = true;
+    const row = makeSessionBatchItem('b');
+    bindTaskActionInput(sid, row, async () => {
+      if (!current) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    });
+    const writing = deferred<void>();
+    const release = deferred<void>();
+    mocks.createMessage.mockImplementationOnce(async () => ({}));
+    mocks.createMessage.mockImplementationOnce(async () => {
+      writing.resolve();
+      await release.promise;
+      throw new Error('disk full');
+    });
+    const settled = deferred<void>();
+    h.sendToAgent.mockImplementationOnce(async (session, _message, _create, opts) => {
+      try {
+        await opts[MCP_APP_MESSAGE_GUARD]?.();
+        await persistQueuedUserMessage(session, opts);
+        return sendSuccess();
+      } finally { settled.resolve(); }
+    });
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeSessionBatchItem('a'));
+    h.coordinator.enqueue(sid, row);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await writing.promise;
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: false });
+    current = false;
+    release.resolve();
+    await settled.promise;
+    await flush();
+    const dispatched = trackDispatches(h);
+    h.coordinator.enqueue(sid, makeItem('next', 'next'));
+    await vi.waitFor(() => expect(h.sendToAgent.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['next']);
+    await dispatched.next('next');
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid,
+      expect.objectContaining({ retrySourceClientId: 'b' }));
   });
 
   // 测试价值：经真实快照持久化 / ensureQueueRestored / resume 入口。派发前 Stop 后重启：回队的重试副本从队列快照
@@ -9016,6 +9215,52 @@ describe('AgentInputCoordinator send transaction', () => {
     await replayed.promise;
     expect(restored.sendToAgent).toHaveBeenCalledOnce();
     expect(restored.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'one\n\n---\n\ntwo' });
+  });
+
+  // 测试价值：经真实 drain / onTurnEvent / runSessionExecutionAction(retry) 与远端启动恢复入口。整批重试
+  // （#15296）时，控制重试的重放队首可能持有远端启动占位，到期重试时与后续副本同批。授权撤销后
+  // 每个副本都是同一次控制重试的投递，整批都不能再发；撤下队首时须像筛查拦截一样当场释放占位，
+  // 否则队列清空后占位与重试令牌一直残留。修复前：副本照发，且令牌残留。
+  // 最小输入：两行任务来源批次零产出失败，控制重试的重放在远端启动失败；占位到期后在 pre-check 或
+  // 落库前复查（发送返回未派发）撤销授权。tier: unit。
+  it.each(['pre-check', 'before-persistence'] as const)('sends no replay copy and releases the startup lease after a control retry is revoked (%s)', async stage => {
+    let fireLease: (() => void) | undefined;
+    const h = createHarness({ remoteStartupRecovery: {
+      isEligible: async () => true,
+      setTimer: (fn) => { fireLease = fn; return 0 as unknown as ReturnType<typeof setTimeout>; },
+      clearTimer: () => {},
+    } });
+    const sid = 'replay-lease-revoked';
+    h.setHasAssistantProgressAfter(async () => false);
+    const remote = { ...makeItem('x', 'x').createOpts!, agentDeviceId: 'share:s1' };
+    h.setRunning(true);
+    for (const key of ['a', 'b']) h.coordinator.enqueue(sid, makeSessionBatchItem(key, { createOpts: remote }));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(2));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    let current = true;
+    const beforeMutation = async () => { if (!current) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); };
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] remote restarting'));
+    await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation }, {
+      coordinator: h.coordinator, persist: async () => {}, compact: async () => {},
+    });
+    await vi.waitFor(() => expect(h.coordinator.getAutoResumeAttemptToken(sid)).not.toBeNull());
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toHaveLength(2);
+    if (stage === 'pre-check') current = false;
+    else h.sendToAgent.mockImplementationOnce(async (_session, _message, _create, sendOpts) => {
+      current = false;
+      try { await sendOpts[MCP_APP_MESSAGE_GUARD]?.(); } catch { return sessionDispatchFailure('guard revoked'); }
+      return sendSuccess();
+    });
+    fireLease!();
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(stage === 'pre-check' ? 2 : 3);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.coordinator.getAutoResumeAttemptToken(sid)).toBeNull();
   });
 
   it.each(['confirmed-rejection', 'uncertain'] as const)(

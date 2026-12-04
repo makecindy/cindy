@@ -210,6 +210,7 @@
     "readError": "Die Vorschau zum Zurücksetzen konnte nicht gelesen werden. Synchronisiere erneut und versuche es noch einmal.",
     "noFilesNote": "Nach dieser Nachricht wurden keine Änderungen an Projektdateien erkannt. Wenn du fortfährst, wird der spätere Chat entfernt.",
     "conversationOnlyNote": "Projektdateien können nicht wiederhergestellt werden, da kein Git-Sicherungspunkt verfügbar ist. Wenn du fortfährst, wird der Chat nach dieser Nachricht entfernt; die Dateien werden nicht auf ihren früheren Stand zurückgesetzt.",
+    "queuedBatchMessages": "Diese Nachrichten aus demselben Durchlauf werden gemeinsam zurückgenommen:",
     "gitSafetyDisabledNote": "Git-Sicherungspunkte sind deaktiviert, daher können Projektdateien nicht wiederhergestellt werden. Aktiviere sie in den Einstellungen auf deinem Computer. Wenn du fortfährst, wird der Chat nach dieser Nachricht entfernt.",
     "moreFiles": "{{count}} weitere Dateien",
     "stats": "{{count}} Dateien · +{{insertions}} / -{{deletions}} Zeilen",

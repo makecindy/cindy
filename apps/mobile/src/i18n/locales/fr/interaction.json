@@ -210,6 +210,7 @@
     "readError": "Impossible de lire l'aperçu du retour en arrière. Resynchronisez et réessayez.",
     "noFilesNote": "Aucune modification des fichiers du projet n'a été détectée après ce message. Continuer supprimera la conversation qui suit.",
     "conversationOnlyNote": "Les fichiers du projet ne peuvent pas être restaurés, car aucun point de sauvegarde Git n'est disponible. Continuer supprimera la conversation après ce message ; les fichiers ne reviendront pas à leur état antérieur.",
+    "queuedBatchMessages": "Ces messages du même tour seront retirés ensemble :",
     "gitSafetyDisabledNote": "Les points de sauvegarde de sécurité Git sont désactivés : les fichiers du projet ne peuvent donc pas être restaurés. Activez-les dans les Paramètres sur votre ordinateur ; continuer supprimera la conversation après ce message.",
     "moreFiles": "{{count}} autres fichiers",
     "stats": "{{count}} fichiers · +{{insertions}} / -{{deletions}} lignes",
