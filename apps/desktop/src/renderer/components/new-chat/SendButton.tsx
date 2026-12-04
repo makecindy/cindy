@@ -6,13 +6,8 @@ import { cn } from '@/lib/utils';
 
 interface SendButtonProps {
   disabled: boolean;
-  /**
-   * The event lets callers read modifier keys (modifier+click sends the other way).
-   * Returning `false` or a Promise resolving to `false` reports that the click was not
-   * accepted (e.g. blocked delivery, failed folder wait, or aborted dictation), so
-   * SendButton skips the launch choreography.
-   */
-  onClick: (event: MouseEvent<HTMLButtonElement>) => boolean | Promise<boolean | void> | void;
+  /** The event lets callers read modifier keys (modifier+click sends the other way). */
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   /** When true, renders the streaming Stop variant. */
   isStreaming?: boolean;
   /** Highlighted while voice long-press is hovering over this button as a release target. */
@@ -41,22 +36,15 @@ export function CreateAgentSendIcon() {
 }
 
 /**
- * Covers the settle choreography in globals.css (`.composer-send[data-settling]`): the stop
- * square leaves, the plane glides back after --motion-instant, the button dims after
- * --motion-enter, and the working glow keeps turning while it fades out.
- * All JS timers scale with the live `--motion-base` CSS token so `settings.motion`
- * (0..2x) never truncates animations mid-flight.
+ * Covers the launch and settle choreography in globals.css (`.composer-send[data-launch-phase]`
+ * and `.composer-send[data-settling]`): all JS timers scale with the live `--motion-base` CSS
+ * token so `settings.motion` (0..2x) never truncates animations mid-flight.
  */
 const DEFAULT_MOTION_BASE_MS = 200;
 const SETTLE_MULTIPLIER = 3.5;
 /** Matches `calc(var(--motion-base) * 1.9)` in globals.css plus a small settle buffer. */
 const LAUNCH_REEL_MULTIPLIER = 1.9;
 const LAUNCH_REEL_BUFFER_MS = 20;
-/** Max extra wait for slow send IPC before falling back to a plane return. */
-const LAUNCH_STREAM_WAIT_MS = 650;
-/** Matches `calc(var(--motion-base) * 1.25)` in globals.css plus a small settle buffer. */
-const LAUNCH_RETURN_MULTIPLIER = 1.25;
-const LAUNCH_RETURN_BUFFER_MS = 10;
 
 function readMotionBaseMs(element?: HTMLElement | null): number {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
@@ -88,21 +76,13 @@ function isMotionReduced(element?: HTMLElement | null): boolean {
   return readMotionBaseMs(element) <= 0;
 }
 
-function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'then' in value &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
-}
-
 /**
  * Send / Stop button — 30×30 circle (DESIGN.md §14.4「Desktop composer send / stop」).
  *
  * Hover draws the plane slightly back along its tail axis to telegraph spring-loaded readiness;
- * pressing draws it deeper; releasing launches it cleanly out the right rim with a faint
- * horizontal slipstream while the Stop square glides seamlessly into center from the left.
+ * pressing draws it deeper; once a send actually begins streaming (`isStreaming: false → true`),
+ * the plane launches cleanly out the right rim with a faint horizontal slipstream while the
+ * Stop square glides smoothly into center from the left.
  */
 export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(function SendButton(
   {
@@ -132,89 +112,37 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
   const canLaunch = currentAction === 'send' && !showAlternate;
-  const canLaunchRef = useRef(canLaunch);
-  canLaunchRef.current = canLaunch;
-  const isStreamingRef = useRef(isStreaming);
-  isStreamingRef.current = isStreaming;
-  const clickAttemptSeqRef = useRef(0);
-  const pendingClickAttemptRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      pendingClickAttemptRef.current = null;
-    },
-    [],
-  );
   // Derived during render so data-settling / data-launch-phase land in the same commit
-  // as isStreaming / action transitions (no 1-frame glow jump or stale launch overlap).
+  // as isStreaming transitions (no 1-frame glow jump or stale launch after fast turns).
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
   const [prevCanLaunch, setPrevCanLaunch] = useState(canLaunch);
   const [settling, setSettling] = useState(false);
-  const [launch, setLaunch] = useState<{
-    phase: 'depart' | 'return';
-    source: 'click' | 'stream';
-    startedAt: number;
-  } | null>(null);
+  const [launching, setLaunching] = useState(false);
   if (prevStreaming !== isStreaming) {
     setPrevStreaming(isStreaming);
     if (prevStreaming && !isStreaming) {
       setSettling(true);
-      if (launch !== null) setLaunch(null);
+      if (launching) setLaunching(false);
     } else {
       setSettling(false);
-      const hasPendingClick = pendingClickAttemptRef.current !== null;
-      if (hasPendingClick) {
-        pendingClickAttemptRef.current = null;
-      }
-      if (launch?.phase === 'return') {
-        setLaunch(null);
-      } else if (
-        launch === null &&
-        (prevCanLaunch || hasPendingClick) &&
-        !isMotionReduced(buttonRef.current)
-      ) {
-        setLaunch({
-          phase: 'depart',
-          source: hasPendingClick ? 'click' : 'stream',
-          startedAt: performance.now(),
-        });
+      if (prevCanLaunch && !isMotionReduced(buttonRef.current)) {
+        setLaunching(true);
       }
     }
   }
   if (prevCanLaunch !== canLaunch) {
     setPrevCanLaunch(canLaunch);
   }
-  // Launch choreography is only valid while sending or handing off to streaming Stop;
-  // cancel immediately if the slot switches to voice, save, or an alternate delivery glyph.
-  if (!canLaunch && !isStreaming && launch !== null) {
-    setLaunch(null);
-  }
   useEffect(() => {
-    if (!launch) return undefined;
+    if (!launching) return undefined;
     const motionBaseMs = readMotionBaseMs(buttonRef.current);
     const reelMs =
       motionBaseMs <= 0
         ? 0
         : Math.ceil(motionBaseMs * LAUNCH_REEL_MULTIPLIER) + LAUNCH_REEL_BUFFER_MS;
-    const returnMs =
-      motionBaseMs <= 0
-        ? 0
-        : Math.ceil(motionBaseMs * LAUNCH_RETURN_MULTIPLIER) + LAUNCH_RETURN_BUFFER_MS;
-    if (launch.phase === 'depart') {
-      const elapsed = performance.now() - launch.startedAt;
-      if (isStreaming) {
-        const timer = window.setTimeout(() => setLaunch(null), Math.max(0, reelMs - elapsed));
-        return () => window.clearTimeout(timer);
-      }
-      const streamWaitMs = Math.max(LAUNCH_STREAM_WAIT_MS, reelMs);
-      const timer = window.setTimeout(
-        () => setLaunch({ phase: 'return', source: launch.source, startedAt: performance.now() }),
-        Math.max(0, streamWaitMs - elapsed),
-      );
-      return () => window.clearTimeout(timer);
-    }
-    const timer = window.setTimeout(() => setLaunch(null), returnMs);
+    const timer = window.setTimeout(() => setLaunching(false), reelMs);
     return () => window.clearTimeout(timer);
-  }, [launch, isStreaming]);
+  }, [launching]);
   useEffect(() => {
     if (!settling) return undefined;
     const motionBaseMs = readMotionBaseMs(buttonRef.current);
@@ -232,8 +160,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       disabled={disabled}
       data-send-action={currentAction}
       data-companion={companionVoice ? 'true' : undefined}
-      data-launch-phase={launch?.phase}
-      data-launch-source={launch?.source}
+      data-launch-phase={launching ? 'depart' : undefined}
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
@@ -265,50 +192,14 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         const initialAction = pressedAction.current;
         pressedAction.current = null;
         if (initialAction !== null && initialAction !== currentAction) return;
-        const result = onClick(event);
-        if (!canLaunch || isMotionReduced(buttonRef.current)) return;
-        if (isPromiseLike<boolean | void>(result)) {
-          const attempt = ++clickAttemptSeqRef.current;
-          pendingClickAttemptRef.current = attempt;
-          void Promise.resolve(result).then(
-            (accepted) => {
-              if (pendingClickAttemptRef.current !== attempt) return;
-              pendingClickAttemptRef.current = null;
-              if (
-                accepted === false ||
-                !canLaunchRef.current ||
-                isStreamingRef.current ||
-                isMotionReduced(buttonRef.current)
-              ) {
-                return;
-              }
-              setSettling(false);
-              setLaunch(
-                (prev) =>
-                  prev ?? { phase: 'depart', source: 'click', startedAt: performance.now() },
-              );
-            },
-            () => {
-              if (pendingClickAttemptRef.current === attempt) {
-                pendingClickAttemptRef.current = null;
-              }
-            },
-          );
-          return;
-        }
-        if (result !== false) {
-          setSettling(false);
-          setLaunch(
-            (prev) => prev ?? { phase: 'depart', source: 'click', startedAt: performance.now() },
-          );
-        }
+        onClick(event);
       }}
       className={cn(
         'composer-send relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--chat-input-bg)]',
         companionVoice && 'group/composer-action',
         disabled && 'cursor-not-allowed',
-        disabled && !isStreaming && !launch && 'opacity-40',
+        disabled && !isStreaming && 'opacity-40',
       )}
       aria-label={
         ariaLabel ??
@@ -369,14 +260,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           )}
           <span
             data-send-icon="plane"
-            onAnimationEnd={(event) => {
-              if (
-                launch?.phase === 'return' &&
-                event.animationName === 'composer-send-plane-return'
-              ) {
-                setLaunch(null);
-              }
-            }}
             className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
           >
             {action === 'save' ? (
@@ -398,12 +281,8 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           <span
             data-send-icon="stop"
             onAnimationEnd={(event) => {
-              if (
-                launch?.phase === 'depart' &&
-                isStreaming &&
-                event.animationName === 'composer-send-stop-reel-in'
-              ) {
-                setLaunch(null);
+              if (launching && event.animationName === 'composer-send-stop-reel-in') {
+                setLaunching(false);
               }
             }}
             // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame

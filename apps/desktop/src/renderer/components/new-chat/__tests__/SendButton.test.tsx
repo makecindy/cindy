@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe('SendButton launch and settle motion state', () => {
-  it('runs click launch into streaming and clears once the reel finishes', () => {
+  it('launches only when streaming starts from send and clears after the reel duration', () => {
     vi.useFakeTimers();
     mockReducedMotion(false);
     const onClick = vi.fn();
@@ -39,69 +39,44 @@ describe('SendButton launch and settle motion state', () => {
     const { rerender } = render(<SendButton disabled={false} onClick={onClick} />);
     const button = screen.getByRole('button');
 
+    // Click alone never launches optimistically before the turn actually starts streaming.
     fireEvent.pointerDown(button);
     fireEvent.click(button);
-
     expect(onClick).toHaveBeenCalledTimes(1);
-    expect(button.dataset.launchPhase).toBe('depart');
-    expect(button.dataset.launchSource).toBe('click');
-    expect(button.className).not.toContain('opacity-40');
+    expect(button.dataset.launchPhase).toBeUndefined();
 
-    // Draft clears before streaming arrives: button stays full opacity during launch.
-    rerender(<SendButton disabled onClick={onClick} />);
-    expect(button.dataset.launchPhase).toBe('depart');
-    expect(button.className).not.toContain('opacity-40');
-
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
+    // Once the accepted send starts streaming, depart launches and clears after 400ms.
     rerender(<SendButton disabled={false} isStreaming onClick={onClick} />);
     expect(button.dataset.launchPhase).toBe('depart');
-    expect(button.dataset.launchSource).toBe('click');
+    expect(button.className).not.toContain('opacity-40');
 
     act(() => {
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(399);
     });
-    expect(button.dataset.launchPhase).toBeUndefined();
-  });
-
-  it('falls back to plane return when a click send stays non-streaming', () => {
-    vi.useFakeTimers();
-    mockReducedMotion(false);
-
-    const { rerender } = render(<SendButton disabled={false} onClick={vi.fn()} />);
-    const button = screen.getByRole('button');
-
-    fireEvent.click(button);
-    rerender(<SendButton disabled onClick={vi.fn()} />);
     expect(button.dataset.launchPhase).toBe('depart');
 
     act(() => {
-      vi.advanceTimersByTime(650);
-    });
-    expect(button.dataset.launchPhase).toBe('return');
-
-    act(() => {
-      vi.advanceTimersByTime(260);
+      vi.advanceTimersByTime(1);
     });
     expect(button.dataset.launchPhase).toBeUndefined();
-    expect(button.className).toContain('opacity-40');
   });
 
-  it('triggers stream-source launch for Enter-to-send without a button click', () => {
+  it('does not launch when streaming starts from voice, save, or alternate glyph', () => {
     vi.useFakeTimers();
-    mockReducedMotion(false);
 
-    const { rerender } = render(<SendButton disabled={false} onClick={vi.fn()} />);
+    const { rerender } = render(
+      <SendButton disabled={false} companionVoice action="voice" onClick={vi.fn()} />,
+    );
     const button = screen.getByRole('button');
+    rerender(<SendButton disabled={false} companionVoice isStreaming onClick={vi.fn()} />);
+    expect(button.dataset.launchPhase).toBeUndefined();
 
+    rerender(<SendButton disabled={false} action="save" onClick={vi.fn()} />);
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
-    expect(button.dataset.launchPhase).toBe('depart');
-    expect(button.dataset.launchSource).toBe('stream');
+    expect(button.dataset.launchPhase).toBeUndefined();
 
-    act(() => {
-      vi.advanceTimersByTime(400);
-    });
+    rerender(<SendButton disabled={false} action="send" alternateGlyph="queue" onClick={vi.fn()} />);
+    rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     expect(button.dataset.launchPhase).toBeUndefined();
   });
 
@@ -112,8 +87,9 @@ describe('SendButton launch and settle motion state', () => {
     const { rerender } = render(<SendButton disabled={false} onClick={vi.fn()} />);
     const button = screen.getByRole('button');
 
-    fireEvent.click(button);
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
+    expect(button.dataset.launchPhase).toBe('depart');
+
     act(() => {
       vi.advanceTimersByTime(150);
     });
@@ -126,9 +102,10 @@ describe('SendButton launch and settle motion state', () => {
       vi.advanceTimersByTime(700);
     });
     expect(button.dataset.settling).toBeUndefined();
+    expect(button.className).toContain('opacity-40');
   });
 
-  it('clears settling when the user clicks send again during settle', () => {
+  it('clears settling and launches cleanly when a new turn starts during settle', () => {
     vi.useFakeTimers();
     mockReducedMotion(false);
 
@@ -138,165 +115,27 @@ describe('SendButton launch and settle motion state', () => {
     rerender(<SendButton disabled={false} isStreaming={false} onClick={vi.fn()} />);
     expect(button.dataset.settling).toBe('true');
 
-    fireEvent.click(button);
+    rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     expect(button.dataset.settling).toBeUndefined();
     expect(button.dataset.launchPhase).toBe('depart');
   });
 
-  it('skips launch choreography when prefers-reduced-motion is enabled', () => {
+  it('skips launch choreography under OS or Cindy reduced motion', () => {
     mockReducedMotion(true);
-
     const { rerender } = render(<SendButton disabled={false} onClick={vi.fn()} />);
     const button = screen.getByRole('button');
 
-    fireEvent.click(button);
-    expect(button.dataset.launchPhase).toBeUndefined();
-
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     expect(button.dataset.launchPhase).toBeUndefined();
-  });
 
-  it('skips launch choreography when Cindy reduced motion or zero --motion-base is set', () => {
+    mockReducedMotion(false);
     document.documentElement.dataset.cindyReducedMotion = 'true';
-
-    const { rerender } = render(<SendButton disabled={false} onClick={vi.fn()} />);
-    const button = screen.getByRole('button');
-
-    fireEvent.click(button);
-    expect(button.dataset.launchPhase).toBeUndefined();
-
+    rerender(<SendButton disabled={false} isStreaming={false} onClick={vi.fn()} />);
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     expect(button.dataset.launchPhase).toBeUndefined();
   });
 
-  it('does not launch when the send callback rejects the click', () => {
-    vi.useFakeTimers();
-    const onClick = vi.fn(() => false);
-
-    const { rerender } = render(<SendButton disabled={false} isStreaming onClick={onClick} />);
-    const button = screen.getByRole('button');
-
-    rerender(<SendButton disabled={false} isStreaming={false} onClick={onClick} />);
-    expect(button.dataset.settling).toBe('true');
-
-    fireEvent.click(button);
-    expect(onClick).toHaveBeenCalledTimes(1);
-    expect(button.dataset.launchPhase).toBeUndefined();
-    expect(button.dataset.settling).toBe('true');
-  });
-
-  it('awaits async send acceptance and avoids false or double launch during long preflight', async () => {
-    vi.useFakeTimers();
-
-    // Case 1: async preflight (e.g. waitForFolders / dictation refinement) fails -> never launches.
-    let resolveFailed!: (accepted: boolean) => void;
-    const failedSend = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveFailed = resolve;
-        }),
-    );
-    const { rerender } = render(<SendButton disabled={false} onClick={failedSend} />);
-    const button = screen.getByRole('button');
-
-    fireEvent.click(button);
-    expect(button.dataset.launchPhase).toBeUndefined();
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(button.dataset.launchPhase).toBeUndefined();
-    await act(async () => {
-      resolveFailed(false);
-      await Promise.resolve();
-    });
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    // Case 2: long preflight (>650ms) then streaming starts -> launches ONCE with click source,
-    // and resolving the promise afterwards does not trigger a second launch.
-    let resolveStream!: (accepted: boolean) => void;
-    const streamSend = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveStream = resolve;
-        }),
-    );
-    rerender(<SendButton disabled={false} onClick={streamSend} />);
-    fireEvent.click(button);
-    act(() => {
-      vi.advanceTimersByTime(1200);
-    });
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    rerender(<SendButton disabled={false} isStreaming onClick={streamSend} />);
-    expect(button.dataset.launchPhase).toBe('depart');
-    expect(button.dataset.launchSource).toBe('click');
-
-    act(() => {
-      vi.advanceTimersByTime(400);
-    });
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    await act(async () => {
-      resolveStream(true);
-      await Promise.resolve();
-    });
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    // Case 3: async non-streaming send accepted -> launches on resolve, skipped if switched to voice.
-    rerender(<SendButton disabled={false} isStreaming={false} onClick={vi.fn()} />);
-    act(() => {
-      vi.advanceTimersByTime(700);
-    });
-    let resolveNonStream!: (accepted: boolean) => void;
-    const nonStreamSend = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveNonStream = resolve;
-        }),
-    );
-    rerender(<SendButton disabled={false} onClick={nonStreamSend} />);
-    fireEvent.click(button);
-    expect(button.dataset.launchPhase).toBeUndefined();
-    await act(async () => {
-      resolveNonStream(true);
-      await Promise.resolve();
-    });
-    expect(button.dataset.launchPhase).toBe('depart');
-    expect(button.dataset.launchSource).toBe('click');
-  });
-
-  it('cancels in-flight launch immediately when switching to voice, save, or alternate glyph', () => {
-    vi.useFakeTimers();
-
-    const { rerender } = render(
-      <SendButton disabled={false} companionVoice action="send" onClick={vi.fn()} />,
-    );
-    const button = screen.getByRole('button');
-
-    // Sending a non-streaming command (e.g. /plan) clears draft and returns to voice.
-    fireEvent.click(button);
-    expect(button.dataset.launchPhase).toBe('depart');
-    rerender(<SendButton disabled={false} companionVoice action="voice" onClick={vi.fn()} />);
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    // Switching to save mode mid-launch also cancels depart.
-    rerender(<SendButton disabled={false} action="send" onClick={vi.fn()} />);
-    fireEvent.click(button);
-    expect(button.dataset.launchPhase).toBe('depart');
-    rerender(<SendButton disabled={false} action="save" onClick={vi.fn()} />);
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    // Switching to an alternate delivery glyph mid-launch cancels depart.
-    rerender(<SendButton disabled={false} action="send" onClick={vi.fn()} />);
-    fireEvent.click(button);
-    expect(button.dataset.launchPhase).toBe('depart');
-    rerender(
-      <SendButton disabled={false} action="send" alternateGlyph="queue" onClick={vi.fn()} />,
-    );
-    expect(button.dataset.launchPhase).toBeUndefined();
-  });
-
-  it('scales launch and return timers with --motion-base and honors animationend', () => {
+  it('scales launch and settle timers with --motion-base and honors animationend', () => {
     vi.useFakeTimers();
     document.documentElement.style.setProperty('--motion-base', '400ms');
 
@@ -304,7 +143,6 @@ describe('SendButton launch and settle motion state', () => {
     const button = screen.getByRole('button');
 
     // 2x motion scale: depart CSS is 760ms, so 400ms must NOT truncate it.
-    fireEvent.click(button);
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     act(() => {
       vi.advanceTimersByTime(400);
@@ -321,66 +159,26 @@ describe('SendButton launch and settle motion state', () => {
     });
     expect(button.dataset.launchPhase).toBeUndefined();
 
-    // Non-streaming fallback at 2x motion scale waits 780ms, then return stays active past 260ms.
+    // Settle scales to 1400ms at 2x motion scale.
     rerender(<SendButton disabled={false} isStreaming={false} onClick={vi.fn()} />);
-    act(() => {
-      vi.advanceTimersByTime(1400);
-    });
-    fireEvent.click(button);
-    rerender(<SendButton disabled onClick={vi.fn()} />);
     act(() => {
       vi.advanceTimersByTime(700);
     });
-    expect(button.dataset.launchPhase).toBe('depart');
+    expect(button.dataset.settling).toBe('true');
     act(() => {
-      vi.advanceTimersByTime(80);
+      vi.advanceTimersByTime(700);
     });
-    expect(button.dataset.launchPhase).toBe('return');
-    act(() => {
-      vi.advanceTimersByTime(260);
-    });
-    expect(button.dataset.launchPhase).toBe('return');
+    expect(button.dataset.settling).toBeUndefined();
 
-    // Still active at 260ms, clears via scaled timer at 510ms (500ms + 10ms buffer).
-    act(() => {
-      vi.advanceTimersByTime(240);
-    });
-    expect(button.dataset.launchPhase).toBe('return');
-    act(() => {
-      vi.advanceTimersByTime(10);
-    });
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    // animationend clears streaming depart and non-streaming return early when fired.
+    // animationend on composer-send-stop-reel-in clears streaming depart immediately.
     const animEndType = 'AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd';
-    const dispatchAnimEnd = (el: Element, animationName: string) => {
-      const event = new Event(animEndType, { bubbles: true });
-      Object.defineProperty(event, 'animationName', { value: animationName });
-      fireEvent(el, event);
-    };
-
-    rerender(<SendButton disabled={false} onClick={vi.fn()} />);
-    fireEvent.click(button);
     rerender(<SendButton disabled={false} isStreaming onClick={vi.fn()} />);
     expect(button.dataset.launchPhase).toBe('depart');
     const stop = button.querySelector("[data-send-icon='stop']");
     expect(stop).not.toBeNull();
-    dispatchAnimEnd(stop as Element, 'composer-send-stop-reel-in');
-    expect(button.dataset.launchPhase).toBeUndefined();
-
-    rerender(<SendButton disabled={false} isStreaming={false} onClick={vi.fn()} />);
-    act(() => {
-      vi.advanceTimersByTime(1400);
-    });
-    fireEvent.click(button);
-    rerender(<SendButton disabled onClick={vi.fn()} />);
-    act(() => {
-      vi.advanceTimersByTime(780);
-    });
-    expect(button.dataset.launchPhase).toBe('return');
-    const plane = button.querySelector("[data-send-icon='plane']");
-    expect(plane).not.toBeNull();
-    dispatchAnimEnd(plane as Element, 'composer-send-plane-return');
+    const stopEnd = new Event(animEndType, { bubbles: true });
+    Object.defineProperty(stopEnd, 'animationName', { value: 'composer-send-stop-reel-in' });
+    fireEvent(stop as Element, stopEnd);
     expect(button.dataset.launchPhase).toBeUndefined();
   });
 });

@@ -31,18 +31,17 @@ existing actions. Other composers keep their existing behavior.
 button beside it; with nothing to send it keeps the neutral-inverse fill at 40% opacity and fades
 to full over `--motion-fast` when the draft becomes sendable. The circular fill stays at a
 constant diameter on press (no 1px inset retraction): hover draws the paper plane back 1px along
-its horizontal tail axis (`--motion-enter`), and press coils it deeper (`-1.8px`,
-`scale(0.95, 1.02)`, `--motion-instant`). Send → Stop (click or Enter-to-send): a single
-left→right conveyor relay (`1.9 × --motion-base`, 380ms; Enter-to-send adds a brief 12% recoil
-before launch) slingshots the plane out the right rim with two faint horizontal slipstream wakes
-(`.composer-send-wake`), followed after a ~55ms breath (50%) by the 10px square gliding smoothly in
-from the left rim to center (`--motion-ease-out`, no overshoot),
-while the working glow blooms in; if a send stays non-streaming past the 650ms IPC wait, the plane
-glides back in from the left (`1.25 × --motion-base`). When the turn ends or Stop is pressed, the
-square exits right (`--motion-fast`), the plane glides back from the left rim (`1.35 × --motion-base`
-after `0.5 × --motion-instant`, `--motion-ease-out`, no overshoot), the glow keeps turning while it fades
-out, and only then does an empty composer dim back to 40% (delayed by `--motion-enter`). The main
-slot keeps one mounted button for send, stop and call so these transitions can play and focus
+its horizontal tail axis (`--motion-enter`, `--motion-ease-out`), and press coils it deeper
+(`-1.8px`, `scale(0.95, 1.02)`, `--motion-instant`, `--motion-ease-out`). Send → Stop (when an
+accepted send enters streaming via click or Enter): a single left→right conveyor relay
+(`1.9 × --motion-base`, 380ms) slingshots the plane out the right rim (`--motion-ease-move` /
+`--motion-ease-in`) with two faint horizontal slipstream wakes (`.composer-send-wake`), followed
+after a ~55ms breath (50%) by the 10px square gliding smoothly in from the left rim to center
+(`--motion-ease-out`, no overshoot), while the working glow blooms in. When the turn ends or Stop is
+pressed, the square exits right (`--motion-fast`, `--motion-ease-in`), the plane glides back from
+the left rim (`1.35 × --motion-base` after `0.5 × --motion-instant`, `--motion-ease-out`, no
+overshoot), the glow keeps turning while it fades out, and only then does an empty composer dim back
+to 40% (delayed by `--motion-enter`). The main slot keeps one mounted button for send, stop and call so these transitions can play and focus
 survives. A secondary Stop opens from zero width (`--motion-base`) without moving dictation or
 Send. While a dictation long-press hovers Send as its release target, Send scales to 106% with a
 1.5px `--text-secondary` ring. The dictation button records with three `--settings-badge-error`

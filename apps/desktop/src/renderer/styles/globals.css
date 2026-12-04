@@ -891,8 +891,7 @@ html:lang(ko) {
     opacity var(--motion-fast) var(--motion-ease-in),
     transform var(--motion-fast) var(--motion-ease-in);
 }
-.composer-send[data-settling='true'] [data-send-icon='stop'],
-.composer-send[data-launch-phase='return'] [data-send-icon='stop'] {
+.composer-send[data-settling='true'] [data-send-icon='stop'] {
   opacity: 0;
   transform: translate3d(20px, 0, 0) scaleX(1.08);
   transition:
@@ -906,48 +905,31 @@ html:lang(ko) {
     opacity var(--motion-base) var(--motion-ease-out),
     transform var(--motion-base) var(--motion-ease-out);
 }
-/* 380ms conveyor relay: plane exits right (0..38%) -> ~55ms crisp breath -> Stop reels in from left (50..100%). */
+/* 380ms conveyor relay: plane exits right (0..40%) -> ~55ms crisp breath -> Stop reels in from left (50..100%). */
 .composer-send[data-launch-phase='depart'] [data-send-icon='plane'] {
   opacity: 1;
   transition: none;
   will-change: transform, opacity;
-  animation: composer-send-plane-shoot calc(var(--motion-base) * 1.9) 1 forwards;
-}
-.composer-send[data-launch-phase='depart'][data-launch-source='stream'] [data-send-icon='plane'] {
-  animation: composer-send-plane-shoot-key calc(var(--motion-base) * 1.9) 1 forwards;
+  animation: composer-send-plane-shoot calc(var(--motion-base) * 1.9) var(--motion-ease-move) 1
+    forwards;
 }
 @keyframes composer-send-plane-shoot {
-  0% {
-    opacity: 1;
-    transform: translate3d(-1.8px, 0, 0) scale(0.95, 1.02);
-    animation-timing-function: var(--motion-ease-move);
-  }
-  38% {
-    opacity: 1;
-    transform: translate3d(23px, 0, 0) scaleX(1.1);
-  }
-  42%,
-  100% {
-    opacity: 0;
-    transform: translate3d(23px, 0, 0) scaleX(1.1);
-  }
-}
-@keyframes composer-send-plane-shoot-key {
   0% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scaleX(1);
     animation-timing-function: var(--motion-ease-move);
   }
-  12% {
+  10% {
     opacity: 1;
     transform: translate3d(-1.5px, 0, 0) scale(0.96, 1.015);
     animation-timing-function: var(--motion-ease-move);
   }
-  42% {
+  40% {
     opacity: 1;
     transform: translate3d(23px, 0, 0) scaleX(1.1);
+    animation-timing-function: var(--motion-ease-in);
   }
-  46%,
+  44%,
   100% {
     opacity: 0;
     transform: translate3d(23px, 0, 0) scaleX(1.1);
@@ -957,7 +939,8 @@ html:lang(ko) {
 .composer-send[data-launch-phase='depart'] [data-send-icon='stop'] {
   transition: none;
   will-change: transform, opacity;
-  animation: composer-send-stop-reel-in calc(var(--motion-base) * 1.9) 1 forwards;
+  animation: composer-send-stop-reel-in calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1
+    forwards;
 }
 @keyframes composer-send-stop-reel-in {
   0%,
@@ -968,6 +951,7 @@ html:lang(ko) {
   }
   58% {
     opacity: 1;
+    animation-timing-function: var(--motion-ease-out);
   }
   100% {
     opacity: 1;
@@ -975,7 +959,8 @@ html:lang(ko) {
   }
 }
 .composer-send[data-launch-phase='depart'] .composer-send-beam[data-active='true'] {
-  animation: composer-send-beam-bloom calc(var(--motion-base) * 1.9) 1 forwards;
+  animation: composer-send-beam-bloom calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1
+    forwards;
 }
 @keyframes composer-send-beam-bloom {
   0%,
@@ -986,12 +971,6 @@ html:lang(ko) {
   100% {
     opacity: 1;
   }
-}
-.composer-send[data-launch-phase='return']:is([data-send-action='send'], [data-send-action='save'])
-  [data-send-icon='plane'] {
-  transition: none;
-  will-change: transform, opacity;
-  animation: composer-send-plane-return calc(var(--motion-base) * 1.25) 1 forwards;
 }
 /* Crisp horizontal slipstream wakes bridging the departing plane and arriving Stop square. */
 .composer-send-wake {
@@ -1014,10 +993,10 @@ html:lang(ko) {
   will-change: transform, opacity;
 }
 .composer-send[data-launch-phase='depart'] .composer-send-wake--a {
-  animation: composer-send-wake-a calc(var(--motion-base) * 1.9) 1 forwards;
+  animation: composer-send-wake-a calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1 forwards;
 }
 .composer-send[data-launch-phase='depart'] .composer-send-wake--b {
-  animation: composer-send-wake-b calc(var(--motion-base) * 1.9) 1 forwards;
+  animation: composer-send-wake-b calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1 forwards;
 }
 @keyframes composer-send-wake-a {
   0%,
@@ -1057,7 +1036,7 @@ html:lang(ko) {
 }
 .composer-send[data-settling='true']:is([data-send-action='send'], [data-send-action='save'])
   [data-send-icon='plane'] {
-  animation: composer-send-plane-return calc(var(--motion-base) * 1.35)
+  animation: composer-send-plane-return calc(var(--motion-base) * 1.35) var(--motion-ease-out)
     calc(var(--motion-instant) * 0.5) both;
 }
 @keyframes composer-send-plane-return {
@@ -1068,6 +1047,7 @@ html:lang(ko) {
   }
   22% {
     opacity: 1;
+    animation-timing-function: var(--motion-ease-out);
   }
   100% {
     opacity: 1;

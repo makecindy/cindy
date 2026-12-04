@@ -3564,7 +3564,7 @@ export function ChatInput({
   );
 
   const voiceInputBusyRef = useRef(false);
-  const voiceInputStopAndSendPromiseRef = useRef<Promise<unknown> | null>(null);
+  const voiceInputStopAndSendPromiseRef = useRef<Promise<void> | null>(null);
   const onComposerVoiceDetachedRef = useRef(onComposerVoiceDetached);
   onComposerVoiceDetachedRef.current = onComposerVoiceDetached;
 
@@ -3731,9 +3731,9 @@ export function ChatInput({
   voiceDraftTextRef.current = voiceInput.draftText;
   const voiceInputCancelRef = useRef(voiceInput.cancel);
   const voiceInputStopAndSendRef = useRef<
-    (deliveryMode?: MessageDeliveryMode) => void | Promise<unknown>
+    (deliveryMode?: MessageDeliveryMode) => void | Promise<void>
   >(() => {});
-  const composerSubmitRequestSendRef = useRef<(() => void | Promise<unknown>) | null>(null);
+  const composerSubmitRequestSendRef = useRef<(() => void | Promise<void>) | null>(null);
   const voiceInputCanStopAndSendRef = useRef(false);
   const composerCanSubmitRef = useRef(false);
   const handleVoiceInputStartRef = useRef(handleVoiceInputStart);
@@ -5890,7 +5890,7 @@ export function ChatInput({
   // ── Send / Stop wiring ─────────────────────────────────────────────
   const dispatchSendInFlightKeysRef = useRef(new Set<string>());
   const dispatchSendClearedKeysRef = useRef(new Set<string>());
-  const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<unknown>>(
+  const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<void>>(
     () => {},
   );
   const taskReferencesFit = useCallback((text: string) => {
@@ -5899,9 +5899,7 @@ export function ChatInput({
     return false;
   }, [t]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue'): Promise<boolean> => {
-      let accepted = false;
-      const run = async (): Promise<void> => {
+    async (deliveryMode: MessageDeliveryMode = 'queue') => {
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -6758,7 +6756,6 @@ export function ChatInput({
           restoreRemoteComposerAndRelease();
           return;
         }
-        accepted = true;
         if (!sourceSessionId) clearSentComposer();
         releaseRemoteComposerTransition();
         markRecentPluginUsage();
@@ -6771,9 +6768,6 @@ export function ChatInput({
         }
         finishAgentSendDispatch();
       }
-      };
-      await run();
-      return accepted;
     },
     [
       editor,
@@ -6904,39 +6898,40 @@ export function ChatInput({
   acceptPromptRecommendationRef.current = acceptPromptRecommendation;
 
   const handleClickSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue'): Promise<boolean> => {
+    async (deliveryMode: MessageDeliveryMode = 'queue') => {
       if (queueEditActive) {
         await submitQueueEdit();
-        return false;
+        return;
       }
       if (voiceBusyOnCurrentComposer) {
         const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
         if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
-          return false;
+          return;
         if (voiceInputStopAndSendPromiseRef.current) {
           await voiceInputStopAndSendPromiseRef.current;
-          return false;
+          return;
         }
-        const stopAndSend = (async (): Promise<boolean> => {
+        const stopAndSend = (async () => {
           try {
             await handleVoiceInputStop({ waitForRefinement: true });
           } catch {
             // Voice stop failures already surface through the voice input UI.
             // Do not send the pre-existing draft/attachments when transcription
             // failed after the user pressed Send.
-            return false;
+            return;
           }
-          return await dispatchSend(deliveryMode);
+          await dispatchSend(deliveryMode);
         })().finally(() => {
           if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
             voiceInputStopAndSendPromiseRef.current = null;
           }
         });
         voiceInputStopAndSendPromiseRef.current = stopAndSend;
-        return await stopAndSend;
+        await stopAndSend;
+        return;
       }
       acceptPromptRecommendation();
-      return await dispatchSend(deliveryMode);
+      await dispatchSend(deliveryMode);
     },
     [
       acceptPromptRecommendation,
@@ -10759,7 +10754,7 @@ export function ChatInput({
                       onHoldChange={setVoiceButtonHolding}
                       emptyComposer={voiceHintEmpty}
                       onStop={handleVoiceInputPlainStop}
-                      onStopAndSend={() => void handleDefaultSend()}
+                      onStopAndSend={handleDefaultSend}
                       sendTargetRef={sendButtonRef}
                       canReleaseToSend={canReleaseVoiceToSend}
                       releaseToSendActive={voiceReleaseToSendActive}
@@ -10870,24 +10865,15 @@ export function ChatInput({
                               deliveryChoiceAvailable && alternateSendPreview ? alternateDeliveryMode : null
                             }
                             onClick={(event) => {
-                              if (mainSlotIsStop) {
-                                handleStop();
-                                return true;
-                              }
-                              if (mainSlotIsVoice) {
-                                onStartVoiceConversation?.();
-                                return true;
-                              }
-                              if (
+                              if (mainSlotIsStop) handleStop();
+                              else if (mainSlotIsVoice) onStartVoiceConversation?.();
+                              else if (
                                 deliveryChoiceAvailable &&
                                 modifierSendsAlternate &&
                                 hasComposerModifier(event, window.electronAPI?.platform)
                               ) {
-                                if (modeBlocked(alternateDeliveryMode)) return false;
-                                return handleClickSend(alternateDeliveryMode);
-                              }
-                              if (sendButtonDisabled) return false;
-                              return handleDefaultSend();
+                                if (!modeBlocked(alternateDeliveryMode)) void handleClickSend(alternateDeliveryMode);
+                              } else if (!sendButtonDisabled) void handleDefaultSend();
                             }}
                           />
                         </span>
