@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareDirectoryGrantsForBootstrap } from '../makerSendTransaction';
@@ -252,6 +253,13 @@ describe('bootstrap directory-grant wiring', () => {
     const bootstrapStart = registerSource.indexOf('async function bootstrapSession');
     const bootstrapEnd = registerSource.indexOf('\n  // switchFocus', bootstrapStart);
     const bootstrap = registerSource.slice(bootstrapStart, bootstrapEnd);
+    const source = ts.createSourceFile('bootstrapSession.ts', bootstrap, ts.ScriptTarget.Latest, true);
+    const findStart = (node: ts.Node): ts.VariableDeclaration | undefined => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'start') return node;
+      return ts.forEachChild(node, findStart);
+    };
+    const runtimeFactory = findStart(source);
+    const callback = runtimeFactory?.initializer;
 
     // Cross-file permission invariant: private bootstrap must persist narrowed
     // grants before the shared task-prompt creation entry. Neither a changed
@@ -259,12 +267,12 @@ describe('bootstrap directory-grant wiring', () => {
     const prepareGrants = bootstrap.indexOf('await prepareDirectoryGrantsForBootstrap(');
     // Creation is now delegated to the awaited recovery wrapper; narrowing
     // must still finish before its runtime factory is even constructed.
-    const createRuntime = bootstrap.indexOf('return createSessionWithRuntimePlugins(o, creationSignal)');
-    expect(bootstrap).toMatch(/const start = \(\) => \{[^}]*return createSessionWithRuntimePlugins\(o, creationSignal\);\s*\};/);
+    expect(callback && ts.isArrowFunction(callback) && ts.isBlock(callback.body)
+      && callback.body.statements.some(statement => ts.isReturnStatement(statement)
+        && statement.expression?.getText(source) === 'createSessionWithRuntimePlugins(o, creationSignal)')).toBe(true);
     expect(bootstrap).toContain('await withSharedSessionResumeRecovery(o, start,');
     expect(prepareGrants).toBeGreaterThanOrEqual(0);
-    expect(createRuntime).toBeGreaterThanOrEqual(0);
-    expect(prepareGrants).toBeLessThan(createRuntime);
+    expect(prepareGrants).toBeLessThan(runtimeFactory?.getStart(source) ?? -1);
     expect(bootstrap).toContain('if (existing) await persistSessionFields(sessionId, patch);');
     expect(bootstrap).toContain('readPersistedWritableDirs: readSessionWritableDirsFromDb');
   });

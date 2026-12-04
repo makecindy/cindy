@@ -6,7 +6,12 @@ import { CHANNEL_HISTORY_MAX_MESSAGES, CHANNEL_HISTORY_MAX_CHARS, CHANNEL_HISTOR
  * 读写、GC、游标与统计均不得跨命名空间。
  */
 
-import { GROUP_HISTORY_NOTE } from '@cindy/im';
+import {
+  formatSharedBotGroupAuthor,
+  GROUP_HISTORY_NOTE,
+  SHARED_BOT_GROUP_IDENTITY_NOTE,
+  stripTrailingSharedBotSignature,
+} from '@cindy/im';
 import { and, desc, eq, gt, like, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 
 import { getDbClient, tryGetDbClient } from '../../localDb/client/current';
@@ -128,6 +133,7 @@ interface GroupWindowRow {
   threadId: string;
   messageId: string;
   author: string;
+  isBot: number;
   text: string;
   fileNames: string | null;
   hasImageRefs: number;
@@ -489,6 +495,7 @@ async function readRows(args: {
       threadId: hookGroupMessages.threadId,
       messageId: hookGroupMessages.messageId,
       author: hookGroupMessages.author,
+      isBot: hookGroupMessages.isBot,
       text: hookGroupMessages.text,
       fileNames: hookGroupMessages.fileNames,
       hasImageRefs: sql<number>`${hookGroupMessages.imageRefs} is not null`,
@@ -520,6 +527,12 @@ export async function assembleGroupWindowContext(args: {
   reservedMessages?: number;
   /** Host runtimes do not expose the desktop-only group history MCP. */
   historyMediaToolsAvailable?: boolean;
+  /**
+   * 共享官方 Bot 群聊身份标注上下文：提供时会在渲染阶段区分「自己的 Cindy」与
+   * 「其他成员的 Cindy」、剥离 bot 回复末尾的系统署名噪音，并在尾部提示语补齐共享 Bot
+   * 身份说明。个人独立 Bot 省略此项。
+   */
+  sharedBotContext?: { ownerName?: string | null };
   neutralize: (value: string) => string;
   log: Logger;
 }): Promise<GroupContextAssembly> {
@@ -544,8 +557,19 @@ export async function assembleGroupWindowContext(args: {
         if (names.length) fileNote = ` (附件: ${names.join(', ')}；仅历史记录，是否提供文件以本轮实际附件为准)`;
       } catch { fileNote = ' (附件信息不可读)'; }
     }
+    const isBot = row.isBot === 1;
+    const authorLabel = args.sharedBotContext
+      ? formatSharedBotGroupAuthor(row.author, {
+          isBot,
+          currentOwnerName: args.sharedBotContext.ownerName,
+          fallbackText: row.text,
+        })
+      : row.author;
+    const bodyText = args.sharedBotContext && isBot
+      ? stripTrailingSharedBotSignature(row.text)
+      : row.text;
     const imageId = row.hasImageRefs ? ` [图片消息 #${row.messageId}]` : '';
-    return args.neutralize(`[${row.author}] ${formatImHistoryTime(row.sentAt)}${imageId} ${truncateChannelHistory(row.text + fileNote)}`);
+    return args.neutralize(`[${authorLabel}] ${formatImHistoryTime(row.sentAt)}${imageId} ${truncateChannelHistory(bodyText + fileNote)}`);
   };
   const maxChars = CONTEXT_MAX_CHARS - (args.reservedChars ?? 0);
   const maxMessages = CHANNEL_HISTORY_MAX_MESSAGES - (args.reservedMessages ?? 0);
@@ -661,6 +685,7 @@ export async function assembleGroupWindowContext(args: {
       author: row.author,
       sentAt: row.sentAt,
     }));
+  const sharedBotNote = args.sharedBotContext ? SHARED_BOT_GROUP_IDENTITY_NOTE : '';
   const header = cursor > 0 ? '[自你上次请求后群里新增的消息]' : '[群里最近的消息]';
   args.log.info(
     `group context assembled: entries=${lines.length}${truncated ? ' (truncated)' : ''}`,
@@ -668,7 +693,7 @@ export async function assembleGroupWindowContext(args: {
   return {
     prefix: `<group_chat_context>\n${header}\n${lines.join(
       '\n',
-    )}\n</group_chat_context>\n${GROUP_HISTORY_NOTE}${formatImHistoryTimeNote()}${imageLookupNote}\n\n`,
+    )}\n</group_chat_context>\n${GROUP_HISTORY_NOTE}${sharedBotNote}${formatImHistoryTimeNote()}${imageLookupNote}\n\n`,
     messageCount: picked.length,
     attachmentMessageIds: picked.filter((row) => row.fileNames && row.fileNames !== '[]').map((row) => row.messageId),
     messageIds: picked.map(({ messageId }) => messageId),

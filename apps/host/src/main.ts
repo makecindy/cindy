@@ -211,6 +211,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -1255,6 +1256,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    hostVersion: layout.version,
+    catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
+    hasScheduler: hostTools.hasScheduler,
     onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
       eventHub.publish({
@@ -1444,6 +1448,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const gatewayOwner = pluginGateway;
     const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
     agentGraph = createHostAgentGraph({
+      deviceLink: () => deviceLink,
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
@@ -1491,7 +1496,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       getManagedSkills: pluginGateway.managedSkills,
       resolveProviderRoute: createProviderRouteResolver({
         catalog: () => listProviders({ gateway, ownerId }),
-        store: await createCredentialStore({ userDataDir: dataDir }),
+        store: credentials,
         ownerId,
       }),
       binaryPath: claudeBinary,
@@ -1810,6 +1815,7 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
@@ -1891,7 +1897,9 @@ const inputQueue = createInputQueue({
   touchUserSend,
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
+const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
+  agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
   resolvePluginSkillProjection: () => {
     if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
@@ -2022,8 +2030,10 @@ const hostScheduler = createHostScheduler({
       if (agentGraph !== graph) throw new Error('Host account changed');
     };
     assertCurrent();
-    assertProviderExecutionSupported(options.id ?? '', options.providerId);
-    await runtimeSelection.admitLocalRoute(options);
+    if (!options.agentDeviceId) {
+      assertProviderExecutionSupported(options.id ?? '', options.providerId);
+      await runtimeSelection.admitLocalRoute(options);
+    }
     assertCurrent();
     const session = await (taskRuntimePlugins
       ? taskRuntimePlugins.createSessionWithRuntimePlugins({ ...options }, signal)
@@ -2090,6 +2100,7 @@ const enqueueUserInput = createUserInputEnqueue({
 // pending-switch registry (one for the Host process, as the desktop's), the desktop's set-model and
 // engine switch, and the send transaction's landing.
 const runtimeSelection = createHostRuntimeSelection({
+  agentLocation: scheduleAgentLocation,
   getMaker: () => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.maker;
@@ -2510,8 +2521,7 @@ const serverDeps = {
       isBusyForArchive: isHostTaskBusyForArchive,
       restoreTaskToActive: taskRestore.restoreTaskToActive,
       publish: event => eventHub.publish(event),
-      setModel: (sessionId, model, providerId, revision, selection) =>
-        runtimeSelection.setModel(sessionId, model, providerId, revision, selection),
+      setModel: (...args) => runtimeSelection.setModel(...args),
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),
@@ -3510,6 +3520,7 @@ function startDeviceLink(): void {
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
     schedules: hostScheduler.operations,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
     readMachineStatus: () => readHostMachineStatus(() =>
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
@@ -3518,12 +3529,15 @@ function startDeviceLink(): void {
     isBusyForProjectArchive: isHostTaskBusyForArchive,
     sessionInTurn: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
       || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
-    closeRuntimeSession: id => {
+    closeRuntimeSession: (id, rawOpts) => {
       const owner = activeOwnerScopeKey();
+      const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null
+        && (rawOpts as { onlyIfIdle?: unknown }).onlyIfIdle === true;
       return withSendToSessionLock(id, async () => {
         const held = inputQueue.profileHoldReason();
         if (held) throw holdError(held);
         if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('[NOT_FOUND] Host account changed');
+        if (onlyIfIdle && isHostTaskBusyForArchive(id)) return;
         await agentGraph?.maker.closeSession(id);
         interactions.detach(id, 'session_closed');
       });
@@ -3636,7 +3650,10 @@ server.listen(PORT, '127.0.0.1', () => {
         // A newly signed-in preview has credentials but no database yet. Resolve
         // the authenticated membership before creating its first owner database;
         // never invent an owner or copy the running desktop's account files.
-        const state = await readAdoptedSessionState({ userDataDir: resolveHostDataDir() });
+        const state = await readAdoptedSessionState({
+          userDataDir: resolveHostDataDir(),
+          keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+        });
         account = { authenticated: false, realm: state.realm };
         if (state.authenticated) initialUser = await resolveAccountUser();
         if (!initialUser) {

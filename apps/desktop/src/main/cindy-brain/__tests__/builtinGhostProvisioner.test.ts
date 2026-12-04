@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createTrustedBundledIdMatcher,
   fingerprintDirContent,
   isTrustedBuiltinSeedSource,
   PROVISIONING_STATE_FILE,
@@ -1210,5 +1211,125 @@ describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
     expect(beforeRemove).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(storeDir, 'ghost.json'))).toBe(true);
     expect(readSeeded(repoRoot)).toContain('builtin-test');
+  });
+});
+
+/* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：打包态随包种子目录预计算，开发态保持实时与单次扫描去重）
+ * - 生产入口与可观察结果：createTrustedBundledIdMatcher 在打包模式与开发模式下的 isTrusted() 与 createScanMatcher()
+ *   返回值及真实文件系统扫描次数（readdirSync / lstatSync）。
+ * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §3（随包 id 边界不扩大，非打包开发/测试环境及时感知种子变化）。
+ * - 现有覆盖缺口：此前无 createTrustedBundledIdMatcher 边界测试，打包复用与开发现扫行为未覆盖。
+ * - 最小失败输入：同一 seed root 连续查询多次（打包态 0 次重扫），随后切换 roots、模拟首次 EBUSY 或在开发态增删种子目录。
+ * - tier：unit（临时目录，毫秒级）。
+ * - 实测耗时：~2.6s（整个 builtinGhostProvisioner.test.ts 墙钟，本 describe < 50ms）。
+ */
+describe('createTrustedBundledIdMatcher', () => {
+  it('caches the seed id set per root list in packaged mode, keeps scan matcher lazy, and refreshes when roots change', async () => {
+    const rootA = path.join(await makeTempDir(), 'seeds-a');
+    const rootB = path.join(await makeTempDir(), 'seeds-b');
+    await writeMinimalSeed(rootA, 'seed-alpha');
+    await writeMinimalSeed(rootB, 'seed-beta');
+
+    let roots = [rootA];
+    const matcher = createTrustedBundledIdMatcher({
+      getSeedRootDirs: () => roots,
+      isPackaged: () => true,
+    });
+
+    // 打包态 createScanMatcher 保持惰性：无 root 插件时不触发任何目录扫描。
+    const lazyReaddirSpy = vi.spyOn(fs, 'readdirSync');
+    const lazyLstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      matcher.createScanMatcher();
+      expect(lazyReaddirSpy).not.toHaveBeenCalled();
+      expect(lazyLstatSpy).not.toHaveBeenCalled();
+    } finally {
+      lazyReaddirSpy.mockRestore();
+      lazyLstatSpy.mockRestore();
+    }
+
+    expect(matcher.isTrusted('seed-alpha')).toBe(true);
+    expect(matcher.isTrusted('seed-beta')).toBe(false);
+    expect(matcher.isTrusted('../escape')).toBe(false);
+
+    const readdirSpy = vi.spyOn(fs, 'readdirSync');
+    const lstatSpy = vi.spyOn(fs, 'lstatSync');
+    try {
+      const scanMatcher = matcher.createScanMatcher();
+      for (let index = 0; index < 10; index += 1) {
+        expect(matcher.isTrusted('seed-alpha')).toBe(true);
+        expect(matcher.isTrusted('unknown-id')).toBe(false);
+        expect(scanMatcher('seed-alpha')).toBe(true);
+      }
+      expect(readdirSpy).not.toHaveBeenCalled();
+      expect(lstatSpy).not.toHaveBeenCalled();
+
+      // 种子根目录列表变化时立即按新根集合重算。
+      roots = [rootB];
+      expect(matcher.isTrusted('seed-alpha')).toBe(false);
+      expect(matcher.isTrusted('seed-beta')).toBe(true);
+      expect(readdirSpy).toHaveBeenCalled();
+    } finally {
+      readdirSpy.mockRestore();
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it('does not permanently cache a partial seed set when packaged scan hits a transient non-ENOENT I/O error', async () => {
+    const seedRoot = path.join(await makeTempDir(), 'packaged-transient');
+    await writeMinimalSeed(seedRoot, 'seed-alpha');
+    const matcher = createTrustedBundledIdMatcher({
+      getSeedRootDirs: () => [seedRoot],
+      isPackaged: () => true,
+    });
+
+    const origReaddir = fs.readdirSync.bind(fs);
+    let failOnce = true;
+    const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike, opts?: unknown) => {
+      if (failOnce && path.resolve(String(target)) === path.resolve(seedRoot)) {
+        failOnce = false;
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      }
+      return (origReaddir as (...a: unknown[]) => unknown)(target, opts);
+    }) as never);
+    try {
+      expect(matcher.isTrusted('seed-alpha')).toBe(false);
+      expect(matcher.isTrusted('seed-alpha')).toBe(true);
+      readdirSpy.mockClear();
+      expect(matcher.isTrusted('seed-alpha')).toBe(true);
+      expect(readdirSpy).not.toHaveBeenCalled();
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('reads live disk changes in dev mode while deduplicating within one scan matcher', async () => {
+    const seedRoot = path.join(await makeTempDir(), 'dev-seeds');
+    await writeMinimalSeed(seedRoot, 'seed-one');
+    const matcher = createTrustedBundledIdMatcher({
+      getSeedRootDirs: () => [seedRoot],
+      isPackaged: () => false,
+    });
+
+    expect(matcher.isTrusted('seed-one')).toBe(true);
+    expect(matcher.isTrusted('seed-two')).toBe(false);
+
+    // 开发态新增/删除种子目录对下一次 isTrusted 立即生效。
+    await writeMinimalSeed(seedRoot, 'seed-two');
+    expect(matcher.isTrusted('seed-two')).toBe(true);
+    await fs.promises.rm(path.join(seedRoot, 'seed-one'), { recursive: true, force: true });
+    expect(matcher.isTrusted('seed-one')).toBe(false);
+
+    // 单次扫描 matcher 在同一轮扫描中只扫一次种子目录。
+    const readdirSpy = vi.spyOn(fs, 'readdirSync');
+    try {
+      const scanMatcher = matcher.createScanMatcher();
+      expect(scanMatcher('seed-two')).toBe(true);
+      expect(scanMatcher('seed-one')).toBe(false);
+      expect(scanMatcher('seed-three')).toBe(false);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 });

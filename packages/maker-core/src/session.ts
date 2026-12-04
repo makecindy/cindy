@@ -230,6 +230,8 @@ export interface SessionOptions {
   logger: Logger;
   /** Runtime permission mode used to create/resume the underlying handle. */
   permissionMode?: PermissionMode;
+  /** True when this runtime opened by resuming/loading an existing native session ID. */
+  resumedFromNativeSession?: boolean;
   /**
    * 远端 SSH 主机的 alias (来自 `@cindy/maker-remote-ssh` ConnectionPool)。
    * 非空 → 这个 session 实际跑在远端机器上, workDir 是远端机器上的路径。
@@ -584,6 +586,8 @@ export class Session {
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */
   readonly agentDeviceId: string | null;
+  /** 见 SessionOptions.resumedFromNativeSession。 */
+  readonly resumedFromNativeSession: boolean;
 
   private readonly handle: AgentSessionHandle;
   private readonly logger: Logger;
@@ -770,6 +774,7 @@ export class Session {
     this.initialCapabilities = opts.capabilities;
     this.remoteHostId = opts.remoteHostId ?? null;
     this.agentDeviceId = opts.agentDeviceId ?? null;
+    this.resumedFromNativeSession = opts.resumedFromNativeSession === true;
     this.logger = opts.logger.child(`s:${this.id}`);
     this.permissionModeStateValue = {
       mode: opts.permissionMode ?? null,
@@ -2293,7 +2298,7 @@ export class Session {
 
   async setModel(
     model: string,
-    opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
+    opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1],
   ): Promise<void> {
     if (!this.capabilities.switchModel.supported) {
       throw new NotSupportedError('switchModel', this.capabilities.switchModel);
@@ -2313,7 +2318,7 @@ export class Session {
 
   async requiresModelSwitchRebuild(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1],
   ): Promise<boolean> {
     return await this.handle.requiresModelSwitchRebuild?.(model, opts) ?? false;
   }

@@ -37,7 +37,8 @@ import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnos
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
-import { companionProcessItems } from '@/session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionProcessItems } from '@/session/companionConversationPresentation';
+import { SessionOriginBanner } from '@/session/CompanionTaskLinks';
 import { useRunningTokenRateHistory } from '@/session/useRunningTokenRateHistory';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
@@ -340,6 +341,7 @@ import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-pr
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  formatHostModelGroupSwitchOfferModel,
   parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
   resolveHostModelGroup,
@@ -476,6 +478,7 @@ import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import {
   effectiveAgentDeviceId,
   resolveAgentLocationPick,
+  resolveComposerModelPillCopy,
   intentChangesAgentLocation,
   mobileAgentLabel,
   normalizeSessionAgentSwitchIntent,
@@ -1173,7 +1176,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const renderMessageScroll = useCallback(
@@ -3262,11 +3265,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         agentKind: sessionAgentKind,
         hasFastModeCap: capabilities?.hasFastMode === true,
       }) && (currentSession?.fastMode ?? false);
-  const composerTargetLabel = composerRuntimeSummary
-    ? agentSwitchIntent && composerSwitchesAgent
-      ? `${mobileAgentLabel(agentSwitchIntent.targetAgentKind)} · ${composerRuntimeSummary.modelSummary}`
-      : composerRuntimeSummary.modelSummary
-    : '';
   const allSessionPluginEngines = useMemo(() => {
     if (remotePluginEngines.engines.length === 0) return pluginEngines.engines;
     const byDevice = new Map(remoteAgentCatalogs.map((catalog) => [catalog.deviceId, catalog]));
@@ -3286,7 +3284,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ];
   }, [pluginEngines.engines, remotePluginEngines.engines, remoteAgentCatalogs, pluginEngineKeepDeviceIds]);
   // 插件引擎(插件引擎任务自己的引擎，或下一条消息要切到的引擎)：药丸写引擎的模型(+ 思考深度)，
-  // 图标用插件自己的；待切到时与内置引擎意图一样写「引擎 · 模型」。
+  // 图标用插件自己的；已知具体模型名时不前置引擎名，仅有「默认模型」时保留引擎名(对齐桌面)。
   const composerPluginEngine = pluginEngineSwitchIntent
     ? {
         engine: findPluginEngine(
@@ -3301,56 +3299,55 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     : pluginEngineTask && !agentSwitchIntent && currentSession
       ? { engine: currentPluginEngine, modelId: currentSession.model, effort: currentSession.effort, pending: false }
       : null;
-  const composerPluginEngineLabel = (() => {
+  const composerPluginEngineDisplay = (() => {
     if (!composerPluginEngine) return null;
     const { engine, modelId, effort, pending } = composerPluginEngine;
-    const model = !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL
+    const isDefaultModel = !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL;
+    const model = isDefaultModel
       ? t('models.pluginEngines.defaultModel')
       : composerModelLabel(modelId, pluginEngineModelName(engine, modelId));
     const level = resolvePluginEngineEffort(engine, modelId, effort);
     const modelSummary = [model, level ? t(`models.options.effortLevels.${level}`, { defaultValue: level }) : null]
       .filter(Boolean).join(' · ');
-    const name = engine?.name ?? t('models.pluginEngines.genericName');
+    const engineName = engine?.name ?? t('models.pluginEngines.genericName');
     const executionDeviceName = pluginEngineTargetIsRemote
       ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name)
       : null;
-    const source = executionDeviceName ? `${name} · ${executionDeviceName}` : name;
-    // 与内置远程任务及新建任务草稿一致：非待切状态药丸只显示「模型 · 深度」（远程标记画在图标角标），
-    // 引擎名在读屏标签里保留；远程电脑名由下方 nextAgentDeviceName 统一拼到读屏，避免重复。
-    const label = pending ? `${source} · ${modelSummary}` : modelSummary;
+    const sourceName = executionDeviceName ? `${engineName} · ${executionDeviceName}` : engineName;
     return {
-      label,
-      accessibility: pending
-        ? t('session.screen.nextAgentSwitch', { agent: source, model: modelSummary })
-        : `${name} · ${modelSummary}`,
+      engineName,
+      sourceName,
+      modelSummary,
+      isDefaultModel,
+      pending,
       iconDataUrl: engine?.iconDataUrl ?? null,
     };
   })();
   const composerPreparationIntent = pluginEngineSwitchIntent ?? agentSwitchIntent;
-  const composerPreparationLabel = composerPreparationIntent
-    ? t(`session.screen.modelSwitchPreparation.${composerPreparationIntent.preparation ?? 'pending'}`)
-    : '';
-  const composerRuntimeLabel = [composerPreparationLabel, composerPluginEngineLabel?.label ?? composerTargetLabel]
-    .filter(Boolean).join(' · ');
-  // 插件和内置引擎使用同一准备状态，读屏仍补充待生效选择的时机与目标。
-  const composerRuntimeAccessibilitySummary = composerPluginEngineLabel
-    ? composerPluginEngineLabel.accessibility
-    : composerRuntimeSummary && agentSwitchIntent
-    ? t(composerSwitchesAgent ? 'session.screen.nextAgentSwitch' : 'session.screen.nextModelSelection', {
-        agent: mobileAgentLabel(agentSwitchIntent.targetAgentKind),
-        model: composerRuntimeSummary.modelSummary,
-      })
-    : composerTargetLabel;
   // 下一条消息时 Agent 所在的另一台电脑名(药丸带远程标记,读屏一并读出);目录在缺名时以 deviceId
   // 兜底,那种情况不读出来。
   const nextAgentDeviceName = nextAgentDeviceId
     ? (remoteAgentCatalogs.find((item) => item.deviceId === nextAgentDeviceId)?.name ?? null)
     : null;
-  const composerRuntimeAccessibilityTarget = nextAgentDeviceName && nextAgentDeviceName !== nextAgentDeviceId
-    ? [composerRuntimeAccessibilitySummary, nextAgentDeviceName].filter(Boolean).join(', ')
-    : composerRuntimeAccessibilitySummary;
-  const composerRuntimeAccessibilityDetails = [composerPreparationLabel, composerRuntimeAccessibilityTarget]
-    .filter(Boolean).join(' · ');
+  const {
+    label: composerRuntimeLabel,
+    accessibilityDetails: composerRuntimeAccessibilityDetails,
+  } = resolveComposerModelPillCopy({
+    preparation: composerPreparationIntent?.preparation,
+    pluginEngine: composerPluginEngineDisplay,
+    builtinModelSummary: composerRuntimeSummary?.modelSummary ?? '',
+    builtinSwitch: agentSwitchIntent
+      ? { targetAgentKind: agentSwitchIntent.targetAgentKind, switchesAgent: composerSwitchesAgent }
+      : null,
+    nextAgentDeviceName: nextAgentDeviceName && nextAgentDeviceName !== nextAgentDeviceId
+      ? nextAgentDeviceName
+      : null,
+    labels: {
+      preparation: (state) => t(`session.screen.modelSwitchPreparation.${state}`),
+      nextAgentSwitch: (agent, model) => t('session.screen.nextAgentSwitch', { agent, model }),
+      nextModelSelection: (model) => t('session.screen.nextModelSelection', { model }),
+    },
+  });
   // 选择器说明里使用被控电脑的展示名，缺名时不显示设备 ID。
   const controlledComputerName = (() => {
     const name = currentSession?.deviceLinkDeviceName?.trim();
@@ -5370,8 +5367,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [renderWindow.items, optimisticClientIds]);
   const timelineItems = useMemo(
-    () => companionChat ? companionProcessItems(renderWindow.items, isMessageListStreaming) : renderWindow.items,
-    [companionChat, isMessageListStreaming, renderWindow.items],
+    () => companionChat
+      ? companionProcessItems(renderWindow.items, isMessageListStreaming)
+      : isSharedTaskPeer(deviceId)
+        ? renderWindow.items
+        : attachCompanionStartedTasks(renderWindow.items),
+    [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
   const renderItemsStructureKey = useMemo(
     () => ({}),
@@ -7219,6 +7220,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       options.draftOverride === undefined &&
       options.documentOverride === undefined
     ) {
+      Keyboard.dismiss();
       await finishVoiceRecording({ sendAfterTranscribe: true });
       return;
     }
@@ -7295,6 +7297,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       return;
     }
+    // 点击发送后先收起输入框与软键盘(与下拉收起同口径)，不等附件准备/上传或网络往返。
+    // Android WebView 已在上方 flushDocument 捕获组字快照后再失焦，避免打断组字提交。
+    const collapseComposerAfterSend = () => {
+      setComposerVoiceHoldArmed(false);
+      composerInputRef.current?.blur();
+      Keyboard.dismiss();
+    };
     const connectionDispatchBlockedAtSend = outboxConnectionBlockedNow();
     invalidateHistoryRecoveryNavigation();
     // 自动恢复中的 error 也是 outbox 的派发门；先清掉会让刚入队的消息在下一帧
@@ -7328,6 +7337,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (outboxEligible && earlyDesktopCommand?.name === 'side') {
       if (!canUseSideChats) { setError(t('session.sideChat.unavailable')); return; }
       if (willHaveAttachments || hasAttachmentInput()) { setError(t('session.sideChat.commandAttachments')); return; }
+      collapseComposerAfterSend();
       const child = await createSideChat(undefined, buildMobileSideChatDraft(documentAtSend));
       if (!child) return;
       if (composerDocumentsEqual(composerDocumentRef.current, documentAtSend)) {
@@ -7346,6 +7356,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       }
       if (goalBusy) return;
+      collapseComposerAfterSend();
       const commandOwner = getMobileAuthOwner();
       const commandScopeAlive = () => isMobileAuthOwnerCurrent(commandOwner)
         && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId;
@@ -7433,6 +7444,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       sendInFlightRef.current = false;
       setSending(false);
       return;
+    }
+    if (!independent && !options.messageEditResend) {
+      collapseComposerAfterSend();
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
     if (!useDurableOutbox && finishHandoff) {
@@ -7571,13 +7585,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 乐观清空已持久删除 A 草稿；切到 B 后不能再读写共享 composer ref。
       // 直接按捕获的发送快照合并回 A 的草稿库，并保留 A 期间新输入的后续文字。
       restoreRecoverableItemsToDraft(sessionId, [capturedDraftRecoveryItem()]);
-    };
-    // 消息被接收后收起输入框与软键盘(与下拉收起同口径),把屏幕让给对话。
-    // 只在输入框已因本次发送清空时调用:等待期间用户又打了字就不打断输入;
-    // 发送失败不收起,附件托盘与恢复的草稿留在原处供重试。
-    const collapseComposerAfterSend = () => {
-      setComposerVoiceHoldArmed(false);
-      composerInputRef.current?.blur();
     };
     if (!independent && text && !useDurableOutbox
       && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
@@ -7720,7 +7727,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (!independent && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
             applyComposerDocument(documentAfterOptimisticClear);
-            collapseComposerAfterSend();
           }
           rememberSentAttachmentPreviews(record.item.clientId, readyAttachments, (attachment) => {
             const slot = item.attachmentSlots.findIndex((a) => a?.id === attachment.id);
@@ -8149,10 +8155,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 取消归档属于任务本身,不属于页面:电脑已接收就要做,即使用户已离开这个页面。
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
-      if (enqueueAccepted && !independent
-        && composerDocumentsEqual(composerDocumentRef.current, documentAfterOptimisticClear)) {
-        collapseComposerAfterSend();
-      }
       if (sessionAtSend.permissionMode === 'plan') {
         // 一次性语义(对齐桌面 PR#494 / 产品决策):计划模式只对本条消息生效,发送后
         // 自动恢复进入前的权限档;本条消息通常已按 plan 派发,切换只影响后续消息。
@@ -8382,15 +8384,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           <ComposerRuntimePill
             disabled={controlBusy || !canConfigureSessionModel}
             accessibilityLabel={composerRuntimeAccessibilityLabel}
-            fastOn={customManagedRoute || composerPluginEngineLabel ? false : composerPillFastOn}
+            fastOn={customManagedRoute || composerPluginEngineDisplay ? false : composerPillFastOn}
             label={customManagedRoute ? customManagedRoute.routeName : composerRuntimeLabel}
             secondaryLabel={customManagedCompactModel ? `(${customManagedCompactModel})` : undefined}
             suffixLabel={customManagedRoute && customManagedEffortLabel ? ` · ${customManagedEffortLabel}` : undefined}
             leading={customManagedRoute ? (
               <Sparkles color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-            ) : composerPluginEngineLabel ? (
+            ) : composerPluginEngineDisplay ? (
               <PluginEngineMark
-                iconDataUrl={composerPluginEngineLabel.iconDataUrl}
+                iconDataUrl={composerPluginEngineDisplay.iconDataUrl}
                 remote={pluginEngineTargetIsRemote}
                 size={iconSize.sm}
               />
@@ -9096,6 +9098,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setMessageEditSubmitting(true);
     const lockGeneration = ++messageEditLockGenerationRef.current;
     setError(null);
+    // 点击发送后先收起软键盘，不等回退 RPC 与重发完成。
+    setComposerVoiceHoldArmed(false);
+    composerInputRef.current?.blur();
+    Keyboard.dismiss();
     try {
       let updated: Awaited<ReturnType<typeof maker.rewindCommit>>;
       try {
@@ -9129,7 +9135,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 同步只是尽力而为,失败不得打断重发与草稿恢复。
       // send 靠「输入框内容 == 发送文档」判断成功后是否清空,先把输入框换成同一份文档。
       if (resendDocument !== document) {
-        composerInputRef.current?.applyDocumentAndSetSelectionToEnd(resendDocument);
+        composerInputRef.current?.applyDocumentAndSetSelection(
+          resendDocument,
+          composerDocumentProjectedText(resendDocument).length,
+        );
         applyComposerDocument(resendDocument, { persist: false });
       }
       const accepted = await send({ documentOverride: resendDocument, messageEditResend: true });
@@ -9305,10 +9314,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [cancelQueueEdit, inputProjection.pendingQueue, queueEditing]);
 
-  const retryQueueError = () => {
+  const readCurrentRecoveryClientId = useCallback((): string | null => {
+    const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
+    const rawRecoveryClientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
+    return typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
+      ? rawRecoveryClientId.trim()
+      : null;
+  }, [inputProjection.recovery]);
+
+  const retryQueueErrorWithRecovery = (capturedRecoveryClientId?: string | null) => {
     if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
+    const confirmedRecoveryClientId = (
+      typeof capturedRecoveryClientId === 'string' || capturedRecoveryClientId === null
+        ? capturedRecoveryClientId
+        : readCurrentRecoveryClientId()
+    ) ?? undefined;
     invalidateHistoryRecoveryNavigation();
-    void runQueueAction(() => maker.input.retryLastError(sessionId));
+    void runQueueAction(() => maker.input.retryLastError(
+      sessionId,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    ));
+  };
+  // Wrap zero-arg Pressable handler so React Native's GestureResponderEvent is never treated as a recovery clientId.
+  const retryQueueError = () => {
+    retryQueueErrorWithRecovery();
   };
 
   const canContinueError = canContinueFailedTurn({
@@ -10583,6 +10612,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
+    const capturedRecoveryClientId = readCurrentRecoveryClientId();
     const applied = offer.agentKind === 'acp'
       ? await selectComposerPluginEngine({
           providerId: offer.providerId,
@@ -10615,18 +10645,38 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (source === 'tail') {
       await continueTailBanner();
     } else if (inputProjection.errorRetryText) {
-      retryQueueError();
+      retryQueueErrorWithRecovery(capturedRecoveryClientId);
     } else if (canContinueError) {
       continueQueueError();
     }
-  }, [currentSession, canConfigureSessionModel, controlBusy, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
-    continueTailBanner, inputProjection.errorRetryText, retryQueueError, canContinueError, continueQueueError]);
-  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => (
-    t('models.modelGroups.switchOffer.button', {
-      model: `${offer.modelName} · ${offer.sourceName}`,
-      defaultValue: `Switch to ${offer.modelName} · ${offer.sourceName}`,
-    })
-  ), [t]);
+  }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
+    continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
+  const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
+  const switchOfferKeepDeviceIds = useMemo(
+    () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
+    [switchOfferRemoteDeviceId],
+  );
+  const switchOfferRemoteCatalogs = useRemoteAgentCatalogs({
+    enabled: !!deviceId && !isSharedTaskPeer(deviceId) && !!switchOfferRemoteDeviceId
+      && !remoteAgentCatalogs.some((catalog) => catalog.deviceId === switchOfferRemoteDeviceId),
+    controlledDeviceId: deviceId,
+    keepDeviceIds: switchOfferKeepDeviceIds,
+    keepOnly: true,
+  });
+  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => {
+    const model = formatHostModelGroupSwitchOfferModel(
+      offer,
+      t,
+      (agentDeviceId) =>
+        remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? switchOfferRemoteCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? t('models.modelGroups.anotherDevice'),
+    );
+    return t('models.modelGroups.switchOffer.button', {
+      model,
+      defaultValue: `Switch to ${model}`,
+    });
+  }, [remoteAgentCatalogs, switchOfferRemoteCatalogs, t]);
 
   const selectComposerFlatModel = useCallback((option: MobileModelOption) => {
     setModelSheetOpen(false);
@@ -11105,7 +11155,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   //(sessionMetaWriteGuard / sessionMetaWriteQueue / sessionPendingWrites),
   // 首页与本页是同组元数据写的两个入口,写序必须跨页面共享(review P1:首页
   // 置顶在退避中,本页取消置顶——实例级守卫感知不到对方,退避恢复后旧写覆盖
-  // 新写)。归档经列表事务先预览、确认后退出；删除立即退回首页。RPC
+  // 新写)。归档、删除共用列表事务；RPC
   // 经共享队列串行出网;成功仅在本笔仍是最新写时用回包对账,失败时最新写整体
   // 还原会话对象(归档 / 删除把行移出了列表,反向 patch 复活不了)、非最新写
   // requestReseed 收敛,并 Alert 提示(人可能已回到首页,会话页 error 条看不见)。
@@ -11116,23 +11166,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ) => {
     const session = currentSession;
     if (!deviceId || !session) return;
-    if (patch.status === 'deleted') {
-      return patchSessionFromList(session, patch, undefined, goBackToHome).catch((err: unknown) => {
-        if (isRemoteSessionDeletionUnknown(err)) Alert.alert(t('session.screen.deleteUnconfirmed'));
-        else Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
-      });
-    }
-    if (patch.status === 'archived') {
-      // 列表与详情共用预览、确认、写序与失败回滚；只在实际提交时退出详情。
+    if (patch.status === 'archived' || patch.status === 'deleted') {
       const isCurrent = () => sessionSubscriptionIdentityRef.current === sessionSubscriptionIdentity;
       if (!isCurrent()) return;
-      return patchSessionFromList(session, patch, async (isLatest) => {
-        const canConfirm = () => isCurrent() && isLatest();
-        return (
-              canConfirm() && (await (prepare?.(canConfirm) ?? true)) && canConfirm()
-            );
-      }, goBackToHome).catch((err: unknown) => {
-        Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
+      const advanceAfterRemoval = prepareSessionRemovalAdvance?.({
+        sessionId,
+        deviceId,
+        source: session.source,
+      }, { includeArchived: session.status === 'archived', onNoNext: goBackToHome });
+      return patchSessionFromList(
+        session,
+        patch,
+        patch.status === 'archived' ? async (isLatest) => {
+          const canConfirm = () => isCurrent() && isLatest();
+          return canConfirm() && (await (prepare?.(canConfirm) ?? true)) && canConfirm();
+        } : undefined,
+        advanceAfterRemoval ? undefined : () => { if (isCurrent()) goBackToHome(); },
+        advanceAfterRemoval?.commit,
+        advanceAfterRemoval?.cancel,
+      ).catch((err: unknown) => {
+        if (patch.status === 'deleted' && isRemoteSessionDeletionUnknown(err)) Alert.alert(t('session.screen.deleteUnconfirmed'));
+        else Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
       });
     }
     // 出网沿用本页路由设备;乐观 patch / 回滚 / reseed 落行真实所在的物理 shard(与首页
@@ -11184,8 +11238,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             // A cached mobile row can outlive its desktop session. An exact
             // NOT_FOUND proves that the remote row is gone, so retire the
             // local mirror instead of restoring a row that can never sync.
-            remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
-            goBackToHome();
+            if (sessionSubscriptionIdentityRef.current !== sessionSubscriptionIdentity) {
+              remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
+              return;
+            }
+            const advanceAfterOrphanRemoval = prepareSessionRemovalAdvance?.({
+              sessionId,
+              deviceId,
+              source: session.source,
+            }, { includeArchived: session.status === 'archived', onNoNext: goBackToHome });
+            try {
+              remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
+            } finally {
+              if (advanceAfterOrphanRemoval) advanceAfterOrphanRemoval.commit();
+              else goBackToHome();
+            }
             return;
           }
           if (fields.includes('status')) {
@@ -11218,7 +11285,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         releasePending();
       }
     })();
-  }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, sessionId, sessionSubscriptionIdentity, t]);
+  }, [currentSession, deviceId, goBackToHome, invoke, maker, patchSessionFromList, prepareSessionRemovalAdvance, sessionId, sessionSubscriptionIdentity, t]);
 
   // 插件卡片「立即归档」走与菜单相同的流程;合并后自动归档在离开任务页时进行(与电脑端同一规则)。
   const archiveFromCard = useCallback(() => {
@@ -11771,6 +11838,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           {/* iOS chat headers sit on the task header's feathered blur; an opaque band left a hard edge. */}
           <View style={[styles.sessionChromeContent, { paddingTop: sessionHeaderTop }, companionChat && Platform.OS !== 'ios' && { backgroundColor: colors.surface }]}>
             {headerNode}
+
+            {!companionChat && !isSharedTaskAccessRevoked && !isSharedTaskPeer(deviceId) && !currentSession?.orcaRemoteLead && currentSession?.createdBySession ? (
+              <SessionOriginBanner
+                origin={currentSession.createdBySession}
+                hostDeviceId={deviceId}
+                onOpenSession={openOriginSession}
+              />
+            ) : null}
 
             {cloudHomeActor && cloudHomeUnreachable ? (
               <CloudHomeUnreachableNotice deviceName={deviceName} onSwitch={() => router.push({

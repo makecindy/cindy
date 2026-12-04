@@ -551,6 +551,8 @@ export interface CodexTranslateContext {
   previousCompactionModelRejection?: CodexDownshiftModelRejection;
   /** A failed sample cannot remain the adapter's successful final-text fallback. */
   onSamplingAttemptFailed?: () => void;
+  /** Non-terminal capacity retry signal observed on app-server `error` notification (`willRetry: true`). */
+  onCapacityRetry?: (info: { errorStatus?: number; turnId?: string }) => void;
   /**
    * Maker Memory flush 观察器 — codex contextCompaction completed 时调,
    * controller 重置 fired 阈值 (compact 后 context 又有空间, 可重新触发)。
@@ -1141,7 +1143,20 @@ export function translateErrorNotification(
   // retry 或用户修复登录态后的后续事件。
   const isAuthMissing = isAuthMissingErrorMessage(safeMessage, errorStatus);
   if (params.willRetry && !isAuthMissing) {
-    ctx.log.warn('codex error (will retry)', { message: safeMessage, threadId: params.threadId, turnId: params.turnId });
+    ctx.log.warn('codex error (will retry)', {
+      message: safeMessage,
+      threadId: params.threadId,
+      turnId: params.turnId,
+      ...(classified.errorInfoTag ? { codexErrorInfo: classified.errorInfoTag } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(classified.reason ? { reason: classified.reason } : {}),
+    });
+    if (isCapacityError) {
+      ctx.onCapacityRetry?.({
+        ...(errorStatus !== undefined ? { errorStatus } : {}),
+        ...(params.turnId ? { turnId: params.turnId } : {}),
+      });
+    }
     // Codex 自带明确的有限重连进度时，每档都透出，让 UI 从 1/5 持续更新到 5/5。
     // 这是非终止状态：turn 仍由 app-server 继续，不结束也不另起一次不安全的请求重放。
     if (assistantAttemptFailure || parseReconnectAttemptMessage(safeMessage)) {

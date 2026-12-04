@@ -69,16 +69,26 @@ test('deployed bundle is self-contained and paths with spaces survive dispatch',
     pathToFileURL(path.join(bundle,'restart-desktop-remote.mjs')).href],root);
   assert.equal(guard,'protected');
   const c = { name: 'fixture', region: 'global', app: { checkout: root, repository: 'example/app' }, runtime: { clientDir: path.join(root, 'app [test]'), stagingDir: 'stage', stateDir: 'state', dataDir: 'data', node: process.execPath, mode: 'shared', toolPaths: [], idleMinutes: 120 } };
-  const oldRouting = [process.env.CINDY_PERSONAL_MONITOR_DIR,process.env.CINDY_PERSONAL_GENERATION];
-  process.env.CINDY_PERSONAL_MONITOR_DIR='/inherited-monitor';process.env.CINDY_PERSONAL_GENERATION='inherited-generation';
+  const managedEnvKeys = ['CINDY_PERSONAL_MONITOR_DIR', 'CINDY_PERSONAL_GENERATION', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'CINDY_CLI_PROXY_BRIDGE_URL'];
+  const savedEnv = Object.fromEntries(managedEnvKeys.map(key => [key, process.env[key]]));
+  process.env.CINDY_PERSONAL_MONITOR_DIR = '/inherited-monitor';
+  process.env.CINDY_PERSONAL_GENERATION = 'inherited-generation';
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:54620';
+  process.env.https_proxy = 'http://127.0.0.1:54620';
+  process.env.HTTP_PROXY = 'http://127.0.0.1:7890';
+  process.env.CINDY_CLI_PROXY_BRIDGE_URL = 'http://127.0.0.1:54620';
   let env;
   try {
     env = runtimeEnv(c, path.join(root, 'config file.json'));
-    assert.equal(env.CINDY_PERSONAL_MONITOR_DIR,undefined);
-    assert.equal(env.CINDY_PERSONAL_GENERATION,undefined);
+    assert.equal(env.CINDY_PERSONAL_MONITOR_DIR, undefined);
+    assert.equal(env.CINDY_PERSONAL_GENERATION, undefined);
+    assert.equal(env.HTTPS_PROXY, undefined);
+    assert.equal(env.https_proxy, undefined);
+    assert.equal(env.CINDY_CLI_PROXY_BRIDGE_URL, undefined);
+    assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:7890');
   } finally {
-    for(const [i,key] of ['CINDY_PERSONAL_MONITOR_DIR','CINDY_PERSONAL_GENERATION'].entries()) {
-      if(oldRouting[i]===undefined)delete process.env[key];else process.env[key]=oldRouting[i];
+    for (const key of managedEnvKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key]; else process.env[key] = savedEnv[key];
     }
   }
   assert.equal(env.PERSONAL_CONFIG, path.join(root, 'config file.json'));
