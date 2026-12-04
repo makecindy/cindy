@@ -52,6 +52,8 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import {
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpRequiredMcpUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
@@ -540,9 +542,10 @@ export class AcpAgent extends BaseAgent {
           onEnded: disposeBridge,
         });
       } catch (error) {
-        // The agent turned the session down because of its account (signed out, used up, busy): end
-        // this endpoint now so the host can prove it stopped and try another account right away.
-        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError)) {
+        // The agent turned the session down because of its account, connectivity, or missing model
+        // catalog: end this endpoint now so the host gets exit proof for failover or retry.
+        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError
+          || error instanceof AcpNetworkError || error instanceof AcpModelCatalogUnavailableError)) {
           await tracked.transport.close().catch(() => {});
         }
         if (tracked.stopped()) throw new AgentStartupStoppedError(error);

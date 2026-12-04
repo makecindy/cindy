@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ACP_HANDOFF_MAX_UTF8_BYTES,
   buildForkOriginHandoff,
   composeForkOriginHandoff,
   buildHandoff,
@@ -1505,5 +1506,47 @@ describe('idle-gap rebuild framing', () => {
     expect(text).toContain("do not continue, revisit, or follow up on earlier threads unless the user refers to them");
     expect(text).toContain('Booked 7pm.');
     expect(text.trimEnd().endsWith("== End of rebuild note; the user's new message follows ==")).toBe(true);
+  });
+});
+
+describe('maxUtf8Bytes handoff ceiling', () => {
+  it('caps CJK-heavy handoffs within maxUtf8Bytes even for a 1M token target window', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      messages.push(msg('user', `第${i}轮：${'测试中文长文本内容'.repeat(200)}`, i * 2));
+      messages.push(msg('assistant', `第${i}轮回复：${'详细排查日志与结论'.repeat(200)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 24_000;
+    const { handoff, handoffCoverage } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      sessionId: 'session-acp-1',
+      reason: 'agent-switch',
+      targetContextWindow: 1_000_000,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
+    expect(handoff).toContain('第59轮');
+    expect(ACP_HANDOFF_MAX_UTF8_BYTES).toBeLessThan(192_000);
+  });
+
+  it('also enforces maxUtf8Bytes when targetContextWindow is unknown', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      messages.push(msg('user', `消息${i}：${'中文内容'.repeat(150)}`, i * 2));
+      messages.push(msg('assistant', `回复${i}：${'响应内容'.repeat(150)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 10_000;
+    const { handoff } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      reason: 'agent-switch',
+      targetContextWindow: null,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
   });
 });

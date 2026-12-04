@@ -18,6 +18,7 @@ import {
   getSessionDeviceId,
   remoteProjectsStore,
 } from '@/features/device-link/remoteProjectsStore';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
@@ -228,6 +229,7 @@ export interface RoutableMaker {
     | 'resume'
     | 'setInteractionLock'
     | 'setEditLock'
+    | 'setHold'
     | 'move'
     | 'remove'
     | 'updateText'
@@ -345,6 +347,7 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
         'maker:input:set-interaction-lock',
       ) as FullMaker['input']['setInteractionLock'],
       setEditLock: t('maker:input:set-edit-lock') as FullMaker['input']['setEditLock'],
+      setHold: t('maker:input:set-hold') as FullMaker['input']['setHold'],
       move: t('maker:input:move') as FullMaker['input']['move'],
       remove: t('maker:input:remove') as FullMaker['input']['remove'],
       updateText: t('maker:input:update-text') as FullMaker['input']['updateText'],
@@ -843,9 +846,16 @@ export function deleteMessageFor(
  *  「继续任务」主路径在执行端 main 的 onDispatchedUserTurn 里 durable ack
  *  （排队阶段不 ack，便于取消后恢复横幅）；session 行缺失走 direct-send 兜底时，
  *  ack 由执行端 maker:send 事务在 accepted 后完成，本函数只服务显式「忽略」。 */
-export function ackInterruptedTurnFor(sessionId: string): Promise<unknown> {
+export async function ackInterruptedTurnFor(sessionId: string): Promise<unknown> {
   const deviceId = getSessionDeviceId(sessionId);
-  if (!deviceId) return window.electronAPI.localDb.sessions.ackInterrupted(sessionId);
+  if (!deviceId) {
+    invalidateLocalSessionReadFlight(sessionId);
+    try {
+      return await window.electronAPI.localDb.sessions.ackInterrupted(sessionId);
+    } finally {
+      invalidateLocalSessionReadFlight(sessionId);
+    }
+  }
   return invokeRemote(deviceId, 'local-db:sessions:ack-interrupted', [sessionId]);
 }
 
@@ -1087,27 +1097,33 @@ export function orcaWorkflowsForDevice(deviceId: string): RoutableOrcaWorkflows 
  *     前提是该 lead 会话已订阅 `session:<leadId>` 重 topic,即 orca lead 视图已打开)。
  * 返回 unsubscribe。
  */
-export function subscribeOrcaWorkerChanged(leadSessionId: string, cb: () => void): () => void {
-  // 订阅与 Orca 投影查询一样使用粘滞归属。relay 瞬时重连会清空
-  // remoteProjectsStore；此时不能把仍属于被控端的 Lead 改订到控制端本机事件源。
+export function subscribeOrcaWorkerChanged(
+  leadSessionId: string,
+  cb: () => void,
+  isWorkerSession?: (sessionId: string) => boolean,
+): () => void {
+  // Keep the same sticky origin for the Worker list and its session patches.
   const deviceId = getStickySessionDeviceId(leadSessionId);
+  const matchesRuntimePatch = (payload: unknown) => {
+    const value = payload as { sessionId?: string; patch?: Record<string, unknown> } | undefined;
+    return !!value?.sessionId && !!value.patch && !!isWorkerSession?.(value.sessionId)
+      && ['modelGroupBinding', 'providerId', 'model', 'agentKind', 'agentDeviceId', 'effort'].some(key => key in value.patch!);
+  };
   if (!deviceId) {
-    return (
-      window.electronAPI.localDb.orcaWorkflows.onOrcaWorkerChanged?.((payload: unknown) => {
-        if ((payload as { leadSessionId?: string })?.leadSessionId === leadSessionId) cb();
-      }) ?? (() => {})
-    );
+    const offWorkers = window.electronAPI.localDb.orcaWorkflows.onOrcaWorkerChanged?.((payload: unknown) => {
+      if ((payload as { leadSessionId?: string })?.leadSessionId === leadSessionId) cb();
+    });
+    const offSessions = isWorkerSession && window.electronAPI.localDb.sessionsPush?.onPatched?.((payload, stamp) => {
+      if (isDataOwnerPushCurrent(stamp) && matchesRuntimePatch(payload)) cb();
+    });
+    return () => { offWorkers?.(); offSessions?.(); };
   }
-  return (
-    window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
-      if (
-        push.deviceId === deviceId &&
-        push.channel === 'maker:orca:worker-changed' &&
-        (push.payload as { leadSessionId?: string })?.leadSessionId === leadSessionId
-      ) {
-        if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
-        cb();
-      }
-    }) ?? (() => {})
-  );
+  return window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
+    if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
+    if (
+      (push.channel === 'maker:orca:worker-changed' &&
+        (push.payload as { leadSessionId?: string })?.leadSessionId === leadSessionId)
+      || (push.channel === 'local-db:sessions:patched' && matchesRuntimePatch(push.payload))
+    ) cb();
+  }) ?? (() => {});
 }

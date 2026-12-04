@@ -248,7 +248,7 @@ export interface GoalControllerDeps {
    */
   tryModelGroupRecovery?: (
     sessionId: string,
-    signals: { message?: string; errorKind?: string; usageLimit?: boolean },
+    signals: { message?: string; errorKind?: string; usageLimit?: boolean; reason?: string; errorData?: unknown },
   ) => Promise<boolean>;
   /**
    * 读该会话所用账号当前是否受限 + 何时重置。注入端按会话 provider 所属的订阅家族

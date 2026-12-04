@@ -75,9 +75,13 @@ export function createChatReplyImagePreparer(ports: {
   db: typeof getDbClient;
 }) {
   return async function prepareChatReplyImages(text: string, sessionId: string, assertCurrent: () => void,
-    authorizedFiles: ChatUploadAttachment[] = []) {
+    authorizedFiles: ChatUploadAttachment[] = [], beforeMediaRead?: () => Promise<void>) {
     assertCurrent();
     const media = replyImageReferences(text, ports.blobStore.parseBlobUrl);
+    if (media.length && beforeMediaRead) {
+      await beforeMediaRead();
+      assertCurrent();
+    }
     const originalImages = media.filter(ref => !ref.video);
     const localSources = new Map<string, string>();
     for (const ref of originalImages) {

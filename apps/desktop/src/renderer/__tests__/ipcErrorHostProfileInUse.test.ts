@@ -17,11 +17,12 @@ import { createIpcError } from '../../shared/ipc-errors';
 import { hostProfileInUseI18nKey, mapIpcErrorToI18nKey } from '../../shared/ipcError';
 import { SUPPORTED_LOCALES } from '../../shared/locale';
 import { createMainI18n } from '../../main/i18n';
+import { providerManagementErrorKey } from '@/features/provider-group/providerManagement';
 import { i18n } from '@/i18n';
 
 const WRAP = (text: string) => new Error(`Error invoking remote method 'maker:sessions:set-model': Error: ${text}`);
 const KEYS = ['logic.errors.hostProfileInUseByDesktop', 'logic.errors.hostProfileInUseByDesktopRetry',
-  'logic.errors.hostProfileInUseByDesktopAtStart', 'ipcError.PRECONDITION_FAILED'];
+  'logic.errors.hostProfileInUseByDesktopAtStart', 'ipcError.PRECONDITION_FAILED', 'ipcError.DEVICE_LINK_NOT_CONNECTED'];
 
 describe('mapIpcErrorToI18nKey · a Host refusal while a desktop app uses its data', () => {
   it('maps the marked refusal in every form it reaches a caller', () => {
@@ -62,13 +63,19 @@ describe('mapIpcErrorToI18nKey · a Host refusal while a desktop app uses its da
 
   it('has the words in all 12 languages, read the way the renderer and main each read them', async () => {
     await i18n.loadLanguages([...SUPPORTED_LOCALES]);
+    expect(mapIpcErrorToI18nKey(new Error('[DEVICE_LINK_NOT_CONNECTED] Provider share authority unavailable')))
+      .toBe('ipcError.DEVICE_LINK_NOT_CONNECTED');
+    expect(providerManagementErrorKey(WRAP('[DEVICE_LINK_NOT_CONNECTED] Provider share authority unavailable'), false))
+      .toBe('ipcError.DEVICE_LINK_NOT_CONNECTED');
     for (const locale of SUPPORTED_LOCALES) {
       const main = createMainI18n(() => [locale]);
+      const internal = i18n.getResource(locale, 'common', 'ipcError.INTERNAL');
       for (const key of KEYS) {
         const text = i18n.getResource(locale, 'common', key);
         expect(typeof text === 'string' && text.trim().length > 0, `${locale} ${key} in the renderer`).toBe(true);
         expect(i18n.getFixedT(locale)(key)).toBe(text);
         expect(main.t(key), `${locale} ${key} in main`).toBe(text);
+        if (key === 'ipcError.DEVICE_LINK_NOT_CONNECTED') expect(text).not.toBe(internal);
       }
     }
   });

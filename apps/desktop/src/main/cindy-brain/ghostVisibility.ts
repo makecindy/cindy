@@ -217,5 +217,35 @@ function classifyInstalledGhostVisibility(
   }
   return classifyGhostAvailability(ghost, workdir, deps);
 }
-return { preferLatestLocalOrPublicGhosts, classifyGhostVisibility, classifyInstalledGhostVisibility };
+
+
+/**
+ * Setup coordinator target validation: an exact storage-part instance key that
+ * already resolved to its matching installed instance uses single-instance
+ * revalidation (`classifyInstalledGhostVisibility`), avoiding a full `listGhosts()`
+ * scan on every `callGhostTool -> ensureReady`, while bare names and unresolved
+ * targets preserve full `classifyGhostVisibility` semantics.
+ */
+function classifyGhostTargetVisibility(
+  ghostId: string,
+  instance: InstalledGhost | null | undefined,
+  workdir: string | null,
+  deps: GhostVisibilityDeps,
+): GhostVisibilityResult {
+  if (instance && !isValidGhostId(ghostId) && installedGhostStoragePart(instance) === ghostId) {
+    return classifyInstalledGhostVisibility(instance, workdir, deps);
+  }
+  return classifyGhostVisibility(
+    instance?.manifest.id ?? ghostId,
+    workdir,
+    deps,
+    instance && hasDeliveryNamespace(instance) ? instance.namespace : undefined,
+  );
+}
+return {
+  preferLatestLocalOrPublicGhosts,
+  classifyGhostVisibility,
+  classifyInstalledGhostVisibility,
+  classifyGhostTargetVisibility,
+};
 }

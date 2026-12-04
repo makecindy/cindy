@@ -163,7 +163,7 @@ describe('provider-group:remote', () => {
     const d = deps({ scope: () => ({ router, externalLoad, isCurrent: () => true }), readGroup: () => config });
     const picks = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote(d,
       i % 2 ? 'phone' : 'laptop', { ...PICK, sessionId: `parallel-${i}`, exclude: [] })));
-    expect(picks.map(pick => pick && 'member' in pick ? pick.member.key : null)).toEqual([MINI.key, MINI.key, MINI.key, MINI.key, second.key]);
+    expect(picks.map(pick => pick && 'member' in pick ? pick.member.key : null)).toEqual([MINI.key, MINI.key, MINI.key, second.key, MINI.key]);
     expect(externalLoad.pending('anthropic', MINI.key)).toBe(4);
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 1,
       entries: [{ sessionId: 'parallel-0', providerId: 'anthropic', memberKey: MINI.key }] });
@@ -399,6 +399,10 @@ describe('provider-group:remote', () => {
     await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'usage-limit' });
     expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
     await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'auth' });
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
+    await client.cool('owner', { providerId: 'anthropic', memberKey: MINI.key, cause: 'overload', model: 'gpt-6.2-astra' });
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
+    await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'overload' });
     expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
   });
 
