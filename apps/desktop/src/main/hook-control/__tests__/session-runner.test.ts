@@ -28,7 +28,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
-import { rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
+import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
@@ -5549,10 +5549,11 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     const relative = 'resources/app-icons/cat.png'; // 仓库里真实存在的图片: 相对路径要落到真文件才算数
     const absolute = path.resolve(workDir, relative);
     const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
-    const materialize = vi.fn(async (_id: string, text: string) => {
-      const replacements = new Map(text.includes(absolute) ? [[absolute, url]] : []);
-      return { text: rewriteTaskImageReferences(text, replacements), replacements, failures: [] };
+    const importImage = vi.fn(async (source: string) => {
+      expect(source).toBe(absolute);
+      return url;
     });
+    const materialize = (_id: string, text: string) => materializeTaskImageMarkdown(text, { importImage });
     const snapshot = vi.spyOn(taskImages, 'materializeTaskImageTextResult').mockImplementation(materialize);
     const read = vi.spyOn(fs, 'readFile').mockImplementation(async () => Buffer.from('cat bytes'));
     try {
@@ -5564,7 +5565,7 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       emit({ type: 'done', data: null });
       await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
       const outcome = onEnd.mock.calls[0]![0];
-      expect(materialize.mock.calls[0]![1]).toContain(absolute);
+      expect(importImage).toHaveBeenCalledWith(absolute);
       expect(outcome.finalText).toBe('结果：🖼️ _加载态_');
       expect(outcome.attachments).toHaveLength(1);
       expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));

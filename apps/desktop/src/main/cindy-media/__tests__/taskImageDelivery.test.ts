@@ -774,6 +774,14 @@ it.each([true, false])('removes shared private definitions in both channels (rea
 });
 
 describe('Markdown image contract', () => {
+  // #15390, unit: generated destinations are parsed again before import.
+  // A hidden directory and a literal entity must identify exactly the original file.
+  it('preserves a Windows filename through Markdown rewriting and parsing', () => {
+    const file = String.raw`C:\work\.cindy-worktrees\cat&amp;dog.png`;
+    const rewritten = rewriteTaskImageReferences('![cat](cat.png)', new Map([['cat.png', file]]));
+    expect(taskImageReferences(rewritten).map(image => image.url)).toEqual([file]);
+  });
+
   it('preserves code and HTML, and rewrites images in lists, tables and reference syntax', async () => {
     const source = path.join(path.sep, 'work', 'shot.png');
     const image = `![pic](${source})`;

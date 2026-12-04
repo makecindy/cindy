@@ -677,6 +677,25 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     }
   });
 
+  // #15390 (unit): the Electron fork receives a plain environment snapshot.
+  // Exact-case fixtures miss real Windows Path/windir and duplicate aliases.
+  it.each(['win32', 'linux'] as const)('passes allowlisted path aliases to the fork on %s', platform => {
+    const original = process.env;
+    const originalPlatform = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: platform });
+      process.env = { Path: 'system-bin', pATH: 'duplicate', windir: 'windows', Node_Options: 'private' };
+      const fork = vi.fn((_entry: string, _args: string[], _options: { env: NodeJS.ProcessEnv }) => new FakeUtilityProcess());
+      createUtilityNodeWorkerProcess('demo.cjs', os.tmpdir(), 'demo', fork as never);
+      expect(fork.mock.calls[0][2].env).toEqual(platform === 'win32'
+        ? { CINDY_GHOST_ID: 'demo', PATH: 'system-bin', WINDIR: 'windows' }
+        : { CINDY_GHOST_ID: 'demo' });
+    } finally {
+      process.env = original;
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    }
+  });
+
   it('不依赖 RunAsNode，过滤宿主秘密，并只用 parentPort 推送 stdin', () => {
     vi.stubEnv('PATH', '/usr/bin');
     vi.stubEnv('NODE_OPTIONS', '--inspect=0.0.0.0:9229');

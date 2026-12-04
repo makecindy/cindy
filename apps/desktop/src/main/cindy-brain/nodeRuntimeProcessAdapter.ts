@@ -54,11 +54,15 @@ export function pluginNodeEnvironment(ghostId: string, inherited: NodeJS.Process
     // 显式传路径会降低篡改 ghost.json/trust 的门槛(相对路径写入已
     // 靠 cwd=tmpdir 阻断,但绝对路径仍可达;减少攻击面)。
   };
+  // Desktop supplies an ordinary object snapshot, which loses process.env's
+  // case-insensitive lookup on Windows. Emit each allowlisted name only once.
+  const windowsKeys = process.platform === 'win32' ? Object.keys(inherited).sort() : [];
   for (const key of inheritedKeys) {
-    if (inherited[key] !== undefined) env[key] = inherited[key];
+    const source = inherited[key] !== undefined ? key
+      : windowsKeys.find(name => name.toLowerCase() === key.toLowerCase());
+    if (source !== undefined && inherited[source] !== undefined) env[key] = inherited[source];
   }
-
-return env;
+  return env;
 }
 
 export function adaptPluginNodeProcess(
