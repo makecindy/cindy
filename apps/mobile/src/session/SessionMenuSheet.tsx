@@ -1,5 +1,6 @@
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
+import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
 import { sessionProjectDirectory } from "@cindy/maker-shared/worktree-paths";
 import {
   sessionAllowsProjectMove,
@@ -643,6 +644,15 @@ export function SessionMenuSheet({
       ? sessionProjectDirectory(session)
       : null;
   const projectInfo = useRemoteProjectAliases().get(tagDeviceId ?? "");
+  const projectHostKeyForMute = projectDirectory
+    ? session.remoteHostId
+      ? `remote:${encodeURIComponent(session.remoteHostId)}:${projectDirectory}`
+      : `local:${projectDirectory}`
+    : null;
+  const projectNotificationsMuted = resolveProjectNotificationsMuted(
+    projectInfo,
+    projectHostKeyForMute,
+  );
   const projectSettingsAvailable =
     (projectInfo?.settingsVersion ?? 0) >= 6 &&
     !!projectDirectory &&
@@ -1014,7 +1024,11 @@ export function SessionMenuSheet({
       {projectSettingsAvailable && (
         <View style={styles.infoSection}>
           <MenuPillButton
-            label={t("settings.projectInfo.title")}
+            label={
+              projectNotificationsMuted
+                ? `${t("settings.projectInfo.title")} · ${t("settings.projectInfo.mutedBadge")}`
+                : t("settings.projectInfo.title")
+            }
             onPress={() => {
               pendingProjectSettings.current = true;
               onClose();

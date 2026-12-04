@@ -1509,6 +1509,90 @@ it('creates a Worker with the selected shared plugin even when the Lead uses ano
   }
 });
 
+// 生产入口：useOrcaWorkerForm + buildOrcaEnableOptions；依据：完全访问 Lead 下开协同默认完全访问；
+// 缺口：此前用例未覆盖 leadPermissionMode='bypassPermissions' 且被控端存在 auto 覆盖与角色 auto 记忆的组合；
+// 最小失败输入：被控端返回 override='auto' 与角色 permission='auto'，Lead 为 bypassPermissions（unit）。
+it.each([true, false])('does not submit implicit Full access to a remote host (inherits Lead: %s)', async (followsLeadPermissionDefault) => {
+  const applyWorkerRoles = vi.fn(async () => ({ ok: true }));
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'w-follow-default' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: vi.fn(async (agent: string) => ({
+      hasFastMode: true,
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerModelGroup: true,
+      availableModels: agent === 'pi' ? [model('pi-model')] : [model('codex/gpt-5.5'), model('claude-opus-4-7')],
+    })),
+    orca: {
+      ...oldComputer(),
+      createWorker,
+      getWorkerRoles: async () => ({
+        roles: [
+          { role: 'review', permission: 'auto' },
+          { role: 'developer', permission: 'auto' },
+        ],
+        defaults: {
+          agent: 'codex',
+          permission: 'auto',
+          agents: {
+            codex: { model: 'codex/gpt-5.5', effort: 'high', fast: false, providerId: null },
+            'claude-code': { model: 'claude-opus-4-7', effort: 'high', fast: false, providerId: null },
+            pi: { model: 'pi-model', effort: 'high', fast: false, providerId: null },
+          },
+        },
+      }),
+      applyWorkerRoles,
+      workerPermissionPreference: async () => ({
+        defaultMode: 'bypassPermissions', override: 'auto',
+        ...(followsLeadPermissionDefault ? { followsLeadPermissionDefault: true } : {}),
+      }),
+    },
+  } as unknown as MobileMakerTransport;
+
+  function Host() {
+    latest = useOrcaWorkerForm({
+      maker,
+      taskHostDeviceId: 'pc-1',
+      prefsScope: 'user-1',
+      active: true,
+      leadPermissionMode: 'bypassPermissions',
+      setSheetOpen: () => undefined,
+    });
+    return null;
+  }
+
+  await act(async () => { root.render(<Host />); await flush(); });
+  const expectedMode = followsLeadPermissionDefault ? 'bypassPermissions' : 'auto';
+  expect(latest!.form.permissionMode).toBe(expectedMode);
+  expect(latest!.form.followPermissionDefault).toBe(followsLeadPermissionDefault);
+
+  // 切换到记过 auto 的角色仍保持默认完全访问。
+  act(() => { latest!.selectRole('developer'); });
+  expect(latest!.form.permissionMode).toBe(expectedMode);
+  if (!followsLeadPermissionDefault) {
+    expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'auto' });
+    expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('followsWorkerPermissionDefault');
+    return;
+  }
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+  expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ followsWorkerPermissionDefault: true });
+
+  // 被控端团队若由 start_team 显式设为 auto，手机按「跟随默认」创建也必须按显示值走。
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  await act(async () => { await createOrcaWorker(maker, 'lead-1', latest!.submission, []); });
+  expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ followsWorkerPermissionDefault: true }));
+  expect(createWorker).toHaveBeenLastCalledWith(expect.not.objectContaining({ workerPermissionMode: expect.anything() }));
+
+  // 提交记忆不覆盖角色权限；用户显式改选 auto 仍生效。
+  await act(async () => { latest!.remember(latest!.submission); await flush(); });
+  expect(applyWorkerRoles).toHaveBeenCalledWith(expect.not.objectContaining({ permission: expect.anything() }));
+
+  act(() => { latest!.changePermission('auto'); });
+  expect(latest!.form.permissionMode).toBe('auto');
+  expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'auto' });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('followsWorkerPermissionDefault');
+});
+
 // 回归：Orca Worker 模型选择器透传 sourceRoutesPayload 并通过 onAttach 挂载合并供应商路由，创建时随 modelGroup 提交。tier: unit。
 it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worker creation', async () => {
   const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');

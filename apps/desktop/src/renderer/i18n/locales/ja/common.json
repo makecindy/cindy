@@ -19560,7 +19560,8 @@
         "compactResumeFirst": "先にメッセージを送信してタスクを再開してから、コンテキストを圧縮してください。",
         "compactNothing": "圧縮できる内容がまだありません",
         "sessionBranches": "セッション分岐",
-        "copySessionLink": "セッションリンクをコピー"
+        "copySessionLink": "セッションリンクをコピー",
+        "mutedByProject": "プロジェクト設定"
       },
       "sessionBranches": {
         "title": "セッション分岐",
@@ -25942,7 +25943,13 @@
     "sourceShort_local": "ローカルフォルダ",
     "sourceHint_local": "名前を入力して作成するか、既存のフォルダを選択します。",
     "chooseExistingFolder": "既存フォルダを選択",
-    "changeMainDirectory": "変更"
+    "changeMainDirectory": "変更",
+    "muteNotifications": "通知をミュート",
+    "muteNotificationsHint": "このプロジェクトのタスクは既定でサイレントになります。通常完了時は通知・未読ドットを出さず、受信箱の「未処理」にも入りません。エラーや確認が必要な場合は通常どおり通知します。",
+    "mutedToast": "このプロジェクトの通知をミュートしました",
+    "unmutedToast": "このプロジェクトの通知を許可しました",
+    "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
+    "alreadyMutedByProject": "このプロジェクトはすでにミュートされています。プロジェクト設定から解除してください。"
   },
   "taskManagement": {
     "scope": "このコンピューターの現在のアカウントにのみ適用されます。",
