@@ -1,6 +1,8 @@
 import {
-  REMOTE_DESKTOP_ICE_SERVERS,
+  desktopStunServers,
+  selectDesktopAnswerIce,
   type DesktopIceServer,
+  type DesktopVideoIceConfig,
   type DesktopInput,
   type RemoteDesktopCapabilities,
   type RemoteDesktopCursorFrame,
@@ -25,6 +27,16 @@ import {
 /** Default macOS ScreenCaptureKit settle delay after OS unlock (aligned with PR #15027). */
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
+
+function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string): DesktopIceServer[] {
+  const { iceServers } = selectDesktopAnswerIce(config, region);
+  const compatible = iceServers.flatMap((server) => {
+    const urls = server.urls.filter((url) => url.startsWith('stun:') ||
+      (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
+    return urls.length ? [{ ...server, urls }] : [];
+  });
+  return compatible.length ? compatible : desktopStunServers();
+}
 
 export interface ResolveVideoSourceContext {
   cursorOverlay?: boolean;
@@ -74,6 +86,7 @@ export interface PlatformDesktopAdapter {
 
 export interface RemoteDesktopServiceOptions {
   adapter: PlatformDesktopAdapter;
+  loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   getSettings: () => RemoteDaemonSettings;
   credentialProvider?: RemoteCredentialProvider;
   mediaBinaryPath?: string;
@@ -206,12 +219,20 @@ export class RemoteDesktopService {
       lockScreen: this.adapter.lockScreen
         ? (isCurrent, signal) => this.adapter.lockScreen!(isCurrent, signal)
         : undefined,
-      offer: async (lease, sdp, settings, cursorOverlay, attemptId) => {
-        const iceServers: DesktopIceServer[] = this.adapter.loadIceServers
+      offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
+        const requireCurrentLease = () => {
+          if (!this.controller.hasLease(lease.lease) || (ice && !this.isAuthorized(ice.peerDeviceId))) {
+            throw new Error('DESKTOP_LEASE_EXPIRED');
+          }
+        };
+        const iceServers = this.adapter.loadIceServers
           ? await this.adapter.loadIceServers()
-          : REMOTE_DESKTOP_ICE_SERVERS.map((entry) => ({
-              urls: Array.isArray(entry.urls) ? entry.urls : [entry.urls],
-            }));
+          : options.loadDesktopVideoIce && ice
+            ? await options.loadDesktopVideoIce(ice.peerDeviceId)
+              .then((config) => nativeDesktopIceServers(config, ice.region))
+              .catch(() => desktopStunServers())
+            : desktopStunServers();
+        requireCurrentLease();
         const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
         const recentlyUnlocked =
           lastUnlockedAt !== null && this.now() - lastUnlockedAt <= RECENT_UNLOCK_WINDOW_MS;
@@ -222,6 +243,7 @@ export class RemoteDesktopService {
         const videoSource = this.adapter.resolveVideoSource
           ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
           : { kind: 'external' as const };
+        requireCurrentLease();
         this.adapter.stopVideoPump?.();
         this.mediaLease = lease.lease;
         const answer = await this.media.offer({

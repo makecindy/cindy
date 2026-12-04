@@ -40,18 +40,18 @@ describe('desktop auth session-expiry detection', () => {
   }).outputText;
 
   it.each([
-    [false, false, 'delegated-relay', false],
-    [true, false, 'self-hosted-relay', false],
-    [false, true, 'agent-net', false],
-    [true, true, 'agent-net', false],
-    [false, false, null, false],
-    [true, false, null, false],
-    [false, true, 'agent-net', true],
-    [true, true, 'agent-net', true],
-  ] as const)('selects a permitted daemon transport (self-hosted=%s, enrolled=%s, mode=%s, fallback=%s)', async (
-    selfHosted, enrolled, expectedMode, fallback,
+    [false, false, 'delegated-relay', false, true, false],
+    [true, false, 'self-hosted-relay', false, true, true],
+    [false, true, 'agent-net', false, false, false],
+    [true, true, 'agent-net', false, false, true],
+    [false, false, null, false, false, false],
+    [true, false, null, false, false, true],
+    [false, true, 'agent-net', true, true, false],
+    [true, true, 'agent-net', true, true, true],
+    [true, true, 'agent-net', false, true, false],
+  ] as const)('selects a permitted daemon transport (self-hosted=%s, enrolled=%s, mode=%s, fallback=%s, legacy=%s, signed=%s)', async (
+    selfHosted, enrolled, expectedMode, fallback, allowsLegacy, signed,
   ) => {
-    const allowsLegacy = expectedMode !== null && (fallback || expectedMode !== 'agent-net');
     const names = new Set(['buildDesktopRemoteDaemonEdgeConfig', 'decodeJwtExpiresAtMs']);
     const source = linkSource.statements.filter((node) =>
       ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text),
@@ -64,6 +64,8 @@ describe('desktop auth session-expiry detection', () => {
       deviceName: () => 'fixture',
       activeSelfHostedRelay: () => selfHosted ? {
         relayId: 'test-relay', baseUrl: 'https://relay.example.test', credential: 'fixture-relay',
+        deviceId: 'test-device', ownerPublicKey: 'test-public-key',
+        ...(signed ? { signingSeed: 'test-signing-seed' } : {}),
       } : null,
       agentNetAllowsLegacy: () => allowsLegacy,
       isAgentNetActive: () => true,
@@ -77,6 +79,9 @@ describe('desktop auth session-expiry detection', () => {
     const config = await build();
     expect(config?.mode ?? null).toBe(expectedMode);
     expect(Boolean(config?.fallbackWsUrl)).toBe(fallback);
+    if (selfHosted && fallback) expect(config.fallbackRelayIdentity).toEqual({
+      relayId: 'test-relay', deviceId: 'test-device', ownerPublicKey: 'test-public-key', signingSeed: 'test-signing-seed',
+    });
     if (!allowsLegacy) expect(ports.authManager.getAccessToken).not.toHaveBeenCalled();
   });
 

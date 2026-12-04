@@ -63,6 +63,7 @@ import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers, type DeviceView,
+  remoteDesktopVideoIcePath, resolveDesktopVideoIceConfig,
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
@@ -725,6 +726,20 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
     hostVersion: layout.version,
     ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
     onInvoke: (src, channel, args) => activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args),
+    loadDesktopVideoIce: async (peerDeviceId) => {
+      const owner = activeOwner;
+      const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+      const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+      const isAttached = () => attached !== null && remoteDaemonBridge === attached &&
+        deviceLink === activeDeviceLink && owner === activeOwner && account.authenticated &&
+        !shuttingDown && !isAppSessionBoundaryPending();
+      if (!baseUrl || !isAttached()) return { kind: 'stun' };
+      const ice = await resolveDesktopVideoIceConfig(() => serverApi(
+        peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
+        { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
+      ));
+      return isAttached() ? ice : { kind: 'stun' };
+    },
     onEdgeStateChanged: (edge) => {
       if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
         activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });

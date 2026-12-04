@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import WebSocket from 'ws';
+import type { DesktopVideoIceConfig } from '@cindy/device-link';
 import { buildRemoteDaemonPaths } from './paths.js';
 import {
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
+  REMOTE_DAEMON_LOAD_VIDEO_ICE,
   type ActiveRemoteDesktopSummary,
   type DaemonEndpointRecord,
   type DaemonStatusSnapshot,
@@ -22,6 +24,7 @@ export interface RemoteDaemonBridgeClientOptions {
   appVersion: string;
   /** Dispatches non-remote-desktop remote RPCs forwarded by the Remote Daemon. */
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+  loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
@@ -160,6 +163,7 @@ export class RemoteDaemonBridgeClient {
           kind: this.options.kind,
           appVersion: this.options.appVersion,
           pid: process.pid,
+          ...(this.options.loadDesktopVideoIce ? { desktopVideoIce: true } : {}),
         });
       });
 
@@ -239,7 +243,9 @@ export class RemoteDaemonBridgeClient {
     args: unknown[],
   ): Promise<void> {
     try {
-      const result = await this.options.onInvoke(srcDeviceId, channel, args);
+      const result = channel === REMOTE_DAEMON_LOAD_VIDEO_ICE
+        ? await this.options.loadDesktopVideoIce?.(srcDeviceId)
+        : await this.options.onInvoke(srcDeviceId, channel, args);
       this.send({ type: 'invoke-result', id, ok: true, result });
     } catch (err) {
       this.send({

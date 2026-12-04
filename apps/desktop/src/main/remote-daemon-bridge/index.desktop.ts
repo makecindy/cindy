@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { RemoteDaemonBridgeClient, waitForBridgeConnect } from '../../../../remote-daemon/src/bridgeClient.js';
+import { RemoteDaemonBridgeClient, waitForBridgeConnect, type RemoteDaemonBridgeClientOptions } from '../../../../remote-daemon/src/bridgeClient.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src/protocol.js';
 import {
   assertDaemonRootOutsideAppInstall,
@@ -31,6 +31,7 @@ import {
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import {
   consumeViewerUpgradeResumeHint,
@@ -218,6 +219,7 @@ export async function resolveBundledRemoteDaemonRelease(options: {
 interface DesktopBridgeOptions {
   rootDir?: string;
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+  loadDesktopVideoIce?: RemoteDaemonBridgeClientOptions['loadDesktopVideoIce'];
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState | null) => void;
@@ -258,11 +260,19 @@ async function connectDesktopBridge(
   restartingClient?: RemoteDaemonBridgeClient,
 ): Promise<RemoteDaemonBridgeClient | null> {
   if (restartingClient && activeClient !== restartingClient) return null;
+  const loadIce = options.loadDesktopVideoIce;
   const client = new RemoteDaemonBridgeClient({
     rootDir,
     kind: 'desktop',
     appVersion: app.getVersion(),
     onInvoke: options.onInvoke,
+    loadDesktopVideoIce: loadIce && (async (peerDeviceId) => {
+      const owner = activeOwnerScopeKey();
+      if (activeClient !== client || isAppSessionBoundaryPending()) return { kind: 'stun' };
+      const ice = await loadIce(peerDeviceId);
+      return activeClient === client && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()
+        ? ice : { kind: 'stun' };
+    }),
     onRemoteDesktopChanged: (active) => {
       if (activeClient === client) options.onRemoteDesktopChanged?.(active);
     },

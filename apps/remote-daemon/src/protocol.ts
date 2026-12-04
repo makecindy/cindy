@@ -12,6 +12,7 @@ export const REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION = 1 as const;
 export const REMOTE_DAEMON_SUPPORTED_PROTOCOL_VERSIONS = [1] as const;
 export const REMOTE_DAEMON_VERSION = '0.1.0';
 export const REMOTE_DAEMON_UPSTREAM_SUPERSEDED = 'superseded';
+export const REMOTE_DAEMON_LOAD_VIDEO_ICE = 'daemon:load-video-ice';
 
 export type UpgradeBlockReason =
   | 'remote-desktop-active'
@@ -172,6 +173,7 @@ export type UpstreamToDaemonMessage =
       kind: 'desktop' | 'host';
       appVersion: string;
       pid: number;
+      desktopVideoIce?: true;
     }
   | {
       type: 'invoke-result';

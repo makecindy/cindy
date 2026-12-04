@@ -13,10 +13,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REMOTE_DESKTOP_CHANNEL, type DesktopInput } from '@cindy/device-link';
+import { desktopStunServers, REMOTE_DESKTOP_CHANNEL, type DesktopInput, type DesktopVideoIceConfig } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
+import { NativeMediaClient } from '../media/nativeMediaClient.js';
+import { REMOTE_DAEMON_LOAD_VIDEO_ICE } from '../protocol.js';
 import type { PlatformDesktopAdapter } from '../remoteDesktopService.js';
 
 const mediaEvents = vi.hoisted(() => ({ stopped: undefined as ((lease: string, reason: string) => void) | undefined }));
@@ -52,6 +54,51 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     desktopV2 = null;
     daemon = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('uses the authorized offer peer and region over the local bridge, and falls back to STUN', async () => {
+    const rootDir = path.join(tmpRoot, 'offer-ice');
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform,
+      listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+      canControl: async () => true,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+    daemon = server;
+    await server.start();
+    const offer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
+    const udp = { urls: ['turn:example.test:3478?transport=udp'], username: 'test', credential: 'test' };
+    const tcp = { urls: ['turns:example.test:5349?transport=tcp'], username: 'test', credential: 'test' };
+    const loadDesktopVideoIce = vi.fn(async (): Promise<DesktopVideoIceConfig> => ({
+      kind: 'grouped', expiresAt: Date.now() + 600_000,
+      groups: [{ region: 'example-tcp', iceServers: [tcp] }, { region: 'example-udp', iceServers: [udp, tcp] }],
+    }));
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null, loadDesktopVideoIce,
+    });
+    await desktopV1.connect();
+    await expect(server.routeInboundInvoke('viewer', REMOTE_DAEMON_LOAD_VIDEO_ICE, []))
+      .rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
+    const { lease } = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1' },
+    ]) as { lease: string };
+    const negotiate = (iceRegion: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease, attemptId: 'attempt-1', sdp: 'v=0\r\n', iceRegion },
+    ]);
+    await expect(negotiate('example-udp')).resolves.toEqual({ sdp: 'answer-sdp' });
+    expect(loadDesktopVideoIce).toHaveBeenCalledExactlyOnceWith('viewer');
+    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: [udp] }));
+    await negotiate('example-tcp');
+    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: desktopStunServers() }));
+    await negotiate('unknown');
+    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: desktopStunServers() }));
+    desktopV2 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'host', appVersion: '2.0.0', onInvoke: async () => null,
+    });
+    await desktopV2.connect();
+    await negotiate('example-udp');
+    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
+    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: desktopStunServers() }));
   });
 
   it('keeps slow channel and action replies alive after the ordinary bridge timeout (#15119)', async () => {

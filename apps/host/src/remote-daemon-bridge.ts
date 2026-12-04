@@ -20,6 +20,7 @@ export interface HostRemoteDaemonBridgeOptions {
   rootDir?: string;
   hostVersion: string;
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+  loadDesktopVideoIce?: ConstructorParameters<typeof RemoteDaemonBridgeClient>[0]['loadDesktopVideoIce'];
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
@@ -67,6 +68,7 @@ async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promis
     kind: 'host',
     appVersion: options.hostVersion,
     onInvoke: options.onInvoke,
+    loadDesktopVideoIce: options.loadDesktopVideoIce,
     onRemoteDesktopChanged: options.onRemoteDesktopChanged,
     onUpgradeStateChanged: options.onUpgradeStateChanged,
     onEdgeStateChanged: options.onEdgeStateChanged,

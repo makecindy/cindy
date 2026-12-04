@@ -4,10 +4,14 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { REMOTE_DESKTOP_CHANNEL, REMOTE_INVOKE_ALLOWLIST, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
+import {
+  REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
+  resolveRemoteInvokeTimeoutMs, type DesktopVideoIceConfig,
+} from '@cindy/device-link';
 import {
   isSupportedBridgeProtocol,
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
+  REMOTE_DAEMON_LOAD_VIDEO_ICE,
   REMOTE_DAEMON_SUPPORTED_PROTOCOL_VERSIONS,
   REMOTE_DAEMON_UPSTREAM_SUPERSEDED,
   REMOTE_DAEMON_VERSION,
@@ -62,6 +66,7 @@ interface AttachedUpstream {
   appVersion: string;
   pid: number;
   protocolVersion: number;
+  desktopVideoIce: boolean;
 }
 
 interface PendingUpstreamInvoke {
@@ -197,6 +202,7 @@ export class RemoteDaemonServer {
 
     this.remoteDesktop = new RemoteDesktopService({
       adapter: options.adapter,
+      loadDesktopVideoIce: (peerDeviceId) => this.loadDesktopVideoIce(peerDeviceId),
       credentialProvider: options.credentialProvider,
       getSettings: () => this.settings ?? DENY_REMOTE_SETTINGS,
       mediaBinaryPath: options.mediaBinaryPath,
@@ -378,6 +384,21 @@ export class RemoteDaemonServer {
     }
     if (this.upgradeController.isApplying) throw new Error('CINDY_DAEMON_UPGRADING');
 
+    const timeoutMs = Math.max(
+      resolveRemoteInvokeTimeoutMs(channel, args, 'desktop') ?? DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS,
+      resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') ?? DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS,
+    );
+    return this.invokeUpstream(srcDeviceId, channel, args, timeoutMs);
+  }
+
+  private async loadDesktopVideoIce(peerDeviceId: string): Promise<DesktopVideoIceConfig> {
+    if (!this.upstream?.desktopVideoIce || this.upstreamUpgrading) return { kind: 'stun' };
+    const config = await this.invokeUpstream(peerDeviceId, REMOTE_DAEMON_LOAD_VIDEO_ICE, [],
+      REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS).catch(() => null);
+    return (config as DesktopVideoIceConfig | null) ?? { kind: 'stun' };
+  }
+
+  private invokeUpstream(srcDeviceId: string, channel: string, args: unknown[], timeoutMs: number): Promise<unknown> {
     const upstream = this.upstream;
     if (!upstream || upstream.ws.readyState !== upstream.ws.OPEN) {
       throw new Error(
@@ -385,16 +406,13 @@ export class RemoteDaemonServer {
       );
     }
 
-    const timeoutMs = Math.max(
-      resolveRemoteInvokeTimeoutMs(channel, args, 'desktop') ?? DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS,
-      resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') ?? DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS,
-    );
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         const waiter = this.inFlightUpstreamInvokes.get(id);
         if (!waiter) return;
-        this.inFlightUpstreamInvokes.set(id, null);
+        if (channel === REMOTE_DAEMON_LOAD_VIDEO_ICE) this.finishUpstreamInvoke(id);
+        else this.inFlightUpstreamInvokes.set(id, null);
         waiter.reject(new Error('UPSTREAM_INVOKE_TIMEOUT'));
       }, timeoutMs);
       timer.unref?.();
@@ -724,6 +742,7 @@ export class RemoteDaemonServer {
           appVersion: msg.appVersion,
           pid: msg.pid,
           protocolVersion: msg.protocolVersion,
+          desktopVideoIce: msg.desktopVideoIce === true,
         };
         this.upstreamUpgrading = false;
         this.upstreamDetachedAt = null;
