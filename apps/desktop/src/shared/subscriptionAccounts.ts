@@ -255,8 +255,9 @@ export type SubscriptionAccountCommand =
   /**
    * 2026-11-13: sign in another account as a separate provider (the wizard's default). Older hosts
    * reject the action instead of adding the account to the built-in provider.
+   * 2026-12-03: also accepted for multi-account plugin engines (with optional `methodId` / `secret`).
    */
-  | { action: 'create'; providerId: SubscriptionProvider; loginKey: string }
+  | { action: 'create'; providerId: string; loginKey: string; methodId?: string; secret?: string }
   /** 2026-11-13: move one account to another provider of the same kind, or out on its own (`target: null`). */
   | { action: 'place'; providerId: string; accountId: string; target: string | null }
   /** 2026-11-13: move every account of a provider into another provider of the same kind. */

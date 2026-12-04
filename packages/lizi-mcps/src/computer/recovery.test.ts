@@ -287,6 +287,11 @@ describe("bounded Computer Use recovery", () => {
     expect(await pending).toMatchObject({
       postcheck: { reusable_snapshot: false },
     });
+    const pendingResult = (await pending) as { postcheck?: { data?: Record<string, unknown>; hint?: string } };
+    // Non-reusable postcheck strips driver snapshot_id and elements so callers cannot synthesize stale tokens.
+    expect(pendingResult.postcheck?.data).not.toHaveProperty('snapshot_id');
+    expect(pendingResult.postcheck?.data).not.toHaveProperty('elements');
+    expect(pendingResult.postcheck?.hint).toContain('get_window_state');
     expect(
       await call("click", {
         pid: 1,

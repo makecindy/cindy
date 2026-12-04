@@ -30,6 +30,29 @@ import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js
 // host effects. Minimum failure: an empty selection or revocation during an ask.
 // Tier: unit, injected transport, no processes/network/waits.
 describe('task runtime plugin control', () => {
+  it.each(['applied', 'ignored', 'failed', 'revoked'] as const)(
+    'meters a plugin control result only when the host adopts it: %s',
+    async mode => {
+      const onApplied = vi.fn();
+      let current = true;
+      const settings: RuntimePluginSettings = { 'will-compose-context': [{ pluginId: 'plugin', onFailure: 'allow' }] };
+      const control = createRuntimePluginControl({
+        readSettings: () => settings, captureOwner: () => () => current, onApplied,
+        screen: async () => ({ action: 'allow' }),
+      });
+      const outcome = control.run('will-compose-context', 'task',
+        async () => ({ sessionId: 'task', text: 'draft' }), async (_result, data, _assertCurrent, applied) => {
+          if (mode === 'ignored') return;
+          if (mode === 'failed') throw new Error('invalid change');
+          applied();
+          if (mode === 'revoked') current = false;
+          return data;
+        });
+      if (mode === 'revoked') await expect(outcome).rejects.toMatchObject({ reason: 'selection-changed' });
+      else await outcome;
+      expect(onApplied.mock.calls).toEqual(mode === 'applied' ? [['plugin', 'task']] : []);
+    },
+  );
   // Claude replaces the whole tool output (updatedToolOutput); Pi patches the body it
   // already has. A string result must be replaced, never spread into per-character keys.
   it.each([['claude-code', { result: { stdout: 'summary' } }, { result: { stdout: 'summary' } }], ['pi', { result: { content: [{ type: 'text', text: 'summary' }] } }, { result: { stdout: 'raw', content: [{ type: 'text', text: 'summary' }] } }]] as const)('applies a %s result rewrite as that engine applies it', async (engine, tool, expected) => {
@@ -747,6 +770,7 @@ describe('task runtime plugin control', () => {
   // #15117 (unit): run a gzip body through the proxy, past the controller's
   // final check and into the post-encoding check. The previous regression only
   // exercised one grant and invalidated it before the rewrite was applied.
+  // Usage reporting must match the adopted results across that async boundary.
   it.each(['unused grant', 'contributor grant', 'contributor installation'] as const)(
     'keeps only authorized contributors in a compressed request after losing the %s',
     async revoked => {
@@ -755,6 +779,7 @@ describe('task runtime plugin control', () => {
       const ctx = { reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'content-encoding': 'gzip' } };
       let checks = 0;
       let otherGranted = true;
+      const onApplied = vi.fn();
       const isConversationCurrent = async () => { checks++; return true; };
       const screen = vi.fn<Parameters<typeof createRuntimePluginControl>[0]['screen']>(
         async (_point, _data, target) => {
@@ -766,7 +791,7 @@ describe('task runtime plugin control', () => {
           };
         },
       );
-      const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen });
+      const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen, onApplied });
       const policy = createRuntimeModelRequestProxyPolicy({
         control: () => control, readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
         readCompanionPayloadTargets: async () => [
@@ -783,6 +808,7 @@ describe('task runtime plugin control', () => {
       }, ctx);
       const result = await decision!.transformRequestBody!(original, ctx);
       expect(checks).toBe(2);
+      expect(onApplied.mock.calls).toEqual(revoked === 'unused grant' ? [['folder', 'main']] : []);
       if (revoked === 'unused grant') {
         expect(JSON.parse(gunzipSync(result.body).toString())).toEqual(rewrite);
       } else {
@@ -798,6 +824,7 @@ describe('task runtime plugin control', () => {
     { invalidated: 'grant', legacy: true },
   ])('rolls back cumulative companion rewrites after invalidating the $invalidated (legacy=$legacy)', async ({ invalidated, legacy }) => {
     let firstCurrent = true;
+    const onApplied = vi.fn();
     const isConversationCurrent = async () => invalidated !== 'canonical link' || firstCurrent;
     const request = { model: 'm1', input: 'original' };
     const settings: RuntimePluginSettings | undefined = legacy
@@ -810,7 +837,7 @@ describe('task runtime plugin control', () => {
       return { action: 'transform', ghostId: target.pluginId, ghostName: target.pluginId,
         request: { model: 'm1', input: `${target.pluginId} rewrite` } };
     });
-    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen, onApplied });
     const runner = createModelRequestPayloadRunner({ control: () => control, readSettings: () => settings });
     await expect(runner.runPayload({
       sessionId: 'main', route: { agentKind: 'pi', providerId: 'p', model: 'm1' }, request,
@@ -824,6 +851,7 @@ describe('task runtime plugin control', () => {
       : { kind: 'unchanged' });
     expect(screen.mock.calls.map(([, , target]) => target.pluginId))
       .toEqual(legacy ? ['legacy', 'first', 'second'] : ['first', 'second']);
+    expect(onApplied.mock.calls).toEqual(legacy ? [['legacy', 'main']] : []);
     expect(request.input).toBe('original');
   });
 

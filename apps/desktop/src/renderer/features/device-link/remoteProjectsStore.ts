@@ -75,6 +75,8 @@ const EMPTY_SCHEDULE_BINDINGS: readonly ScheduleBinding[] = Object.freeze([]);
 export type CreationPreview = {
   row: Session;
   message: import('@/lib/makerChatStore').ChatMessage;
+  /** Distinguishes local worktree checkout from ordinary task startup in the status footer. */
+  kind?: 'task' | 'worktree';
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;

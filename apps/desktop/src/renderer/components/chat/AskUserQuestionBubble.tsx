@@ -23,6 +23,8 @@ import {
   askQuestionOptions,
   classifyAskUserCard,
   encodeMultiSelectAnswer,
+  parseRecommendedOptionLabel,
+  presentAskAnswerItem,
   type AskQuestionContextMessage,
   type AskQuestionContextTarget,
   type AskUserFollowUpEntry,
@@ -33,6 +35,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/lib/makerChatStore';
 import { ChatImageView } from './ChatImageView';
+import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
 /** Project Desktop ChatMessages into lightweight context descriptors for source-jump resolution. */
@@ -176,7 +179,7 @@ export function AskUserQuestionBubble({
         }
       } else {
         const custom = (customTexts[k] ?? '').trim();
-        const chosen = (draftAnswers[k] ?? '').trim();
+        const chosen = draftAnswers[k] ?? '';
         const value = custom || chosen;
         if (value) result[k] = value;
       }
@@ -373,14 +376,18 @@ export function AskUserQuestionBubble({
                   <div className="flex min-w-0 flex-1 flex-col gap-2">
                     {item.answerItems.length > 0 && (
                       <div className="flex min-w-0 flex-col gap-0.5">
-                        {item.answerItems.map((ans, ansIndex) => (
-                          <span
-                            key={ansIndex}
-                            className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
-                          >
-                            {ans}
-                          </span>
-                        ))}
+                        {item.answerItems.map((answer, ansIndex) => {
+                          const { displayLabel, recommended } = presentAskAnswerItem(answer, options);
+                          return (
+                            <span key={ansIndex} className={cn(
+                              'whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]',
+                              recommended && 'flex items-start justify-between gap-2',
+                            )}>
+                              {recommended ? <span className="min-w-0">{displayLabel}</span> : displayLabel}
+                              {recommended && <AskOptionRecommendationBadge />}
+                            </span>
+                          );
+                        })}
                       </div>
                     )}
                     {showImages && (
@@ -419,6 +426,7 @@ export function AskUserQuestionBubble({
                 {options.length > 0 && (
                   <div className="flex flex-col gap-1.5">
                     {options.map((opt, optIdx) => {
+                      const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
                       const selected = item.question.multiSelect
                         ? (multiSelections[item.key] ?? []).includes(opt.label)
                         : draftAnswers[item.key] === opt.label && !(customTexts[item.key] ?? '').trim();
@@ -428,6 +436,12 @@ export function AskUserQuestionBubble({
                         selected
                           ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)]'
                           : 'border-[var(--border-default)] bg-transparent hover:bg-[var(--ask-option-hover)]',
+                      );
+                      const optionCopy = (
+                        <div className="min-w-0 flex-1">
+                          <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{displayLabel}</div>
+                          {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
+                        </div>
                       );
                       return item.question.multiSelect ? (
                         <label key={`${opt.label}:${optIdx}`} className={optionFrameClass}>
@@ -443,10 +457,8 @@ export function AskUserQuestionBubble({
                               });
                             }}
                           />
-                          <div className="min-w-0 flex-1">
-                            <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{opt.label}</div>
-                            {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
-                          </div>
+                          {optionCopy}
+                          {recommended && <AskOptionRecommendationBadge />}
                         </label>
                       ) : (
                         <button
@@ -463,11 +475,9 @@ export function AskUserQuestionBubble({
                             'justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                           )}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{opt.label}</div>
-                            {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
-                          </div>
+                          {optionCopy}
                           {selected && <Check size={14} aria-hidden="true" className="shrink-0 text-[var(--text-primary)]" />}
+                          {recommended && <AskOptionRecommendationBadge />}
                         </button>
                       );
                     })}
