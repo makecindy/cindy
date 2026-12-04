@@ -3648,6 +3648,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(BILLING_INVOKE.REVEAL_PURCHASED_GIFT_CARD, payload),
     sendPurchasedGiftCardEmail: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL, payload),
+    createTaxInvoice: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CREATE_TAX_INVOICE, payload),
+    cancelTaxInvoice: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CANCEL_TAX_INVOICE, payload),
   } satisfies BillingRendererApi,
 
   // ── Workdir File Browser (vscode-style file tree + content viewer) ──
@@ -5153,6 +5157,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   prepareCrashDiagnosis: (): Promise<import('../shared/crashDiagnosis').CrashDiagnosisEvidence | null> =>
     ipcRenderer.invoke('crash-diagnosis:prepare'),
   dismissCrashDiagnosis: (): Promise<void> => ipcRenderer.invoke('crash-diagnosis:dismiss'),
+  consumeStartupResumeInterruptedTasks: (): Promise<boolean> =>
+    ipcRenderer.invoke('startup:consume-resume-interrupted-tasks'),
 
   // ── 客户端日志上报(Settings → About)──
   // 真相在 main:是否配置了上报目标、是否已同意隐私政策、开关的 override 状态都由 main
@@ -9470,6 +9476,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         device?: string;
         forceRefresh?: boolean;
       }): Promise<unknown> => ipcRenderer.invoke('maker:usage:history', opts),
+      /** 本机订阅套餐容量估算（只读、无敏感信息）。 */
+      getSubscriptionCapacity: (query: {
+        providerId?: string | null;
+        sessionId?: string | null;
+      }): Promise<import('@cindy/maker-shared/subscription-capacity').SubscriptionCapacityEstimate[]> =>
+        ipcRenderer.invoke('maker:usage:subscription-capacity', query),
       /** Claude USD 推送 (per-turn, agentKind=claude-code 时订阅它)。 */
       onTodaySpendChanged: fanOutMakerUsageTodaySpend,
       /** Codex token 推送 (per-turn, agentKind=codex 时订阅它)。 */

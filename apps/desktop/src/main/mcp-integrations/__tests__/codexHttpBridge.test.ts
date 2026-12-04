@@ -552,18 +552,18 @@ describe('codexHttpBridge', () => {
       }
       // Stale session within the cap is reclaimed on the periodic idle sweep.
       await open();
-      vi.setSystemTime(Date.now() + 30 * 60_000);
+      vi.setSystemTime(Date.now() + 10 * 60_000);
       await open();
       expect(bridge.mcpSessionCount()).toBe(2);
-      vi.advanceTimersByTime(5 * 60_000);
+      vi.advanceTimersByTime(2 * 60_000);
       expect(bridge.mcpSessionCount()).toBe(1);
 
-      // Opening past the orphan cap enforces the 256 ceiling immediately and stays bounded across sweeps.
-      vi.setSystemTime(Date.now() + 30 * 60_000);
-      for (let i = 0; i < 257; i++) await open();
-      expect(bridge.mcpSessionCount()).toBe(256);
-      vi.advanceTimersByTime(5 * 60_000);
-      expect(bridge.mcpSessionCount()).toBe(256);
+      // Opening past the orphan cap enforces the 128 ceiling immediately and stays bounded across sweeps.
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      for (let i = 0; i < 129; i++) await open();
+      expect(bridge.mcpSessionCount()).toBe(128);
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(bridge.mcpSessionCount()).toBe(128);
     } finally {
       await bridge?.shutdown();
       bridge = null;

@@ -43,6 +43,7 @@ export const VENDOR_KEY = 'cc-agent.sidebar.filter.vendor';
 export const GROUP_BY_KEY = 'cc-agent.sidebar.filter.groupBy';
 export const GROUP_DIALOGUE_KEY = 'cc-agent.sidebar.filter.groupDialogue';
 export const GROUP_AUTOMATION_KEY = 'cc-agent.sidebar.filter.groupAutomation';
+export const GROUP_IM_KEY = 'cc-agent.sidebar.filter.groupIm';
 export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
@@ -122,6 +123,8 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   LAST_ACTIVITY_KEY,
   'cc-agent.sidebar.filter.hideAutomations',
   'cc-agent.sidebar.filter.inbox.hideAutomations',
+  'cc-agent.sidebar.filter.hideIm',
+  'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
 ] as const;
@@ -552,6 +555,28 @@ export function persistGroupAutomation(groupAutomation: boolean): void {
   }
 }
 
+/** 「IM 归为一组」开关：true = 来自 IM 的任务收进「IM」组；默认开启，与自动化/对话同约定。 */
+export function loadGroupIm(): boolean {
+  const storage = safeStorage();
+  if (!storage) return true;
+  try {
+    return storage.getItem(GROUP_IM_KEY) !== 'false';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read groupIm:', err);
+    return true;
+  }
+}
+
+export function persistGroupIm(groupIm: boolean): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(GROUP_IM_KEY, String(groupIm));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist groupIm:', err);
+  }
+}
+
 /** 默认开启，与其它任务分组使用相同的显示偏好约定。 */
 export function loadGroupPlugin(): boolean {
   try {
@@ -589,6 +614,25 @@ export function persistHideAutomations(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+const HIDE_IM_KEYS: Record<TaskListMode, string> = {
+  tasks: 'cc-agent.sidebar.filter.hideIm',
+  inbox: 'cc-agent.sidebar.filter.inbox.hideIm',
+};
+
+export function loadHideIm(mode: TaskListMode): boolean {
+  try { return safeStorage()?.getItem(HIDE_IM_KEYS[mode]) === 'true'; } catch { return false; }
+}
+
+export function persistHideIm(hide: boolean, mode: TaskListMode): void {
+  try {
+    if (hide) safeStorage()?.setItem(HIDE_IM_KEYS[mode], 'true');
+    else safeStorage()?.removeItem(HIDE_IM_KEYS[mode]);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist im hide filter:', err);
+  }
+}
+
 const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideTaskCreated',
   inbox: 'cc-agent.sidebar.filter.inbox.hideTaskCreated',
@@ -608,7 +652,7 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
-/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / 由其他任务创建 / 伙伴的任务）。 */
+/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / IM / 由其他任务创建 / 伙伴的任务）。 */
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -623,13 +667,15 @@ export function sidebarNarrowFilterCount(filter: {
     + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
 }
 
-/** 「隐藏」一级行生效项数：自动化任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
+/** 「隐藏」一级行生效项数：自动化任务 / IM 任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
 export function sidebarHideCount(filter: {
   creators: FilterCreators;
   hideAutomations: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
 }): number {
   return (filter.hideAutomations ? 1 : 0)
+    + (filter.hideIm ? 1 : 0)
     + (filter.hideTaskCreated ? 1 : 0)
     + (filter.creators === 'none' ? 1 : 0);
 }
@@ -640,6 +686,7 @@ export function sidebarContentFilterCount(filter: {
   lastActivity: FilterLastActivity;
   creators: FilterCreators;
   hideAutomations: boolean;
+  hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
 }): number {

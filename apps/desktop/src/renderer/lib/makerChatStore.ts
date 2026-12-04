@@ -15,7 +15,7 @@ import {
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
   type AskQuestionResponder,
 } from '@cindy/maker-shared/interaction';
-import { isComposerTypingRecently } from './composerTypingActivity';
+import { clearComposerTypingActivity, isComposerTypingRecently } from './composerTypingActivity';
 import { findErrorTailMessage } from './errorTailMessage';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
@@ -3547,7 +3547,44 @@ const HIGH_FREQUENCY_NOTIFY_INTERVAL_MS = 32;
 const TYPING_PRIORITY_NOTIFY_INTERVAL_MS = 250;
 const HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK = 8;
 const pendingDeferredStateNotifications = new Set<string>();
+const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
+
+function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
+  return (
+    prev.agentStatus !== next.agentStatus ||
+    prev.isStreaming !== next.isStreaming ||
+    prev.error !== next.error ||
+    prev.recoverableError !== next.recoverableError ||
+    prev.lastStopWasSideTask !== next.lastStopWasSideTask ||
+    prev.turnStoppedByUser !== next.turnStoppedByUser ||
+    prev.pendingAskUser !== next.pendingAskUser ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks ||
+    prev.pendingPermission !== next.pendingPermission ||
+    prev.pendingPlanReview !== next.pendingPlanReview ||
+    prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
+    prev.pendingInputHandoff !== next.pendingInputHandoff ||
+    prev.pendingIssueConfirm !== next.pendingIssueConfirm ||
+    prev.pendingRenameSessionsConfirm !== next.pendingRenameSessionsConfirm ||
+    prev.pendingGhostGrantConfirm !== next.pendingGhostGrantConfirm ||
+    prev.pendingGhostGrantConfirmQueue !== next.pendingGhostGrantConfirmQueue ||
+    prev.pendingRemoteDesktopConfirmation !== next.pendingRemoteDesktopConfirmation ||
+    prev.pendingRemoteDesktopConfirmationQueue !== next.pendingRemoteDesktopConfirmationQueue ||
+    prev.pendingAppPermissions !== next.pendingAppPermissions ||
+    prev.pendingQueue !== next.pendingQueue ||
+    prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
+    prev.queuePaused !== next.queuePaused ||
+    prev.queueInteractionLocks !== next.queueInteractionLocks ||
+    prev.queueAbortPending !== next.queueAbortPending ||
+    prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev._authRetryInFlight !== next._authRetryInFlight ||
+    prev.pendingTaskWake !== next.pendingTaskWake ||
+    prev.taskUpdates !== next.taskUpdates ||
+    prev.remoteHostId !== next.remoteHostId
+  );
+}
 
 function hasDeferredStateWork(): boolean {
   return pendingDeferredStateNotifications.size > 0;
@@ -3581,18 +3618,23 @@ function flushDeferredStateNotifications(): void {
     0,
     HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK,
   );
-  let stateChanged = false;
+  let shouldNotifyGlobal = false;
   for (const sessionId of sessionIds) {
     if (pendingDeferredStateNotifications.delete(sessionId)) {
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       // 把同一 session 已攒批的 text / thinking delta 先合入 state，避免同拍
       // textDeltaFlushTimer 再触发第二次订阅通知。
       flushPendingTextDelta(sessionId, true);
       pendingDeferredStateNotifications.delete(sessionId);
-      stateChanged = true;
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       emitStateNotifications(sessionId);
     }
   }
-  if (stateChanged) {
+  if (shouldNotifyGlobal) {
     globalListeners.forEach((cb) => {
       cb();
     });
@@ -3600,14 +3642,18 @@ function flushDeferredStateNotifications(): void {
   if (hasDeferredStateWork()) scheduleDeferredStateNotifications();
 }
 
-function queueDeferredStateNotification(sessionId: string): void {
+function queueDeferredStateNotification(sessionId: string, globalStatusChanged = true): void {
   pendingDeferredStateNotifications.add(sessionId);
+  if (globalStatusChanged) pendingDeferredGlobalSessions.add(sessionId);
   scheduleDeferredStateNotifications();
 }
 
 function discardDeferredStateWork(sessionId: string): void {
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
 }
 
 /**
@@ -5428,20 +5474,30 @@ function setState(
     syncAskUserDraftAttachmentUrls();
   }
   // running-status 快照缓存失效(getRunningSnapshot 纯 getter 契约:只有
-  // mutation 才允许让下一次读重算)。必须在 notify 之前置位。
-  markStatusSnapshotDirty();
+  // 全局状态相关字段 mutation 才允许让下一次读重算)。纯文本/思考增量不会改
+  // 变任何全局运行/待处理状态，跳过置脏与 globalListeners 广播，避免每帧唤醒
+  // 侧栏上百个 subscribeAll 订阅者。必须在 notify 之前置位。
+  const globalStatusChanged = !existing || didGlobalStatusFieldsChange(prev, next);
+  if (globalStatusChanged) {
+    markStatusSnapshotDirty();
+  }
   if (opts.deferNotification) {
-    queueDeferredStateNotification(sessionId);
+    queueDeferredStateNotification(sessionId, globalStatusChanged);
     return;
   }
   // 控制事件优先：当前通知已经包含此前同步写入的所有高频状态，撤掉迟到批次。
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  const hadDeferredGlobalForSession = pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
   emitStateNotifications(sessionId);
-  // F-SB-7: notify global listeners so Sidebar can track all sessions
-  globalListeners.forEach((cb) => {
-    cb();
-  });
+  // F-SB-7: notify global listeners only when global/sidebar-visible status changed.
+  if (globalStatusChanged || hadDeferredGlobalForSession) {
+    globalListeners.forEach((cb) => {
+      cb();
+    });
+  }
 }
 
 /**
@@ -8605,7 +8661,7 @@ let globalListenersInitialized = false;
  */
 const ipcUnsubscribers: Array<() => void> = [];
 
-const TEXT_DELTA_BATCH_INTERVAL_MS = 32;
+const TEXT_DELTA_BATCH_INTERVAL_MS = 16;
 // 多个后台 session 同时流式补文本时，单 tick 限流避免同步 store 提交挤占前台交互。
 const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
@@ -17354,6 +17410,8 @@ function sendMessage(
   // Allow send if there is text OR files
   if ((!text.trim() && (!files || files.length === 0)) || !workingDir)
     return Promise.resolve(false);
+  // 提交瞬间解除 typing-first 限速，让首字流式增量立刻按 16ms/8ms 全速下发。
+  clearComposerTypingActivity();
   // 用户在这个会话里发了消息：它是「用户亲手碰过」的会话，别按后台会话压行（MEM-OPT-3）。
   _locallyEngagedSessions.add(sessionId);
   if (isRemoteDeletedSessionSendBlocked(sessionId)) return Promise.resolve(false);

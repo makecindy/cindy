@@ -918,6 +918,7 @@ export const AGENT_ISLAND_READ_COMPANION_CHAT_CHANNEL = 'agent-island:read-compa
 
 export interface AgentIslandSidebarVisibilityFallbackRules {
   hideAutomations: boolean;
+  hideIm?: boolean;
   hideTaskCreated: boolean;
   hideTeammates: boolean;
 }
@@ -958,6 +959,7 @@ export function parseAgentIslandSidebarVisibility(
   const rules = record.fallbackRules as Record<string, unknown>;
   if (
     typeof rules.hideAutomations !== 'boolean'
+    || (rules.hideIm !== undefined && typeof rules.hideIm !== 'boolean')
     || typeof rules.hideTaskCreated !== 'boolean'
     || typeof rules.hideTeammates !== 'boolean'
   ) {
@@ -968,6 +970,7 @@ export function parseAgentIslandSidebarVisibility(
     knownSessionIds,
     fallbackRules: {
       hideAutomations: rules.hideAutomations,
+      hideIm: rules.hideIm === true,
       hideTaskCreated: rules.hideTaskCreated,
       hideTeammates: rules.hideTeammates,
     },

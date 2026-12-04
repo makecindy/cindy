@@ -2579,7 +2579,7 @@ export class AgentIslandService {
 
   private hasActiveSidebarFallbackRules(): boolean {
     const rules = this.sidebarVisibility?.fallbackRules;
-    return Boolean(rules && (rules.hideAutomations || rules.hideTaskCreated || rules.hideTeammates));
+    return Boolean(rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideTeammates));
   }
 
   private isLocalSessionSidebarHidden(sessionId: string): boolean {

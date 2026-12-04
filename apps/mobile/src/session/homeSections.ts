@@ -12,6 +12,7 @@ import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
@@ -51,6 +52,8 @@ export type HomeTaskRow =
   | { key: string; kind: 'cindy-make'; project: MobileHomeProjectGroup }
   /** 「自动化」目录:自动化运行出来的任务(项目里的与对话的),组内同一自动化仍收成一行。 */
   | { key: string; kind: 'automation'; project: MobileHomeProjectGroup }
+  /** 「IM」目录:来自外部 IM 渠道的任务(个人 / 官方 / 伙伴专线 / IM 插件)。 */
+  | { key: string; kind: 'im'; project: MobileHomeProjectGroup }
   | {
       key: string;
       kind: 'session';
@@ -78,6 +81,9 @@ export interface HomeSectionOptions {
   /** 自动化运行的任务收进「自动化」目录(与桌面「分组 → 自动化」同口径)。 */
   groupAutomation?: boolean;
   automationTitle?: string;
+  /** 来自 IM 的任务收进「IM」目录(与桌面「分组 → IM」同口径)。 */
+  groupIm?: boolean;
+  imTitle?: string;
   /** The compact task-switching drawer only renders flat session rows. */
   groupCindyMake?: boolean;
   sortBy?: HomeListSortBy;
@@ -137,7 +143,7 @@ export function buildHomeSections(
         ? null
         : labels.get(id) ?? contents.projects[0]?.deviceName ?? i18n.t('devices.presentation.home.unknownComputer');
       const rows = buildMainRows({ ...home, ...contents }, groupByProject, options).map(row => {
-        if (row.kind !== 'dialogue' && row.kind !== 'automation') return row;
+        if (row.kind !== 'dialogue' && row.kind !== 'automation' && row.kind !== 'im') return row;
         const scopedKey = key + ':' + row.key;
         return { ...row, key: scopedKey, project: { ...row.project, key: scopedKey, deviceId: id || null } };
       });
@@ -195,9 +201,12 @@ export function orderedPinnedItems(items: readonly RemoteSessionListItem[], sort
 }
 
 function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, options: HomeSectionOptions) {
-  const partitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
-  const listHome = partitioned?.home ?? home;
-  const automations = partitioned ? mergeAutomationItems(partitioned.automations) : [];
+  const automationPartitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
+  let listHome = automationPartitioned?.home ?? home;
+  const automations = automationPartitioned ? mergeAutomationItems(automationPartitioned.automations) : [];
+  const imPartitioned = options.groupIm ? partitionImItems(listHome) : null;
+  listHome = imPartitioned?.home ?? listHome;
+  const imItems = imPartitioned?.im ?? [];
   // 跨项目合并会换代表运行;排序档位要按合并后的全部成员重新聚合。
   const rowOptions = automations.length && options.priorityContext
     ? { ...options, priorityContext: withMergedAutomationPriority(options.priorityContext, automations) }
@@ -206,7 +215,10 @@ function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, op
   if (automations.length > 0) {
     rows.push(buildAutomationGroupRow(automations, rowOptions));
   }
-  return partitioned ? sortHomeRows(rows, rowOptions) : rows;
+  if (imItems.length > 0) {
+    rows.push(buildImGroupRow(imItems, rowOptions));
+  }
+  return automationPartitioned || imPartitioned ? sortHomeRows(rows, rowOptions) : rows;
 }
 
 /**
@@ -232,9 +244,9 @@ export function homeRowBefore(
 
 export function isFolderHomeRow(
   row: HomeRow | undefined,
-): row is Extract<HomeRow, { kind: 'project' | 'dialogue' | 'cindy-make' | 'automation' }> {
+): row is Extract<HomeRow, { kind: 'project' | 'dialogue' | 'cindy-make' | 'automation' | 'im' }> {
   return !!row && (row.kind === 'project' || row.kind === 'dialogue' || row.kind === 'cindy-make'
-    || row.kind === 'automation');
+    || row.kind === 'automation' || row.kind === 'im');
 }
 
 function isAutomationItem(item: RemoteSessionListItem): boolean {
@@ -357,6 +369,65 @@ export function withMergedAutomationPriority(
     runningSessionIds: running ?? ctx.runningSessionIds,
     unreadSessionIds: unread ?? ctx.unreadSessionIds,
     waitingSessionIds: waiting ?? ctx.waitingSessionIds,
+  };
+}
+
+/**
+ * 按来源(外部 IM)把任务从项目和对话里抽出;只剩 IM 任务的项目随之消失,
+ * 与自动化 / Cindy Make 目录同口径。Cindy Make 目录不参与。
+ */
+export function partitionImItems(home: MobileHomePresentation): {
+  home: MobileHomePresentation;
+  im: RemoteSessionListItem[];
+} {
+  const im: RemoteSessionListItem[] = [];
+  const projects = home.projects.flatMap((project) => {
+    if (project.kind === 'cindy-make') return [project];
+    const sessions = project.sessions.filter((item) => {
+      if (!isImSidebarSession(item.session)) return true;
+      im.push(item);
+      return false;
+    });
+    if (sessions.length === project.sessions.length) return [project];
+    if (sessions.length === 0) return [];
+    return [{
+      ...project,
+      latestActivityAt: latestActivityAt(sessions),
+      pendingInteractionCount: sessions.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
+      sessionCount: sessions.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      sessions,
+    }];
+  });
+  const chats = home.chats.filter((item) => {
+    if (!isImSidebarSession(item.session)) return true;
+    im.push(item);
+    return false;
+  });
+  return { home: { ...home, chats, projects }, im };
+}
+
+/** 「IM」目录行。 */
+export function buildImGroupRow(
+  items: readonly RemoteSessionListItem[],
+  options: HomeSectionOptions = {},
+): HomeTaskRow {
+  const title = options.imTitle ?? i18n.t('devices.list.menu.imFolder');
+  const sessions = sortSessionItems(items, options);
+  return {
+    key: 'im',
+    kind: 'im',
+    project: {
+      deviceId: null,
+      deviceName: '',
+      key: 'im',
+      latestActivityAt: latestActivityAt(sessions),
+      pendingInteractionCount: sessions.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
+      sessionCount: sessions.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      sessions,
+      subtitle: '',
+      title,
+      workingDir: '',
+    },
   };
 }
 

@@ -65,6 +65,12 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   permissionMode?: string | null;
   pinnedAt?: string | null;
   source?: string | null;
+  /**
+   * 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。
+   * 覆盖 4 类 IM 来源（个人 IM、官方 IM 含 X/Slack、伙伴 IM 专线、IM 插件任务）；
+   * 旧主机缺省时由 getImSidebarSessionChannel 从 source / companion.role==='channel' 兜底。
+   */
+  imChannel?: string | null;
   status: 'active' | 'archived' | 'deleted' | string;
   title: string;
   updatedAt: string;
@@ -77,6 +83,7 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   companion?: {
     id?: string;
     role?: string;
+    channel?: string | null;
     routineId?: string;
     taskProjectDir?: string | null;
   } | null;
@@ -1004,6 +1011,48 @@ export function isTeammateRoutineSession(session: RemoteSessionListItem['session
  */
 export function isAutomationSidebarSession(session: RemoteSessionListItem['session']): boolean {
   return isAutomationGeneratedSession(session) || isTeammateRoutineSession(session);
+}
+
+/** 内置 IM / 外部消息渠道的 sessions.source 枚举（个人 IM 机器人 + 官方/共享机器人）。 */
+export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
+  'feishu',
+  'slack',
+  'telegram',
+  'x',
+  'discord',
+  'discord-hook',
+  'wechat',
+  'dingtalk',
+  'wecom',
+  'imessage',
+]);
+
+/**
+ * 列表 IM 任务统一渠道判定（分组与「隐藏 IM 任务」筛选共用）：
+ *   1. 宿主已投影的 `imChannel`（覆盖 IM 插件任务、保留 source='desktop' 的官方 Slack 及未来新渠道）；
+ *   2. 内置 IM 来源 `sessions.source`（个人机器人 + 官方 Telegram / 飞书 / X / Discord）；
+ *   3. 伙伴外部 IM 专线（`source === 'bot'` 且 `companion.role === 'channel'`；不含站内伙伴群聊 `role === 'group'`）。
+ */
+export function getImSidebarSessionChannel(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
+): string | null {
+  if (typeof session.imChannel === 'string' && session.imChannel.trim()) {
+    return session.imChannel.trim();
+  }
+  if (typeof session.source === 'string' && IM_SESSION_SOURCES.has(session.source)) {
+    return session.source === 'discord-hook' ? 'discord' : session.source;
+  }
+  if (session.source === 'bot' && session.companion?.role === 'channel') {
+    const channel = session.companion.channel;
+    return typeof channel === 'string' && channel.trim() ? channel.trim() : 'im';
+  }
+  return null;
+}
+
+export function isImSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
+): boolean {
+  return getImSidebarSessionChannel(session) !== null;
 }
 
 /**

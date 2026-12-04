@@ -837,6 +837,69 @@ describe('piEnvironment per-session identity', () => {
     newConfig!.disposeSessionCtx!();
   });
 
+  it('closes superseded instance transports on late disposeSessionCtx without touching replacement transports', async () => {
+    const baseline = countLiveBridgeMcpSessions();
+    let oldConfig: Awaited<ReturnType<typeof getPiExtraSpawnConfig>> | undefined;
+    let newConfig: Awaited<ReturnType<typeof getPiExtraSpawnConfig>> | undefined;
+    try {
+      oldConfig = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
+        sessionId: 'pi-superseded-leak',
+        sessionInstanceId: 'pi-instance-superseded-old',
+        workingDir: '/repo',
+        vendorOptions: {},
+      });
+      const oldServer = oldConfig!.mcpBridge!.servers[0]!;
+      const oldHeaders = {
+        authorization: `Bearer ${oldConfig!.mcpBridge!.token}`,
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+      };
+
+      const oldInit = await fetch(oldServer.url, {
+        method: 'POST',
+        headers: oldHeaders,
+        body: INIT_BODY(21),
+      });
+      expect(oldInit.status).toBe(200);
+      await oldInit.text();
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
+
+      // Replacement instance overwrites sessionCtxById before old instance ends.
+      newConfig = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
+        sessionId: 'pi-superseded-leak',
+        sessionInstanceId: 'pi-instance-superseded-new',
+        workingDir: '/repo',
+        vendorOptions: {},
+      });
+      const newServer = newConfig!.mcpBridge!.servers[0]!;
+      const newHeaders = {
+        authorization: `Bearer ${newConfig!.mcpBridge!.token}`,
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+      };
+      const newInit = await fetch(newServer.url, {
+        method: 'POST',
+        headers: newHeaders,
+        body: INIT_BODY(22),
+      });
+      expect(newInit.status).toBe(200);
+      await newInit.text();
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(2);
+
+      // Late dispose of old instance must close its own transports even though ctx was replaced.
+      oldConfig!.disposeSessionCtx!();
+      oldConfig = undefined;
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
+
+      newConfig!.disposeSessionCtx!();
+      newConfig = undefined;
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(0);
+    } finally {
+      oldConfig?.disposeSessionCtx?.();
+      newConfig?.disposeSessionCtx?.();
+    }
+  });
+
   it('omits ?session= and registers nothing for an anonymous session (no sessionId)', async () => {
     // 非内置 provider(无 plugin 策略)→ 匿名会话不触发 per-call gate,仍能验证 ctx 流通:
     // 无 ctx 绑定 → 工具拿到 'no-session'(控制类工具会据此回落 LEAD_NOT_SUPPORTED)。
