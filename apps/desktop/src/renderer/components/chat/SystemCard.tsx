@@ -1,4 +1,5 @@
 import { formatCompactionDuration, formatSessionDuration, formatShellDuration } from '@/lib/sessionDurationFormat';
+import { formatCompactTokens } from '@/lib/usageFormat';
 import { IMPORT_SOURCE_NAMES, ImportSourceMark } from '@/components/icons/ImportSourceMark';
 import { isImportSourceId } from '../../../shared/sessionImport';
 import { InputHandoffRecordRow, readInputHandoffRecordData } from '@/features/input-handoff/InputHandoffRecordRow';
@@ -804,18 +805,23 @@ function StatusCard({ data }: { data?: Record<string, unknown> }) {
 function CompactBoundaryCard({ data }: { data?: Record<string, unknown> }) {
   const { t } = useTranslation();
   const trigger = (data?.trigger as 'manual' | 'auto') ?? 'auto';
-  const preTokens = typeof data?.preTokens === 'number' ? data.preTokens : 0;
-  const postTokens = typeof data?.postTokens === 'number' ? data.postTokens : 0;
+  const tokenCount = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  const preTokens = tokenCount(data?.preTokens);
+  const postTokens = tokenCount(data?.postTokens);
   const durationMs = typeof data?.durationMs === 'number' ? data.durationMs : 0;
-  const saved = preTokens > postTokens ? preTokens - postTokens : 0;
 
-  const fmtTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
-
-  // Build a single line of stats — only show pieces that have real data so
-  // the chip doesn't read "saved 0 tokens · 0 ms" when SDK omits the optional
-  // post_tokens / duration_ms fields.
+  // Build a single line of stats — only show pieces that have real data. The
+  // context before and after appear together only when both are known and it
+  // shrank: Codex reports zeros, and an engine that compacted on its own may
+  // know only the size before (a missing size after is not "everything saved").
   const stats: string[] = [];
-  if (saved > 0) stats.push(t('chat.systemCard.compact.savedTokens', { tokens: fmtTokens(saved) }));
+  if (preTokens !== undefined && postTokens !== undefined && preTokens > postTokens) {
+    stats.push(t('chat.systemCard.compact.tokensBeforeAfter', {
+      before: formatCompactTokens(preTokens),
+      after: formatCompactTokens(postTokens),
+    }));
+  }
   if (durationMs > 0) {
     stats.push(formatCompactionDuration(durationMs, t));
   }

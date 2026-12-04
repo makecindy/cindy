@@ -371,6 +371,7 @@ async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload
     },
     onRequest: async () => ({ type: 'callback', value: undefined }),
     onWs: () => undefined,
+    walkApproval: observer?.walkApproval,
     onClosed: (reason, error, idleReclaimed) => {
       closedReason = reason;
       observer?.onClosed?.(reason, error, idleReclaimed);
@@ -394,6 +395,35 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  // Refs #15392, unit: cover both registered RunClients and the owner poll parser.
+  // An outstanding guest prompt must retain its request id across repeated member polls.
+  it('renews only the current member connection while a guest walk prompt is open', async () => {
+    const observed: Array<{ connId: string; requestId: number }> = [];
+    const env = setup({ intercept: async (_device, request, forward) => {
+      if (request.op === 'poll') {
+        for (const run of request.runs as Array<{ walkApproval?: (typeof observed)[number] }>) {
+          if (run.walkApproval) observed.push(run.walkApproval);
+        }
+      }
+      return forward();
+    } });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION), {
+      walkApproval: () => ({ connId: 'r1-c2', requestId: 81 }),
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        env.memberStarted.mini[0].emit({ type: 'status', source: 'claude-code', data: { status: 'poll' } });
+        await waitFor(() => observed.length > i);
+      }
+      expect(observed).toContainEqual({ connId: 'c2', requestId: 81 });
+      expect(observed.every(entry => entry.connId === 'c2' && entry.requestId === 81)).toBe(true);
+    } finally {
+      await guest.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   // #9985 unit: G's real proxy must retain an unfinished M -> O -> G close.
   // Existing relay tests only observed closed frames, not the consuming handle.
   // An unfinished EOF also follows the existing group failure policy (§6.1).
@@ -3805,21 +3835,16 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
 // coalesce into one JSON.stringify + atomic rename per batch (same-tick and in-flight), while
 // strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
 it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
-  const started: Started[] = [];
-  // Align the 9 burst runs right before phase-2 session registration so real mkdir/shadow/tunnel
-  // I/O jitter on loaded CI runners cannot stagger them into separate renames.
-  let burstBeforeStart = 0;
-  let releaseBurstStart!: () => void;
-  const burstStartBarrier = new Promise<void>((resolve) => { releaseBurstStart = resolve; });
-  const host = fakeAgentHost('index-coalesce', started, {
-    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+  const burstSize = 9;
+  const nativeStartGate = Promise.withResolvers<void>();
+  let nativeStartsReady = 0;
+  const host = fakeAgentHost('index-coalesce', [], {
     beforeStart: async () => {
-      if (burstBeforeStart < 9) {
-        burstBeforeStart += 1;
-        if (burstBeforeStart === 9) releaseBurstStart();
-        await burstStartBarrier;
-      }
+      // Workspace I/O can finish at different times. Start native registration as one burst.
+      if (++nativeStartsReady === burstSize) nativeStartGate.resolve();
+      await nativeStartGate.promise;
     },
+    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
     directGuestExecution: {
       ownerScope: () => 'account-one', allocate: async () => null,
       status() {}, release: async () => {}, switch: async () => ({}), usage() {},
@@ -3838,16 +3863,15 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
 
   const realRename = fs.promises.rename.bind(fs.promises);
   let indexRenames = 0;
-  let holdFirstRename: (() => void) | null = null;
-  let firstRenameEntered!: () => void;
-  const firstRenameReady = new Promise<void>((resolve) => { firstRenameEntered = resolve; });
+  const firstRenameReady = Promise.withResolvers<void>();
+  const firstRenameGate = Promise.withResolvers<void>();
   let failStrictWrite = false;
   const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
     if (String(to) === file) {
       indexRenames++;
       if (indexRenames === 1) {
-        firstRenameEntered();
-        await new Promise<void>((resolve) => { holdFirstRename = resolve; });
+        firstRenameReady.resolve();
+        await firstRenameGate.promise;
       }
       if (failStrictWrite && fs.readFileSync(String(from), 'utf8').includes('share-strict')) {
         failStrictWrite = false;
@@ -3857,42 +3881,38 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     return realRename(from, to);
   });
 
-  const openGuest = (index: number) => {
+  const openGuest = async (index: number) => {
     const peer = providerShareGuestPeer('share-burst', `member-${index}`, `guest-pc-${index}`);
-    return host.handle(peer, {
+    const id = runId();
+    await host.handle(peer, {
       op: 'open',
-      runId: runId(),
+      runId: id,
       agentKind: 'claude-code',
       payload: { json: openPayload(`task-${index}`) },
     });
+    return { peer, id };
   };
 
   try {
     // 1. Same-tick burst of 5 non-strict guest opens starts write #1; hold it in flight.
     const batch1 = Promise.all([0, 1, 2, 3, 4].map(openGuest));
-    await firstRenameReady;
+    await firstRenameReady.promise;
     // 2. While write #1 is in flight, 4 more non-strict opens arrive and join the single pending batch.
     const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
-    await Promise.all([batch1, batch2]);
-    // Drain the microtask queue so batch2's background startRun calls reach recordGuestSession
-    // while write #1 is still held at the rename barrier.
+    const guests = (await Promise.all([batch1, batch2])).flat();
+    // Let the open continuations enqueue initial registration against the already-loaded index.
     await new Promise<void>((resolve) => { setImmediate(resolve); });
-    holdFirstRename!();
-    await waitFor(() => started.length === 9);
-    await waitFor(() => {
-      if (!fs.existsSync(file)) return false;
-      const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, { nativeIds?: string[] }>;
-      const entries = Object.values(saved);
-      return entries.length === 9 && entries.every((entry) => (entry.nativeIds?.length ?? 0) > 0);
-    });
+    firstRenameGate.resolve();
+    await Promise.all(guests.map(({ peer, id }) => waitForStarted(host, peer, id)));
 
     // Without coalescing, 9 opens * 2 recordGuestSession calls = 18 full renames; coalescing cuts this sharply.
     expect(indexRenames).toBeLessThanOrEqual(6);
     const savedAfterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
-    for (let i = 0; i < 9; i++) {
-      const peer = providerShareGuestPeer('share-burst', `member-${i}`, `guest-pc-${i}`);
+    expect(Object.keys(savedAfterBurst)).toHaveLength(burstSize);
+    for (const { peer } of guests) {
       const d = createHash('sha256').update(peer).digest('hex').slice(0, 32);
       expect(savedAfterBurst[d]).toMatchObject({ controller: peer });
+      expect(savedAfterBurst[d].nativeIds.length).toBeGreaterThan(0);
     }
 
     // 3. A failing strict write must reject without dropping a concurrent non-strict update.
@@ -3905,15 +3925,17 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     });
     const nonStrictOp = openGuest(9);
     await expect(strictOp).rejects.toThrow('injected strict failure');
-    await nonStrictOp;
+    const { peer, id } = await nonStrictOp;
+    await waitForStarted(host, peer, id);
     const dStrict = createHash('sha256').update(directPeer).digest('hex').slice(0, 32);
-    const dGuest9 = createHash('sha256').update(providerShareGuestPeer('share-burst', 'member-9', 'guest-pc-9')).digest('hex').slice(0, 32);
-    await waitFor(() => Boolean(JSON.parse(fs.readFileSync(file, 'utf8'))[dGuest9]?.nativeIds?.length));
+    const dGuest9 = createHash('sha256').update(peer).digest('hex').slice(0, 32);
     const savedFinal = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(savedFinal[dStrict]).toBeUndefined();
     expect(savedFinal[dGuest9]).toBeDefined();
+    expect(savedFinal[dGuest9].nativeIds.length).toBeGreaterThan(0);
   } finally {
-    releaseBurstStart();
+    firstRenameGate.resolve();
+    nativeStartGate.resolve();
     renameSpy.mockRestore();
     await host.dispose();
   }

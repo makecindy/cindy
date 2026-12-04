@@ -973,6 +973,11 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
+    "title": "Diese Automatisierungen benötigen Node.js",
+    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",
@@ -982,6 +987,7 @@
     "hint": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · C: Farbe kopieren · Esc: Beenden",
     "hintWithLast": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · R: letzter Bereich · C: Farbe kopieren · Esc: Beenden",
     "copy": "Kopieren",
+    "composerEntry": "Screenshot aufnehmen…",
     "cancel": "Screenshot-Modus verlassen",
     "captureFailed": "Bildschirm konnte nicht aufgenommen werden",
     "permission": {
@@ -1020,6 +1026,7 @@
     },
     "ai": {
       "ask": "{{appName}} fragen",
+      "attach": "Zum Eingabefeld hinzufügen",
       "translate": "Übersetzen",
       "explain": "Erklären",
       "extract": "Text extrahieren"
@@ -1763,7 +1770,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Plugin-Engine"
     },
     "usage": {
       "recordedSpend": "Erfasste Ausgaben {{amount}}",
@@ -1840,7 +1848,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin-Engine"
       },
       "dailyAverage": "Tagesdurchschnitt",
       "paid": "Bezahlt",
@@ -4527,6 +4536,7 @@
           "engines": "Engine-Unterstützung",
           "enginesHint": "Im Kompatibilitätsmodus wandelt Cindy Anfragen lokal um. Er ist standardmäßig ausgeschaltet und kann bei Bedarf aktiviert werden.",
           "engineUnsupported": "Nicht unterstützt",
+          "searchModelUnavailable": "Dieses Modell benötigt web_search_options in Chat Completions. Die Chat-Engines von Cindy senden diesen Parameter nicht.",
           "engineNotConfigured": "Nicht konfiguriert",
           "engineNoFast": "Kein Fast",
           "vision": {
@@ -7878,7 +7888,9 @@
         "updateAria": "Updates für {{name}} prüfen und verwalten",
         "offlineReason": "Gerät ist offline",
         "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
-        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar",
+        "menuAria": "Weitere Aktionen für {{name}}",
+        "deleteOnlineReason": "Erst möglich, wenn das Gerät offline ist"
       },
       "updateDialog": {
         "title": "Updates · {{name}}",
@@ -10145,6 +10157,7 @@
         "deleteDone": "Arbeitsdaten in den Papierkorb verschoben",
         "deleteFailed": "Löschen fehlgeschlagen",
         "pickFailed": "Der ausgewählte Speicherort ist nicht nutzbar",
+        "noFileIdentity": "Dieser Datenträger stellt keine Datei-IDs bereit, daher kann die Bibliothek hier nicht zuverlässig gelesen und geschrieben werden. Wähle einen Speicherort auf einem lokalen Laufwerk (NTFS / APFS).",
         "installLocationLabel": "Speicherort der Bibliothek",
         "installLocationDefault": "Standard (von Cindy verwalteter Speicherort)",
         "installLocationPickedPrefix": "Ausgewählt:",
@@ -10340,7 +10353,27 @@
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
         "usesValue": "{{value}} Nutzungen",
-        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis."
+        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis.",
+        "author": {
+          "title": "Aktive Geräte",
+          "average": "Tagesdurchschnitt der letzten 7 Tage",
+          "caption": "Die Tage richten sich nach UTC. Ein Gerät kann in mehreren Kategorien erscheinen. In der Gesamtsumme zählt jedes Gerät pro Tag einmal.",
+          "kind": "Kategorie",
+          "below_minimum": "Weniger als 5",
+          "suppressed": "Ausgeblendet",
+          "unavailable": "Keine Daten",
+          "kinds": {
+            "total": "Gesamt",
+            "tool": "Tool-Aufrufe",
+            "execution": "Ausführungen",
+            "main-view": "Plugin-Seiten",
+            "panel": "Seitenleisten-Panels",
+            "task-view": "Aufgabenseiten",
+            "card-action": "Kartenaktionen",
+            "control-point": "Kontrollpunkte",
+            "engine-turn": "Engine-Runden"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Neues Plugin-Ergebnis",
@@ -17902,7 +17935,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} Tokens gespart",
+        "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
         "manual": "Manuelle Komprimierung",
         "auto": "Automatische Komprimierung",
         "aria": "Chat komprimiert"
@@ -24246,6 +24279,12 @@
     "presetReference": "Referenz"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Dateiuploads in Slack erlauben",
+    "slackAccess": "Dateiuploads in {{team}} erlauben.",
+    "slackDm": "die ausgewählte Direktnachricht",
+    "slackChannel": "den ausgewählten Channel",
+    "slackSendThread": "Nach der Freigabe in {{team}} wird {{file}} als Thread-Antwort gesendet. Ziel: {{target}}.",
+    "slackSend": "Nach der Freigabe wird {{file}} an {{target}} in {{team}} gesendet.",
     "title": "Plugin-Anmeldung autorisieren",
     "description": "Öffne {{host}} auf diesem Gerät, um das Plugin zu autorisieren, das diese Aufgabe ausführt. Seine Zugangsdaten bleiben auf dem ursprünglichen Gerät."
   },
@@ -25396,6 +25435,10 @@
       "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
+      "invalidKey": "Ungültiger API-Schlüssel",
+      "temporarilyUnavailable": "Vorübergehend nicht verfügbar",
+      "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
+      "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",

@@ -27,3 +27,7 @@ link-accept 双向声明，不改 relay）。Desktop 控制端在本机没有订
 不调用新通道，行为不变。手机不参与读取，也未新增入口。本机 `maker:usage:history` 仍只对
 受信 renderer 开放。不改 relay、帧限制或服务器权限，服务端无需改动。实现见
 `apps/desktop/src/main/usage/usageDeviceRows.ts` 与 `peerUsageSync.ts`。
+
+插件引擎的模型行继续使用 usage-device-rows-v1。已具名行沿用可选 providerId 作为插件引擎实例键，新增可选 engineName 作为展示快照。旧端可忽略名称，控制端按已有 providerId 分桶。缺少插件标识的历史行显示本地化的「插件引擎」。本机用量键区分同日、同模型、同币种的不同插件引擎，读取时还原模型 ID 再生成设备行。SQLite 表结构与既有行无需迁移。插件实例键和名称仅在本机及同账号设备之间使用。
+
+手机菜单栏快照继续沿用三个内置槽、辅助槽和可选第五个插件 Token 槽。金额仍使用可选 acpEstimate 和 acpMissingPrice，旧快照缺值时按零和未标注处理。快照各模型沿用桌面账本归一化后的显示名。

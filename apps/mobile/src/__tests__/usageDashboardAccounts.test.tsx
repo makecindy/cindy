@@ -242,3 +242,15 @@ describe('drawer without a reading', () => {
     expect(html).not.toContain('session.menu.usage.quotaUnavailable');
   });
 });
+
+// Unit, snapshot compatibility: the ACP token index is optional and old snapshots
+// have no per-model series. This renders the production fallback plus the value total.
+it('includes ACP tokens and value when the desktop sends harness buckets', () => {
+  const snapshot = snapshotOf([], { usage: { scope: 'local', days: ['2026-12-02'], daily: [
+    { money: [1, 0, 0], paid: 1, tokens: [100, 0, 0, 0, 400], acpEstimate: 2 },
+  ] } });
+  const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);
+  expect(html).toContain('$3.00');
+  expect(html).toContain('models.pluginEngines.genericName');
+  expect(html).toContain('data-fill="taskTagPurple"');
+});

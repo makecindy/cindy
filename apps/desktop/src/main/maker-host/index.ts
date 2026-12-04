@@ -5,7 +5,7 @@ import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
 import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
 import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.js';
-import { refreshInstalledPluginApps } from '../cindy-brain/index.js';
+import { observePluginEngineTurn, refreshInstalledPluginApps } from '../cindy-brain/index.js';
 import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
@@ -1107,6 +1107,7 @@ export function getMaker(): Maker {
     });
 
     const makerMemoryProviderDeps = {
+      beginProjectImportWait: (id: string) => _maker?.getSession(id)?.beginProjectImportWait(),
       runtimeCapabilities: async (context: import('@cindy/mcps').LiziMcpSessionContext, query: AgentCapabilityQuery) => {
         const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
         if (!session || (context.sessionInstanceId && session.instanceId !== context.sessionInstanceId))
@@ -2995,6 +2996,7 @@ export function getMaker(): Maker {
     // once a plugin provides one; the built-in engines are untouched either way.
     installPluginEngines({
       maker: _maker,
+      observeEngineTurn: observePluginEngineTurn,
       logger: desktopMakerLogger,
       appVersion: app.getVersion(),
       mcpProviders: piMcpProviders,
