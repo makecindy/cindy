@@ -84,9 +84,12 @@ describe('isInterruptedTurnError', () => {
     expect(classifyTurnUsageLimit(data)).toBe(false);
   });
 
-  it('keeps Codex premature SSE close presentation-only and out of host auto-resume', () => {
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('keeps Codex stream-interrupt "%s" presentation-only and out of host auto-resume', message => {
     const data = classifyCodexError({
-      message: 'stream disconnected before completion: stream closed before response.completed',
+      message,
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
     }).data;
     expect(data.reason).toBe('upstream-stream-interrupted');

@@ -648,7 +648,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
       ? readSessionBoundPluginEngineAccount(sessionId, providerId)
       : readSessionBoundSubscriptionAccount(sessionId, providerId)
   ),
-  pluginEngines: () => pluginEnginesIpc.listPluginEngineViews(),
+  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);

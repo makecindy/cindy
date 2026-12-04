@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { TurnDispatchRejectedError, SUPERSEDE_ASYNC_QUESTIONS } from './agents/base-agent.js';
+import { AUTO_REVIEW_SOURCE_CONTENT, TurnDispatchRejectedError, SUPERSEDE_ASYNC_QUESTIONS } from './agents/base-agent.js';
 import { Session } from './session.js';
 import type { AgentSessionHandle } from './agents/base-agent.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
@@ -372,4 +372,54 @@ it('admits a running ACP answer once to the host queue and discards a withdrawn 
     expect(s.handle.steer).not.toHaveBeenCalled();
     expect(s.handle.send).toHaveBeenCalledOnce();
   } finally { await s.session.close(); }
+});
+
+it('passes clean display text as AUTO_REVIEW_SOURCE_CONTENT on Session fallback delivery', async () => {
+  const s = await setup('codex');
+  try {
+    const nativeQuestion = { id: '["request_user_input_async","item",0]', question: 'Which table?' };
+    const id = s.ask([nativeQuestion]);
+    s.end();
+    await flush();
+    await s.session.submitAsyncQuestionAnswer(id, {
+      kind: 'ask_user_question',
+      answers: { [nativeQuestion.id]: 'users (read-only)' },
+    });
+    expect(s.handle.send).toHaveBeenCalledTimes(2);
+    const [payload, sendOpts] = vi.mocked(s.handle.send).mock.calls[1]!;
+    const wireText = typeof payload === 'string' ? payload : String(payload.content);
+    expect(wireText).toContain('<send_user_message_question_reply>');
+    expect(wireText).toContain('<cindy_question_context>');
+    expect((sendOpts as Record<symbol, unknown> | undefined)?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe(
+      '> Which table?\n\nusers (read-only)',
+    );
+  } finally { await s.session.close(); }
+});
+
+it.each(['> Read-only access', ''])('uses the authored text for a late image reply on Session fallback: %j', async (answerText) => {
+  const testSession = await setup('claude-code');
+  try {
+    const requestId = testSession.ask();
+    testSession.end();
+    await flush();
+    const imagePath = 'clipboard://paste-1';
+    await expect(testSession.session.submitAsyncQuestionAnswer(requestId, {
+      kind: 'ask_user_question',
+      answers: { 'Which scope?': answerText },
+      attachments: [{
+        id: 'img-1', name: 'shot.png', originalName: 'shot.png', path: imagePath,
+        category: 'image', ext: '.png', size: 128, mimeType: 'image/png',
+      }],
+    })).resolves.toBe(true);
+    expect(testSession.handle.send).toHaveBeenCalledTimes(2);
+    const [payload, sendOpts] = vi.mocked(testSession.handle.send).mock.calls[1]!;
+    expect(payload).toMatchObject({ content: [
+      { type: 'text', text: expect.stringContaining('<cindy_question_context>') },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ] });
+    expect((sendOpts as Record<symbol, unknown> | undefined)?.[AUTO_REVIEW_SOURCE_CONTENT]).toEqual([
+      ...(answerText ? [{ type: 'text', text: '> Which scope?\n\n' + answerText }] : []),
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ]);
+  } finally { await testSession.session.close(); }
 });

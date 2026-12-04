@@ -291,8 +291,9 @@ const ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS = [
   /\busage[\s_-]?limit[\s_-]?(?:reached|exceeded)\b/i,
   /\bhas\s+reached\s+its\s+usage\s+limit\b/i,
   // Antigravity & plugin engines: "Individual quota reached. ... Resets in 2h13m2s.",
-  // "You have exhausted your quota", "subscription/model/daily/weekly quota reached/exhausted/exceeded".
-  /\b(?:individual|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b/i,
+  // "Third-party quota reached. ... Resets in 4h7m52s.",
+  // "You have exhausted your quota", "subscription/model/daily/weekly/third-party quota reached/exhausted/exceeded".
+  /\b(?:individual|third[- ]?party|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b/i,
   /\byou\s+have\s+exhausted\s+your\s+quota\b/i,
 ];
 

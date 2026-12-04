@@ -298,9 +298,12 @@ describe('chat interaction controls', () => {
     }
     render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
     fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
     expect((await screen.findByRole('alert')).textContent).toContain('bots.groupChat.mask.catchup.markReadFailed');
     expect(screen.getByText('Please confirm')).toBeTruthy();
+    // Initial-batch failure (e.g. 429) must not fire an immediate GET /mentions reload into the throttle.
+    expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
 
     fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
