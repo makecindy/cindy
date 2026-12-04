@@ -4579,3 +4579,118 @@ test('Host onPresenceChanged purges WOL profile on authenticated online-disabled
   assert.ok(afterPresence.includes('peer-normal'), 'expected peer-normal WOL profile to be retained on normal offline presence');
   await host.stop();
 });
+
+// Regression (PR #15380): Node Host WOL sync must NOT prune absent devices when
+// `listAccountDeviceViews()` returns `partial: true`.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host preserves cached WOL profiles when listAccountDeviceViews returns a partial directory', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-partial-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-partial-owner' });
+  let hostSocket = null;
+  let partialMode = false;
+  let peerOtherSyncCount = 0;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-missing' || frame.dst === 'peer-other')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-other') peerOtherSyncCount += 1;
+        const mac = frame.dst === 'peer-missing' ? 'A4:83:E7:12:34:56' : 'A4:83:E7:12:34:58';
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => partialMode
+      ? {
+          partial: true,
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-other', name: 'Peer Other', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        }
+      : {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-missing', name: 'Peer Missing', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => fs.existsSync(registryPath) && fs.readFileSync(registryPath, 'utf8').includes('peer-missing'));
+
+  // Switch directory to partial: true (omitting peer-missing, introducing peer-other) and trigger sync via presence.
+  partialMode = true;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-other', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => peerOtherSyncCount >= 1 && fs.readFileSync(registryPath, 'utf8').includes('peer-other'));
+  const saved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(saved.includes('peer-missing'), 'expected partial directory to preserve cached peer-missing WOL profile');
+  assert.ok(saved.includes('peer-other'), 'expected newly synced peer-other WOL profile to be persisted');
+  await host.stop();
+});

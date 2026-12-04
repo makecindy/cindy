@@ -14,14 +14,14 @@ import {
   isWolProfileProxyAuthorizedForAccount,
   readTrustedWolProxyIdsForAccount,
   updateTrustedWolProxyMapForAccount,
-  type WolAccountDevice,
+  type WolAccountDevicesResult,
 } from './wolServiceCore.js';
 
 export type * from './wolServiceCore.js';
 
 interface DesktopWolTransportPorts {
   getSelfDeviceId: () => string | null;
-  listAccountDevices: () => Promise<readonly WolAccountDevice[]>;
+  listAccountDevices: () => Promise<WolAccountDevicesResult>;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
 }
 

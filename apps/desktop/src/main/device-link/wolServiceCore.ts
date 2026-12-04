@@ -73,6 +73,28 @@ export interface WolAccountDevice {
   isSelf: boolean;
 }
 
+export interface WolAccountDirectorySnapshot {
+  devices: readonly WolAccountDevice[];
+  /**
+   * `true` only when the directory snapshot is fresh and complete (`!partial && !stale`).
+   * When `false`, absence from `devices` MUST NOT be treated as authoritative removal/revocation.
+   */
+  authoritative: boolean;
+}
+
+export type WolAccountDevicesResult = readonly WolAccountDevice[] | WolAccountDirectorySnapshot;
+
+function normalizeDirectorySnapshot(raw: WolAccountDevicesResult): WolAccountDirectorySnapshot {
+  if (Array.isArray(raw)) {
+    return { devices: raw, authoritative: true };
+  }
+  const snapshot = raw as WolAccountDirectorySnapshot;
+  return {
+    devices: snapshot.devices,
+    authoritative: snapshot.authoritative !== false,
+  };
+}
+
 export interface WolOfflineDeviceAvailability {
   deviceId: string;
   canWake: boolean;
@@ -99,7 +121,7 @@ export interface WolServicePorts {
   getUserDataDir: () => string;
   getAccountScope: () => string | null;
   getSelfDeviceId: () => string | null;
-  listAccountDevices: () => Promise<readonly WolAccountDevice[]>;
+  listAccountDevices: () => Promise<WolAccountDevicesResult>;
   isRemotePowerControlEnabled: () => boolean;
   /** Optional live check verifying remote control is still enabled and controller is not revoked. */
   isControllerAuthorized?: (controllerDeviceId: string) => boolean;
@@ -388,7 +410,6 @@ export function createWolService(ports: WolServicePorts) {
   const peerSyncedAt = new Map<string, number>();
   const deviceGeneration = new Map<string, number>();
   const activeSyncCountByPeer = new Map<string, number>();
-  let latestAuthoritativeRegisteredIds: ReadonlySet<string> | null = null;
   const pendingPowerActions = new Map<number, { controllerDeviceId: string; cancel: () => void }>();
   let nextPowerActionId = 1;
   let accountGeneration = 0;
@@ -419,7 +440,6 @@ export function createWolService(ports: WolServicePorts) {
       peerSyncedAt.clear();
       deviceGeneration.clear();
       activeSyncCountByPeer.clear();
-      latestAuthoritativeRegisteredIds = null;
       rateLimiter.reset();
       syncInFlight = null;
       cancelPendingPowerActions();
@@ -459,7 +479,6 @@ export function createWolService(ports: WolServicePorts) {
   ): void {
     if (devices.length === 0) return;
     const registeredIds = new Set(devices.map((d) => d.deviceId));
-    latestAuthoritativeRegisteredIds = registeredIds;
     const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds);
     const removedPeerIds = new Set<string>(pruned.removedIds);
     // Also invalidate queued / in-flight first-time syncs and cooldown entries for devices
@@ -494,6 +513,10 @@ export function createWolService(ports: WolServicePorts) {
         invalidateTargetProfile(accountScope, d.deviceId);
       }
     }
+  }
+
+  async function readDirectorySnapshot(): Promise<WolAccountDirectorySnapshot> {
+    return normalizeDirectorySnapshot(await ports.listAccountDevices());
   }
 
   function getLocalInterfaces(): WolInterfaceTarget[] {
@@ -577,11 +600,14 @@ export function createWolService(ports: WolServicePorts) {
     };
 
     assertWakeStillValid(false);
-    const devices = await ports.listAccountDevices();
+    const { devices, authoritative } = await readDirectorySnapshot();
     assertWakeStillValid(false);
 
     const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
     if (!targetDevice) {
+      if (!authoritative) {
+        throw new Error('[WOL_UNAVAILABLE] Account device directory is temporarily incomplete');
+      }
       throw new Error('[WOL_TARGET_NOT_REGISTERED] Target device does not belong to this account');
     }
     if (targetDevice.isSelf || isMobilePlatform(targetDevice.platform)) {
@@ -717,7 +743,7 @@ export function createWolService(ports: WolServicePorts) {
       }
       const { accountScope, selfDeviceId } = requireAccountContext();
       const capturedAccountGen = accountGeneration;
-      const devices = await ports.listAccountDevices();
+      const { devices, authoritative } = await readDirectorySnapshot();
       if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
         throw new Error('[WOL_UNAVAILABLE] Account context changed while validating WOL profile request');
       }
@@ -726,7 +752,13 @@ export function createWolService(ports: WolServicePorts) {
         throw new Error('[WOL_PROFILE_FORBIDDEN] Device is not explicitly authorized to receive raw Wake-on-LAN network profiles');
       }
       const caller = devices.find((d) => d.deviceId === controllerDeviceId);
-      if (!caller || caller.isSelf || caller.deviceId === selfDeviceId || !isTrustedDesktopProxyPlatform(caller.platform)) {
+      if (!caller) {
+        if (!authoritative) {
+          throw new Error('[WOL_UNAVAILABLE] Account device directory is temporarily incomplete');
+        }
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Device is not explicitly authorized to receive raw Wake-on-LAN network profiles');
+      }
+      if (caller.isSelf || caller.deviceId === selfDeviceId || !isTrustedDesktopProxyPlatform(caller.platform)) {
         throw new Error('[WOL_PROFILE_FORBIDDEN] Device is not explicitly authorized to receive raw Wake-on-LAN network profiles');
       }
       return {
@@ -741,7 +773,7 @@ export function createWolService(ports: WolServicePorts) {
       const capturedAccountGen = accountGeneration;
       const localInterfaces = getLocalInterfaces();
       const selfSubnets = [...new Set(localInterfaces.map((item) => item.subnetCidr))];
-      const devices = await ports.listAccountDevices();
+      const { devices } = await readDirectorySnapshot();
       if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
         throw new Error('[WOL_UNAVAILABLE] Account context changed while probing WOL targets');
       }
@@ -832,10 +864,11 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   async function syncOnlinePeers(
-    providedDevices?: readonly WolAccountDevice[],
+    providedDevices?: WolAccountDevicesResult,
     options: { force?: boolean } = {},
   ): Promise<void> {
     if (disposed) return;
+    const providedSnapshot = providedDevices ? normalizeDirectorySnapshot(providedDevices) : null;
     const preAccountScope = observeAccountScope();
     const preSelfDeviceId = ports.getSelfDeviceId()?.trim();
     if (preAccountScope && preSelfDeviceId) {
@@ -845,10 +878,10 @@ export function createWolService(ports: WolServicePorts) {
           code: flushed.errorCode ?? 'WRITE_ERROR',
         });
       }
-      if (providedDevices && providedDevices.length > 0) {
+      if (providedSnapshot && providedSnapshot.authoritative && providedSnapshot.devices.length > 0) {
         // Apply authoritative directory invalidations immediately even if a previous sync is
         // still in flight, so an online target disabling remote control invalidates in-flight work.
-        applyAuthoritativeDirectoryState(preAccountScope, preSelfDeviceId, providedDevices);
+        applyAuthoritativeDirectoryState(preAccountScope, preSelfDeviceId, providedSnapshot.devices);
       }
     }
     if (syncInFlight && !options.force) return syncInFlight;
@@ -859,7 +892,16 @@ export function createWolService(ports: WolServicePorts) {
       const capturedAccountGen = accountGeneration;
       const syncSeq = ++directoryEpoch;
 
-      const devices = providedDevices ?? (await ports.listAccountDevices().catch(() => []));
+      let snapshot: WolAccountDirectorySnapshot;
+      if (providedSnapshot) {
+        snapshot = providedSnapshot;
+      } else {
+        try {
+          snapshot = normalizeDirectorySnapshot(await ports.listAccountDevices());
+        } catch {
+          snapshot = { devices: [], authoritative: false };
+        }
+      }
       if (
         disposed
         || observeAccountScope() !== accountScope
@@ -868,9 +910,10 @@ export function createWolService(ports: WolServicePorts) {
       ) {
         return;
       }
+      const { devices, authoritative } = snapshot;
       if (devices.length === 0) return;
 
-      if (!providedDevices) {
+      if (!providedSnapshot && authoritative) {
         applyAuthoritativeDirectoryState(accountScope, selfDeviceId, devices);
       }
 
@@ -908,7 +951,6 @@ export function createWolService(ports: WolServicePorts) {
         && observeAccountScope() === accountScope
         && accountGeneration === capturedAccountGen
         && getDeviceGeneration(peerId) === capturedPeerGen
-        && (latestAuthoritativeRegisteredIds === null || latestAuthoritativeRegisteredIds.has(peerId))
       );
 
       await mapBounded(batch, MAX_CONCURRENT_PEER_OPS, async ({ peer, capturedPeerGen }) => {
@@ -969,7 +1011,9 @@ export function createWolService(ports: WolServicePorts) {
     const probeTimeoutMs = options.probeTimeoutMs ?? defaultProbeTimeoutMs;
     const totalTimeoutMs = options.totalTimeoutMs ?? Math.max(probeTimeoutMs, defaultSnapshotTotalTimeoutMs);
 
-    const devices = providedDevices ?? (await ports.listAccountDevices());
+    const { devices } = providedDevices
+      ? normalizeDirectorySnapshot(providedDevices)
+      : await readDirectorySnapshot();
     if (disposed || observeAccountScope() !== accountScope || accountGeneration !== capturedAccountGen) {
       return { offlineTargets: {}, remotePowerEnabledDeviceIds: [], outdatedProxyDeviceIds: [] };
     }
@@ -1103,13 +1147,19 @@ export function createWolService(ports: WolServicePorts) {
     }
 
     let devices: readonly WolAccountDevice[];
+    let authoritative = true;
     try {
-      devices = await ports.listAccountDevices();
+      const snapshot = await readDirectorySnapshot();
+      devices = snapshot.devices;
+      authoritative = snapshot.authoritative;
     } catch {
       return { ok: false, errorCode: 'WOL_UNAVAILABLE', message: 'Unable to read account devices' };
     }
     const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
     if (!targetDevice) {
+      if (!authoritative) {
+        return { ok: false, errorCode: 'WOL_UNAVAILABLE', message: 'Account device directory is temporarily incomplete' };
+      }
       return { ok: false, errorCode: 'WOL_TARGET_NOT_REGISTERED', message: 'Target device does not belong to this account' };
     }
     if (targetDevice.isSelf || isMobilePlatform(targetDevice.platform)) {
@@ -1263,7 +1313,6 @@ export function createWolService(ports: WolServicePorts) {
     peerSyncedAt.clear();
     deviceGeneration.clear();
     activeSyncCountByPeer.clear();
-    latestAuthoritativeRegisteredIds = null;
     rateLimiter.reset();
     syncInFlight = null;
     cancelPendingPowerActions();

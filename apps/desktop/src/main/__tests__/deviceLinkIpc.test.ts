@@ -171,6 +171,7 @@ import {
   handleRejoin,
   handleSetDeviceControlEnabled,
   handleListDevices,
+  readWolDirectorySnapshotForListResult,
   defaultDeps,
   __resetDeviceListCoalescingForTests,
   handleRenameDevice,
@@ -2323,5 +2324,40 @@ describe('device-link settings normalize', () => {
     expect(listedBatches).toHaveLength(2);
     expect(listedBatches[1]!.find(d => d.deviceId === 'target-pc')?.remoteControlExplicitlyDisabled).toBe(true);
     expect(listedBatches[1]!.find(d => d.deviceId === 'offline-pc')?.remoteControlExplicitlyDisabled).toBe(false);
+
+    // Partial directory returned by handleListDevices MUST preserve authoritative: false
+    // in readWolDirectorySnapshotForListResult so WOL op:profile returns retryable WOL_UNAVAILABLE
+    // instead of WOL_PROFILE_FORBIDDEN when an authorized proxy is temporarily omitted.
+    __resetDeviceListCoalescingForTests();
+    const depsPartial = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        partial: true,
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+    const partialResult = await handleListDevices(depsPartial);
+    expect(listedBatches).toHaveLength(2); // non-authoritative list does not invoke onDevicesListed
+    const partialSnapshot = readWolDirectorySnapshotForListResult(partialResult);
+    expect(partialSnapshot.authoritative).toBe(false);
+    const [{ createWolService }, osMod] = await Promise.all([
+      import('../device-link/wolServiceCore.js'),
+      import('node:os'),
+    ]);
+    const targetWol = createWolService({
+      getUserDataDir: () => osMod.tmpdir(),
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'self-mac',
+      listAccountDevices: async () => partialSnapshot,
+      isRemotePowerControlEnabled: () => false,
+      isControllerAuthorized: () => true,
+      isProfileProxyAuthorized: (id) => id === 'proxy-pc',
+      invokePeerWol: async () => { throw new Error('unused'); },
+    });
+    await expect(
+      targetWol.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
+    ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
   });
 });

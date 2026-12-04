@@ -436,7 +436,21 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const scopeKey = hashWolAccountScope(scope);
     const loaded = loadDiskState();
     if (loaded.status === 'read_failed') {
-      pendingPruneAllowlistByScope.set(scopeKey, new Set(registeredDeviceIds));
+      const existingAllowlist = pendingPruneAllowlistByScope.get(scopeKey);
+      if (existingAllowlist) {
+        // Accumulate unpersisted removals across consecutive directory refreshes during read
+        // failure by intersecting surviving allowlists so a device removed and later re-registered
+        // never resurrects its stale pre-removal on-disk profile.
+        const intersected = new Set<string>();
+        for (const id of existingAllowlist) {
+          if (registeredDeviceIds.has(id)) {
+            intersected.add(id);
+          }
+        }
+        pendingPruneAllowlistByScope.set(scopeKey, intersected);
+      } else {
+        pendingPruneAllowlistByScope.set(scopeKey, new Set(registeredDeviceIds));
+      }
       pendingPersist = true;
       lastPersistErrorCode = loaded.errorCode;
       return { removedIds: [], persisted: false, errorCode: loaded.errorCode };
@@ -447,7 +461,15 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
     const data = applyTombstones(loaded.data);
     const bucket = data.accounts[scopeKey];
-    if (!bucket) return { removedIds: [], persisted: true };
+    if (!bucket) {
+      if (!pendingPersist) return { removedIds: [], persisted: true };
+      const persist = writeData(data);
+      return {
+        removedIds: [],
+        persisted: persist.persisted,
+        ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+      };
+    }
     const removedIds: string[] = [];
     for (const id of Object.keys(bucket)) {
       if (!registeredDeviceIds.has(id)) {
@@ -455,7 +477,15 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         addTombstone(scopeKey, id);
       }
     }
-    if (removedIds.length === 0) return { removedIds: [], persisted: true };
+    if (removedIds.length === 0) {
+      if (!pendingPersist) return { removedIds: [], persisted: true };
+      const persist = writeData(data);
+      return {
+        removedIds: [],
+        persisted: persist.persisted,
+        ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+      };
+    }
     const merged = applyTombstones(loaded.data);
     const persist = writeData(merged);
     return {

@@ -1452,4 +1452,99 @@ describe('WolService & WolRegistryStore', () => {
     ).toEqual({ invalidated: true });
     expect(h.registryStore.getDevice('global:user-1', 'target-pc')).toBeNull();
   });
+
+  it('accumulates unpersisted removals across consecutive directory refreshes during disk read failure so a re-registered device never resurrects its stale profile', async () => {
+    const seeder = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(
+      seeder.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      seeder.upsertDevice('global:user-1', 'target-keep', [
+        { mac: 'A4:83:E7:12:34:57', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+
+    let readError: NodeJS.ErrnoException | null = Object.assign(new Error('io error'), { code: 'EIO' });
+    const store = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+          if (readError) throw readError;
+          return fs.readFileSync(...args);
+        }) as typeof fs.readFileSync,
+      },
+    });
+
+    // Refresh #1 during EIO: complete directory omits target-pc (device removed).
+    expect(
+      store.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac', 'target-keep'])),
+    ).toEqual({ removedIds: [], persisted: false, errorCode: 'EIO' });
+
+    // Refresh #2 still during EIO: complete directory re-includes target-pc (re-registered with same ID).
+    expect(
+      store.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac', 'target-keep', 'target-pc'])),
+    ).toEqual({ removedIds: [], persisted: false, errorCode: 'EIO' });
+
+    // Disk read recovers: stale pre-removal profile MUST remain blocked and be deleted on flush.
+    readError = null;
+    expect(store.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(store.getDevice('global:user-1', 'target-keep')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:57');
+    expect(store.flushPendingChanges()).toEqual({ persisted: true });
+    expect(store.hasPendingPersistenceFailure()).toBe(false);
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'target-keep')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:57');
+
+    // Only a freshly synced profile restores wakeability for the re-registered device.
+    expect(
+      store.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:99:88:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+    expect(freshReader.getDevice('global:user-1', 'target-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:99:88:77');
+  });
+
+  it('returns retryable WOL_UNAVAILABLE instead of WOL_PROFILE_FORBIDDEN when a partial/stale directory omits an authorized proxy, preserving proxy cache', async () => {
+    // Target side: proxy-mac is authorized locally, but target's directory snapshot is incomplete (partial/stale) and omits proxy-mac.
+    const target = createWolService({
+      getUserDataDir: () => path.join(tempDir, 'target'),
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'target-pc',
+      listAccountDevices: async () => ({
+        authoritative: false,
+        devices: [
+          { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        ],
+      }),
+      isRemotePowerControlEnabled: () => false,
+      isControllerAuthorized: () => true,
+      isProfileProxyAuthorized: (id) => id === 'proxy-mac',
+      invokePeerWol: async () => { throw new Error('unused'); },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.20', netmask: '255.255.255.0', family: 'IPv4', mac: 'a4:83:e7:12:34:56', internal: false }],
+      }),
+    });
+
+    await expect(
+      target.handleRemoteRequest({ op: 'profile' }, 'proxy-mac', { controllerPlatform: 'darwin', isMobileController: false }),
+    ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+
+    // Proxy side: caches target-pc earlier; subsequent sync receiving target's [WOL_UNAVAILABLE] MUST keep the cached profile.
+    const proxy = makeHarness({
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (_deviceId, req) =>
+        target.handleRemoteRequest(req, 'proxy-mac', { controllerPlatform: 'darwin', isMobileController: false }),
+    });
+    proxy.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+    await proxy.service.syncOnlinePeers(undefined, { force: true });
+    expect(proxy.registryStore.getDevice('global:user-1', 'target-pc')?.interfaces[0]?.mac).toBe('A4:83:E7:12:34:56');
+  });
 });

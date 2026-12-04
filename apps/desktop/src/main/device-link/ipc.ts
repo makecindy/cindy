@@ -86,6 +86,7 @@ import {
   readTrustedWolProxyIdsForAccount,
   WOL_WAKE_CHANNEL,
   type WolAccountDevice,
+  type WolAccountDirectorySnapshot,
 } from './wolService.desktop';
 import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
@@ -686,7 +687,16 @@ export function __resetDeviceListCoalescingForTests(): void {
   invalidateProviderDirectoryContinuity();
 }
 
-const wolDevicesByListResult = new WeakMap<object, readonly WolAccountDevice[]>();
+const wolDevicesByListResult = new WeakMap<object, WolAccountDirectorySnapshot>();
+
+export function readWolDirectorySnapshotForListResult(
+  listed: DeviceListResult,
+): WolAccountDirectorySnapshot {
+  return wolDevicesByListResult.get(listed) ?? {
+    authoritative: listed.stale !== true && listed.partial !== true,
+    devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
+  };
+}
 
 function mapDeviceViewToWolAccountDevice(
   projectedDevice: DeviceLinkDeviceView,
@@ -946,7 +956,7 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
-      wolDevicesByListResult.set(projected, wolDevices);
+      wolDevicesByListResult.set(projected, { devices: wolDevices, authoritative });
       if (authoritative && isLatestDirectorySnapshot) {
         deps.onDevicesListed?.(wolDevices);
       }
@@ -2916,12 +2926,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
 
   configureDesktopWolTransport({
     getSelfDeviceId: () => getSelfDeviceId(),
-    listAccountDevices: async () => {
-      const listed = await handleListDevices(deps);
-      return wolDevicesByListResult.get(listed) ?? listed.devices.map((device) =>
-        mapDeviceViewToWolAccountDevice(device, false),
-      );
-    },
+    listAccountDevices: async () => readWolDirectorySnapshotForListResult(await handleListDevices(deps)),
     invokePeerWol: async (deviceId, request) => {
       const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
       if (result.ok) return result.result;

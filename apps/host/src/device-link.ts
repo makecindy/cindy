@@ -1474,20 +1474,28 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     getSelfDeviceId: () => client.getSelfDeviceId() ?? null,
     listAccountDevices: async () => {
-      if (!deps.canRegister() || !deps.listAccountDeviceViews) return [];
+      if (!deps.canRegister() || !deps.listAccountDeviceViews) {
+        return { devices: [], authoritative: false };
+      }
       const result = await deps.listAccountDeviceViews();
-      if (!result || !Array.isArray(result.devices)) return [];
+      if (!result || !Array.isArray(result.devices)) {
+        return { devices: [], authoritative: false };
+      }
       const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
       const selfId = client.getSelfDeviceId();
-      return result.devices.map((device) => ({
-        deviceId: device.deviceId,
-        online: device.online === true,
-        platform: device.platform ?? null,
-        remoteControlEnabled: device.remoteControlEnabled === true,
-        remoteControlExplicitlyDisabled: device.online === true && device.remoteControlEnabled === false,
-        controlEnabled: !disabled.has(device.deviceId),
-        isSelf: device.deviceId === selfId,
-      }));
+      const authoritative = result.partial !== true;
+      return {
+        authoritative,
+        devices: result.devices.map((device) => ({
+          deviceId: device.deviceId,
+          online: device.online === true,
+          platform: device.platform ?? null,
+          remoteControlEnabled: device.remoteControlEnabled === true,
+          remoteControlExplicitlyDisabled: authoritative && device.online === true && device.remoteControlEnabled === false,
+          controlEnabled: !disabled.has(device.deviceId),
+          isSelf: device.deviceId === selfId,
+        })),
+      };
     },
     isRemotePowerControlEnabled: () => settings.readDeviceLinkSettings().remotePowerControlEnabled === true,
     isControllerAuthorized: (controllerDeviceId) =>

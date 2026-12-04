@@ -16,15 +16,18 @@
   分桶，默认空 fail-closed，切换账号后自动隔离且默认拒绝，不信任客户端自报的 `platform` 字段；
   未获授权的同账号设备一律返回 `[WOL_PROFILE_FORBIDDEN]`，仅允许调用脱敏 `op: "probe"` 摘要）。
   落盘于账号隔离的 `<userData>/device-link-wol-registry.json`（POSIX 权限 `0600`）；批次选定时捕获
-  设备代次并登记活跃同步集合，删除设备、权威目录成员除名（含首次尚未落盘的在途同步）、切换账号、
-  Desktop 与 Node Host 收到已认证的在线禁用 presence 或权威目录明确在线禁用（与控制路径瞬时不可达
-  严格分离，不因 UI 投影 `controlAvailable === false` 误删）、或目标机在后续同步中显式拒绝
-  （`WOL_PROFILE_FORBIDDEN` / `WOL_ACCESS_REVOKED` / `ACCESS_REVOKED` / `REMOTE_DISABLED`）时立即
-  清理缓存与持久化档案并使等待槽位及在途同步/唤醒失效（注册表严格区分文件不存在、成功读取与读取
-  失败：读/写/重命名失败时进程内立即写入撤权墓碑阻止后续 `probe`/`wake` 读取旧档案、显式返回
-  `persisted: false` 且绝不以空回退覆写其他账号记录，待后续成功读取后合并删除；目标正常离线或瞬时
-  超时仍保留缓存，确保离线唤醒可用）；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给移动端、
-  渲染层或 Agent。
+  设备代次并登记活跃同步集合，仅完整且新鲜的权威目录（`!partial && !stale`）可将缺席作为除名或
+  撤权依据（部分或过期目录不剪除缓存，且 `op: "profile"` / `wake` 遇无法核实成员时返回可重试的
+  `[WOL_UNAVAILABLE]` 而非触发清档的 `[WOL_PROFILE_FORBIDDEN]`）；删除设备、权威目录成员除名
+  （含首次尚未落盘的在途同步）、切换账号、Desktop 与 Node Host 收到已认证的在线禁用 presence 或
+  权威目录明确在线禁用（与控制路径瞬时不可达严格分离，不因 UI 投影 `controlAvailable === false`
+  误删）、或目标机在后续同步中显式拒绝（`WOL_PROFILE_FORBIDDEN` / `WOL_ACCESS_REVOKED` /
+  `ACCESS_REVOKED` / `REMOTE_DISABLED`）时立即清理缓存与持久化档案并使等待槽位及在途同步/唤醒
+  失效（注册表严格区分文件不存在、成功读取与读取失败：读/写/重命名失败时进程内立即写入撤权墓碑
+  阻止后续 `probe`/`wake` 读取旧档案、对连续目录刷新累计待落盘除名集合防止旧档案跳过同步复活、
+  显式返回 `persisted: false` 且绝不以空回退覆写其他账号记录，待后续成功读取后合并删除；目标正常
+  离线或瞬时超时仍保留缓存，确保离线唤醒可用）；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给
+  移动端、渲染层或 Agent。
 - `{ op: "probe" }`：只返回代理端本机私有子网 `selfSubnets`、当前账号内已登记且处于同一私有子网的可唤醒
   `wakeableTargets: [{ deviceId, subnetCidrs, updatedAt }]` 及 `remotePowerEnabled`，不含任何原始 MAC。
 - `{ op: "wake", targetDeviceId, port?: 7 | 9 }`：只接受已登记设备 ID，协议层显式拒绝携带任意 `mac`、
