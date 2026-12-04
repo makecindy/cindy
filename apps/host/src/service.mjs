@@ -22,6 +22,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/turn-change-sets/list', '/api/project-info/get', '/api/project-info/image', '/api/project-aliases/list',
     '/api/recent-workdirs/list', '/api/ghosts', '/api/ghosts/runtime-states', '/api/ghosts/card', '/api/ghosts/cards',
     '/api/plugins/list', '/api/providers', '/api/agents', '/api/agents/auth-state', '/api/agents/status',
+    '/api/plugin-engines/list', '/api/plugin-engines/refresh', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
     '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state', '/api/notifications/clear-session-attention',
@@ -113,7 +114,7 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/project-info/auto-icon') return { status: 200, body: await deps.resolveAutomaticProjectIcon(body) };
     if (url.pathname === '/api/project-info/image') return { status: 200, body: await deps.readProjectIconImage(body) };
-    if (url.pathname === '/api/project-info/get') return { status: 200, body: await deps.readProjectInfo() };
+    if (url.pathname === '/api/project-info/get') return { status: 200, body: await deps.readProjectInfo(body?.previewName) };
     if (pathname === '/api/project-info/desktop-set') {
       if (!context.caller?.startsWith('local-api:') || typeof body?.requestId !== 'string' || !body.requestId)
         return { status: 403, body: { error: 'desktop_project_request_required' } };
@@ -144,7 +145,10 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/sessions/set-effort') {
       // The desktop's set-effort, set-fast-mode and set-thinking-enabled, with their IPC arguments.
-      return { status: 200, body: (await deps.setSessionEffort(body.sessionId, body.effort)) ?? null };
+      const result = body.options !== undefined
+        ? await deps.setSessionEffort(body.sessionId, body.effort, body.options)
+        : await deps.setSessionEffort(body.sessionId, body.effort);
+      return { status: 200, body: result ?? null };
     }
     if (url.pathname === '/api/sessions/set-fast-mode') {
       return { status: 200, body: (await deps.setSessionFastMode(body.sessionId, body.fastMode)) ?? null };
@@ -330,6 +334,24 @@ export function createHostService(deps) {
     if (url.pathname === '/api/agents') {
         return { status: 200, body: await deps.agents() };
     }
+    if (url.pathname === '/api/plugin-engines/list') {
+        return { status: 200, body: await deps.pluginEngines.list() };
+    }
+    if (url.pathname === '/api/plugin-engines/refresh') {
+        await deps.pluginEngines.refresh(body.targetGhostId);
+        return { status: 200, body: null };
+    }
+    if (url.pathname === '/api/plugin-engines/usage') {
+        return { status: 200, body: await deps.pluginEngines.usage(body.key, body.task) };
+    }
+    if (url.pathname === '/api/plugin-engines/set-remote-use') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        return { status: 200, body: await deps.pluginEngines.setRemoteUse(body.input) };
+    }
+    if (url.pathname === '/api/plugin-engines/set-prefs') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        return { status: 200, body: await deps.pluginEngines.setPrefs(body.input) };
+    }
     if (url.pathname === '/api/interactions/pending') {
         return { status: 200, body: await deps.interactions.pending(String(body.sessionId ?? '')) };
     }
@@ -341,7 +363,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.projection(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/enqueue') {
-        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}) };
+        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}, body.options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
@@ -351,25 +373,34 @@ export function createHostService(deps) {
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {
-        return { status: 200, body: await deps.input.remove(String(body.sessionId ?? ''), String(body.clientId ?? '')) };
+        return { status: 200, body: await deps.input.remove(String(body.sessionId ?? ''),
+          body.options?.unsentInput !== undefined ? body.clientId : String(body.clientId ?? ''), body.options) };
     }
     if (url.pathname === '/api/input/update-content') {
         return { status: 200, body: await deps.input.updateContent(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.item ?? {}) };
     }
     if (url.pathname === '/api/input/update-text') {
-        return { status: 200, body: await deps.input.updateText(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.newText) };
+        return { status: 200, body: await deps.input.updateText(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.newText, body.opts) };
     }
     if (url.pathname === '/api/input/move') {
         return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0)) };
+    }
+    if (url.pathname === '/api/input/set-hold') {
+        return { status: 200, body: await deps.input.setHold(String(body.sessionId ?? ''),
+          body.clientId === null || body.clientId === undefined ? null : String(body.clientId), body.options) };
     }
     if (url.pathname === '/api/input/set-expanded') {
         return { status: 200, body: await deps.input.setExpanded(String(body.sessionId ?? ''), Boolean(body.expanded)) };
     }
     if (url.pathname === '/api/input/set-interaction-lock') {
-        return { status: 200, body: await deps.input.setInteractionLock(String(body.sessionId ?? ''), String(body.lockId ?? ''), Boolean(body.locked)) };
+        const lockId = String(body.lockId ?? '');
+        if (lockId === 'worktree-provisioning') {
+            throwIpcError('PERMISSION_DENIED', 'Worktree provisioning lock is host-managed');
+        }
+        return { status: 200, body: await deps.input.setInteractionLock(String(body.sessionId ?? ''), lockId, Boolean(body.locked)) };
     }
     if (url.pathname === '/api/input/set-edit-lock') {
-        return { status: 200, body: await deps.input.setEditLock(String(body.sessionId ?? ''), String(body.clientId ?? ''), Boolean(body.locked)) };
+        return { status: 200, body: await deps.input.setEditLock(String(body.sessionId ?? ''), String(body.clientId ?? ''), Boolean(body.locked), body.opts) };
     }
     if (url.pathname === '/api/input/clear-session') {
         return { status: 200, body: await deps.input.clearSession(String(body.sessionId ?? '')) };
@@ -378,7 +409,11 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.resume(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/retry-last-error') {
-        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? '')) };
+        const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0
+          ? body.confirmedRecoveryClientId.trim() : undefined;
+        const retryOpts = body.ownerConfirmed === true && confirmedRecoveryClientId
+          ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined;
+        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), retryOpts) };
     }
     if (url.pathname === '/api/input/clear-error') {
         return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };

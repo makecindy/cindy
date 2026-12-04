@@ -105,6 +105,15 @@ const { buildImDefaultRouteRecord, buildImManualRouteOverrideRecord, parseImDefa
 import type { ImDefaultRoute } from '../channelDefaultRoute';
 import type { ImOrchestratorConfig } from '../types';
 
+import * as control from '../../../maker-ipc/register';
+import { getDesktopProviderService } from '../../../maker-host/createDesktopProviderService';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  sessionControl: control,
+  listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
+});
+
 const CONFIG = { agentKind: 'claude-code' } as ImOrchestratorConfig;
 const OLD: ImDefaultRoute = { agentKind: 'claude-code', model: 'claude-opus-4-8', providerId: null, effort: 'xhigh' };
 const NEW: ImDefaultRoute = { agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high' };
@@ -241,6 +250,41 @@ describe('syncUnderLock', () => {
     expect((await rowOf('group')).model).toBe(GROUP.model);
     expect(parseImDefaultRouteRecord((await rowOf('group')).imDefaultRoute)?.fp).toBe('fp-group');
     expect((await rowOf('dm')).model).toBe(NEW.model);
+  });
+
+  // Unit, #14225: a changed channel default used to move the runtime before the
+  // send transaction saw the user's saved route. Exercise preview and locked delivery.
+  it('leaves the next turn to the saved user route when the channel default changed', async () => {
+    await insertTask('t1', OLD);
+    const choice = JSON.stringify({ schema: 1, revision: 'r1', kind: 'route', selection: { type: 'route', id: 'user-route' }, options: {} });
+    await db.update(sessions).set({ pendingModelChoice: choice }).where(eq(sessions.id, 't1'));
+    const follower = sync();
+    expect(await follower.previewSwitchTarget('t1')).toBeNull();
+    expect(await follower.syncUnderLock('t1')).toBe(false);
+    expect(await rowOf('t1')).toMatchObject({ model: OLD.model, pendingModelChoice: choice });
+  });
+
+  // Same route key as task creation: receiving a message must keep following the configured group model.
+  it.each(['telegram', 'discord', 'wecom', 'dingtalk'] as const)('uses the saved %s lane when choosing a follow-up model', async (source) => {
+    await insertTask('group', OLD, { source });
+    await db.update(sessions).set({ imUserId: 'group-lane' }).where(eq(sessions.id, 'group'));
+    const groupRoute = { ...NEW, model: 'group-model' };
+    mocks.fingerprint.mockImplementation((...args: unknown[]) => args[1] ? 'fp-group' : 'fp-new');
+    mocks.resolveDefaults.mockImplementation(async (...args: unknown[]) =>
+      args[3] ? { ...groupRoute, fingerprint: 'fp-group' } : { ...NEW, fingerprint: 'fp-new' });
+    const follower = createImChannelDefaultRouteSync({
+      source,
+      config: CONFIG,
+      isRouteUsable: async () => true,
+      routeOverrideFor: (botId, userId) =>
+        botId === 'bot' && userId === 'group-lane'
+          ? { ...groupRoute, effort: 'low', agentDeviceId: null }
+          : null,
+    });
+
+    await follower.syncUnderLock('group');
+
+    expect((await rowOf('group')).model).toBe(groupRoute.model);
   });
 
   /**

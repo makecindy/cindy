@@ -2,7 +2,8 @@ import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readAccountBinding, readPool } from './store.js';
 import { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome } from './runtime.js';
-import { taskPoolRouteAllowsModel, readTaskPoolAccount } from './taskAccount.js';
+import { readTaskPoolAccount } from './taskAccount.js';
+import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyPoolMember } from './apiKeyMembers.js';
 
 interface PrepareAccountSendDeps {
@@ -65,7 +66,7 @@ export async function prepareSubscriptionAccountForSend(
   if (original && !original.paused) return false;
   if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
   // The merged route's own model switches still apply; never widen access by moving.
-  if (!(await taskPoolRouteAllowsModel(task, row!.model ?? undefined)))
+  if (!(await subscriptionRouteAllowsModel(task.providerId, row!.model ?? undefined)))
     throw new Error('No subscription account is available');
   assertOwner();
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { COMPANION_CLOUD_VERSION } from '@cindy/device-link';
+import { COMPANION_CLOUD_VERSION, parseCompanionCloudRemoteActionResult } from '@cindy/device-link';
+import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors.js';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { CompanionCloudActionResult } from '../../../shared/companionCloud.js';
 import { createCompanionHomeRegistry } from '../homes.js';
@@ -22,7 +23,7 @@ const MIA = { name: 'Mia', description: '', soul: '', systemPrompt: '', user: ''
 let runtime: CompanionCloudRuntime | undefined;
 afterEach(() => { runtime?.dispose(); runtime = undefined; });
 
-function setup(options: { home: string | null; handler?: ApiHandler; devices?: DeviceLinkDeviceView[]; profiles?: string[]; backgroundIdentityApi?: CompanionApi;
+function setup(options: { home: string | null; selfDeviceId?: string; handler?: ApiHandler; devices?: DeviceLinkDeviceView[]; profiles?: string[]; backgroundIdentityApi?: CompanionApi;
   backgroundMirror?: Parameters<typeof startCompanionCloud>[0]['backgroundMirror'];
   rowsAfter?: CompanionCloudHost['rowsAfter']; latestRows?: CompanionCloudHost['latestRows'];
   readActors?: () => Promise<CompanionRuntimeActor[]>; identityDeferred?: (error: unknown) => boolean;
@@ -65,8 +66,8 @@ function setup(options: { home: string | null; handler?: ApiHandler; devices?: D
   };
   runtime = startCompanionCloud({ api, ...(options.backgroundIdentityApi ? { backgroundIdentity: {
     api: options.backgroundIdentityApi, isDeferred: options.identityDeferred ?? (() => false) } } : {}),
-    backgroundMirror: options.backgroundMirror, store: options.store, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: 'desk', current: options.current ?? (() => true),
-    bots: () => actors.filter(a => a.homeDeviceId === 'desk' && !state.isDemoted(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
+    backgroundMirror: options.backgroundMirror, store: options.store, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: options.selfDeviceId ?? 'desk', current: options.current ?? (() => true),
+    bots: () => actors.filter(a => a.homeDeviceId === (options.selfDeviceId ?? 'desk') && !state.isDemoted(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: options.refreshForeground, publish, onShadowChanged, log, ...(options.syncProfile ? { syncProfile: options.syncProfile } : {}),
     ...(options.paused ? { paused: options.paused } : {}) });
   return { runtime, actors, calls, local, state, files, refresh, publish, onShadowChanged, host, log };
@@ -423,6 +424,28 @@ describe('take over', () => {
       prefRevision = 2;
       expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
       expect(t.local.host.createProfile).toHaveBeenCalledWith(expect.objectContaining({ identitySource: 'ok' }), expect.anything());
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  // #13642, unit: only the model-specific refusal during automatic recovery should explain
+  // the shadow; retry with a working route must restore the original conversation.
+  it('identifies a missing model on automatic take-over and clears it after recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup({ home: 'desk' });
+      vi.mocked(t.local.host.ensureCanonicalSession)
+        .mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'other'))
+        .mockRejectedValueOnce(missingBotModelError())
+        .mockRejectedValueOnce(missingBotModelError());
+      for (const [attempt, needsSetup] of [false, true, true, false].entries()) {
+        if (attempt) await vi.advanceTimersByTimeAsync(60_000);
+        await t.runtime.reconcile([]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(t.runtime.needsModelSetup('bot_mia')).toBe(needsSetup);
+        expect(t.state.isDemoted('bot_mia')).toBe(attempt < 3);
+      }
+      expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model')).toHaveLength(1);
+      expect(t.state.bot('bot_mia')?.roomId).toBe(ROOM);
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
@@ -1238,11 +1261,57 @@ describe('switch home from any computer', () => {
       targets: [{ deviceId: 'tablet', name: 'Tablet', online: true, isSelf: false }] });
   });
 
+  // #14006 follow-up / unit: the confirmation needs the current home's answer.
+  // The existing outdated-target test does not distinguish one eligible cloud
+  // destination for a buddy with project plans from a buddy without any.
+  it('only advertises the notice to cloud receivers that can run this buddy’s project plans', async () => {
+    const cloud = 'cloud-device-000000000000000000000002';
+    const olderCloud = 'cloud-device-000000000000000000000003';
+    const t = setup({ home: 'desk', devices: [device(cloud), device(olderCloud), device('laptop')],
+      homeLink: { ...link(4), version: async id => id === olderCloud ? 3 : 4 } });
+    const hasProjectAutomations = vi.fn(async () => true);
+    t.host.hasProjectAutomations = hasProjectAutomations;
+    expect(await t.runtime.homeChoices('bot_mia')).toMatchObject({ targets: [
+      { deviceId: cloud, projectAutomationNotice: true },
+      { deviceId: olderCloud, outdated: true },
+      { deviceId: 'laptop' },
+    ] });
+    expect(hasProjectAutomations).toHaveBeenCalledWith('bot_mia');
+    expect(hasProjectAutomations).toHaveBeenCalledOnce();
+    hasProjectAutomations.mockResolvedValue(false);
+    expect((await t.runtime.homeChoices('bot_mia')).targets.every(target => !target.projectAutomationNotice)).toBe(true);
+    expect((await t.runtime.transferTargets('another-bot')).every(target => !target.projectAutomationNotice)).toBe(true);
+    expect(hasProjectAutomations).toHaveBeenCalledTimes(2);
+  });
+
   it('hands over from here when this computer is the home', async () => {
     const t = setup({ home: 'desk', devices: [device('laptop')] });
     expect(await t.runtime.homeChoices('bot_mia')).toEqual({ homeDeviceId: 'desk', homeName: '', mode: 'local', targets: [{ deviceId: 'laptop', name: 'laptop', online: true }] });
     expect(await t.runtime.switchHome('bot_mia', 'laptop')).toEqual({ ok: true });
     expect(t.state.isDemoted('bot_mia')).toBe(true);
+  });
+
+  // #12842, unit: the registered home can be reachable before its local copy can run.
+  it('reports an unready home to the requesting computer without moving the buddy', async () => {
+    const home = setup({ home: 'desk', devices: [device('laptop')] });
+    try {
+      home.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
+      const caller = setup({ selfDeviceId: 'laptop', home: 'desk', devices: [device('desk')], homeLink: {
+        version: async () => 2, targets: () => home.runtime.transferTargets(),
+        handOver: async (_deviceId, botId, target) => {
+          const parsed = parseCompanionCloudRemoteActionResult(await home.runtime.transfer(botId, target));
+          if (parsed.ok || parsed.code !== 'FAILED') throw new Error('Expected the home to decline the hand-over');
+          return { ...parsed, code: 'FAILED' };
+        },
+      } });
+      expect(await caller.runtime.homeChoices('bot_mia')).toMatchObject({ mode: 'remote', homeDeviceId: 'desk' });
+      expect(await caller.runtime.switchHome('bot_mia', 'laptop')).toEqual({
+        ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY',
+      });
+      expect([...home.calls, ...caller.calls].filter(call => call.method !== 'GET')).toEqual([]);
+      expect(home.state.isDemoted('bot_mia')).toBe(true);
+      expect(home.actors[0]!.homeDeviceId).toBe('desk');
+    } finally { home.runtime.dispose(); }
   });
 
   it('asks the online home to hand the companion over, and re-reads homes when it moved here', async () => {
@@ -1332,6 +1401,8 @@ describe('retire', () => {
     t.actors[0]!.disabled = true;
     await t.runtime.reconcile([local]);
     expect(local.status).toBe('active');
+    await t.runtime.reconcile([local]);
+    expect(t.log.warn.mock.calls.filter(([message]) => message === 'Retired companion copy will retry')).toHaveLength(1);
     fail = false;
     await t.runtime.reconcile([local]);
     expect(local.status).toBe('archived');
@@ -1387,9 +1458,14 @@ describe('retire', () => {
   it('disables the cloud companion when it is deleted on its main computer', async () => {
     const t = setup({ home: 'desk' });
     await t.runtime.retire('bot_mia');
-    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([expect.objectContaining({ route: '/actors/actor-1',
-      data: { disabled: true, homeDeviceId: 'desk', expectedHomeDeviceId: 'desk' } })]);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([
+      expect.objectContaining({ route: '/preferences', method: 'POST', actorId: undefined,
+        data: { operationId: 'companion.deleted.v1:actor-1', key: 'companion.deleted.v1:actor-1', expectedRevision: 0, value: 'actor-1' } }),
+      expect.objectContaining({ route: '/actors/actor-1', method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'desk' } }),
+    ]);
     expect(t.actors[0]!.disabled).toBe(true);
+    expect(t.actors[0]!.homeDeviceId).toBeNull();
     // A retired companion is never revived or demoted again.
     t.runtime.reconcile([]);
     await Promise.resolve();

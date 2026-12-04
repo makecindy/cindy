@@ -13,6 +13,9 @@ import {
   isCurrentTurnHostAbortRequested,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  PI_DEFAULT_RUNNING_STATUS,
+  pushPiTurnStartReset,
+  pushPiTurnStartStatus,
   rollbackPiHostTurnStart,
   translatePiEvent,
   usageSnapshotOf,
@@ -579,6 +582,9 @@ describe('pi translator', () => {
       + '"prompt_cache_retention is not supported by this endpoint; use prompt_cache_options"}'],
     ['Chinese (#6649)', '400: {"code":"UNKNOWN_FIELD","message":"未知请求字段：prompt_cache_retention",'
       + '"data":{"field":"prompt_cache_retention"}}'],
+    ['OpenCode Go portable routing', 'opencode-go API error (400): {"type":"invalid_request_error",'
+      + '"message":"prompt_cache_retention: requires a native Responses target; '
+      + 'portable routing requires the full conversation in input"}'],
   ])('classifies a %s prompt_cache_retention rejection for provider compat self-heal', (_label, errorMessage) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1309,9 +1315,14 @@ describe('pi translator', () => {
   });
 
   it.each([
-    'The operation timed out.',
-    "Error Code null: Service temporarily unavailable. The model's availability is currently degraded.",
-  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError) => {
+    ['The operation timed out.', 'pi-gateway-drop'],
+    ["Error Code null: Service temporarily unavailable. The model's availability is currently degraded.", 'pi-gateway-drop'],
+    ['Connection error.: INVALID_CA', 'tls-certificate-error'],
+    ['Connection error.: CERT_REVOKED', 'tls-certificate-error'],
+    ['Connection error.: INVALID_PURPOSE', 'tls-certificate-error'],
+    ['Connection error.: EPROTO', 'pi-gateway-drop'],
+    ['Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'tls-certificate-error'],
+  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1335,7 +1346,7 @@ describe('pi translator', () => {
     expect(terminalErrors).toHaveLength(1);
     expect(terminalErrors[0]?.data).toMatchObject({
       message: finalError,
-      reason: 'pi-gateway-drop',
+      reason,
     });
     expect(events.find((event) => event.type === 'done')?.data)
       .not.toHaveProperty('silentStop');
@@ -1589,6 +1600,121 @@ describe('pi translator', () => {
     expect(endStatus?.turnScope).toBe('background');
   });
 
+  it('records Pi compaction_end result.usage for both idle manual and mid-turn auto compaction', () => {
+    // Manual idle compaction: standalone background pi/request_usage receipt without
+    // leaking into the next foreground turn or overwriting post-compact contextTokens.
+    const manualCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const manualOut = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start' }), manualOut.queue, manualCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'manual',
+        result: {
+          tokensBefore: 120_000,
+          estimatedTokensAfter: 24_000,
+          usage: {
+            input: 800,
+            output: 350,
+            cacheRead: 40_000,
+            cacheWrite: 1_200,
+            cost: { total: 0.042 },
+          },
+        },
+      }),
+      manualOut.queue,
+      manualCtx,
+    );
+    const manualReceipt = manualOut.events.find((e) => e.type === 'account_usage');
+    expect(manualReceipt).toMatchObject({
+      type: 'account_usage',
+      source: 'pi',
+      turnScope: 'background',
+      data: {
+        type: 'pi/request_usage',
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          inputTokens: 800,
+          outputTokens: 350,
+          cacheReadTokens: 40_000,
+          cacheCreationTokens: 1_200,
+          segmentsComplete: true,
+          receipts: [
+            expect.objectContaining({
+              id: 'pi-compact:1',
+              model: 'claude-sonnet-4-6',
+              inputTokens: 800,
+              outputTokens: 350,
+              cacheReadTokens: 40_000,
+              cacheCreateTokens: 1_200,
+              costUsd: 0.042,
+              priceVariant: 'standard',
+            }),
+          ],
+        },
+      },
+    });
+    expect(manualCtx.contextTokens).toBe(24_000);
+    expect(manualCtx.turnInput).toBe(0);
+    expect(manualCtx.turnUsageSegments).toHaveLength(0);
+    expect(manualCtx.requestUsageTracker.snapshot().models).toEqual([
+      expect.objectContaining({
+        model: 'claude-sonnet-4-6',
+        inputTokens: 800,
+        outputTokens: 350,
+        cacheReadTokens: 40_000,
+        cacheCreateTokens: 1_200,
+      }),
+    ]);
+
+    // Mid-turn auto compaction: included in active turn receipts and done.data.usage
+    // while keeping contextTokens at estimatedTokensAfter.
+    const autoCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const autoOut = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(ev({ type: 'compaction_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'threshold',
+        result: {
+          tokensBefore: 160_000,
+          estimatedTokensAfter: 30_000,
+          usage: {
+            input: 1_000,
+            output: 400,
+            cacheRead: 50_000,
+            cacheWrite: 0,
+            cost: { total: 0.05 },
+          },
+        },
+      }),
+      autoOut.queue,
+      autoCtx,
+    );
+    translatePiEvent(ev({ type: 'agent_settled' }), autoOut.queue, autoCtx);
+    expect(autoCtx.contextTokens).toBe(30_000);
+    const autoReceipt = autoOut.events.find((e) => e.type === 'account_usage');
+    expect(autoReceipt?.data).toMatchObject({
+      type: 'pi/request_usage',
+      usage: {
+        settlementId: autoCtx.usageSettlementId,
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+      },
+    });
+    const autoDone = autoOut.events.find((e) => e.type === 'done');
+    expect(autoDone?.data).toMatchObject({
+      usage: {
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6' })],
+      },
+    });
+  });
+
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.isStreaming = false;
@@ -1612,7 +1738,7 @@ describe('pi translator', () => {
   });
 
   it('keeps idle compact_boundary background after a new turn starts mid-compact', () => {
-    const ctx = createPiTranslateContext(noopLogger);
+    const ctx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
     ctx.isStreaming = false;
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
@@ -1621,12 +1747,18 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     expect(ctx.isStreaming).toBe(true);
     ctx.contextTokens = 50_000;
+    ctx.currentModel = 'gpt-5.4';
+    ctx.replyPhase = 'delivered';
 
     translatePiEvent(
       ev({
         type: 'compaction_end',
         reason: 'threshold',
-        result: { tokensBefore: 150000, estimatedTokensAfter: 32000 },
+        result: {
+          tokensBefore: 150000,
+          estimatedTokensAfter: 32000,
+          usage: { input: 900, output: 100, cost: { total: 0.05 } },
+        },
       }),
       queue,
       ctx,
@@ -1635,11 +1767,27 @@ describe('pi translator', () => {
     expect(boundary?.turnScope).toBe('background');
     expect(ctx.contextTokens).toBe(50_000);
     expect(boundary?.data).not.toHaveProperty('postTokens');
+    // PR #14194 (unit): only the standalone receipt owns the delayed usage.
+    expect(events.filter((e) => e.type === 'account_usage')).toMatchObject([{
+      turnScope: 'background',
+      data: {
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          receipts: [{ model: 'claude-sonnet-4-6', inputTokens: 900, outputTokens: 100, costUsd: 0.05 }],
+        },
+      },
+    }]);
+    expect(ctx.costUsd).toBe(0);
+    expect(ctx.replyPhase).toBe('delivered');
     expect(
       events.filter(
         (e) => e.type === 'status' && (e.data as { status?: string }).status === 'Done',
       ),
     ).toHaveLength(0);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find((e) => e.type === 'done')?.data).toMatchObject({
+      usage: { inputTokens: 0, outputTokens: 0, segments: [], receipts: [] },
+    });
   });
 
   it('does not relabel an in-turn compact_boundary as background if streaming later stops', () => {
@@ -1917,6 +2065,37 @@ describe('pi translator', () => {
     } finally {
       disposePiTranslateContext(ctx);
       nowSpy.mockRestore();
+    }
+  });
+
+  // 三个 harness 共用同一份 turn-start 短语池。pi 这条接线要保证文案粘住整轮
+  // (流式恢复推送读 lastRunningStatus), 并在轮次被明确拒收时收回状态条。
+  it('sticks the turn-start text as the running status until a rejected dispatch retracts it', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      // 上一轮已经跑完, ctx 里留着上一轮的用量; turn-start 状态不能把它透出去。
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }],
+        stopReason: 'stop', usage: { input: 10, output: 5, cacheRead: 100 } } }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      pushPiTurnStartStatus(queue, ctx, '买股君, sit tight');
+      expect(events.at(-1)).toMatchObject({
+        type: 'status',
+        source: 'pi',
+        data: { status: '买股君, sit tight', isRunning: true, tokenUsage: 0, contextTokens: 110 },
+      });
+      expect(events.at(-1)!.data).not.toHaveProperty('outputTokens');
+      expect(ctx.lastRunningStatus).toBe('买股君, sit tight');
+      pushPiTurnStartReset(queue, ctx);
+      expect(events.at(-1)).toMatchObject({
+        type: 'status',
+        data: { status: 'Done', isRunning: false },
+      });
+      // 收回后任何一次恢复推送都必须回到 pi 的默认文案, 不能复活已作废的短语。
+      expect(ctx.lastRunningStatus).toBe(PI_DEFAULT_RUNNING_STATUS);
+    } finally {
+      disposePiTranslateContext(ctx);
     }
   });
 

@@ -82,6 +82,7 @@ describe('createWorktree naming authority', () => {
     });
     randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
     gitExecMock.mockReset().mockImplementation(async (args: string[], cwd?: string) => {
+      if (args.includes('core.sparseCheckout')) return { stdout: 'false\n', stderr: '' };
       if (args[0] === 'symbolic-ref') {
         const meta = [...storeMap.values()].find((value) => value.path === cwd);
         return { stdout: `refs/heads/${meta?.branch ?? 'main'}\n`, stderr: '' };
@@ -153,6 +154,70 @@ describe('createWorktree naming authority', () => {
     expect(fs.statSync(exclude).isDirectory()).toBe(true);
   });
 
+  // #14532: one failed config probe in the normal staged entry must stop creation
+  // before checkout. The integration fixture covers valid rules only (unit, fake Git).
+  it('refuses to populate a worktree whose sparse scope cannot be determined', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('core.sparseCheckout')) throw new Error('cannot read Git config');
+      return previousGit(args, ...rest);
+    });
+    await expect(create('unknown-scope')).resolves.toMatchObject({ ok: false });
+    expect(storeMap.size).toBe(0);
+    // Rollback legitimately uses read-tree HEAD with a temporary GIT_INDEX_FILE.
+    // Reject any checkout, index write to the real worktree, or worktree update.
+    expect(gitExecMock.mock.calls.some(([args, , opts]) => args[0] === 'checkout'
+      || (args[0] === 'read-tree' && (args.includes('-u') || !opts?.extraEnv?.GIT_INDEX_FILE)))).toBe(false);
+  });
+
+  // #14547: a saturated native checkout queue must keep a future Git writer from
+  // outliving handoff. The existing lease tests exercise only immediately acquired slots.
+  // Unit tier: two deferred slots, a fake Git writer and an in-memory registry.
+  it.each([
+    { rules: '', fail: false },
+    { rules: 'AGENTS.md', fail: false },
+    { rules: '', fail: true },
+  ])('hands off a queued tree only after materialization (rules=$rules, fail=$fail)', async ({ rules, fail }) => {
+    const queue = await import('../worktree/worktreeConcurrency');
+    const hold = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
+    const enqueue = queue.withCheckoutQueue;
+    const holders = [enqueue(() => hold.promise), enqueue(() => hold.promise)];
+    const observer = vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal, onWait) =>
+      enqueue(fn, signal, () => { onWait?.(); queued.resolve(); }));
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let tracked = '';
+    gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'ls-tree') return { stdout: rules, stderr: '' };
+      if (args[0] === 'checkout' && args.includes('.')) {
+        if (fail) throw new Error('checkout failed');
+        tracked = 'HEAD';
+      }
+      return previousGit(args, ...rest);
+    });
+    const creation = create('queued-editor');
+    try {
+      await Promise.race([queued.promise, creation.then(() => { throw new Error('handoff before queue wait'); })]);
+      expect(storeMap.size).toBe(0);
+      hold.resolve();
+      const result = await creation;
+      expect(result.ok).toBe(!fail);
+      if (result.ok) {
+        expect(result.meta.backgroundCheckoutPending).toBeUndefined();
+        expect(tracked).toBe('HEAD');
+        tracked = 'user edit';
+        await manager.ensureBackgroundCheckoutReady('session-1');
+        expect(tracked).toBe('user edit');
+      } else {
+        expect(storeMap.size).toBe(0);
+      }
+    } finally {
+      hold.resolve();
+      await Promise.allSettled([creation, ...holders]);
+      observer.mockRestore();
+    }
+  });
+
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let finishCheckout!: () => void;
@@ -178,6 +243,65 @@ describe('createWorktree naming authority', () => {
       finishCheckout();
     }
     await vi.waitFor(() => expect(checkoutLease.release).toHaveBeenCalledExactlyOnceWith({}));
+  });
+
+  // #14274: createWorktree and discard must preserve a competing task's path.
+  // The store-only test covers initial publication, not the second write after
+  // a delayed checkout. Unit tier: real registry writes with fake Git and DB.
+  it('keeps DB sync deferred when a background checkout finishes after a competing task claims the id', async () => {
+    const registry = await import('../worktree/worktreeStoreCore');
+    const sessionId = 'competing-task';
+    const originalPath = path.join(baseRepo, 'existing-worktree');
+    const sessionPaths = new Map<string, string | null>();
+    registry.configureWorktreeStorePorts({
+      getStore: () => ({
+        get: () => Object.fromEntries(storeMap),
+        set: (_key, records) => {
+          storeMap.clear();
+          for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
+        },
+      }),
+      getCleanupStore: () => ({ get: () => [], set: () => {} }),
+    });
+    registry.configureWorktreeStoreDbSync(async (id, worktreePath) => {
+      if (sessionPaths.has(id)) sessionPaths.set(id, worktreePath);
+    });
+    storeSetMock.mockImplementation(registry.set);
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let finishCheckout!: () => void;
+    const checkout = new Promise<{ stdout: string; stderr: string }>((resolve) => {
+      finishCheckout = () => resolve({ stdout: '', stderr: '' });
+    });
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) return checkout;
+      if (args[0] === 'worktree' && args[1] === 'move') fs.renameSync(args[2]!, args[3]!);
+      if (args[0] === 'worktree' && args[1] === 'remove') fs.rmdirSync(args.at(-1)!);
+      if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'abc123\n', stderr: '' };
+      if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      return previousGit(args, ...rest);
+    });
+
+    const managedPath = path.join(baseRepo, '.cindy-worktrees', 'unclaimed');
+    try {
+      await expect(manager.createWorktree({ sessionId, baseRepo, name: 'unclaimed', sourceBranch: 'main' }, {
+        deferDbSync: true,
+        trackBackgroundCheckout: true,
+      })).resolves.toMatchObject({ ok: true, meta: { path: managedPath, backgroundCheckoutPending: true } });
+      sessionPaths.set(sessionId, originalPath);
+    } finally {
+      finishCheckout();
+      await manager.awaitBackgroundCheckout(sessionId);
+    }
+
+    expect(storeMap.get(sessionId)?.backgroundCheckoutPending).toBeUndefined();
+    expect(sessionPaths.get(sessionId)).toBe(originalPath);
+    fs.mkdirSync(managedPath, { recursive: true });
+    await expect(manager.discardPrecreatedWorktree(sessionId, managedPath, {
+      canRemove: async () => sessionPaths.get(sessionId) !== managedPath,
+    })).resolves.toEqual({ status: 'discarded', branchDeleted: true });
+    expect(sessionPaths.get(sessionId)).toBe(originalPath);
+    expect(storeMap.has(sessionId)).toBe(false);
+    expect(fs.readdirSync(path.dirname(managedPath))).toEqual([]);
   });
 
   // A caller that hands the directory to a running agent must not get it before the tree is complete.
@@ -337,6 +461,165 @@ describe('createWorktree naming authority', () => {
     expect(checkoutLease.release).toHaveBeenCalledOnce();
     expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(failSetup);
     await manager.awaitBackgroundCheckout(sessionId);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：WorktreeManager.createWorktree({ trackBackgroundCheckout: true, strictSelectiveCheckout }) +
+  //   ensureBackgroundCheckoutReady(sessionId, signal) + removeWorktreeForSession；验证 ACP 延迟
+  //   检出后，正常等待、提前失败保留错误、AbortSignal 取消不破坏底层检出、保留目录时不误清失败记录、
+  //   确认删除后才清理，以及 strictSelectiveCheckout 传播选择性检出错误并回滚。
+  // - 规则依据：ACP 延迟全量检出绝不能在缺失规则或检出失败的半检出树上静默放行。
+  // - 现有覆盖缺口：awaitBackgroundCheckout 是 fail-soft，不覆盖失败保留、未删保错、strictSelectiveCheckout 与 AbortSignal。
+  // - 最小失败输入：后台 full checkout 在调用前 reject、存在 .worktree-keep 阻止删除、或选择性检出 .claude reject。
+  // - tier：unit（进程内 mock gitExec）。
+  it('ensureBackgroundCheckoutReady waits, supports abort, and retains failures until removal succeeds', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let finishOk!: () => void;
+    const okCheckout = new Promise<{ stdout: string; stderr: string }>((resolve) => {
+      finishOk = () => resolve({ stdout: '', stderr: '' });
+    });
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) return okCheckout;
+      return previousGit(args, ...rest);
+    });
+    const okSession = 'deferred-ready-ok';
+    await expect(
+      manager.createWorktree({ sessionId: okSession, baseRepo, name: 'deferred-ok', sourceBranch: 'main' }, { trackBackgroundCheckout: true }),
+    ).resolves.toMatchObject({ ok: true });
+
+    const abortController = new AbortController();
+    const abortedWait = manager.ensureBackgroundCheckoutReady(okSession, abortController.signal);
+    abortController.abort(new Error('turn stopped'));
+    await expect(abortedWait).rejects.toThrow('turn stopped');
+
+    let ready = false;
+    const waiting = manager.ensureBackgroundCheckoutReady(okSession).then(() => { ready = true; });
+    await Promise.resolve();
+    expect(ready).toBe(false);
+    finishOk();
+    await waiting;
+    expect(ready).toBe(true);
+    await expect(manager.ensureBackgroundCheckoutReady(okSession)).resolves.toBeUndefined();
+
+    // Even if background checkout rejects before the caller awaits readiness, the failure is retained.
+    const failSession = 'deferred-ready-fail';
+    const failBranch = 'cindy/deferred-fail';
+    gitExecMock.mockImplementation(async (args: string[], cwd?: string, ...rest: unknown[]) => {
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) {
+        throw new Error('smudge filter failed');
+      }
+      if (args[0] === 'symbolic-ref' && args.includes('--short') && args.includes('HEAD')) {
+        return { stdout: `${failBranch}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'move') {
+        fs.renameSync(args[2]!, args[3]!);
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        const target = args[args.length - 1]!;
+        fs.rmSync(target, { recursive: true, force: true });
+        return { stdout: '', stderr: '' };
+      }
+      return previousGit(args, cwd, ...rest);
+    });
+    const createdFail = await manager.createWorktree(
+      { sessionId: failSession, baseRepo, name: 'deferred-fail', sourceBranch: 'main' },
+      { trackBackgroundCheckout: true },
+    );
+    expect(createdFail).toMatchObject({ ok: true });
+    if (!createdFail.ok) return;
+    fs.mkdirSync(createdFail.meta.path, { recursive: true });
+    await manager.awaitBackgroundCheckout(failSession);
+    await expect(manager.ensureBackgroundCheckoutReady(failSession)).rejects.toThrow('smudge filter failed');
+
+    // A preserved removal (.worktree-keep) must keep the retained failure so reopening does not run on a broken tree.
+    const keepSentinel = path.join(createdFail.meta.path, '.worktree-keep');
+    fs.writeFileSync(keepSentinel, '');
+    await manager.removeWorktreeForSession(failSession, { preserveDirty: true, canRemove: async () => true });
+    expect(storeMap.has(failSession)).toBe(true);
+    await expect(manager.ensureBackgroundCheckoutReady(failSession)).rejects.toThrow('smudge filter failed');
+
+    // Once removal actually deletes the worktree, the failure record is cleared.
+    fs.rmSync(keepSentinel, { force: true });
+    await manager.removeWorktreeForSession(failSession, { preserveDirty: true, canRemove: async () => true });
+    expect(storeMap.has(failSession)).toBe(false);
+    await expect(manager.ensureBackgroundCheckoutReady(failSession)).resolves.toBeUndefined();
+  });
+
+  it('propagates selective checkout failures and rolls back when strictSelectiveCheckout is set', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let bgStarted = false;
+    gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'ls-tree') {
+        return { stdout: '.claude\nAGENTS.md\n', stderr: '' };
+      }
+      if (args[0] === 'checkout' && args.includes('.claude') && !args.includes(':(exclude).sivi')) {
+        throw new Error('required smudge filter failed on .claude');
+      }
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) {
+        bgStarted = true;
+      }
+      return previousGit(args, ...rest);
+    });
+    const result = await manager.createWorktree(
+      { sessionId: 'strict-selective-fail', baseRepo, name: 'strict-sel', sourceBranch: 'main' },
+      { trackBackgroundCheckout: true, strictSelectiveCheckout: true },
+    );
+    expect(result.ok).toBe(false);
+    expect(bgStarted).toBe(false);
+    expect(storeMap.has('strict-selective-fail')).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：WorktreeManager.createWorktree + ensureBackgroundCheckoutReady；模拟
+  //   进程重启清空内存态（保留持久化 store.backgroundCheckoutPending）以及未传 trackBackgroundCheckout
+  //   的检出失败，验证重启或内存逐出后仍 fail-closed 抛错，不在半检出/失败工作树上放行。
+  // - 规则依据：PR #13429 独立审查 P1（discussion_r4722629833）——跨进程重启不破坏「不在半检出树运行」不变量。
+  // - 现有覆盖缺口：上方用例仅在单进程内存 Map 有效期内校验。
+  // - 最小失败输入：后台检出未完成或失败后清空进程内 Map，仅留持久化 backgroundCheckoutPending: true。
+  // - tier：unit（进程内 mock gitExec + 持久化 storeMap）。
+  it('fails closed after simulated process restart when backgroundCheckoutPending remains persisted', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let finishPending!: () => void;
+    const pendingCheckout = new Promise<{ stdout: string; stderr: string }>((resolve) => {
+      finishPending = () => resolve({ stdout: '', stderr: '' });
+    });
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) return pendingCheckout;
+      return previousGit(args, ...rest);
+    });
+
+    const pendingSession = 'restart-while-pending';
+    await expect(
+      manager.createWorktree(
+        { sessionId: pendingSession, baseRepo, name: 'restart-pending', sourceBranch: 'main' },
+        { trackBackgroundCheckout: true },
+      ),
+    ).resolves.toMatchObject({ ok: true, meta: { backgroundCheckoutPending: true } });
+
+    // Simulate process exit/crash before background checkout completes: in-memory maps are gone,
+    // while persisted worktreeStore still has backgroundCheckoutPending: true.
+    manager._resetInMemoryBackgroundCheckoutStateForTests();
+    await expect(manager.ensureBackgroundCheckoutReady(pendingSession)).rejects.toThrow(/did not complete/i);
+    finishPending();
+
+    // Also cover failed checkout -> restart, and non-tracked (e.g. worktree:create IPC) failures.
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) {
+        return Promise.reject(new Error('checkout filter failed'));
+      }
+      return previousGit(args, ...rest);
+    });
+
+    const untrackedFailSession = 'restart-after-untracked-fail';
+    await expect(
+      manager.createWorktree({ sessionId: untrackedFailSession, baseRepo, name: 'untracked-fail', sourceBranch: 'main' }),
+    ).resolves.toMatchObject({ ok: true, meta: { backgroundCheckoutPending: true } });
+    await manager.awaitBackgroundCheckout(untrackedFailSession);
+    await expect(manager.ensureBackgroundCheckoutReady(untrackedFailSession)).rejects.toThrow('checkout filter failed');
+
+    manager._resetInMemoryBackgroundCheckoutStateForTests();
+    await expect(manager.ensureBackgroundCheckoutReady(untrackedFailSession)).rejects.toThrow(/did not complete/i);
   });
 
   it('waits for checkout before rolling back an unpublished registry rejection', async () => {
@@ -611,6 +894,81 @@ describe('createWorktree naming authority', () => {
         baseRepo,
       );
     });
+
+    it('persists multibox metadata/env and streams stderr progress via onProgress', async () => {
+      useMultiboxRepo();
+      const previousGit = gitExecMock.getMockImplementation()!;
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: { onStderrLine?: (line: string) => void }) => {
+        if (isMultiboxAdd(args)) {
+          opts?.onStderrLine?.('multibox: cloning 100000 files ...');
+          opts?.onStderrLine?.('multibox: 42.4%  42400/100000 files  12.3/30.0 GiB  8s');
+          return {
+            stdout: '{"method":"reflink","seconds":1.5,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":[]}\n',
+            stderr: '',
+          };
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      const progress: Array<import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress> = [];
+      const resp = await manager.createWorktree(
+        { sessionId: 'sess-mb-env', baseRepo, name: 'mb-env', sourceBranch: 'main' },
+        { onProgress: (p) => progress.push(p) },
+      );
+
+      expect(resp).toMatchObject({
+        ok: true,
+        meta: {
+          multibox: true,
+          multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
+        },
+      });
+      expect(progress).toEqual([
+        { phase: 'cloning', filesTotal: 100000 },
+        { phase: 'cloning', percent: 42, filesDone: 42400, filesTotal: 100000, bytesText: '12.3/30.0 GiB' },
+      ]);
+    });
+
+    it('copyClaudeSiviDirs preserves relative symlinks verbatim and protects tracked directories from symlink clobber', async () => {
+      const worktreePath = path.join(baseRepo, '.cindy-worktrees', 'symlink-check');
+      const expectedSharedTarget = path.join('..', '..', '.agents', 'skills', 'shared-skill');
+      const expectedTrackedTarget = path.join('..', '..', '.agents', 'skills', 'tracked-skill');
+      fs.mkdirSync(path.join(baseRepo, '.agents', 'skills', 'shared-skill'), { recursive: true });
+      fs.mkdirSync(path.join(baseRepo, '.agents', 'skills', 'tracked-skill'), { recursive: true });
+      fs.mkdirSync(path.join(baseRepo, '.claude', 'skills'), { recursive: true });
+      fs.symlinkSync(expectedSharedTarget, path.join(baseRepo, '.claude', 'skills', 'shared-skill'));
+      fs.symlinkSync(expectedTrackedTarget, path.join(baseRepo, '.claude', 'skills', 'tracked-skill'));
+
+      fs.mkdirSync(path.join(worktreePath, '.agents', 'skills', 'shared-skill'), { recursive: true });
+      fs.mkdirSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill'), { recursive: true });
+      fs.writeFileSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill', 'SKILL.md'), '# tracked\n');
+
+      const previousGit = gitExecMock.getMockImplementation()!;
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (args[0] === 'ls-tree' && args.includes('.claude')) {
+          return { stdout: '.claude/skills/tracked-skill/SKILL.md\0', stderr: '' };
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await manager.copyClaudeSiviDirs(baseRepo, worktreePath);
+
+      // Untracked relative symlink is preserved verbatim (still relative, resolves inside worktree, not baseRepo).
+      const copiedSymlinkPath = path.join(worktreePath, '.claude', 'skills', 'shared-skill');
+      const copiedTarget = fs.readlinkSync(copiedSymlinkPath);
+      expect(path.isAbsolute(copiedTarget)).toBe(false);
+      expect(path.normalize(copiedTarget)).toBe(expectedSharedTarget);
+      expect(fs.realpathSync(copiedSymlinkPath)).toBe(
+        fs.realpathSync(path.join(worktreePath, '.agents', 'skills', 'shared-skill')),
+      );
+      // Tracked directory is NOT replaced by baseRepo's symlink.
+      const trackedDirStat = fs.lstatSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill'));
+      expect(trackedDirStat.isDirectory()).toBe(true);
+      expect(trackedDirStat.isSymbolicLink()).toBe(false);
+      expect(fs.readFileSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill', 'SKILL.md'), 'utf8')).toBe(
+        '# tracked\n',
+      );
+    });
   });
 
   // Regression: an abandoned remote precreated worktree whose staged background checkout is
@@ -758,5 +1116,39 @@ describe('createWorktree naming authority', () => {
       expect.arrayContaining(['worktree', 'remove', '--force']),
       baseRepo,
     );
+  });
+
+  it('reserves names from restorable recycle records even after a clean branch was deleted', async () => {
+    const { configureUserDataDir, configureAppDataDir } = await import('../userDataPath');
+    const { newRecycleRecord, writeRecycleRecord } = await import('../worktree/recycleJournal');
+    configureUserDataDir(profile.root);
+    configureAppDataDir(path.join(tmpRoot, 'app-data'));
+    const archivedMeta: WorktreeMeta = {
+      sessionId: 'archived-clean',
+      generation: 'archived-clean:1',
+      name: 'pensive-lederberg',
+      path: path.join(baseRepo, '.cindy-worktrees', 'pensive-lederberg'),
+      baseRepo,
+      branch: 'cindy/pensive-lederberg',
+      sourceBranch: 'main',
+      createdAt: '2026-11-30T00:00:00Z',
+    };
+    const record = await newRecycleRecord(archivedMeta);
+    record.phase = 'removed';
+    record.snapshot = {
+      head: 'a'.repeat(40),
+      headRef: 'refs/heads/cindy/pensive-lederberg',
+      tree: 'b'.repeat(40),
+      indexTree: 'b'.repeat(40),
+      commit: 'a'.repeat(40),
+      ref: '',
+      indexHash: 'c'.repeat(64),
+      untracked: true,
+    };
+    await writeRecycleRecord(record);
+
+    // Math.random is mocked to 0 -> first pick is 'pensive-lederberg'; collision avoidance must append -2.
+    await expect(manager.resolveAvailableWorktreeName(baseRepo, 'pensive-lederberg')).resolves.toBe('pensive-lederberg-2');
+    await expect(manager.suggestName(baseRepo)).resolves.toBe('pensive-lederberg-2');
   });
 });

@@ -348,6 +348,12 @@ export interface GhostHarnessAccountStatus {
   fingerprint?: string;
   /** Engine model ids this account can use; absent = the engine's whole list. */
   models?: string[];
+  /**
+   * 2026-11-29: signed in, but the provider requires the user to verify the account in a browser
+   * before it can be used (e.g. Google's "Verify your account to continue"). Only with `signed-in`;
+   * `url` is an https page the user opens by an explicit click. Older Cindy ignores it.
+   */
+  verification?: { url: string };
 }
 
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,253}$/;
@@ -372,7 +378,23 @@ export function parseGhostHarnessAccountStatus(raw: unknown): GhostHarnessAccoun
   if (plainText(raw.fingerprint, ACCOUNT_FINGERPRINT_MAX)) status.fingerprint = raw.fingerprint;
   const models = parseModelIdList(raw.models);
   if (models) status.models = models;
+  const verificationUrl = status.state === 'signed-in' && isRecord(raw.verification)
+    ? parseAccountVerificationUrl(raw.verification.url) : null;
+  if (verificationUrl) status.verification = { url: verificationUrl };
   return status;
+}
+
+const ACCOUNT_VERIFICATION_URL_MAX = 2048;
+
+/** An https page without credentials; anything else drops the verification hint. */
+function parseAccountVerificationUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > ACCOUNT_VERIFICATION_URL_MAX || CONTROL_RE.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password && url.hostname ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 export const GHOST_HARNESS_ACCOUNT_LOGIN_ERRORS = [

@@ -102,6 +102,16 @@ interface PrCacheStore {
   /** 单会话状态快照(该会话未变时引用稳定)。 */
   getStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
   getSuccessfulStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
+  /** 汇总指定本机会话集合上需要环境健康提醒的认证受阻 PR 数量（GitLab 仅包含已配置凭证失效）。 */
+  getLocalAuthAlertSummary: (localSessionIds: ReadonlySet<string>) => {
+    github?: { reason: 'gh-missing' | 'gh-not-logged-in'; affectedPrCount: number };
+    gitlab?: {
+      reason: 'glab-not-logged-in';
+      affectedPrCount: number;
+      host?: string;
+      hosts?: string[];
+    };
+  };
   /** 本地全量加载:整表替换,但保住 keep 判定为真的既有条目(远程先到的)与未变引用。 */
   mergeLocalRefs: (
     grouped: Map<string, SessionPrRef[]>,
@@ -218,6 +228,46 @@ function createPrCacheStore(): PrCacheStore {
     },
     getSuccessfulStatusesForSession(sessionId) {
       return successfulStatusSnapshots.get(sessionId) ?? EMPTY_STATUSES;
+    },
+    getLocalAuthAlertSummary(localSessionIds) {
+      const githubKeys = new Set<string>();
+      let githubReason: 'gh-missing' | 'gh-not-logged-in' | undefined;
+      const gitlabKeys = new Set<string>();
+      const gitlabHosts = new Set<string>();
+      for (const [sessionId, map] of statusesBySession) {
+        if (sessionId === CHAT_LINK_HOVER_SESSION_BUCKET) continue;
+        if (!localSessionIds.has(sessionId)) continue;
+        for (const [key, result] of map) {
+          if (result.ok) continue;
+          if (result.reason === 'gh-missing' || result.reason === 'gh-not-logged-in') {
+            githubKeys.add(key);
+            if (!githubReason || result.reason === 'gh-missing') githubReason = result.reason;
+          } else if (result.provider === 'gitlab' && result.authExpired === true) {
+            // Escalate any expired configured GitLab credential regardless of fallback reason
+            // (e.g. plugin 401 followed by a glab execution error returning 'no-token').
+            gitlabKeys.add(key);
+            const host = result.host?.trim().toLowerCase();
+            if (host) gitlabHosts.add(host);
+          }
+        }
+      }
+      const sortedGitlabHosts = [...gitlabHosts].sort();
+      return {
+        ...(githubReason && githubKeys.size > 0
+          ? { github: { reason: githubReason, affectedPrCount: githubKeys.size } }
+          : {}),
+        ...(gitlabKeys.size > 0
+          ? {
+              gitlab: {
+                reason: 'glab-not-logged-in' as const,
+                affectedPrCount: gitlabKeys.size,
+                ...(sortedGitlabHosts.length > 0
+                  ? { host: sortedGitlabHosts[0], hosts: sortedGitlabHosts }
+                  : {}),
+              },
+            }
+          : {}),
+      };
     },
     mergeLocalRefs(grouped, keep) {
       let changed = false;
@@ -961,4 +1011,37 @@ export function useTaskPrArchiveEligibility(sessionId: string): { eligible: bool
   ), [store, sessionId]);
   const eligible = useSyncExternalStore(store.subscribe, checkEligibility, checkEligibility);
   return { eligible, checkEligibility };
+}
+
+export interface LocalPrAuthAlertSummary {
+  github?: { reason: 'gh-missing' | 'gh-not-logged-in'; affectedPrCount: number };
+  gitlab?: {
+    reason: 'glab-not-logged-in';
+    affectedPrCount: number;
+    host?: string;
+    hosts?: string[];
+  };
+}
+
+/**
+ * Aggregated local GitHub/GitLab CLI auth alert summary across the given local sessions.
+ * Preserves snapshot identity when unaffected PR statuses update.
+ */
+export function useLocalPrAuthAlerts(
+  localSessionIds: ReadonlySet<string>,
+): LocalPrAuthAlertSummary {
+  const store = useContext(PrStoreContext);
+  const previous = useRef<{ key: string; value: LocalPrAuthAlertSummary }>({
+    key: '{}',
+    value: {},
+  });
+  const read = () => {
+    const next = store.getLocalAuthAlertSummary(localSessionIds);
+    const nextKey = JSON.stringify(next);
+    if (nextKey !== previous.current.key) {
+      previous.current = { key: nextKey, value: next };
+    }
+    return previous.current.value;
+  };
+  return useSyncExternalStore(store.subscribe, read, read);
 }

@@ -1,3 +1,4 @@
+import { assertModelChoiceCurrent, landedModelChoiceFields, sessionChoiceCommitPredicate, type SessionModelChoiceCommit } from './sessionModelChoice.js';
 /**
  * The persistence of a task's settings fields written back after a runtime change: the fields a
  * remote set-* may persist (REMOTE_PERSIST_FIELDS) and persistSessionFields, which writes them,
@@ -52,6 +53,7 @@ export const REMOTE_PERSIST_FIELDS = new Set([
 export interface PersistSessionFieldsOptions {
   /** Plugin engines store '' in sessions.effort when the selected model offers no reasoning levels. */
   allowEmptyEffort?: boolean;
+  modelChoiceCommit?: SessionModelChoiceCommit;
 }
 
 /** persistSessionFields (localDb/ipc/sessions.ts), with its ports first. */
@@ -104,8 +106,13 @@ export async function persistSessionFieldsWith(
     bumpUpdatedAt: false,
     allowEmptyEffort: options?.allowEmptyEffort,
   });
+  const commit = options?.modelChoiceCommit;
+  if (commit) Object.assign(setObj, landedModelChoiceFields(commit));
   if (Object.keys(setObj).length > 0) {
-    await db.update(sessions).set(setObj).where(eq(sessions.id, sessionId));
+    const update = db.update(sessions).set(setObj)
+      .where(commit ? sessionChoiceCommitPredicate(sessionId, commit) : eq(sessions.id, sessionId));
+    if (commit) assertModelChoiceCurrent((await update.run()).changes === 1);
+    else await update;
   } else if (!hasBudgetChange) {
     return;
   }
@@ -151,7 +158,11 @@ export async function persistSessionFieldsWith(
       });
     }
   }
-  if (isOwnerScopeCurrent(ownerScope)) broadcastSessionPatched(sessionId, { ...clean, ...runtimeProjection }, ownerScope);
+  if (isOwnerScopeCurrent(ownerScope)) broadcastSessionPatched(sessionId, {
+    ...clean,
+    ...(commit?.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),
+    ...runtimeProjection,
+  }, ownerScope);
   // 远程 set-* 落库后同样要把新预算应用到被控端活实例（语义与 updateSessionInDb 一致）。
   if (budgetWritten && budgetScopeCurrent && isOwnerScopeCurrent(ownerScope)
     && registeredSessionIpcOpts.applyContextWindowBudget) {

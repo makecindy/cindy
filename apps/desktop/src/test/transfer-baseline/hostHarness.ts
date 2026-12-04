@@ -177,7 +177,7 @@ export async function startBaselineHost(options: {
     ipcRegistered = true;
     installInvokeCapture();
     registerMessageIpc((sessionId) => runningSessions.has(sessionId), () => []);
-    registerSessionIpc();
+    registerSessionIpc(undefined, { isBusyForArchive: (sessionId) => runningSessions.has(sessionId) });
     registerStubHandlers();
     dispatch.setHistoryToolNameReader((_sessionId, toolUseId) => toolNames.get(toolUseId) ?? '');
   }

@@ -732,4 +732,250 @@ describe('SplashScreen wave4 统一面板', () => {
     });
     await waitFor(() => expect(view.container.firstElementChild).toBeNull());
   });
+
+  // 测试价值：验证启动数据库迁移期间 Splash 展示备份字节与升级步骤，隐藏窗口关闭按钮，
+  // 并在迁移完成后清除进度让 Splash 正常卸载（保护大库升级时用户不再面对空白卡顿）。
+  it('shows startup database migration backup and upgrade progress, then unmounts when cleared', async () => {
+    let listener:
+      | ((
+          next: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void)
+      | null = null;
+    const backupProgress: import('../../../../shared/localDbMigration').DbMigrationStartupProgress =
+      {
+        phase: 'backing-up',
+        progress: 42,
+        copiedBytes: 3 * 1024 * 1024 * 1024,
+        totalBytes: 7 * 1024 * 1024 * 1024,
+        completedMigrations: 0,
+        totalMigrations: 5,
+        startedAt: Date.now() - 8_000,
+        updatedAt: Date.now(),
+      };
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      platform: 'win32',
+      localDb: {
+        migration: {
+          getStartupProgress: vi.fn(async () => backupProgress),
+          onStartupProgress: vi.fn((cb) => {
+            listener = cb;
+            return vi.fn();
+          }),
+        },
+      },
+    };
+    mocks.coverHeld = false;
+    const view = renderSplash('splash_done');
+
+    expect(await screen.findByText('splash.databaseMigration.title')).toBeTruthy();
+    expect(screen.getByText('splash.databaseMigration.phase.backingUp · 42%')).toBeTruthy();
+    expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe('42%');
+    expect(screen.getByTestId('database-migration-stats').textContent).toBe('3.0 GB / 7.0 GB');
+    expect(screen.getByTestId('database-migration-safety-hint').textContent).toBe(
+      'splash.databaseMigration.safetyHint',
+    );
+    expect(screen.queryByTestId('window-controls')).toBeNull();
+
+    act(() => {
+      listener?.({
+        ...backupProgress,
+        phase: 'migrating',
+        progress: 90,
+        copiedBytes: backupProgress.totalBytes,
+        completedMigrations: 2,
+      });
+    });
+    expect(screen.getByText('splash.databaseMigration.phase.migrating · 90%')).toBeTruthy();
+    expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe('90%');
+    expect(screen.getByTestId('database-migration-stats').textContent).toBe(
+      'splash.databaseMigration.stepCount',
+    );
+
+    act(() => {
+      listener?.(null);
+    });
+    await waitFor(() => expect(view.container.firstElementChild).toBeNull());
+  });
+
+  // 测试价值：防止初始化时在途的 getStartupProgress 晚于 onStartupProgress(null) 返回，
+  // 将旧进度写回状态并永久卡住 Splash，导致用户无法进入主界面。
+  it('ignores a stale getStartupProgress reply after a null push clears database migration', async () => {
+    let listener:
+      | ((
+          next: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void)
+      | null = null;
+    let resolveInitialPoll!: (
+      value: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+    ) => void;
+    const staleProgress: import('../../../../shared/localDbMigration').DbMigrationStartupProgress =
+      {
+        phase: 'finalizing',
+        progress: 98,
+        copiedBytes: 7 * 1024 * 1024 * 1024,
+        totalBytes: 7 * 1024 * 1024 * 1024,
+        completedMigrations: 5,
+        totalMigrations: 5,
+        startedAt: Date.now() - 22_000,
+        updatedAt: Date.now(),
+      };
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      platform: 'win32',
+      localDb: {
+        migration: {
+          getStartupProgress: vi.fn(
+            () =>
+              new Promise((resolve) => {
+                resolveInitialPoll = resolve;
+              }),
+          ),
+          onStartupProgress: vi.fn((cb) => {
+            listener = cb;
+            return vi.fn();
+          }),
+        },
+      },
+    };
+    mocks.coverHeld = false;
+    const view = renderSplash('splash_done');
+
+    act(() => {
+      listener?.(null);
+    });
+    await act(async () => {
+      resolveInitialPoll(staleProgress);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(view.container.firstElementChild).toBeNull());
+    expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
+  });
+
+  // 测试价值：验证小库快速备份+快速升级（<300ms）由渲染进程抑制闪烁，不展示数据库迁移面板。
+  it('suppresses migration panel flicker when a small database finishes before the reveal delay', async () => {
+    vi.useFakeTimers();
+    try {
+      let listener:
+        | ((
+            next: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+          ) => void)
+        | null = null;
+      const startedAt = Date.now();
+      (window as unknown as { electronAPI: unknown }).electronAPI = {
+        platform: 'win32',
+        localDb: {
+          migration: {
+            getStartupProgress: vi.fn(async () => null),
+            onStartupProgress: vi.fn((cb) => {
+              listener = cb;
+              return vi.fn();
+            }),
+          },
+        },
+      };
+      mocks.coverHeld = true;
+      renderSplash('splash_done');
+
+      act(() => {
+        listener?.({
+          phase: 'backing-up',
+          progress: 50,
+          copiedBytes: 1 * 1024 * 1024,
+          totalBytes: 2 * 1024 * 1024,
+          completedMigrations: 0,
+          totalMigrations: 1,
+          startedAt,
+          updatedAt: startedAt,
+        });
+      });
+      expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+        listener?.(null);
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值：验证小库快速备份后主进程被同步 SQL 迁移阻塞（不再推送事件）时，
+  // 渲染进程自身 300ms 计时器仍会按时揭示迁移进度面板，且不会因 phase 切换重置计时。
+  it('reveals small-database migration progress after 300ms on renderer timer even without further pushes', async () => {
+    vi.useFakeTimers();
+    try {
+      let listener:
+        | ((
+            next: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+          ) => void)
+        | null = null;
+      const startedAt = Date.now();
+      (window as unknown as { electronAPI: unknown }).electronAPI = {
+        platform: 'win32',
+        localDb: {
+          migration: {
+            getStartupProgress: vi.fn(async () => null),
+            onStartupProgress: vi.fn((cb) => {
+              listener = cb;
+              return vi.fn();
+            }),
+          },
+        },
+      };
+      mocks.coverHeld = false;
+      const view = renderSplash('splash_done');
+
+      // Fast backup (<32 MB) transitions quickly to migrating, then Main blocks in synchronous SQL.
+      act(() => {
+        listener?.({
+          phase: 'backing-up',
+          progress: 20,
+          copiedBytes: 512 * 1024,
+          totalBytes: 2 * 1024 * 1024,
+          completedMigrations: 0,
+          totalMigrations: 2,
+          startedAt,
+          updatedAt: startedAt,
+        });
+      });
+      act(() => {
+        vi.advanceTimersByTime(50);
+        listener?.({
+          phase: 'migrating',
+          progress: 86,
+          copiedBytes: 2 * 1024 * 1024,
+          totalBytes: 2 * 1024 * 1024,
+          completedMigrations: 0,
+          totalMigrations: 2,
+          startedAt,
+          updatedAt: startedAt + 50,
+        });
+      });
+      expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
+
+      // 249ms later (299ms total) still hidden; at 300ms total it reveals with zero new pushes.
+      act(() => {
+        vi.advanceTimersByTime(249);
+      });
+      expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(screen.getByText('splash.databaseMigration.title')).toBeTruthy();
+      expect(screen.getByText('splash.databaseMigration.phase.migrating · 86%')).toBeTruthy();
+      expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe('86%');
+
+      act(() => {
+        listener?.(null);
+      });
+      expect(view.container.firstElementChild).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

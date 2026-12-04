@@ -18,8 +18,9 @@
 顺带的好处：逻辑只有一份，桌面与后台不会各改各的；手机、网页和其他设备可以连接同一个后台。
 底线：迁移过程中桌面版的行为不变。
 
-现在所处的一步（截至 2026-11-27）：阶段 0 的工作已归档，三项独立修复已合入。阶段 1
-已通过 macOS 自用实例验收，还缺无图形 Linux 验收和企业云主机试点。阶段 2 首批已合入，
+现在所处的一步（截至 2026-11-29）：阶段 0 的工作已归档，三项独立修复已合入。阶段 1
+已通过 macOS 自用实例验收；2026-11-29（UTC 11-28 23:40）完成无图形 Linux 自用实例的阶段 1 验收。
+企业云主机试点由正式交付云主机验收中。阶段 2 首批已合入，
 覆盖普通任务派发、设备状态、企业 CLI 登录和远控降级。详见
 [云端 Cindy 验收结果与剩余缺口](cloud-cindy-status.md)。各阶段的完成条件见
 [分阶段路线](headless-runtime-plan.md#分阶段路线2026-11-25-起)，现有用户迁移排在最后。
@@ -37,6 +38,7 @@
 | [自有电脑验证 Host](owned-machine-verification.md) | 三个平台的任务内工具链、Host 门禁，以及发布前的 macOS 文件监听和桌面测试 |
 | [headless-runtime-plan.md](headless-runtime-plan.md) | 当前架构目标、分阶段路线、能力缺口、分批交付与完整无界面验收 |
 | [cloud-cindy-status.md](cloud-cindy-status.md) | 云端 Cindy 的自用实例验收、已合入能力、剩余缺口与源码验收准备 |
+| [im-cloud-acceptance-guide.md](im-cloud-acceptance-guide.md) | 个人与官方 Telegram、飞书／Lark、Discord 的同事实测准备、步骤、时长和问题反馈 |
 | [phase0-sealed-work.md](phase0-sealed-work.md) | 阶段 0 封存清单：2026-11 封存的工作线、已证实的发现、已进入主线的独立修复与重启前提 |
 | [architecture-and-status.md](architecture-and-status.md) | 原 PR 阶段的模块分析与实验记录；现状以基础网页版和当前计划为准 |
 | [maintenance-plan.md](maintenance-plan.md) | PR #9246 合并后的维护计划与逐批验收边界 |
@@ -95,6 +97,7 @@ CINDY_HOST_API=http://127.0.0.1:3456 pnpm --filter desktop dev
 - Host 只监听 `127.0.0.1`，所有数据接口要求 profile bearer 或本机 cookie。
 - Device Link 的项目目录浏览复用桌面 `fsBrowse` 的纯 Node 实现，支持 `fs:list-dir`、`fs:stat-path` 和 `fs:mkdir-p`；目录始终按执行端文件系统解析。`maker:send` 复用完整 turn executor，运行设置复用 Host 现有 sessions 路由。`maker:get-new-maker-defaults` 复用桌面默认值镜像，首次读取时从当前账号目录恢复草稿与 worktree 偏好，文件名为 `host-new-maker-defaults.json`，分支偏好复用桌面持久化。`maker:git-safety:get` 读取同一份 Git safety 设置，`maker:set-extra-dirs` 复用桌面授权校验、冲突排除和失败回滚。wire channel、payload 与 relay 不变，写操作在桌面占用 profile 时拒绝。回归入口：`apps/host/src/device-link.test.mjs`、`apps/host/src/agent/remote-draft-preferences.test.mjs`。
 - Device Link 的远端新建 Worktree 流程支持 `worktree:detect-cwd`、`list-branches`、`suggest-name`、`create`、`discard-precreated` 和 `cancel-precreated`。Git 编排、分支冲突避让、后台 checkout 租约、脏改动/保留标记/活动引用保护、取消 tombstone 和分支删除 expected-tip 检查复用 Desktop 同一份 `WorktreeManager`；registry 使用同一 profile 的 `worktrees.json` 与跨进程锁。正式会话创建后回写 `sessions.worktree_path`，已落库或已有 live runtime 的会话拒绝补偿回收。这里不开放通用删除、主 checkout 切换或 archive/recovery，`supportsCheckout` 返回 false。回归入口：`apps/host/scripts/worktree-lifecycle.git-integration.mjs`（`pnpm --filter @cindy/host test:git-integration`）与 Desktop WorktreeManager/Store 测试。
+- 桌面和手机可在云端 Cindy 的任务里开启 Orca 协同，创建在云端执行的 Worker。云端保存成员、权限偏好、任务和回报。Lead 请求提升 Worker 权限时，由正在查看该任务的同账号控制端确认。运行边界和重启行为见 [Orca 协同架构](../dev-rules/orca-team-architecture.md#云端-cindy-上的本机协同)。
 - 基础网页版的 macOS 文本任务、刷新、停止、允许一次、重启续接与受控断线恢复见
   [本地人工验收](basic-web.md#本地人工验收2026-11-10)。手机通过 Device Link 连接云端并运行
   任务已单独验收，见[云端 Cindy 验收结果与剩余缺口](cloud-cindy-status.md)。三平台实机和真实

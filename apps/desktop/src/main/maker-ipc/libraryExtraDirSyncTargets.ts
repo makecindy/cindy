@@ -1,5 +1,26 @@
 import { isLibraryExtraDirSlot } from './extraDirsValidator.js';
 
+export function createLibraryExtraDirSyncCoalescer<Result>() {
+  let pending: { key: readonly unknown[]; result: Promise<Result> } | undefined;
+  return {
+    run(key: readonly unknown[] | null, start: () => Promise<Result>): Promise<Result> {
+      if (key && pending && key.length === pending.key.length
+        && pending.key.every((part, index) => part === key[index])) return pending.result;
+      const result = start();
+      const entry = key ? { key, result } : undefined;
+      pending = entry;
+      const clear = () => {
+        if (pending === entry) pending = undefined;
+      };
+      void result.then(clear, clear);
+      return result;
+    },
+    invalidate() {
+      pending = undefined;
+    },
+  };
+}
+
 /** Keep revocation/rebuilt runtimes, without rewriting every dormant task on focus. */
 export function libraryExtraDirSyncTargets(
   rows: ReadonlyArray<{ id: string; extraDirs: string | null }>,

@@ -1,0 +1,445 @@
+import { createHmac, randomBytes } from 'node:crypto';
+import { existsSync, rmSync, statSync } from 'node:fs';
+import { promisify } from 'node:util';
+import { brotliDecompress, gunzip, zstdDecompress } from 'node:zlib';
+import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
+import {
+  compactModelRequestForPlugin,
+  rehydrateModelRequestPayload,
+  type ModelRequestRetainedItem,
+} from '@cindy/maker-core/tool-lifecycle';
+import {
+  GHOST_MODEL_REQUEST_MAX_CHARS,
+  type GhostModelRoute,
+  type GhostRuntimePointData,
+} from '../../shared/ghost.js';
+import {
+  assertRuntimeRequestShape,
+  type RuntimePluginSettings,
+} from '../../shared/pluginRuntime.js';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { RuntimePluginControlError, type createRuntimePluginControl } from '../cindy-brain/runtimeControl.js';
+import {
+  defaultRetentionRoot,
+  getToolResultRetention,
+  isTrustedRetentionFile,
+  writeRetainedPayloadFile,
+  type ToolResultRetention,
+} from '../cindy-brain/toolResultRetention.js';
+
+const decompressors: Record<string, (bytes: Uint8Array) => Promise<Buffer>> = {
+  zstd: promisify(zstdDecompress),
+  gzip: promisify(gunzip),
+  br: promisify(brotliDecompress),
+};
+
+const MODEL_REQUEST_PATH_RE = /\/(?:responses|messages|chat\/completions)\/?(?:\?.*)?$/;
+/** Per-process CSPRNG key for deterministic, unguessable per-session retention tokens. */
+const PROCESS_RETENTION_TOKEN_SECRET = randomBytes(32);
+
+export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
+  file?: string;
+}
+
+export interface ModelRequestPayloadRunInput {
+  sessionId: string;
+  route: GhostModelRoute;
+  request?: Record<string, unknown>;
+  preRetained?: readonly PreRetainedModelRequestItem[];
+  failure?: 'request-too-large';
+  signal?: AbortSignal;
+  requestBudget?: ReturnType<ReturnType<typeof createRuntimePluginControl>['requestBudget']>;
+}
+
+export type ModelRequestPayloadRunResult =
+  | { kind: 'unchanged' }
+  | { kind: 'degraded' }
+  | { kind: 'transformed'; request: Record<string, unknown> }
+  | { kind: 'skip'; reason: string; failure: boolean; pluginId: string }
+  | { kind: 'block'; reason: string; failure: boolean; pluginId: string };
+
+export interface ModelRequestPayloadRunnerDeps {
+  control(): ReturnType<typeof createRuntimePluginControl>;
+  readSettings(sessionId: string): RuntimePluginSettings | undefined;
+  changed?(sessionId: string, pluginId: string, phase: string): void;
+  retention?: ToolResultRetention;
+  rootDir?: string;
+  readOwnerId?: () => string;
+  /** Optional secret override for deterministic unit tests; defaults to the per-process CSPRNG key. */
+  tokenSecret?: Buffer | string;
+}
+
+/**
+ * Shared cross-Harness executor for `will-model-request` (`phase: 'payload'`).
+ *
+ * Used by Pi (`cindy-bridge` via `runtimePlugins.ts`), Claude Code (`anthropicCompatProxyHostCore`),
+ * and Codex (`codex-proxy-host` HTTP + WebSocket). Oversized requests (> 1 MiB) are compacted
+ * into `__cindy_retained__:<token>` placeholders backed by Host custody so plugins can fold long
+ * histories and page back originals via `cindy.host.call('lifecycle', 'original', ...)` while
+ * untouched messages are restored byte-for-byte before dispatch.
+ */
+export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerDeps) {
+  const retention = deps.retention ?? getToolResultRetention();
+  const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
+  const readOwnerId = deps.readOwnerId ?? activeOwnerScopeKey;
+  const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
+
+  async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
+    const targets = deps.readSettings(input.sessionId)?.['will-model-request'];
+    if (!targets?.length) return { kind: 'unchanged' };
+    const skipOptimization = targets.some((target) => target.onFailure === 'skip-optimization');
+
+    let pluginRequest = input.request;
+    let retainedForPlugin: ModelRequestRetainedItem[] | undefined;
+    let localKeptTexts: Map<string, string> | undefined;
+    let inputError: Error | undefined = input.failure
+      ? new Error('Model request exceeds the transport frame budget')
+      : undefined;
+
+    if (!inputError && pluginRequest) {
+      const rootDir = resolveRoot();
+      const ownerId = readOwnerId();
+      if (input.preRetained?.length) {
+        // Pi bridge already compacted oversized strings into local `tool-retention` files.
+        // Keep only tokens present in this latest request for this session before checking disk caps.
+        const keepTokens = new Set<string>();
+        const parsedItems: Array<{
+          token: string;
+          preview: string;
+          declaredChars: number;
+          trustedFile?: string;
+        }> = [];
+        for (const item of input.preRetained) {
+          if (typeof item.token !== 'string' || !/^[0-9a-f]{16}$/.test(item.token)) continue;
+          const preview = typeof item.preview === 'string' ? item.preview : '';
+          const declaredChars = typeof item.chars === 'number' && Number.isFinite(item.chars) && item.chars >= 0
+            ? item.chars : 0;
+          const trustedFile = typeof item.file === 'string' && isTrustedRetentionFile(item.file, item.token, rootDir)
+            ? item.file
+            : undefined;
+          if (trustedFile) keepTokens.add(item.token);
+          parsedItems.push({ token: item.token, preview, declaredChars, trustedFile });
+        }
+        retention.pruneSessionPoint(input.sessionId, 'will-model-request', keepTokens);
+        const publicItems: ModelRequestRetainedItem[] = [];
+        for (const { token, preview, declaredChars, trustedFile } of parsedItems) {
+          if (trustedFile) {
+            let chars = declaredChars;
+            try { chars = statSync(trustedFile).size / 2; } catch { /* keep declared */ }
+            const existing = retention.meta(token);
+            const alreadyCurrent = Boolean(
+              existing
+              && existing.sessionId === input.sessionId
+              && existing.ownerId === ownerId
+              && existing.chars === chars
+              && existing.point === 'will-model-request'
+              && existing.file === trustedFile,
+            );
+            if (!alreadyCurrent) {
+              const stored = retention.put(token, {
+                sessionId: input.sessionId,
+                toolUseId: '',
+                file: trustedFile,
+                chars,
+                ownerId,
+                point: 'will-model-request',
+              });
+              if (!stored && !retention.meta(token)) {
+                try { rmSync(trustedFile, { force: true }); } catch { /* best effort */ }
+              }
+            }
+            publicItems.push({ token, chars, preview });
+          } else {
+            publicItems.push({ token, chars: declaredChars, preview });
+          }
+        }
+        if (publicItems.length) retainedForPlugin = publicItems;
+      } else {
+        try {
+          const compacted = compactModelRequestForPlugin(
+            pluginRequest,
+            (text, disambiguator = 0) => createHmac('sha256', tokenSecret)
+              .update(input.sessionId)
+              .update('\0')
+              .update(disambiguator ? `${disambiguator}\0` : '')
+              .update(text)
+              .digest('hex')
+              .slice(0, 16),
+            GHOST_MODEL_REQUEST_MAX_CHARS,
+          );
+          pluginRequest = compacted.request;
+          // Retain only the latest request's externalized set for this session; free stale files before cap checks.
+          const keepTokens = new Set<string>(compacted.retained?.map((item) => item.token) ?? []);
+          retention.pruneSessionPoint(input.sessionId, 'will-model-request', keepTokens);
+          if (compacted.retained?.length) {
+            retainedForPlugin = compacted.retained;
+            localKeptTexts = compacted.keptTexts;
+            for (const item of compacted.retained) {
+              const text = compacted.keptTexts.get(item.token);
+              if (text === undefined) continue;
+              const existing = retention.meta(item.token);
+              if (
+                existing
+                && existing.sessionId === input.sessionId
+                && existing.ownerId === ownerId
+                && existing.chars === text.length
+                && existing.point === 'will-model-request'
+                && existsSync(existing.file)
+                && isTrustedRetentionFile(existing.file, item.token, rootDir)
+              ) {
+                // Stable cross-request handle already stored on disk; zero write.
+                continue;
+              }
+              if (!retention.canPut(item.token, text.length, { sessionId: input.sessionId, point: 'will-model-request' })) {
+                // Host disk cap reached: skip writing before touching disk; readback truthfully reports unretained.
+                continue;
+              }
+              const file = writeRetainedPayloadFile(rootDir, item.token, text);
+              if (!file) continue;
+              const stored = retention.put(item.token, {
+                sessionId: input.sessionId,
+                toolUseId: '',
+                file,
+                chars: text.length,
+                ownerId,
+                point: 'will-model-request',
+              });
+              if (!stored) {
+                try { rmSync(file, { force: true }); } catch { /* best effort */ }
+              }
+            }
+          }
+        } catch (error) {
+          inputError = error instanceof Error ? error : new Error('Model request exceeds the transport budget');
+        }
+      }
+    }
+
+    let transformed = false;
+    const budget = input.requestBudget ?? deps.control().requestBudget();
+    const pending = deps.control().run<GhostRuntimePointData>(
+      'will-model-request',
+      input.sessionId,
+      async () => ({
+        sessionId: input.sessionId,
+        route: input.route,
+        phase: 'payload',
+        request: pluginRequest,
+        ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
+      }),
+      async (verdict, data) => {
+        if (verdict.action === 'transform') {
+          assertRuntimeRequestShape(data.request!, verdict.request);
+          transformed = true;
+          deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
+          return { ...data, request: verdict.request };
+        }
+      },
+      input.signal,
+      inputError,
+      budget,
+    );
+
+    if (!pending) return { kind: 'unchanged' };
+
+    let finalData: GhostRuntimePointData;
+    try {
+      finalData = await pending;
+    } catch (error) {
+      if (error instanceof RuntimePluginControlError) {
+        if (error.failure && error.reason === 'selection-changed') return { kind: 'unchanged' };
+        if (error.action === 'skip-optimization') return { kind: 'degraded' };
+        if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
+        if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
+      }
+      if (skipOptimization) return { kind: 'degraded' };
+      throw error;
+    }
+
+    if (!transformed || !finalData.request) return { kind: 'unchanged' };
+
+    // For in-process callers (Claude Code / Codex proxies), restore surviving placeholders
+    // strictly from THIS request's own `localKeptTexts` map before forwarding upstream.
+    // For Pi bridge (`preRetained`), return the compact request so the bridge rehydrates locally.
+    const outRequest = localKeptTexts
+      ? (rehydrateModelRequestPayload(finalData.request, (token) => localKeptTexts!.get(token)) as Record<string, unknown>)
+      : finalData.request;
+
+    return { kind: 'transformed', request: outRequest };
+  }
+
+  return { runPayload };
+}
+
+class ProxyPluginAbortError extends Error {
+  constructor(
+    readonly kind: 'skip' | 'block',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ProxyPluginAbortError';
+  }
+}
+
+function writeLocalPluginAbortResponse(
+  res: { headersSent?: boolean; destroyed?: boolean; writeHead(status: number, headers: Record<string, string>): unknown; end(body: string): unknown },
+  kind: 'skip' | 'block',
+  reason: string,
+): void {
+  if (res.headersSent || res.destroyed) return;
+  res.writeHead(422, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify({
+    type: 'error',
+    error: {
+      type: kind === 'skip' ? 'plugin_request_skipped' : 'plugin_request_blocked',
+      message: reason || 'The selected runtime plugin stopped this model request.',
+    },
+  }));
+}
+
+export interface RuntimeModelRequestProxyIdentity {
+  sessionId?: string | null;
+  agentKind: 'cc' | 'codex';
+  providerId?: string | null;
+}
+
+export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRunnerDeps) {
+  const runner = createModelRequestPayloadRunner(deps);
+
+  async function transformParsedBody(
+    parsed: unknown,
+    identity: RuntimeModelRequestProxyIdentity,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown> | null> {
+    if (!identity.sessionId || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const bodyObj = parsed as Record<string, unknown>;
+    const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
+    const outcome = await runner.runPayload({
+      sessionId: identity.sessionId,
+      route: {
+        agentKind: identity.agentKind,
+        providerId: identity.providerId ?? '',
+        model,
+      },
+      request: bodyObj,
+      signal,
+    });
+    if (outcome.kind === 'transformed') return outcome.request;
+    if (outcome.kind === 'skip' || outcome.kind === 'block') {
+      throw new ProxyPluginAbortError(outcome.kind, outcome.reason);
+    }
+    return null;
+  }
+
+  /**
+   * Wrap a proxy `RoutingDecision` for Claude Code / Codex local HTTP requests.
+   * Fast-path synchronous no-op when no `will-model-request` plugin is selected for the session.
+   */
+  function withRuntimeModelRequestPolicy(
+    decision: RoutingDecision | null,
+    identity: RuntimeModelRequestProxyIdentity,
+    ctx?: RequestTransformCtx,
+  ): RoutingDecision | null {
+    if (ctx && (ctx.method !== 'POST' || !MODEL_REQUEST_PATH_RE.test(ctx.url))) return decision;
+    if (!identity.sessionId) return decision;
+    if (!deps.readSettings(identity.sessionId)?.['will-model-request']?.length) return decision;
+
+    const encoding = ctx?.headers['content-encoding']?.toLowerCase();
+    const decodeForwarded =
+      encoding && Object.hasOwn(decompressors, encoding) ? decompressors[encoding] : undefined;
+
+    if (decision?.localHandler) {
+      const handler = decision.localHandler;
+      return {
+        ...decision,
+        localHandler: async (args) => {
+          if (!args.rawBody.length) return handler(args);
+          let parsedBody = args.parsedBody;
+          if (parsedBody === undefined) {
+            const rawEncoding = args.ctx.headers['content-encoding']?.toLowerCase();
+            const decode =
+              rawEncoding && Object.hasOwn(decompressors, rawEncoding)
+                ? decompressors[rawEncoding]
+                : undefined;
+            const bytes = decode ? await decode(args.rawBody) : args.rawBody;
+            try { parsedBody = JSON.parse(bytes.toString('utf8')); } catch { return handler(args); }
+          }
+          let transformed: Record<string, unknown> | null;
+          try {
+            transformed = await transformParsedBody(parsedBody, identity);
+          } catch (error) {
+            if (error instanceof ProxyPluginAbortError) {
+              writeLocalPluginAbortResponse(args.res, error.kind, error.message);
+              return;
+            }
+            throw error;
+          }
+          if (!transformed) return handler(args);
+          const headers = { ...args.ctx.headers };
+          delete headers['content-encoding'];
+          delete headers['content-length'];
+          return handler({
+            ...args,
+            rawBody: Buffer.from(JSON.stringify(transformed)),
+            parsedBody: transformed,
+            ctx: { ...args.ctx, headers },
+          });
+        },
+      };
+    }
+
+    return {
+      ...decision,
+      ...(decodeForwarded
+        ? {
+            headerDelete: [
+              ...new Set([...(decision?.headerDelete ?? []), 'content-encoding', 'content-length']),
+            ],
+          }
+        : {}),
+      transformRequestBody: async (body, transformCtx) => {
+        const upstream = decision?.transformRequestBody
+          ? await decision.transformRequestBody(body, transformCtx)
+          : { body };
+        if (!upstream.body.length) return upstream;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(upstream.body.toString('utf8'));
+        } catch (error) {
+          if (!decodeForwarded) return upstream;
+          try {
+            parsed = JSON.parse((await decodeForwarded(upstream.body)).toString('utf8'));
+          } catch {
+            return upstream;
+          }
+        }
+        const transformed = await transformParsedBody(parsed, identity);
+        if (!transformed) return upstream;
+        return { ...upstream, body: Buffer.from(JSON.stringify(transformed)) };
+      },
+    };
+  }
+
+  /** Transform a Codex WebSocket Responses frame when `will-model-request` is selected. */
+  async function transformWebSocketModelRequest(
+    request: Buffer,
+    parsed: unknown,
+    identity: RuntimeModelRequestProxyIdentity,
+    signal?: AbortSignal,
+  ): Promise<Buffer> {
+    if (!identity.sessionId || !deps.readSettings(identity.sessionId)?.['will-model-request']?.length) {
+      return request;
+    }
+    const transformed = await transformParsedBody(parsed, identity, signal);
+    return transformed ? Buffer.from(JSON.stringify(transformed)) : request;
+  }
+
+  return {
+    runPayload: runner.runPayload,
+    withRuntimeModelRequestPolicy,
+    transformWebSocketModelRequest,
+  };
+}

@@ -9,17 +9,19 @@ vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: (...args: any
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {} }) }));
 vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: class {
   constructor(failed: () => void) { fake.failed = failed; }
-  contents = { isDestroyed: () => false, send: (_name: string, c: DirectRuntimeCommand) => {
+  contents = { isDestroyed: () => false, send: (name: string, c: DirectRuntimeCommand) => {
     fake.commands.push(c);
-    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept')
-      fake.handlers.get('direct-link:host:event')!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
+    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept') {
+      const eventChannel = name === 'agent-net-rtc:host:command' ? 'agent-net-rtc:host:event' : 'direct-link:host:event';
+      fake.handlers.get(eventChannel)!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
+    }
   } };
   async start() { fake.starts++; await fake.ready; }
   dispose() { fake.closes++; }
   registered(event: { trusted: boolean }) { this.assertSender(event); }
   assertSender(event: { trusted: boolean }) { if (!event.trusted) throw new Error('PERMISSION_DENIED'); }
 } }));
-import { desktopDirectRuntime } from '../directLink';
+import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
 // Native startup and sender/lifetime boundary cannot be exercised by the browser-only
 // transport tests. No real windows, sockets, credentials or module resets in unit tier.
@@ -136,4 +138,24 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
   fake.failed!();
   await desktopDirectRuntime.create('fresh-retry', events()).offer();
   expect(fake.starts).toBe(stableStarts + 1);
+});
+
+it('routes Agent-Net WebRTC datagrams on the shared isolated capture process and rejects untrusted senders', async () => {
+  const open = vi.fn();
+  const datagram = vi.fn();
+  const closed = vi.fn();
+  const session = desktopAgentNetRtcRuntime.create('rtc-1', { open, datagram, closed });
+  const answer = await session.accept('v=0\r\n', [{ urls: ['stun:stun.cloudflare.com:3478'] }]);
+  expect(answer).toBe('fixture-sdp');
+
+  const receive = fake.handlers.get('agent-net-rtc:host:event')!;
+  expect(() => receive({ trusted: false }, { type: 'open', connection: 'rtc-1' })).toThrow('PERMISSION_DENIED');
+  expect(open).not.toHaveBeenCalled();
+
+  receive({ trusted: true }, { type: 'open', connection: 'rtc-1' });
+  expect(open).toHaveBeenCalledOnce();
+  receive({ trusted: true }, { type: 'datagram', connection: 'rtc-1', frame: Uint8Array.of(0, 7, 8) });
+  expect(datagram).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(0, 7, 8));
+  expect(session.send(Uint8Array.of(0, 9, 10))).toBe(true);
+  expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'rtc-1' });
 });

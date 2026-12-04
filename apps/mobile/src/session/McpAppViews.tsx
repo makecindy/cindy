@@ -2,16 +2,22 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState, Linking, Platform, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { mcpAppFrameUrlAllowed } from '@cindy/maker-shared/mcp-apps';
+import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { router } from 'expo-router';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useTheme } from '@/theme';
 import { NativeMcpAppHost, NativeMcpAppSlot, mcpAppSurfaceAvailable } from './NativeMcpAppSurface';
 import { getMobileHeights } from './mcpAppMeasuredHeights';
 import { McpAppView } from './mcpAppView';
+import { parseSessionDeepLinkUrl } from './sessionLinks';
+import { pushSessionDrillDown } from './sessionDrawerNavigation';
+import { remoteSessionStore } from './remoteSessionStore';
 
 const Context = createContext<{
   foreground: boolean;
-  open(deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number): McpAppView;
+  open(deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession?: boolean): McpAppView;
 } | null>(null);
 export const useMcpAppViews = () => useContext(Context);
 export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
@@ -19,25 +25,64 @@ export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
 /** Hosts stay at the app root; native slots place their content inline inside
  * the real navigation screen. No root overlay, coordinates or touch interception. */
 export function McpAppViewsProvider({ children }: { children: ReactNode }) {
-  const { invoke, getUserCloseEpoch, onUserClose } = useDeviceLink();
+  const { invoke, readDeviceList, getUserCloseEpoch, onUserClose } = useDeviceLink();
   const views = useRef(new Set<McpAppView>());
   const mounted = useRef(true);
   const [, refresh] = useState(0);
   const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   const changed = useCallback(() => { if (mounted.current) refresh((n) => n + 1); }, []);
-  const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number) => {
+  const open = useCallback((deviceId: string, sessionId: string, clientId: string, context: Record<string, unknown>, isPlugin: boolean, quotaVisible: () => boolean, placeholder: number, isPageSession = false) => {
     const view = new McpAppView(invoke, deviceId, sessionId, clientId, changed,
-      () => { views.current.delete(view); changed(); }, async (url) => {
+      () => { views.current.delete(view); changed(); }, async (url, isCurrent) => {
+        if (url.startsWith('cindy://')) {
+          const assertCurrent = () => {
+            if (!isCurrent?.() || !mounted.current || AppState.currentState === 'background')
+              throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+          };
+          assertCurrent();
+          const settings = parseSettingsNavigationUrl(url);
+          if (settings) {
+            const { devices } = await readDeviceList();
+            assertCurrent();
+            const device = devices.find(item => item.deviceId === settings.deviceId);
+            if (!device || isSharedTaskPeer(device.deviceId)) throw new Error('SETTINGS_DEVICE_UNAVAILABLE');
+            await navigateRemoteSettings(settings, (target, channel, args) =>
+              invoke(target, channel, args, { preSend: assertCurrent }), () => {
+              assertCurrent();
+              router.push({ pathname: '/devices/desktop/[deviceId]', params: { deviceId: device.deviceId, name: device.name } });
+            });
+            return;
+          }
+          const task = url.startsWith('cindy://session/') ? parseSessionDeepLinkUrl(url) : null;
+          if (!task) throw new Error('MCP_APP_INVALID_LINK');
+          const targetDeviceId = task.deviceId ?? deviceId;
+          if (!targetDeviceId) throw new Error('MCP_APP_INVALID_LINK');
+          const listed = remoteSessionStore.getSessions().find(item => item.id === task.sessionId &&
+            (item.deviceLinkDeviceId === targetDeviceId || item.canonicalDeviceId === targetDeviceId));
+          const anchor = task.messageClientId ? {
+            focusClientId: task.messageClientId, focusRequestKey: String(Date.now()),
+          } : undefined;
+          if (task.sessionId === sessionId && targetDeviceId === deviceId) {
+            if (anchor) router.setParams(anchor);
+          } else {
+            pushSessionDrillDown(router, {
+              sessionId: task.sessionId, deviceId: targetDeviceId, deviceName: listed?.deviceLinkDeviceName ?? targetDeviceId,
+              deviceIdSource: 'mcp-app',
+              ...anchor,
+            });
+          }
+          return;
+        }
         const parsed = new URL(url);
         if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password)
           throw new Error('MCP_APP_INVALID_LINK');
         await Linking.openURL(parsed.href);
-      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose);
+      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession);
     views.current.add(view);
     changed();
     void view.open(context, () => mounted.current && AppState.currentState !== 'background' && quotaVisible());
     return view;
-  }, [invoke, changed, getUserCloseEpoch, onUserClose]);
+  }, [invoke, readDeviceList, changed, getUserCloseEpoch, onUserClose]);
   useEffect(() => {
     mounted.current = true;
     const subscription = AppState.addEventListener('change', (state) => {
@@ -80,7 +125,7 @@ function McpAppWebView({ view }: { view: McpAppView }) {
     style={{ height: view.state.height, backgroundColor: colors.surface }}
     // size-changed owns the viewport height; the message list owns scrolling.
     // In particular, keyboard insets must not turn an inline card into a scroller.
-    scrollEnabled={false} bounces={false}
+    scrollEnabled={view.isPageSession} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
     originWhitelist={['*']} allowFileAccess={false} allowUniversalAccessFromFileURLs={false}

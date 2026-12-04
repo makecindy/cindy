@@ -329,6 +329,53 @@ export async function cloudGuestAuthorization(guest, deviceId, authBase, store, 
     }
   }
 }
+const RECONNECT_FIRST_MS = 60000;
+const RECONNECT_INTERVAL_MS = 300000;
+const RECONNECT_JITTER_MS = 60000;
+/**
+ * A guest that signed in once and has since lost every sign-in (its session was revoked, or it was signed out)
+ * asks the service about every five minutes whether it may enroll its same device again. The service accepts only
+ * while the computer's owner keeps a reconnect window open, which lasts 15 minutes, and refuses otherwise; a refusal
+ * is the normal answer and is not reported. `prepare()` decides each time whether to ask at all: it returns nothing
+ * while this desktop is signed in or busy signing in, so no request is sent, or a function that completes the
+ * sign-in with the grant. Other failures reach `onRetrying` when their reason changes and otherwise at most once
+ * an hour. Runs until `stopped()`.
+ */
+export async function watchCloudGuestReconnect(guest, deviceId, authBase, store, serviceFetch = directFetch, options = {}) {
+  const {
+    prepare,
+    stopped = () => false,
+    onRetrying,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref?.()),
+    random = Math.random,
+  } = options;
+  let delay = RECONNECT_FIRST_MS;
+  let reported;
+  let reportedAt = 0;
+  for (;;) {
+    await sleep(delay + Math.floor(random() * RECONNECT_JITTER_MS));
+    delay = RECONNECT_INTERVAL_MS;
+    if (stopped()) return;
+    try {
+      // Before it first signed in, the first-boot enrollment owns this guest.
+      if (!(await cloudGuestSaved(guest))) continue;
+      const complete = prepare?.();
+      if (!complete) continue;
+      const verifier = await store.withLock(() => verifierFor(guest, store));
+      await complete(await authorize(guest, deviceId, authBase, verifier, serviceFetch));
+      reported = undefined;
+    } catch (error) {
+      if (error instanceof GuestSignInRefused) continue;
+      const reason = cloudGuestFailureReason(error);
+      const key = JSON.stringify(reason);
+      if (key !== reported || Date.now() - reportedAt >= RETRY_REPORT_MS) {
+        reported = key;
+        reportedAt = Date.now();
+        onRetrying?.(reason);
+      }
+    }
+  }
+}
 let ready;
 export function confirmCloudGuestWhenOnline(modelBase, token, serviceFetch = directFetch) {
   if (process.platform !== "linux" || ready) return;

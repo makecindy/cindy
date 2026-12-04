@@ -1,4 +1,5 @@
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
 import { ChatVideoView } from './ChatVideoView';
@@ -14,8 +15,8 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
  * expanded Tool Block, e.g. node `UXwq7` "Item Edited 1"):
  *   - Row chrome: cornerRadius 6, padding [4,8], gap 6, hover lifts to
  *     `--msg-code-inline-bg`.
- *   - Status icon (issue #450): 固定 16px 首槽位,running = LoaderCircle
- *     spin / done = Check,同色 `--msg-tool-card-chevron`。
+ *   - Standalone rows use a 16px status slot (issue #450). Work groups supply
+ *     their own timeline node and keep the disclosure next to the description.
  *   - Verb label: Inter 14 / weight normal / `--msg-tool-card-chevron`,
  *     capitalized ("Edited", "Ran"),i18n 化;command 行有模型 description
  *     时隐藏(description 独立成句,见 extractDisplayParam)。
@@ -53,7 +54,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
@@ -67,7 +67,6 @@ import {
 
 import { cn, basename } from '@/lib/utils';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { Spinner } from '@/components/ui/spinner';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   verbForTool,
@@ -104,12 +103,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
-import {
-  ACTIVITY_ROW_CHEVRON_SLOT_CLASS,
-  ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-  ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-  ACTIVITY_ROW_RADIUS_CLASS,
-} from './activityRowChrome';
+import { ToolActivityButton, ToolActivityDetails } from './ToolActivityRow';
 import { ImageGalleryContext, ImageGalleryScopeContext } from './ImageGalleryContext';
 import { AttachmentCollectionContext } from './AttachmentCollectionContext';
 import { ImageLightbox } from './ImageLightbox';
@@ -348,8 +342,8 @@ interface ToolResultMetadata {
 const EMPTY_TOOL_METADATA: ToolResultMetadata = { cardId: null, anchorId: null, media: [] };
 // Bound both count and retained text. Large historical tool outputs must not turn
 // a small entry-count cache into unbounded retention. Parsed JSON is never kept.
-const TOOL_METADATA_MAX_ENTRIES = 512;
-const TOOL_METADATA_MAX_CHARACTERS = 32 * 1024 * 1024;
+const TOOL_METADATA_MAX_ENTRIES = 128;
+const TOOL_METADATA_MAX_CHARACTERS = 4 * 1024 * 1024;
 const toolMetadataCache = new Map<string, ToolResultMetadata>();
 let toolMetadataCharacters = 0;
 let toolMetadataOwner = getDataOwnerGeneration();
@@ -362,6 +356,10 @@ function getToolResultMetadata(toolResult: string): ToolResultMetadata {
     toolMetadataOwner = owner;
   }
   if (!toolResult || typeof toolResult !== 'string') return EMPTY_TOOL_METADATA;
+  // Ordinary bash/read/grep outputs never contain xdt_ metadata markers.
+  // Short-circuit before touching the cache so multi-MB tool outputs are not
+  // pinned as Map keys in V8 old-space after sessions are trimmed or evicted.
+  if (!toolResult.includes('xdt_')) return EMPTY_TOOL_METADATA;
   const cached = toolMetadataCache.get(toolResult);
   if (cached) {
     toolMetadataCache.delete(toolResult);
@@ -793,6 +791,7 @@ export interface AgentActionRowProps {
    * isSessionStreaming 计算后传入;缺省按已完成渲染(历史消息路径)。
    */
   status?: 'running' | 'done';
+  timelineState?: WorkStepState;
   /** Number of contiguous non-error polling calls collapsed into this row (rendered when > 1). */
   repeatCount?: number;
   /**
@@ -839,6 +838,7 @@ export function AgentActionRow({
   showRawCommand = false,
   intentOverride,
   status = 'done',
+  timelineState,
   repeatCount,
   descriptorOverride,
   onActivateOverride,
@@ -1146,14 +1146,14 @@ export function AgentActionRow({
     // 身份视觉(头像/印记)由结果位的意识卡片头部承担(2026-07-12 Lizi 定案)。
     if (ghostInfo) {
       return (
-        <span className="truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
+        <span className="work-step-label truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
           「{ghostInfo.name}」· {ghostInfo.tool}
         </span>
       );
     }
     if (fileChangeCountText) {
       return (
-        <span className="min-w-0 truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
+        <span className="work-step-label min-w-0 truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
           {fileChangeCountText}
         </span>
       );
@@ -1183,8 +1183,8 @@ export function AgentActionRow({
     }
     return (
       <span
-        className="text-14 font-medium text-[var(--msg-tool-card-chevron)] truncate min-w-0 cursor-pointer"
-        title={displayParam.fullTitle}
+        className="work-step-label text-14 font-medium text-[var(--msg-tool-card-chevron)] truncate min-w-0 cursor-pointer"
+        title={displayParam.fullTitle ?? displayParam.text}
       >
         {displayParam.text}
       </span>
@@ -1215,8 +1215,10 @@ export function AgentActionRow({
 
   return (
     <div className="flex flex-col" data-message-client-id={message.clientId}>
-      <button
-        type="button"
+      <ToolActivityButton
+        status={status}
+        timelineState={timelineState}
+        chevronExpanded={isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
           if (chipFilePath) fileChipMenu.onActivate(e, () => onActivate(anchor));
@@ -1239,33 +1241,9 @@ export function AgentActionRow({
                 : `${rowVerbLabel} ${displayParam?.text ?? fileChangeCountText ?? ''}`
               : rowVerbLabel
         }
-        className={cn(
-          'group flex w-full items-center gap-1.5',
-          ACTIVITY_ROW_RADIUS_CLASS,
-          'px-2 py-0.5',
-          ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-          ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-          'cursor-pointer select-none outline-none',
-          'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-          'text-left',
-        )}
       >
-        {/* 状态图标(issue #450):固定 16px 槽位,所有行统一对齐。running→done
-            只在同槽位内换图标,零布局位移(规则 7 视觉连续性)。灰色方案对齐
-            AgentTaskCard 先例 — Thinking Orange 仅限 Running Status Bar。 */}
-        <span
-          role="img"
-          aria-label={
-            status === 'running'
-              ? t('chat.agentActionRow.status.running')
-              : t('chat.agentActionRow.status.done')
-          }
-          className="inline-flex h-[18px] w-4 items-center justify-center shrink-0 text-[var(--msg-tool-card-chevron)]"
-        >
-          {status === 'running' ? <Spinner size={13} /> : <Check size={13} />}
-        </span>
         {!hideVerb && (
-          <span className="text-14 text-[var(--msg-tool-card-chevron)] shrink-0">
+          <span className="work-step-label text-14 text-[var(--msg-tool-card-chevron)] shrink-0">
             {rowVerbLabel}
           </span>
         )}
@@ -1278,19 +1256,14 @@ export function AgentActionRow({
             ×{repeatCount}
           </span>
         )}
-        <span className="flex-1" />
+        {!timelineState && <span className="flex-1" />}
         {stats && (
           <span className="font-mono text-13 font-medium shrink-0 flex gap-1">
             <span className="text-[var(--diff-add-fg)]">+{stats.add}</span>
             <span className="text-[var(--diff-del-fg)]">-{stats.del}</span>
           </span>
         )}
-        {/* v9: 移除 chevron 上的"查看详情" Tooltip。整行 button 已经是
-            统一激活目标，末尾 chevron 只保留视觉提示。 */}
-        <span aria-hidden="true" className={ACTIVITY_ROW_CHEVRON_SLOT_CLASS}>
-          {isInlineExpand && expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </span>
-      </button>
+      </ToolActivityButton>
       {rawCommand && !expanded && (
         <div
           data-agent-action-raw-command="true"
@@ -1320,43 +1293,10 @@ export function AgentActionRow({
         disabled: isRemoteFileOrigin(fileCtx.origin), plugin: message.sourcePlugin?.pluginId,
         context: () => ({ tool: { clientId: message.clientId, name: toolName, input: message.toolInput, result: toolResult, status } }) } : undefined,
       isInlineExpand && expanded && (
-        <div
-          // 行按钮本身是 select-none,这里必须显式 select-text,让用户能复制
-          // grep pattern、bash command 这种关键文本。
-          className={cn(
-            'mx-2 mt-1 mb-1 rounded-lg px-[10px] py-2',
-            'bg-[var(--msg-user-bg)]',
-            'border border-[var(--msg-user-border)]',
-            'font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-[calc(var(--app-code-font-size)_+_4px)]',
-            'text-foreground',
-            'select-text cursor-text',
-          )}
-        >
-          {inlineInputText && (
-            <pre className="whitespace-pre-wrap break-words m-0">{inlineInputText}</pre>
-          )}
-          {userFacingToolResult && (
-            <>
-              {inlineInputText && (
-                <div className="my-2 h-px bg-[var(--msg-tool-card-chevron)]/20" />
-              )}
-              <pre className="whitespace-pre-wrap break-words m-0 text-[var(--msg-tool-card-chevron)]">
-                {userFacingToolResult}
-              </pre>
-            </>
-          )}
-          {!inlineInputText && !userFacingToolResult && (
-            <span className="text-[var(--msg-tool-card-chevron)]">
-              {descriptor.kind === 'collab'
-                ? t(
-                    status === 'running'
-                      ? 'chat.agentActionRow.status.running'
-                      : 'chat.agentActionRow.status.done',
-                  )
-                : t('chat.agentActionRow.noContent')}
-            </span>
-          )}
-        </div>
+        <ToolActivityDetails input={inlineInputText} output={userFacingToolResult}
+          empty={descriptor.kind === 'collab'
+            ? t(status === 'running' ? 'chat.agentActionRow.status.running' : 'chat.agentActionRow.status.done')
+            : t('chat.agentActionRow.noContent')} />
       ))}
       {/*
         tool 返回 JSON 里若带 xdt_image_url(单张) / xdt_image_urls(多张)的图片,

@@ -78,6 +78,7 @@ function dbMessage(sessionId: string, clientId: string, content: string, created
 // 本机 DB 的内存替身：historyView 按同一套投影读最新一页；落库时广播 messages:created。
 const rowsBySession = new Map<string, Message[]>();
 let onCreatedCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
+let onEventCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onProjectionCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 const enqueue = vi.fn(async (sessionId: string, _item: AgentInputQueuedMessage) => emptyProjection(sessionId));
 const steer = vi.fn(async (_sessionId: string, _item: AgentInputQueuedMessage) => true);
@@ -106,7 +107,10 @@ function installElectronApi(): void {
   (globalThis as { window?: unknown }).window = {
     electronAPI: {
       maker: {
-        onEvent: fanOut(),
+        onEvent: (cb: NonNullable<typeof onEventCb>) => {
+          onEventCb = cb;
+          return () => { onEventCb = null; };
+        },
         onStatusChanged: fanOut(),
         onInputProjection: (cb: (data: unknown, ownerStamp?: unknown) => void) => {
           onProjectionCb = cb;
@@ -162,6 +166,7 @@ function renderedClientIds(sessionId: string): string[] {
     view, snapshot, liveMessages: live, streaming: false,
     isLive: (row) => row.isStreaming === true,
     pendingHandoff: handoff.reconcile(snapshot, live).pending,
+    precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
     isLocalMessage: (row) => row.isLocalSystemCard === true,
     isLocalUser: (row) => row.role === 'user'
       && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
@@ -658,11 +663,25 @@ describe('local history view keeps user rows through the DB echo', () => {
   it('keeps a steer visible from its echo until history owns it', async () => {
     const s = sid();
     await openSession(s);
+    const answerTime = new Date().toISOString();
+    onEventCb?.({ sessionId: s, persistId: 'visible', event: {
+      type: 'text', data: { text: 'visible answer', isFullText: true, isFinal: false },
+    } }, OWNER_STAMP);
+    expect(renderedClientIds(s)).toEqual(['old-user', 'old-answer', 'visible']);
     await makerChatStore.steerMessage(s, 'steer text', 'claude', '', 'default', WD);
     const item = steer.mock.calls[0][1];
-    persistQueued(s, item, '2026-09-28T00:00:02.000Z');
-    expect(renderedClientIds(s)).toEqual(['old-user', 'old-answer', item.clientId]);
+    const expected = ['old-user', 'old-answer', 'visible', item.clientId];
+    persistQueued(s, item, new Date().toISOString());
+    expect(renderedClientIds(s)).toEqual(expected);
     await getRemoteHistoryView(s)!.refresh();
+    expect(renderedClientIds(s)).toEqual(expected);
+    const rows = rowsBySession.get(s)!;
+    rows.splice(-1, 0, dbMessage(s, 'visible', 'visible answer', answerTime, 'assistant'));
+    await getRemoteHistoryView(s)!.refresh();
+    expect(renderedClientIds(s)).toEqual(expected);
+    persist(dbMessage(s, 'later', 'later answer', new Date().toISOString(), 'assistant'));
+    await getRemoteHistoryView(s)!.refresh();
+    expect(renderedClientIds(s)).toEqual([...expected, 'later']);
     expect(makerChatStore.getSnapshot(s).messages.find((row) => row.clientId === item.clientId)?.localSendPrecedingClientIds)
       .toBeUndefined();
     makerChatStore.purgeSession(s);

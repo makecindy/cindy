@@ -166,7 +166,10 @@ describe('shared role accessibility', () => {
     }
     visit(tree);
     if (!initializer) throw new Error('Missing production row accessibility title');
-    const project = new Function('sharedRole', 'item', 't', 'return (' + initializer.getText(tree) + ');');
-    expect(project(sharedRole, { title: 'Task' }, (key: string) => key)).toBe(sharedRole === 'owned' ? 'Task, sharedTask.roleHost' : 'Task');
+    const project = new Function('sharedRole', 'item', 'pluginName', 't', 'return (' + initializer.getText(tree) + ');');
+    const title = sharedRole === 'owned' ? 'Task, sharedTask.roleHost' : 'Task';
+    expect(project(sharedRole, { title: 'Task' }, undefined, (key: string) => key)).toBe(title);
+    expect(project(sharedRole, { title: 'Task' }, 'Checks', (key: string) => key))
+      .toBe(sharedRole === 'owned' ? 'Task, Checks, sharedTask.roleHost' : 'Task, Checks');
   });
 });

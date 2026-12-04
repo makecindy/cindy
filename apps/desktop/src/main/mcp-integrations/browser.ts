@@ -21,7 +21,11 @@ import {
   type UserBrowserBackendOptions,
 } from './browser-backend/user-browser-backend.js';
 import { artifactSessionRoot } from './browser-backend/rsb-webview-artifacts.js';
-import { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
+import {
+  extractBrowserAvailability,
+  resolveBrowserAvailability,
+  type BrowserAvailability,
+} from './browser-availability.js';
 import { browserExperienceStore } from '../browser-recipes/experience.js';
 import {
   buildManagedConfig,
@@ -42,6 +46,7 @@ import {
   probeOsSourceProfileReadAccess,
   readCopiedLoginsCdpPort,
   resolveSourceBrowserFromOs,
+  resolveSourceBrowserFromOsAsync,
   wrapRuntimeWithRealProfile,
   wrapRuntimeWithProfileLifecycleQueue,
   activeManagedProfileName,
@@ -49,7 +54,7 @@ import {
 import { createBrowserBackendIpcHandlers } from './browser-backend/settings-ipc.js';
 import { readCdpBrowserCommandLine, terminateManagedChromePortOwner } from './browser-backend/proxy-auth.js';
 import {
-  isUserBrowserRunning,
+  inspectUserBrowserProcesses,
   openExtensionStoreInUserBrowser,
   startUserBrowser,
 } from './browser-backend/open-extension-store.js';
@@ -351,7 +356,10 @@ function createUserBrowserBackend(): UserBrowserBackend {
   return (currentUserBrowserBackend = new UserBrowserBackend({
     getPageControl: () => userBrowserPageControlProvider(),
     startBrowser: () => startUserBrowser({ resolveBrowser: () => resolveSourceBrowserFromOs() }),
-    isBrowserRunning: () => isUserBrowserRunning({ resolveBrowser: () => resolveSourceBrowserFromOs() }),
+    inspectBrowserState: async () => {
+      const state = await inspectUserBrowserProcesses({ resolveBrowser: () => resolveSourceBrowserFromOs() });
+      return { running: state.normalRunning, hasWindow: state.hasWindow };
+    },
     getUnavailableReason: () => userBrowserUnavailableReason?.() ?? 'plugin-missing',
     // Same upload roots as the sidebar browser: the session's own folders plus its artifacts.
     resolveUploadRoots: async (sessionId) => [
@@ -590,7 +598,11 @@ function getBrowserMcpDeps(): {
  */
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
   const res = await externalBackend.call({ action: 'status' });
-  return extractBrowserAvailability(res.data);
+  const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
+  return resolveBrowserAvailability(res.data, {
+    useRealProfile,
+    resolveRealProfileSource: () => resolveSourceBrowserFromOsAsync().catch(() => null),
+  });
 }
 
 /**

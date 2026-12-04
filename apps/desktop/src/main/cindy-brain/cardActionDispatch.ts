@@ -50,6 +50,7 @@ export interface CardActionDispatchDeps {
   wake(ghost: InstalledGhost): Promise<void>;
   /** 管子下行投递(electronSandboxAdapter.sendToGhostLogic)。 */
   sendToGhost(ghostId: string, payload: GhostPipeEventPush): void;
+  onDelivered?(ghostId: string, sessionId: string | null): void;
   /**
    * 为本次受信点击签发 Agent 一次性票据。插件没申请 agent 槽或卡片没有
    * session 归属时返回 null，card-action 仍照常投递。
@@ -285,6 +286,8 @@ export class GhostCardActionDispatcher {
       });
       return { ok: false, reason: 'deliver-failed' };
     }
+
+    if (!change && ownerUsable()) this.deps.onDelivered?.(ghostId, sessionId);
 
     // 呼吸起点:投递成功即亮(意识后台干活从这一刻开始;结束/兜底由
     // 活动跟踪器按 card-update state / TTL 收口)。

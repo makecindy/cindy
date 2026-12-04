@@ -55,6 +55,12 @@ export interface UserBrowserBackendOptions {
   startBrowser?(): Promise<void>;
   /** Whether the user's normal-profile browser process is already running (avoids duplicate launch). */
   isBrowserRunning?(): Promise<boolean>;
+  /**
+   * Richer process + window probe for the normal-profile user browser.
+   * On macOS, `running: true, hasWindow: false` identifies a 0-window Dock shell whose Profile was
+   * unloaded by DestroyProfileOnBrowserClose so Cindy can safely wake it with `open -g -a`.
+   */
+  inspectBrowserState?(): Promise<{ running: boolean; hasWindow?: boolean }>;
   startupWaitMs?: number;
   /** Cooldown after a timed-out launch before trying startBrowser again; cleared once any client connects. */
   launchCooldownMs?: number;
@@ -290,12 +296,20 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  private async checkBrowserRunning(): Promise<boolean> {
-    if (!this.opts.isBrowserRunning) return false;
+  private async checkBrowserState(): Promise<{ running: boolean; hasWindow?: boolean }> {
+    if (this.opts.inspectBrowserState) {
+      try {
+        const state = await this.opts.inspectBrowserState();
+        return { running: Boolean(state?.running), hasWindow: state?.hasWindow };
+      } catch {
+        return { running: false };
+      }
+    }
+    if (!this.opts.isBrowserRunning) return { running: false };
     try {
-      return Boolean(await this.opts.isBrowserRunning());
+      return { running: Boolean(await this.opts.isBrowserRunning()) };
     } catch {
-      return false;
+      return { running: false };
     }
   }
 
@@ -313,6 +327,10 @@ export class UserBrowserBackend implements BrowserBackend {
       };
       const now = this.opts.now ?? Date.now;
       const stillCurrent = () => !this.disposed && this.opts.getPageControl()?.bridge === control.bridge;
+      const isRunningWithWindow = (s: { running: boolean; hasWindow?: boolean }) =>
+        s.running && s.hasWindow !== false;
+      const isRunningWithoutWindow = (s: { running: boolean; hasWindow?: boolean }) =>
+        s.running && s.hasWindow === false;
       const prepare = async (): Promise<string | undefined> => {
         let status = await control.bridge.status();
         if (status.ok) {
@@ -329,11 +347,13 @@ export class UserBrowserBackend implements BrowserBackend {
         }
 
         // MV3 service workers can sleep past the 35s heartbeat window while Chrome is still alive.
-        // Give previously-connected or already-running browsers a bounded reconnect grace window
-        // before considering launching a new process.
+        // Give previously-connected or already-running browsers (with an open window) a bounded
+        // reconnect grace window before considering launching. When macOS reports a 0-window Dock
+        // shell (`hasWindow === false`), Chromium has already unloaded the Profile & all extensions
+        // via DestroyProfileOnBrowserClose, so waiting cannot reconnect — skip straight to waking.
         const hadConnected = status.hadConnectedClient === true || this.everReady.size > 0;
-        let browserRunning = await this.checkBrowserRunning();
-        if (hadConnected || browserRunning) {
+        let browserState = await this.checkBrowserState();
+        if (!isRunningWithoutWindow(browserState) && (hadConnected || browserState.running)) {
           const reconnectWaitMs = this.opts.reconnectWaitMs ?? DEFAULT_RECONNECT_WAIT_MS;
           const reconnectDeadline = now() + reconnectWaitMs;
           while (
@@ -356,11 +376,12 @@ export class UserBrowserBackend implements BrowserBackend {
             }
           }
           if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
-          // Re-check whether the target browser is still running after the grace window.
-          browserRunning = await this.checkBrowserRunning();
+          // Re-check whether the target browser is still running (and whether it has a window)
+          // after the grace window.
+          browserState = await this.checkBrowserState();
         }
 
-        if (browserRunning) {
+        if (isRunningWithWindow(browserState)) {
           this.opts.logger.info('user-browser already running while extension disconnected; skipping launch');
           return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
         }
@@ -381,10 +402,14 @@ export class UserBrowserBackend implements BrowserBackend {
         let skippedBecauseRunning = false;
         const launchIfWanted = async () => {
           if (!state.wantsLaunch || launched || skippedBecauseRunning) return;
-          if (await this.checkBrowserRunning()) {
+          const currentState = await this.checkBrowserState();
+          if (isRunningWithWindow(currentState)) {
             skippedBecauseRunning = true;
             this.opts.logger.info('user-browser detected running before delayed launch; skipping launch');
             return;
+          }
+          if (isRunningWithoutWindow(currentState)) {
+            this.opts.logger.info('user-browser running with 0 windows; waking browser profile');
           }
           launched = true;
           await this.opts.startBrowser!();
@@ -427,10 +452,26 @@ export class UserBrowserBackend implements BrowserBackend {
     this.preparing = null;
   }
 
+  private requestTaskId(req: BackendRequest): string | undefined {
+    const sessionId = (req as { __mcpSessionId?: unknown }).__mcpSessionId;
+    return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
+  }
+
+  private actWithTask(
+    control: UserBrowserPageControl,
+    kind: string,
+    payload: Record<string, unknown>,
+    taskId?: string,
+  ): Promise<BrowserExtensionJobResult> {
+    return taskId
+      ? control.bridge.act(kind, payload, { taskId })
+      : control.bridge.act(kind, payload);
+  }
+
   private noteSessionTab(request: BackendRequest, result: BackendResult): void {
-    const sessionId = (request as { __mcpSessionId?: unknown }).__mcpSessionId;
+    const sessionId = this.requestTaskId(request);
     const targetId = (result.data as { targetId?: unknown } | undefined)?.targetId;
-    if (!result.ok || typeof sessionId !== 'string' || !sessionId || typeof targetId !== 'string') return;
+    if (!result.ok || !sessionId || typeof targetId !== 'string') return;
     const record = this.targets.get(targetId);
     if (!record) return;
     let tabs = this.sessionTabs.get(sessionId);
@@ -446,7 +487,7 @@ export class UserBrowserBackend implements BrowserBackend {
     if (!tabs || !control) return;
     for (const { clientId, tabId } of tabs.values()) {
       if (!this.parity(control, clientId)) continue;
-      await control.bridge.act('unmark', { browser: clientId, tabId }).catch(() => undefined);
+      await this.actWithTask(control, 'unmark', { browser: clientId, tabId }, sessionId).catch(() => undefined);
     }
   }
 
@@ -571,13 +612,19 @@ export class UserBrowserBackend implements BrowserBackend {
     record: TargetRecord,
     kind: string,
     extra: Record<string, unknown> = {},
+    taskId?: string,
   ): Promise<BrowserExtensionJobResult> {
-    const job = await control.bridge.act(kind, {
-      url: record.url,
-      browser: record.clientId,
-      ...(this.parity(control, record.clientId) ? { tabId: record.tabId } : {}),
-      ...extra,
-    });
+    const job = await this.actWithTask(
+      control,
+      kind,
+      {
+        url: record.url,
+        browser: record.clientId,
+        ...(this.parity(control, record.clientId) ? { tabId: record.tabId } : {}),
+        ...extra,
+      },
+      taskId,
+    );
     if (job.ok) {
       if (typeof job.url === 'string') record.url = job.url;
       if (typeof job.title === 'string') record.title = job.title;
@@ -598,8 +645,9 @@ export class UserBrowserBackend implements BrowserBackend {
     record: TargetRecord,
     kind: string,
     extra: Record<string, unknown> = {},
+    taskId?: string,
   ): Promise<BrowserExtensionJobResult> {
-    const job = this.pageJob(control, record, kind, extra);
+    const job = this.pageJob(control, record, kind, extra, taskId);
     if (budgetMs === undefined) return job;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<BrowserExtensionJobResult>((resolve) => {
@@ -1096,12 +1144,13 @@ export class UserBrowserBackend implements BrowserBackend {
         'BROWSER_RUNTIME_INVALID_REQUEST',
       );
     const label = typeof req.label === 'string' ? req.label : undefined;
+    const taskId = this.requestTaskId(req);
     if (this.parity(gate.control, picked.clientId)) {
       // navigate 带 targetId:在原标签页跳转;否则新页开在 Cindy 自己的后台窗口,不碰用户的窗口。
       const job =
         existing && existing.clientId === picked.clientId
-          ? await this.pageJob(gate.control, existing, 'navigate', { url })
-          : await gate.control.bridge.act('open', { url, browser: picked.clientId });
+          ? await this.pageJob(gate.control, existing, 'navigate', { url }, taskId)
+          : await this.actWithTask(gate.control, 'open', { url, browser: picked.clientId }, taskId);
       if (!job.ok) return this.failureResult(req.action, job);
       if (typeof job.tabId !== 'number')
         return actionFailed(req.action, '扩展没有返回标签页;用 tabs 重新选择 targetId');
@@ -1116,7 +1165,12 @@ export class UserBrowserBackend implements BrowserBackend {
       );
       return actionOk(req.action, { backend: this.kind, ...this.describe(record) });
     }
-    const navigated = await gate.control.bridge.act('navigate', { url, browser: picked.clientId });
+    const navigated = await this.actWithTask(
+      gate.control,
+      'navigate',
+      { url, browser: picked.clientId },
+      taskId,
+    );
     if (!navigated.ok) return this.failureResult(req.action, navigated);
     const actualUrl = typeof navigated.url === 'string' ? navigated.url : url;
     const listed = await gate.control.bridge.act('tabs', { browser: picked.clientId, limit: 100 });
@@ -1172,11 +1226,17 @@ export class UserBrowserBackend implements BrowserBackend {
     );
     if (req.frame && !framesIncluded) return unsupported(req.action, '按 frame 快照');
     const maxChars = Math.min(30000, Math.max(256, req.maxChars ?? 6000));
-    const job = await this.pageJob(gate.control, located.record, 'snapshot', {
-      maxChars,
-      ...(framesIncluded && typeof req.limit === 'number' ? { limit: Math.min(req.limit, 500) } : {}),
-      ...(typeof req.selector === 'string' ? { selector: req.selector } : {}),
-    });
+    const job = await this.pageJob(
+      gate.control,
+      located.record,
+      'snapshot',
+      {
+        maxChars,
+        ...(framesIncluded && typeof req.limit === 'number' ? { limit: Math.min(req.limit, 500) } : {}),
+        ...(typeof req.selector === 'string' ? { selector: req.selector } : {}),
+      },
+      this.requestTaskId(req),
+    );
     if (!job.ok) return this.failureResult(req.action, job);
     const record = located.record;
     const elementLines: string[] = [];
@@ -1251,6 +1311,7 @@ export class UserBrowserBackend implements BrowserBackend {
     const record = located.record;
     const control = gate.control;
     const parity = this.parity(control, record.clientId);
+    const taskId = this.requestTaskId(req);
     const done = (job: BrowserExtensionJobResult, extra: Record<string, unknown> = {}) =>
       job.ok
         ? actionOk(req.action, {
@@ -1285,12 +1346,18 @@ export class UserBrowserBackend implements BrowserBackend {
         ) {
           // 双击、右键、修饰键与坐标点击都走合成指针事件;元素点在它的中心。
           if (!parity) return outdated(req.action, '双击、右键、修饰键或坐标点击');
-          const job = await this.pageJob(control, record, 'clickCoords', {
-            ...(request.ref ? { ref: request.ref } : {}),
-            ...(request.selector ? { selector: request.selector } : {}),
-            ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
-            ...pointerExtra,
-          });
+          const job = await this.pageJob(
+            control,
+            record,
+            'clickCoords',
+            {
+              ...(request.ref ? { ref: request.ref } : {}),
+              ...(request.selector ? { selector: request.selector } : {}),
+              ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
+              ...pointerExtra,
+            },
+            taskId,
+          );
           return done(job);
         }
         if (
@@ -1304,26 +1371,32 @@ export class UserBrowserBackend implements BrowserBackend {
           );
         }
         const kind = request.kind === 'fill' ? 'type' : request.kind;
-        const job = await this.pageJob(control, record, kind, {
-          ...(request.ref ? { ref: request.ref } : {}),
-          ...(request.selector ? { selector: request.selector } : {}),
-          ...(typeof request.text === 'string' ? { text: request.text } : {}),
-          ...(request.submit ? { submit: true } : {}),
-          ...(request.key ? { key: request.key } : {}),
-          ...(request.values ? { values: request.values } : {}),
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          kind,
+          {
+            ...(request.ref ? { ref: request.ref } : {}),
+            ...(request.selector ? { selector: request.selector } : {}),
+            ...(typeof request.text === 'string' ? { text: request.text } : {}),
+            ...(request.submit ? { submit: true } : {}),
+            ...(request.key ? { key: request.key } : {}),
+            ...(request.values ? { values: request.values } : {}),
+          },
+          taskId,
+        );
         return done(job);
       }
       case 'wait':
         return parity
           ? this.handleWaitInPage(req, record, control)
-          : this.handleWait(req, record, control.bridge);
+          : this.handleWait(req, record, control);
       case 'evaluate': {
         const domRead = (req.request as { domRead?: unknown }).domRead;
         if (domRead || !parity) return this.handleDomRead(req, record, control);
         if (typeof request.fn !== 'string' || !request.fn.trim())
           return actionFailed(req.action, 'evaluate.fn required', 'BROWSER_RUNTIME_INVALID_REQUEST');
-        const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn });
+        const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn }, taskId);
         const as = (request as { as?: unknown }).as;
         return done(job, {
           ...(typeof as === 'string' ? { as } : {}),
@@ -1334,35 +1407,53 @@ export class UserBrowserBackend implements BrowserBackend {
       case 'clickCoords': {
         if (!parity) return outdated(req.action, '坐标点击');
         // ref / selector 点元素中心,比按截图估算的坐标可靠(截图像素不等于 CSS 像素)。
-        const job = await this.pageJob(control, record, 'clickCoords', {
-          ...(request.ref ? { ref: request.ref } : {}),
-          ...(request.selector ? { selector: request.selector } : {}),
-          ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
-          ...pointerExtra,
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'clickCoords',
+          {
+            ...(request.ref ? { ref: request.ref } : {}),
+            ...(request.selector ? { selector: request.selector } : {}),
+            ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
+            ...pointerExtra,
+          },
+          taskId,
+        );
         return done(job);
       }
       case 'drag': {
         if (!parity) return outdated(req.action, '拖拽');
         if (!request.startRef || !request.endRef)
           return actionFailed(req.action, 'drag requires startRef and endRef', 'BROWSER_RUNTIME_INVALID_REQUEST');
-        const job = await this.pageJob(control, record, 'drag', {
-          startRef: request.startRef,
-          endRef: request.endRef,
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'drag',
+          {
+            startRef: request.startRef,
+            endRef: request.endRef,
+          },
+          taskId,
+        );
         return done(job);
       }
       case 'resize': {
         if (!parity) return outdated(req.action, '调整窗口大小');
-        const job = await this.pageJob(control, record, 'resize', {
-          width: request.width,
-          height: request.height,
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'resize',
+          {
+            width: request.width,
+            height: request.height,
+          },
+          taskId,
+        );
         return done(job, { width: job.width, height: job.height });
       }
       case 'close': {
         if (!parity) return outdated(req.action, '关闭标签页');
-        const job = await this.pageJob(control, record, 'close');
+        const job = await this.pageJob(control, record, 'close', {}, taskId);
         if (job.ok) this.targets.delete(record.targetId);
         return done(job);
       }
@@ -1410,21 +1501,28 @@ export class UserBrowserBackend implements BrowserBackend {
         'wait requires selector、text、textGone、url、loadState、fn 或 timeMs',
         'BROWSER_RUNTIME_INVALID_REQUEST',
       );
+    const taskId = this.requestTaskId(req);
     if (hasConditions || typeof request.timeMs === 'number') {
-      const job = await this.pageJob(control, record, 'wait', {
-        ...conditions,
-        ...(typeof request.timeMs === 'number'
-          ? { timeMs: Math.min(120000, Math.max(0, request.timeMs)) }
-          : {}),
-        timeoutMs,
-      });
+      const job = await this.pageJob(
+        control,
+        record,
+        'wait',
+        {
+          ...conditions,
+          ...(typeof request.timeMs === 'number'
+            ? { timeMs: Math.min(120000, Math.max(0, request.timeMs)) }
+            : {}),
+          timeoutMs,
+        },
+        taskId,
+      );
       if (!job.ok) return this.failureResult(req.action, job);
     }
     if (!request.fn) return result();
     // fn gets its own full wait after the other conditions, as in Cindy's dedicated browser.
     const deadline = now() + timeoutMs;
     for (;;) {
-      const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn });
+      const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn }, taskId);
       if (!job.ok) return this.failureResult(req.action, job);
       if (job.result) return result({ result: job.result });
       if (now() >= deadline)
@@ -1473,7 +1571,7 @@ export class UserBrowserBackend implements BrowserBackend {
         };
         break;
     }
-    const job = await this.pageJob(gate.control, record, req.action, extra);
+    const job = await this.pageJob(gate.control, record, req.action, extra, this.requestTaskId(req));
     if (!job.ok) return this.failureResult(req.action, job);
     const base = { backend: this.kind, targetId: record.targetId };
     switch (req.action) {
@@ -1555,10 +1653,11 @@ export class UserBrowserBackend implements BrowserBackend {
         await this.recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params),
       );
     }
-    const begun = await this.pageJob(control, record, 'cdp', { op: 'begin' });
+    const taskId = this.requestTaskId(req);
+    const begun = await this.pageJob(control, record, 'cdp', { op: 'begin' }, taskId);
     if (!begun.ok) return this.failureResult(req.action, begun);
     if (this.disposed) {
-      void this.pageJob(control, record, 'cdp', { op: 'end' }).catch(() => {});
+      void this.pageJob(control, record, 'cdp', { op: 'end' }, taskId).catch(() => {});
       return actionFailed(req.action, 'user browser backend disposed', 'BROWSER_RUNTIME_UNAVAILABLE');
     }
     const listeners = new Set<(method: string, params: Record<string, unknown>) => void>();
@@ -1572,11 +1671,17 @@ export class UserBrowserBackend implements BrowserBackend {
     let sessionId = '';
     sessionId = this.recipeSessions.begin(scope, {
       send: async (method, params) => {
-        const job = await this.pageJob(control, record, 'cdp', {
-          op: 'command',
-          method,
-          params: params ?? {},
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'cdp',
+          {
+            op: 'command',
+            method,
+            params: params ?? {},
+          },
+          taskId,
+        );
         deliver(job);
         if (!job.ok) throw new Error(`${String(job.error)}:${String(job.message ?? '')}`);
         return job.result;
@@ -1591,10 +1696,12 @@ export class UserBrowserBackend implements BrowserBackend {
       },
       dispose: () => {
         this.recipePumps.delete(sessionId);
-        void this.pageJob(control, record, 'cdp', { op: 'end' }).catch(() => {});
+        void this.pageJob(control, record, 'cdp', { op: 'end' }, taskId).catch(() => {});
       },
     });
-    this.recipePumps.set(sessionId, async () => deliver(await this.pageJob(control, record, 'cdp', { op: 'events' })));
+    this.recipePumps.set(sessionId, async () =>
+      deliver(await this.pageJob(control, record, 'cdp', { op: 'events' }, taskId)),
+    );
     return actionOk(req.action, { sessionId });
   }
 
@@ -1650,7 +1757,13 @@ export class UserBrowserBackend implements BrowserBackend {
         mimeType: UPLOAD_MIME[path.extname(file).toLowerCase()] ?? '',
       });
     }
-    const job = await this.pageJob(gate.control, record, 'upload', { ...inputTarget, files });
+    const job = await this.pageJob(
+      gate.control,
+      record,
+      'upload',
+      { ...inputTarget, files },
+      this.requestTaskId(req),
+    );
     if (!job.ok) return this.failureResult(req.action, job);
     return actionOk(req.action, {
       backend: this.kind,
@@ -1669,8 +1782,9 @@ export class UserBrowserBackend implements BrowserBackend {
     roots: string[],
   ): Promise<BackendResult> {
     const transfer = randomUUID();
+    const taskId = this.requestTaskId(req);
     const step = (extra: Record<string, unknown>) =>
-      this.pageJob(control, record, 'upload', { ...inputTarget, transfer, ...extra });
+      this.pageJob(control, record, 'upload', { ...inputTarget, transfer, ...extra }, taskId);
     const begun = await step({
       op: 'begin',
       chunkFiles: paths.map((file) => ({
@@ -1725,8 +1839,10 @@ export class UserBrowserBackend implements BrowserBackend {
   private async handleWait(
     req: BackendRequest,
     record: TargetRecord,
-    bridge: BrowserExtensionBridge,
+    control: UserBrowserPageControl,
   ): Promise<BackendResult> {
+    const bridge = control.bridge;
+    const taskId = this.requestTaskId(req);
     const request = req.request!;
     if (request.fn || request.textGone || request.text) return unsupported(req.action, 'wait.fn / wait.text / wait.textGone');
     // Older extensions run one wait condition per call; a combination would silently drop all but the
@@ -1736,14 +1852,19 @@ export class UserBrowserBackend implements BrowserBackend {
     const timeoutMs = Math.min(30000, Math.max(100, request.timeoutMs ?? 15000));
     const started = (this.opts.now ?? Date.now)();
     if (request.selector) {
-      const job = await bridge.act('text', {
-        url: record.url,
-        browser: record.clientId,
-        selector: request.selector,
-        waitFor: request.selector,
-        waitMs: Math.min(15000, timeoutMs),
-        maxChars: 256,
-      });
+      const job = await this.actWithTask(
+        control,
+        'text',
+        {
+          url: record.url,
+          browser: record.clientId,
+          selector: request.selector,
+          waitFor: request.selector,
+          waitMs: Math.min(15000, timeoutMs),
+          maxChars: 256,
+        },
+        taskId,
+      );
       if (!job.ok) return this.failureResult(req.action, job);
       return actionOk(req.action, {
         backend: this.kind,
@@ -1835,6 +1956,7 @@ export class UserBrowserBackend implements BrowserBackend {
       req.request as { domRead?: { kind?: string; extract?: Record<string, unknown> } }
     ).domRead;
     if (!domRead) return outdated(req.action, '任意页面脚本(evaluate.fn)');
+    const taskId = this.requestTaskId(req);
     if (domRead.kind === 'text') {
       // The rendered text of the page, as `{ok, url, title, readyState, found, length, text}`.
       const spec = (domRead as { text?: { selector?: string; offset?: number; maxChars?: number } }).text ?? {};
@@ -1844,7 +1966,14 @@ export class UserBrowserBackend implements BrowserBackend {
       const deadline = typeof timeoutMs === 'number' && timeoutMs > 0 ? now() + timeoutMs : undefined;
       const remaining = (): number | undefined => (deadline === undefined ? undefined : Math.max(100, deadline - now()));
       if (this.parity(control, record.clientId)) {
-        const job = await this.pageJobWithin(remaining(), control, record, 'evaluate', { fn: buildDomReadSource(domRead) });
+        const job = await this.pageJobWithin(
+          remaining(),
+          control,
+          record,
+          'evaluate',
+          { fn: buildDomReadSource(domRead) },
+          taskId,
+        );
         if (job.ok)
           return actionOk(req.action, {
             backend: this.kind,
@@ -1861,11 +1990,18 @@ export class UserBrowserBackend implements BrowserBackend {
       // flags the cut with `truncated`. Nothing past that prefix can be fetched, so the result says so
       // (`capped`) instead of presenting the prefix as the whole page; a `selector` reads a narrower part.
       // The load state is not reported, and `open` has already waited for it.
-      const job = await this.pageJobWithin(remaining(), control, record, 'extract', {
-        fields: { text: { selector: ':self' } },
-        ...(spec.selector ? { selector: spec.selector } : {}),
-        maxChars: 30000,
-      });
+      const job = await this.pageJobWithin(
+        remaining(),
+        control,
+        record,
+        'extract',
+        {
+          fields: { text: { selector: ':self' } },
+          ...(spec.selector ? { selector: spec.selector } : {}),
+          maxChars: 30000,
+        },
+        taskId,
+      );
       if (!job.ok && String(job.error ?? '') !== 'INVALID_ARGS') return this.failureResult(req.action, job);
       const raw = job.ok ? (job.record as { text?: unknown } | undefined)?.text : undefined;
       const text =
@@ -1901,9 +2037,13 @@ export class UserBrowserBackend implements BrowserBackend {
       ).some((f) => typeof f === 'object' && f !== null && (f as { type?: unknown }).type === 'html');
     if ((domRead.kind === 'login-wall' || html) && this.parity(control, record.clientId)) {
       // 页面脚本能读出扩展固定读取看不到的(密码框是否存在、html 字段);页面 CSP 禁止时再退回。
-      const job = await this.pageJob(control, record, 'evaluate', {
-        fn: buildDomReadSource(domRead),
-      });
+      const job = await this.pageJob(
+        control,
+        record,
+        'evaluate',
+        { fn: buildDomReadSource(domRead) },
+        taskId,
+      );
       if (job.ok)
         return actionOk(req.action, {
           backend: this.kind,
@@ -1923,12 +2063,18 @@ export class UserBrowserBackend implements BrowserBackend {
     ) {
       // The page forbids scripts: probe the same two fields with the extension's declarative extract
       // (password and one-time-code fields are readable like any field from this version on).
-      const probe = await this.pageJob(control, record, 'extract', {
-        fields: {
-          password: { selector: 'input[type=password]', attr: 'type' },
-          code: { selector: 'input[autocomplete="one-time-code"]', attr: 'autocomplete' },
+      const probe = await this.pageJob(
+        control,
+        record,
+        'extract',
+        {
+          fields: {
+            password: { selector: 'input[type=password]', attr: 'type' },
+            code: { selector: 'input[autocomplete="one-time-code"]', attr: 'autocomplete' },
+          },
         },
-      });
+        taskId,
+      );
       if (!probe.ok) return this.failureResult(req.action, probe);
       const found = (probe.record ?? {}) as { password?: unknown; code?: unknown };
       return actionOk(req.action, {
@@ -1985,12 +2131,18 @@ export class UserBrowserBackend implements BrowserBackend {
       : spec.from
         ? { selector: spec.from }
         : {};
-    const job = await this.pageJob(control, record, 'extract', {
-      fields,
-      ...scope,
-      ...(spec.limit ? { limit: Math.min(100, Math.max(1, spec.limit)) } : {}),
-      maxChars: Math.min(30000, Math.max(256, req.maxChars ?? 6000)),
-    });
+    const job = await this.pageJob(
+      control,
+      record,
+      'extract',
+      {
+        fields,
+        ...scope,
+        ...(spec.limit ? { limit: Math.min(100, Math.max(1, spec.limit)) } : {}),
+        maxChars: Math.min(30000, Math.max(256, req.maxChars ?? 6000)),
+      },
+      taskId,
+    );
     if (!job.ok) {
       const error = String(job.error ?? '');
       if (error === 'INVALID_ARGS') {

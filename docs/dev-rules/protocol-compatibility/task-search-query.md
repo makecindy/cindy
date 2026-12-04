@@ -30,6 +30,11 @@ OR 查询包含无法进入 FTS 的纯表情或标点关键词时，改用同样
 透明传输原业务 payload，无需服务端同步适配。共享类型允许 Desktop 既有本机
 `companion.role: 'channel'`，远程 Host 的渠道专线排除条件保持不变。
 
+桌面搜索已置顶的远程项目时，在目录条件上附带可选的 `filters.projectTasksOnly: true`。
+Host 在标题和正文排序、裁页前限定项目成员。同目录下单独运行的对话不会占用该页名额。
+旧 Host 可以忽略此字段。控制端仍核对成员；旧 Host 返回满页且部分结果被剔除时，
+沿用 `poolCapped` 告知结果可能不完整，无额外请求。
+
 回归入口：`packages/maker-shared/src/__tests__/conversationSearch.test.ts` 验证
 旧响应、新回显与普通查询兼容；Desktop `localDb/__tests__/conversationSearch.test.ts`
 通过真实 SQLite 搜索入口验证同消息限定、排序、隐藏字段与候选上限。

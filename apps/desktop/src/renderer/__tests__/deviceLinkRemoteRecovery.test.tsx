@@ -41,7 +41,7 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
-import { prefetchDeviceCapabilities } from '@/hooks/useAgentCapabilities';
+import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
 import { readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -194,9 +194,15 @@ describe('multi-device recovery lifecycle', () => {
         listener({ deviceId: 'slow', deviceName: 'slow', online, remoteControlEnabled: true });
       }
     });
+    vi.mocked(evictDeviceProviders).mockClear();
+    vi.mocked(evictDeviceCapabilities).mockClear();
     setPresence(false);
     await settle();
     expect(result.current).toBe(offlinePlaceholder);
+    // Transient offline marks the catalog stale while retaining the bounded display snapshot
+    // (no hard wipe or stuck loading state), unlike explicit control-off / revocation.
+    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow', { retainDisplaySnapshot: true, keepIdle: true });
+    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow', { retainDisplaySnapshot: true, keepIdle: true });
     expect(remoteProjectsStore.getDeviceSessions('slow').map((task) => task.id)).toEqual(
       tasks.map((task) => task.id),
     );
@@ -212,6 +218,18 @@ describe('multi-device recovery lifecycle', () => {
       deviceId: 'slow', sessionCount: taskCount, connected: true,
     }));
     expect(result.current).toBeNull();
+
+    // Explicit control-off must still hard-evict immediately without retaining display snapshots.
+    vi.mocked(evictDeviceProviders).mockClear();
+    vi.mocked(evictDeviceCapabilities).mockClear();
+    act(() => {
+      for (const listener of presence) {
+        listener({ deviceId: 'slow', deviceName: 'slow', online: true, remoteControlEnabled: false });
+      }
+    });
+    await settle();
+    expect(evictDeviceProviders).toHaveBeenLastCalledWith('slow');
+    expect(evictDeviceCapabilities).toHaveBeenLastCalledWith('slow');
   });
 
   // Unit regression: Main fences all three source-change events, but the renderer

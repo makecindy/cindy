@@ -1,6 +1,6 @@
 import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
 import { BOT_GROUP_ASSISTANT_NAME } from '../../shared/botGroupChat.js';
-import { groupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
+import { formatGroupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
 import type { GroupRepository } from '../../shared/botGroupChat.js';
 import type { ChatAssistantSessionRecord } from './chatServerWorkspaces.js';
 import type { GroupProjectFolders, GroupProjectRoom } from './groupProjectFolder.js';
@@ -32,6 +32,7 @@ export function createGroupAssistantTasks(deps: {
   current: () => boolean;
   store: () => { read(): Record<string, ChatAssistantSessionRecord>; save(value: Record<string, ChatAssistantSessionRecord>): void };
   folders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
+  groupChannel: () => string;
   /** The given task when it is still usable, else a new ordinary task in `projectDir` (null: under 「对话」). */
   ensureSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created?: boolean; modelFallback?: GroupAssistantTask['modelFallback'] } | { ok: false; errorCode: string; message: string }>;
@@ -48,7 +49,7 @@ export function createGroupAssistantTasks(deps: {
     if (folder.continueConversation && saved?.resolved && saved.projectDir
       && await deps.folders.registered(saved.projectDir)) folder.dir = saved.projectDir;
     if (!isCurrent() || !deps.current()) throw new Error('OWNER_CHANGED');
-    const name = groupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, threadRootId ? subject ?? '' : undefined);
+    const name = formatGroupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, deps.groupChannel(), threadRootId ? subject ?? '' : undefined);
     const ensured = await deps.ensureSession({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
       title: name.title, projectDir: folder.dir });
     if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));

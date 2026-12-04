@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 const require = createRequire(import.meta.url);
 const {
   patchShareExtension,
+  resolveShareScheme,
 } = require("../../plugins/with-incoming-share-files.js");
 const template = readFileSync(
   join(
@@ -90,7 +91,7 @@ describe("incoming share native file ownership", () => {
       "super.viewDidAppear(animated)\n    handleShare()",
     );
     expect(patched).toContain(
-      "guard !shareClosed else { return }\n      if !payload.isEmpty",
+      "guard !shareClosed else {\n        cleanupSharedPayloads(payload)\n        return\n      }\n      if !payload.isEmpty",
     );
     expect(patched).toContain("func didSelectCancel()");
     // Invalid input, an empty parsed payload and a failed persistent write all
@@ -100,8 +101,19 @@ describe("incoming share native file ownership", () => {
     );
     expect(patched.match(/completeRequest\(returningItems:/g)).toHaveLength(1);
     expect(patched).toContain(
-      "guard saveToUserDefaults(payload) else {\n          showShareFeedback(received: false)",
+      "guard saveToUserDefaults(payload) else {\n          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false)",
     );
+    expect(patched).toContain("NSFileCoordinator().coordinate(readingItemAt: url, options: []");
+    expect(patched).toContain("streamCopyFile(from: resolved, to: destinationURL)");
+    expect(patched).toContain("try? FileManager.default.removeItem(at: directory)");
+  });
+
+  // 入口/结果：真实 resolveShareScheme 解析 CN/Global/Dev/数组 scheme；依据：Android IncomingShareActivity 依赖 strings.xml 中的 scheme 精确唤起当前马甲包；
+  // 缺口：原测试仅覆盖 iOS Swift 模板；最小反例：传入 cindycn / ['cindydev','cindy'] / 空值须返回对应 scheme 或默认 cindy。
+  it("resolves Android deep-link scheme from Expo config without hardcoding one region", () => {
+    expect(resolveShareScheme({ scheme: "cindycn" })).toBe("cindycn");
+    expect(resolveShareScheme({ scheme: ["cindydev", "cindy"] })).toBe("cindydev");
+    expect(resolveShareScheme({})).toBe("cindy");
   });
 
   it("embeds complete localized feedback in the extension, without relying on the JS app", () => {
@@ -111,6 +123,7 @@ describe("incoming share native file ownership", () => {
       "en",
       "es",
       "fr",
+      "id",
       "ja",
       "ko",
       "pt-BR",
@@ -169,5 +182,7 @@ it("preserves original exports ahead of previews and copies temporary URLs withi
   expect(result.stdout).toContain("PASS: Data-encoded file URLs preserve originals within provider callbacks");
   expect(result.stdout).toContain("PASS: unnamed abstract image bytes preserve concrete extensions and MIME");
   expect(result.stdout).toContain("PASS: temporary file URL copied inside provider callback");
+  expect(result.stdout).toContain("PASS: unreadable public.file-url falls back to loadFileRepresentation and preserves image type");
+  expect(result.stdout).toContain("PASS: bare path file-url, plain-text file URL, public.data file over text preview, and symlink/stream copy");
   expect(result.stdout).toContain("PASS: durable exact-snapshot rejection, retry and replacement");
 }, 180_000);

@@ -94,7 +94,21 @@ const NON_BOT_SEGMENTS = new Set(['list', 'roster', 'market', 'groups', 'remote'
 
 const secondaryWindows = new Set<BrowserWindow>();
 const secondaryWindowMeta = new WeakMap<BrowserWindow, SecondaryWindowMeta>();
+const prewarmedSecondaryWindows = new WeakSet<BrowserWindow>();
 let windowOrderSequence = 0;
+
+/** 标记一扇尚未指派任务的隐藏预热 spare 会话副窗(用于跳过高频广播与灵动岛扫描)。 */
+export function markPrewarmedSecondaryWindow(win: BrowserWindow): void {
+  prewarmedSecondaryWindows.add(win);
+}
+
+export function unmarkPrewarmedSecondaryWindow(win: BrowserWindow): void {
+  prewarmedSecondaryWindows.delete(win);
+}
+
+export function isPrewarmedSecondaryWindow(win: BrowserWindow | null | undefined): boolean {
+  return Boolean(win && !win.isDestroyed() && prewarmedSecondaryWindows.has(win));
+}
 
 function safeDecodeSegment(segment: string): string {
   try {

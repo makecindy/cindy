@@ -1,8 +1,8 @@
 import { SessionProjectMenuButton } from './sidebar/SessionProjectMenuButton';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { deviceDisplayName } from '@/lib/deviceName';
+import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
-import { PluginUiSlot, PluginUiMenu } from '@/cindy-brain/PluginUiContributions';
+import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 import { TaskMigrationStatus } from './TaskMigrationStatus';
 /**
  * SessionContentHeader — 会话视图注入 ContentHeader 的中部内容
@@ -39,11 +39,12 @@ import * as sessionService from '@/lib/sessionService';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import {
+  deleteWorktreeWarningKey,
   prefetchDirtyWorktreeForRemoval,
-  isDirtyWorktree,
   resolveWorktreeRemovalPreflight,
 } from '@/lib/worktreeRemovalWarning';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -54,11 +55,13 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useAppShortcut, useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { WINDOW_NO_DRAG_STYLE, useManualWindowDrag } from '@/components/layout/windowDrag';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { useRegisterContentHeader } from '../feature-context';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
+import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
+import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import {
   getSessionDisplayTitle,
   isEmptyDraftSession,
@@ -76,7 +79,7 @@ import { SessionOriginChip } from './SessionOriginChip';
 import { BotTaskOwnerChip } from '@/features/bots/BotTaskOwnerChip';
 import { SessionRenameInput } from './SessionRenameInput';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
-import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { ScheduleBindingBadge } from './sidebar/ScheduleBindingBadge';
 import { RemoteProjectIcon } from './sidebar/RemoteProjectIcon';
 import { MENU_ITEM_CLASS } from './sidebar/menuStyles';
@@ -85,12 +88,26 @@ import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardErr
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
-import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import {
+  removeOfflineInboxIntent,
+  useOfflineInboxIntent,
+} from '@/features/device-link/offlineInboxIntentsStore';
 import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
+import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
+import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { Tip } from '@/components/ui/tooltip';
 import { Spinner } from '@/components/ui/spinner';
 import { TaskTagDots, TaskTagMenuSection, TaskTagEditor } from '@/features/task-tags/TaskTags';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import {
+  SessionSnoozeCustomDialog,
+  SessionSnoozePickerDialog,
+  useSessionSnooze,
+} from './sidebar/SessionSnoozeAction';
+import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
+import { useInboxWorkingTask } from './sidebar/useInboxWorkingTask';
 
 const log = createLogger('SessionContentHeader');
 
@@ -165,7 +182,9 @@ export function SessionContentHeader({
   // 或存量半移动行的会话，不能靠 cwd 猜归属。
   const { confirm: confirmDialog } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
-  const { runSessionAction, unarchiveSession } = useSessionLifecycleActions();
+  const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions();
+  const { mode: taskListMode } = useTaskListMode();
+  const markSessionsRead = useMarkSessionsRead();
 
   const isPinned = session.pinnedAt != null;
   const isArchived = session.status === 'archived';
@@ -173,6 +192,18 @@ export function SessionContentHeader({
   const isEmpty = isEmptyDraftSession(session);
   const remoteWritesBlocked =
     readOnly || sharedGuest || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
+  const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
+  const canOfflineInboxQueue =
+    taskListMode === 'inbox' &&
+    !readOnly &&
+    !sharedGuest &&
+    Boolean(session.deviceLinkDeviceId) &&
+    !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
+    isRemoteSessionWriteBlocked(session);
+  // Explicit archive of an offline computer's task is queued and replayed on reconnect.
+  const canQueueOfflineArchive = !readOnly && !sharedGuest && canQueueOfflineSessionArchive(session);
+  const canUndoOfflineComplete =
+    isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
   // 「移动到项目」/「导出会话…」可见性与 SessionItem 同条件。
   const canMoveToProject =
     !isEmpty && !session.remoteHostId && !session.deviceLinkDeviceId && !isArchived;
@@ -185,31 +216,35 @@ export function SessionContentHeader({
   const projectOptions = useProjectPickerOptions();
   // heartbeat schedule 绑定标识,与 SessionItem 同源数据;删除/过期后自动消失。
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
+  const isInboxWorking = useInboxWorkingTask(session, taskListMode === 'inbox', runningSessionIds.has(session.id));
   const displayTitle =
     getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)?.trim() ||
     t('ccAgent.sessionHeader.untitled');
-  const remoteIconKind = session.deviceLinkDeviceId
-    ? 'device-link'
-    : session.remoteHostId
-      ? 'ssh'
-      : null;
-  const remoteIconConnectionStatus = session.deviceLinkDeviceId
-    ? (session.deviceLinkConnectionStatus ?? 'connected')
-    : null;
-
   /* ---- 行内重命名（与 SessionItem 同交互：双击进入，Enter 提交 / Esc 取消 / Blur 提交，
           输入框本体 + Magic AI 改名按钮统一在 SessionRenameInput） ---- */
   const [isEditing, setIsEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
+  const [snoozePickerOpen, setSnoozePickerOpen] = useState(false);
+  const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
+  const snoozeAction = useSessionSnooze(session);
   useEffect(() => {
     setMenuOpen(false);
     setTagEditorOpen(false);
+    setSnoozePickerOpen(false);
+    setCustomSnoozeOpen(false);
   }, [session.id, session.deviceLinkDeviceId]);
-  const tagMenu = (
+  useEffect(() => {
+    if (isInboxWorking) {
+      setSnoozePickerOpen(false);
+      setCustomSnoozeOpen(false);
+    }
+  }, [isInboxWorking]);
+  const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
       session={session}
+      shortcut={shortcut}
       onMore={() => {
         setMenuOpen(false);
         setTagEditorOpen(true);
@@ -327,7 +362,6 @@ export function SessionContentHeader({
   }, [session.deviceLinkDeviceId, session.id, t]);
 
   const canShowTaskMenu = !isEditing && !readOnly && (!sharedGuest || session.status === 'active');
-  const copyShortcut = useAppShortcutDisplay('copy-session-link');
   useAppShortcut('copy-session-link', () => {
     void handleCopyDeepLink();
     return true;
@@ -447,7 +481,11 @@ export function SessionContentHeader({
    * 本组件只保留前置检查与确认弹窗。header 操作的恒为当前打开的会话，
    * activeSessionId 传 session.id —— archive 后跳 /cc-agent/new、delete 后
    * 优先跳到侧边栏相邻会话，没有相邻项才回新建页。 */
-  const handleArchive = useCallback(async () => {
+  const handleArchive = useCallback(async (action: 'archive' | 'complete' = 'archive') => {
+    if (remoteWritesBlocked && action === 'archive' && canQueueOfflineArchive) {
+      await queueOfflineArchive(session, session.id);
+      return;
+    }
     if (remoteWritesBlocked) {
       showRemoteWriteBlockedToast();
       return;
@@ -457,22 +495,31 @@ export function SessionContentHeader({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
+    const attached = window.electronAPI.binding
+      .resolveSession(session.id)
+      .then((binding) => binding.attached)
+      .catch(() => false);
+    const blockedByAttachment = async () => {
+      if (!(await attached)) return false;
+      toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+      return true;
+    };
+    if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
+      if (await blockedByAttachment()) return;
+      const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
+      if (read) {
+        toast.info(t('shortcuts.toast.taskMarkedDone'));
+      }
+      return;
+    }
     await runSessionAction(session.id, 'archive', {
       activeSessionId: session.id,
       prepareArchive: async (isCurrent) => {
-        // 接管查询先发不 await,让它与菜单打开时那次 prefetch 在链路上重叠;
-        // resolveSession 失败降级为「未接管」,不阻断归档(与 sidebar 同口径)。
-        const attachedPromise = window.electronAPI.binding
-          .resolveSession(session.id)
-          .then((binding) => binding.attached)
-          .catch(() => false);
-        if (await attachedPromise) {
-          toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-          return false;
-        }
+        if (await blockedByAttachment()) return false;
         // 绑定了 active 自动化:后续运行会恢复原任务,需要确认。读本地缓存,排在 worktree 预检之前。
-        const scheduleNames =
-          (await loadActiveBoundScheduleNames([
+        const boundSchedules = action === 'complete'
+          ? []
+          : (await loadActiveBoundSchedules([
             { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
           ])).get(session.id) ?? [];
         // **worktree 预检必须是最后一个前置条件**(codex review):原来这里用 Promise.all
@@ -486,44 +533,61 @@ export function SessionContentHeader({
         // 免确认的判据是「**确认**干净」:worktree 脏、或预检失败拿不到结论('unknown')
         // 都要确认 —— 归档会顺带回收 worktree,不能静默带走改动(greptile review)。
         // 'unknown' 只弹普通归档确认,不摆 dirty 警告文案(那会谎称有未提交改动)。
-        return preflight === 'clean' && scheduleNames.length === 0
+        return preflight === 'clean' && boundSchedules.length === 0
           ? true
-          : confirmTaskArchive(preflight, scheduleNames);
+          : confirmTaskArchive(preflight, boundSchedules);
       },
     });
   }, [
+    canQueueOfflineArchive,
     confirmTaskArchive,
+    markSessionsRead,
+    queueOfflineArchive,
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,
-    session.deviceLinkDeviceId,
-    session.id,
+    session,
     showRemoteWriteBlockedToast,
     t,
   ]);
 
   const handleUnarchive = useCallback(async () => {
+    if (canUndoOfflineComplete && session.deviceLinkDeviceId) {
+      try {
+        await removeOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
+      } catch {
+        toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+      }
+      return;
+    }
     if (remoteWritesBlocked) {
       showRemoteWriteBlockedToast();
       return;
     }
     await unarchiveSession(session.id);
-  }, [remoteWritesBlocked, session.id, showRemoteWriteBlockedToast, unarchiveSession]);
+  }, [
+    canUndoOfflineComplete,
+    remoteWritesBlocked,
+    session.deviceLinkDeviceId,
+    session.id,
+    showRemoteWriteBlockedToast,
+    t,
+    unarchiveSession,
+  ]);
 
   const handleDelete = useCallback(async () => {
     if (remoteWritesBlocked) {
       showRemoteWriteBlockedToast();
       return;
     }
-    // P1 预检:worktree 有未提交更改时确认文案追加警告。删除始终弹确认框,所以
-    // 用不到三态 —— 预检失败时少一行警告文案,不会变成静默放行。
-    const dirtyWorktree =
-      isDirtyWorktree(await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId));
+    const warningKey = deleteWorktreeWarningKey(
+      await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId),
+    );
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.confirmDelete.title'),
       description:
         t('ccAgent.sidebar.confirmDelete.description') +
-        (dirtyWorktree ? ' ' + t('ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning') : ''),
+        (warningKey ? ' ' + t(warningKey) : ''),
       confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
       confirmVariant: 'destructive',
@@ -558,10 +622,104 @@ export function SessionContentHeader({
     t,
   ]);
 
+  const handleToggleMute = useCallback(() => {
+    if (remoteWritesBlocked || isArchived || isEmpty || session.deviceLinkDeviceId) {
+      if (remoteWritesBlocked) showRemoteWriteBlockedToast();
+      return;
+    }
+    const nextMuted = session.notificationsMuted !== true;
+    void setSessionNotificationsMuted(session, nextMuted)
+      .then(() => {
+        toast.info(
+          t(
+            nextMuted
+              ? 'shortcuts.toast.notificationsMuted'
+              : 'shortcuts.toast.notificationsUnmuted',
+          ),
+        );
+      })
+      .catch(() => toast.error(t('ccAgent.sidebar.muteNotificationsFailed')));
+  }, [isArchived, isEmpty, remoteWritesBlocked, session, showRemoteWriteBlockedToast, t]);
+
+  useEffect(() => {
+    if (!canShowTaskMenu) return;
+    const unsubNormal = subscribeDesktopShortcutCommand((command) => {
+      switch (command.type) {
+        case 'rename-task':
+          if (sharedGuest) return false;
+          startEdit();
+          return true;
+        case 'edit-task-tags':
+          if (sharedGuest) return false;
+          if (remoteWritesBlocked) {
+            showRemoteWriteBlockedToast();
+          } else {
+            setTagEditorOpen(true);
+          }
+          return true;
+        case 'snooze-task':
+          if (sharedGuest || isArchived || isInboxWorking) return false;
+          if (remoteWritesBlocked && !canOfflineInboxQueue) {
+            showRemoteWriteBlockedToast();
+          } else {
+            setSnoozePickerOpen(true);
+          }
+          return true;
+        case 'delete-task':
+          if (sharedGuest) return false;
+          void handleDelete();
+          return true;
+        case 'open-task-new-window':
+          if (sharedGuest || isEmpty) return false;
+          handleOpenInNewWindow();
+          return true;
+        case 'toggle-task-mute':
+          if (sharedGuest || isArchived || isEmpty || session.deviceLinkDeviceId) return false;
+          handleToggleMute();
+          return true;
+        case 'copy-session-link':
+          void handleCopyDeepLink();
+          return true;
+        default:
+          return false;
+      }
+    });
+    // 主侧栏没有当前任务的收件箱分类时（筛选或副窗），由顶栏按实时状态处理。
+    const unsubFallback = subscribeDesktopShortcutCommand(
+      (command) => {
+        if (command.type !== 'archive-or-complete-task') return false;
+        if (sharedGuest || isArchived || isEmpty || isInboxWorking) return false;
+        void handleArchive(taskListMode === 'inbox' ? 'complete' : 'archive');
+        return true;
+      },
+      { priority: 'fallback' },
+    );
+    return () => {
+      unsubNormal();
+      unsubFallback();
+    };
+  }, [
+    canOfflineInboxQueue,
+    canShowTaskMenu,
+    handleArchive,
+    handleCopyDeepLink,
+    handleDelete,
+    handleOpenInNewWindow,
+    handleToggleMute,
+    isArchived,
+    isEmpty,
+    isInboxWorking,
+    remoteWritesBlocked,
+    session.deviceLinkDeviceId,
+    sharedGuest,
+    showRemoteWriteBlockedToast,
+    startEdit,
+    taskListMode,
+  ]);
+
   return (
     <div className="flex min-w-0 items-center gap-0.5 pl-1">
       <PluginUiSlot position="session.header" sessionId={session.id} disabled={!!session.remoteHostId || !!session.deviceLinkDeviceId} />
-      {!session.remoteHostId && !session.deviceLinkDeviceId && <PluginUiMenu sessionId={session.id} />}
       {!session.sideChatPromoted && session.source === 'side-chat' && session.parentSessionId && (
         <Tip text={t('chat.sideChat.returnMain')}>
           <Button variant="secondary" tone="quiet" size="sm" className="w-7 p-0" style={WINDOW_NO_DRAG_STYLE}
@@ -589,19 +747,20 @@ export function SessionContentHeader({
           />
         </span>
       )}
-      {!isEditing && remoteIconKind && (
-        <Tip
-          text={
-            session.deviceLinkDeviceId ? deviceDisplayName(session.deviceLinkDeviceId, session.deviceLinkDeviceName) : session.remoteHostId ?? ''
-          }
-        >
-          <RemoteProjectIcon
-            kind={remoteIconKind}
-            connectionStatus={remoteIconConnectionStatus}
-            className="mr-1 text-[var(--cmd-palette-item-meta)]"
-          />
+      {!isEditing && (session.deviceLinkDeviceId ? (
+        <SessionDeviceIndicator
+          key={session.deviceLinkDeviceId}
+          deviceId={session.deviceLinkDeviceId}
+          fallbackName={session.deviceLinkDeviceName ?? remoteProjectsStore.getDeviceName(session.deviceLinkDeviceId)}
+          connectionStatus={session.deviceLinkConnectionStatus}
+        />
+      ) : session.remoteHostId ? (
+        <Tip text={session.remoteHostId} side="bottom">
+          <span className="mr-1 inline-flex shrink-0" style={WINDOW_NO_DRAG_STYLE}>
+            <RemoteProjectIcon kind="ssh" className="text-[var(--cmd-palette-item-meta)]" />
+          </span>
         </Tip>
-      )}
+      ) : null)}
       {/* Agent 在另一台电脑运行时，标题不再加标识(2026-11-17 用户要求)：侧栏任务图标的波纹与悬停说明已标明运行电脑。 */}
 
       {session.workspaceKind === 'dialogue' ? (
@@ -709,6 +868,10 @@ export function SessionContentHeader({
             session={session}
             open={menuOpen}
             writeBlocked={remoteWritesBlocked}
+            snoozeAction={!isArchived && !sharedGuest && !isInboxWorking ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
+            allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
+            allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}
@@ -716,8 +879,10 @@ export function SessionContentHeader({
             onUnarchive={() => void handleUnarchive()}
             onDelete={() => void handleDelete()}
             onOpenInNewWindow={handleOpenInNewWindow}
-            tags={tagMenu}
-            copy={
+            showActiveTaskShortcuts
+            archiveShortcutEnabled={taskListMode === 'tasks'}
+            tags={renderTagMenu}
+            copy={(copyShortcut) => (
               <DropdownMenuItem
                 onSelect={() => void handleCopyDeepLink()}
                 className={MENU_ITEM_CLASS}
@@ -725,7 +890,7 @@ export function SessionContentHeader({
                 {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
                 {copyShortcut && <DropdownMenuShortcut aria-hidden>{copyShortcut}</DropdownMenuShortcut>}
               </DropdownMenuItem>
-            }
+            )}
             exportShare={
               canExportShare && (
                 <DropdownMenuItem
@@ -760,6 +925,23 @@ export function SessionContentHeader({
       <TaskMigrationStatus session={session} />
 
       {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
+
+      {snoozePickerOpen && !isArchived && !sharedGuest && (
+        <SessionSnoozePickerDialog
+          session={session}
+          action={snoozeAction}
+          onCustom={() => setCustomSnoozeOpen(true)}
+          onDismiss={() => setSnoozePickerOpen(false)}
+        />
+      )}
+
+      {customSnoozeOpen && !isArchived && !sharedGuest && (
+        <SessionSnoozeCustomDialog
+          session={session}
+          action={snoozeAction}
+          onDismiss={() => setCustomSnoozeOpen(false)}
+        />
+      )}
 
       {newProjectSessionId && (
         <NewProjectFromTaskDialog

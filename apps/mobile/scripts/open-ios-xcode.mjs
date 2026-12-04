@@ -8,7 +8,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mobileClientBundleEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
-import { podInstallBounded, withUserGemPodOnPath } from './sim-pod-install.mjs';
+import { podInstallBounded, withUserCargoOnPath, withUserGemPodOnPath } from './sim-pod-install.mjs';
 import { cwdOfPid, isInside, listenerPid, portInUse } from './sim-metro.mjs';
 import { withLocalMobileRegionConfig } from './lib/mobile-dev-region.mjs';
 import {
@@ -83,15 +83,16 @@ async function main() {
   console.log(`\n› 准备 Cindy iOS Xcode 工程(region=${args.region})`);
   console.log(`  bundle: ${builtInBundleId}`);
   console.log(`  已同步 apps/mobile/.env；原生构建与 Metro 将读取 self-host-regions.json 的 ${args.region}。`);
+  const buildToolsEnv = withUserCargoOnPath({ env: withUserGemPodOnPath({ env }) });
   console.log('› clean prebuild(重新生成 ios/，避免沿用另一地区的 bundle/scheme)…');
   execFileSync('pnpm', ['exec', 'expo', 'prebuild', '-p', 'ios', '--clean', '--no-install'], {
     cwd: mobileDir,
-    env,
+    env: buildToolsEnv,
     stdio: 'inherit',
   });
 
   console.log('› pod install(本地 specs 优先，输出空转看门狗兜底)…');
-  await podInstallBounded({ iosDir, env: withUserGemPodOnPath({ env }) });
+  await podInstallBounded({ iosDir, env: buildToolsEnv });
 
   const workspace = selectMobileXcodeWorkspace(iosDir, readdirSync(iosDir));
   console.log(`› 打开 ${workspace}`);

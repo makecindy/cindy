@@ -48,6 +48,8 @@ import { useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
@@ -73,6 +75,8 @@ const EMPTY_SCHEDULE_BINDINGS: readonly ScheduleBinding[] = Object.freeze([]);
 export type CreationPreview = {
   row: Session;
   message: import('@/lib/makerChatStore').ChatMessage;
+  /** Distinguishes local worktree checkout from ordinary task startup in the status footer. */
+  kind?: 'task' | 'worktree';
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
@@ -82,10 +86,26 @@ const shards = new Map<string, DeviceShard>();
 // A read only needs timing pushes that arrive before it settles.
 const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
 let mergedScheduleIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
+let unreadScheduleRows: ReadonlySet<string> = new Set();
+let failedScheduleRows: ReadonlySet<string> = new Set();
 function recomputeScheduleIndex(): void {
-  const next = new Map([...shards.values()].flatMap((shard) => [...(shard.scheduleIndex ?? [])]));
+  const next = new Map<string, AutomationScheduleSessionInfo>();
+  const nextUnreadRows = new Set<string>();
+  const nextFailedRows = new Set<string>();
+  for (const shard of shards.values()) {
+    for (const [id, info] of shard.scheduleIndex ?? []) {
+      next.set(id, info);
+      const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
+      if (info.hasUnreadRun) nextUnreadRows.add(row);
+      if (info.hasUnreadFailedRun) nextFailedRows.add(row);
+    }
+  }
   if (JSON.stringify([...next]) !== JSON.stringify([...mergedScheduleIndex]))
     mergedScheduleIndex = next;
+  if (nextUnreadRows.size !== unreadScheduleRows.size || [...nextUnreadRows].some(key => !unreadScheduleRows.has(key)))
+    unreadScheduleRows = nextUnreadRows;
+  if (nextFailedRows.size !== failedScheduleRows.size || [...nextFailedRows].some(key => !failedScheduleRows.has(key)))
+    failedScheduleRows = nextFailedRows;
 }
 function applyScheduleTimings(
   index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
@@ -458,6 +478,7 @@ export interface RemotePendingStatusToken {
 
 interface PendingStatusEntry {
   token: RemotePendingStatusToken;
+  archivedAt: string | null;
   /**
    * 写库成功那一刻两个状态桶的 snapshot epoch;null = 写库仍在途。
    * 只有 epoch 大于栅栏的列表(写库确认之后才发出的 sessions:list)落地,才算权威确认。
@@ -495,8 +516,12 @@ function withPendingStatus(session: Session, deviceId: string): Session {
   const { status } = entry.token;
   // 归档一并 unpin(与被控端写库、本机 sessionsStore 乐观补丁同口径)。
   const unpin = status === 'archived' && session.pinnedAt != null;
-  if (session.status === status && !unpin) return session;
-  return { ...session, status, ...(unpin ? { pinnedAt: null } : {}) };
+  const nextArchivedAt = status === 'archived'
+    ? (session.status === 'archived' && session.archivedAt ? session.archivedAt : entry.archivedAt)
+    : null;
+  const archiveChanged = (session.archivedAt ?? null) !== nextArchivedAt;
+  if (session.status === status && !unpin && !archiveChanged) return session;
+  return { ...session, status, ...(unpin ? { pinnedAt: null } : {}), archivedAt: nextArchivedAt };
 }
 
 /**
@@ -862,8 +887,8 @@ const actions = {
     }
     return true;
   },
-  getSessionScheduleInfo(sessionId: string): AutomationScheduleSessionInfo | undefined {
-    const deviceId = sessionDeviceIndex.get(sessionId);
+  getSessionScheduleInfo(sessionId: string, origin?: string | null): AutomationScheduleSessionInfo | undefined {
+    const deviceId = origin === undefined ? sessionDeviceIndex.get(sessionId) : origin;
     return deviceId ? shards.get(deviceId)?.scheduleIndex?.get(sessionId) : undefined;
   },
   /**
@@ -925,10 +950,12 @@ const actions = {
       existing &&
       existing.connectionStatus === connectionStatus &&
       existing.deviceName === deviceName &&
-      // Membership and order can disprove equality without encoding either list.
+      // Membership, order, and structural equality without allocating full JSON strings.
       existing.sessions.length === nextSessions.length &&
       existing.sessions.every((session, index) => session.id === nextSessions[index].id) &&
-      JSON.stringify(existing.sessions) === JSON.stringify(nextSessions)
+      existing.sessions.every((session, index) =>
+        areSessionsStructurallyEqual(session, nextSessions[index]),
+      )
     ) {
       if (!statusWasLoaded) {
         existing.loadedStatuses.add(status);
@@ -1090,7 +1117,19 @@ const actions = {
     }));
     recompute();
   },
-  applyPatch(deviceId: string, sessionId: string, patch: Record<string, unknown>): void {
+  applyPatch(deviceId: string, sessionId: string, rawPatch: Record<string, unknown>): void {
+    // 兼容旧版被控端可能广播数字型 updatedAt：统一转成 ISO 字符串，非法值不覆盖已有字段。
+    const patch = (() => {
+      if (!Object.prototype.hasOwnProperty.call(rawPatch, 'updatedAt')) return rawPatch;
+      if (typeof rawPatch.updatedAt === 'string') return rawPatch;
+      const next = { ...rawPatch };
+      if (typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)) {
+        next.updatedAt = new Date(rawPatch.updatedAt).toISOString();
+      } else {
+        delete next.updatedAt;
+      }
+      return next;
+    })();
     // Even an unknown row can be deleted/archived while its first GET is in flight.
     // Usage, reply timestamps and list presentation cannot change its route
     // or lifecycle. These activity-only pushes are
@@ -1402,13 +1441,18 @@ const actions = {
     status: RemoteSessionStatus,
   ): RemotePendingStatusToken {
     const token: RemotePendingStatusToken = { deviceId, sessionId, status };
-    pendingStatuses.set(sessionId, { token, fence: null, toleratedMismatch: false });
+    pendingStatuses.set(sessionId, {
+      token,
+      archivedAt: status === 'archived' ? new Date().toISOString() : null,
+      fence: null,
+      toleratedMismatch: false,
+    });
     recompute();
     return token;
   },
 
   /**
-   * 写库成功:用被控端返回的行(status / pinnedAt / updatedAt)就地落进分片,不等
+   * 写库成功:用被控端返回的行(status / pinnedAt / archivedAt / updatedAt)就地落进分片,不等
    * `sessions:patched` 回流;叠加层留到写库后的新列表确认为止。凭据已被取代 / 设备
    * 已移除时 no-op —— 旧写库的结果不能盖过更新的一次迁移,权威值交给 push 回流。
    */
@@ -1427,6 +1471,13 @@ const actions = {
       patch.pinnedAt = persisted.pinnedAt ?? null;
     } else if (token.status === 'archived') {
       patch.pinnedAt = null;
+    }
+    if (persisted && Object.prototype.hasOwnProperty.call(persisted, 'archivedAt')) {
+      entry.archivedAt = persisted.archivedAt ?? null;
+      patch.archivedAt = entry.archivedAt;
+    } else {
+      entry.archivedAt = null;
+      patch.archivedAt = null;
     }
     if (typeof persisted?.updatedAt === 'string') patch.updatedAt = persisted.updatedAt;
     actions.applyPatch(token.deviceId, token.sessionId, patch);
@@ -1734,11 +1785,13 @@ export function retryRemoteSessionBootstrap(deviceId: string): void {
   bootstrapRetryImpl?.(deviceId);
 }
 
-/** 组件内订阅:单个远端任务的当前标题(按 id 索引,不随其它任务变化而扫描列表)。 */
-export function useRemoteSessionTitle(sessionId: string | undefined): string | null {
-  return useSyncExternalStore(subscribe, () =>
-    sessionId ? actions.getSessionTitle(sessionId) : null,
-  );
+/** 组件内订阅:单个远端任务的当前标题(按 id 索引,不随其它任务变化而扫描列表)。传 deviceId 时仅在该设备持有该任务时返回。 */
+export function useRemoteSessionTitle(sessionId: string | undefined, deviceId?: string): string | null {
+  return useSyncExternalStore(subscribe, () => {
+    if (!sessionId) return null;
+    if (deviceId && actions.getSessionDeviceId(sessionId) !== deviceId) return null;
+    return actions.getSessionTitle(sessionId);
+  });
 }
 
 /** 组件内订阅:返回扁平远端会话快照(喂给 sidebar 合并点)。 */
@@ -1809,10 +1862,11 @@ export function isRemoteDeviceMarkedDisconnected(deviceId: string): boolean {
 
 export function useRemoteSessionScheduleInfo(
   sessionId: string,
+  deviceId?: string | null,
 ): AutomationScheduleSessionInfo | undefined {
   return useSyncExternalStore(
     subscribe,
-    () => actions.getSessionScheduleInfo(sessionId),
+    () => actions.getSessionScheduleInfo(sessionId, deviceId),
     () => undefined,
   );
 }
@@ -1823,6 +1877,14 @@ export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationSchedule
     () => mergedScheduleIndex,
     () => mergedScheduleIndex,
   );
+}
+
+export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, () => unreadScheduleRows, () => unreadScheduleRows);
+}
+
+export function useRemoteFailedScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, () => failedScheduleRows, () => failedScheduleRows);
 }
 
 export function useRemoteSessionScheduleBindings(

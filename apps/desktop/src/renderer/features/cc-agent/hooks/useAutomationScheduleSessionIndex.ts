@@ -123,14 +123,21 @@ function subscribePublishedIndex(listener: () => void): () => void {
   };
 }
 
+export function getPublishedAutomationScheduleSessionIndex(): ReadonlyMap<
+  string,
+  AutomationScheduleSessionInfo
+> {
+  return publishedIndex;
+}
+
 export function usePublishedAutomationScheduleSessionIndex(): ReadonlyMap<
   string,
   AutomationScheduleSessionInfo
 > {
   return useSyncExternalStore(
     subscribePublishedIndex,
-    () => publishedIndex,
-    () => publishedIndex,
+    getPublishedAutomationScheduleSessionIndex,
+    getPublishedAutomationScheduleSessionIndex,
   );
 }
 

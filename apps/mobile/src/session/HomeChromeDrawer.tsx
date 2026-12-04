@@ -11,7 +11,7 @@ import type { ViewInstance } from 'react-native';
  *   走透明 RN Modal(独立 Dialog 窗口),返回键由 onRequestClose 接管。
  * 新窗口里要自带 GestureHandlerRootView,左滑关闭才有效。动画遵循 reduce-motion。
  */
-import { Building2, LogOut, Monitor, Plug, Search, Settings, UsersRound } from 'lucide-react-native';
+import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
@@ -70,12 +70,14 @@ const DRAWER_MAX_WIDTH = 320;
 const DRAWER_WIDTH_RATIO = 0.82;
 
 export function HomeChromeDrawer({
+  accountAvatar,
   footer,
   closeInstant = false,
   onClose,
   onClosed,
   onOpenSearch,
   onOpenAccounts,
+  onOpenAutomations,
   onOpenDevices,
   onOpenPlugins,
   onOpenSettings,
@@ -85,6 +87,7 @@ export function HomeChromeDrawer({
   open,
   user,
 }: {
+  accountAvatar?: React.ReactNode;
   /** 去设置时为 true:抽屉留在原地被设置页盖住,自己不播关闭动画。 */
   closeInstant?: boolean;
   footer?: React.ReactNode;
@@ -92,6 +95,7 @@ export function HomeChromeDrawer({
   onClosed?(): void;
   onOpenSearch(): void;
   onOpenAccounts(): void;
+  onOpenAutomations?(): void;
   onOpenDevices(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
@@ -312,7 +316,7 @@ export function HomeChromeDrawer({
           }]}>
             <ScrollView contentContainerStyle={{ flexGrow: 1 }} showsVerticalScrollIndicator={false}>
             <View style={styles.accountRow} testID="home.chromeDrawer.account">
-              <MobileUserAvatar imageUrl={user?.avatar} name={accountName} />
+              {accountAvatar ?? <MobileUserAvatar imageUrl={user?.avatar} name={accountName} />}
               <View style={styles.accountTexts}>
                 <Text numberOfLines={1} style={styles.accountName}>{accountName}</Text>
                 {accountEmail && accountEmail !== accountName ? (
@@ -349,6 +353,19 @@ export function HomeChromeDrawer({
                 {t("devices.list.menu.search")}
               </Text>
             </Pressable>
+
+            {onOpenAutomations ? (
+              <Pressable
+                accessibilityLabel={t('automations.title')}
+                accessibilityRole="button"
+                onPress={onOpenAutomations}
+                style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]}
+                testID="home.chromeDrawer.automations"
+              >
+                <Timer color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                <Text numberOfLines={1} style={styles.menuLabel}>{t('automations.title')}</Text>
+              </Pressable>
+            ) : null}
 
             {onOpenPlugins ? <Pressable accessibilityRole="button" accessibilityLabel={t('plugins.title')}
               onPress={onOpenPlugins} style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]} testID="home.chromeDrawer.plugins">

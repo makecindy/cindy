@@ -29,6 +29,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import * as schema from '../schema';
+import { flattenSessionReadRow, projectSessionReadResult, selectOrdinarySessionListRows } from '../sessionQueries';
 import { describe, expect, it } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
@@ -122,6 +125,31 @@ function queryPlan(db: Database.Database, sql: string): string {
 const describeWithDb = canReplayMigrations ? describe : describe.skip;
 
 describeWithDb('sessions:list messageCount', () => {
+  // User decision (2026-11-27): page and ordinary tasks use the same list.
+  // DB tier. Two zero-message rows differ only in persisted page attribution.
+  it('projects page ownership in the native list and leaves existing plugin tasks unchanged', async () => {
+    const { db, cleanup } = createMigratedDb();
+    try {
+      db.prepare('INSERT INTO sessions(id,title,source,list_message_count,created_at,updated_at) VALUES(?,?,?,?,?,?)')
+        .run('page', 'Work', 'plugin-page', 0, 10, 10);
+      insertSession(db, 'old', 10);
+      db.prepare("UPDATE sessions SET source = 'plugin' WHERE id = ?").run('old');
+      db.prepare('INSERT INTO plugin_task_requests(id,plugin_id,operation,target_id,request_key,fingerprint,payload,created_at) VALUES(?,?,?,?,?,?,?,?)')
+        .run('page', 'plugin-a', 'createPage', '', 'page-1', 'hash',
+          JSON.stringify({ name: 'Provider A', viewId: 'editor', sourceKey: 'local' }), 10);
+      const rows = await selectOrdinarySessionListRows(drizzle(db, { schema }), { cap: 10, statusFilter: 'active', includePluginSession: true });
+      const projected = rows.map(row => projectSessionReadResult(flattenSessionReadRow(row)));
+      expect(projected).toEqual([
+        expect.objectContaining({ id: 'page', source: 'plugin-page',
+          pluginSession: { instanceId: 'plugin-a', name: 'Provider A' }, _count: { messages: 0 } }),
+        expect.objectContaining({ id: 'old', source: 'plugin', _count: { messages: 0 } }),
+      ]);
+      expect(projected[1]).not.toHaveProperty('pluginSession');
+    } finally {
+      cleanup();
+    }
+  });
+
   it('counts 0 for a session with no messages, and rejects the count(*) shape', () => {
     const { db, cleanup } = createMigratedDb();
     try {

@@ -1,4 +1,4 @@
-import { prNumberLabel } from '@cindy/maker-shared';
+import { PR_STATUS_REFRESH_INTERVAL_MS, prNumberLabel, shouldShowPrAttentionDot } from '@cindy/maker-shared';
 import {
   createContext,
   Fragment,
@@ -8,13 +8,12 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { AppState, StyleSheet, View, type StyleProp, type TextStyle } from 'react-native';
-import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
-import { iconSize, iconStroke, spacing } from '@/theme/tokens';
+import { iconSize, iconStroke, radius, spacing } from '@/theme/tokens';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import {
   buildHomeSessionInfoPieces,
@@ -145,7 +144,13 @@ function InfoMetaContent({
                 colors,
                 pr.status?.ok ? pr.status.conflicts : null,
               )}
+              dotColor={colors.statusAccent}
               label={`${prNumberLabel(pr.ref)}`}
+              showDot={shouldShowPrAttentionDot(
+                pr.status?.ok ? pr.status.status : null,
+                pr.status?.ok ? pr.status.unresolvedCount : null,
+                pr.status?.ok ? pr.status.checks?.failed : null,
+              )}
               testID={`home.sessionInfo.pr.${session.id}`}
               textStyle={textStyle}
             />
@@ -239,19 +244,33 @@ export function useHomeSessionPr(
 
 function PrPiece({
   color,
+  dotColor,
   label,
+  showDot,
   testID,
   textStyle,
 }: {
   color: ReturnType<typeof prStatusVisual>;
+  dotColor: string;
   label: string;
+  showDot: boolean;
   testID: string;
   textStyle: StyleProp<TextStyle>;
 }) {
   const { Icon } = color;
   return (
     <View style={styles.iconPiece} testID={testID}>
-      <Icon color={color.color} size={iconSize.xs} strokeWidth={iconStroke.thin} />
+      <View style={styles.prIconWrap}>
+        <Icon color={color.color} size={iconSize.xs} strokeWidth={iconStroke.thin} />
+        {showDot ? (
+          <View
+            accessible={false}
+            pointerEvents="none"
+            style={[styles.prAttentionDot, { backgroundColor: dotColor }]}
+            testID={`${testID}.dot`}
+          />
+        ) : null}
+      </View>
       <Text numberOfLines={1} style={[textStyle, styles.tabular]}>{label}</Text>
     </View>
   );
@@ -263,6 +282,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexShrink: 0,
     gap: spacing.xs,
+    paddingVertical: 2,
+  },
+  prAttentionDot: {
+    borderRadius: radius.pill,
+    height: 5,
+    position: 'absolute',
+    right: -1.5,
+    top: -1.5,
+    width: 5,
+  },
+  prIconWrap: {
+    position: 'relative',
   },
   row: {
     alignItems: 'center',

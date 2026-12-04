@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { setActiveCatalog } from '../active-catalog.js';
+import { captureCodexLocalAuthPolicy } from '../provider-route.js';
 import { createCodexSpawnConfig } from '../codexSpawnConfigCore.js';
 import { prepareCodexBrowserCompanion } from '../codex-browser-companion.js';
 import { prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
@@ -44,7 +45,10 @@ beforeEach(async () => { scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cind
 afterEach(async () => { await fs.rm(scratch, { recursive: true, force: true }); });
 const fixtureHome = () => path.join(scratch, 'codex-home');
 
-function fixture(bridge: import('../../mcp-integrations/codexHttpBridge.js').CodexHttpBridge | null = null) {
+function fixture(
+  bridge: import('../../mcp-integrations/codexHttpBridge.js').CodexHttpBridge | null = null,
+  hasCodexOAuthLogin: () => Promise<boolean> = async () => true,
+) {
   const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.local_slow.enabled': true }));
   const getCodexExtraSpawnConfig = vi.fn(async () => ({
     extraArgs: localMcpArgs, extraEnv: { LOCAL_MCP_TOKEN: 'fixture-only' },
@@ -57,7 +61,7 @@ function fixture(bridge: import('../../mcp-integrations/codexHttpBridge.js').Cod
     getCodexExtraSpawnConfig,
     broadcastCodexRuntimeRoute: vi.fn(async () => {}),
     readClaudeApiKey: () => null, isReplacedCindyGatewayKey: () => false,
-    hasCodexOAuthLogin: async () => true, listProviders: async () => [],
+    hasCodexOAuthLogin, listProviders: async () => [],
     getDesktopSelectableCatalog: () => ({ version: 'fixture', providers: [] }),
     resolveDesktopModelContextProviderId: vi.fn(), prepareRemote: vi.fn(),
     readSubagentOAuth: async () => ({ accessToken: 'fixture-only', accountId: 'fixture', canDispatch: () => true }),
@@ -120,6 +124,53 @@ describe('Codex spawn MCP ownership', () => {
     expect(result.codexBrowserUseAvailable).toBe(true);
     // The per-host preparation must not mutate the shared bridge snapshot.
     expect(localMcpArgs).not.toContain(browserArgs[1]);
+  });
+
+  // Startup perf regression: MCP bridge prep, browser companion prep, and OAuth login check
+  // are independent after input-rules preparation and must start concurrently, while keeping
+  // MCP bridge failure degradation intact. Unit tier, temp fixture dir.
+  it('runs MCP bridge, browser companion, and OAuth checks concurrently and tolerates MCP prep failure', async () => {
+    let releaseMcp!: () => void;
+    let releaseBrowser!: () => void;
+    let releaseOAuth!: () => void;
+    const started: string[] = [];
+    const hasOAuth = vi.fn(
+      () => new Promise<boolean>((resolve) => {
+        started.push('oauth');
+        releaseOAuth = () => resolve(true);
+      }),
+    );
+    const f = fixture(null, hasOAuth);
+    f.getCodexExtraSpawnConfig.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        started.push('mcp');
+        releaseMcp = () => reject(new Error('bridge unavailable'));
+      }),
+    );
+    vi.mocked(prepareCodexBrowserCompanion).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        started.push('browser');
+        releaseBrowser = () => resolve({
+          status: 'ready', extraArgs: browserArgs, version: 'fixture', startupTimeoutMs: 10_000,
+          browserClientPath: 'unused-browser-client',
+        });
+      }),
+    );
+
+    const pending = f.prepare([], {});
+    await vi.waitFor(() => expect(started.sort()).toEqual(['browser', 'mcp', 'oauth']));
+    releaseMcp();
+    releaseBrowser();
+    releaseOAuth();
+    const result = await pending;
+
+    expect(result.extraArgs).toEqual(expect.arrayContaining(browserArgs));
+    expect(result.extraArgs).not.toEqual(expect.arrayContaining(localMcpArgs));
+    expect(result.codexBrowserUseAvailable).toBe(true);
+    expect(desktopMakerLogger.error).toHaveBeenCalledWith(
+      'codex MCP bridge prep failed, continuing without lizi MCP',
+      { message: 'bridge unavailable' },
+    );
   });
 
   it('retires only the instances configured by that host on the shared bridge', async () => {
@@ -321,6 +372,21 @@ describe('Codex launch requires its local route', () => {
     const config = await f.prepare([], { credentialMode: 'gateway-key' });
     expect(config.codexProxyActive).toBe(true);
     expect(config.codexCustomProviderRoutes).toEqual(expect.arrayContaining([expect.objectContaining({ providerId: provider.id })]));
+  });
+
+  // #13314: the native fixture supplies routes directly. Check that a real local fork
+  // receives the same provider identity from Desktop's isolated control-plane proxy.
+  it('declares the custom Responses identity on the local fork host', async () => {
+    const f = routeFixture();
+    f.ready();
+    const { policy } = await captureCodexLocalAuthPolicy(provider.id, 'fixture-model');
+    const config = await f.prepare([], { hostPurpose: 'control-plane', localAuthPolicy: policy,
+      hostScopeKey: 'local-fork:fixture', credentialMode: 'gateway-key' });
+    try {
+      expect(config.codexCustomProviderRoutes).toContainEqual(expect.objectContaining({
+        providerId: provider.id, responseModels: expect.arrayContaining(['fixture-model']),
+      }));
+    } finally { await config.onHostRetired?.(); }
   });
 
   it('freezes only granted models for previous-model compaction on a shared connection', async () => {

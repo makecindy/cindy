@@ -5,6 +5,7 @@ import { Tip } from '@/components/ui/tooltip';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
+import { PluginAuthorUsageSection } from './PluginSharedUsage';
 import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import './plugin-detail-layout.css';
 
@@ -24,6 +25,7 @@ export interface PluginDetailHeroProps {
   version?: string | null;
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
+  showAuthorUsage?: boolean;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
   installationPending?: boolean;
@@ -35,6 +37,8 @@ export interface PluginDetailHeroProps {
   actions?: ReactNode;
   enableControl?: ReactNode;
   fallbackFacts?: { permissionCount?: number; toolCount?: number; source?: string };
+  /** Counts for plugins without a market item (team shared plugins); a market item's counts win. */
+  usage?: { downloadCount?: string; usageCount?: string };
 }
 
 export function PluginDetailHero({
@@ -45,6 +49,7 @@ export function PluginDetailHero({
   version,
   versionLabel = 'current',
   marketItem,
+  showAuthorUsage,
   origin,
   publisherKind,
   installationPending,
@@ -56,13 +61,14 @@ export function PluginDetailHero({
   actions,
   enableControl,
   fallbackFacts,
+  usage,
 }: PluginDetailHeroProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const sharedMarketItem = marketItem?.sourceType === 'server' && marketItem.scope !== 'personal' ? marketItem : undefined;
-  const downloadCount = sharedMarketItem?.downloadStatistics?.requestCount;
+  const downloadCount = sharedMarketItem?.downloadStatistics?.requestCount ?? (sharedMarketItem ? undefined : usage?.downloadCount);
   const weeklyUsage = sharedMarketItem?.usageStatistics?.usageCountLast7Days;
-  const usageCount = weeklyUsage ?? sharedMarketItem?.usageStatistics?.usageCount;
+  const usageCount = weeklyUsage ?? sharedMarketItem?.usageStatistics?.usageCount ?? (sharedMarketItem ? undefined : usage?.usageCount);
   const releaseDate = sharedMarketItem?.publishedAt ? new Date(sharedMarketItem.publishedAt) : null;
   const visibleAuthor = origin === 'public' && publisherKind !== 'official' ? null : author;
   const identityLabel = versionLabel === 'listed'
@@ -153,6 +159,7 @@ export function PluginDetailHero({
           })}
         </dl>
       ) : null}
+      {showAuthorUsage && sharedMarketItem ? <PluginAuthorUsageSection pluginId={sharedMarketItem.pluginId} /> : null}
     </div>
   );
 }

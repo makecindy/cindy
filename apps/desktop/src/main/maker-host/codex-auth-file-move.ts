@@ -65,7 +65,10 @@ export async function moveCodexAuthFile(source: string, destination: string): Pr
         ],
         {
           windowsHide: true,
-          timeout: 15_000,
+          // CI 46378930357 exhausted two identical 15s budgets. Keep the
+          // ordinary attempt short; give only the identity-verified retry a
+          // bounded cold-start allowance (75s maximum across both children).
+          timeout: attempt === 0 ? 15_000 : 60_000,
           maxBuffer: 4096,
           env: { ...process.env, CINDY_CODEX_MOVE_FROM: source, CINDY_CODEX_MOVE_TO: destination },
         },
@@ -97,7 +100,7 @@ export async function moveCodexAuthFile(source: string, destination: string): Pr
       };
       const timedOut =
         failure.killed === true && failure.signal === 'SIGTERM' && failure.code === null;
-      // A cold shell may consume its 15s budget before File.Move (CI #10588).
+      // A cold shell may consume its first 15s budget before File.Move (CI #10588).
       // After it has exited, retry once only with unchanged staging identity and a
       // verified absent destination. Unknown stat failures never authorize retry.
       // File.Move still arbitrates a destination created after these observations.

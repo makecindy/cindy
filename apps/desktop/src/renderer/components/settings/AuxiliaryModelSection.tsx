@@ -19,6 +19,7 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { Spinner } from '@/components/ui/spinner';
 import { CircleCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 import {
   AUTO_AUXILIARY_MODEL_CHAIN,
@@ -397,8 +398,10 @@ export function AuxiliaryModelSectionView({
                   key={slotKey}
                   title={t(definition.titleKey)}
                   hint={t(`settings.auxiliaryModels.${slotKey}.description`)}
+                  // 选择框最窄 200px，和说明挤不下时换到说明下面(MODEL_FIELD_MIN_WIDTH_CLASS)。
+                  wrap
                   trailing={
-                    <div className="w-[min(55%,320px)] min-w-0">
+                    <div className={cn('w-[min(55%,320px)]', MODEL_FIELD_MIN_WIDTH_CLASS)}>
                       {/* One-shot pins already carry the exact provider + agent route. The
                           provider-first picker exposes every routable supplier without
                           surfacing Harness or a thinking-depth control. */}

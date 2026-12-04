@@ -1,3 +1,4 @@
+import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
@@ -60,7 +61,7 @@ export interface DurableOutboxRecord {
   historyConfirmed?: boolean;
   /** A legacy peer could not confirm this send. Only a read may release it. */
   historyConfirmation?: OutboxHistoryConfirmation;
-  /** Failed awaits a Retry tap; queued may retry once; sending is an uncertain retry. */
+  /** Failed awaits a Retry tap; queued must verify absence before one retry; sending is an uncertain retry. */
   retryAfterConfirmedMiss?: true;
   error?: string;
   cancelRequested?: boolean;
@@ -74,6 +75,10 @@ export interface DurableOutboxRecord {
   failedUploadSlot?: number;
   creation?: {
     draft: NewSessionDraft;
+    /** Explicit first-send intent, saved after the form accepted this plain dialogue. */
+    needsHostCreation?: true;
+    /** Host task creation was confirmed by outbox recovery before the first input was prepared. */
+    hostCreated?: true;
     originalWorkingDir?: string;
     cancelled?: true;
     /** Creation was handed back to the editor; restore its entry after restart. */
@@ -103,8 +108,40 @@ export function isDurableOutboxSettled(record: DurableOutboxRecord): boolean {
 export function isDurableCreationDraft(record: DurableOutboxRecord): boolean {
   return record.suspended === true && record.state === 'failed'
     && !!(record.creation?.editReady || record.creation?.cancelled)
+    && !record.creation?.hostCreated
     && !record.prepared && !record.template && !record.enqueueStarted && record.sendAtMs === undefined
     && !record.cancelRequested && !isDurableOutboxSettled(record);
+}
+
+/** True while a creation record still owns an unconfirmed host task, including after a failed create attempt. */
+export function hasUncreatedHostSession(record: DurableOutboxRecord): boolean {
+  return !!record.creation && !record.creation.hostCreated
+    && !record.prepared && !record.template
+    && !isDurableOutboxSettled(record);
+}
+
+function isUnconfirmedOrdinaryCreation(record: DurableOutboxRecord): boolean {
+  const creation = record.creation;
+  return !!creation && hasUncreatedHostSession(record) && isDurableOutboxUnsent(record)
+    && !record.suspended && !record.cancelRequested && record.sendAtMs === undefined
+    && !record.chat && !record.resourceRef && !creation.cancelled && !creation.editReady
+    && creation.originalWorkingDir === undefined && typeof creation.draft?.workingDir === 'string'
+    && !managedWorktreeBaseRepo(creation.draft.workingDir);
+}
+
+/** Explicit dialogue submissions have their own host recreation path. */
+export function isInterruptedCreationDraft(record: DurableOutboxRecord): boolean {
+  return record.state === 'queued' && !record.creation?.needsHostCreation && isUnconfirmedOrdinaryCreation(record);
+}
+
+/** Older versions left pre-send failures in the outbox until their task row was opened. */
+export function isUnclaimedFailedCreation(record: DurableOutboxRecord): boolean {
+  return record.state === 'failed' && isUnconfirmedOrdinaryCreation(record);
+}
+
+/** True while a submitted dialogue creation record still has no confirmed host task (queued or failed). */
+export function isPendingHostDialogueCreation(record: DurableOutboxRecord): boolean {
+  return record.creation?.needsHostCreation === true && hasUncreatedHostSession(record);
 }
 
 /**
@@ -122,6 +159,17 @@ export function isDurableOutboxHandedOff(record: Pick<DurableOutboxRecord, 'stat
 export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
   return record.enqueueStarted === false || (record.enqueueStarted === undefined
     && !record.prepared && record.sendAtMs === undefined);
+}
+
+export function needsHostCreation(record: DurableOutboxRecord): boolean {
+  const creation = record.creation;
+  return creation?.needsHostCreation === true && !creation.hostCreated && creation.draft?.workspaceKind === 'dialogue'
+    && !creation.draft.pluginEngine && !creation.draft.agentDeviceId && !creation.originalWorkingDir
+    && !record.chat && !record.resourceRef && !record.uploads.length && !record.item.attachmentSlots.length
+    && record.state === 'queued'
+    && !record.suspended && !record.creation!.cancelled && !record.creation!.editReady
+    && !record.cancelRequested && !record.template && !record.prepared
+    && !isDurableOutboxSettled(record) && isDurableOutboxUnsent(record);
 }
 
 export const DURABLE_OUTBOX_PREFIX = "cindy.mobile.outbox.v1.";
@@ -189,11 +237,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       // The disk write is already committed, even if logout raced its completion.
       // Report success to the old caller so it does not delete files now owned by that ledger.
       if (record.accountId !== accountId || epoch !== generation) return next;
-      records = next
-        ? [...records.filter((r) => keyFor(r) !== keyFor(record)), next].sort(
-            (a, b) => a.createdAt - b.createdAt,
-          )
-        : records.filter((r) => keyFor(r) !== keyFor(record));
+      if (!next) records = records.filter(r => r !== current);
+      else if (adding) records = [...records, next].sort((a, b) => a.createdAt - b.createdAt);
+      // Keep FIFO for messages queued in the same millisecond across send/retry writes.
+      else {
+        const updated = records.map(r => r === current ? next : r);
+        records = next.createdAt === current?.createdAt ? updated : updated.sort((a, b) => a.createdAt - b.createdAt);
+      }
       emit();
       return next;
     });
@@ -291,6 +341,14 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         deviceId: record.deviceId,
       }, false, expectedRecords) as Promise<DurableOutboxRecord>,
     remove: (record: DurableOutboxRecord) => mutate(record, null),
+    async discardUnconfirmed(record: DurableOutboxRecord): Promise<void> {
+      if (record.historyConfirmation !== 'unconfirmed') return;
+      // Release the local FIFO without cancelling the remote write or cleaning
+      // uploads that a received message may already reference.
+      await store.update(record, { state: 'host-owned', cleanupOutcome: 'accepted',
+        historyConfirmation: undefined, retryAfterConfirmedMiss: undefined,
+        cancelRequested: undefined, error: undefined });
+    },
     editCreationDraft: (record: DurableOutboxRecord, edit: (current: DurableOutboxRecord) => DurableOutboxRecord | null) =>
       mutate(record, edit),
     ready: (): Promise<void> => store.activate(accountId),
@@ -298,7 +356,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   return store;
 }
 
-function isLoadableOutboxRecord(
+export function isLoadableOutboxRecord(
   record: unknown,
   owner: string,
   key: string,
@@ -306,10 +364,10 @@ function isLoadableOutboxRecord(
   if (!record || typeof record !== 'object') return false;
   const row = record as DurableOutboxRecord;
   return row.version === 1
-    && row.accountId === owner
+    && typeof row.accountId === 'string' && row.accountId === owner
     && (row.chat === undefined ? !!row.deviceId : validChatDestination(row))
     && !!row.item?.sessionId
-    && !!row.item.clientId
+    && typeof row.item.clientId === 'string' && !!row.item.clientId
     && (row.resourceRef === undefined || (row.resourceRef !== null
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind

@@ -254,6 +254,37 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest({ ...base, subscribe: { hooks: ['will-user-message'] } }).ok).toBe(false);
   });
 
+  // `subscribe.defaultOn` opts a pure optimisation plugin into applying to every task. It is accepted
+  // only with optimisation-only controls, so a provider can never become a default through it
+  // (plugin-security-and-authoring.md §5, protocol contract, unit).
+  it('accepts defaultOn only with optimisation-only runtime controls and keeps it in the manifest', () => {
+    const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
+    const hooks = ['will-model-request', 'did-tool-result'];
+    expect(validateGhostManifest({ ...base, subscribe: { hooks, defaultOn: true } }))
+      .toMatchObject({ ok: true, manifest: { subscribe: { hooks, defaultOn: true } } });
+    for (const subscribe of [
+      { hooks, defaultOn: false }, { hooks, defaultOn: 'true' }, { defaultOn: true },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) expect(validateGhostManifest({ ...base, subscribe }).ok).toBe(false);
+    // Declared on a Host that did not know it: still installs, and is not a default there.
+    expect(validateGhostManifest({ ...base, subscribe: { hooks } })).toMatchObject({ ok: true, manifest: { subscribe: { hooks } } });
+    // Historical records from such a Host stay loadable; only the default-on capability is dropped.
+    for (const subscribe of [
+      { hooks, defaultOn: false }, { hooks, defaultOn: 'true' },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) {
+      const stored = validateStoredGhostManifest({ ...base, subscribe });
+      expect(stored.ok).toBe(true);
+      if (stored.ok) expect(stored.manifest.subscribe?.defaultOn).toBeUndefined();
+    }
+    const legacy = { ...base, subscribe: { defaultOn: false } };
+    const stored = validateStoredGhostManifest(legacy);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.manifest.subscribe).toBeUndefined();
+    expect(validateStoredGhostManifest({ ...base, subscribe: {} }).ok).toBe(false);
+    expect(validateGhostManifest(legacy).ok).toBe(false);
+  });
+
   it.each([2, 3])('preserves the optional Host task card visibility flag in schema v%s', (schemaVersion) => {
     const base = {
       ...validManifest,
@@ -2411,6 +2442,32 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
+  // Unit: the manifest validator must accept an explicitly declared origin without
+  // granting another protocol, host or port. Existing domain-only tests did not
+  // cover the loopback HTTP/WS grant that was rejected by hostname-only matching.
+  it.each([
+    { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
+    { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },
+    { hosts: ['wss://stream.example.com'], connectDomains: ['wss://stream.example.com', 'wss://stream.example.com:443', 'wss://STREAM.example.com/'], allowed: true },
+    { hosts: ['http://[::1]:8080'], connectDomains: ['http://[::1]:8080'], allowed: true },
+    { hosts: ['api.example.com'], connectDomains: ['https://api.example.com'], allowed: true },
+    { hosts: ['*.example.com'], connectDomains: ['https://a.example.com'], allowed: true },
+    { hosts: ['api.example.com'], connectDomains: ['wss://api.example.com:9999'], allowed: true },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48732'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['http://127.0.0.1:48731'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:*'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://localhost:48731'], allowed: false },
+    { hosts: ['http://[::1]:8080'], connectDomains: ['http://[::1]:8081'], allowed: false },
+    { hosts: ['wss://stream.example.com'], connectDomains: ['wss://stream.example.com:*'], allowed: false },
+    { hosts: ['https://api.example.com'], connectDomains: ['https://*.example.com'], allowed: false },
+  ])('matches CSP origins against network.hosts (%j)', ({ hosts, connectDomains, resourceDomains, allowed }) => {
+    const resource = { ...base.mcpApps.ui.resources[0], csp: { connectDomains, resourceDomains } };
+    const raw = { ...base, network: { hosts }, mcpApps: { ui: { ...base.mcpApps.ui, resources: [resource] } } };
+    const result = validateGhostManifest(raw);
+    expect(result.ok).toBe(allowed);
+    if (result.ok) expect(getPluginToolUi(result.manifest)?.resources).toEqual([resource]);
+    else expect(result.reason).toContain('页面域名必须在 network.hosts 内');
+  });
   // #11918, unit: a new declaration must be valid at install, while historical
   // snapshots keep their original approval data and all valid page declarations.
   it.each(['240', NaN, Infinity, -Infinity, {}, null])('rejects an invalid initialHeight %s only for a new package', initialHeight => {
@@ -2449,6 +2506,23 @@ describe('interactive page declarations', () => {
       contributions: [{ id: 'open', title: 'Open workspace', position: 'composer.toolbar', view: 'workspace' }],
     } };
     expect(validateGhostManifest({ ...base, mcpApps })).toMatchObject({ ok: true, manifest: { mcpApps } });
+  });
+  // Review P1, unit: authoring validates the opt-in while installed manifests
+  // and their existing authority can retain older unknown metadata.
+  it('validates task-only document readiness without changing approval subjects', () => {
+    const page = { id: 'page', title: 'Page', resourceUri: 'ui://planner', scope: 'task' as const };
+    const view = { ...page, readyWhen: 'document-load' as const };
+    const manifestWith = (declaration: unknown) => ({ ...base,
+      mcpApps: { ...base.mcpApps, host: { views: [declaration] } } });
+    expect(validateGhostManifest(manifestWith(view))).toMatchObject({
+      ok: true, manifest: { mcpApps: { host: { views: [view] } } },
+    });
+    expect(hostUiApprovalSubjects({ views: [view] })).toEqual(hostUiApprovalSubjects({ views: [page] }));
+    expect(validateGhostManifest(manifestWith({ ...view, scope: 'global' })).ok).toBe(false);
+    const legacy = manifestWith({ ...page, readyWhen: 'vendor-value' });
+    expect(validateGhostManifest(legacy).ok).toBe(false);
+    expect(validateStoredGhostManifest(legacy)).toMatchObject({ ok: true });
+    expect(hostUiApprovalSubjects(getPluginHostUi(legacy)!)).toEqual(hostUiApprovalSubjects({ views: [page] }));
   });
   it('includes a declared message menu action in explicit host approval', () => {
     const host = { contributions: [{ id: 'help-menu', title: 'Help', position: 'message.menu', tool: 'help' }] };

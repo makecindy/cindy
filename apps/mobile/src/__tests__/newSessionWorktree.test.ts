@@ -33,6 +33,7 @@ import {
   worktreeSourceBranchFromPreference,
   worktreeSourceBranchForTarget,
   settleWorktreeEligibilityForDisplay,
+  settleWorktreeSourceBranchForDisplay,
   type NewSessionWorktreeEligibility,
   type NewSessionWorktreeSettledEligibility,
 } from '@/session/newSessionWorktree';
@@ -555,6 +556,116 @@ describe('shouldShowWorktreeToggle / caption key', () => {
     expect(settleWorktreeEligibilityForDisplay({ status: 'detect-failed' }, target, settled)).toBe(settled);
     expect(settleWorktreeEligibilityForDisplay({ status: 'probing' }, { deviceId: 'd1', workingDir: '/other' }, settled)).toBeNull();
     expect(settleWorktreeEligibilityForDisplay({ status: 'probing' }, { deviceId: 'd2', workingDir: '/repo' }, settled)).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：settleWorktreeSourceBranchForDisplay 决定新建页分支胶囊展示文案，避免重探或重拉分支偏好时
+  //   先后跳成 HEAD 与主仓检出分支再跳回偏好分支。
+  // - Bug／规则依据：2026-11-29 手机新建页分支胶囊来回跳动。
+  // - 现有覆盖缺口：既有测试仅保护开关行显隐（settleWorktreeEligibilityForDisplay），未覆盖分支文案在 probing 与 GET 在途期的稳定展示。
+  // - 最小失败输入：已定论偏好分支 main 的仓库重连重探（probing → eligible 但 GET 未返回、临时回退 checkout 分支）。
+  // - tier：unit（纯函数，零 I/O）。
+  it('settleWorktreeSourceBranchForDisplay:重探与偏好重拉期间保留同目标定论分支，切目标或确认不合格不泄漏', () => {
+    const target = { deviceId: 'd1', workingDir: '/repo' };
+    const settled = settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'main',
+      preferenceReady: true,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: true,
+      previous: null,
+    });
+    expect(settled).toEqual({ target, sourceBranch: 'main' });
+
+    // 重连重探（probing / recovering）时不会闪成 HEAD。
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'probing' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBe(settled);
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'recovering' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBe(settled);
+
+    // detectCwd 已返回但分支偏好被清空重拉（GET 在途）时，不闪成主仓检出分支 feat/checkout。
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'feat/checkout',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBe(settled);
+
+    // GET 返回权威结果（或用户主动选择）后立刻收敛到新分支。
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'release',
+      preferenceReady: true,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: true,
+      previous: settled,
+    })).toEqual({ target, sourceBranch: 'release' });
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'eligible', baseRepo: '/repo', sourceBranch: 'feat/checkout' },
+      sourceBranch: 'hotfix',
+      preferenceReady: false,
+      preferenceSaving: true,
+      hasExplicitSelection: true,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toEqual({ target, sourceBranch: 'hotfix' });
+
+    // 切目录、切设备或确认不合格/不支持时不沿用上一仓库分支。
+    expect(settleWorktreeSourceBranchForDisplay({
+      target: { deviceId: 'd1', workingDir: '/other' },
+      eligibility: { status: 'probing' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBeNull();
+    expect(settleWorktreeSourceBranchForDisplay({
+      target: { deviceId: 'd2', workingDir: '/repo' },
+      eligibility: { status: 'probing' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBeNull();
+    expect(settleWorktreeSourceBranchForDisplay({
+      target,
+      eligibility: { status: 'ineligible', reason: 'notGitRepo' },
+      sourceBranch: 'HEAD',
+      preferenceReady: false,
+      preferenceSaving: false,
+      hasExplicitSelection: false,
+      hasValidPreferenceSnapshot: false,
+      previous: settled,
+    })).toBeNull();
   });
 
   it('caption key 覆盖探测中 / 三种不合格原因 / 探测失败;eligible 无 caption', () => {

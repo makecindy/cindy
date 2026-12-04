@@ -23,6 +23,7 @@ import { OwnRelayCrossAccountNotice } from './OwnRelayCrossAccountNotice';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
 import { filterVisibleSharedTasks } from './sharedTaskVisibility';
+import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
 import { notifySharedTaskMembershipChanged } from './useSharedTaskTasks';
 
 type Tab = 'join' | 'joined' | 'owned';
@@ -49,6 +50,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { dataOwnerId, isAuthenticated, user } = useAuth();
+  const devices = useDeviceLinkDeviceList();
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
   const invitationOwner = useRef(getDataOwnerGeneration());
   const autoAttempted = useRef<string | null>(null);
   const ownerGeneration = getDataOwnerGeneration().generation;
@@ -75,36 +79,58 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const targetEpoch = useRef(0);
   const detailRequest = useRef<{ target: Target; epoch: number; sequence: number } | null>(null);
   const pending = useRef(false);
-  const lists = useRef({ owned: { sequence: 0, loading: false }, joined: { sequence: 0, loading: false } });
+  const lists = useRef({
+    owned: { sequence: 0, loading: false, pendingBypass: false },
+    joined: { sequence: 0, loading: false, pendingBypass: false },
+  });
   const codeInput = useRef<HTMLTextAreaElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const confirmationOrigin = useRef<Origin>(null);
   const detailOrigin = useRef<Origin>(null);
 
-  const loadList = useCallback(async (kind: 'owned' | 'joined') => {
+  const loadList = useCallback(async (kind: 'owned' | 'joined', bypassRemoteDisabledCooldown = false) => {
     const slot = lists.current[kind];
-    if (slot.loading) return;
+    if (slot.loading) {
+      if (bypassRemoteDisabledCooldown) slot.pendingBypass = true;
+      return;
+    }
     slot.loading = true;
+    slot.pendingBypass = false;
     const sequence = ++slot.sequence;
     const captured = epoch.current;
     const owner = getDataOwnerGeneration();
     const current = () => captured === epoch.current && sequence === slot.sequence && isDataOwnerGenerationCurrent(owner);
+    let rerunBypass = false;
     try {
       const items = await window.electronAPI.sharedTask.account({ action: kind === 'owned' ? 'owned' : 'list' });
       if (!Array.isArray(items)) throw new Error('Invalid shared task list');
       if (!current()) return;
-      const visible = await filterVisibleSharedTasks(items as SharedTaskOwnedItem[], current);
+      const visible = await filterVisibleSharedTasks(items as SharedTaskOwnedItem[], current, {
+        bypassRemoteDisabledCooldown,
+        devices: devicesRef.current,
+      });
       if (!current()) return;
       if (kind === 'owned') setOwned(visible);
       else setJoined(visible);
       setListErrors(previous => ({ ...previous, [kind]: false }));
     } catch {
       if (current()) setListErrors(previous => ({ ...previous, [kind]: true }));
-    } finally { if (sequence === slot.sequence) slot.loading = false; }
+    } finally {
+      if (sequence === slot.sequence) {
+        slot.loading = false;
+        rerunBypass = slot.pendingBypass && current();
+        slot.pendingBypass = false;
+      }
+    }
+    if (rerunBypass) void loadList(kind, true);
   }, []);
   const invalidateLists = () => {
-    for (const slot of Object.values(lists.current)) { slot.sequence++; slot.loading = false; }
+    for (const slot of Object.values(lists.current)) {
+      slot.sequence++;
+      slot.loading = false;
+      slot.pendingBypass = false;
+    }
   };
   const loadDetail = useCallback(async (item: Target, connect = false) => {
     const captured = epoch.current;
@@ -141,7 +167,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     setInvitation(isDataOwnerGenerationCurrent(invitationOwner.current) ? initialInvitation ?? '' : '');
     setErrors({}); setSuccess(null); setConfirm(null);
     pending.current = false; setBusy(false);
-    if (open && isAuthenticated) { void loadList('owned'); void loadList('joined'); }
+    if (open && isAuthenticated) { void loadList('owned', true); void loadList('joined', true); }
     return () => { epoch.current++; targetEpoch.current++; invalidateLists(); };
   }, [open, dataOwnerId, ownerGeneration, isAuthenticated, initialTarget, initialInvitation, loadList, embedded]);
   useEffect(() => {
@@ -177,7 +203,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (embedded && next === 'join') { setManualOpen(true); setInvitation(''); setErrors({}); return; }
     setManualOpen(false);
     setTarget(null); setSuccess(null); setTab(next);
-    if (next !== 'join') void loadList(next);
+    if (next !== 'join') void loadList(next, true);
   };
   const ask = (next: Confirmation) => {
     confirmationOrigin.current = { element: document.activeElement as HTMLElement, scroll: panel.current?.scrollTop ?? 0 };
@@ -196,7 +222,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const back = () => {
     if (pending.current) return;
     setTarget(null); setTab(target?.guestId ? 'joined' : 'owned');
-    void loadList(target?.guestId ? 'joined' : 'owned');
+    void loadList(target?.guestId ? 'joined' : 'owned', true);
     restore(detailOrigin.current);
   };
   const manage = (item: SharedTaskOwnedItem) => {
@@ -258,7 +284,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
         if (!current()) return;
         const joinedDetail = await window.electronAPI.sharedTask.account({ action: 'get', sharedTaskId: result.sharedTaskId }) as SharedTaskDetail;
         if (!current()) return;
-        const visible = await filterVisibleSharedTasks([joinedDetail], current);
+        const visible = await filterVisibleSharedTasks([joinedDetail], current, {
+          bypassRemoteDisabledCooldown: true,
+        });
         if (!current()) return;
         if (!visible.length) { toast.error(t('sharedTask.invitationUnavailable')); return; }
         setInvitation(''); setSuccess({ sharedTaskId: result.sharedTaskId, title: joinedDetail.title });

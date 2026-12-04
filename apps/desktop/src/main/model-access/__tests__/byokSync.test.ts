@@ -60,25 +60,49 @@ function deferred<T>() {
 }
 
 describe('enterprise BYOK sync', () => {
-  // Unit: a v1-only server rejects the new read with HTTP 400; credentials still
-  // match the v1 projection, including when the cached/current catalog was v2.
-  it('falls back once on HTTP 400 and removes artwork when the v1 directory wins', async () => {
+  // 测试价值
+  // - 生产入口与可观察结果：createByokSync().sync() 发出的目录请求路径与发布的供应商目录。
+  // - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md（旧服务端对 v3 / v2
+  //   回 400 时依次回退；稳态每次刷新只发一次目录请求）与 server-channel-review.md。
+  // - 现有覆盖缺口：此前只有 v2 → v1 一级回退，且每次刷新都重新探测 v2。
+  // - 最小失败输入：v3、v2 均回 400 的 v1 服务端，连续刷新两次。
+  // - tier：unit（注入 fetch，进程内）。
+  it('steps down v3 → v2 → v1 on HTTP 400, drops v3-only fields and keeps the accepted version', async () => {
     const h = setup();
     const icon = '<svg/>';
-    const v2 = { ...directory(), schemaVersion: 2, providers: [{ ...provider(), icon }] };
-    h.fetch.mockResolvedValueOnce(v2).mockResolvedValueOnce(credentials());
+    const upstreamAccess = { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/22' };
+    const v3 = { ...directory([], '3'), schemaVersion: 3, providers: [{ ...provider(), icon, upstreamAccess }] };
+    h.fetch.mockResolvedValueOnce(v3).mockResolvedValueOnce(credentials());
     await h.sync.sync();
-    expect(h.active()[0]?.provider.icon).toBe(icon);
-    h.fetch.mockClear().mockRejectedValueOnce(new ServerApiError('INVALID_PARAMS', 400, 'unknown schema'))
+    expect(h.fetch.mock.calls[0]?.[0]).toBe('/api/model-access/byok/providers?schemaVersion=3');
+    expect(h.active()[0]?.provider).toMatchObject({ icon, upstreamAccess });
+    const oldSchema = () => new ServerApiError('INVALID_PARAMS', 400, 'unknown schema');
+    h.fetch.mockClear().mockRejectedValueOnce(oldSchema()).mockRejectedValueOnce(oldSchema())
       .mockResolvedValueOnce(directory()).mockResolvedValueOnce(credentials());
     await h.sync.sync();
     expect(h.fetch.mock.calls.map(([path]) => path)).toEqual([
+      '/api/model-access/byok/providers?schemaVersion=3',
       '/api/model-access/byok/providers?schemaVersion=2',
       '/api/model-access/byok/providers?schemaVersion=1',
       '/api/model-access/byok/credentials?schemaVersion=1',
     ]);
     expect(h.active()[0]?.provider).toMatchObject({ id: 'byok-a' });
     expect(h.active()[0]?.provider).not.toHaveProperty('icon');
+    expect(h.active()[0]?.provider).not.toHaveProperty('upstreamAccess');
+    // Steady state: the accepted version is reused instead of re-probing newer ones.
+    h.fetch.mockClear().mockResolvedValueOnce(directory()).mockResolvedValueOnce(credentials());
+    await h.sync.sync();
+    expect(h.fetch.mock.calls.map(([path]) => path)).toEqual([
+      '/api/model-access/byok/providers?schemaVersion=1',
+      '/api/model-access/byok/credentials?schemaVersion=1',
+    ]);
+    // Another owner may reach a newer server and probes from v3 again.
+    h.sync.setOwner({ scope: 'membership-b:cn:2', organizationId: 'org-a' });
+    h.fetch.mockClear().mockResolvedValueOnce(directory([], '2'));
+    await h.sync.sync();
+    expect(h.fetch.mock.calls.map(([path]) => path)).toEqual([
+      '/api/model-access/byok/providers?schemaVersion=3',
+    ]);
   });
 
   it('keeps its existing error handling for other HTTP statuses', async () => {

@@ -21,7 +21,7 @@ import type { SharingState } from '@cindy/device-link-sharing/repositories';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { AppError as SharingError } from '@cindy/device-link-sharing/errors';
 import { createPrivateSharing } from './privateSharing.js';
-import { createAgentNetSharing, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
+import { createAgentNetSharing, MAX_DIRECTORY_DELEGATION_REQUESTS, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
 import { DatagramSendQueue } from './datagramQueue.js';
 import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER, type DirectMediaRequest } from '@cindy/agent-net-protocol';
 import { createLocalMediaStorage, DIRECT_GRANT_MAX_MS, guardMediaStorage, RelayMediaStorageError, RelayMediaStorageUnavailableError, type RelayMediaStorage } from './mediaStorage.js';
@@ -32,6 +32,9 @@ import { UDP_RELAY_FEATURE, UDP_RELAY_HEADER, UDP_RELAY_KEY_BYTES, UDP_RELAY_MAX
 import type { TLSSocket } from 'node:tls';
 import { agentNetInvitationAsset } from '@cindy/device-link-sharing/pages';
 import { clientAddressOf, plainAddress, trustedProxies } from './clientAddress.js';
+
+export const MAX_GRANTS_PER_NETWORK = 4096;
+export const MAX_ACTIVE_GRANTS_PER_HOST = 512;
 
 export class AgentNetError extends Error {
   /** `retryAfter`: seconds, sent as Retry-After so clients wait out a rate-limit window instead of retrying into it. */
@@ -85,7 +88,7 @@ export interface RelayHandle {
   close(): Promise<void>;
 }
 interface Principal { networkId: string; deviceId: string; certificate?: DeviceCertificate; delegation?: Delegation; }
-interface Session { principal: Principal; ws: WebSocket; lastPong: number; remoteControlEnabled: boolean; capabilities: string[];
+interface Session { principal: Principal; ws: WebSocket; lastPong: number; remoteControlEnabled: boolean; remoteDesktopEnabled?: boolean; capabilities: string[];
   metadata?: DeviceMetadata; metadataWritten?: boolean;
   /** Datagrams forwarded to this device; a queue that stops moving drops new ones (see datagramQueue.ts). */
   datagrams: DatagramSendQueue;
@@ -488,7 +491,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         ...d.metadata, ...session?.metadata, lastSeenAt: session ? now() : d.lastSeenAt,
         busy: !!session && !!session.metadata?.busy,
         notificationKey: n.pushTokens[d.certificate.deviceId]?.notificationKey,
-        remoteControlEnabled: session?.remoteControlEnabled ?? false, capabilities: session?.capabilities ?? [] };
+        remoteControlEnabled: session?.remoteControlEnabled ?? false,
+        ...(session && active(session.principal) && typeof session.remoteDesktopEnabled === 'boolean'
+          ? { remoteDesktopEnabled: session.remoteDesktopEnabled }
+          : {}),
+        capabilities: session?.capabilities ?? [] };
     });
   }
   function announce(networkId: string): void {
@@ -706,7 +713,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const privateSharing = mode === 'self-hosted' && store instanceof Store ? createPrivateSharing(sharingHost, store.sharingStorage('privateSharing')) : undefined;
   const sharing = !privateSharing ? accountSharing : {
     authorized: (d: Delegation) => privateSharing.ownsResource(d.kind, d.resourceId) ? !!d.scope && privateSharing.authorized(d) : accountSharing?.authorized(d) ?? true,
-    requestsFor: (network: string, device: string) => [...privateSharing.requestsFor(network, device), ...(accountSharing?.requestsFor(network, device) ?? [])],
+    requestsFor: (network: string, device: string) => [...privateSharing.requestsFor(network, device), ...(accountSharing?.requestsFor(network, device) ?? [])].slice(0, MAX_DIRECTORY_DELEGATION_REQUESTS),
   };
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -1065,8 +1072,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           }
           previous.delegation = d; return;
         }
-        if (Object.keys(current.grants).length >= 4096) return fail(429, 'GRANT_LIMIT');
-        if (Object.values(current.grants).filter((g) => g.revokedAt === null && g.delegation.hostDeviceId === principal.deviceId).length >= 128) return fail(429, 'GRANT_LIMIT');
+        if (Object.keys(current.grants).length >= MAX_GRANTS_PER_NETWORK) return fail(429, 'GRANT_LIMIT');
+        if (Object.values(current.grants).filter((g) => g.revokedAt === null && g.delegation.hostDeviceId === principal.deviceId).length >= MAX_ACTIVE_GRANTS_PER_HOST) return fail(429, 'GRANT_LIMIT');
         current.grants[d.id] = { delegation: d, revokedAt: null };
       });
       announce(n.id);
@@ -1355,7 +1362,9 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                 || (control.app !== undefined && (typeof control.app !== 'string' || control.app.length > 64 || !ID_PATTERN.test(control.app)))
                 || (control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64))
                 || (control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64))
-                || (control.busy !== undefined && typeof control.busy !== 'boolean')) throw new Error('invalid');
+                || (control.busy !== undefined && typeof control.busy !== 'boolean')
+                || (control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean')) throw new Error('invalid');
+              if (typeof control.remoteDesktopEnabled === 'boolean') session.remoteDesktopEnabled = control.remoteDesktopEnabled;
               // Additive V2 metadata preserves offline device management. An old
               // client can omit it without erasing the last known platform.
               const metadata = { ...(typeof control.platform === 'string' ? { platform: control.platform } : {}),

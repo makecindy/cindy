@@ -40,7 +40,7 @@ export function TeammateProcessLink({ title, onPress }: { title: string; onPress
 }
 
 /** One turn, one guide. Public notes remain selectable; only the header owns a gesture. */
-export function TeammateProcess({ id, title, titleContent, titleAccessory, running = false, children, secondary = false, statusIcon, railFooter = false }: {
+export function TeammateProcess({ id, title, titleContent, titleAccessory, running = false, children, secondary = false, compact = false, statusIcon, railFooter = false, autoExpand = true, expandable = true }: {
   id: string;
   title: string;
   titleContent?: ReactNode;
@@ -48,8 +48,14 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
   titleAccessory?: ReactNode;
   running?: boolean;
   secondary?: boolean;
+  /** 群聊消息内嵌时收紧上下空白，同时用 hitSlop 维持 44pt 可点热区。 */
+  compact?: boolean;
   statusIcon?: ReactNode;
   railFooter?: boolean;
+  /** Opens by itself while running; a group gives this to one row only (bot-group-chat.md「群里显示什么」第 3 条). */
+  autoExpand?: boolean;
+  /** Nothing to show inside (another member's teammate): a plain status line, no disclosure. */
+  expandable?: boolean;
   children: ReactNode | ((expanded: boolean) => ReactNode);
 }) {
   const { colors } = useTheme();
@@ -60,14 +66,12 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
   const styles = useThemedStyles(makeStyles);
   const [stored, toggleStored] = useFoldableExpandedState(id, false);
   const [manual, toggleManual] = useFoldableExpandedState(`${id}:manual`, false);
-  const [automatic, setAutomatic] = useState(running && !secondary);
-  const previousRunning = useRef(running);
+  const opensItself = running && !secondary && autoExpand;
+  const [automatic, setAutomatic] = useState(opensItself);
   useEffect(() => {
-    if (previousRunning.current === running) return;
-    previousRunning.current = running;
-    if (!manual) setAutomatic(running && !secondary);
-  }, [running, manual, secondary]);
-  const expanded = manual ? stored : automatic;
+    if (!manual) setAutomatic(opensItself);
+  }, [opensItself, manual]);
+  const expanded = expandable && (manual ? stored : automatic);
   const footer = useProcessFooterInset(secondary && !expanded, secondary && railFooter);
   const [railEndInset, setRailEndInset] = useState(0);
   const rotation = useRef(new Animated.Value(expanded ? 1 : 0)).current;
@@ -111,18 +115,19 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
     return () => animation.stop();
   }, [expanded, contentHeight, height, reduceMotion, disclosure.moving]);
   return <View style={styles.container}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={title}
-        onPress={toggle} testID={secondary ? 'message.processRecords' : 'message.teammateProcess'}
-        style={[styles.header, titleAccessory != null && styles.headerWithAccessory]} onLayout={event => footer.setRowHeight(event.nativeEvent.layout.height)}>
+      <Pressable accessibilityRole={expandable ? 'button' : 'text'} accessibilityState={expandable ? { expanded } : undefined} accessibilityLabel={title}
+        hitSlop={compact ? { top: 10, bottom: 10, left: 4, right: 8 } : undefined}
+        disabled={!expandable} onPress={toggle} testID={secondary ? 'message.processRecords' : 'message.teammateProcess'}
+        style={[styles.header, compact && styles.headerCompact, titleAccessory != null && styles.headerWithAccessory]} onLayout={event => footer.setRowHeight(event.nativeEvent.layout.height)}>
         {(statusIcon || !secondary) && <View style={styles.statusIcon}>{statusIcon ?? <>{running ? <ActivityIndicator color={colors.textSecondary} size="small" style={styles.spinner} />
           : <Layers size={iconSize.sm} color={colors.textSecondary} />}</>}</View>}
         <Text style={[styles.title, secondary && styles.secondary, titleAccessory != null && styles.titleWithAccessory]}
           numberOfLines={titleAccessory != null ? 1 : undefined} ellipsizeMode="tail"
           onLayout={event => footer.setTextHeight(event.nativeEvent.layout.height)}>{titleContent ?? title}</Text>
         {titleAccessory != null ? <View style={styles.accessory}>{titleAccessory}</View> : null}
-        <Animated.View style={{ transform: [{ rotate: rotation.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '90deg'] }) }] }}>
+        {expandable ? <Animated.View style={{ transform: [{ rotate: rotation.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '90deg'] }) }] }}>
           <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
-        </Animated.View>
+        </Animated.View> : null}
       </Pressable>
       {(expanded || mounted) && <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
         onLayout={event => { visibleHeight.current = event.nativeEvent.layout.height; }}
@@ -142,6 +147,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { minWidth: 0 },
   measuredBody: { position: 'absolute', left: 0, right: 0, top: 0 },
   header: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 },
+  headerCompact: { minHeight: 24 },
   headerWithAccessory: { alignSelf: 'stretch' },
   titleWithAccessory: { flex: 1, minWidth: 0 },
   accessory: { flexShrink: 0 },

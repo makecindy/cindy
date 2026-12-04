@@ -40,7 +40,13 @@ export default {
     default: { about: 'Actual branch while unchecked and an occupied branch in the menu' },
     'busy-two': { about: 'Two running sessions' },
     'idle-menu': { about: 'Idle sessions in one quiet line' },
-    busy: { about: 'Running session blocks checkout with an explicit worktree alternative' },
+    busy: {
+      about: 'Running session shows notice while keeping branches clickable to start worktree',
+    },
+    'busy-pick-remote': {
+      about:
+        'Picking origin/main while busy auto-enables worktree with origin/main and shows info toast',
+    },
     idle: { about: 'Idle sessions are named without blocking branch choices' },
     dirty: { about: 'Scrollable dirty file list with fixed actions and worktree alternative' },
     conflict: { about: 'Carry option disabled for overlapping changes' },
@@ -48,7 +54,8 @@ export default {
     ordinary: { about: 'A plain checkout updates the branch without a success toast' },
     carried: { about: 'Carried changes produce a success toast with undo' },
     occupied: {
-      about: 'An occupied branch is clickable and explains the rejection after preflight',
+      about:
+        'Picking an occupied branch auto-enables worktree with that branch when worktree is available',
     },
     success: { about: 'Successful checkout toast with undo leaves the controls aligned' },
     switching: {
@@ -57,10 +64,10 @@ export default {
     saved: { about: 'Saved changes toast and persistent menu entry leave the controls aligned' },
   },
   async ready(page) {
-    await page.getByTestId('create-agent-branch-chip').filter({ hasText: 'main' }).waitFor();
+    await page.getByTestId('create-agent-branch-name').filter({ hasText: 'main' }).waitFor();
   },
   async check(page, ui) {
-    assert.equal(await page.getByTestId('create-agent-branch-chip').innerText(), 'main');
+    assert.equal(await page.getByTestId('create-agent-branch-name').innerText(), 'main');
     assert.equal(
       await page
         .getByTestId('create-agent-branch-worktree')
@@ -81,7 +88,7 @@ export default {
           x: box.x,
           y: box.y,
           height: box.height,
-          ...(ui.case === 'switching' || ui.case === 'sync-off' ? { width: box.width } : {}),
+          ...(ui.case === 'switching' ? { width: box.width } : {}),
         };
       }
       return result;
@@ -89,50 +96,31 @@ export default {
     const before = await geometry();
     await ui.capture('before-feedback');
     if (ui.case === 'default-source') {
+      await page.getByTestId('create-agent-branch-chip').click();
       await page.getByTestId('create-agent-worktree-chip').click();
       await page
-        .getByTestId('create-agent-branch-chip')
+        .getByTestId('create-agent-branch-name')
         .filter({ hasText: 'origin/main' })
         .waitFor();
-      assert.equal(await page.getByRole('checkbox').isChecked(), true);
+      assert.equal(await page.getByRole('switch').getAttribute('aria-checked'), 'true');
       assert.equal(await page.locator('[data-toast-id]').count(), 0);
       return;
     }
     if (ui.case === 'sync-off') {
-      const refresh = page.getByRole('button', {
-        name: await ui.t('newChat.branchSync.action', {
-          branch: 'main',
-          remote: 'origin',
-          remoteBranch: 'main',
-        }),
-      });
+      await page.getByTestId('create-agent-branch-chip').click();
+      const refresh = page.getByTestId('workspace-sync-header-btn');
       await refresh.waitFor();
       assert.equal(await refresh.isDisabled(), false);
       await ui.capture('unchecked-refresh');
       await page.getByTestId('create-agent-worktree-chip').click();
-      await page
-        .getByRole('button', {
-          name: await ui.t('newChat.branchSync.action', {
-            branch: 'main',
-            remote: 'origin',
-            remoteBranch: 'main',
-          }),
-        })
-        .waitFor();
-      const after = await geometry();
-      assert.deepEqual(after, before, 'Toggling worktree must not hide refresh or resize the row');
+      await page.getByTestId('workspace-sync-header-btn').waitFor();
       await ui.capture('checked-refresh');
       return;
     }
     if (ui.case === 'checkbox-tooltip') {
-      await page.getByTestId('create-agent-worktree-chip').hover();
-      const tooltip = page.getByRole('tooltip');
-      await tooltip.waitFor();
-      assert.equal(await tooltip.innerText(), await ui.t('newChat.worktree.chipTooltip'));
-      const box = await tooltip.boundingBox();
-      assert.ok(
-        box.x >= 0 && box.x + box.width <= (await page.evaluate(() => globalThis.innerWidth)),
-      );
+      await page.getByTestId('create-agent-branch-chip').click();
+      await page.getByText(await ui.t('newChat.workspaceCapsule.worktreeTitle')).waitFor();
+      await page.getByText(await ui.t('newChat.workspaceCapsule.worktreeOffDesc')).waitFor();
       return;
     }
     await page.getByTestId('create-agent-branch-chip').click();
@@ -222,21 +210,40 @@ export default {
           .count(),
         1,
       );
+    } else if (ui.case === 'busy-pick-remote') {
+      const remoteOption = page.getByRole('option', { name: /^origin\/main/ });
+      assert.equal(await remoteOption.getAttribute('aria-disabled'), 'false');
+      await page.getByText(await ui.t('newChat.checkout.remoteAutoWorktreeSub')).waitFor();
+      await remoteOption.scrollIntoViewIfNeeded();
+      await ui.capture('menu-busy-clickable');
+      await remoteOption.click();
+      await page
+        .getByTestId('create-agent-branch-name')
+        .filter({ hasText: 'origin/main' })
+        .waitFor();
+      await page.getByTestId('create-agent-worktree-indicator').waitFor();
+      const feedback = page.getByRole('status');
+      await feedback.waitFor();
+      assert.equal(
+        await feedback.innerText(),
+        await ui.t('newChat.checkout.autoWorktreeEnabled', { branch: 'origin/main' }),
+      );
     } else if (ui.case === 'occupied') {
       const option = page.getByRole('option', { name: 'release', exact: true });
       assert.equal(await option.getAttribute('aria-disabled'), 'false');
       await option.click();
-      const feedback = page.getByRole('alert');
+      await page.getByTestId('create-agent-branch-name').filter({ hasText: 'release' }).waitFor();
+      await page.getByTestId('create-agent-worktree-indicator').waitFor();
+      const feedback = page.getByRole('status');
       await feedback.waitFor();
       assert.equal(
         await feedback.innerText(),
-        await ui.t('newChat.checkout.errors.occupied', { branch: 'release' }),
+        await ui.t('newChat.checkout.autoWorktreeEnabled', { branch: 'release' }),
       );
-      assert.equal(await page.getByTestId('create-agent-branch-chip').innerText(), 'main');
     } else if (ui.case === 'switching') {
       await page.getByRole('option', { name: 'feature', exact: true }).click();
       await page.locator('[data-testid="create-agent-branch-chip"][aria-busy="true"]').waitFor();
-      assert.equal(await page.getByTestId('create-agent-branch-chip').innerText(), 'main');
+      assert.equal(await page.getByTestId('create-agent-branch-name').innerText(), 'main');
       assert.equal(
         await page.getByTestId('create-agent-branch-chip').getAttribute('aria-disabled'),
         'true',
@@ -248,7 +255,7 @@ export default {
       assert.match(await feedback.innerText(), /private\/collision/);
       assert.match(await feedback.innerText(), /feature/);
       assert.equal(await page.getByRole('dialog').count(), 0);
-      assert.equal(await page.getByTestId('create-agent-branch-chip').innerText(), 'main');
+      assert.equal(await page.getByTestId('create-agent-branch-name').innerText(), 'main');
     } else if (['success', 'saved'].includes(ui.case)) {
       await page.getByRole('option', { name: 'feature', exact: true }).click();
       await page
@@ -429,11 +436,11 @@ export default {
     } else {
       assert.equal(
         await page.getByRole('option', { name: /^feature/ }).getAttribute('aria-disabled'),
-        String(['busy', 'busy-two', 'operation'].includes(ui.case)),
+        'false',
       );
       assert.equal(
         await page.getByRole('option', { name: /^release/ }).getAttribute('aria-disabled'),
-        String(['busy', 'busy-two', 'operation'].includes(ui.case)),
+        'false',
       );
     }
     if (['busy', 'busy-two', 'operation', 'idle', 'idle-menu', 'recover'].includes(ui.case)) {
