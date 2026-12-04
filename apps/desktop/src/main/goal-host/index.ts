@@ -18,6 +18,7 @@ import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
+  probeWaitingHostConnectivity,
   readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
   isSessionInTurn,
@@ -193,6 +194,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
     // usageLimited 到点自动续跑时,落一条"用量已恢复,继续目标"提示(渲染成 system card)。
     isSessionShared: (sessionId) => isSessionSharedTaskActive(sessionId),
     tryModelGroupRecovery: (sessionId, signals) => tryGoalModelGroupRecovery(sessionId, signals),
+    probeConnectivity: probeWaitingHostConnectivity,
     persistGoalNotice: async (sessionId, kind) => {
       await createMessage(sessionId, {
         clientId: randomUUID(),
@@ -224,6 +226,11 @@ export async function waitForGoalController(): Promise<GoalController | null> {
   const ready = await _controllerReady.wait(30_000);
   if (generation !== _teardownGeneration) throw new GoalControllerDisposedError();
   return ready ? _controller : null;
+}
+
+/** Wake network-waiting Goals immediately when connectivity recovers. */
+export function notifyGoalConnectivityRecovered(): void {
+  void _controller?.notifyConnectivityRecovered().catch(() => undefined);
 }
 
 /** 切账号 / 登出时调(与 resetScheduler 对齐;当前 bootstrap 不联动)。 */

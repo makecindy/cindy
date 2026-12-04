@@ -213,6 +213,17 @@
     "fromWorkerNamed": "Worker「{{role}}」からのメッセージ",
     "fromWorker": "Worker からのメッセージ",
     "fromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker の報告 {{count}} 件",
+      "task": "別のタスク",
+      "autoDone": "Worker の完了後に自動で返送",
+      "autoFailed": "Worker が異常終了 · 自動で返送",
+      "openTask": "タスクを開く",
+      "expand": "全文を表示",
+      "collapse": "折りたたむ"
+    },
     "emptyMessageBody": "（空のメッセージ）"
   },
   "contextSheet": {
@@ -224,7 +235,8 @@
       "complete": "完了",
       "budgetLimited": "上限に到達",
       "usageLimited": "使用量制限中",
-      "capacityLimited": "モデルサービスが混雑"
+      "capacityLimited": "モデルサービスが混雑",
+      "networkWaiting": "ネットワーク復旧待ち"
     },
     "goalLabel": "ゴール",
     "goalObjectiveAccessibility": "ゴールの内容",
@@ -249,7 +261,8 @@
     "enablePhotoPermission": "写真アクセスをオンにする",
     "enable": "オンにする",
     "icloudTimeout": "写真がまだ iCloud からダウンロード中で、タイムアウトしました。ネットワークを確認して再試行してください。",
-    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。"
+    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。",
+    "goalNetworkHint": "ネットワークまたはプロキシが一時的に利用できません。復旧後に目標を自動で再開します"
   },
   "pluginSetup": {
     "remoteDesktop": "デスクトップを開く",

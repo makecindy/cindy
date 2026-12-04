@@ -193,7 +193,7 @@ describe('provider catalog read by an Agent', () => {
   const presentation = vi.fn(async () => {});
   beforeEach(() => {
     presentation.mockClear();
-    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 7 }), list: async () => catalog(), presentation,
+    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 7 }), list: async () => catalog(), presentation, readContextLimits: () => ({}),
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
   });
   const size = (value: unknown) => JSON.stringify(value).length;

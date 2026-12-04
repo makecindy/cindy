@@ -61,6 +61,7 @@ import { isRsbNativePopupWebContentsId } from './rsb-browser-bridge/native-popup
 import { isCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { isResourceUsageWebContentsId } from './resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from './remote-desktop-viewer/registry.js';
+import { isDeviceTerminalWindow } from './device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
@@ -542,7 +543,7 @@ function isolatedRendererDescription(contents: Electron.WebContents): string | u
   if (isGhostSandboxWebContentsId(id)) return 'ghost sandbox render-process-gone (isolated, no shutdown)';
   if (type === 'webview') return 'webview guest render-process-gone (isolated, no shutdown)';
   if (isRsbNativePopupWebContentsId(id)) return 'native popup render-process-gone (isolated, no shutdown)';
-  if (isResourceUsageWebContentsId(id) || isRemoteDesktopViewer(id) || isCloudLoginWindow(id)) {
+  if (isResourceUsageWebContentsId(id) || isRemoteDesktopViewer(id) || isDeviceTerminalWindow(id) || isCloudLoginWindow(id)) {
     return 'resource usage render-process-gone (isolated, no shutdown)';
   }
   if (isRsbWindowWebContentsId(id)) return 'right sidebar render-process-gone (isolated, no shutdown)';

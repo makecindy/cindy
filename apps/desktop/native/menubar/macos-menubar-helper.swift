@@ -87,6 +87,7 @@ struct MBFact: Decodable, Equatable, Hashable {
   let label: String
   let value: String
   let sub: String
+  let detail: String?
 }
 
 struct MBAction: Decodable, Equatable {
@@ -170,6 +171,15 @@ struct MBModelUsage: Decodable, Equatable {
   let harness: String
   let money: Double
   let tokens: Double
+  let engineName: String?
+
+  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil) {
+    self.name = name
+    self.harness = harness
+    self.money = money
+    self.tokens = tokens
+    self.engineName = engineName
+  }
 }
 
 extension MBModelUsage {
@@ -201,6 +211,14 @@ struct MBDaily: Decodable, Equatable {
   let money: [Double]
   let paid: Double
   let tokens: [Double]
+  let acpEstimate: Double?
+  let acpMissingPrice: Bool?
+
+  func usage(at index: Int, money showMoney: Bool) -> Double {
+    if showMoney && index == 4 { return acpEstimate ?? 0 }
+    let values = showMoney ? money : tokens
+    return values.indices.contains(index) ? values[index] : 0
+  }
 }
 
 struct MBScopeData: Decodable, Equatable {
@@ -211,9 +229,25 @@ struct MBScopeData: Decodable, Equatable {
   let note: String
 }
 
+struct MBPlanCapacity: Decodable, Identifiable, Equatable {
+  let id: String
+  let sourceId: String
+  let name: String
+  let subtitle: String
+  let logoSvg: String
+  let color: String
+  let ready: Bool
+  let fullValue: Double
+  let remainingValue: Double
+  let valueLabel: String
+  let meta: String
+  let remainingFraction: Double
+}
+
 struct MBUsage: Decodable, Equatable {
   let days: [String]
   let scopes: [String: MBScopeData]
+  let plans: [MBPlanCapacity]?
 }
 
 struct MBManageRow: Decodable, Identifiable, Equatable {
@@ -390,6 +424,7 @@ enum Palette {
   static var claude3: Color { shared("claude3", Color(nsColor: hex(0xF2C9B6))) }
   static var codex: Color { shared("codex", Color(nsColor: hex(0x7A9DFF))) }
   static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
+  static var acp: Color { dynamic(hex(0x7C3AED), hex(0xA78BFA)) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
 
   static func named(_ name: String?) -> Color {
@@ -407,6 +442,7 @@ enum Palette {
     case "codex": return codex
     case "codex2": return codex2
     case "pi": return pi
+    case "acp": return acp
     default: return ink
     }
   }
@@ -670,6 +706,7 @@ enum Page: Equatable {
 enum UsageList: String {
   case models
   case tasks
+  case plans
 }
 
 @MainActor
@@ -3060,6 +3097,7 @@ struct UsagePoint: Identifiable {
 
 /// Harness stacking order, bottom to top: Codex, Claude Code, Pi.
 let harnessOrder: [(index: Int, key: String)] = [(1, "codex"), (0, "claude-code"), (2, "pi")]
+let usageMoneyOrder = harnessOrder + [(index: 4, key: "acp")]
 
 struct UsageChart: View {
   let days: [String]
@@ -3072,18 +3110,19 @@ struct UsageChart: View {
     let count = min(days.count, daily.count)
     let dates = days.suffix(count).map(Fmt.day)
     let rows = Array(daily.suffix(count))
-    let points = harnessOrder.flatMap { harness in
+    let chartOrder = money ? usageMoneyOrder : usageMoneyOrder + [(index: 3, key: "auxiliary")]
+    let points = chartOrder.flatMap { harness in
       (0..<count).map { i in
         UsagePoint(
           id: "\(harness.key)-\(i)",
           date: dates[i],
           harness: harness.key,
-          value: money ? rows[i].money[harness.index] : rows[i].tokens[harness.index]
+          value: rows[i].usage(at: harness.index, money: money)
         )
       }
     }
     let totals = (0..<count).map { i in
-      money ? rows[i].money.reduce(0, +) : rows[i].tokens.reduce(0, +)
+      chartOrder.reduce(0) { $0 + rows[i].usage(at: $1.index, money: money) }
     }
     let maxTotal = max(totals.max() ?? 0, 0.0001) * 1.08
     Chart {
@@ -3119,6 +3158,8 @@ struct UsageChart: View {
       "codex": gradient(Palette.codex),
       "claude-code": gradient(Palette.claude),
       "pi": gradient(Palette.pi),
+      "acp": gradient(Palette.acp),
+      "auxiliary": gradient(Palette.ink3),
     ])
     .chartLegend(.hidden)
     .chartYAxis(.hidden)
@@ -3402,7 +3443,7 @@ struct DetailPage: View {
           .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(content.facts, id: \.self) { fact in
+          ForEach(Array(content.facts.enumerated()), id: \.offset) { _, fact in
             FactCard(fact: fact)
           }
         }
@@ -3485,10 +3526,43 @@ struct DetailPage: View {
 
 struct FactCard: View {
   let fact: MBFact
+  @State private var expanded = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var hasDetail: Bool {
+    guard let detail = fact.detail else { return false }
+    return !detail.isEmpty
+  }
 
   var body: some View {
+    if hasDetail {
+      Button {
+        if reduceMotion {
+          expanded.toggle()
+        } else {
+          withAnimation(Motion.quick) { expanded.toggle() }
+        }
+      } label: {
+        cardContent
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(fact.detail ?? "")
+    } else {
+      cardContent
+    }
+  }
+
+  private var cardContent: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+      HStack(spacing: 4) {
+        Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+        if hasDetail {
+          Spacer(minLength: 2)
+          Image(systemName: expanded ? "info.circle.fill" : "info.circle")
+            .font(.system(size: 9.5))
+            .foregroundStyle(expanded ? Palette.ink2 : Palette.ink3)
+        }
+      }
       Text(fact.value)
         .font(.system(size: fact.value.count > 14 ? 12 : 15, weight: .semibold))
         .tracking(fact.value.count > 14 ? 0 : -0.3)
@@ -3496,12 +3570,24 @@ struct FactCard: View {
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.top, fact.value.count > 14 ? 4 : 2)
-      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1).padding(.top, 1)
+      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.85).padding(.top, 1)
+      if expanded, let detail = fact.detail, !detail.isEmpty {
+        Rectangle()
+          .fill(Palette.line)
+          .frame(height: 0.5)
+          .padding(.vertical, 6)
+        Text(detail)
+          .font(.system(size: 10.5))
+          .foregroundStyle(Palette.ink2)
+          .lineSpacing(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(EdgeInsets(top: 9, leading: 11, bottom: 9, trailing: 11))
     .background(RoundedRectangle(cornerRadius: 12, style: .circular).fill(Palette.tile))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+    .contentShape(RoundedRectangle(cornerRadius: 12, style: .circular))
   }
 }
 
@@ -3548,25 +3634,40 @@ struct UsagePage: View {
             .padding(EdgeInsets(top: 4, leading: 18, bottom: 0, trailing: 18))
           harnessSplit(byHarness: byHarness, total: total)
             .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
-          Picker("", selection: $store.usageList) {
-            Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
-            Text(store.s("listTasks")).tag(UsageList.tasks)
+          let plans = view.usage.plans ?? []
+          let effectiveList: UsageList = store.usageList == .plans && plans.isEmpty ? .models : store.usageList
+          if plans.isEmpty {
+            Picker("", selection: $store.usageList) {
+              Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
+              Text(store.s("listTasks")).tag(UsageList.tasks)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
+          } else {
+            HStack(spacing: 14) {
+              usageListTab(.models, title: store.s("listModels", ["n": String(range)]), active: effectiveList == .models)
+              usageListTab(.tasks, title: store.s("listTasks"), active: effectiveList == .tasks)
+              usageListTab(.plans, title: store.s("listPlans"), active: effectiveList == .plans)
+              Spacer(minLength: 0)
+            }
+            .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
           }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .controlSize(.small)
-          .fixedSize()
-          .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
           Group {
-            if store.usageList == .models {
+            if effectiveList == .models {
               modelList(data?.models[String(range)] ?? [])
-            } else {
+            } else if effectiveList == .tasks {
               taskList
+            } else {
+              planList(plans)
             }
           }
           .padding(.horizontal, 10)
-          if let note = data?.note, !note.isEmpty {
-            Text(note)
+          let footnoteText = effectiveList == .plans ? store.s("plansNote") : (data?.note ?? "")
+          if !footnoteText.isEmpty {
+            Text(footnoteText)
               .font(.system(size: 10.5))
               .foregroundStyle(Palette.ink3)
               .lineSpacing(2)
@@ -3614,12 +3715,12 @@ struct UsagePage: View {
       if let selection, selection < daily.count {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
-        bigNumber(Fmt.money(row.money.reduce(0, +)))
+        bigNumber(Fmt.money(usageMoneyOrder.reduce(0) { $0 + row.usage(at: $1.index, money: true) }))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = harnessOrder.filter { row.money[$0.index] > 0 }
+        let present = usageMoneyOrder.filter { row.usage(at: $0.index, money: true) > 0 }
         caption(present.isEmpty
           ? store.s("noUsage")
-          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.money[$0.index]))" }.joined(separator: " · "))
+          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.usage(at: $0.index, money: true)))" }.joined(separator: " · "))
       } else {
         bigNumber(Fmt.money(total))
         caption(store.s("wideCaptionMoney", ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
@@ -3659,21 +3760,22 @@ struct UsagePage: View {
   }
 
   private func harnessTotals(_ daily: [MBDaily]) -> [Double] {
-    var totals = [0.0, 0.0, 0.0]
+    var totals = [0.0, 0.0, 0.0, 0.0, 0.0]
     for day in daily {
-      for j in 0..<3 { totals[j] += day.money[j] }
+      for harness in usageMoneyOrder { totals[harness.index] += day.usage(at: harness.index, money: true) }
     }
     return totals
   }
 
-  /// One thin bar and three columns: name and share above, amount below.
+  /// One thin bar with the value and share of each harness.
   @ViewBuilder
   private func harnessSplit(byHarness: [Double], total: Double) -> some View {
+    let order = byHarness[4] > 0 ? usageMoneyOrder : harnessOrder
     VStack(alignment: .leading, spacing: 8) {
-      HarnessBar(values: harnessOrder.map { ($0.key, byHarness[$0.index]) })
+      HarnessBar(values: order.map { ($0.key, byHarness[$0.index]) })
         .frame(height: 4)
       HStack(alignment: .top, spacing: 0) {
-        ForEach(Array(harnessOrder.enumerated()), id: \.element.index) { position, harness in
+        ForEach(Array(order.enumerated()), id: \.element.index) { position, harness in
           if position > 0 { Spacer(minLength: 10) }
           VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 5) {
@@ -3689,7 +3791,7 @@ struct UsagePage: View {
               .padding(.leading, 11)
           }
           .monospacedDigit()
-          .fixedSize()
+          .fixedSize(horizontal: order.count == 3, vertical: true)
         }
       }
     }
@@ -3721,13 +3823,54 @@ struct UsagePage: View {
       ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
         HStack(spacing: 8) {
           Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
-          Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 4) {
+            Text(model.name)
+            if model.harness == "acp" {
+              Text(model.engineName ?? store.s("harness.acp")).foregroundStyle(Palette.ink3)
+            }
+          }
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .frame(maxWidth: .infinity, alignment: .leading)
           Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
         }
         .font(.system(size: 12))
         .monospacedDigit()
         .padding(.horizontal, 8)
         .frame(height: 26)
+      }
+    }
+  }
+
+  private func usageListTab(_ tab: UsageList, title: String, active: Bool) -> some View {
+    Button { store.usageList = tab } label: {
+      Text(title)
+        .foregroundStyle(active ? Palette.ink : Palette.ink3)
+        .font(.system(size: 12, weight: .medium))
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .frame(minHeight: 28)
+        .overlay(alignment: .bottomLeading) {
+          Capsule().fill(active ? Palette.ink2 : .clear).frame(width: 12, height: 1.5)
+        }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(active ? .isSelected : [])
+  }
+
+  private func planList(_ plans: [MBPlanCapacity]) -> some View {
+    let maxFull = max(plans.filter(\.ready).map(\.fullValue).max() ?? 0, 0.01)
+    return VStack(spacing: 4) {
+      if plans.isEmpty {
+        emptyRow(store.s("noUsage"))
+      }
+      ForEach(plans) { plan in
+        UsagePlanRow(plan: plan, maxFull: maxFull) {
+          if view.details[plan.sourceId] != nil {
+            store.go(.detail(plan.sourceId))
+          }
+        }
       }
     }
   }
@@ -3753,6 +3896,74 @@ struct UsagePage: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 8)
       .frame(height: 26)
+  }
+}
+
+struct UsagePlanRow: View {
+  let plan: MBPlanCapacity
+  let maxFull: Double
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 7) {
+          LogoView(svg: plan.logoSvg, size: 12)
+          Text(plan.name)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          if !plan.subtitle.isEmpty {
+            Text(plan.subtitle)
+              .font(.system(size: 10.5))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+          Spacer(minLength: 6)
+          Text(plan.valueLabel)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(plan.ready ? Palette.ink : Palette.ink3)
+            .monospacedDigit()
+            .lineLimit(1)
+        }
+        if plan.ready, plan.fullValue > 0 {
+          GeometryReader { geo in
+            let totalFraction = CGFloat(min(1, max(0.06, plan.fullValue / maxFull)))
+            let remainFraction = totalFraction * CGFloat(min(1, max(0, plan.remainingFraction)))
+            let barColor = Palette.named(plan.color)
+            ZStack(alignment: .leading) {
+              Capsule().fill(Palette.ink5)
+              Capsule()
+                .fill(barColor.opacity(0.28))
+                .frame(width: max(4, geo.size.width * totalFraction))
+              if remainFraction > 0.005 {
+                Capsule()
+                  .fill(barColor)
+                  .frame(width: max(4, geo.size.width * remainFraction))
+              }
+            }
+          }
+          .frame(height: 4)
+        }
+        Text(plan.meta)
+          .font(.system(size: 10.5))
+          .foregroundStyle(Palette.ink3)
+          .monospacedDigit()
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 6)
+      .background(RoundedRectangle(cornerRadius: 8, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(plan.name), \(plan.valueLabel), \(plan.meta)")
   }
 }
 

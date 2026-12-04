@@ -29,6 +29,7 @@ export interface DeviceAuthorizationInput {
   userCode?: string;
   signal: AbortSignal;
   assertCurrent(): void;
+  onBegin?(): void;
   cancel(): void;
 }
 
@@ -197,6 +198,7 @@ function openCard(
       // Generic remote run_action cannot fall through to opening a cloud browser.
       if (!remote && (!responseTarget || responseTarget.isDestroyed())) return;
       begun = true;
+      input.onBegin?.();
       context = remote;
       context?.cancelled?.addEventListener('abort', cancel, { once: true });
       update('waiting_external');

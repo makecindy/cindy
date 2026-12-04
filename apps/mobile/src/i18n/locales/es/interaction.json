@@ -213,6 +213,17 @@
     "fromWorkerNamed": "Mensaje de Worker “{{role}}”",
     "fromWorker": "Mensaje de Worker",
     "fromWorkerBatch": "Informe del sistema: {{count}} resultados de Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} informes de Worker",
+      "task": "Otra tarea",
+      "autoDone": "Devuelto automáticamente al terminar el Worker",
+      "autoFailed": "El Worker se detuvo con un error · devuelto automáticamente",
+      "openTask": "Abrir tarea",
+      "expand": "Ver el mensaje completo",
+      "collapse": "Contraer"
+    },
     "emptyMessageBody": "(Mensaje vacío)"
   },
   "contextSheet": {
@@ -224,7 +235,8 @@
       "complete": "Completado",
       "budgetLimited": "Límite alcanzado",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Servicio de modelo ocupado"
+      "capacityLimited": "Servicio de modelo ocupado",
+      "networkWaiting": "Esperando red"
     },
     "goalLabel": "Objetivo",
     "goalObjectiveAccessibility": "Contenido del objetivo",
@@ -249,7 +261,8 @@
     "enablePhotoPermission": "Activar el acceso a las fotos",
     "enable": "Activar",
     "icloudTimeout": "La foto todavía se está descargando desde iCloud y se agotó el tiempo de espera. Comprueba tu red y vuelve a intentarlo.",
-    "photoNotReadable": "Esta foto no se puede leer en este momento (es posible que no haya terminado de descargarse desde iCloud). Vuelve a intentarlo más tarde."
+    "photoNotReadable": "Esta foto no se puede leer en este momento (es posible que no haya terminado de descargarse desde iCloud). Vuelve a intentarlo más tarde.",
+    "goalNetworkHint": "La red o el proxy no están disponibles temporalmente; el objetivo se reanudará automáticamente al reconectarse"
   },
   "pluginSetup": {
     "remoteDesktop": "Abrir escritorio",

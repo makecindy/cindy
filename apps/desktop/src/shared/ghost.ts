@@ -1008,7 +1008,7 @@ export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['w
 /** network 槽:域名白名单条数上限(声明面越小越好,超了说明设计有问题)。 */
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 /** network 槽:凭证声明条数上限。 */
-export const GHOST_NETWORK_MAX_SECRETS = 4;
+export const GHOST_NETWORK_MAX_SECRETS = 6;
 /** network 槽:多连接(connections)声明条数上限(一段意识通常只对接一种自建服务)。 */
 export const GHOST_NETWORK_MAX_CONNECTION_DECLS = 2;
 /** network 槽:每条连接声明下用户可添加的连接数上限(同时是 maxConnections 缺省值)。 */
@@ -6170,10 +6170,12 @@ function validateGhostManifestInput(
       }
     }
     if (Object.keys(subscribe).length === 0) {
-      return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      // The only field was a discarded historical defaultOn: no subscription remains.
+      subscribe = undefined;
     }
     // 只有消息钩子挡在用户发送热路径上、要求常驻；控制节点有独立时限，可按需唤醒。
-    if (subscribe.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
+    if (subscribe?.hooks?.some((hook) => (GHOST_MESSAGE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
       return {
         ok: false,
         reason:
@@ -10262,6 +10264,7 @@ export const GHOST_LIBRARY_ERROR_REASONS = [
   'LIBRARY_UNAVAILABLE',
   'INVALID_REQUEST',
   'CANCELLED',
+  'usage-checkpoint-io',
 ] as const;
 export type GhostLibraryErrorReason = (typeof GHOST_LIBRARY_ERROR_REASONS)[number];
 
@@ -10475,7 +10478,7 @@ export type GhostPipeLibraryResult =
     }
   | { ok: true; op: 'staging.release'; stagingId: string; released: boolean }
   | { ok: true; op: 'staging.abort'; aborted: boolean }
-  | { ok: false; errorCode: string; message: string; reason?: GhostLibraryErrorReason };
+  | { ok: false; errorCode: string; message: string; reason?: GhostLibraryErrorReason; retryable?: boolean };
 
 /** Library 概览(ghosts:library-overview IPC 载荷;设置页插件详情消费)。 */
 export interface GhostLibraryOverview {

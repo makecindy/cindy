@@ -376,6 +376,8 @@
     "clearError": "清除错误",
     "usageLimitAutoContinueAt": "将于 {{time}} 自动继续",
     "usageLimitAutoContinueCancel": "取消自动继续",
+    "networkRecoveryAutoContinue": "网络恢复后自动继续",
+    "networkRecoveryRemoteDeviceAutoContinue": "设备重新连上后自动继续",
     "noRetryContent": "没有可重发的内容，请清除错误后重新输入。",
     "piImageInputUnsupported": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启「支持图片输入」，然后新建 Pi 任务。",
     "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试。",
@@ -439,7 +441,7 @@
       "handoffTitleEnglishSource": "交接内容——整理后发送给后续对话的上下文摘要，原文为英文（不计入对话记录，仅在此展示）"
     },
     "compact": {
-      "savedTokens": "节省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手动压缩",
       "auto": "自动压缩",
       "aria": "对话已压缩"
@@ -453,6 +455,7 @@
       "failed": "重新连接未成功",
       "neutral": "重新连接",
       "usageReset": "用量已恢复，已自动继续",
+      "networkRecovered": "网络已恢复，已自动继续",
       "pending": "重新连接中…",
       "continuingWithProgress": "正在自动继续（{{attempt}}/{{total}}）…",
       "pendingWithProgress": "重新连接中 {{attempt}}/{{total}}…",
@@ -489,7 +492,8 @@
     "learnFailed": "技能学习未能启动",
     "learnBusyBody": "已有一个学习任务在运行中，等它完成后再试。",
     "learnFailedBody": "启动失败：{{detail}}",
-    "unknownError": "未知错误"
+    "unknownError": "未知错误",
+    "goalNetworkResumed": "网络已恢复，继续推进目标"
   },
   "queuePresentation": {
     "panel": {

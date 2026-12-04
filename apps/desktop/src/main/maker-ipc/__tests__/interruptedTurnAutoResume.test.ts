@@ -332,6 +332,35 @@ describe('isInterruptedTurnError', () => {
         isContinuationOnly: false,
       }),
     ).toBe(false);
+    // 2026-12-04 incident: terminal error drain (250ms) calls closeFromRuntime()
+    // (closeReason='unexpected', wasClosedByRuntime=true) on non-continuation-only
+    // errors such as `acp-request-failed`. Keep the already-approved retry alive
+    // across runtime self-close, while still rejecting explicit or non-runtime closes.
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: true,
+        closeReason: 'requested',
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: false,
+      }),
+    ).toBe(false);
   });
 
   it('rejects oversized-history classification so auto-resume cannot loop', () => {
@@ -510,6 +539,7 @@ describe('isInterruptedTurnError', () => {
       ['请求非法', { sdkError: 'invalid_request', message: 'prompt too long' }],
       ['codex thread', { message: 'thread not found' }],
       ['加密内容失效', { message: 'invalid encrypted content' }],
+      ['Pi certificate verification failed', { reason: 'tls-certificate-error', message: 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)' }],
       ['Pi auto-retry 耗尽后交给用户点重试', { reason: 'pi-gateway-drop', message: 'The operation timed out.' }],
       ['Codex 鉴权会话结束', { message: 'app_session_terminated' }],
     ] as Array<[string, Parameters<typeof isInterruptedTurnError>[0]]>) {

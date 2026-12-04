@@ -89,6 +89,8 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   /** 系统合批总条数；不把整批归到首个 Worker。 */
   orcaAutoBridgeBatchCount?: number;
+  /** 宿主替 Worker 自动回传的结果（origin.autoBridge）；界面显示自动回传图标并隐藏正文开头的宿主说明行。 */
+  orcaAutoBridge?: true;
   /** true = 由 Orca 落库来源（kind:'orca'）投影而来。 */
   orca?: true;
 }
@@ -186,6 +188,8 @@ export interface CcMeta {
    * user bubble was sent as a normal next-turn message or as same-turn 插话.
    */
   delivery?: 'turn' | 'steer';
+  /** Main-owned ID of the first message sent in this native queued turn (including on the first row). */
+  queuedBatchHeadClientId?: string;
   /** Host-owned authorization evidence; IPC callers cannot mint or replace it. */
   autoReviewUserText?: string
     | { text: string; acceptedAt: number; replyClientId?: string }
@@ -300,7 +304,7 @@ export interface CcMeta {
    * "用量已恢复,继续目标")。同 goalCompletion,renderer 据此渲成 system card 分隔条,
    * 不进 prompt。
    */
-  goalNotice?: 'usage-resumed' | 'capacity-resumed';
+  goalNotice?: 'usage-resumed' | 'capacity-resumed' | 'network-resumed';
 
   /** Context rebuilt in-place. Older hosts may omit the coverage marker. */
   contextRebuild?: ContextRebuildMeta;

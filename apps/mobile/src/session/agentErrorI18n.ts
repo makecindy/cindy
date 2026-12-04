@@ -6,6 +6,7 @@ import {
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
   parseGeminiInputRateLimit,
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
@@ -46,6 +47,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
     || parseMobileUpstreamStatus(message) !== null
@@ -205,6 +207,7 @@ export function localizeAgentError(
     return i18n.t(TOOL_LOOP_I18N_KEYS[toolLoop.kind], { count: toolLoop.count });
   }
   if (message.startsWith('provider-rejected-before-dispatch:')) return null;
+  if (isTlsCertificateError(message, reason)) return i18n.t('session.tail.certificateError');
   if (isMobileStreamInterruptedError(message, reason)) {
     return provider
       ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })

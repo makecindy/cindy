@@ -2631,7 +2631,7 @@ describe('makerChatStore text delta batching', () => {
     ]);
   });
 
-  it('keeps 1000 ordinary text deltas batched to at most two store commits after the 32ms timer', () => {
+  it('keeps 1000 ordinary text deltas batched to at most two store commits after the 16ms timer', () => {
     let notifyCount = 0;
     const unsubscribe = makerChatStore.subscribe(SESSION_ID, () => {
       notifyCount += 1;
@@ -2641,7 +2641,7 @@ describe('makerChatStore text delta batching', () => {
       emitTextDelta('x');
     }
 
-    vi.advanceTimersByTime(31);
+    vi.advanceTimersByTime(15);
     expect(notifyCount).toBe(0);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
 
@@ -2656,6 +2656,44 @@ describe('makerChatStore text delta batching', () => {
     ]);
 
     unsubscribe();
+  });
+
+  it('does not wake global subscribeAll listeners on pure streaming text continuation deltas', () => {
+    // Establish initial session slice and running status first.
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'status', source: 'codex', data: { isRunning: true } },
+    });
+    emitTextDelta('Hello');
+    vi.advanceTimersByTime(16);
+
+    let globalNotifies = 0;
+    let sessionNotifies = 0;
+    const unsubGlobal = makerChatStore.subscribeAll(() => {
+      globalNotifies += 1;
+    });
+    const unsubSession = makerChatStore.subscribe(SESSION_ID, () => {
+      sessionNotifies += 1;
+    });
+
+    emitTextDelta(' world');
+    vi.advanceTimersByTime(16);
+    emitTextDelta('!');
+    vi.advanceTimersByTime(16);
+
+    expect(sessionNotifies).toBe(2);
+    expect(globalNotifies).toBe(0);
+    expect(makerChatStore.getSnapshot(SESSION_ID).streamingText).toBe('Hello world!');
+
+    // Terminal / status transitions must still wake global listeners immediately.
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'done', source: 'codex', data: {} },
+    });
+    expect(globalNotifies).toBeGreaterThanOrEqual(1);
+
+    unsubGlobal();
+    unsubSession();
   });
 
   it('coalesces 1000 high-frequency thinking updates into one subscriber notification', () => {
@@ -3091,7 +3129,7 @@ describe('makerChatStore text delta batching', () => {
       emitTextDelta(`s${index}`, sessionId);
     }
 
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
 
     const flushedAfterFirstTick = MULTI_SESSION_IDS.filter(
       (sessionId) => makerChatStore.getSnapshot(sessionId).messages.length > 0,
@@ -3101,7 +3139,7 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
     }
 
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
     for (const [index, sessionId] of MULTI_SESSION_IDS.entries()) {
       expect(makerChatStore.getSnapshot(sessionId).messages).toEqual([
         expect.objectContaining({
@@ -5741,6 +5779,23 @@ describe('makerChatStore text delta batching', () => {
     reads[0]({ ...old, queueSnapshot: { host: 'old', sequence: 2 } });
     await flushPromises();
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
+  });
+
+  // #14549, unit: controls in the remote Worker view must address its pinned device and actual session.
+  it.each(['retry', 'withdraw'] as const)('routes a Worker queue-head %s to its execution device', async action => {
+    remoteProjectsStore.pinSessionOrigin('windows-worker', SESSION_ID);
+    const head = activeTurnRecoveryItem('A', 'a');
+    const next = activeTurnRecoveryItem('B', 'b');
+    onInputProjection?.(projection(SESSION_ID, {
+      pendingQueue: [head, next], recovery: { kind: 'queue-head', clientId: head.clientId },
+    }));
+    deviceLinkInvoke.mockResolvedValue(projection(SESSION_ID, { pendingQueue: [next] }));
+    if (action === 'retry') await makerChatStore.retryLastError(SESSION_ID);
+    else await makerChatStore.removeFromQueue(SESSION_ID, head.clientId);
+    const channel = action === 'retry' ? 'maker:input:retry-last-error' : 'maker:input:remove';
+    expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toMatchObject([
+      ['windows-worker', channel, expect.arrayContaining(action === 'retry' ? [SESSION_ID] : [SESSION_ID, head.clientId])],
+    ]);
   });
 
   // Unit regression: remove B captured A before a second device withdrew A.
@@ -8425,7 +8480,7 @@ describe('makerChatStore text delta batching', () => {
   it('hydrates existing runtime messages with authoritative DB-created timestamps', () => {
     vi.setSystemTime(new Date('2026-06-15T00:00:30.000Z'));
     emitTextDelta('draft');
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
 
     const runtime = makerChatStore.getSnapshot(SESSION_ID).messages[0];
     expect(runtime).toEqual(
@@ -8433,7 +8488,7 @@ describe('makerChatStore text delta batching', () => {
         clientId: 'assistant-1',
         role: 'assistant',
         content: 'draft',
-        createdAt: '2026-06-15T00:00:30.032Z',
+        createdAt: '2026-06-15T00:00:30.016Z',
       }),
     );
 

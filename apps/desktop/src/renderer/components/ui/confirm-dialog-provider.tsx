@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useTranslation } from 'react-i18next';
 
@@ -426,8 +426,13 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
     );
   };
 
+  const contextValue = useMemo(
+    () => ({ confirm, confirmThree, confirmWithCheckbox, confirmWithCheckboxes }),
+    [confirm, confirmThree, confirmWithCheckbox, confirmWithCheckboxes],
+  );
+
   return (
-    <ConfirmDialogContext.Provider value={{ confirm, confirmThree, confirmWithCheckbox, confirmWithCheckboxes }}>
+    <ConfirmDialogContext.Provider value={contextValue}>
       {/* 阻断提示显示或退场中时,界面里独立挂载的 ConfirmDialog 暂缓新打开(见 useHeldWhileBlockingPrompt)。
           阻断槽位不会只排队不显示,currentItem 即可代表它是否有项。下面两个槽位不在此范围内。 */}
       <BlockingPromptActiveContext.Provider value={blocking.currentItem !== null}>

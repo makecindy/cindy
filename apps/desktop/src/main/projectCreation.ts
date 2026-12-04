@@ -12,7 +12,7 @@ import { listRegisteredProjectPaths } from './localDb/ipc/recentWorkdirsCore.js'
 import { getDbClient } from './localDb/client/current.js';
 import { loadSidebarSettingsSnapshot } from './sidebarSettingsStoreCore.js';
 import { projectKeyComparisonKey } from '../shared/projectKeys.js';
-import { runGit } from './git-review/gitRunner.js';
+import { GitRunError, runGit } from './git-review/gitRunner.js';
 import { resolveGhBinary } from './git-context/ghBinary.js';
 import {
   validateExistingLocalProjectDirectory,
@@ -172,8 +172,9 @@ export async function prepareNewProject(
       assertCurrent();
       try {
         cloneStarted = true;
-        await deps.git([...args, 'clone', '--', repository.url, directory], {
-          timeoutMs: 5 * 60_000,
+        await deps.git([...args, 'clone', '--progress', '--', repository.url, directory], {
+          timeoutMs: 60 * 60_000,
+          cloneIdleTimeoutMs: 5 * 60_000,
           killProcessGroup: true,
           extraEnv: {
             GIT_TERMINAL_PROMPT: '0',
@@ -183,7 +184,15 @@ export async function prepareNewProject(
             GIT_SSH_COMMAND: 'ssh -oBatchMode=yes -oStrictHostKeyChecking=yes',
           },
         });
-      } catch {
+      } catch (error) {
+        if (error instanceof GitRunError && error.timeoutMs !== undefined) {
+          throwIpcError(
+            'PRECONDITION_FAILED',
+            error.cloneStalled
+              ? `Git reported no clone progress for ${error.timeoutMs / 60_000} minutes. The clone timed out.`
+              : `Repository clone timed out after ${error.timeoutMs / 60_000} minutes.`,
+          );
+        }
         throwIpcError(
           'PRECONDITION_FAILED',
           'Could not clone repository. Check its address and Git access on this computer.',

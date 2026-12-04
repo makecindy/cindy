@@ -1,7 +1,18 @@
 import type { DownloadProgress } from './downloadProgress';
 import type { GhostManifest, InstalledGhost } from './ghost';
-import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics } from '@cindy/plugin-protocol';
+import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics } from '@cindy/plugin-protocol';
 import { hasUserVisibleText } from './visibleText.js';
+
+
+/** Resolved by Main only after the user opens reviews. No credential or path leaves Main. */
+export type PluginReviewTargetRequest = { instanceId: string } | { pluginId: string };
+export interface PluginReviewTarget {
+  pluginId: string;
+  serverRoot: string;
+  ownerKey: string;
+  installedVersion: string | null;
+  canReadOwnReview?: boolean;
+}
 
 export type PluginMarketScope = 'public' | 'organization' | 'personal';
 export type PluginMarketInstallState =
@@ -15,6 +26,8 @@ export type PluginMarketItemSource = 'server' | 'git-market' | 'local-market';
 
 /** Renderer-safe Plugin 市场列表项；所有字段都来自协议或本地安装事实。 */
 export interface PluginMarketItem {
+  ratingStatistics?: PluginRatingStatistics;
+  reviewSource?: Pick<PluginReviewTarget, 'serverRoot' | 'ownerKey'>;
   usageStatistics?: PluginUsageStatistics;
   downloadStatistics?: PluginDownloadStatistics;
   /** Display value for the effective order of a server catalog page. */

@@ -376,6 +376,8 @@
     "clearError": "清謬",
     "usageLimitAutoContinueAt": "將於 {{time}} 自續",
     "usageLimitAutoContinueCancel": "罷自續",
+    "networkRecoveryAutoContinue": "待網路復通後自續",
+    "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
     "noRetryContent": "無可重遣之內容，請清謬誤後重書。",
     "piImageInputUnsupported": "今 Pi 模型未啟圖之輸入。請轉至支圖之模型；若為自定模型，請於供方規制中啟“支援圖輸入”，然後新開 Pi 差事。",
     "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
@@ -431,7 +433,7 @@
       "handoffTitleEnglishSource": "交接之文——整理後遣予後續言談之上下文摘要，原文為英文（不入言談錄，唯示於此）"
     },
     "compact": {
-      "savedTokens": "省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手壓",
       "auto": "自壓",
       "aria": "言談已壓"
@@ -445,6 +447,7 @@
       "failed": "復連未成",
       "neutral": "復連",
       "usageReset": "耗用已復，已自續",
+      "networkRecovered": "網路已復，已自續",
       "pending": "方復連…",
       "continuingWithProgress": "自動續行中（{{attempt}}/{{total}}）…",
       "pendingWithProgress": "方復連 {{attempt}}/{{total}}…",
@@ -489,7 +492,8 @@
         "failed": "{{plugin}} 未及回應，此差事用 {{model}}",
         "unavailable-route": "{{plugin}} 所擇之模型今不可用，此差事用 {{model}}"
       }
-    }
+    },
+    "goalNetworkResumed": "網路已復，續推目標"
   },
   "queuePresentation": {
     "panel": {
