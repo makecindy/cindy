@@ -206,7 +206,8 @@
     "currentLabel": "目前版本",
     "pairedDesktopLabel": "配套桌面版本",
     "tryBetaHint": "想提前體驗新版本？前往官網查看 ›",
-    "tryBetaHintAccessibility": "在瀏覽器開啟官網下載頁查看搶先體驗版"
+    "tryBetaHintAccessibility": "在瀏覽器開啟官網下載頁查看搶先體驗版",
+    "releaseNotesAction": "更新日誌"
   },
   "betaChannel": {
     "title": "Beta 測試管道",

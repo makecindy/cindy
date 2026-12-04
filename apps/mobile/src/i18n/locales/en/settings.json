@@ -206,7 +206,8 @@
     "currentLabel": "Current version",
     "pairedDesktopLabel": "Paired desktop version",
     "tryBetaHint": "Want to try preview builds? Visit our website ›",
-    "tryBetaHintAccessibility": "Open the Cindy download page in your browser for preview builds"
+    "tryBetaHintAccessibility": "Open the Cindy download page in your browser for preview builds",
+    "releaseNotesAction": "Release Notes"
   },
   "betaChannel": {
     "title": "Beta channel",

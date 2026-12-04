@@ -11640,6 +11640,7 @@
     "modelWeeklyLabel": "{{model}} mingguan",
     "usedPercent": "Terpakai {{percent}}%",
     "remainingPercent": "Sisa {{percent}}%",
+    "exhausted": "Batas tercapai",
     "resetIn": "Direset dalam {{duration}}",
     "resetPending": "Menunggu data reset diperbarui",
     "resetAt": "Reset {{at}}",

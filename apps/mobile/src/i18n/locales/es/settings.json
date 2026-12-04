@@ -206,7 +206,8 @@
     "currentLabel": "Versión actual",
     "pairedDesktopLabel": "Versión de escritorio emparejada",
     "tryBetaHint": "¿Quieres probar versiones preliminares? Ver en el sitio web ›",
-    "tryBetaHintAccessibility": "Abrir la página de descarga en el navegador para ver versiones preliminares"
+    "tryBetaHintAccessibility": "Abrir la página de descarga en el navegador para ver versiones preliminares",
+    "releaseNotesAction": "Notas de la versión"
   },
   "betaChannel": {
     "title": "Canal beta",
