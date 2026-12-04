@@ -1,3 +1,4 @@
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -12499,8 +12500,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const describePluginEngine = (providerId: string | null): string | null => {
     const key = pluginEngineKeyFromProviderId(providerId);
-    // The name the user sees for it (their own display name when they gave one).
-    return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name ?? null : null;
+    // Execution harness name (e.g. "Antigravity" for Google Gemini / Antigravity, matching Claude Code / Codex).
+    const engine = key ? listPluginEngineViews().find((item) => item.key === key) : undefined;
+    return engine ? pluginEngineHarnessName(engine) : null;
   };
 
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = {

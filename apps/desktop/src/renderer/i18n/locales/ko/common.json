@@ -4727,7 +4727,22 @@
         },
         "retryPlugin": "다시 시도",
         "officialModelPlugins": "공식 모델 플러그인",
-        "moreLocal": "기타 로컬 서버"
+        "moreLocal": "기타 로컬 서버",
+        "googleGeminiSubscription": {
+          "subtitle": "공식 Antigravity 플러그인으로 Google Gemini 구독에 연결합니다(API key 불필요).",
+          "preparing": "Antigravity 플러그인을 준비하고 있습니다…",
+          "enabling": "Antigravity 플러그인을 활성화하고 있습니다…",
+          "installing": "Antigravity 플러그인을 설치하고 있습니다…",
+          "awaitingConsent": "확인 창에서 Antigravity 플러그인 설치를 허용하세요.",
+          "cancelledNote": "Google Gemini 구독을 연결하려면 Antigravity 플러그인을 설치하세요.",
+          "installAction": "Antigravity 플러그인 설치",
+          "detecting": "Google Gemini 실행 환경을 확인하고 있습니다…",
+          "connectedHeading": "연결된 Google 계정",
+          "signInWithGoogle": "Google 계정으로 로그인",
+          "addAnotherAccount": "다른 Google 계정으로 로그인",
+          "signingInHint": "열린 브라우저 창에서 Google 로그인을 완료하세요.",
+          "cliSetupHint": "아래에서 로컬 Antigravity CLI를 설치하면 자동으로 Google 로그인으로 넘어갑니다."
+        }
       },
       "local": {
         "title": "Ollama",

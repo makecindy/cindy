@@ -1635,6 +1635,45 @@ describe('plugin engine account pool', () => {
       }
     },
   );
+
+  it('creates a standalone provider directly via action=create and rejects create on an extracted suffix', async () => {
+    const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands');
+    const parsed = parseSubscriptionAccountCommand({
+      action: 'create',
+      providerId: PROVIDER,
+      loginKey: 'create-key-1',
+      methodId: 'api-key',
+    });
+    expect(parsed).toEqual({
+      action: 'create',
+      providerId: PROVIDER,
+      loginKey: 'create-key-1',
+      methodId: 'api-key',
+    });
+
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'standalone@google.com' } });
+      return { ok: true };
+    });
+
+    const created = await runPluginEngineAccountCommand(parsed);
+    expect(created.providerId).toMatch(new RegExp(`^${PROVIDER}~[a-z0-9]{8}$`));
+    expect(created.pluginEngine?.separate).toBe(true);
+    expect(created.accounts).toHaveLength(1);
+    expect(created.accounts[0]?.identity).toBe('standalone@google.com');
+
+    // The base provider keeps only its previous accounts; the new account lives in its own standalone provider.
+    const baseView = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(baseView.accounts.some(account => account.identity === 'standalone@google.com')).toBe(false);
+
+    // Creating directly from an extracted provider suffix is rejected.
+    await expect(runPluginEngineAccountCommand({
+      action: 'create',
+      providerId: created.providerId,
+      loginKey: 'create-key-2',
+      methodId: 'api-key',
+    })).rejects.toThrow('Account not found');
+  });
 });
 
 // plugin-security-and-authoring.md §5（存量升级无感）＋ provider-groups.md「选择方式」：旧版本存下的选法名字

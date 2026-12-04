@@ -1889,8 +1889,9 @@ async function refreshUsageAfterLogin(state: RuntimeState, ref: PluginEngineProv
 }
 
 /**
- * Same commands as the built-in pool, for one provider of a plugin engine. Detection, connecting
- * and creating providers belong to the add-provider wizard of built-in providers only.
+ * Same commands as the built-in pool, for one provider of a plugin engine. Detection and connecting
+ * a pre-existing CLI default login belong to the built-in providers only; creating a separate
+ * provider starts from the engine's base provider id.
  */
 export async function runPluginEngineAccountCommand(
   command: SubscriptionAccountCommand & { methodId?: string; secret?: string },
@@ -1938,6 +1939,35 @@ export async function runPluginEngineAccountCommand(
       const retryStatus = ref.suffix === null && pool.accounts.length === 1 && pool.accounts[0]?.id === 'default'
         ? 'default' : undefined;
       return readPluginEnginePoolView(command.providerId, undefined, { retryStatus });
+    }
+    case 'create': {
+      if (!multi || ref.suffix !== null) throw new Error('Account not found');
+      const pool = effectivePluginEnginePool(ref.engineKey);
+      if (pool.accounts.length >= MAX_SUBSCRIPTION_ACCOUNTS) throw new Error('Too many subscription accounts');
+      const method = methodFor(command.methodId);
+      const accountId = newPluginEngineAccountId();
+      try {
+        await runLogin(state, ref, command.loginKey, accountId, true, method.id, command.secret);
+      } catch (error) {
+        const dir = dirOf(ref, accountId);
+        if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+      const identity = displayIdentity(state.status.get(accountKey(ref.engineKey, accountId))?.status);
+      let createdSuffix = '';
+      await withPool(ref, current => {
+        if (current.accounts.length >= MAX_SUBSCRIPTION_ACCOUNTS) throw new Error('Too many subscription accounts');
+        const providers = current.providers ?? {};
+        createdSuffix = newPluginEngineProviderSuffix(new Set(Object.keys(providers)));
+        return {
+          ...current,
+          accounts: [...current.accounts, { ...DEFAULT_PLUGIN_ENGINE_ACCOUNT, id: accountId, ...(identity ? { lastConfirmedIdentity: identity } : {}) }],
+          providers: { ...providers, [createdSuffix]: { strategy: DEFAULT_ROUTE_STRATEGY } },
+          placement: { ...current.placement, [accountId]: createdSuffix },
+        };
+      });
+      void clearPluginEngineAccountCooling(ref.engineKey, accountId);
+      return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey, createdSuffix));
     }
     case 'login': {
       if (!multi) throw new Error('Account not found');

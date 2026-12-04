@@ -1786,7 +1786,7 @@ it('lists my other computer’s shared plugin provider under my shared providers
     expect(sharePage.getAttribute('data-provider')).toBe(agy.providerId);
     expect(sharePage.getAttribute('data-device')).toBe('mac-b');
     expect(sharePage.getAttribute('data-device-name')).toBe('XDMacS');
-    expect(within(sharePage).getByText('Antigravity')).toBeTruthy();
+    expect(within(sharePage).getByText('Google Gemini')).toBeTruthy();
     expect(remoteManageCalls).toContainEqual(expect.objectContaining({
       action: 'remote-manage',
       deviceId: 'mac-b',

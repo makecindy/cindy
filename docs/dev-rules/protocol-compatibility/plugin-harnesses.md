@@ -54,6 +54,8 @@ Renderer 读到的字段相同；图标数据 URL 单个最多 64 KiB、一次�
 按需读取。旧被控端没有这两条准入 → `CHANNEL_NOT_ALLOWED`，控制端按「没有插件引擎」隐藏入口；旧控制端不调用。走既有 invoke 帧，
 自建中转无需改动。桌面控制端按账号和引擎所在电脑共享目录：任务列表存在该电脑的插件引擎任务或打开插件任务／模型选择器时共用一次 `maker:list-plugin-engines` 读取，断线保留已缓存图标、重连刷新、撤权或移除时驱逐（见 `usePluginEngines.ts`、`useDeviceLinkRemoteProjects.ts` 与 `pluginEngineVendorIcon.test.tsx`）。
 伙伴和协同 Worker 的目录与派发准入仅需要模型信息，调用同一接口时可传一个可选对象 `{ includeIcons: false }`。新版被控端在发送前省略所有 `iconDataUrl`，其余字段不变。旧被控端忽略参数并照常返回，旧控制端及界面选择器不传参数，仍获得原图标。自建中转透明传递现有 invoke 参数，无需改动或升级。
+列表条目可选带 `harnessBrand`（仅 `antigravity`），供新版桌面与手机在供应商名称／图标已投影为 Google Gemini 后仍能展示 Antigravity 任务引擎。
+新版读取旧端目录时仍按稳定 ID 或旧引擎名称识别，旧客户端忽略此字段；不影响插件批准、任务路由或中转。
 同引擎模型变更沿用 `maker:set-model`，按稳定设备归属发往被控端并使用该端的任务变更推送回显。引擎提供的模型标识在 256 字符
 以内原样缓存，超限项目不进入目录，展示名称另行限长。
 

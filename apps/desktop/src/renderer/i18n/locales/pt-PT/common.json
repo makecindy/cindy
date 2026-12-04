@@ -4832,7 +4832,22 @@
         },
         "retryPlugin": "Tentar novamente",
         "officialModelPlugins": "Plugins oficiais de modelos",
-        "moreLocal": "Mais servidores locais"
+        "moreLocal": "Mais servidores locais",
+        "googleGeminiSubscription": {
+          "subtitle": "Ligue a sua subscrição do Google Gemini através do plugin oficial do Antigravity, sem API key.",
+          "preparing": "A preparar o plugin Antigravity…",
+          "enabling": "A ativar o plugin Antigravity…",
+          "installing": "A instalar o plugin Antigravity…",
+          "awaitingConsent": "Confirme a instalação do plugin Antigravity na caixa de permissão.",
+          "cancelledNote": "Instale o plugin Antigravity para ligar a sua subscrição do Google Gemini.",
+          "installAction": "Instalar plugin Antigravity",
+          "detecting": "A verificar o ambiente do Google Gemini…",
+          "connectedHeading": "Contas Google ligadas",
+          "signInWithGoogle": "Iniciar sessão com a Google",
+          "addAnotherAccount": "Iniciar sessão noutra conta Google",
+          "signingInHint": "Conclua o início de sessão Google na janela do navegador aberta.",
+          "cliSetupHint": "Instale a CLI local do Antigravity abaixo para avançar automaticamente para o início de sessão Google."
+        }
       },
       "local": {
         "title": "Ollama",
