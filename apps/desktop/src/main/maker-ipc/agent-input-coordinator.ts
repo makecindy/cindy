@@ -2236,17 +2236,26 @@ export class AgentInputCoordinator {
       !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
+    const restoredReplays: Array<[AgentInputQueuedMessage, NonNullable<SnapshotQueueItem['replayBatch']>]> = [];
     for (const entry of restored as SnapshotQueueItem[]) {
-      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, ...item } = entry;
+      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, replayBatch, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
         hasRestoredUnsent = true;
         this.keepUnsentInput(sessionId, state, { generation, item });
       } else {
         // Keep object identity when there is no snapshot-only metadata.
-        const queued = ownedAttachmentReceipts || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        const queued = ownedAttachmentReceipts || replayBatch || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
         if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
+        if (replayBatch) restoredReplays.push([queued, replayBatch]);
         restoredQueue.push(queued);
+      }
+    }
+    // A replay batch relinks only when every copy survived; otherwise its copies go one by one.
+    for (const [head, replayBatch] of restoredReplays) {
+      const followers = replayBatch.followers.map(id => restoredQueue.find(item => item.clientId === id));
+      if (followers.every((item): item is AgentInputQueuedMessage => item !== undefined && item !== head)) {
+        this.replayBatches.set(head, { source: replayBatch.source, followers });
       }
     }
     // set-model can finish while loadQueueSnapshot is still awaiting storage.
@@ -4818,6 +4827,7 @@ export class AgentInputCoordinator {
         this.keepUnsentInput(sessionId, state, { generation: crypto.randomUUID(), item: failed });
       } else {
         this.deps.onDiscardedQueuedMessage?.(sessionId, failed);
+        this.discardReplayFollowers(sessionId, failed);
       }
     }
     this.clearErrorUnlessQueueHeadBlocked(state, clientId);
@@ -6226,9 +6236,13 @@ export class AgentInputCoordinator {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
         const sanitized = snapshotItem(item);
+        const replay = this.replayBatches.get(item);
+        const replayBatch = replay && replay.followers.every(follower => queued.includes(follower))
+          ? { replayBatch: { source: replay.source, followers: replay.followers.map(follower => follower.clientId) } }
+          : {};
         return this.queuedRemoteCompatRefusals.has(item)
-          ? { ...sanitized, dispatchRefusal: REMOTE_COMPAT_QUEUE_REFUSAL }
-          : sanitized;
+          ? { ...sanitized, ...replayBatch, dispatchRefusal: REMOTE_COMPAT_QUEUE_REFUSAL }
+          : { ...sanitized, ...replayBatch };
       }).concat([...state.unsentInputs.values()].map(({ item, generation }) => ({
         ...snapshotItem(item),
         unsentGeneration: generation,
@@ -6767,6 +6781,7 @@ export class AgentInputCoordinator {
       for (const [index, item] of state.pendingQueue.slice(1, 1 + replay.followers.length).entries()) {
         if (item !== replay.followers[index] || item.held || state.queueEditLocks.includes(item.clientId)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
+        if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
         targets.push(item);
       }
       return targets;
@@ -8735,7 +8750,9 @@ export class AgentInputCoordinator {
       return;
     }
     const item = active.item;
-    if (active.persisted) {
+    // A batch whose head row is stored settles the head like a single input; its followers
+    // return to the queue. Restoring stored rows as queue items would store them twice.
+    if (active.persisted || (!active.persisting && active.batchPersistedClientIds?.has(item.clientId))) {
       state.activeTurn = null;
       state.error = message;
       clearErrorProjectionSignals(state);
@@ -8745,6 +8762,7 @@ export class AgentInputCoordinator {
       const schedulerOrigin = this.setActiveTurnRecovery(state, item, {
         persistedFailure: true,
       }) === 'dropped-scheduler';
+      this.requeueUndispatchedFollowers(sessionId, state, active, item);
       this.notifyUndispatchedUserTurn(sessionId, item, 'failed', message);
       if (schedulerOrigin) this.notifyPersistedSendRejected(sessionId, message, item);
       log.warn(
@@ -8780,6 +8798,71 @@ export class AgentInputCoordinator {
     state.recovery = { kind: 'queue-head', clientId: item.clientId };
   }
 
+  /** Batch followers stopped before vendor dispatch would still be queued under single
+   * dispatch, so they return behind their head in order. As in restoreUndispatchedBatch,
+   * stored rows are withdrawn only after the queue copy is durable; a lock that survives
+   * Stop keeps drain away meanwhile. A row that cannot be withdrawn stays in history as a
+   * cancelled row and leaves the queue, so no row is stored twice. */
+  private requeueUndispatchedFollowers(
+    sessionId: string,
+    state: SessionInputState,
+    active: ActiveTurn,
+    head: AgentInputQueuedMessage,
+  ): void {
+    const followers = active.batchItems?.filter(member => member !== head) ?? [];
+    if (!followers.length) return;
+    this.persistedBatchFollowers.delete(head);
+    this.restoreBatchRows(state, followers);
+    const stored = followers.filter(member => active.batchPersistedClientIds?.has(member.clientId));
+    if (!stored.length) return;
+    const rewind = this.deps.rewindPersistedUserMessageAfterClear;
+    const awaitDurable = this.deps.awaitQueuePersistence;
+    if (!rewind || !awaitDurable) {
+      this.keepStoredFollowers(sessionId, state, stored);
+      return;
+    }
+    const lock = `batch-followers:${crypto.randomUUID()}`;
+    this.setInteractionLock(sessionId, lock, true, { preserveOnStop: true });
+    void (async () => {
+      const kept: AgentInputQueuedMessage[] = [];
+      try {
+        this.maybePersistQueueSnapshot(sessionId);
+        await awaitDurable(sessionId);
+        for (const member of stored) {
+          if (this.states.get(sessionId) !== state) return;
+          try {
+            await rewind(sessionId, member.clientId, { discard: true, keepSessionMediaRefs: true });
+          } catch (err) {
+            kept.push(member);
+            log.warn('stored batch follower could not be withdrawn; keeping its row', {
+              sessionId, clientId: member.clientId, error: errorMessage(err),
+            });
+          }
+        }
+      } catch (err) {
+        // Without a durable queue copy, keep every stored row rather than risk losing one.
+        kept.push(...stored);
+        log.warn('batch follower queue copy is not durable; keeping stored rows', {
+          sessionId, error: errorMessage(err),
+        });
+      } finally {
+        if (this.states.get(sessionId) === state) {
+          if (kept.length) this.keepStoredFollowers(sessionId, state, kept);
+          this.setInteractionLock(sessionId, lock, false);
+        }
+      }
+    })();
+  }
+
+  private keepStoredFollowers(sessionId: string, state: SessionInputState, members: AgentInputQueuedMessage[]): void {
+    state.pendingQueue = state.pendingQueue.filter(item => !members.includes(item));
+    for (const member of members) {
+      this.removePendingCompactWaitClientId(state, member.clientId);
+      this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
+    }
+    this.emit(sessionId);
+  }
+
   // Stop 可能赢在 getSdkSessionId 或 beforeDispatchUserTurn 等 pre-vendor
   // await 窗口；此时 maker-core reservation 还没创建，只能由 coordinator
   // 自己失效这一轮 drain。
@@ -8797,17 +8880,23 @@ export class AgentInputCoordinator {
     const item = active.item;
     if (!item) return;
     if (active.batchItems && active.batchItems.length > 1) {
-      const waiting: AgentInputQueuedMessage[] = [];
-      for (const member of active.batchItems) {
-        if (active.batchPersistedClientIds?.has(member.clientId)) {
-          this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
-        } else if (preserveQueue) waiting.push(member);
-        else this.deps.onDiscardedQueuedMessage?.(sessionId, member);
+      if (!preserveQueue) {
+        for (const member of active.batchItems) {
+          if (active.batchPersistedClientIds?.has(member.clientId)) {
+            this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
+          } else this.deps.onDiscardedQueuedMessage?.(sessionId, member);
+        }
+        return;
       }
-      if (preserveQueue) {
-        this.restoreBatchRows(state, waiting);
-        if (active.batchPersistedClientIds?.has(item.clientId)) this.setActiveTurnRecovery(state, item);
+      // Rows persist head first, so a stored follower implies a stored head.
+      if (!active.batchPersistedClientIds?.has(item.clientId)) {
+        this.restoreBatchRows(state, active.batchItems);
+        return;
       }
+      // The head keeps the single-input Stop outcome; its followers return to the queue.
+      this.notifyUndispatchedUserTurn(sessionId, item, 'cancelled');
+      this.setActiveTurnRecovery(state, item);
+      this.requeueUndispatchedFollowers(sessionId, state, active, item);
       return;
     }
     if (active.persisted) {
@@ -8880,6 +8969,21 @@ export class AgentInputCoordinator {
     // existing host cleanup boundary; register owns the single recovery/finalize operation.
     this.autoResumeDispatchAttempts.delete(item.clientId);
     this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+    this.discardReplayFollowers(sessionId, item);
+  }
+
+  /** Replay copies behind a retry copy are never sent without it; they share its discard. */
+  private discardReplayFollowers(sessionId: string, head: AgentInputQueuedMessage): void {
+    const replay = this.replayBatches.get(head);
+    if (!replay) return;
+    this.replayBatches.delete(head);
+    const state = this.getState(sessionId);
+    state.pendingQueue = state.pendingQueue.filter(item => !replay.followers.includes(item));
+    for (const follower of replay.followers) {
+      this.removePendingCompactWaitClientId(state, follower.clientId);
+      this.autoResumeDispatchAttempts.delete(follower.clientId);
+      this.deps.onDiscardedQueuedMessage?.(sessionId, follower);
+    }
   }
 
   /** 自动续跑项已真正进入 vendor，之后不再需要 pre-vendor 回滚信息。 */
@@ -10064,9 +10168,13 @@ export class AgentInputCoordinator {
     const recovery = state.recovery;
     const item = recovery.kind === 'active-turn' ? recovery.item
       : state.pendingQueue.find(item => item.clientId === recovery.clientId);
+    // A failed batch keeps its stored members, so a restored wait still replays the whole batch.
+    const batch = recovery.kind === 'active-turn' ? this.persistedBatchFollowers.get(recovery.item) : undefined;
     return item && !item.sharedTaskAuthor
       ? { kind: state.recovery.kind, item: sanitizeQueuedMessageForPersistence({ ...item,
-        origin: item.origin ?? this.quotaScheduleOrigins.get(item) }), error: state.error } : null;
+        origin: item.origin ?? this.quotaScheduleOrigins.get(item) }), error: state.error,
+        ...(batch?.followers.length ? { batch: { source: batch.source,
+          followers: batch.followers.map(member => sanitizeQueuedMessageForPersistence(member)) } } : {}) } : null;
   }
 
   /** Rehydrate only an untouched task. The expired scheduler FireContext is never replayed. */
@@ -10089,7 +10197,13 @@ export class AgentInputCoordinator {
       if (queued) state.pendingQueue[state.pendingQueue.indexOf(queued)] = item;
       else state.pendingQueue.unshift(item);
       state.recovery = { kind: 'queue-head', clientId: item.clientId };
-    } else state.recovery = { kind: 'active-turn', item };
+    } else {
+      state.recovery = { kind: 'active-turn', item };
+      if (snapshot.batch?.followers.length) {
+        this.persistedBatchFollowers.set(item, { source: snapshot.batch.source,
+          followers: snapshot.batch.followers.map(member => ({ ...sanitizeQueuedMessageForPersistence(member) })) });
+      }
+    }
     state.error = snapshot.error;
     const token = ++this.usageLimitWaitSeq;
     state.usageLimitWait = { token, resumeAt: null, recovery: state.recovery };

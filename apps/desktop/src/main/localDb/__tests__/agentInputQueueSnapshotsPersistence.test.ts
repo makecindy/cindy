@@ -154,6 +154,30 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
+  // DB tier, PR #15296 review: a queued batch replay must survive restart as one batch. The
+  // link is a separate record that older readers drop; an inline message field never links copies.
+  it('round-trips a batch replay link as a separate record and ignores an inline link', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    const sid = 'replay-link';
+    const head = queued('one', 'head'), follower = queued('two', 'follower');
+    const link = { source: 'orca:lead', followers: ['follower'] };
+    const payload = () => JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get() as { payload: string }).payload);
+    try {
+      await saveAgentInputQueueSnapshot(sid, [{ ...head, replayBatch: link }, follower]);
+      expect(payload()).toEqual([head, { type: 'queued-replay-batch', clientId: 'head', ...link }, follower]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...head, replayBatch: link }, follower]);
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ?')
+        .run(JSON.stringify([{ ...head, replayBatch: link }, follower]));
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([head, follower]);
+    } finally { sqlite.close(); }
+  });
+
   // DB-tier: startup discovery must find retained Worker reports without loading
   // ordinary message bodies or waking stopped reports; malformed legacy rows stay harmless.
   it('discovers only eligible report snapshots for startup restoration', async () => {
