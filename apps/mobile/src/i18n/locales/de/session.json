@@ -32,7 +32,8 @@
       "failed": "PR-Links konnten nicht aktualisiert werden"
     },
     "urlPlaceholder": "GitHub-PR- oder GitLab-MR-Link",
-    "moveUp": "Nach oben"
+    "moveUp": "Nach oben",
+    "strip": "Mit dieser Aufgabe verknüpfte PRs"
   },
   "paneResize": {
     "label": "Spaltenbreite",

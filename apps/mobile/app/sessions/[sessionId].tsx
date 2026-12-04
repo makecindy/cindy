@@ -597,6 +597,7 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { SessionPrStrip } from '@/session/SessionPrStrip';
 import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
 import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
@@ -13085,6 +13086,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             selectComposerPlugin={selectComposerPlugin}
             selectAtResource={selectAtResource}
           />
+          {/* 本任务关联的 PR:单行横向卡片条,没有 PR 时不占高度。与菜单里的 PR 入口同一可见范围;
+              键盘弹起、待处理请求占用输入区或分享选择时只收起界面,不打断数据。 */}
+          {deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker' ? (
+            <SessionPrStrip
+              deviceId={deviceId}
+              enabled={creationScreenFocused && currentSession?.id === sessionId}
+              hidden={shareSelectionActive
+                || keyboardState.visible
+                || (sessionOperationLayout.composerSlot !== 'editable' && sessionOperationLayout.composerSlot !== 'read-only')}
+              horizontalInset={composerTouchLayout.composerPaddingHorizontal}
+              refreshKey={currentSession?.updatedAt}
+              sessionId={sessionId}
+            />
+          ) : null}
           {!shareSelectionActive && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && goalStatus ? (
             <Pressable
               accessibilityLabel={`${t('session.common.goalMode')} · ${goalStatusLabel(goalStatus.status, goalStatus.lastReason)}`}
