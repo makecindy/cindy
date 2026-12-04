@@ -180,5 +180,9 @@ describe('RunningIndicator sparkle animationiteration lifecycle', () => {
 
     rerender(<RunningText style="orb" state="done" text="Done" />);
     expect(container.querySelector('.status-text-sweep-sheen')).toBeNull();
+
+    // 离屏预览传入 state={null} 时不渲染扫光层，确保离屏零动画。
+    rerender(<RunningText style="orb" state={null} text="Thinking..." />);
+    expect(container.querySelector('.status-text-sweep-sheen')).toBeNull();
   });
 });

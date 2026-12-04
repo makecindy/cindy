@@ -86,7 +86,8 @@ interface GateWindow {
 export interface HiddenAnimationGateTarget {
   document: Pick<Document, 'addEventListener' | 'removeEventListener'> & {
     readonly visibilityState: DocumentVisibilityState;
-    readonly documentElement: Pick<Element, 'setAttribute' | 'removeAttribute'>;
+    readonly documentElement: Pick<Element, 'setAttribute' | 'removeAttribute'> &
+      Partial<Pick<Element, 'hasAttribute'>>;
     /** 用于把冻结标记传播进同源子文档(Ghost 卡片的 srcDoc iframe)与 drawio 容器([data-mxgraph])。 */
     querySelectorAll?: (
       selectors: string,
@@ -189,6 +190,26 @@ export function syncFrameAnimations(
   }
   // 解冻时清账:已卸载的卡片对应的动画对象不会再出现在任何 frame 里。
   if (!hidden) pausedByGate.clear();
+}
+
+/**
+ * 让一个刚创建的 drawio 容器([data-mxgraph])跟上当前闸门状态 —— 供 DrawioPreview 在
+ * 动态加载脚本并创建宿主容器时调用。
+ *
+ * 窗口可能在这张图挂载之前就已隐藏，那时闸门的 syncMxgraphContainers 还看不到该节点；
+ * 同步标上 data-mxgraph-hidden="true" 后，viewer 内部创建的任意循环 CSS 动画都会立即命中
+ * `[data-mxgraph-hidden='true'] * { animation-play-state: paused !important; }`，
+ * 窗口切回可见时再由 syncMxgraphContainers 统一移除属性恢复。
+ */
+export function alignMxgraphWithGate(
+  node: Pick<Element, 'setAttribute' | 'removeAttribute'>,
+  hostDocument: Pick<Document, 'documentElement'> = document,
+): void {
+  if (hostDocument.documentElement.hasAttribute(HIDDEN_ATTR)) {
+    node.setAttribute(MXGRAPH_HIDDEN_ATTR, 'true');
+  } else {
+    node.removeAttribute(MXGRAPH_HIDDEN_ATTR);
+  }
 }
 
 /**

@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   alignFrameWithGate,
+  alignMxgraphWithGate,
   HIDDEN_ANIMATION_ATTR,
   MXGRAPH_HIDDEN_ATTR,
   installHiddenAnimationGate,
@@ -35,6 +36,7 @@ function createHarness(
         return visibility;
       },
       documentElement: {
+        hasAttribute: (name: string) => attrs.has(name),
         setAttribute: (name: string, value: string) => {
           attrs.set(name, value);
         },
@@ -461,6 +463,41 @@ describe('globals.css 冻结规则', () => {
     h.setVisibility('visible');
     expect(mxAttrs.has(MXGRAPH_HIDDEN_ATTR)).toBe(false);
     expect(loopState).toBe('running');
+    dispose();
+  });
+
+  // 窗口已隐藏时异步挂载的新 [data-mxgraph] 容器（如 DrawioPreview 等脚本加载完后创建）：
+  // alignMxgraphWithGate 必须立即标上 data-mxgraph-hidden，并在窗口切回可见时被闸门一并恢复。
+  it('隐藏期间新增的 [data-mxgraph] 容器通过 alignMxgraphWithGate 立即冻结并在恢复可见后清除', () => {
+    const mxNodes: Array<{
+      setAttribute: (k: string, v: string) => void;
+      removeAttribute: (k: string) => void;
+    }> = [];
+    const h = createHarness('hidden');
+    h.target.document.querySelectorAll = (sel: string) => (sel === '[data-mxgraph]' ? mxNodes : []);
+
+    const dispose = installHiddenAnimationGate(h.target);
+    const lateAttrs = new Map<string, string>();
+    const lateNode = {
+      setAttribute: (k: string, v: string) => lateAttrs.set(k, v),
+      removeAttribute: (k: string) => lateAttrs.delete(k),
+    };
+    mxNodes.push(lateNode);
+
+    alignMxgraphWithGate(lateNode, h.target.document as unknown as Pick<Document, 'documentElement'>);
+    expect(lateAttrs.get(MXGRAPH_HIDDEN_ATTR)).toBe('true');
+
+    h.setVisibility('visible');
+    expect(lateAttrs.has(MXGRAPH_HIDDEN_ATTR)).toBe(false);
+
+    // 可见态新创建的容器不标冻结属性。
+    const visibleAttrs = new Map<string, string>();
+    const visibleNode = {
+      setAttribute: (k: string, v: string) => visibleAttrs.set(k, v),
+      removeAttribute: (k: string) => visibleAttrs.delete(k),
+    };
+    alignMxgraphWithGate(visibleNode, h.target.document as unknown as Pick<Document, 'documentElement'>);
+    expect(visibleAttrs.has(MXGRAPH_HIDDEN_ATTR)).toBe(false);
     dispose();
   });
 

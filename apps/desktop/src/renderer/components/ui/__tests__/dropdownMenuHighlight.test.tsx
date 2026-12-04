@@ -863,6 +863,49 @@ describe('shared dropdown menu glide highlight', () => {
     expect(document.body.style.pointerEvents).toBe('none');
   });
 
+  // 回归测试：默认菜单打开时在外部按钮上长按超过 500ms 再松手，仍必须吞掉本次 mouseup/click，
+  // 且不因孤立 pointerdown 泄漏吞掉后续无关点击。
+  it('blocks outside click-through even after a long press (>500ms) and releases cleanly afterward', () => {
+    vi.useFakeTimers();
+    try {
+      const onOutsideClick = vi.fn();
+      const onOutsideMouseUp = vi.fn();
+      const view = render(
+        <div>
+          <button type="button" onMouseUp={onOutsideMouseUp} onClick={onOutsideClick}>
+            Long Press Target
+          </button>
+          <DropdownMenu defaultOpen>
+            <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>First</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>,
+      );
+      const target = screen.getByRole('button', { name: 'Long Press Target' });
+      fireEvent.pointerDown(target, { button: 0 });
+      fireEvent.mouseDown(target, { button: 0 });
+      expect(screen.queryByRole('menu')).toBeNull();
+
+      // 长按 1.5s 后松手：仍属于同一次关闭手势，不得触发底层按钮。
+      vi.advanceTimersByTime(1500);
+      fireEvent.pointerUp(target, { button: 0 });
+      fireEvent.mouseUp(target, { button: 0 });
+      fireEvent.click(target, { button: 0 });
+      expect(onOutsideMouseUp).not.toHaveBeenCalled();
+      expect(onOutsideClick).not.toHaveBeenCalled();
+
+      // 手势结束后下一次点击正常生效。
+      fireEvent.pointerDown(target, { button: 0 });
+      fireEvent.click(target, { button: 0 });
+      expect(onOutsideClick).toHaveBeenCalledTimes(1);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('portals DropdownMenuFixedAnchor to document.body (or portalContainer) with viewport coordinates', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

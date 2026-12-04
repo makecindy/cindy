@@ -63,31 +63,82 @@ const DropdownMenuOutsideGuardContext = React.createContext<DropdownMenuOutsideG
 });
 
 /**
- * 消费同一外部点击手势的后续 mousedown / mouseup / click（在 DropdownMenuContent 卸载后
- * 依然生效，避免 pointerdown 关菜单后松手触发底层按钮的 onClick）。
- * 一旦收到对应 click、下一次新的 pointerdown，或超时兜底即自动解除，永不卡死后续点击。
+ * 消费同一外部点击手势的后续 mousedown / pointerup / mouseup / click（在 DropdownMenuContent
+ * 卸载后依然生效，避免 pointerdown 关菜单后松手触发底层按钮的 onClick，长按超过任意时长同样不穿透）。
+ * 手势持续期间保持拦截，收到 click / pointercancel / window blur / 下一次新 pointerdown 或
+ * 松手后的下一宏任务即解除；若起始节点已卸载或事件落在新打开的菜单内也立即自愈解除。
  */
 let disarmPendingSwallow: (() => void) | null = null;
-function armOutsideClickSwallow(): void {
+function armOutsideClickSwallow(downTarget: EventTarget | null): void {
   disarmPendingSwallow?.();
   if (typeof document === 'undefined') return;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let releaseTimer: ReturnType<typeof setTimeout> | null = null;
   const disarm = () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
+    if (releaseTimer !== null) {
+      clearTimeout(releaseTimer);
+      releaseTimer = null;
     }
-    document.removeEventListener('mousedown', swallow, true);
-    document.removeEventListener('mouseup', swallow, true);
+    document.removeEventListener('mousedown', swallowMouseDown, true);
+    document.removeEventListener('pointerup', swallowRelease, true);
+    document.removeEventListener('mouseup', swallowRelease, true);
+    document.removeEventListener('pointercancel', swallowCancel, true);
     document.removeEventListener('click', swallowClick, true);
     document.removeEventListener('pointerdown', onNextPointerDown, true);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', disarm);
+    }
     if (disarmPendingSwallow === disarm) disarmPendingSwallow = null;
   };
-  const swallow = (event: Event) => {
+  const isStaleOrMenu = (target: EventTarget | null): boolean => {
+    if (downTarget instanceof Node && !downTarget.isConnected) return true;
+    if (target instanceof Element && target.closest('[data-radix-menu-content]')) return true;
+    return false;
+  };
+  const schedulePostReleaseDisarm = () => {
+    if (releaseTimer !== null) return;
+    // pointerup / mouseup 之后，浏览器在同一手势尾部派发 click；若拖离未产生 click 则在下一宏任务解除。
+    releaseTimer = setTimeout(disarm, 0);
+  };
+  const swallowMouseDown = (event: Event) => {
+    if (isStaleOrMenu(event.target)) {
+      disarm();
+      return;
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
   };
+  const swallowRelease = (event: Event) => {
+    if (isStaleOrMenu(event.target)) {
+      disarm();
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    schedulePostReleaseDisarm();
+  };
+  const swallowCancel = (event: Event) => {
+    if (!isStaleOrMenu(event.target)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    disarm();
+  };
   const swallowClick = (event: Event) => {
+    if (isStaleOrMenu(event.target)) {
+      disarm();
+      return;
+    }
+    // 按 UI Events 规范，同一次按下-松手生成的 click 目标必为 downTarget 与 upTarget 的最近公共祖先，
+    // 因此必然与 downTarget 存在包含关系；互不相交的独立合成 click 不属于本次手势，直接解除并放行。
+    if (
+      downTarget instanceof Node &&
+      event.target instanceof Node &&
+      !event.target.contains(downTarget) &&
+      !downTarget.contains(event.target)
+    ) {
+      disarm();
+      return;
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
     disarm();
@@ -96,11 +147,15 @@ function armOutsideClickSwallow(): void {
     // 新一轮按下立即解除旧手势吞噬，不拦截新的交互。
     disarm();
   };
-  document.addEventListener('mousedown', swallow, true);
-  document.addEventListener('mouseup', swallow, true);
+  document.addEventListener('mousedown', swallowMouseDown, true);
+  document.addEventListener('pointerup', swallowRelease, true);
+  document.addEventListener('mouseup', swallowRelease, true);
+  document.addEventListener('pointercancel', swallowCancel, true);
   document.addEventListener('click', swallowClick, true);
   document.addEventListener('pointerdown', onNextPointerDown, true);
-  timer = setTimeout(disarm, 500);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', disarm);
+  }
   disarmPendingSwallow = disarm;
 }
 
@@ -289,6 +344,7 @@ const DropdownMenuContent = React.forwardRef<
       children,
       portalContainer,
       onPointerDownOutside,
+      onFocusOutside,
       onInteractOutside,
       ...props
     },
@@ -351,21 +407,12 @@ const DropdownMenuContent = React.forwardRef<
         if (!dispatchOutsideDismiss(event)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        armOutsideClickSwallow();
-      };
-
-      const onDocumentClick = (event: MouseEvent) => {
-        if (isInsideMenuOrTrigger(event.target)) return;
-        if (!dispatchOutsideDismiss(event)) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
+        armOutsideClickSwallow(event.target);
       };
 
       document.addEventListener('pointerdown', onDocumentPointerDown, true);
-      document.addEventListener('click', onDocumentClick, true);
       return () => {
         document.removeEventListener('pointerdown', onDocumentPointerDown, true);
-        document.removeEventListener('click', onDocumentClick, true);
       };
     }, [outsideGuard]);
 
@@ -376,6 +423,12 @@ const DropdownMenuContent = React.forwardRef<
           {...{ [MENU_PANEL_ATTR]: '' }}
           sideOffset={sideOffset}
           onPointerDownOutside={onPointerDownOutside}
+          onFocusOutside={(event) => {
+            onFocusOutside?.(event);
+            // 与 Radix MenuRootContentModal 对齐：默认菜单不因异步/程序化焦点回退（如上一个
+            // 弹窗关闭后的 requestAnimationFrame(returnFocus)）而意外关闭。
+            if (outsideGuard.blockOutsideClick) event.preventDefault();
+          }}
           onInteractOutside={onInteractOutside}
           className={cn(
             'relative z-dropdown min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]',

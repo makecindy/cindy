@@ -1503,6 +1503,10 @@ body.resizing-pane [data-ghost-webview] {
   color: color-mix(in srgb, var(--text-primary) 65%, transparent);
 }
 .status-text-sweep-sheen {
+  display: none;
+}
+.status-text-sweep .status-text-sweep-sheen {
+  display: block;
   position: absolute;
   inset: 0 auto 0 0;
   width: 50%;
@@ -1517,7 +1521,7 @@ body.resizing-pane [data-ghost-webview] {
   );
   animation: status-text-sweep-sheen 2.4s ease-in-out infinite;
 }
-.status-text-sweep-sheen::after {
+.status-text-sweep .status-text-sweep-sheen::after {
   content: attr(data-label);
   display: block;
   width: 200%;
