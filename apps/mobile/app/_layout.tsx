@@ -121,6 +121,7 @@ import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskIn
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
+import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -228,6 +229,11 @@ function NavigationGate() {
   // 登录与本机首页偏好（伙伴段收起状态）就绪后再释放常驻 splash；深链同样在这里释放。
   // 显示模式偏好读回前不释放，避免已选浅色 / 深色的用户先看到系统外观再切换。
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
+  useEffect(() => {
+    if (auth.isAuthenticated && auth.user?.id) {
+      prefetchCachedHomeListState(auth.user.id);
+    }
+  }, [auth.isAuthenticated, auth.user?.id]);
 
   useEffect(() => {
     if (auth.recoveringSession && preferenceReady) releaseSplash();
