@@ -327,7 +327,7 @@ import { getPluginEngineHandoffWindow } from '../maker-host/pluginEngineModelCac
 import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
 import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
-import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
+import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
@@ -13598,17 +13598,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 任务中换到插件引擎(docs/plans/acp-plugin-bridge.md)：按本机此刻提供的引擎准入。
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
     admitRemotePluginEngineTarget: async (deviceId, target) => {
-      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
-      if (!reply.ok) {
-        throwIpcError(isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'REMOTE_AGENT_DEVICE_UNREACHABLE',
-          'could not check the plugin engines on the selected computer');
-      }
-      const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
-      const engines = parseOfferedPluginEngines(reply.result).map((engine) =>
-        access && isProviderDisabled(access, remoteProviderDisableKey(deviceId, engine.providerId))
-          ? { ...engine, suspended: true as const }
-          : engine);
-      return admitPluginEngineSwitchTarget(target, engines);
+      return admitRemotePluginEngineSwitchTarget({
+        listEngines: (id) => remoteBackgroundInvoke(id, PLUGIN_ENGINES_INVOKE.LIST, []),
+        unreachableCode: isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+        readSuspended: () => {
+          const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
+          return (engine) => !!access && isProviderDisabled(access, remoteProviderDisableKey(deviceId, engine.providerId));
+        },
+      }, deviceId, target);
     },
     describePluginEngine,
     getSessionRow: readAgentSwitchSessionRow,
@@ -14142,6 +14139,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const scheduledModelScope = createScheduledModelScope({
     createId,
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    onRestoreDeferred: (sessionId, error) => log.warn('scheduled model baseline kept; sending on the current route', {
+      sessionId,
+      code: isIpcError(error) ? error.code : error instanceof Error ? error.name : 'unknown',
+    }),
     prepareBaseline: (sessionId) => reconcileScheduledModelRouteBeforeBaseline({
       reconcile: () => reconcileBotModelRoute(sessionId, true),
       hasPendingRoute: () => !!readScheduledPendingSwitch(sessionId) || !!getPendingSessionRuntimeMutation(sessionId),
@@ -14229,7 +14230,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   prepareScheduledModelPreferencesHolder = async (sessionId, override) => {
     if (override) await scheduledModelScope.begin(sessionId);
-    else await scheduledModelScope.restore(sessionId);
+    else await scheduledModelScope.restoreBeforeSend(sessionId);
   };
   // 数据归属快照必须按每轮 fire 取，不能在 handler 注册时取一次：maker IPC 在启动阶段
   // 注册，而恢复账号的 app session commit 可能更晚（更新重启、冷启动较慢）。注册时的快照
@@ -14278,7 +14279,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       signal?.throwIfAborted();
       // An automation with a model override goes straight to its own route. Restoring
       // the owner first could destructively shrink history that this send can use.
-      if (!selection && !scheduledModelOverride) await scheduledModelScope.restore(sessionId);
+      if (!selection && !scheduledModelOverride) await scheduledModelScope.restoreBeforeSend(sessionId);
       // Read after acquisition: a picker can have been queued ahead of this
       // send. Restore under this same lease through dispatch, without re-taking it.
       await agentSwitchPending.restore?.(sessionId);
@@ -15512,7 +15513,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Internal idle deliveries (including companion cloud-room input) bypass
       // the ordinary send transaction. Restore under this send lock before
       // reading metadata or dispatching; busy inputs defer to the queued path.
-      await scheduledModelScope.restore(targetSessionId);
+      await scheduledModelScope.restoreBeforeSend(targetSessionId);
       const savedChoice = await modelChoiceStore.read(targetSessionId);
       let deferredRouteUntilIdle = deferredBeforeSendUntilIdle
         || savedChoice?.choice.kind === 'manual' || savedChoice?.choice.kind === 'route';
@@ -20797,7 +20798,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
         readDeferredChoice: modelChoiceStore.read,
         clearDeferredChoice: modelChoiceStore.clear,
-        restoreScheduledBaseline: (sid) => scheduledModelScope.restore(sid),
+        restoreScheduledBaseline: (sid) => scheduledModelScope.restoreBeforeSend(sid),
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.commit(sid, commit);
@@ -22570,7 +22571,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!isQuotaScheduleCurrent(schedule, sessionId)) throwIpcError('PRECONDITION_FAILED', 'Schedule is no longer active for this task');
       }
       if (!scheduled) {
-        await scheduledModelScope.restore(sessionId);
+        await scheduledModelScope.restoreBeforeSend(sessionId);
         await applySilentGatewaySwitchForSend(sessionId, options?.signal);
       }
       const expectedSwitch = agentInputCoordinatorHolder?.takeRetrySwitchRevision(sessionId, options?.clientId);
