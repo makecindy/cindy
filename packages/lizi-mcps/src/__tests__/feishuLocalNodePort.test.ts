@@ -105,33 +105,67 @@ describe('Feishu local CLI Node port', () => {
   });
 
   // 测试价值
-  // - 生产入口与可观察结果：probeBinary() 从固定的 Windows npm shim 路径返回 installed=true，并以 shell 启动 --version。
-  // - Bug／规则依据：Windows npm 全局安装生成 lark-cli.cmd；engineering-conventions.md §4 要求区分 .cmd / .exe 与 shell:true。
-  // - 现有覆盖缺口：既有测试只注入 Linux managed binary，未覆盖 Windows 固定候选路径和 .cmd 启动差异。
-  // - 最小失败输入：platform=win32，仅存在 AppData/Roaming/npm/lark-cli.cmd，无 managedBinaryPath。
+  // - 生产入口与可观察结果：probeBinary()/runCli() 解析固定 Windows npm .cmd shim 后，以 Node 直接启动 JS 入口；argv 保持数组，shell 始终为 false。无法解析的 shim 不启动子进程并返回 CLI_FAILED。
+  // - Bug／规则依据：Node DEP0190 警告 shell:true 参数未转义只拼接；engineering-conventions.md §4 要求区分 .cmd / .exe 与 shell 差异；上一轮 shell:true 会让表格名中的 & 注入命令。
+  // - 现有覆盖缺口：既有 .cmd 测试只断言 shell:true，未覆盖参数边界、Node 入口解析、无法解析时 fail-closed，也未覆盖 additionalBinaryPaths 的对称路径。
+  // - 最小失败输入：platform=win32 的 .cmd shim + `A&B & calc.exe` argv；或只有 `@echo off` 的 .cmd 文件。
   // - tier：unit（进程内 fs fake 与 spawn fake，不依赖真实 Windows 或真实 CLI）。
-  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，304ms。
-  it('probes a Windows npm .cmd shim without scanning PATH', async () => {
-    const spawnFn = fakeSpawn((_argv, _env, child) => {
-      setImmediate(() => {
-        child.stdout.emit('data', Buffer.from('1.0.57\n'));
-        child.emit('close', 0);
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，360ms。
+  describe('Windows .cmd shim boundaries', () => {
+    async function writeNpmShim(homeDir: string, shim: string) {
+      const npmDir = path.join(homeDir, 'AppData', 'Roaming', 'npm');
+      const jsEntry = path.join(npmDir, 'node_modules', 'lark-cli', 'bin', 'lark-cli.js');
+      await fs.mkdir(path.dirname(jsEntry), { recursive: true });
+      await fs.writeFile(jsEntry, 'fixture');
+      const cmd = path.join(npmDir, 'lark-cli.cmd');
+      await fs.writeFile(cmd, shim, { mode: 0o755 });
+      return { cmd, jsEntry };
+    }
+
+    it('launches the resolved Node entrypoint without a shell and preserves argv boundaries', async () => {
+      const spawnFn = fakeSpawn((_argv, _env, child) => {
+        setImmediate(() => {
+          child.stdout.emit('data', Buffer.from('1.0.57\n'));
+          child.emit('close', 0);
+        });
       });
+      const { port, homeDir } = await createPort({
+        spawnFn,
+        initial: null,
+        platform: 'win32',
+        managedBinaryPath: null,
+      });
+      const { jsEntry } = await writeNpmShim(homeDir,
+        '"%~dp0\\node_modules\\lark-cli\\bin\\lark-cli.js" %*\n');
+      const probe = await port.probeBinary();
+      expect(probe.installed).toBe(true);
+      expect(probe.binary_source).toBe('fixed-path');
+      expect(spawnFn).toHaveBeenCalledWith(process.execPath, [jsEntry, '--version'],
+        expect.objectContaining({ shell: false, windowsHide: true }));
+
+      const argv = ['+cells-get', '--sheet', 'A&B & calc.exe'];
+      const result = await port.runCli({ argv, withCredential: false });
+      expect(result.ok).toBe(true);
+      expect(spawnFn).toHaveBeenLastCalledWith(process.execPath, [jsEntry, ...argv],
+        expect.objectContaining({ shell: false, windowsHide: true }));
     });
-    const { port, homeDir } = await createPort({
-      spawnFn,
-      initial: null,
-      platform: 'win32',
-      managedBinaryPath: null,
+
+    it('fails closed when a .cmd shim has no resolvable Node entrypoint', async () => {
+      const spawnFn = fakeSpawn((_argv, _env, child) => {
+        setImmediate(() => child.emit('close', 0));
+      });
+      const { port, homeDir } = await createPort({
+        spawnFn,
+        initial: null,
+        platform: 'win32',
+        managedBinaryPath: null,
+      });
+      await writeNpmShim(homeDir, '@echo off\n');
+      const result = await port.runCli({ argv: ['--version'], withCredential: false });
+      expect(result.ok).toBe(false);
+      expect(result.reasonCode).toBe('CLI_FAILED');
+      expect(spawnFn).not.toHaveBeenCalled();
     });
-    const npmDir = path.join(homeDir, 'AppData', 'Roaming', 'npm');
-    await fs.mkdir(npmDir, { recursive: true });
-    const cmd = path.join(npmDir, 'lark-cli.cmd');
-    await fs.writeFile(cmd, '@echo off', { mode: 0o755 });
-    const probe = await port.probeBinary();
-    expect(probe.installed).toBe(true);
-    expect(probe.binary_source).toBe('fixed-path');
-    expect(spawnFn).toHaveBeenCalledWith(cmd, ['--version'], expect.objectContaining({ shell: true, windowsHide: true }));
   });
 
   it('does not probe or project a terminal identity before setup', async () => {

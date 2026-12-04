@@ -236,6 +236,30 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     });
   }
 
+  function isWindowsCmdShim(binary: string): boolean {
+    return platform === 'win32' && path.extname(binary).toLowerCase() === '.cmd';
+  }
+
+  async function resolveWindowsCmdShim(binary: string): Promise<string | null> {
+    // npm/pnpm install .cmd shims that invoke a Node.js entrypoint. Resolve that
+    // entrypoint from the fixed shim file and launch it with Node directly, so
+    // argv stays an argument array instead of a shell command line.
+    try {
+      const raw = await fs.readFile(binary, 'utf8');
+      const match = raw.match(/"%~dp0([^"\r\n]*\.js)"/i);
+      if (!match) return null;
+      const parts = match[1].split(/[\\/]+/).filter(Boolean);
+      const target = path.resolve(path.dirname(binary), ...parts);
+      const homeRoot = path.resolve(options.homeDir);
+      const relative = path.relative(homeRoot, target);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+      await fs.access(target, fsConstants.R_OK);
+      return target;
+    } catch {
+      return null;
+    }
+  }
+
   async function spawnCli(
     binary: string,
     argv: string[],
@@ -243,13 +267,28 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     cwd: string,
     timeoutMs: number,
   ): Promise<FeishuLocalCliResult> {
+    let command = binary;
+    let commandArgs = argv;
+    if (isWindowsCmdShim(binary)) {
+      const entrypoint = await resolveWindowsCmdShim(binary);
+      if (!entrypoint) {
+        return {
+          ok: false,
+          stdout: '',
+          stderr: '',
+          exitCode: -1,
+          reasonCode: 'CLI_FAILED',
+        };
+      }
+      command = process.execPath;
+      commandArgs = [entrypoint, ...argv];
+    }
     return new Promise<FeishuLocalCliResult>((resolve) => {
-      const needsCmdShell = platform === 'win32' && path.extname(binary).toLowerCase() === '.cmd';
-      const child = spawnFn(binary, argv, {
+      const child = spawnFn(command, commandArgs, {
         cwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
-        shell: needsCmdShell,
+        shell: false,
         windowsHide: true,
       });
       const stdout: Buffer[] = [];
