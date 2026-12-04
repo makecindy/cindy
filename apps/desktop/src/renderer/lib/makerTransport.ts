@@ -18,6 +18,7 @@ import {
   getSessionDeviceId,
   remoteProjectsStore,
 } from '@/features/device-link/remoteProjectsStore';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
@@ -845,9 +846,16 @@ export function deleteMessageFor(
  *  「继续任务」主路径在执行端 main 的 onDispatchedUserTurn 里 durable ack
  *  （排队阶段不 ack，便于取消后恢复横幅）；session 行缺失走 direct-send 兜底时，
  *  ack 由执行端 maker:send 事务在 accepted 后完成，本函数只服务显式「忽略」。 */
-export function ackInterruptedTurnFor(sessionId: string): Promise<unknown> {
+export async function ackInterruptedTurnFor(sessionId: string): Promise<unknown> {
   const deviceId = getSessionDeviceId(sessionId);
-  if (!deviceId) return window.electronAPI.localDb.sessions.ackInterrupted(sessionId);
+  if (!deviceId) {
+    invalidateLocalSessionReadFlight(sessionId);
+    try {
+      return await window.electronAPI.localDb.sessions.ackInterrupted(sessionId);
+    } finally {
+      invalidateLocalSessionReadFlight(sessionId);
+    }
+  }
   return invokeRemote(deviceId, 'local-db:sessions:ack-interrupted', [sessionId]);
 }
 

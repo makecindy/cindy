@@ -853,6 +853,7 @@ describe('Orca model-only picker intent admission', () => {
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
         parseScheduledModelBaseline,
+        parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,
       };
       const compiled = ts.transpileModule(`return async () => { ${branch}; return applyLive(); };`,

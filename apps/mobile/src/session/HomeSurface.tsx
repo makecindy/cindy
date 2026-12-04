@@ -117,6 +117,7 @@ import {
 } from '@/components/MobilePrimitives';
 import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
+import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
 import { resolveHomeAvatarConnection } from './homeAvatarConnection';
@@ -4123,17 +4124,21 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const keepMenuTopLeft = nativeHomeHeader && homeGeometry.barEdge !== 'none';
   const nativeHeaderHeight = useOptionalHeaderHeight();
   const homeStatusRowReserve = sharedStatusRowTrailingReserve(homeGeometry, nativeHeaderHeight);
-  const chromeHeight = nativeHomeHeader
+  const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
+  const baseChromeHeight = nativeHomeHeader
     ? nativeHeaderHeight + (headerHeight ?? 0)
     : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
+  const chromeHeight = baseChromeHeight + (embedded ? 0 : floatingVoiceTopInset);
   const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
   const lastInboxPendingCountRef = useRef(inboxPendingCount);
+  const entryPlayed = useRef(false);
   const [inboxClearedMood, setInboxClearedMood] = useState(randomClearedMood);
   useLayoutEffect(() => {
     if (inboxPendingCount > 0 && lastInboxPendingCountRef.current === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the RPC settles.
+      entryPlayed.current = false;
       setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
     }
     lastInboxPendingCountRef.current = inboxPendingCount;
@@ -4380,7 +4385,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
               </View>
             ) : (
-              <TaskInboxClearedState moodId={inboxClearedMood} />
+              <TaskInboxClearedState key={inboxClearedMood} moodId={inboxClearedMood} entryPlayed={entryPlayed} />
             );
           }
           return section.key === 'pinned' && sections.length > 1
