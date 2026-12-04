@@ -407,10 +407,14 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   });
   const rowKeysRef = useRef(rowKeys);
   rowKeysRef.current = rowKeys;
-  // 每个列表同时只展开一条;只有一条时直接展开。
+  // 每个列表同时只展开一条;只有一条时直接展开,插件要求先收起(collapsed)时一条也收成摘要行。
   const [expanded, setExpanded] = useState<Record<string, number | null>>(() => {
     const open: Record<string, number | null> = {};
-    for (const [key, keys] of Object.entries(rowKeys)) open[key] = keys.length === 1 ? keys[0] : null;
+    for (const field of spec.fields) {
+      if (field.type !== 'list') continue;
+      const keys = rowKeys[field.key] ?? [];
+      open[field.key] = keys.length === 1 && !field.collapsed ? keys[0] : null;
+    }
     return open;
   });
   const [showErrors, setShowErrors] = useState(false);
