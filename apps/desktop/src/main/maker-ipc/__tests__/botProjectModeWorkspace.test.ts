@@ -4,6 +4,26 @@
  * (#14485). What this file pins down is the other half: an unreadable workspace is not a
  * missing one. Only an absent folder may fall back to a dialogue directory; any other
  * I/O failure has to reach the caller, or the teammate silently moves out of its project.
+ *
+ * 新增测试的价值门槛（engineering-conventions §3.2）：
+ * - 生产入口与可观察结果：`privateBotWorkspace()` 与 `prepareBotWorkspaceRuntime()` 的真实入口；
+ *   用户可见的是伙伴会话开不开、会话行的工作目录落哪儿。
+ * - Bug／规则依据：#14376。修复前 `isExistingDirectory()` 把所有 stat 失败都当「目录不存在」，
+ *   伙伴被静默挪进对话会话，规则与产出落到项目外面。
+ * - 现有覆盖缺口：`botWorkspaceRuntimePlan.test.ts` 的 fixture 是纯 `deps` 注入（没有真实目录，
+ *   也没有会话行）；`botCanonicalSession.test.ts` 走 IPC 创建会话、fixture 是另一套
+ *   `bot_profiles` / `bot_profile_versions` 表。两处都没有「工作区真实存在但 stat 失败」这条路径。
+ * - 最小失败输入：伙伴工作区目录存在，`isDirectory` 抛 `EACCES`；修复前返回 `projectDir: null`
+ *   并写入对话工作目录，现在这一轮失败、会话行保持原样。
+ * - tier：unit（进程内 `better-sqlite3` 内存库 + 真实临时目录，不触网、不起子进程）。
+ * - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botProjectModeWorkspace.test.ts`
+ *   → 3 条用例，墙钟 2.00s（用例本身 18ms，其余是模块收集）。
+ *
+ * 为什么不并入 `botWorkspaceRuntimePlan.test.ts`（只有 3 条用例的新文件必须说明）：
+ * 那个文件用 `/owner-root` 这种静态路径和纯函数 deps 断言「选哪个目录」，没有真实目录、
+ * 没有会话行；这里要断言「stat 真的失败时失败要冒出来」，既需要真实 `mkdtemp()` 工作区，
+ * 也需要会话行与 `bot_session_links` 才能驱动 `prepareBotWorkspaceRuntime`。把两套 fixture
+ * 塞进同一个文件会让原本 20ms 的纯注入用例也付 SQLite 与真实 I/O 的准备成本。
  */
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
