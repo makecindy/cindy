@@ -5,7 +5,7 @@ import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
 import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
 import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.js';
-import { refreshInstalledPluginApps } from '../cindy-brain/index.js';
+import { observePluginEngineTurn, refreshInstalledPluginApps } from '../cindy-brain/index.js';
 import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
@@ -1091,8 +1091,7 @@ export function getMaker(): Maker {
 
     // 图片送进模型前的 last-mile resize (省 vision token)。host 注入 logger
     // 让 sharp 失败 / 超时 / LRU 淘汰等告警进项目日志, 而不是默默丢黑洞。
-    // 阈值/缓存策略走 image-resizer.ts 的默认 (1568px / WebP q=85 / ≤500KB
-    // 跳过 / 200MB 全局 LRU / 并发 2 / 5s 超时)。
+    // 预览预算、并发与缓存策略由共享 resizer 管理。
     configureDefaultImageResizer({
       logger: desktopMakerLogger.child('image-resizer'),
     });
@@ -1107,6 +1106,7 @@ export function getMaker(): Maker {
     });
 
     const makerMemoryProviderDeps = {
+      beginProjectImportWait: (id: string) => _maker?.getSession(id)?.beginProjectImportWait(),
       runtimeCapabilities: async (context: import('@cindy/mcps').LiziMcpSessionContext, query: AgentCapabilityQuery) => {
         const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
         if (!session || (context.sessionInstanceId && session.instanceId !== context.sessionInstanceId))
@@ -2995,6 +2995,7 @@ export function getMaker(): Maker {
     // once a plugin provides one; the built-in engines are untouched either way.
     installPluginEngines({
       maker: _maker,
+      observeEngineTurn: observePluginEngineTurn,
       logger: desktopMakerLogger,
       appVersion: app.getVersion(),
       mcpProviders: piMcpProviders,

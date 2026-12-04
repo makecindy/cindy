@@ -521,13 +521,19 @@ export function handleComposerListEnter(
   view: EditorView,
   event: KeyboardEvent,
   preference: ComposerSendShortcutPreference,
+  multiline = false,
 ): boolean {
   if (
     event.key !== 'Enter' ||
     event.metaKey ||
     event.ctrlKey ||
     event.isComposing ||
-    !(event.shiftKey || event.altKey || preference === 'modifier-enter')
+    !(
+      event.shiftKey ||
+      event.altKey ||
+      preference === 'modifier-enter' ||
+      (preference === 'smart' && multiline)
+    )
   ) return false;
 
   const { $from } = view.state.selection;

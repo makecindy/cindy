@@ -205,7 +205,10 @@
     "checkFailedDetail": "Update check failed: {{detail}}",
     "checkFailed": "Update check failed. Try again later.",
     "currentLabel": "Current version",
-    "pairedDesktopLabel": "Paired desktop version"
+    "pairedDesktopLabel": "Paired desktop version",
+    "tryBetaHint": "Want to try preview builds? Visit our website ›",
+    "tryBetaHintAccessibility": "Open the Cindy download page in your browser for preview builds",
+    "releaseNotesAction": "Release Notes"
   },
   "betaChannel": {
     "title": "Beta channel",

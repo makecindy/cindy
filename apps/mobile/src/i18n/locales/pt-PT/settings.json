@@ -205,7 +205,10 @@
     "checkFailedDetail": "Falha ao procurar atualizações: {{detail}}",
     "checkFailed": "Falha ao procurar atualizações. Tente novamente mais tarde.",
     "currentLabel": "Versão atual",
-    "pairedDesktopLabel": "Versão do computador emparelhado"
+    "pairedDesktopLabel": "Versão do computador emparelhado",
+    "tryBetaHint": "Quer experimentar versões prévias? Ver no site oficial ›",
+    "tryBetaHintAccessibility": "Abrir a página oficial de transferência no navegador para versões prévias",
+    "releaseNotesAction": "Notas da versão"
   },
   "betaChannel": {
     "title": "Canal beta",

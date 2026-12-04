@@ -205,7 +205,10 @@
     "checkFailedDetail": "Error en la verificación de actualización: {{detail}}",
     "checkFailed": "La verificación de actualización falló. Vuelve a intentarlo más tarde.",
     "currentLabel": "Versión actual",
-    "pairedDesktopLabel": "Versión de escritorio emparejada"
+    "pairedDesktopLabel": "Versión de escritorio emparejada",
+    "tryBetaHint": "¿Quieres probar versiones preliminares? Ver en el sitio web ›",
+    "tryBetaHintAccessibility": "Abrir la página de descarga en el navegador para ver versiones preliminares",
+    "releaseNotesAction": "Notas de la versión"
   },
   "betaChannel": {
     "title": "Canal beta",

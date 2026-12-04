@@ -97,6 +97,65 @@ export async function runSideChatCreation(child: RemoteSession, device: Device, 
   await updateSaved(key, rows => rows.filter(row => row.id !== child.id)).catch(() => {});
 }
 
+export type SideChatMenuAction = 'create' | 'picker';
+
+export interface PendingSideChatMenuState {
+  pending: boolean;
+}
+
+/**
+ * Resolve what tapping the session menu's side-chat entry should do:
+ * - Active main tasks jump straight into a new side chat; existing follow-ups
+ *   already have their own summary bar above the composer.
+ * - Inside a side chat or on a non-active task, open the picker so the user
+ *   can switch between sibling follow-ups or inspect archived history.
+ */
+export function resolveSideChatMenuAction(
+  session: Pick<RemoteSession, 'source' | 'status'> | null | undefined,
+): SideChatMenuAction {
+  return session && session.source !== 'side-chat' && session.status === 'active'
+    ? 'create'
+    : 'picker';
+}
+
+/**
+ * Consume a pending side-chat menu tap once the menu sheet finishes dismissing.
+ * Clearing the flag atomically prevents duplicate native dismissal callbacks
+ * from creating two follow-ups, while re-evaluating against live task state
+ * avoids starting a doomed fork if the task became archived or ineligible.
+ */
+export function consumePendingSideChatMenuAction(
+  state: PendingSideChatMenuState,
+  input: {
+    canUseSideChats: boolean;
+    usePickerFallback: boolean;
+    session: Pick<RemoteSession, 'source' | 'status'> | null | undefined;
+  },
+): SideChatMenuAction | null {
+  if (!state.pending) return null;
+  state.pending = false;
+  if (!input.canUseSideChats) return null;
+  if (input.usePickerFallback) return 'picker';
+  return resolveSideChatMenuAction(input.session);
+}
+
+/** Read unfinished draft IDs saved for this parent so the summary bar stays discoverable after restart. */
+export async function readPendingSideChatIds(
+  deviceId: string,
+  parentId: string,
+  hostIds?: ReadonlySet<string>,
+): Promise<string[]> {
+  const owner = getMobileAuthOwner();
+  const key = storageKey(owner, deviceId, parentId);
+  await writes.get(key)?.catch(() => {});
+  const saved = await readSaved(key).catch((): SavedChild[] => []);
+  if (!isMobileAuthOwnerCurrent(owner)) return [];
+  if (hostIds && saved.some(row => hostIds.has(row.id))) {
+    void updateSaved(key, rows => rows.filter(row => !hostIds.has(row.id))).catch(() => {});
+  }
+  return saved.filter(row => !hostIds?.has(row.id)).map(row => row.id);
+}
+
 /** Restore unfinished drafts to the picker, including after an app restart.
  * Merely looking at the list must never start another fork. */
 export async function readPendingSideChats(parent: RemoteSession, deviceId: string, hostIds: ReadonlySet<string>): Promise<RemoteSession[]> {

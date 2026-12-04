@@ -17,7 +17,7 @@ import { createLogger } from '../logger.js';
 import {
   XAI_ACCOUNT_USER_URL,
   buildXaiCliProxyHeaders,
-} from '../maker-host/model-discovery/xai.js';
+} from '../maker-host/model-discovery/xaiHeaders.js';
 import {
   buildXaiSubscriptionUsageSnapshot,
   parseXaiBillingCreditsConfig,

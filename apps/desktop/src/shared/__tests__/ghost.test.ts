@@ -76,6 +76,29 @@ it('accepts imEntrance only with tasks and targets, in both readers, without a n
   expect(diffGhostPermissionItems(before.manifest, after.manifest).added).toEqual([]);
 });
 
+// 测试价值：协议正本与 Desktop 镜像对网络凭证预算必须同步（plugin-security §6）；
+// 网页搜索插件接入第 5 个自备 provider 时靠这次上限调整放行。
+// 最小输入：同一清单分别声明 4/6/7 条 secrets；tier=unit，纯内存解析。
+it('keeps the Desktop and protocol network secret budgets in sync', () => {
+  const secrets = (count: number) => Array.from({ length: count }, (_, index) => ({
+    key: `provider_key_${index}`,
+    label: `Provider ${index}`,
+    inject: { header: 'X-Api-Key', format: '{value}', hosts: ['api.example.com'] },
+  }));
+  const base = {
+    schemaVersion: 3, minCindyVersion: '0.1.64', id: 'secret-budget', name: 'Secret budget',
+    version: '1.0.0', kind: 'chip', entry: 'main.js', settingsHtml: 'settings.html',
+  };
+  for (const count of [4, 6]) {
+    const manifest = { ...base, network: { hosts: ['api.example.com'], secrets: secrets(count) } };
+    expect(validateGhostManifest(manifest), String(count)).toMatchObject({ ok: true });
+    expect(validateProtocolManifest(manifest), String(count)).toMatchObject({ ok: true });
+  }
+  const over = { ...base, network: { hosts: ['api.example.com'], secrets: secrets(7) } };
+  expect(validateGhostManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
+  expect(validateProtocolManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
+});
+
 // 第23项：HTTPS 域名旧批准不能变成 HTTP 或自定义端口批准；双 validator 与权限 diff 共用真实入口。
 it('keeps exact-origin network permissions separate from existing HTTPS domain approvals', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'local-service', name: 'Local service', version: '1.0.0', kind: 'chip', entry: 'main.js' };
@@ -993,6 +1016,206 @@ describe('ghost · 清单校验', () => {
         parsed.manifest,
       ).ok,
     ).toBe(false);
+  });
+
+  // 依据: RFC 6901 JSON Pointer 寻址与 validateGhostManifestLocaleResource / resolveGhostManifestLocale
+  // 的全量 schema 关键字遍历契约(GLOBAL-54SD-M26R 性能优化回归保护)。
+  // 覆盖缺口: 既有单测仅覆盖 properties 与 oneOf,未覆盖全部 MAP / SINGLE / ARRAY 关键字、
+  // 布尔/空子节点跳过、以及含 `~` / `/` / `~/` 组合键的转义与顺序不变量。
+  // 最小失败输入: 含 `'a~b/c~1'` 属性键(先 `/` 后 `~` 会二次转义)、或漏遍历任一关键字类别、
+  // 或 `additionalProperties: false` 误收集为可本地化节点、或 `title`/`description` 字段越界误放行。
+  // Tier: unit
+  it('locale schema 校验与解析完整覆盖 MAP/SINGLE/ARRAY 关键字、非对象子节点与 ~/ 转义', () => {
+    const parsed = validateGhostManifest({
+      schemaVersion: 3,
+      id: 'localized-schema-keywords',
+      name: 'Schema Base',
+      version: '1.0.0',
+      minCindyVersion: '0.1.0',
+      entry: 'main.js',
+      tools: [
+        {
+          name: 'full',
+          description: 'Base full',
+          parameters: {
+            type: 'object',
+            title: 'Root title',
+            properties: {
+              plain: { type: 'string', description: 'Base plain desc' },
+              'only~tilde': { type: 'string', title: 'Base tilde' },
+              'only/slash': { type: 'string', description: 'Base slash' },
+              'mix~a/b~1': {
+                type: 'string',
+                title: 'Base mix title',
+                description: 'Base mix desc',
+              },
+              boolChild: true,
+            },
+            patternProperties: {
+              '^x/y~z$': { type: 'string', description: 'Base pattern desc' },
+            },
+            $defs: {
+              'ref/item': { type: 'string', title: 'Base $defs title' },
+            },
+            definitions: {
+              'legacy~def': { type: 'string', description: 'Base definitions desc' },
+            },
+            dependentSchemas: {
+              depKey: { type: 'object', title: 'Base dependent title' },
+            },
+            additionalProperties: { type: 'string', description: 'Base additional desc' },
+            unevaluatedProperties: { type: 'string', title: 'Base unevaluated title' },
+            propertyNames: { type: 'string', description: 'Base propertyNames desc' },
+            items: { type: 'string', title: 'Base items title' },
+            contains: { type: 'string', description: 'Base contains desc' },
+            not: { type: 'null', title: 'Base not title' },
+            if: { type: 'object', description: 'Base if desc' },
+            then: { type: 'object', title: 'Base then title' },
+            else: { type: 'object', description: 'Base else desc' },
+            allOf: [{ type: 'object', title: 'Base allOf 0' }, false],
+            anyOf: [{ type: 'string', description: 'Base anyOf 0' }],
+            oneOf: [{ type: 'number', title: 'Base oneOf 0' }],
+            prefixItems: [{ type: 'boolean', description: 'Base prefixItems 0' }],
+          },
+        },
+        {
+          name: 'empty_containers',
+          description: 'Base empty containers',
+          parameters: {
+            type: 'object',
+            properties: {},
+            additionalProperties: false,
+            allOf: [],
+          },
+        },
+      ],
+    });
+    expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
+    if (!parsed.ok) return;
+
+    const localizedParams = {
+      '': { title: 'Loc Root' },
+      '/properties/plain': { description: 'Loc plain desc' },
+      '/properties/only~0tilde': { title: 'Loc tilde' },
+      '/properties/only~1slash': { description: 'Loc slash' },
+      '/properties/mix~0a~1b~01': { title: 'Loc mix title', description: 'Loc mix desc' },
+      '/patternProperties/^x~1y~0z$': { description: 'Loc pattern desc' },
+      '/$defs/ref~1item': { title: 'Loc $defs title' },
+      '/definitions/legacy~0def': { description: 'Loc definitions desc' },
+      '/dependentSchemas/depKey': { title: 'Loc dependent title' },
+      '/additionalProperties': { description: 'Loc additional desc' },
+      '/unevaluatedProperties': { title: 'Loc unevaluated title' },
+      '/propertyNames': { description: 'Loc propertyNames desc' },
+      '/items': { title: 'Loc items title' },
+      '/contains': { description: 'Loc contains desc' },
+      '/not': { title: 'Loc not title' },
+      '/if': { description: 'Loc if desc' },
+      '/then': { title: 'Loc then title' },
+      '/else': { description: 'Loc else desc' },
+      '/allOf/0': { title: 'Loc allOf 0' },
+      '/anyOf/0': { description: 'Loc anyOf 0' },
+      '/oneOf/0': { title: 'Loc oneOf 0' },
+      '/prefixItems/0': { description: 'Loc prefixItems 0' },
+    };
+
+    const validated = validateGhostManifestLocaleResource(
+      {
+        tools: {
+          full: { description: 'Loc full', parameters: localizedParams },
+          empty_containers: { description: 'Loc empty containers' },
+        },
+      },
+      parsed.manifest,
+    );
+    expect(validated.ok, JSON.stringify(validated)).toBe(true);
+    if (!validated.ok) return;
+
+    const resolved = resolveGhostManifestLocale(parsed.manifest, validated.resource);
+    expect(resolved.tools?.[0]?.parameters).toMatchObject({
+      title: 'Loc Root',
+      properties: {
+        plain: { description: 'Loc plain desc' },
+        'only~tilde': { title: 'Loc tilde' },
+        'only/slash': { description: 'Loc slash' },
+        'mix~a/b~1': { title: 'Loc mix title', description: 'Loc mix desc' },
+        boolChild: true,
+      },
+      patternProperties: { '^x/y~z$': { description: 'Loc pattern desc' } },
+      $defs: { 'ref/item': { title: 'Loc $defs title' } },
+      definitions: { 'legacy~def': { description: 'Loc definitions desc' } },
+      dependentSchemas: { depKey: { title: 'Loc dependent title' } },
+      additionalProperties: { description: 'Loc additional desc' },
+      unevaluatedProperties: { title: 'Loc unevaluated title' },
+      propertyNames: { description: 'Loc propertyNames desc' },
+      items: { title: 'Loc items title' },
+      contains: { description: 'Loc contains desc' },
+      not: { title: 'Loc not title' },
+      if: { description: 'Loc if desc' },
+      then: { title: 'Loc then title' },
+      else: { description: 'Loc else desc' },
+      allOf: [{ title: 'Loc allOf 0' }, false],
+      anyOf: [{ description: 'Loc anyOf 0' }],
+      oneOf: [{ title: 'Loc oneOf 0' }],
+      prefixItems: [{ description: 'Loc prefixItems 0' }],
+    });
+    expect(resolved.tools?.[1]?.parameters).toEqual({
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+      allOf: [],
+    });
+
+    // 错误路径等价校验: 未转义 `/`、字段越界(原节点无 title 却传 title)、以及无文案 schema 传 parameters 均按原口径拒绝。
+    expect(
+      validateGhostManifestLocaleResource(
+        {
+          tools: {
+            full: {
+              description: 'Loc full',
+              parameters: { '/properties/only/slash': { description: 'Unescaped' } },
+            },
+          },
+        },
+        parsed.manifest,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: 'locale.tools["full"].parameters 含未知路径 "/properties/only/slash"',
+    });
+
+    expect(
+      validateGhostManifestLocaleResource(
+        {
+          tools: {
+            full: {
+              description: 'Loc full',
+              parameters: { '/properties/plain': { title: 'Unexpected title' } },
+            },
+          },
+        },
+        parsed.manifest,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: 'locale.tools["full"].parameters["/properties/plain"] 含未知字段 "title"',
+    });
+
+    expect(
+      validateGhostManifestLocaleResource(
+        {
+          tools: {
+            empty_containers: {
+              description: 'Loc empty',
+              parameters: { '/additionalProperties': { description: 'Bool schema' } },
+            },
+          },
+        },
+        parsed.manifest,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: 'locale.tools["empty_containers"].parameters 不应存在：原参数 schema 没有 title / description',
+    });
   });
 
   it('locale 资源覆盖宿主持有的面板、凭证、连接与 setup 标签;标签可部分提供', () => {
@@ -2474,6 +2697,14 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
       expect(installed.manifest.subscribe?.defaultOn).toBeUndefined();
       expect(ghostPermissionItems(installed.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
     }
+    const legacy = withSub({ defaultOn: false });
+    for (const read of [validateInstalledGhostManifest, validateStoredGhostManifest]) {
+      const result = read(legacy);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.manifest.subscribe).toBeUndefined();
+      expect(read(withSub({})).ok).toBe(false);
+    }
+    expect(validateGhostManifest(legacy).ok).toBe(false);
     const valid = validateInstalledGhostManifest(withSub({ hooks, defaultOn: true }));
     expect(valid.ok).toBe(true);
     if (valid.ok) expect(valid.manifest.subscribe).toEqual({ hooks, defaultOn: true });

@@ -205,7 +205,10 @@
     "checkFailedDetail": "업데이트 확인에 실패했습니다: {{detail}}",
     "checkFailed": "업데이트 확인에 실패했습니다. 잠시 후 다시 시도해 주세요.",
     "currentLabel": "현재 버전",
-    "pairedDesktopLabel": "연결된 데스크톱 버전"
+    "pairedDesktopLabel": "연결된 데스크톱 버전",
+    "tryBetaHint": "미리보기 버전을 사용해 보려면 공식 웹사이트로 이동 ›",
+    "tryBetaHintAccessibility": "브라우저에서 공식 다운로드 페이지를 열어 미리보기 버전 확인",
+    "releaseNotesAction": "업데이트 내역"
   },
   "betaChannel": {
     "title": "베타 채널",

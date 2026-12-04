@@ -205,7 +205,10 @@
     "checkFailedDetail": "更新の確認に失敗しました：{{detail}}",
     "checkFailed": "更新の確認に失敗しました。しばらくしてからもう一度お試しください。",
     "currentLabel": "現在のバージョン",
-    "pairedDesktopLabel": "対応デスクトップ版"
+    "pairedDesktopLabel": "対応デスクトップ版",
+    "tryBetaHint": "先行版を試したい場合は公式サイトへ ›",
+    "tryBetaHintAccessibility": "ブラウザで公式サイトのダウンロードページを開き、先行版を確認",
+    "releaseNotesAction": "更新履歴"
   },
   "betaChannel": {
     "title": "Beta チャンネル",

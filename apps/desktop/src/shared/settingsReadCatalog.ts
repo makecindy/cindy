@@ -219,7 +219,7 @@ const desktop = {
     locale: z.enum(SETTINGS_DISPLAY_LOCALES),
     sidebarPinnedMode: z.enum(['text', 'card', 'list']), sidebarMainMode: z.enum(['text', 'list']),
     ghostPanelRestoreMode: z.enum(['bubble', 'sidebar']), notificationsEnabled: bool, swallowActivationClick: bool,
-    composerSendShortcut: z.enum(['enter', 'modifier-enter']), webLinkOpenPreference: z.enum(['external', 'sidebar']),
+    composerSendShortcut: z.enum(['enter', 'smart', 'modifier-enter']), webLinkOpenPreference: z.enum(['external', 'sidebar']),
     localLinkOpenPreference: z.enum(['external', 'sidebar']), streamFadePreference: z.enum(['on', 'off']),
     promptRecommendationEnabled: bool, messageNavRailEnabled: bool, feishuNotificationsEnabled: bool,
     networkDebugEnabled: bool,

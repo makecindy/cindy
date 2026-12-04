@@ -1381,12 +1381,21 @@ export function WorkspaceCleanupPane({
                     data-testid="run-direct-cleanup-btn"
                     variant="primary"
                     size="sm"
-                    className="w-full justify-center rounded-full"
+                    compact
+                    title={
+                      selectedItems.length > 0
+                        ? t('newChat.workspaceCleanup.directCleanAction', {
+                            count: selectedItems.length,
+                            size: formatBytes(selectedBytes),
+                          })
+                        : t('newChat.workspaceCleanup.selectFirstHint')
+                    }
+                    className="w-full min-w-0 justify-center rounded-full"
                     disabled={selectedItems.length === 0 || cleaning}
                     onClick={() => void handleRunDirectCleanup(false)}
                   >
                     {cleaning ? <Spinner size={12} aria-hidden /> : <Trash2 size={13} aria-hidden />}
-                    <span>
+                    <span className="min-w-0 truncate">
                       {selectedItems.length > 0
                         ? t('newChat.workspaceCleanup.directCleanAction', {
                             count: selectedItems.length,
@@ -1401,8 +1410,9 @@ export function WorkspaceCleanupPane({
                   <button
                     type="button"
                     data-testid="snooze-cleanup-red-dot-btn"
+                    title={t('newChat.workspaceCleanup.snooze7Days')}
                     onClick={onSnoozeRedDot}
-                    className="h-7 w-full cursor-pointer rounded-full text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    className="h-7 w-full cursor-pointer truncate whitespace-nowrap rounded-full px-3 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     {t('newChat.workspaceCleanup.snooze7Days')}
                   </button>
@@ -1509,18 +1519,21 @@ export function WorkspaceCleanupPane({
                 data-testid="start-ai-cleanup-btn"
                 variant="primary"
                 size="sm"
-                className="w-full justify-center rounded-full"
+                compact
+                title={t('newChat.workspaceCleanup.startAuditAction')}
+                className="w-full min-w-0 justify-center rounded-full"
                 onClick={() => onStartCleanup(scopes)}
               >
                 <Sparkles size={13} aria-hidden />
-                <span>{t('newChat.workspaceCleanup.startAuditAction')}</span>
+                <span className="min-w-0 truncate">{t('newChat.workspaceCleanup.startAuditAction')}</span>
               </Button>
               {showRedDot && (
                 <button
                   type="button"
                   data-testid="snooze-cleanup-red-dot-btn"
+                  title={t('newChat.workspaceCleanup.snooze7Days')}
                   onClick={onSnoozeRedDot}
-                  className="h-7 w-full cursor-pointer rounded-full text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="h-7 w-full cursor-pointer truncate whitespace-nowrap rounded-full px-3 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   {t('newChat.workspaceCleanup.snooze7Days')}
                 </button>

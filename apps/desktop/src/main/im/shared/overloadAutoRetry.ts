@@ -31,7 +31,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
-import { isBillingDepletionError } from '../../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   interruptedTurnResumeDelayMs,
@@ -305,7 +305,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
@@ -329,7 +329,7 @@ export function extractChannelTurnErrorSignals(
     return {
       ...(reason ? { reason } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
-      ...(extracted.usageLimit ? { usageLimit: true } : {}),
+      ...(extracted.usageLimit || isClaudeUsageLimitMessage(errorData) ? { usageLimit: true } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
       message: errorData,
     };
@@ -349,7 +349,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const toolLoop = record.toolLoop && typeof record.toolLoop === 'object'
