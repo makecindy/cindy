@@ -160,7 +160,8 @@ const bundle = await build({
       export { buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey } from './packages/device-link/src/attachmentOssRef.ts';
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';
       export { permissionModeOrAsk } from './packages/maker-shared/src/permissionMode.ts';
-      export { isAnsweredAsyncQuestionClientId, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer, selectionFromAnswer, buildPermissionReviewPresentation } from './packages/maker-shared/src/interaction.ts';
+      export { questionToolImageRefs } from './packages/maker-shared/src/payloadSummary.ts';
+      export { findAskQuestionContextTarget, buildAskUserFollowUpIndex, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId, asyncQuestionReplyDisplayText, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer, selectionFromAnswer, buildPermissionReviewPresentation } from './packages/maker-shared/src/interaction.ts';
       export { readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from './packages/maker-shared/src/remoteTextStream.ts';
       export { isTurnContinuationBoundaryEvent } from './packages/maker-shared/src/turnContinuation.ts';
       export { providerMonogram, buildMobileModelSections, flattenProviderSections } from './apps/mobile/src/session/providerModelSections.ts';

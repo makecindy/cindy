@@ -42,9 +42,10 @@ import { TaskDesktopPage } from './TaskDesktopPage';
 import { HistorySource } from './HistorySource';
 import { MessageScrollPosition } from './MessageScroll';
 import { HistoryMessage, InteractionPanel, WorkElapsed } from './TaskContent';
+import { TaskQuestionForm } from './TaskQuestionForm';
 import { COMPOSER_BORDER_WIDTH, COMPOSER_BUTTON_SIZE, COMPOSER_TRAILING_INSET, ComposerButton, ComposerModelButton, permissionIcon, permissionLabel } from './ComposerControls';
 import { JUMP_SIZE, JumpToBottomButton, ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
-import { Row as Item, RowTag, PreferenceOption, Workspace, Companion, CreationHost, ViewState, PendingUpload, Attachment, MediaInfo, Card, FolderList, Question, Choice } from '../services/workspace';
+import { Row as Item, RowTag, FollowUpAnswer, PreferenceOption, Workspace, Companion, CreationHost, ViewState, PendingUpload, Attachment, MediaInfo, Card, FolderList } from '../services/workspace';
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
 const TERMS_URL = 'https://cindy.cn/terms';
@@ -86,6 +87,9 @@ struct Index {
   @State taskSearchOpen: boolean = false;
   @State taskQuery: string = '';
   @State searchHit: string = '';
+  @State private questionHit: string = '';
+  @State private revealQuestion: number = 0;
+  private questionHitTimer: number = -1;
   @State searchIds: string[] = [];
   private sessionPanel?: TaskActions;
   private previewBack: PreviewBack = new PreviewBack();
@@ -233,7 +237,9 @@ struct Index {
     }
     const switched = state.task !== this.view.task;
     const searchChanged = state.messages !== this.view.messages;
-    if (switched || state.device !== this.view.device || state.account !== this.view.account) this.endSearch();
+    if (switched || state.device !== this.view.device || state.account !== this.view.account) {
+      this.endSearch(); this.questionHit = ''; clearTimeout(this.questionHitTimer);
+    }
     const previousTail = this.view.messages[this.view.messages.length - 1];
     const tailChanged = previousTail?.id !== state.messages[state.messages.length - 1]?.id;
     const changed = tailChanged || state.messages.length !== this.view.messages.length || state.live !== this.view.live;
@@ -1071,6 +1077,36 @@ struct Index {
     this.scroll.scrollToIndex(index + this.lastTaskItem() - this.historySource.totalCount() + 1, false, ScrollAlign.CENTER);
   }
 
+  private jumpFromQuestion(clientId: string): void {
+    const id = this.workspace.revealQuestionMessage(clientId);
+    const index = this.view.messages.findIndex((row: Item) => row.id === id);
+    if (index < 0) {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.room_quote_outside') });
+      return;
+    }
+    this.historyPosition.following = false;
+    this.historyPosition.away = true;
+    this.questionHit = id;
+    const task = this.view.task;
+    // A collapsed execution row may have been expanded to expose the source.
+    setTimeout(() => {
+      if (task !== this.view.task || this.questionHit !== id) return;
+      const target = this.view.messages.findIndex((row: Item) => row.id === id);
+      if (target >= 0) this.scroll.scrollToIndex(target + this.lastTaskItem() - this.historySource.totalCount() + 1, false, ScrollAlign.CENTER);
+    }, 0);
+    clearTimeout(this.questionHitTimer);
+    this.questionHitTimer = setTimeout(() => { this.questionHit = ''; }, 1800);
+  }
+
+  private async submitFollowUp(item: Item, drafts: FollowUpAnswer[]): Promise<void> {
+    const task = this.view.task;
+    const active = await this.workspace.sendQuestionFollowUp(task, item.id, drafts);
+    if (active && this.view.task === task) {
+      const index = this.view.cards.findIndex((card: Card) => card.id === active);
+      if (index >= 0) { this.cardIndex = index; this.revealQuestion++; }
+    }
+  }
+
   private lastTaskItem(): number {
     return this.historySource.totalCount() - 1 + (this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0);
   }
@@ -1136,7 +1172,10 @@ struct Index {
                 }
               }
               Column() {
-                HistoryMessage({ item: item, cards:this.workspace.answerCards(), linked: this.view.linked, toggleWork: () => { this.historyPosition.following = false; this.workspace.toggleWork(item.id); }, locateQuote: (clientId: string) => {
+                HistoryMessage({ item: item, cards:this.workspace.answerCards(), linked: this.view.linked,
+                  questionWritable: this.view.linked && !this.view.taskCompanion && !this.sharingRows,
+                  followUp: (drafts: FollowUpAnswer[]) => this.submitFollowUp(item, drafts),
+                  questionJump: (id: string) => this.jumpFromQuestion(id), toggleWork: () => { this.historyPosition.following = false; this.workspace.toggleWork(item.id); }, locateQuote: (clientId: string) => {
                   const index = this.view.messages.findIndex((r: Item) => r.clientId === clientId);
                   if (index >= 0) {
                     this.historyPosition.following = false;
@@ -1160,7 +1199,7 @@ struct Index {
                 edit: (task: string, id: string) => this.run(() => this.editUserMessage(task, id)),
                 fork: (task: string, id: string) => this.run(() => this.workspace.forkMessage(task, id)) })
             }
-          }.width('100%').borderWidth(this.searchHit === item.id ? 1 : 0).borderColor($r('app.color.muted')).borderRadius(8)
+          }.width('100%').borderWidth(this.searchHit === item.id || this.questionHit === item.id ? 1 : 0).borderColor($r('app.color.muted')).borderRadius(8)
         }.padding({ left: 16, right: 16, top: item.workStep || (index === 0 && !(this.view.hasOlder && this.view.linked && this.view.messages.length < 10)) ? 0 : 14 })
       }, (item: Item) => this.historySource.key(item))
     }.id('history').height('100%').width('100%').maintainVisibleContentPosition(true)
@@ -1204,11 +1243,17 @@ struct Index {
             .onClick(() => { this.cardIndex = (this.cardIndex + 1) % this.view.cards.length; })
         }
         ForEach(this.view.cards.slice(this.cardIndex, this.cardIndex + 1), (card: Card) => {
-          InteractionPanel({ card: this.view.cards[this.cardIndex], available: !this.busy && this.view.linked,
-            openLink: (url: string) => this.run(() => this.openPolicy(url)),
-            edit: (key: string, value: string, selected: boolean) => this.workspace.editAnswer(card.id, key, value, selected),
-            decide: (choice: string, key?: string) => this.run(() => this.workspace.decide(card.id, choice, key)) })
-        }, (card: Card) => card.id + JSON.stringify(card.questions.map((q: Question) => [q.key, q.label, q.options.map((o: Choice) => o.label)])))
+          if (card.kind === 'ask_user_question') {
+            TaskQuestionForm({ card: this.view.cards[this.cardIndex], reveal: this.revealQuestion, jump: (id: string) => this.jumpFromQuestion(id), available: !this.busy && this.view.linked,
+              edit: (key: string, value: string | null, selected: boolean) => this.workspace.editAnswer(card.id, key, value, selected),
+              submit: () => this.run(() => this.workspace.decide(card.id, 'answer')),
+              close: () => this.run(() => this.workspace.decide(card.id, 'close')) })
+          } else {
+            InteractionPanel({ card: this.view.cards[this.cardIndex], available: !this.busy && this.view.linked,
+              openLink: (url: string) => this.run(() => this.openPolicy(url)),
+              decide: (choice: string, key?: string) => this.run(() => this.workspace.decide(card.id, choice, key)) })
+          }
+        }, (card: Card) => card.id + (card.formIdentity || ''))
       } else {
         if (!this.sharingRows && this.view.running) {
           Row({ space: 8 }) {
@@ -1293,6 +1338,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.homeNetwork.stop();
+    clearTimeout(this.questionHitTimer);
     this.dismissPalette();
     if (this.environmentListener !== undefined) {
       this.getUIContext().getHostContext()?.getApplicationContext().off('environment', this.environmentListener);

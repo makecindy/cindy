@@ -12,7 +12,7 @@ import {
   type AskUserCardClassification,
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
-import { parseToolResultPayload } from '@cindy/maker-shared';
+import { questionToolImageRefs } from '@cindy/maker-shared/payload-summary';
 import { Text, TextInput } from '@/components/AppText';
 import type { RemoteMessage } from '@/session/types';
 import {
@@ -66,26 +66,7 @@ export function toMobileAskQuestionContextMessages(
   return messages.map((msg) => {
     const clientId = msg.clientId || msg.id;
     if (msg.role === 'tool_result') {
-      const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
-      const payload = parseToolResultPayload(raw);
-      const imageRefs: string[] = [];
-      if (payload && payload._xdt_render_image !== false) {
-        if (Array.isArray(payload.xdt_media_produced)) {
-          for (const url of payload.xdt_media_produced) {
-            if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
-          }
-        }
-        const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
-        if (Array.isArray(processMedia)) {
-          for (const entry of processMedia) {
-            if (!entry || typeof entry !== 'object') continue;
-            const rec = entry as { kind?: unknown; url?: unknown };
-            if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
-              imageRefs.push(rec.url.trim());
-            }
-          }
-        }
-      }
+      const imageRefs = questionToolImageRefs(msg.content);
       return {
         clientId,
         id: msg.id,

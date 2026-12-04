@@ -13,7 +13,15 @@ export interface WorkLine { id: string; title: string; tool: boolean; settled: b
 export interface RowTag { id:string; name:string; color:string }
 export interface RoomReaction { emoji:string; count:number; me:boolean }
 export interface RoomRecipients { all: boolean; allBots?: boolean; botIds: string[] }
-export interface Row { workStep?: boolean; workOutput?: string; repeatCount?: number; mentions?: RoomRecipients; todos?: TodoStep[]; reactions?:RoomReaction[]; prLabel?:string; tokenLabel?:string; costLabel?:string; projectSettings?:boolean; projectName?:string; projectIcon?:string; remoteHostId?:string; tags?:RowTag[]; botId?:string; teammate?:boolean; agentType?:string; duration?:string; rewindable?: boolean; depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
+export interface FollowUpAnswer { key: string; value: string }
+export interface QuestionTarget { clientId: string; kind: 'context' | 'image' }
+export interface QuestionHistoryItem { key?: string; label: string; status: string; answers: string[] }
+export interface QuestionResponder { kind: string; displayName?: string }
+export interface QuestionHistory {
+  canFollowUp?: boolean; requestId?: string; origin?: boolean; source?: QuestionTarget;
+  followUp?: { status: string; clientId: string }; kind: string; items: QuestionHistoryItem[]; answered: number; reason?: string; responder?: QuestionResponder;
+}
+export interface Row { questionHistory?: QuestionHistory; workStep?: boolean; workOutput?: string; repeatCount?: number; mentions?: RoomRecipients; todos?: TodoStep[]; reactions?:RoomReaction[]; prLabel?:string; tokenLabel?:string; costLabel?:string; projectSettings?:boolean; projectName?:string; projectIcon?:string; remoteHostId?:string; tags?:RowTag[]; botId?:string; teammate?:boolean; agentType?:string; duration?:string; rewindable?: boolean; depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
 export interface CreationHost { id:string; bot:boolean; group:boolean }
 export interface Companion { mentioned?:boolean; badge?:string; phase?:string; unreadHint?:boolean; updated?:number; external?:boolean; unread?:number; active?:boolean; failed?:boolean; group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
 export interface WorktreeChoice {baseRepo:string; sourceBranch:string; branches:string[]}
@@ -27,9 +35,9 @@ export interface PreferenceOption extends Row {
   brand?: PickerBrand; sectionBrand?: PickerBrand; provider?: string; model?: string; activeSource?: boolean;
   efforts?: string[]; effortNames?: Record<string, string>; supportsFast?: boolean; supportsUltrafast?: boolean; contextWindow?: number;
 }
-export interface Choice { label: string; detail: string; selected: boolean }
-export interface Question { key: string; valid?: boolean; label: string; multi: boolean; free: boolean; value: string; options: Choice[] }
-export interface Card { id: string; revision: number; kind: string; title: string; detail: string; questions: Question[]; complete?: boolean; approvalKey?: string; risk?: string; code?: string }
+export interface Choice { label: string; detail: string; selected: boolean; preview?: string }
+export interface Question { key: string; header?: string; valid?: boolean; label: string; multi: boolean; free: boolean; value: string; options: Choice[]; skipped: boolean; skippable: boolean }
+export interface Card { source?: QuestionTarget; id: string; revision: number; kind: string; title: string; detail: string; questions: Question[]; formIdentity?: string; closable?: boolean; complete?: boolean; approvalKey?: string; risk?: string; code?: string }
 export interface DraftAnnotation { path:string; name:string; mimeType:string; strokes:PictureStroke[]; flattened?:boolean }
 export interface MediaInfo { annotation?:DraftAnnotation; annotated?:boolean; image?: boolean; state?: string; desktopOnly?: boolean; slot?: number; messageId?: string; id?: string; url?: string; path?: string; name: string; size?: number; mimeType?: string }
 export interface PendingUpload { id: string; previewUri?: string; title: string; failed: boolean; uploading: boolean }
@@ -78,7 +86,7 @@ export class Workspace {
   switchAccount(target?:string):Promise<void>;
   management:import('./homeManagement').HomeManagement;
   invitation?:string;
-  guestTasks:{list():Promise<Row[]>;join(input:string):Promise<string>;open(id:string):Promise<GuestPage>;history(before?:string):Promise<GuestPage>;send(text:string):Promise<void>;close():void};
+  guestTasks:{list():Promise<Row[]>;join(input:string):Promise<string>;open(id:string):Promise<GuestPage>;history(before?:string):Promise<GuestPage>;followUp(task:string,id:string,drafts:FollowUpAnswer[]):Promise<void>;send(text:string):Promise<void>;close():void};
   refreshHome():Promise<void>;
   voiceDictionary(): Promise<DictionaryView>;
   loadComposerModel(): void;
@@ -145,6 +153,8 @@ export class Workspace {
   visibleHomePr(host:string,id:string,on:boolean):void;
   homeProject(host: string, id:string): import('./taskActions').ProjectEditor;
   taskActions(): import('./taskActions').TaskActions;
+  sendQuestionFollowUp(task: string, id: string, drafts: FollowUpAnswer[]): Promise<string>;
+  revealQuestionMessage(clientId: string): string;
   searchTask(query: string): string[];
   toggleWork(id: string): void;
   openTask(id: string): Promise<void>;
@@ -174,7 +184,7 @@ export class Workspace {
   more(): Promise<void>;
   older(): Promise<void>;
   decide(id: string, choice: string, confirmedKey?: string): Promise<void>;
-  editAnswer(id: string, key: string, value: string, select: boolean): void;
+  editAnswer(id: string, key: string, value: string | null, select: boolean): void;
   retryOriginal(): Promise<void>;
   checkDelivery(): Promise<void>;
   control(resume: boolean): Promise<void>;

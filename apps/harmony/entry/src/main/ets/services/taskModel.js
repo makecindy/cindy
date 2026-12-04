@@ -1,7 +1,8 @@
 import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName } from './protocol.generated';
 import { toolLabels } from './taskWork';
 import { editSource } from './messageEdit';
-import { readChatReplyQuote, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
+import { readChatReplyQuote, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, isAsyncQuestionReplyClientId,
+  asyncQuestionReplyDisplayText, questionToolImageRefs, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
   selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
 
 import { normalizeAgentTaskTerminalStatus, isAgentPlanToolName, isPlanUserBoundary } from './protocol.generated';
@@ -55,7 +56,29 @@ function emptyTextContent(content) {
 
 // Empty records still carry the Host's cursor and may receive content on the next read.
 export function hasMessageContent(row) {
+  if (row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId)) return false;
   return !!(row.title || row.voiceCall || row.media?.length || row.quote);
+}
+
+function questionReceipt(content) {
+  if (!content || typeof content !== 'object') return;
+  const { status, question, reply } = content;
+  if (!['answered', 'cancelled', 'expired', 'pending'].includes(status) &&
+      !(status == null && typeof question === 'string' && typeof reply === 'string')) return;
+  const card = classifyAskUserCard({
+    status: status === 'answered' || status == null ? 'answered' : 'expired',
+    questions: normalizeAskQuestions(content.questions),
+    legacyQuestion: typeof question === 'string' ? question : undefined,
+    legacyReply: typeof reply === 'string' ? reply : undefined,
+    answers: content.answers,
+    skippedKeys: normalizeAskSkippedKeys(content.skippedKeys),
+    withdrawalReason: status === 'cancelled' ? content.withdrawalReason : undefined,
+    answeredBy: content.answeredBy,
+  });
+  if (!card.items.length) return;
+  return { kind: card.kind, canFollowUp: card.canFollowUp, requestId: typeof content.requestId === 'string' ? content.requestId.trim() : undefined, pending: status === 'pending',
+    answered: card.answeredCount, reason: card.withdrawalReason, responder: card.answeredBy,
+    items: card.items.map(item => ({ key: item.key, definition: item.question, label: item.question.question, status: item.status, answers: item.answerItems })) };
 }
 
 function callTranscript(record) {
@@ -110,8 +133,9 @@ function messageMetadata(row, content, text, hasMedia) {
 }
 
 // Resolve turn boundaries after merging pages so loading older history cannot manufacture a footer.
-export function messageActionRows(history, running, forkAllowed, editAllowed = false) {
-  const rows = history.filter(hasMessageContent);
+export function messageActionRows(history, running, forkAllowed, editAllowed = false, pendingQuestions, originId) {
+  const rows = history.filter(row => hasMessageContent(row) && (row.id === originId || !row.questionHistory?.pending ||
+    (pendingQuestions && !pendingQuestions.has(row.questionHistory.requestId))));
   const finals = new Set();
   let last, latestUser, sealed = false;
   for (const row of rows) {
@@ -157,11 +181,18 @@ export function taskPage(rows, task, viewer = {}) {
         ...(voiceCall ? { voiceCall } : {}) });
       continue;
     }
+    if (row.role === 'ask_user' || (row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId))) {
+      const receipt = row.role === 'ask_user' ? questionReceipt(decode(row.content)) : undefined;
+      // Preserve even a hidden record's id as the raw Host pagination cursor.
+      page.push({ id: row.id, clientId: row.clientId || '', role: row.role, createdAt: messageTimestamp(row.createdAt),
+        title: receipt ? receipt.items.flatMap(item => [item.label, ...item.answers]).join('\n') : '',
+        ...(receipt ? { questionHistory: receipt } : {}) });
+      continue;
+    }
     let title, detail;
-    if (row.role === 'ask_user' || row.role === 'permission' || row.role === 'tool_use' || row.role === 'tool_result') {
+    if (row.role === 'permission' || row.role === 'tool_use' || row.role === 'tool_result') {
       let data = row.content;
       if (typeof data === 'string') { try { data = JSON.parse(data); } catch { /* Plain tool output. */ } }
-      if (row.role === 'ask_user') title = normalizeAskQuestions(data?.questions).map(q => q.question).join('\n');
       if (row.role === 'permission') title = data?.title || data?.toolName || '操作审批';
       if (row.role === 'tool_use') {
         title = data?.toolName || data?.name || row.toolName || '调用';
@@ -195,7 +226,8 @@ export function taskPage(rows, task, viewer = {}) {
           size: Number(file.size) || 0, mimeType: mime });
       }
     }
-    const messageText = body(row.content);
+    const text = body(row.content);
+    const messageText = row.role === 'user' && isAsyncQuestionReplyClientId(row.clientId) ? asyncQuestionReplyDisplayText(text) : text;
     const editContent = typeof row.content === 'string' && (content === null || typeof content !== 'object') ? row.content : content;
     const realUser = row.role === 'user' && !row.agentMeta?.autoResume && !row.systemCardType &&
       !row.agentMeta?.parentUuid && !isAnsweredAsyncQuestionClientId(row.clientId) && !isSyntheticTriggerText(messageText);
@@ -203,8 +235,10 @@ export function taskPage(rows, task, viewer = {}) {
     if (source && source.text === (media.length ? content?.text || '' : messageText)) delete source.text;
     const emptyText = !row.systemCardType && !row.toolName && !media.length &&
       ((row.role === 'assistant' && emptyTextContent(row.content)) || (row.role === 'thinking' && emptyTextContent(content)));
+    const questionImages = row.role === 'tool_result' ? questionToolImageRefs(row.content) : undefined;
     page.push({ createdAt: messageTimestamp(row.createdAt), turnCompleted: row.agentMeta?.turnCompleted === true,
       ...(row.role === 'tool_use' ? { workInput: row.toolInput ?? content?.input, workLabels: toolLabels(row, content, title) } : {}),
+      ...(questionImages?.length ? { questionImages } : {}),
       ...(row.role === 'tool_result' && (content?.isError === true || content?.is_error === true) ? { toolFailed: true } : {}),
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
       ...(planSource ? { planSource } : {}),
@@ -236,8 +270,18 @@ export function mergePage(current, page, older, full) {
   return index > 0 ? [...current.slice(0, index), ...page] : page;
 }
 
+export function questionField(q, saved) {
+  const answer = saved || '', skipped = saved === null;
+  const { selectedLabels, customInput } = selectionFromAnswer(q, answer);
+  const valid = !askAnswerError(q, answer) && (skipped || !!q.answerConstraints || (!!answer.trim() && answer !== '[]'));
+  return { key: answerKey(q), valid, label: q.question, header: q.header, multi: !!q.multiSelect, free: !q.answerConstraints?.choices,
+    skipped, skippable: !askAnswerError(q, ''), value: customInput, options: askQuestionOptions(q).map(opt => ({
+      label: opt.label, detail: opt.description || '', preview: opt.preview, selected: selectedLabels.has(opt.label)
+    })) };
+}
+
 export function presentCards(entries, edits, revisions) {
-  return entries.flatMap(({ request: r }) => {
+  return entries.flatMap(({ request: r, persistId }) => {
     if (!r?.requestId) return [];
     const result = { id: r.requestId, revision: revisions.get(r.requestId) || 0, kind: r.kind, title: '', detail: '', questions: [] };
     if (r.kind === 'permission') {
@@ -251,18 +295,16 @@ export function presentCards(entries, edits, revisions) {
       result.title = '审核计划';
       result.detail = r.plan || '';
     } else if (r.kind === 'ask_user_question') {
-      result.title = '待回答';
       let complete = true;
-      result.questions = normalizeAskQuestions(r.questions).map(q => {
+      const questions = normalizeAskQuestions(r.questions);
+      result.persistId = persistId;
+      result.closable = r.delivery === 'async' || questions.length === 0;
+      result.formIdentity = JSON.stringify(questions);
+      result.questions = questions.map(q => {
         const key = answerKey(q);
-        const answer = edits.get(r.requestId)?.get(key) || '';
-        const valid = !askAnswerError(q, answer) && (!!q.answerConstraints || (!!answer.trim() && answer !== '[]'));
-        if (!valid) complete = false;
-        const { selectedLabels, customInput } = selectionFromAnswer(q, answer);
-        const choices = askQuestionOptions(q);
-        return { key, valid, label: q.question, multi: !!q.multiSelect, free: !q.answerConstraints?.choices,
-          value: q.multiSelect ? customInput : answer,
-          options: choices.map(opt => ({ label: opt.label, detail: opt.description || '', selected: selectedLabels.has(opt.label) })) };
+        const field = questionField(q, edits.get(r.requestId)?.get(key));
+        if (!field.valid) complete = false;
+        return field;
       });
       result.complete = complete && result.questions.length > 0;
     } else { result.title = '请在电脑上处理此请求'; }
@@ -273,6 +315,11 @@ export function presentCards(entries, edits, revisions) {
 export function questionAnswer(request, edits, key, value, select) {
   const q = normalizeAskQuestions(request.questions).find(q => answerKey(q) === key);
   if (!q) return;
+  // An explicit Skip is distinct from a question the user has not visited.
+  if (value === null) {
+    if (!askAnswerError(q, '')) edits.set(key, null);
+    return;
+  }
   if (q.multiSelect) {
     const { selectedLabels, customInput } = selectionFromAnswer(q, edits.get(key));
     if (select) {
@@ -284,19 +331,26 @@ export function questionAnswer(request, edits, key, value, select) {
 }
 
 export function decisionFor(request, edits, choice) {
+  if (request.kind === 'ask_user_question' && choice === 'close' &&
+      (request.delivery === 'async' || !normalizeAskQuestions(request.questions).length)) {
+    return { kind: request.kind, answers: {} };
+  }
   if (request.kind === 'ask_user_question' && choice === 'answer') {
     const answers = Object.create(null);
+    const skippedKeys = [];
     const questions = normalizeAskQuestions(request.questions);
     if (!questions.length) throw new Error('请在电脑上查看问题');
     for (const q of questions) {
       const key = answerKey(q);
-      const value = edits?.get(key) || '';
-      if (askAnswerError(q, value) || (!q.answerConstraints && (!value.trim() || (q.multiSelect && value === '[]')))) {
+      const saved = edits?.get(key);
+      const value = saved || '';
+      if (askAnswerError(q, value) || (saved !== null && !q.answerConstraints && (!value.trim() || (q.multiSelect && value === '[]')))) {
         throw new Error('请检查回答：' + q.question);
       }
       answers[key] = value;
+      if (saved === null) skippedKeys.push(key);
     }
-    return { kind: request.kind, answers };
+    return { kind: request.kind, answers, ...(skippedKeys.length ? { skippedKeys } : {}) };
   }
   if (['permission', 'plan_review'].includes(request.kind) && ['allow', 'deny'].includes(choice)) {
     return { kind: request.kind, behavior: choice };

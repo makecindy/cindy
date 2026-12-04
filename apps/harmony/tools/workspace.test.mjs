@@ -35,6 +35,172 @@ const bundled = await build({
 });
 // Tier 2: a call, its late receipt and an interleaved thought used to render as
 // three generic message cards. Exercise the actual history projection and disclosure.
+// Tier 2. The task history used to discard saved answers and show their delivery as another user bubble.
+// Exercise both a live request and its later persisted replacement through the page the user sees.
+test('task question history shows each answer once and waits for the pending request list', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#question-history');
+  let view;
+  const app = new Workspace(value => { view = value; });
+  const task = 'example-task';
+  const questions = [{ id: 'first', question: 'Which checks passed?', multiSelect: true }, { id: 'second', question: 'Any notes?' }];
+  const request = { kind: 'ask_user_question', requestId: 'ask-1', questions };
+  const record = (id, content) => ({ id, sessionId: task, role: 'ask_user', content });
+  const setHistory = (...rows) => app.show({ messages: taskPage(rows.reverse(), task) });
+  const pending = record('card', { ...request, status: 'pending' });
+  app.resetTask();
+  app.show({ task, linked: true });
+  setHistory(pending);
+  assert.equal(view.messages.length, 0);
+  app.invoke = async () => [{ request }];
+  await app.refreshCards(app.version);
+  assert.equal(view.cards.length, 1);
+  assert.equal(view.messages.length, 0);
+  app.invoke = async () => [];
+  await app.refreshCards(app.version);
+  assert.equal(view.messages[0].questionHistory.items[0].status, 'unanswered');
+  setHistory(record('card', JSON.stringify({ ...request, status: 'answered', answers: { first: '["Layout","History"]' }, skippedKeys: ['second'] })),
+    { id: 'delivery', sessionId: task, role: 'user', clientId: 'question-reply:answered:ask-1:hash', content: { text: 'Duplicate delivery' } });
+  assert.deepEqual(view.messages.map(row => row.id), ['card']);
+  assert.deepEqual(view.messages[0].questionHistory.items.map(item => [item.status, item.answers]), [['answered', ['Layout', 'History']], ['skipped', []]]);
+  setHistory(record('old', { question: 'Legacy?', reply: 'Yes', status: 'answered' }),
+    record('partial', { questions, status: 'answered', answers: { first: 'Layout' }, answeredBy: { kind: 'shared_member', displayName: 'Sample' } }),
+    record('withdrawn', { questions, status: 'cancelled', withdrawalReason: 'Covered elsewhere' }));
+  assert.deepEqual(view.messages[0].questionHistory.items[0].answers, ['Yes']);
+  assert.equal(view.messages[1].questionHistory.kind, 'partial');
+  assert.equal(view.messages[1].questionHistory.responder.displayName, 'Sample');
+  assert.equal(view.messages[2].questionHistory.items[0].status, 'withdrawn');
+  assert.equal(view.messages[2].questionHistory.reason, 'Covered elsewhere');
+
+  request.questions = [{ id: 'note', question: 'Optional note?' },
+    { id: 'region', question: 'Choose a region', answerConstraints: { required: true, choices: ['West'] }, options: [{ label: 'West' }] }];
+  app.ready = true;
+  let entries = [{ request }], decision;
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-pending-interactions') return entries;
+    assert.equal(channel, 'maker:resolve-interaction');
+    decision = args[1];
+    entries = [];
+    return { accepted: true };
+  };
+  await app.refreshCards(app.version);
+  app.editAnswer(request.requestId, 'note', null, false);
+  app.editAnswer(request.requestId, 'region', null, false);
+  assert.equal(view.cards[0].questions[1].skipped, false);
+  await assert.rejects(app.decide(request.requestId, 'answer'), /检查回答/);
+  app.editAnswer(request.requestId, 'region', 'West', true);
+  await app.decide(request.requestId, 'answer');
+  assert.deepEqual({ ...decision.answers }, { note: '', region: 'West' });
+  assert.deepEqual(decision.skippedKeys, ['note']);
+  entries = [{ request: { ...request, delivery: 'async' } }];
+  await app.refreshCards(app.version);
+  await app.decide(request.requestId, 'close');
+  assert.deepEqual(decision, { kind: 'ask_user_question', answers: {} });
+});
+
+// Tier 2. The history card and outbox must agree on the source and the canonical send id.
+// One partial question and a lost enqueue reply used to leave the phone unable to finish the answer.
+test('jump from a historical question and supplement only unanswered items through the task outbox', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#late-question');
+  let view;
+  const app = new Workspace(state => { view = state; });
+  const task = 'question-task', req = 'request:42';
+  const row = (id, role, content) => ({ id, role, sessionId: task, clientId: 'client-' + id, content });
+  const history = [
+    row('original', 'assistant', '![original](original.png)'),
+    row('boundary', 'user', 'Next turn'),
+    row('other', 'assistant', '![other](other.png)'),
+    row('question', 'ask_user', {
+      requestId: req, status: 'answered', answers: { first: 'Done' }, skippedKeys: ['skip'],
+      questions: [{ id: 'first', question: 'Started?' }, { id: 'skip', question: 'Notes?' }, { id: 'remaining',
+        question: 'Which mode in original.png?', options: [{ label: 'Light' }], answerConstraints: { required: true, choices: ['Light'] } }]
+    })
+  ];
+  app.resetTask();
+  app.ready = true;
+  app.session = { id: 'owner' };
+  app.cache = { write: async () => {} };
+  app.deliverySupported = true;
+  app.show({ task, device: 'host', linked: true, draft: 'keep this draft' });
+  const publish = () => app.show({ messages: taskPage([...history].reverse(), task) });
+  const receipt = () => view.messages.find(r => r.id === 'question').questionHistory;
+  publish();
+  assert.deepEqual(receipt().source, { clientId: 'client-original', kind: 'image' });
+  assert.equal(app.revealQuestionMessage(receipt().source.clientId), 'original');
+  assert.equal(receipt().canFollowUp, true);
+  const input = [{ key: 'first', value: 'changed' }, { key: 'skip', value: 'also changed' }, { key: 'remaining', value: 'Light' }];
+  let fail = true, projections = 0;
+  const attempts = [], steers = [];
+  app.invoke = async (channel, args) => {
+    assert.equal(args[0], task);
+    if (channel === 'local-db:sessions:get') return { id: task, workingDir: '/fixture', agentKind: 'codex', planMode: true };
+    if (channel === 'maker:input:steer') { steers.push(args[1].clientId); return false; }
+    if (channel === 'maker:input:get-projection') {
+      projections++;
+      return { inputDeliveryVersion: 1, pendingQueue: [], deliveryReceipts: [{ clientId: attempts[0].clientId, state: 'unknown' }] };
+    }
+    assert.equal(channel, 'maker:input:enqueue');
+    attempts.push(args[1]);
+    if (fail) throw new Error('lost reply');
+    history.push({ ...row('supplement', 'user', JSON.parse(args[1].persistedContent)), clientId: args[1].clientId });
+    return { pendingQueue: [] };
+  };
+  await assert.rejects(app.sendQuestionFollowUp(task, 'question', [{ key: 'remaining', value: 'Other' }]));
+  assert.equal(attempts.length, 0);
+  app.show({ running: true });
+  await assert.rejects(app.sendQuestionFollowUp(task, 'question', input), /lost reply/);
+  fail = false;
+  await app.sendQuestionFollowUp(task, 'question', input);
+  assert.equal(projections, 1);
+  const display = '> Which mode in original.png?\n\nLight';
+  const expected = 'question-reply:followup:' + req + ':' + createHash('sha256').update(display).digest('hex');
+  assert.deepEqual(attempts.map(item => item.clientId), [expected, expected]);
+  assert.deepEqual(steers, [expected, expected]);
+  assert.equal(attempts[1].chatMessage.content, display);
+  assert.equal(JSON.parse(attempts[1].persistedContent).text, display);
+  assert.ok(attempts[1].text.startsWith(display) && attempts[1].text.includes('<cindy_question_context>'));
+  assert.equal(attempts[1].createOpts.planMode, false);
+  assert.equal(view.draft, 'keep this draft');
+  publish();
+  assert.deepEqual(receipt().items.map(item => item.status), ['answered', 'skipped', 'unanswered']);
+  assert.deepEqual(receipt().followUp, { status: 'sent', clientId: expected });
+  assert.equal(app.revealQuestionMessage(receipt().followUp.clientId), 'supplement');
+  await app.sendQuestionFollowUp(task, 'question', input);
+  assert.equal(attempts.length, 2);
+  await assert.rejects(app.sendQuestionFollowUp('other-task', 'question', input));
+
+  const request = { requestId: 'context-only', kind: 'ask_user_question', delivery: 'async', questions: [{ question: 'Ready?' }] };
+  history.push(row('turn', 'user', 'New question'), row('origin', 'assistant', 'Starting here'),
+    row('anchor', 'ask_user', { ...request, status: 'pending' }));
+  publish();
+  app.push('maker:interaction-request', { request, persistId: 'anchor' });
+  assert.equal(view.cards[0].persistId, 'anchor');
+  assert.equal(view.cards[0].source, undefined);
+  app.push('maker:event', { persistId: 'after', event: { type: 'text', data: { text: 'Continuing while the question is open', isFullText: true } } });
+  assert.deepEqual(view.cards[0].source, { clientId: 'client-origin', kind: 'context' });
+  assert.equal(app.revealQuestionMessage(view.cards[0].source.clientId), 'origin');
+  history.splice(history.findIndex(r => r.id === 'origin'), 1);
+  publish();
+  assert.deepEqual(view.cards[0].source, { clientId: 'client-anchor', kind: 'context' });
+  assert.equal(app.revealQuestionMessage(view.cards[0].source.clientId), 'anchor');
+  assert.equal(view.messages.find(r => r.id === 'anchor').questionHistory.origin, true);
+
+  history.push(row('image-turn', 'user', 'See the generated image'),
+    { ...row('tool', 'tool_use', { toolName: 'image', input: {} }), toolUseId: 'call' },
+    { ...row('result', 'tool_result', { xdt_media_produced: ['xdt-image://sample/tool.png'] }), toolUseId: 'call' },
+    row('image-question', 'ask_user', { status: 'answered', question: 'Which one in tool.png?', reply: 'Left' }));
+  app.show({ running: false });
+  publish();
+  const imageTarget = view.messages.find(r => r.id === 'image-question').questionHistory.source;
+  assert.deepEqual(imageTarget, { clientId: 'client-tool', kind: 'image' });
+  assert.ok(!view.messages.some(r => r.clientId === 'client-tool'));
+  assert.ok(app.revealQuestionMessage(imageTarget.clientId));
+  assert.equal(view.messages.find(r => r.clientId === 'client-tool').workStep, true);
+});
+
 test('expanded task work pairs receipts and keeps individual disclosures through live updates', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -3154,7 +3320,7 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
     }
     return {sharedTasks:[entry]};
   });
-  const opened=[],closed=[];let denied=false;
+  const opened=[],closed=[],inputs=[];let denied=false;
   // The real Desktop rejects a scoped link with "revoked" when only the relay hello advertised sharing.
   app.client={hasServerCapability:()=>true,openLink:async (p,hello)=>{
       assert.ok(hello.protocolVersion);assert.ok(hello.controllerName);
@@ -3178,7 +3344,8 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
       assert.equal(channel,'maker:input:enqueue');assert.equal(args[0],entry.sessionId);
       // Desktop validates the enqueue envelope before stamping its own trusted runtime settings.
       assert.deepEqual(args[1].createOpts,{agentKind:'codex'});
-      messages.push({id:'message',sessionId:entry.sessionId,content:args[1].text,role:'user',createdAt:new Date().toISOString()});
+      inputs.push(args[1]);
+      messages.unshift({id:args[1].clientId,clientId:args[1].clientId,sessionId:entry.sessionId,content:JSON.parse(args[1].persistedContent),role:'user',createdAt:new Date().toISOString()});
       return {ok:true,result:{}};
     }};
   const guest=app.guestTasks;
@@ -3208,6 +3375,16 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   const latest=await guest.history(), earlier=await guest.history(latest.before);
   assert.equal(latest.rows.length,30);assert.equal(earlier.rows.length,5);assert.equal(earlier.before,'');
   assert.equal(new Set([...earlier.rows,...latest.rows].map(r=>r.id)).size,35);
+  messages.unshift({id:'shared-question',sessionId:entry.sessionId,role:'ask_user',content:{
+    requestId:'shared-request',status:'expired',questions:[{id:'mode',question:'Which mode?'}]}});
+  const guestPage=await guest.history();
+  assert.equal(guestPage.rows.find(r=>r.id==='shared-question').questionHistory.canFollowUp,true);
+  const answer=[{key:'mode',value:'Light'}];
+  await assert.rejects(guest.followUp('another-share','shared-question',answer));
+  await guest.followUp(entry.sharedTaskId,'shared-question',answer);
+  assert.match(inputs.at(-1).clientId,/^question-reply:followup:shared-request:/);
+  assert.equal(JSON.parse(inputs.at(-1).persistedContent).text,'> Which mode?\n\nLight');
+  assert.ok(inputs.at(-1).text.includes('<cindy_question_context>'));
   guest.changed(opened[0],'local-db:messages:created',{sessionId:'other'});
   guest.changed(opened[0],'local-db:messages:created',{sessionId:entry.sessionId});
   await until(()=>app.state.guestRevision===1);
@@ -3216,6 +3393,7 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   assert.equal(app.state.guestLost,1);
   assert.deepEqual(closed,opened);
   await assert.rejects(guest.send('late'));
+  await assert.rejects(guest.followUp(entry.sharedTaskId,'shared-question',answer));
 
   // A relay may drop the revoke frame. With the guest idle on the open page,
   // only a current, authoritative membership read may dismiss that page.

@@ -1,15 +1,16 @@
-import { Row as Item, Card, Question, Choice, MediaInfo, WorkLine, CallLine, CallTranscript } from '../services/workspace';
+import { Row as Item, Card, FollowUpAnswer, MediaInfo, WorkLine, CallLine, CallTranscript } from '../services/workspace';
 import { MessageActionGlyph } from './CompanionMessageActions';
 import { MessageAttachments } from './MessageAttachments';
 import { AttachmentSizes } from '../services/messageAttachments';
 import { RunMetrics } from '../services/workspace';
 import { runMetricsText } from '../services/taskComposerInfo';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { ChoiceRow, PillAction } from './Controls';
+import { PillAction } from './Controls';
 
 import { RoomStyledText } from './RoomStyledText';
 import { AnswerBlock } from './AnswerBlock';
 import { TaskTodoCard } from './TaskTodoCard';
+import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { TaskWorkActivity } from './TaskWorkActivity';
 import { AnswerImageActions, TaskAnswerCards } from '../services/richCards';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
@@ -179,6 +180,9 @@ export struct HistoryMessage {
   @StorageProp('userBubbleBorder') private bubbleBorder: string = '';
 
   cards?:TaskAnswerCards;
+  followUp?: (drafts: FollowUpAnswer[]) => Promise<void>;
+  questionJump?: (clientId: string) => void;
+  @Prop questionWritable: boolean = false;
   toggleWork: () => void = () => {};
   @Prop files: boolean = false;
   locateQuote: (clientId: string) => void = () => {};
@@ -273,6 +277,9 @@ export struct HistoryMessage {
         }.id('task-work-preview').width('100%').padding(0).backgroundColor(Color.Transparent)
           .accessibilityDescription($r('app.string.task_work_open')).onClick(this.toggleWork)
       }
+    } else if (this.item.questionHistory) {
+      TaskQuestionHistory({ receipt: this.item.questionHistory, rowId: this.item.id, writable: this.questionWritable,
+        submit: this.followUp, jump: this.questionJump })
     } else if (this.item.voiceCall) {
       VoiceCallHistory({ record: this.item.voiceCall })
     } else if (this.item.role === 'user') {
@@ -324,11 +331,9 @@ export struct InteractionPanel {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop card: Card = { id: '', revision: 0, kind: '', title: '', detail: '', questions: [] };
   @Prop available: boolean = true;
-  edit: (key: string, value: string, select: boolean) => void = () => {};
   openLink: (url: string) => void = () => {};
   @State armed: string = '';
   @State showPlan: boolean = false;
-  @State step: number = 0;
   decide: (choice: string, key?: string) => void = () => {};
 
   @Builder
@@ -361,40 +366,9 @@ export struct InteractionPanel {
           } else if (this.card.detail) {
             Text(this.card.detail).width('100%').fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).copyOption(CopyOptions.InApp)
           }
-          if (this.card.kind === 'ask_user_question') {
-            ForEach(this.card.questions.slice(this.step, this.step + 1), (q: Question) => {
-              Column({ space: 5 }) {
-                if (this.card.questions.length > 1) {
-                  Text((this.step + 1).toString() + ' / ' + this.card.questions.length.toString()).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
-                }
-                Text(q.label).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))
-                ForEach(this.card.questions[this.step].options, (o: Choice, index: number) => {
-                  ChoiceRow({ label: o.label, detail: o.detail, multi: q.multi,
-                    selected: !!this.card.questions[this.step]?.options[index]?.selected, available: this.available,
-                    group: this.card.id + '/' + q.key, control: JSON.stringify([this.card.id, q.key, o.label]),
-                    action: () => this.edit(q.key, o.label, true) })
-                }, (o: Choice) => JSON.stringify([o.label, o.detail]))
-                if (q.free) {
-                  TextInput({ text: q.value, placeholder: $r('app.string.answer') }).fontSize(16 * this.uiScale).accessibilityText(q.label)
-                    .enabled(this.available).onChange((v: string, preview?: PreviewText) => {
-                      if (!preview?.value) this.edit(q.key, v, false);
-                    })
-                }
-              }.width('100%').alignItems(HorizontalAlign.Start)
-            }, (q: Question) => q.key)
-          }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.constraintSize({ maxHeight: this.showPlan ? '80%' : '55%' }).width('100%')
-      if (this.card.kind === 'ask_user_question') {
-        Row({ space: 8 }) {
-          if (this.step > 0) { PillAction({ label: $r('app.string.previous'), onTap: () => { this.step--; } }) }
-          if (this.step < this.card.questions.length - 1) {
-            PillAction({ label: $r('app.string.next_step'), prominent: true, available: this.available && !!this.card.questions[this.step]?.valid, onTap: () => { this.step++; } })
-          } else {
-            PillAction({ label: $r('app.string.submit_answer'), prominent: true, available: this.available && !!this.card.complete, onTap: () => this.decide('answer') })
-          }
-        }
-      } else if (this.card.kind === 'permission' || this.card.kind === 'plan_review') {
+      if (this.card.kind === 'permission' || this.card.kind === 'plan_review') {
         Row({ space: 8 }) {
           PillAction({ label: $r('app.string.deny'), available: this.available, onTap: () => this.decide('deny') })
           PillAction({ label: this.card.kind === 'permission' ? (this.card.approvalKey && this.armed === this.card.approvalKey ? $r('app.string.confirm_risk') : $r('app.string.allow_once')) : $r('app.string.approve_plan'),

@@ -16,7 +16,8 @@ import {
 } from './protocol.generated';
 import { request } from './platform';
 import { feedbackError } from './interfaceFeedback';
-import { taskPage } from './taskModel';
+import { questionFollowUpInput } from './taskQuestions';
+import { hasMessageContent, taskPage } from './taskModel';
 
 const unavailable = new Set([
   'FORBIDDEN',
@@ -218,6 +219,7 @@ export class GuestTasks {
       owner: this.app.session.id,
       epoch: this.app.authEpoch,
       title: listed.title,
+      questions: new Map(),
     };
     this.active = active;
     try {
@@ -282,18 +284,29 @@ export class GuestTasks {
       if (!Array.isArray(raw) || raw.some((r) => r?.sessionId !== a.task || typeof r.id !== 'string')) {
         throw feedbackError('guest_closed');
       }
+      const rows = taskPage(raw, a.task, { accountId: a.owner, remoteDeviceId: a.peer })
+        .filter(row => hasMessageContent(row) && !row.questionHistory?.pending);
+      for (const row of raw) a.questions.delete(row.id);
+      for (const row of rows) if (row.questionHistory?.canFollowUp) a.questions.set(row.id, row.questionHistory);
       return {
-        title: a.title,
-        rows: taskPage(raw, a.task, { accountId: a.owner, remoteDeviceId: a.peer }),
+        title: a.title, rows,
         before: raw.length === limit ? raw.at(-1).id : '',
       };
     }
   }
-  async send(text) {
+  async followUp(task, rowId, drafts) {
+    const a = this.active;
+    if (!a || a.id !== task) throw feedbackError('guest_closed');
+    const input = questionFollowUpInput(a.questions.get(rowId), drafts);
+    if (!input) throw feedbackError('action_unavailable');
+    return this.send(input.text, input);
+  }
+  async send(text, followUp) {
     const a = this.active;
     text = text.trim();
-    if (!a?.agentKind || !text || a.sending || (a.pending && a.pending.text !== text)) throw feedbackError('action_unavailable');
-    a.pending ??= { text, clientId: util.generateRandomUUID(true), createdAt: new Date().toISOString() };
+    if (!a?.agentKind || !text || a.sending || (a.pending &&
+        (a.pending.text !== text || a.pending.followUpId !== followUp?.id))) throw feedbackError('action_unavailable');
+    a.pending ??= { text, clientId: followUp?.id || util.generateRandomUUID(true), followUpId: followUp?.id, createdAt: new Date().toISOString() };
     const { clientId, createdAt } = a.pending;
     a.sending = true;
     try {
@@ -301,7 +314,7 @@ export class GuestTasks {
         a.task,
         {
           clientId,
-          text,
+          text: followUp?.modelText || text,
           uiLanguage: this.app.locale,
           createOpts: { agentKind: a.agentKind },
           persistedContent: JSON.stringify({ text }),

@@ -1,8 +1,10 @@
 import { IconAction, PillAction } from './Controls';
 import { ManagementListRow } from './ManagementRows';
+import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { titleTypography } from './titleTypography';
 import { managementText } from '../services/homeManagement';
-import { Workspace, Row as GuestRow } from '../services/workspace';
+import { questionHistoryLinks } from '../services/taskQuestions';
+import { FollowUpAnswer, Workspace, Row as GuestRow } from '../services/workspace';
 
 @Component
 export struct SharedGuestPage {
@@ -22,6 +24,9 @@ export struct SharedGuestPage {
   @State private before: string = '';
   @State private busy: boolean = false;
   @State private problem: string = '';
+  private scroll: Scroller = new Scroller();
+  @State private focused: string = '';
+  private focusTimer: number = -1;
   private pendingRefresh: boolean = false;
   private loadedEarlier: boolean = false;
   private generation: number = 0;
@@ -37,7 +42,7 @@ export struct SharedGuestPage {
   }
 
   private resetTask(): void {
-    this.generation++;
+    this.generation++; clearTimeout(this.focusTimer); this.focused = '';
     this.workspace?.guestTasks.close();
     this.taskId = '';
     this.title = '';
@@ -97,7 +102,7 @@ export struct SharedGuestPage {
       if (generation !== this.generation) return;
       this.taskId = target;
       this.title = page.title;
-      this.rows = page.rows;
+      this.rows = questionHistoryLinks(page.rows);
       this.before = page.before || '';
       this.invite = '';
     });
@@ -110,10 +115,10 @@ export struct SharedGuestPage {
     // Retain earlier pages only when they overlap the refreshed authoritative window.
     const boundary = this.rows.findIndex((row: GuestRow) => incoming.has(row.id));
     if (this.loadedEarlier && page.before && boundary >= 0) {
-      this.rows = [...this.rows.slice(0, boundary).filter((row: GuestRow) => !incoming.has(row.id)), ...page.rows];
+      this.rows = questionHistoryLinks([...this.rows.slice(0, boundary).filter((row: GuestRow) => !incoming.has(row.id)), ...page.rows]);
     } else {
       this.loadedEarlier = false;
-      this.rows = page.rows;
+      this.rows = questionHistoryLinks(page.rows);
       this.before = page.before || '';
     }
     this.title = page.title;
@@ -130,10 +135,25 @@ export struct SharedGuestPage {
       const page = await this.workspace!.guestTasks.history(this.before);
       if (generation !== this.generation) return;
       const older = new Set<string>(page.rows.map((row: GuestRow) => row.id));
-      this.rows = [...page.rows, ...this.rows.filter((row: GuestRow) => !older.has(row.id))];
+      this.rows = questionHistoryLinks([...page.rows, ...this.rows.filter((row: GuestRow) => !older.has(row.id))]);
       this.before = page.before || '';
       this.loadedEarlier = true;
     });
+  }
+
+  private jumpTo(clientId: string): void {
+    const index = this.rows.findIndex((row: GuestRow) => row.clientId === clientId || row.id === clientId);
+    if (index < 0) return;
+    this.focused = this.rows[index].id;
+    this.scroll.scrollToIndex(index + (this.before ? 1 : 0), false, ScrollAlign.CENTER);
+    clearTimeout(this.focusTimer);
+    this.focusTimer = setTimeout(() => { this.focused = ''; }, 1800);
+  }
+
+  private async followUp(row: GuestRow, drafts: FollowUpAnswer[]): Promise<void> {
+    const generation = this.generation;
+    await this.workspace!.guestTasks.followUp(this.taskId, row.id, drafts);
+    if (this.generation === generation) await this.readLatest(generation);
   }
 
   private send(): void {
@@ -183,12 +203,19 @@ export struct SharedGuestPage {
           }.id('guest-list').width('100%').layoutWeight(1).scrollBar(BarState.Auto)
             .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:32,endMargin:32}).contentEndOffset(24)
         } else {
-          List() {
+          List({ scroller: this.scroll }) {
             if(this.before){ListItem(){PillAction({label:$r('app.string.older'),available:!this.busy,onTap:()=>this.earlier()})}}
             ForEach(this.rows,(row:GuestRow)=>{
-              ListItem(){Text(row.title||row.detail||'').fontSize(16*this.uiScale).fontColor($r('app.color.ink'))
-                .copyOption(CopyOptions.InApp).padding({left:16,right:16,top:8,bottom:8})}
-            },(row:GuestRow)=>JSON.stringify([row.id,row.title,row.detail]))
+              ListItem(){
+                if (row.questionHistory) {
+                  Column() { TaskQuestionHistory({ receipt: row.questionHistory, rowId: row.id, writable: !this.busy,
+                    submit: (drafts: FollowUpAnswer[]) => this.followUp(row, drafts), jump: (target: string) => this.jumpTo(target) }) }.padding({left:16,right:16})
+                } else {
+                  Text(row.title||row.detail||'').fontSize(16*this.uiScale).fontColor($r('app.color.ink'))
+                    .copyOption(CopyOptions.InApp).padding({left:16,right:16,top:8,bottom:8})
+                }
+              }.borderWidth(this.focused === row.id ? 1 : 0).borderRadius(8).borderColor($r('app.color.muted'))
+            },(row:GuestRow)=>JSON.stringify([row.id,row.title,row.detail,row.questionHistory]))
           }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
           Row({space:8}) {
             TextInput({text:this.draft,placeholder:$r('app.string.message')}).layoutWeight(1).fontSize(16*this.uiScale)

@@ -14,6 +14,7 @@ export function queueProjection(ws,projection) {
   if (!Array.isArray(projection?.pendingQueue)) return;
   ws.queueEpoch = (ws.queueEpoch || 0) + 1;
   ws.queuedItems = projection.pendingQueue;
+  ws.queuePaused = projection.queuePaused === true;
   const locks = {steeringQueueClientIds:list(projection.steeringQueueClientIds),queueEditLocks:list(projection.queueEditLocks),
     queueInteractionLocks:list(projection.queueInteractionLocks)};
   const rows = ws.queuedItems.flatMap((r,index) => {

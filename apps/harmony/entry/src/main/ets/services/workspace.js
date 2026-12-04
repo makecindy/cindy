@@ -11,6 +11,7 @@ import { TaskAnswerCards } from './richCards';
 import { queueProjection } from './taskInputActions';
 import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
+import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
 import { TaskTimeline } from './taskTimeline';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
 import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
@@ -110,6 +111,7 @@ export class Workspace {
       patch.homeIndex = [...(this.state.homeIndex || []).filter(row => row.host !== host), ...patch.tasks.map(row => ({ ...row, host }))];
     }
     if (patch.linked === false) {
+      this.pendingQuestionsKnown = false;
       patch.editSubmitting = false;
       this.timeline?.view.setNetworkAvailable(false);
     } else if (patch.linked === true) {
@@ -137,14 +139,23 @@ export class Workspace {
     }
     const running = this.state.running;
     const refreshActions = patch.messages || wasRunning !== running || 'linked' in patch || 'taskCompanion' in patch ||
-      patch.cards || 'canEditHistory' in patch;
+      patch.cards || patch.queue || 'canEditHistory' in patch;
     if (refreshActions) {
       const writable = this.state.linked && !isSharedTaskPeer(this.state.device);
       const history = this.state.taskCompanion ? this.state.messages : this.planStream.project(this.state.messages, running);
-      this.visibleMessages = messageActionRows(history, running, writable && !this.companion && !this.botSession,
-        writable && this.state.canEditHistory && !this.state.cards.length);
+      const rows = questionHistoryLinks(history, this.queuedItems?.map(item => item.clientId), this.questionOrigin);
+      this.visibleMessages = messageActionRows(rows, running, writable && !this.companion && !this.botSession,
+        writable && this.state.canEditHistory && !this.state.cards.length,
+        this.pendingQuestionsKnown ? new Set(this.state.cards.filter(card => card.kind === 'ask_user_question').map(card => card.id)) : undefined, this.questionOrigin);
       if (this.state.taskCompanion) this.visibleMessages = conversationRows(this.visibleMessages, this.locale, true, true);
       else this.visibleMessages = taskWorkRows(this.visibleMessages, running, this.openWork, this.locale, this.state.hasOlder);
+    }
+    // A streamed reply can move an open question out of context before either row is re-read from the Host.
+    if (refreshActions || this.questionStreamBlock !== this.textStream.current || this.questionStreamCount !== this.textStream.pending.size) {
+      this.questionStreamBlock = this.textStream.current;
+      this.questionStreamCount = this.textStream.pending.size;
+      this.questionCards = this.state.cards.some(card => card.kind === 'ask_user_question')
+        ? pendingQuestionLinks(this.textStream.project(this.state.messages), this.state.cards) : this.state.cards;
     }
     if (this.editing && !this.state.editSubmitting && (this.state.queuedInputs ||
         ((refreshActions || 'editSubmitting' in patch) && !this.currentEditRow(this.editing.id)))) {
@@ -160,7 +171,7 @@ export class Workspace {
     if (this.state.running) this.runningMetrics();
     this.state.metrics = this.metrics?.snapshot();
     this.state.prompt = this.suggestion?.observe(this.state) || '';
-    this.changed({ ...this.state, messages: this.textStream.project(this.visibleMessages || this.state.messages) });
+    this.changed({ ...this.state, cards: this.questionCards || this.state.cards, messages: this.textStream.project(this.visibleMessages || this.state.messages) });
     if (this.directoryReady && this.home && previousFilter !== this.home.listStatus) this.home.sync();
   }
   runningMetrics() {
@@ -199,12 +210,46 @@ export class Workspace {
     return this.cardMemory;
   }
   async sendCard(text, version) {
-    if (this.version !== version || !this.ready || !this.state.linked || this.sending || this.editing || this.pending ||
-        !this.state.task || this.botSession || !text.trim() || text.length > 16000) return false;
+    if (!text.trim() || text.length > 16000) return false;
+    return this.sendIndependent(version, () => ({ id: util.generateRandomUUID(true), text, restorePlan: this.legacyPlan?.previous }));
+  }
+  async sendQuestionFollowUp(task, id, drafts) {
+    if (task !== this.state.task) throw feedbackError('action_unavailable');
+    let active = '';
+    const prepare = () => {
+      const source = this.state.messages.find(row => row.id === id)?.questionHistory;
+      if (source?.requestId && this.state.cards.some(card => card.id === source.requestId)) {
+        active = source.requestId;
+        return;
+      }
+      const receipt = this.visibleMessages?.find(row => row.id === id)?.questionHistory;
+      const input = questionFollowUpInput(receipt, drafts);
+      if (!input || (source?.pending && !this.pendingQuestionsKnown)) throw feedbackError('action_unavailable');
+      if (this.state.messages.some(row => row.clientId === input.id) || this.queuedItems?.some(row => row.clientId === input.id)) return;
+      return input;
+    };
+    if (!await this.sendIndependent(this.version, prepare, true)) throw feedbackError('action_unavailable');
+    return active;
+  }
+  async sendIndependent(version, prepare, retrySame = false) {
+    if (this.version !== version || !this.ready || !this.state.linked || this.sending || this.editing || (this.pending && !retrySame) ||
+        !this.state.task || this.botSession) return false;
     const delivery = (async () => {
       const task = this.state.task, row = await this.sendSession(task,version);
       this.guard(version);
-      const pending = { id:util.generateRandomUUID(true),text,independent:true,restorePlan:this.legacyPlan?.previous,attachments:[],retrySafe:this.deliverySupported };
+      const input = prepare();
+      if (!input) return true;
+      if (this.pending) {
+        const pending = this.pending;
+        if (!pending.independent || pending.id !== input.id) return false;
+        const retry = await this.reconcile(version);
+        this.guard(version);
+        if (!this.pending) return true;
+        if (!retry || this.pending !== pending) return false;
+        await this.enqueuePending(task, version, row, pending);
+        return true;
+      }
+      const pending = { ...input, independent:true, attachments:[], retrySafe:this.deliverySupported };
       this.pending = pending;
       await this.cache.write(this.key('outbox'),pending);
       this.guard(version);
@@ -251,6 +296,25 @@ export class Workspace {
       if (match(row) || row.searchChildren?.some(match)) hits.push(row.id);
     }
     return hits;
+  }
+  revealQuestionMessage(clientId) {
+    if (!clientId) return '';
+    const matches = row => row.clientId === clientId || row.id === clientId;
+    const source = this.state.messages.find(matches);
+    if (source?.questionHistory?.pending && this.state.cards.some(card => card.id === source.questionHistory.requestId)) {
+      this.questionOrigin = source.id;
+      this.show({ messages: this.state.messages });
+    }
+    let target = this.textStream.project(this.visibleMessages || []).find(matches);
+    const visited = new Set();
+    while (!target) {
+      const parent = this.visibleMessages?.find(row => !row.expanded && !visited.has(row.id) && row.searchChildren?.some(matches));
+      if (!parent) break;
+      visited.add(parent.id);
+      this.toggleWork(parent.id);
+      target = this.visibleMessages.find(matches);
+    }
+    return target?.id || '';
   }
   toggleWork(id) {
     const work = this.visibleMessages?.find(row => row.id === id && (row.workStep || ['work', 'subagent', 'todo'].includes(row.role)));
@@ -959,7 +1023,7 @@ export class Workspace {
   muteCompanionCall() {return this.callController?.toggleMute();}
   resetTask() {
     this.endCompanionCall().catch(()=>{});
-    this.queuedItems = []; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
+    this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
     this.taskRow = undefined;
     this.modelQuery = undefined;
@@ -999,6 +1063,9 @@ export class Workspace {
     this.edits = new Map();
     this.choiceRevision = new Map();
     this.requests = [];
+    this.pendingQuestionsKnown = false;
+    this.questionCards = undefined;
+    this.questionOrigin = undefined;
     this.runtimeTick = 0;
     this.cardTick = 0;
     this.preferenceList = null;
@@ -1405,7 +1472,7 @@ export class Workspace {
       this.cardTick++;
       const id = payload.request?.requestId || payload.requestId;
       const keep = this.requests.filter(row => row.request.requestId !== id);
-      if (channel === 'maker:interaction-request' && id) keep.push({ request: payload.request });
+      if (channel === 'maker:interaction-request' && id) keep.push({ request: payload.request, persistId: payload.persistId });
       this.setCards(keep);
       return;
     }
@@ -1456,6 +1523,10 @@ export class Workspace {
       }
     }
     this.requests = rows.filter(row => row?.request?.requestId);
+    if (this.questionOrigin) {
+      const id = this.state.messages.find(row => row.id === this.questionOrigin)?.questionHistory?.requestId;
+      if (!this.requests.some(row => row.request.requestId === id)) this.questionOrigin = undefined;
+    }
     for (const id of this.edits.keys()) if (!this.requests.some(r => r.request.requestId === id)) {
       this.edits.delete(id);
       this.choiceRevision.delete(id);
@@ -1465,7 +1536,10 @@ export class Workspace {
   async refreshCards(version) {
     const tick = this.cardTick;
     const rows = await this.invoke('maker:get-pending-interactions', [this.state.task], version);
-    if (tick === this.cardTick) this.setCards(rows);
+    if (tick === this.cardTick) {
+      this.pendingQuestionsKnown = true;
+      this.setCards(rows);
+    }
   }
   editAnswer(id, key, value, select) {
     const request = this.requests.find(row => row.request.requestId === id)?.request;
@@ -2319,13 +2393,13 @@ export class Workspace {
     const createOpts = {
       agentKind: row.agentKind || 'claude-code', workingDir: row.workingDir,
       model: row.model, effort: row.effort || '', permissionMode: permissionModeOrAsk(row.permissionMode),
-      fastMode: row.fastMode, planMode: row.planMode, projectDir: row.projectDir || undefined,
+      fastMode: row.fastMode, planMode: pending.modelText ? false : row.planMode, projectDir: row.projectDir || undefined,
       providerId: row.providerId || undefined, remoteHostId: row.remoteHostId || undefined,
       resumeSessionId: row.sdkSessionId || undefined, displayReasoning: 'summarized'
     };
     const attachments = pending.attachments || [];
     const { images, files } = messageMedia(attachments);
-    let agentText = text;
+    let agentText = pending.modelText || text;
     if (!pending.independent && !isSharedTaskPeer(this.state.device) && parseGhostCommandWord(text) && !splitGhostDirective(text)) {
       try {
         const roster = await this.invoke('ghosts:composer-list', row.workingDir ? [row.workingDir] : [],version);
@@ -2345,7 +2419,24 @@ export class Workspace {
       createOpts
     };
     try {
-      await this.invoke('maker:input:enqueue', [task, item, { sendAtMs: Date.now() }], version);
+      const paused = this.queuePaused === true;
+      let steered = false;
+      if (pending.modelText && this.state.running && !paused) {
+        try { steered = await this.invoke('maker:input:steer', [task, item, { touchUserSend: true }], version); }
+        catch (error) {
+          if (!['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED','UNSUPPORTED_CAPABILITY'].includes(error.code)) throw error;
+        }
+      }
+      if (!steered) {
+        const epoch = this.queueEpoch;
+        const projection = await this.invoke('maker:input:enqueue', [task, item, { sendAtMs: Date.now() }], version);
+        if (pending.modelText && projection?.pendingQueue && epoch === this.queueEpoch) queueProjection(this, projection);
+        if (pending.modelText && paused && projection?.queuePaused && this.queuePaused) {
+          const revision = this.queueEpoch;
+          const resumed = await this.invoke('maker:input:resume', [task], version);
+          if (revision === this.queueEpoch) queueProjection(this, resumed);
+        }
+      }
     } catch (error) {
       if (version === this.version) this.show({ retryable: false, delivery: feedbackText('send_receipt'), pendingLabel: pending.text || pending.attachments?.[0]?.name || '附件' });
       throw error;
