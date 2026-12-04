@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Buka dasbor kuota Bailian",
+      "title": "Kuota akun Bailian",
+      "connect": "Hubungkan Bailian",
+      "disconnect": "Putuskan Bailian",
+      "cliMissing": "Instal CLI Bailian resmi (bl) untuk menghubungkan akun.",
+      "note": "Menampilkan kuota akun Bailian yang masuk. Kecocokan dengan kunci model tidak diperiksa. Otorisasi hanya berlaku untuk sesi aplikasi ini.",
+      "error": {
+        "no-credentials": "Hubungkan akun Bailian untuk melihat kuotanya.",
+        "auth": "Bailian tidak dapat mengotorisasi sesi CLI resmi. Hubungkan kembali akun.",
+        "rate-limited": "Bailian membatasi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat menjangkau layanan kuota Bailian. Periksa jaringan Anda.",
+        "server": "Bailian belum dapat memberikan kuota. Coba lagi nanti.",
+        "invalid-response": "CLI Bailian mengembalikan data kuota yang tidak dapat dibaca Cindy.",
+        "throttled": "Kuota baru saja diperbarui. Coba lagi nanti.",
+        "unknown": "Cindy tidak dapat memuat kuota akun Bailian. Coba lagi.",
+        "updating": "Koneksi Bailian berubah. Segarkan untuk memuat kuota."
+      }
+    },
     "kimi": {
       "refresh": "Segarkan kuota",
       "usage": "Lihat penggunaan Kimi Code",
@@ -973,6 +992,11 @@
       "deleted": "Grup penyedia {{provider}} dihapus"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Instal Node.js dan tambahkan direktori berkas yang dapat dieksekusi ke PATH yang digunakan untuk memulai Cindy. Mulai ulang Cindy dan buat kembali pemeriksaan awal.",
+    "title": "Otomatisasi berikut memerlukan Node.js",
+    "repair": "Cindy tidak menemukan node di PATH. Instal Node.js jika diperlukan. Jalankan node -p process.execPath di terminal. Di setiap otomatisasi, ganti hanya xdt-node dengan jalur absolut tersebut di dalam tanda kutip. Pertahankan argumennya, uji pemeriksaan awal, lalu simpan."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Sesuaikan lebar",
@@ -982,6 +1006,7 @@
     "hint": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · C: salin warna · Esc: keluar",
     "hintWithLast": "Klik untuk memilih jendela atau elemen, atau seret untuk memilih area · Gulir untuk mengubah cakupan · Spasi: layar penuh · R: area terakhir · C: salin warna · Esc: keluar",
     "copy": "Salin",
+    "composerEntry": "Ambil tangkapan layar…",
     "cancel": "Keluar dari tangkapan layar",
     "captureFailed": "Gagal menangkap layar",
     "permission": {
@@ -1020,6 +1045,7 @@
     },
     "ai": {
       "ask": "Tanya {{appName}}",
+      "attach": "Tambahkan ke penyusun pesan",
       "translate": "Terjemahkan",
       "explain": "Jelaskan",
       "extract": "Ekstrak teks"
@@ -1141,6 +1167,19 @@
   },
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Tidak dapat membuka terminal",
+    "ended": "Koneksi SSH ditutup",
+    "disconnected": "Terputus (kode keluar {{code}})",
+    "reconnect": "Sambungkan ulang",
+    "retry": "Coba lagi",
+    "errors": {
+      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
+      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
+      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
@@ -1600,6 +1639,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Semuanya sudah habis",
+      "unread": "Sisa belum terbaca",
+      "empty": "Belum ada akun dengan sisa kuota",
+      "low": "{{n}} akun hampir habis",
+      "usedOne": "{{name}} sudah habis",
+      "usedMany": "{{n}} akun sudah habis",
+      "fineOne": "{{name}} masih banyak tersisa",
+      "fineBoth": "Kedua akun masih banyak tersisa",
+      "fineAll": "Semua {{n}} akun masih banyak tersisa",
+      "count": "{{n}} akun"
+    },
+    "pool": {
+      "lowAll": "Semua hampir habis",
+      "low": "{{n}} hampir habis",
+      "usedAll": "Semua sudah habis",
+      "used": "{{n}} sudah habis",
+      "nextReset": "reset paling awal"
+    },
     "cell": {
       "payg": "Per pemakaian",
       "plan": "Langganan",
@@ -1744,7 +1802,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Mesin plugin"
     },
     "usage": {
       "recordedSpend": "Pengeluaran tercatat {{amount}}",
@@ -1754,7 +1813,8 @@
       "deviceSynced": "{{name}} (disinkronkan {{date}})",
       "deviceNotSynced": "{{name}} (belum disinkronkan)",
       "deviceJoiner": " + ",
-      "allDevices": "Semua perangkat = {{list}}."
+      "allDevices": "Semua perangkat = {{list}}.",
+      "spendLine": "Pengeluaran {{spent}} · nilai langganan {{value}}"
     },
     "manage": {
       "balance": "Saldo · tidak terisi penuh otomatis",
@@ -1820,7 +1880,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Mesin plugin"
       },
       "dailyAverage": "Rata-rata harian",
       "paid": "Dibayar",
@@ -1852,7 +1913,11 @@
       "showSource": "Tampilkan {{name}} di menu",
       "reorderHint": "Seret, atau pakai menu tindakan untuk mengubah urutan",
       "moveUp": "Naikkan",
-      "moveDown": "Turunkan"
+      "moveDown": "Turunkan",
+      "needsInput_other": "{{n}} tugas menunggu konfirmasimu",
+      "unreadCount_other": "{{n}} belum dibaca",
+      "moreRunning": "+{{n}} berjalan",
+      "runningCount_other": "{{n}} berjalan"
     }
   },
   "settings": {
@@ -4500,6 +4565,7 @@
           "engines": "Dukungan engine",
           "enginesHint": "Mode kompatibilitas mengonversi permintaan secara lokal di Cindy, nonaktif secara default, dan bisa diaktifkan bila diperlukan.",
           "engineUnsupported": "Tidak didukung",
+          "searchModelUnavailable": "Model ini memerlukan web_search_options dalam permintaan Chat Completions. Mesin obrolan Cindy tidak mengirim parameter ini.",
           "engineNotConfigured": "Belum dikonfigurasi",
           "engineNoFast": "Tanpa Fast",
           "vision": {
@@ -4746,7 +4812,22 @@
         },
         "retryPlugin": "Coba lagi",
         "officialModelPlugins": "Plugin model resmi",
-        "moreLocal": "Server lokal lainnya"
+        "moreLocal": "Server lokal lainnya",
+        "googleGeminiSubscription": {
+          "subtitle": "Hubungkan langganan Google Gemini lewat Plugin resmi Antigravity, tanpa API key.",
+          "preparing": "Menyiapkan Plugin Antigravity…",
+          "enabling": "Mengaktifkan Plugin Antigravity…",
+          "installing": "Memasang Plugin Antigravity…",
+          "awaitingConsent": "Konfirmasi pemasangan Plugin Antigravity di dialog izin.",
+          "cancelledNote": "Pasang Plugin Antigravity untuk menghubungkan langganan Google Gemini.",
+          "installAction": "Pasang Plugin Antigravity",
+          "detecting": "Memeriksa lingkungan Google Gemini…",
+          "connectedHeading": "Akun Google terhubung",
+          "signInWithGoogle": "Masuk dengan Google",
+          "addAnotherAccount": "Masuk ke akun Google lain",
+          "signingInHint": "Selesaikan masuk Google di jendela browser yang terbuka.",
+          "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7835,7 +7916,9 @@
         "updateAria": "Periksa dan kelola pembaruan untuk {{name}}",
         "offlineReason": "Perangkat sedang offline",
         "controlOffReason": "Kontrol jarak jauh untuk perangkat ini dimatikan",
-        "notReadyReason": "Tidak tersedia pada status saat ini"
+        "notReadyReason": "Tidak tersedia pada status saat ini",
+        "menuAria": "Tindakan lainnya untuk {{name}}",
+        "deleteOnlineReason": "Tersedia setelah perangkat offline"
       },
       "updateDialog": {
         "title": "Pembaruan · {{name}}",
@@ -10102,6 +10185,7 @@
         "deleteDone": "Data karya sudah dipindah ke keranjang sampah",
         "deleteFailed": "Gagal menghapus",
         "pickFailed": "Lokasi yang dipilih tidak dapat dipakai",
+        "noFileIdentity": "Disk ini tidak menyediakan ID file, jadi pustaka tidak dapat dibaca atau ditulis dengan andal di sini. Pilih lokasi di drive lokal (NTFS / APFS).",
         "installLocationLabel": "Lokasi penyimpanan pustaka karya",
         "installLocationDefault": "Default (lokasi yang dikelola Cindy)",
         "installLocationPickedPrefix": "Dipilih:",
@@ -10293,11 +10377,66 @@
         "projectLoading": "Membaca pengaturan proyek…",
         "projectReadFailed": "Gagal membaca pengaturan proyek. Coba lagi."
       },
+      "reviews": {
+        "tab": "Ulasan",
+        "edit": "Edit ulasan",
+        "noText": "Belum ada ulasan tertulis",
+        "moderationPending": "Sedang ditinjau · Hanya Anda yang dapat melihatnya",
+        "moderationRejected": "Tidak disetujui · Hanya Anda yang dapat melihatnya",
+        "noPublicReviews": "Belum ada ulasan publik",
+        "title": "Penilaian dan ulasan",
+        "view": "Lihat ulasan",
+        "mine": "Ulasan saya",
+        "all": "Semua ulasan",
+        "reviewPlugin": "Ulas {{name}}",
+        "rating": "Penilaian",
+        "stars_other": "{{count}} bintang",
+        "textOptional": "Teks ulasan (opsional)",
+        "submit": "Kirim ulasan",
+        "update": "Perbarui ulasan",
+        "cancel": "Batal",
+        "action": "Beri ulasan",
+        "distribution": "Distribusi penilaian",
+        "open": "Ulas Plugin",
+        "collapse": "Sembunyikan ulasan",
+        "choosePlugin": "Pilih Plugin",
+        "loading": "Memuat ulasan…",
+        "loadFailed": "Ulasan gagal dimuat atau disimpan.",
+        "notInstalled": "Pasang Plugin ini untuk memberi ulasan.",
+        "more": "Muat lebih banyak",
+        "count": "Penilaian: {{count}}",
+        "score": "{{value}} · Penilaian: {{count}}",
+        "anonymousToggle": "Anonim",
+        "anonymousAuthor": "Pengguna anonim",
+        "noReviews": "Belum ada ulasan",
+        "publicName": "Akan ditampilkan secara publik atas nama {{name}}",
+        "signIn": "Masuk untuk mengulas Plugin ini."
+      },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
         "downloadsValue": "{{value}} unduhan",
         "usesValue": "{{value}} penggunaan",
-        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini."
+        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini.",
+        "author": {
+          "title": "Perangkat aktif",
+          "average": "Rata-rata harian 7 hari terakhir",
+          "caption": "Tanggal mengikuti UTC. Satu perangkat dapat muncul di beberapa kategori. Total menghitung setiap perangkat sekali per hari.",
+          "kind": "Kategori",
+          "below_minimum": "Kurang dari 5",
+          "suppressed": "Disembunyikan",
+          "unavailable": "Tidak ada data",
+          "kinds": {
+            "total": "Total",
+            "tool": "Panggilan alat",
+            "execution": "Eksekusi",
+            "main-view": "Halaman plugin",
+            "panel": "Panel samping",
+            "task-view": "Halaman tugas",
+            "card-action": "Tindakan kartu",
+            "control-point": "Titik kendali",
+            "engine-turn": "Giliran mesin"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Ada hasil baru",
@@ -11706,7 +11845,6 @@
     "historyForwardUnavailable": "Tidak ada tugas berikutnya",
     "minimize": "Perkecil",
     "maximize": "Perbesar",
-
     "restore": "Kembalikan",
     "close": "Tutup",
     "menuItems": {
@@ -17121,6 +17259,7 @@
     "prevMessageJump": "Lompat ke pertanyaan sebelumnya: {{preview}}",
     "sessionLoading": "Memuat tugas",
     "askUserQuestion": {
+      "recommended": "Disarankan",
       "unanswered": "Belum dijawab",
       "withdrawn": "Tidak perlu dijawab lagi",
       "withdrawnDraft": "Pertanyaan ini tidak perlu dijawab lagi.\n{{reason}}\nDrafmu disimpan; kamu masih bisa mengirimnya sebagai tambahan.",
@@ -17255,11 +17394,15 @@
       "label_other": "{{count}} pesan baru"
     },
     "messageNavRail": {
+      "onlyMine": "Tampilkan hanya pertanyaan saya",
+      "showAll": "Tampilkan semua pertanyaan",
       "you": "Kamu",
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
       "attachmentOnly_other": "{{count}} lampiran",
+      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
+      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
       "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
       "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
     },
@@ -17895,7 +18038,7 @@
         }
       },
       "compact": {
-        "savedTokens": "Hemat {{tokens}} token",
+        "tokensBeforeAfter": "{{before}} → {{after}} token",
         "manual": "Pemadatan manual",
         "auto": "Pemadatan otomatis",
         "aria": "Obrolan dipadatkan"
@@ -18070,6 +18213,7 @@
       "botSentNamed": "Dikirim oleh rekan “{{name}}”",
       "groupThreadSent": "Dikirim oleh “{{name}}” di Thread dalam “{{group}}”",
       "groupRequestSent": "Dari grup “{{group}}” · {{name}}",
+      "groupViewChat": "Lihat obrolan grup",
       "orcaFromLead": "Pesan dari Lead",
       "orcaFromWorker": "Pesan dari Worker",
       "orcaFromWorkerBatch": "Laporan sistem: {{count}} hasil Worker",
@@ -19402,7 +19546,7 @@
             "body": "Semua yang membutuhkanmu sudah ditangani. Keluar sebentar dan berjemur."
           },
           "moon": {
-            "title": "Waktunya beristirahat",
+            "title": "Nikmati sejenak ketenangan",
             "body": "Tidak ada yang menunggumu. Hasil baru akan muncul di sini."
           },
           "sprout": {
@@ -24201,6 +24345,12 @@
     "presetReference": "Referensi"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Izinkan unggahan berkas ke Slack",
+    "slackAccess": "Izinkan unggahan berkas di {{team}}.",
+    "slackDm": "pesan langsung yang dipilih",
+    "slackChannel": "kanal yang dipilih",
+    "slackSendThread": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim sebagai balasan di utas dalam {{target}}.",
+    "slackSend": "Setelah Anda memberikan izin di {{team}}, {{file}} akan dikirim ke {{target}}.",
     "title": "Otorisasi Masuk Plugin",
     "description": "Buka {{host}} di perangkat ini untuk memberi otorisasi pada Plugin yang menjalankan tugas ini. Kredensialnya disimpan di perangkat asalnya."
   },
@@ -25279,8 +25429,11 @@
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Otomatis",
       "routeDefault": "Bawaan rute",
-      "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah"
+      "taskEffortHint": "Hanya Tugas ini",
+      "draftEffortHint": "Hanya Tugas ini",
+      "routeSettings": "Pengaturan rute",
+      "customEffort": "Kustom",
+      "restoreCustomEffort": "Kembali ke kustom"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
@@ -25345,10 +25498,13 @@
       "moreStrategies": "Opsi lainnya",
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
-      "effortUnset": "Tidak ditentukan",
-      "effortHint": "Jika model terpilih tidak mendukung tingkat ini, model berjalan pada default-nya sendiri.",
+      "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
+      "invalidKey": "Kunci API tidak valid",
+      "temporarilyUnavailable": "Sementara tidak tersedia",
+      "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
+      "quotaResetTime": "Kuota habis, direset pukul {{time}}",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",

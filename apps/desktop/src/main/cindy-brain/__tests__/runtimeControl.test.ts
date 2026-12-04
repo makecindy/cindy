@@ -29,6 +29,29 @@ import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js
 // host effects. Minimum failure: an empty selection or revocation during an ask.
 // Tier: unit, injected transport, no processes/network/waits.
 describe('task runtime plugin control', () => {
+  it.each(['applied', 'ignored', 'failed', 'revoked'] as const)(
+    'meters a plugin control result only when the host adopts it: %s',
+    async mode => {
+      const onApplied = vi.fn();
+      let current = true;
+      const settings: RuntimePluginSettings = { 'will-compose-context': [{ pluginId: 'plugin', onFailure: 'allow' }] };
+      const control = createRuntimePluginControl({
+        readSettings: () => settings, captureOwner: () => () => current, onApplied,
+        screen: async () => ({ action: 'allow' }),
+      });
+      const outcome = control.run('will-compose-context', 'task',
+        async () => ({ sessionId: 'task', text: 'draft' }), async (_result, data, _assertCurrent, applied) => {
+          if (mode === 'ignored') return;
+          if (mode === 'failed') throw new Error('invalid change');
+          applied();
+          if (mode === 'revoked') current = false;
+          return data;
+        });
+      if (mode === 'revoked') await expect(outcome).rejects.toMatchObject({ reason: 'selection-changed' });
+      else await outcome;
+      expect(onApplied.mock.calls).toEqual(mode === 'applied' ? [['plugin', 'task']] : []);
+    },
+  );
   // Claude replaces the whole tool output (updatedToolOutput); Pi patches the body it
   // already has. A string result must be replaced, never spread into per-character keys.
   it.each([['claude-code', { result: { stdout: 'summary' } }, { result: { stdout: 'summary' } }], ['pi', { result: { content: [{ type: 'text', text: 'summary' }] } }, { result: { stdout: 'raw', content: [{ type: 'text', text: 'summary' }] } }]] as const)('applies a %s result rewrite as that engine applies it', async (engine, tool, expected) => {

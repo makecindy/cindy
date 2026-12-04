@@ -112,6 +112,7 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   | "setNewSessionPreferences"
 > {
   setNewSessionPreferencesLoaded: Setter<boolean>;
+  deferDefaultDevice?: boolean;
   setDraft: Setter<NewSessionDraft>;
   routeDeviceId: string;
   routeDeviceName: string;
@@ -132,6 +133,7 @@ export function useNewSessionWorkspacePreferences(
     newSessionPreferences,
     setNewSessionPreferences,
     newSessionPreferencesLoaded,
+    deferDefaultDevice,
     setNewSessionPreferencesLoaded,
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
@@ -177,7 +179,7 @@ export function useNewSessionWorkspacePreferences(
     };
   }, []);
   useEffect(() => {
-    if (!newSessionPreferencesLoaded) return;
+    if (!newSessionPreferencesLoaded || deferDefaultDevice) return;
     if (userTouchedDeviceRef.current) return;
     const key = [
       routeDeviceId,
@@ -195,6 +197,7 @@ export function useNewSessionWorkspacePreferences(
     );
     setDevicePickerOpen(false);
   }, [
+    deferDefaultDevice,
     deviceOptions,
     initialWorkingDir,
     newSessionPreferences?.device?.deviceId,

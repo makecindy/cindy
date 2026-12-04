@@ -31,7 +31,7 @@ import {
 import { useAuth } from '@/auth/AuthContext';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text, TextInput } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   fontWeight,
   iconSize,
@@ -97,7 +97,7 @@ function MobileVoiceSettingsSheetContent({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const callState = useMobileVoiceCallState();
   const billingCurrency: CindyRealtimeCurrency =
     accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';

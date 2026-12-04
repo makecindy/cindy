@@ -439,7 +439,7 @@
       "handoffTitleEnglishSource": "Handoff — the context summary sent to the next stretch of this conversation (not part of the chat transcript; shown only here)"
     },
     "compact": {
-      "savedTokens": "saved {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "Manual compact",
       "auto": "Auto compact",
       "aria": "Chat compacted"

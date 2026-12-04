@@ -45,6 +45,8 @@
     "exit": "プランモードを終了"
   },
   "panel": {
+    "recommended": "推奨",
+    "recommendedOption": "{{label}}（推奨）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "回答は不要になりました",
     "withdrawnDraft": "この質問への回答は不要になりました。\n{{reason}}\n下書きは保存されています。補足として送信できます。",

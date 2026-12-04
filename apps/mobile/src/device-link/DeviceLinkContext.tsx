@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from './deviceLinkActions';
 import { DirectLinkTransport } from './DirectLinkTransport';
 import { tryMobilePeerInvoke, resetMobilePeer } from './peerFileRegistry';
 import { isHistoryViewUnavailable, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
@@ -88,6 +89,7 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@c
 import {
   acceptRemoteProjectAliasesChanged,
   refreshRemoteProjectAliases,
+  REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS,
   removeRemoteProjectAliases,
   setRemoteProjectAliasesAccount,
   suspendRemoteProjectAliases,
@@ -1043,6 +1045,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     deviceId: string,
     invalidated = false,
     ownerStamp?: unknown,
+    freshWindowMs?: number,
   ): void => {
     const epoch = connectionEpochFor(deviceId);
     const isCurrent = () => clientRef.current === client
@@ -1061,7 +1064,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           if (!isCurrent()) throw new DeviceLinkError('NOT_CONNECTED', 'project alias read superseded');
         },
       },
-    ), isCurrent, invalidated);
+    ), isCurrent, invalidated, freshWindowMs ? { freshWindowMs } : undefined);
   }, [connectionEpochFor]);
 
   const sendTrackedSubscribe = useCallback(async (
@@ -1105,7 +1108,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         noteSessionLiveStreamsAcked(held);
         if (held.length > 0) record?.('subscription', 'applied', held.length);
         mobileDebugLog('debug', 'recovery', 'subscription acknowledged', { topicCount: held.length });
-        if (held.includes('sessions')) refreshProjectAliasesForClient(client, deviceId);
+        if (held.includes('sessions')) {
+          refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
+        }
       },
     });
   }, [connectionEpochFor, refreshProjectAliasesForClient, recoverLinkBeforeSend]);
@@ -2685,9 +2690,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), send,
         )
         : await send();
-      // Existing list refreshes also reconcile optional project display names. This read
-      // is single-flight and never changes task-list success or connection recovery.
-      if (channel === 'local-db:sessions:list') refreshProjectAliasesForClient(client, deviceId);
+      // Existing list refreshes also reconcile optional project display names. Reuse an
+      // accepted snapshot within the passive freshness window so Inbox active+archived
+      // pairs and consecutive list pulls do not re-fetch unchanged project aliases.
+      if (channel === 'local-db:sessions:list') {
+        refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
+      }
       return result;
     } catch (error) {
       evidence.failed();
@@ -2757,23 +2765,18 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return retained ? { ...state, status: 'online', connectionIssue: null, signalingStatus: state.status, usingRetainedDirect: true } : state;
   }, [connectionEpochFor, status, connectionIssue, presenceVersion]);
 
-  const value = useMemo<DeviceLinkContextValue>(() => ({
+  const getSubscriptionIdentity = useCallback(
+    (deviceId: string, topics: readonly Topic[]) =>
+      remoteSubscribedTopicsRef.current.identity(deviceId, sharedTaskTopics(deviceId, topics)),
+    [],
+  );
+
+  const actionsValue = useMemo<DeviceLinkActionsValue>(() => ({
     beginBackgroundTransition,
     holdBackgroundConnection,
-    status,
-    sharedTaskAvailable,
-    sharedTaskConnection,
-    getConnectionState,
     getDeviceConnections,
     getConnectionEpoch: connectionEpochFor,
-    recoveringDeviceIds,
-    connectionIssue,
-    presenceVersion,
-    connectionEpoch,
-    rosterVersion,
-    providerShareCatalogVersions,
-    lastPresenceSnapshot,
-    getSubscriptionIdentity: (deviceId, topics) => remoteSubscribedTopicsRef.current.identity(deviceId, sharedTaskTopics(deviceId, topics)),
+    getSubscriptionIdentity,
     getPresenceAvailability,
     getDevicePresenceEpoch,
     readDeviceList,
@@ -2791,33 +2794,51 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }), [
     beginBackgroundTransition,
     holdBackgroundConnection,
+    getDeviceConnections,
+    connectionEpochFor,
+    getSubscriptionIdentity,
+    getPresenceAvailability,
+    getDevicePresenceEpoch,
+    readDeviceList,
+    openLink,
+    recoverWaitingPeer,
+    reopenLink,
     getUserCloseEpoch,
     onUserClose,
     closeLink,
+    invoke,
+    subscribe,
+    unsubscribe,
+    subscribeRemoteAgentRoster,
+    subscribeRemoteResourceChanged,
+  ]);
+
+  const value = useMemo<DeviceLinkContextValue>(() => ({
+    ...actionsValue,
+    status,
+    sharedTaskAvailable,
+    sharedTaskConnection,
+    getConnectionState,
+    recoveringDeviceIds,
+    connectionIssue,
+    presenceVersion,
+    connectionEpoch,
+    rosterVersion,
+    providerShareCatalogVersions,
+    lastPresenceSnapshot,
+  }), [
+    actionsValue,
     recoveringDeviceIds,
     connectionEpoch,
     connectionIssue,
     rosterVersion,
     providerShareCatalogVersions,
-    getPresenceAvailability,
-    getDevicePresenceEpoch,
-    readDeviceList,
-    invoke,
     lastPresenceSnapshot,
-    openLink,
-    recoverWaitingPeer,
-    reopenLink,
     presenceVersion,
     status,
     sharedTaskAvailable,
     sharedTaskConnection,
     getConnectionState,
-    getDeviceConnections,
-    connectionEpochFor,
-    subscribe,
-    unsubscribe,
-    subscribeRemoteAgentRoster,
-    subscribeRemoteResourceChanged,
     subscriptionVersion,
   ]);
 
@@ -2826,11 +2847,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     .some(deviceId => !revokedDevicesStore.has(deviceId)
       && presenceAvailableByDeviceRef.current.get(deviceId) !== false
       && clientRef.current?.connectionFor(deviceId).peekOfflineDirectPath(deviceId));
-  return <DeviceLinkContext.Provider value={value}>
-    <DirectLinkTransport key={`${auth.accountGeneration}:${relayRouteGeneration}:${agentNetPreferences.generation}`} bridge={directBridge}
-      owner={`${auth.accountGeneration}:${relayRouteGeneration}`} enabled={auth.isAuthenticated && mobileAgentNetAllowsLegacy() && (status === 'online' || retainedDirectActive)} />
-    {children}
-  </DeviceLinkContext.Provider>;
+  return <DeviceLinkActionsContext.Provider value={actionsValue}>
+    <DeviceLinkContext.Provider value={value}>
+      <DirectLinkTransport key={`${auth.accountGeneration}:${relayRouteGeneration}:${agentNetPreferences.generation}`} bridge={directBridge}
+        owner={`${auth.accountGeneration}:${relayRouteGeneration}`} enabled={auth.isAuthenticated && mobileAgentNetAllowsLegacy() && (status === 'online' || retainedDirectActive)} />
+      {children}
+    </DeviceLinkContext.Provider>
+  </DeviceLinkActionsContext.Provider>;
 }
 
 function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
@@ -2843,7 +2866,9 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
     return () => { mounted = false; };
   }, []);
   if (!value) return null;
-  return <DeviceLinkContext.Provider value={value}>{children}</DeviceLinkContext.Provider>;
+  return <DeviceLinkActionsContext.Provider value={value}>
+    <DeviceLinkContext.Provider value={value}>{children}</DeviceLinkContext.Provider>
+  </DeviceLinkActionsContext.Provider>;
 }
 
 type RouteFrameHandlers = {
@@ -3031,7 +3056,15 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     // Retire that mirror too so a failed refresh cannot reveal pre-clear messages.
     remoteSessionStore.invalidateSessionMessageWindow(historySessionId as string, env.src);
     historyView.reset();
-  } else if (historyView?.getSnapshot().ready && (push.channel === 'local-db:messages:created' || push.channel === 'maker:status-changed')) historyView.invalidate();
+  } else if (historyView?.getSnapshot().ready && (
+    push.channel === 'local-db:messages:created'
+    || push.channel === 'maker:status-changed'
+    || (push.channel === 'maker:interaction-dismissed'
+      && push.payload !== null
+      && typeof push.payload === 'object'
+      && ('decision' in push.payload
+        || (push.payload as { reason?: unknown }).reason === 'question_withdrawn'))
+  )) historyView.invalidate();
 }
 
 async function rebuildSessionSnapshot(

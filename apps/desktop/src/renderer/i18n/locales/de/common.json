@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Bailian-Kontingent öffnen",
+      "title": "Bailian-Kontingent",
+      "connect": "Bailian verbinden",
+      "disconnect": "Bailian trennen",
+      "cliMissing": "Installiere zum Verbinden die offizielle Bailian-CLI (bl).",
+      "note": "Zeigt das Kontingent des angemeldeten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Die Autorisierung gilt nur für diese App-Sitzung.",
+      "error": {
+        "no-credentials": "Verbinde ein Bailian-Konto, um sein Kontingent anzuzeigen.",
+        "auth": "Bailian konnte die offizielle CLI-Sitzung nicht autorisieren. Verbinde das Konto erneut.",
+        "rate-limited": "Bailian begrenzt Kontingentabfragen. Versuche es später erneut.",
+        "network": "Cindy konnte den Bailian-Kontingentdienst nicht erreichen. Prüfe deine Netzwerkverbindung.",
+        "server": "Bailian kann das Kontingent momentan nicht zurückgeben. Versuche es später erneut.",
+        "invalid-response": "Die Bailian-CLI hat Kontingentdaten zurückgegeben, die Cindy nicht lesen konnte.",
+        "throttled": "Das Kontingent wurde kürzlich aktualisiert. Versuche es später erneut.",
+        "unknown": "Cindy konnte das Bailian-Kontingent nicht laden. Versuche es erneut.",
+        "updating": "Die Bailian-Verbindung wurde geändert. Aktualisiere, um das Kontingent zu laden."
+      }
+    },
     "kimi": {
       "refresh": "Kontingent aktualisieren",
       "usage": "Kimi Code-Nutzung anzeigen",
@@ -973,6 +992,11 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
+    "title": "Diese Automatisierungen benötigen Node.js",
+    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",
@@ -982,6 +1006,7 @@
     "hint": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · C: Farbe kopieren · Esc: Beenden",
     "hintWithLast": "Klicken, um ein Fenster oder Element auszuwählen, oder ziehen, um einen Bereich auszuwählen · Scrollen: Auswahlumfang ändern · Leertaste: ganzes Fenster auswählen · R: letzter Bereich · C: Farbe kopieren · Esc: Beenden",
     "copy": "Kopieren",
+    "composerEntry": "Screenshot aufnehmen…",
     "cancel": "Screenshot-Modus verlassen",
     "captureFailed": "Bildschirm konnte nicht aufgenommen werden",
     "permission": {
@@ -1020,6 +1045,7 @@
     },
     "ai": {
       "ask": "{{appName}} fragen",
+      "attach": "Zum Eingabefeld hinzufügen",
       "translate": "Übersetzen",
       "explain": "Erklären",
       "extract": "Text extrahieren"
@@ -1141,6 +1167,19 @@
   },
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Terminal konnte nicht geöffnet werden",
+    "ended": "SSH-Verbindung beendet",
+    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
+    "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
+    "errors": {
+      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
+      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
+      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
@@ -1600,6 +1639,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Alles ist aufgebraucht",
+      "unread": "Kontingent noch nicht abgerufen",
+      "empty": "Noch nichts mit Kontingent vorhanden",
+      "low": "{{n}} Konten gehen zur Neige",
+      "usedOne": "{{name}} ist aufgebraucht",
+      "usedMany": "{{n}} Konten sind aufgebraucht",
+      "fineOne": "{{name}} hat genug übrig",
+      "fineBoth": "Beide Konten haben genug übrig",
+      "fineAll": "Alle {{n}} Konten haben genug übrig",
+      "count": "{{n}} Konten"
+    },
+    "pool": {
+      "lowAll": "Alle gehen zur Neige",
+      "low": "{{n}} gehen zur Neige",
+      "usedAll": "Alle aufgebraucht",
+      "used": "{{n}} aufgebraucht",
+      "nextReset": "erste Zurücksetzung"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1744,7 +1802,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Plugin-Engine"
     },
     "usage": {
       "recordedSpend": "Erfasste Ausgaben {{amount}}",
@@ -1754,7 +1813,8 @@
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
       "deviceNotSynced": "{{name}} (noch nicht synchronisiert)",
       "deviceJoiner": " + ",
-      "allDevices": "Alle Geräte = {{list}}."
+      "allDevices": "Alle Geräte = {{list}}.",
+      "spendLine": "{{spent}} ausgegeben · {{value}} Abo-Wert"
     },
     "manage": {
       "balance": "Guthaben · füllt sich nicht von selbst auf",
@@ -1820,7 +1880,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin-Engine"
       },
       "dailyAverage": "Tagesdurchschnitt",
       "paid": "Bezahlt",
@@ -1852,7 +1913,14 @@
       "showSource": "{{name}} im Menü anzeigen",
       "reorderHint": "Zum Neuordnen ziehen oder das Aktionsmenü verwenden",
       "moveUp": "Nach oben verschieben",
-      "moveDown": "Nach unten verschieben"
+      "moveDown": "Nach unten verschieben",
+      "needsInput_one": "{{n}} Aufgabe braucht deine Eingabe",
+      "needsInput_other": "{{n}} Aufgaben brauchen deine Eingabe",
+      "unreadCount_one": "{{n}} ungelesen",
+      "unreadCount_other": "{{n}} ungelesen",
+      "moreRunning": "+{{n}} laufen",
+      "runningCount_one": "{{n}} läuft",
+      "runningCount_other": "{{n}} laufen"
     }
   },
   "settings": {
@@ -4500,6 +4568,7 @@
           "engines": "Engine-Unterstützung",
           "enginesHint": "Im Kompatibilitätsmodus wandelt Cindy Anfragen lokal um. Er ist standardmäßig ausgeschaltet und kann bei Bedarf aktiviert werden.",
           "engineUnsupported": "Nicht unterstützt",
+          "searchModelUnavailable": "Dieses Modell benötigt web_search_options in Chat Completions. Die Chat-Engines von Cindy senden diesen Parameter nicht.",
           "engineNotConfigured": "Nicht konfiguriert",
           "engineNoFast": "Kein Fast",
           "vision": {
@@ -4746,7 +4815,22 @@
         },
         "retryPlugin": "Erneut versuchen",
         "officialModelPlugins": "Offizielle Modell-Plugins",
-        "moreLocal": "Weitere lokale Server"
+        "moreLocal": "Weitere lokale Server",
+        "googleGeminiSubscription": {
+          "subtitle": "Google Gemini-Abonnement über das offizielle Antigravity-Plugin verbinden, ohne API key.",
+          "preparing": "Antigravity-Plugin wird vorbereitet…",
+          "enabling": "Antigravity-Plugin wird aktiviert…",
+          "installing": "Antigravity-Plugin wird installiert…",
+          "awaitingConsent": "Bestätige die Installation des Antigravity-Plugins im Berechtigungsdialog.",
+          "cancelledNote": "Installiere das Antigravity-Plugin, um dein Google Gemini-Abonnement zu verbinden.",
+          "installAction": "Antigravity-Plugin installieren",
+          "detecting": "Google Gemini-Laufzeitumgebung wird geprüft…",
+          "connectedHeading": "Verbundene Google-Konten",
+          "signInWithGoogle": "Mit Google anmelden",
+          "addAnotherAccount": "Weiteres Google-Konto anmelden",
+          "signingInHint": "Schließe die Google-Anmeldung im geöffneten Browserfenster ab.",
+          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7836,7 +7920,9 @@
         "updateAria": "Updates für {{name}} prüfen und verwalten",
         "offlineReason": "Gerät ist offline",
         "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
-        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar",
+        "menuAria": "Weitere Aktionen für {{name}}",
+        "deleteOnlineReason": "Erst möglich, wenn das Gerät offline ist"
       },
       "updateDialog": {
         "title": "Updates · {{name}}",
@@ -10103,6 +10189,7 @@
         "deleteDone": "Arbeitsdaten in den Papierkorb verschoben",
         "deleteFailed": "Löschen fehlgeschlagen",
         "pickFailed": "Der ausgewählte Speicherort ist nicht nutzbar",
+        "noFileIdentity": "Dieser Datenträger stellt keine Datei-IDs bereit, daher kann die Bibliothek hier nicht zuverlässig gelesen und geschrieben werden. Wähle einen Speicherort auf einem lokalen Laufwerk (NTFS / APFS).",
         "installLocationLabel": "Speicherort der Bibliothek",
         "installLocationDefault": "Standard (von Cindy verwalteter Speicherort)",
         "installLocationPickedPrefix": "Ausgewählt:",
@@ -10294,11 +10381,67 @@
         "projectLoading": "Projekteinstellungen werden gelesen…",
         "projectReadFailed": "Projekteinstellungen konnten nicht gelesen werden. Versuche es erneut."
       },
+      "reviews": {
+        "tab": "Bewertungen",
+        "edit": "Bewertung bearbeiten",
+        "noText": "Noch keine Textbewertungen",
+        "moderationPending": "In Prüfung · Nur für dich sichtbar",
+        "moderationRejected": "Nicht freigegeben · Nur für dich sichtbar",
+        "noPublicReviews": "Noch keine öffentlichen Bewertungen",
+        "title": "Bewertungen und Rezensionen",
+        "view": "Rezensionen ansehen",
+        "mine": "Meine Rezension",
+        "all": "Alle Rezensionen",
+        "reviewPlugin": "{{name}} bewerten",
+        "rating": "Bewertung",
+        "stars_one": "{{count}} Stern",
+        "stars_other": "{{count}} Sterne",
+        "textOptional": "Rezensionstext (optional)",
+        "submit": "Rezension senden",
+        "update": "Rezension aktualisieren",
+        "cancel": "Abbrechen",
+        "action": "Bewerten",
+        "distribution": "Bewertungsverteilung",
+        "open": "Plugin bewerten",
+        "collapse": "Rezension schließen",
+        "choosePlugin": "Plugin auswählen",
+        "loading": "Rezension wird geladen…",
+        "loadFailed": "Die Rezension konnte nicht geladen oder gespeichert werden.",
+        "notInstalled": "Installiere dieses Plugin, um es zu bewerten.",
+        "more": "Mehr laden",
+        "count": "Bewertungen: {{count}}",
+        "score": "{{value}} · Bewertungen: {{count}}",
+        "anonymousToggle": "Anonym",
+        "anonymousAuthor": "Anonymer Nutzer",
+        "noReviews": "Noch keine Bewertungen",
+        "publicName": "Wird als {{name}} veröffentlicht",
+        "signIn": "Melde dich an, um dieses Plugin zu bewerten."
+      },
       "usage": {
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
         "usesValue": "{{value}} Nutzungen",
-        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis."
+        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis.",
+        "author": {
+          "title": "Aktive Geräte",
+          "average": "Tagesdurchschnitt der letzten 7 Tage",
+          "caption": "Die Tage richten sich nach UTC. Ein Gerät kann in mehreren Kategorien erscheinen. In der Gesamtsumme zählt jedes Gerät pro Tag einmal.",
+          "kind": "Kategorie",
+          "below_minimum": "Weniger als 5",
+          "suppressed": "Ausgeblendet",
+          "unavailable": "Keine Daten",
+          "kinds": {
+            "total": "Gesamt",
+            "tool": "Tool-Aufrufe",
+            "execution": "Ausführungen",
+            "main-view": "Plugin-Seiten",
+            "panel": "Seitenleisten-Panels",
+            "task-view": "Aufgabenseiten",
+            "card-action": "Kartenaktionen",
+            "control-point": "Kontrollpunkte",
+            "engine-turn": "Engine-Runden"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Neues Plugin-Ergebnis",
@@ -11707,7 +11850,6 @@
     "historyForwardUnavailable": "Keine nächste Aufgabe",
     "minimize": "Minimieren",
     "maximize": "Maximieren",
-
     "restore": "Wiederherstellen",
     "close": "Schließen",
     "menuItems": {
@@ -17086,6 +17228,7 @@
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",
     "askUserQuestion": {
+      "recommended": "Empfohlen",
       "unanswered": "Unbeantwortet",
       "withdrawn": "Keine Antwort mehr nötig",
       "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nDein Entwurf bleibt erhalten. Du kannst ihn als Ergänzung senden.",
@@ -17220,11 +17363,15 @@
       "label_other": "{{count}} neue Nachrichten"
     },
     "messageNavRail": {
+      "onlyMine": "Nur meine Fragen anzeigen",
+      "showAll": "Alle Fragen anzeigen",
       "you": "Du",
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
       "attachmentOnly_other": "{{count}} Anhänge",
+      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
+      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
       "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
       "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
     },
@@ -17860,7 +18007,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} Tokens gespart",
+        "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
         "manual": "Manuelle Komprimierung",
         "auto": "Automatische Komprimierung",
         "aria": "Chat komprimiert"
@@ -18035,6 +18182,7 @@
       "botSentNamed": "Von Freund „{{name}}“ gesendet",
       "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
       "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+      "groupViewChat": "Gruppenchat anzeigen",
       "orcaFromLead": "Nachricht vom Lead",
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
@@ -19404,7 +19552,7 @@
             "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
           },
           "moon": {
-            "title": "Zeit zum Durchatmen",
+            "title": "Genieß einen ruhigen Moment",
             "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
           },
           "sprout": {
@@ -24203,6 +24351,12 @@
     "presetReference": "Referenz"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Dateiuploads in Slack erlauben",
+    "slackAccess": "Dateiuploads in {{team}} erlauben.",
+    "slackDm": "die ausgewählte Direktnachricht",
+    "slackChannel": "den ausgewählten Channel",
+    "slackSendThread": "Nach der Freigabe in {{team}} wird {{file}} als Thread-Antwort gesendet. Ziel: {{target}}.",
+    "slackSend": "Nach der Freigabe wird {{file}} an {{target}} in {{team}} gesendet.",
     "title": "Plugin-Anmeldung autorisieren",
     "description": "Öffne {{host}} auf diesem Gerät, um das Plugin zu autorisieren, das diese Aufgabe ausführt. Seine Zugangsdaten bleiben auf dem ursprünglichen Gerät."
   },
@@ -25281,8 +25435,11 @@
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Auto",
       "routeDefault": "Routenstandard",
-      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
-      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
+      "taskEffortHint": "Nur diese Aufgabe",
+      "draftEffortHint": "Nur diese Aufgabe",
+      "routeSettings": "Routing-Einstellungen",
+      "customEffort": "Benutzerdefiniert",
+      "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
@@ -25347,10 +25504,13 @@
       "moreStrategies": "Weitere Optionen",
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
-      "effortUnset": "Nicht festgelegt",
-      "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
+      "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
+      "invalidKey": "Ungültiger API-Schlüssel",
+      "temporarilyUnavailable": "Vorübergehend nicht verfügbar",
+      "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
+      "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
