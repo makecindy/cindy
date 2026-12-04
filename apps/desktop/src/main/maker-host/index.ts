@@ -713,8 +713,8 @@ let _codexCredentialChangeGuard: CodexLocalCredentialChangeGuard | null = null;
  * maker-ipc → maker-host,故用 setter 注入而非反向 import。回调自身不抛错、
  * busy 时立即返回,不会卡住会话创建。
  */
-let _beforeLocalCodexSessionStartHook: (() => Promise<void>) | null = null;
-export function setBeforeLocalCodexSessionStartHook(hook: (() => Promise<void>) | null): void {
+let _beforeLocalCodexSessionStartHook: (() => Promise<boolean>) | null = null;
+export function setBeforeLocalCodexSessionStartHook(hook: (() => Promise<boolean>) | null): void {
   _beforeLocalCodexSessionStartHook = hook;
 }
 
@@ -2904,12 +2904,11 @@ export function getMaker(): Maker {
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
           // 兑现(其它会话全空闲才会真的重启;仍 busy 则放行,残余窗口见
           // deferredCodexRestart.ts 模块注释)。
-          if (agentKind === 'codex' && !remoteHostId) {
-            await _beforeLocalCodexSessionStartHook?.();
-          }
+          const restartMayHaveInvalidatedScan = agentKind === 'codex' && !remoteHostId
+            && await _beforeLocalCodexSessionStartHook?.();
           // SSH remote 的 workingDir 属于远端文件系统，本机不能为它创建兼容链接。
           if (remoteHostId || !workingDir) return;
-          if (!scanAlreadyPrepared) {
+          if (!scanAlreadyPrepared || restartMayHaveInvalidatedScan) {
             const result = await prepareSharedProjectSkillLinks({ workingDir });
             if (result.changed) {
               projectSkillLinksPrepHandoff.markCodexReloadNeeded(workingDir);
