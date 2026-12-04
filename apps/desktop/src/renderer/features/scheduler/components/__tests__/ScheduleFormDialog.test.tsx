@@ -333,7 +333,7 @@ it('sends the explicit local Harness and location when generating a bound hook',
   })));
 });
 
-// #15400, unit/jsdom: a missing Node dependency must render the localized
+// PR 15400, unit/jsdom: a missing Node dependency must render the localized
 // repair text after Generate rejects with the desktop IPC error.
 it('translates the missing Node dependency when generating a hook', async () => {
   const generatePreRunHook = vi.fn().mockRejectedValue(new Error('[INTERNAL] HOOK_NODE_REQUIRED'));
