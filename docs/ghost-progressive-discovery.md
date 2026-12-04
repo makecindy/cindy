@@ -103,8 +103,9 @@ frontmatter `name + description` 的召回作用；`manual.items` 只是插件�
 `errorCode` 归一化为 `PLUGIN_TOOL_ERROR`（插件已执行、交卷失败，`message` 原样保留），
 避免已执行的操作被误判为尚未派发。`INTERNAL` 只表示宿主自身故障（沙箱、载荷、解析），
 不再兜底插件失败。此错误码不改变安装数据、权限、实例解析或跨设备协议；
-旧 Host 仍返回原错误码，旧查看端可照常显示文本。调用方按 `PLUGIN_TOOL_ERROR` 读 `message`
-自纠参数后重试，不要把插件原话当成宿主故障。实现与回归见 `ghostVisibility.ts`、
+旧 Host 仍返回原错误码，旧查看端可照常显示文本。调用方按 `PLUGIN_TOOL_ERROR` 读 `message`：
+明确是参数校验失败时修正后再调；若操作可能已生效或状态不明，先核对状态，不要直接重试，
+也不要把插件原话当成宿主故障。实现与回归见 `ghostVisibility.ts`、
 `ghostVisibility.test.ts`、`ghostWorkdirGate.test.ts` 和 `pipeDispatcher.test.ts`。
 
 同名多实例返回 `GHOST_AMBIGUOUS`，`candidates` 是 `{ ghostId, namespace }`。已确认 root 的 namespace 为 null，local 副本为字符串 local，企业实例为 orgSlug。待迁移旧安装没有 namespace 字段；它和另一个实例同名时，候选里的 null 可以点到这个待迁移实例。`/命令` 对没有 namespace 字段的旧安装不写 namespace，沿用 `(id: <ghostId>)`。已确认 root 写 `namespace: null`，企业实例写 `namespace: <orgSlug>`。

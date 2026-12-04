@@ -121,7 +121,7 @@ const D_GHOST_CALL = [
   "TOOL_NOT_FOUND(常见是把二级分派操作名当成了顶层 tool,按上文 call_tool 形态改写后重试)/ GHOST_CRASHED /",
   "TIMEOUT / ATTACHMENT_INVALID(附件过户失败,查 message)/",
   "DIR_INVALID(目录过户失败,查 message)/",
-  "PLUGIN_TOOL_ERROR(插件已执行并交卷失败,但没给可用错误码;message 是插件原话,常见为参数名/取值不对,按 message 修正后重试,不要当成插件没执行或宿主故障)/",
+  "PLUGIN_TOOL_ERROR(插件已执行并交卷失败,但没给可用错误码;message 是插件原话。明确是参数校验失败时可修正后再调;若操作可能已生效或状态不明,先核对状态,不要直接重试,也不要当成插件没执行或宿主故障)/",
   "INTERNAL(宿主自身故障,不是插件结论)。缺失插件时按宿主返回的恢复动作呈现安装确认；其它错误按具体原因处理。",
 ].join("\n");
 

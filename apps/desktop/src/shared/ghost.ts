@@ -10604,8 +10604,8 @@ export type GhostToolCallErrorCode =
   | 'DIR_INVALID' // dir 目录无法过户(不存在/不在会话 workdir 内/超限额)
   /**
    * 插件已执行并交卷失败，但没给出可用的业务 errorCode（缺省、格式不合法或
-   * 冒用宿主保留码）。message 是插件原话，常见为参数名/取值不对；按 message
-   * 修正后重试，不要当成宿主故障。
+   * 冒用宿主保留码）。message 是插件原话：确认是参数校验失败时修正后再调；
+   * 操作可能已生效或状态不明时先核对状态，不要直接重试，也不要当成宿主故障。
    */
   | 'PLUGIN_TOOL_ERROR'
   | 'INTERNAL'; // 宿主自身故障（沙箱、载荷、解析）；插件交卷不会产生此码

@@ -564,24 +564,27 @@ describe('配对交卷', () => {
     await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: '缺少参数 owner' });
   });
 
-  it('失败日志带单行、限长的 message 预览', async () => {
+  it('失败日志同样只含元数据，不记录失败 message 原文', async () => {
     const h = makeHarness();
+    const secretMessage = 'missing owner: must-not-log-failure-message';
     const p = h.dispatcher.callGhostTool(CALL);
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
     h.dispatcher.handleToolResult('art', {
       type: 'tool-result',
       callId: h.sent[0].callId,
       ok: false,
-      message: `参数 owner 不能为空\n${'x'.repeat(300)}`,
+      message: secretMessage,
     });
-    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR' });
-    const logged = h.deps.log.info.mock.calls.find((call) => call[0] === 'ghost tool call completed')?.[1] as
-      | { message?: string }
-      | undefined;
-    expect(logged?.message).toContain('参数 owner 不能为空');
-    expect(logged?.message).not.toContain('\n');
-    expect(logged?.message?.endsWith('…')).toBe(true);
-    expect((logged?.message ?? '').length).toBeLessThanOrEqual(201);
+    await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: secretMessage });
+    expect(h.deps.log.info).toHaveBeenCalledWith('ghost tool call completed', {
+      ghostId: 'art',
+      tool: 'gen_image',
+      callId: h.sent[0].callId,
+      ok: false,
+      errorCode: 'PLUGIN_TOOL_ERROR',
+      totalMs: expect.any(Number),
+    });
+    expect(JSON.stringify(h.deps.log.info.mock.calls)).not.toContain(secretMessage);
   });
 
   // PR #6434: a plugin has already executed when it submits its result, so it
