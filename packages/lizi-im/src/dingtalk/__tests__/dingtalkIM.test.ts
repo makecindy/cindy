@@ -225,6 +225,105 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  // #14742: real unit final requests must retain complete fallback/link atoms
+  // and empty list containers. Existing cases only used HTTP links and inline items.
+  it.each(["mailto:reader@example.com", "../guide.md", "app:item"])(
+    "keeps the complete generic %s link across a final split", async (destination) => {
+      const { host } = makeHost();
+      const fetcher = outboundImageFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+      const link = `[docs](${destination})`;
+      const prefix = `# Result\n${"a".repeat(3480)}`;
+      try {
+        await im.init();
+        await im.commitFinal({ userId: "owner-1", text: prefix + link, terminal: "done" });
+        const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+          .map(([, init]) => JSON.parse(String(init?.body)));
+        expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+        expect(bodies.map((body) => JSON.parse(body.msgParam).text)).toEqual([prefix, link]);
+      } finally { await im.dispose(); }
+    },
+  );
+
+  it.each([false, true])("keeps an escaped image atom when guarded fetch fails=%s", async (fails) => {
+    const { host } = makeHost();
+    if (fails) host.media = {
+      cacheImage: vi.fn(async () => { throw new Error("unexpected cache write"); }),
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage: vi.fn().mockRejectedValue(new Error("unavailable")),
+    };
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = `# Result\n${"a".repeat(3460)}`;
+    const image = "![alt](https://example.com/image.png)";
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: prefix + image, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      expect(bodies.map((body) => JSON.parse(body.msgParam).text)).toEqual([prefix, image.replace("![", "!\\[")]);
+      expect(fetcher.mock.calls.some(([url]) => String(url).includes("/media/upload"))).toBe(false);
+    } finally { await im.dispose(); }
+  });
+
+  it.each(["- ", "1. ", "> - ", "-"])("retains an empty %s list item across final chunks", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const continuation = marker.endsWith(" ") ? marker : marker + " ";
+    const padding = marker.startsWith(">") ? ">   " : " ".repeat(continuation.length);
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `# Result\n${marker}\n${padding}${"a".repeat(4000)}`, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks).toHaveLength(2);
+      expect(chunks[1].startsWith(continuation + "a")).toBe(true);
+      expect(chunks.join("").match(/a/g)).toHaveLength(4000);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally { await im.dispose(); }
+  });
+
+  it.each([
+    ["- \n      ![alt](url)", "- \n      ![alt](url)"],
+    ["paragraph\n- \n  ![alt](url)", "paragraph\n- \n  !\\[alt](url)"],
+  ])("keeps the code/paragraph boundary after %s", async (content, expected) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `# Result\n${content}`, terminal: "done" });
+      const body = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)))[0];
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(`# Result\n${expected}`);
+    } finally { await im.dispose(); }
+  });
+
+  it("remaps atoms after multiple image escapes without splitting their URLs", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const image = "![alt](https://example.com/image.png)";
+    const link = "[docs](../guide.md)";
+    const text = `# Result\n${image}${"a".repeat(3420)}${image}${link}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toHaveLength(2);
+      expect(chunks[1]).toBe(image.replace("![", "!\\[") + link);
+      expect(chunks.join("")).toBe(text.replace(/!\[/g, "!\\["));
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally { await im.dispose(); }
+  });
+
   it.each([">", "-"])("falls back rather than exposing a chain of %s markers", async (marker) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

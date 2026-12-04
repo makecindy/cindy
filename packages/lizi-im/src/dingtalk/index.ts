@@ -380,8 +380,9 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     if (markdown?.supported) {
       // Keep unsent image references visible without embedding them. Native
       // images use the guarded upload path above.
-      const escaped = escapeMarkdownImages(text, markdown.code);
-      const chunks = chunkMarkdownText(escaped, escaped === text ? markdown : undefined);
+      const escaped = escapeMarkdownImages(text, markdown);
+      const chunks = chunkMarkdownText(escaped.text, escaped.text === text ? markdown :
+        analyzeMarkdown(escaped.text, undefined, escaped.atoms));
       if (chunks) {
         for (const chunk of chunks) await api.sendMarkdown(target, chunk);
       } else {
@@ -1121,12 +1122,13 @@ function formatMarkdownChunk(
   );
 }
 
-function markdownListPrefix(text: string): { length: number; marker: string; indent: number } | undefined {
-  const item = text.match(/^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+)(?=\S)/);
+function markdownListPrefix(text: string): { length: number; marker: string; indent: number; empty: boolean } | undefined {
+  const item = text.match(/^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)/);
   if (!item) return undefined;
+  const empty = !text.slice(item[0].length).trim();
   // Excess padding is indented code, not part of the list's content column.
-  const padding = item[3].length > 4 ? 1 : item[3].length;
-  return { length: item[1].length + item[2].length + padding, marker: item[2], indent: item[1].length };
+  const padding = empty || item[3].length > 4 ? 1 : item[3].length;
+  return { length: item[1].length + item[2].length + padding, marker: item[2], indent: item[1].length, empty };
 }
 
 function sourceMarkdownPrefix(text: string, start: number, rawChunk: string, prefixes: MarkdownBlocks["prefixes"]): MarkdownLinePrefix {
@@ -1249,7 +1251,7 @@ function safeMarkdownChunkBoundary(
   return chunkStart;
 }
 
-function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
+function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraAtoms: MarkdownChunkSpan[] = []): {
   blocks: MarkdownBlocks;
   code: ReturnType<typeof scanMarkdownInline>["code"];
   supported: boolean;
@@ -1258,7 +1260,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
   delimiterRuns: Array<{ start: number; end: number }>;
   delimiters: Map<number, MarkdownChunkSpan>;
 } {
-  const { code, links: linksFound, opaque } = scanMarkdownInline(text, blocks);
+  const { code, links: linksFound, atoms, opaque } = scanMarkdownInline(text, blocks);
   const blockBoundaries = blocks.boundaries;
   const syntax = maskMarkdownCode(text, [...code, ...opaque]);
 
@@ -1388,7 +1390,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
       if (!delimiters.has(at)) delimiters.set(at, span);
     }
   }
-  const links = [...linksFound, ...code.map((range) => ({ ...range, opening: "", closing: "" }))];
+  const links = [...atoms, ...extraAtoms, ...code.map((range) => ({ ...range, opening: "", closing: "" }))];
   for (const [start, prefix] of blocks.prefixes) {
     if (!prefix.literalMarker) continue;
     const padding = text.slice(start + prefix.source.length).match(/^[ \t]*/)?.[0].length ?? 0;
@@ -1586,7 +1588,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       // numbers can still start a list after a block or continue an old list.
       if (!startsList && previous?.content.trim() && !previous.indentedCode && previous.quoteDepth >= quoteDepth &&
         !previous.block && !continuesList &&
-        /^\d/.test(marker) && !/^1[.)]$/.test(marker)) {
+        (item.empty || (/^\d/.test(marker) && !/^1[.)]$/.test(marker)))) {
         literalMarker = marker;
         break;
       }
@@ -1677,6 +1679,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
 function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   code: Array<{ start: number; end: number; block?: boolean }>;
   links: MarkdownChunkSpan[];
+  atoms: MarkdownChunkSpan[];
   opaque: Array<{ start: number; end: number }>;
 } {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = blockContext.code.slice();
@@ -1707,6 +1710,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   // owns its contents, but ticks in an already recognized URL cannot open code.
   const syntax = maskMarkdownCode(text, blocks);
   const linksFound: MarkdownChunkSpan[] = [];
+  const atoms: MarkdownChunkSpan[] = [];
   const opaque: Array<{ start: number; end: number }> = [];
   const parentheses: number[] = [];
   const destinationEnds = new Map<number, number>();
@@ -1783,20 +1787,18 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     if (!tail || /\r?\n[ \t]*\r?\n/.test(tail[0])) continue;
     const linkEnd = afterDestination + tail[0].length;
     opaque.push({ start: index + 1, end: linkEnd });
-    if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048 &&
-      /^https?:\/\//i.test(text.slice(destinationStart, end))) linksFound.push({
-      start,
-      end: linkEnd,
-      opening: "",
-      closing: "",
-    });
+    if (index - start <= 513 && end - destinationStart <= 2048) {
+      const atom = { start: start - Number(image), end: linkEnd, opening: "", closing: "" };
+      atoms.push(atom);
+      if (!image && index - start > 1 && /^https?:\/\//i.test(text.slice(destinationStart, end))) linksFound.push(atom);
+    }
     // Deactivate earlier link labels without discarding image descriptions,
     // which may contain links. A position threshold avoids rescanning ancestors.
     if (!image) activeLinkStart = index;
     index = linkEnd - 1;
   }
 
-  return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound, opaque };
+  return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound, atoms, opaque };
 }
 
 function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: number }>): string {
@@ -1809,12 +1811,22 @@ function maskMarkdownCode(text: string, ranges: Array<{ start: number; end: numb
   return chars.join("");
 }
 
-function escapeMarkdownImages(text: string, code: ReturnType<typeof scanMarkdownInline>["code"]): string {
+function escapeMarkdownImages(text: string, analysis: ReturnType<typeof analyzeMarkdown>): { text: string; atoms: MarkdownChunkSpan[] } {
+  const { code } = analysis;
+  const insertions: Array<{ start: number }> = [];
   let codeIndex = 0;
-  return text.replace(/!\[/g, (opener, index: number) => {
+  const escaped = text.replace(/!\[/g, (opener, index: number) => {
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
-    return markdownEscaped(text, index) || (code[codeIndex] && code[codeIndex].start <= index) ? opener : "!\\[";
+    if (markdownEscaped(text, index) || (code[codeIndex] && code[codeIndex].start <= index)) return opener;
+    insertions.push({ start: index + 1 });
+    return "!\\[";
   });
+  // Reparse changed syntax, but retain original atoms at their new offsets.
+  // Escaping '[' removes image syntax without making its fallback URL splittable.
+  return { text: escaped, atoms: insertions.length ? analysis.links.map((atom) => ({ ...atom,
+    start: atom.start + markdownSpanIndex(insertions, atom.start, true),
+    end: atom.end + markdownSpanIndex(insertions, atom.end),
+  })) : [] };
 }
 
 function safeConnectionError(error: unknown): string {
