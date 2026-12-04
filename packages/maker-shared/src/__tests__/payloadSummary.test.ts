@@ -9,6 +9,7 @@ import {
   buildPayloadToolDiff,
   buildTextPayload,
   extractPayloadToolResultMedia,
+  extractPayloadTurnEndCardIds,
   formatDiffPayload,
   formatDiffPayloadRows,
   formatDiffPayloadView,
@@ -16,6 +17,7 @@ import {
   formatPayloadToolUseSummary,
   isPayloadDesktopLocalMediaUrl,
   isPayloadDirectPreviewableUrl,
+  parseToolResultPayload,
   payloadMediaKindLabel,
   summarizeMessagePayloadBody,
   summarizeMessagePayloadPreview,
@@ -659,6 +661,25 @@ describe('payloadSummary', () => {
     expect(isPayloadDesktopLocalMediaUrl('cindy-media://blobs/aa11bb22.png')).toBe(true);
     expect(isPayloadDirectPreviewableUrl('cindy-media://blobs/aa11bb22.png')).toBe(false);
     expect(isPayloadDirectPreviewableUrl('data:image/png;base64,aaa')).toBe(true);
+  });
+
+  // Test value: parseToolResultPayload runs on every tool result when desktop
+  // builds ask-user context and when mobile normalizes a transcript. It now
+  // skips JSON.parse unless the first non-whitespace character is `{`, since
+  // plain-text tool output would otherwise throw (~10us each). Nothing else
+  // tested this parser directly. These cases fix the boundary: JSON objects
+  // led by RFC 8259 whitespace still parse; text, arrays and other JSON values
+  // stay null. Minimal failing input: "\n {...}". Tier: unit.
+  it('parses tool result objects led by JSON whitespace and rejects everything else', () => {
+    const envelope = { ok: true, result: { xdt_card_turn_end: true, xdt_card_id: 'card-1' } };
+    for (const text of [JSON.stringify(envelope), ` \t\r\n${JSON.stringify(envelope, null, 2)}\n`]) {
+      expect(parseToolResultPayload(text)).toMatchObject({ ok: true, xdt_card_id: 'card-1' });
+      expect(extractPayloadTurnEndCardIds(text)).toEqual(['card-1']);
+    }
+    for (const text of ['', '   ', 'Exit code 0\n{"ok":true}', '[{"ok":true}]', '"{}"', 'null', '\u00a0{"ok":true}', '{not json']) {
+      expect(parseToolResultPayload(text)).toBeNull();
+      expect(extractPayloadTurnEndCardIds(text)).toEqual([]);
+    }
   });
 });
 

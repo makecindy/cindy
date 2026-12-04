@@ -503,6 +503,32 @@ describe('attachJsonlReader', () => {
     warnSpy.mockRestore();
   });
 
+  // 测试价值:attachJsonlReader 把无换行的 chunk 延后拼接(避免大帧逐块重扫的
+  // O(长度²)),这条用例锁住延后拼接后的两个可观察结果——跨很多块(含切开的
+  // 多字节字符)的一行原样产出;每块都远小于上限、只有累计超过 16 Mi 的未终止行
+  // 仍按超限丢弃并在下一个 \n 后恢复。旧用例只发单个超大块,覆盖不到累计计数。
+  // 最小失败输入:257 个 64 KiB 无换行块;tier unit。
+  it('frames lines spread over many newline-free chunks and enforces the limit on their accumulated length', () => {
+    const stream = makeStream();
+    const lines: string[] = [];
+    const oversized = vi.fn();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    attachJsonlReader(stream, (l) => lines.push(l), oversized);
+
+    const line = Buffer.from(`{"m":"${'你好'.repeat(5000)}"}\r\n`, 'utf8');
+    for (let offset = 0; offset < line.length; offset += 7) stream.emit('data', line.subarray(offset, offset + 7));
+    expect(lines).toEqual([`{"m":"${'你好'.repeat(5000)}"}`]);
+
+    const block = 'b'.repeat(64 * 1024);
+    for (let i = 0; i < 257; i += 1) stream.emit('data', block);
+    expect(oversized).toHaveBeenCalledOnce();
+    stream.emit('data', `${block}\n{"ok":2}\n{"tail":`);
+    stream.emit('data', '3}');
+    stream.emit('end');
+    expect(lines.slice(1)).toEqual(['{"ok":2}', '{"tail":3}']);
+    warnSpy.mockRestore();
+  });
+
   it('does not crash on stream error (round 21 M-1)', () => {
     const stream = makeStream();
     attachJsonlReader(stream, () => {});
