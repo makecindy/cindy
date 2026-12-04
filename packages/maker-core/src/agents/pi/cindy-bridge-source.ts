@@ -112,13 +112,33 @@ export function macPiOpenCommand(command: string, env: Record<string, string | u
   const cleanup = [...keys].map(key =>
     'case "$' + key + '" in ' + bridge + '|' + bridge + '/) unset ' + key + ' ;; esac',
   );
+  // Only a positively identified direct system configuration permits detaching.
+  // Unknown/scoped settings and read failures preserve the bridge. Consume the
+  // dictionary through a pipe so proxy fields never enter shell traces or logs.
+  const directSystemProxy = [
+    "{ /usr/bin/env -u BYPASS_GLOBAL_PROXY /usr/sbin/scutil --proxy 2>/dev/null && echo CINDY_READ_OK; } | /usr/bin/awk '",
+    'NR == 1 && $0 == "<dictionary> {" { root=1; next }',
+    'root && !closed && $0 == "  ExceptionsList : <array> {" { array=1; next }',
+    'array && /^    [0-9]+ : / { next }',
+    'array && $0 == "  }" { array=0; next }',
+    'root && !array && !closed && $0 == "}" { closed=1; next }',
+    'closed && $0 == "CINDY_READ_OK" { ok=1; next }',
+    'root && !closed && /^  (ExcludeSimpleHostnames|FTPPassive) : [01]$/ { next }',
+    'root && !closed && /^  (HTTP|HTTPS|SOCKS|FTP|RTSP|Gopher|ProxyAutoConfig|ProxyAutoDiscovery)Enable : 0$/ { disabled[$1]=1; next }',
+    'root && !closed && /^  (HTTP|HTTPS|SOCKS|FTP|RTSP|Gopher)(Proxy|Port) : / { k=$1; sub(/(Proxy|Port)$/, "", k); saved[k "Enable"]=1; next }',
+    'root && !closed && /^  ProxyAutoConfigURLString : / { saved["ProxyAutoConfigEnable"]=1; next }',
+    '{ unknown=1 }',
+    "END { for (k in saved) if (!disabled[k]) unknown=1; exit !(ok && !unknown) }'",
+  ].join('\n');
   return [
     'if [ "$(command -v open)" -ef /usr/bin/open ]; then',
     'open() (',
     'set +u',
     'case "$CINDY_CLI_PROXY_BRIDGE_URL" in ' + bridge + '|' + bridge + '/)',
+    'if ' + directSystemProxy + '; then',
     ...cleanup,
-    'unset CINDY_CLI_PROXY_BRIDGE_URL ;; esac',
+    'unset CINDY_CLI_PROXY_BRIDGE_URL',
+    'fi ;; esac',
     'command open "$@"',
     ')',
     'fi',

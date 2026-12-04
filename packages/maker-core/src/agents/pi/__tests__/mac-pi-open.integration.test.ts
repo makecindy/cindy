@@ -26,12 +26,24 @@ it.skipIf(process.platform !== 'darwin')('removes only the owned proxy from open
       'HTTPS_PROXY="$HTTP_PROXY" open -a second',
       'echo "$HTTPS_PROXY|$CINDY_CLI_PROXY_BRIDGE_URL"',
     ].join('\n');
-    const output = execFileSync('/bin/bash', ['-c', macPiOpenCommand(command, env)], { env, encoding: 'utf8' });
-    expect(output.trimEnd().split('\n')).toEqual([
+    const scutil = path.join(dir, 'scutil');
+    const wrapper = macPiOpenCommand(command, env).replace('/usr/sbin/scutil', '"$PROBE_DIR/scutil"');
+    const run = (settings: string, status = 0) => {
+      writeFileSync(scutil, '#!/bin/sh\ncat <<\'PROXY\'\n' + settings + '\nPROXY\nexit ' + status, { mode: 0o700 });
+      return execFileSync('/bin/bash', ['-c', wrapper], { env, encoding: 'utf8' }).trimEnd().split('\n');
+    };
+    const disabled = '<dictionary> {\n  HTTPEnable : 0\n  HTTPProxy : example.test\n}';
+    expect(run(disabled)).toEqual([
       'unset|unset|unset|' + explicit + '|example.test|app with spaces',
       explicit + '|unset|unset|' + explicit + '|example.test|second',
       bridge + '|' + bridge,
     ]);
+    for (const setting of ['ProxyAutoConfigEnable : 1', 'HTTPSEnable : 1', 'ProxyAutoDiscoveryEnable : 1', '__SCOPED__ : <dictionary> {']) {
+      expect(run('<dictionary> {\n  ' + setting + '\n}')[0]).toBe(
+        [bridge, bridge, bridge, explicit, 'example.test', 'app with spaces'].join('|'),
+      );
+    }
+    expect(run(disabled, 1)[0]).toBe([bridge, bridge, bridge, explicit, 'example.test', 'app with spaces'].join('|'));
     expect(macPiOpenCommand(command, { ...env, CINDY_CLI_PROXY_BRIDGE_URL: explicit + '/invalid' })).toBe(command);
     expect(macPiOpenCommand(command, env, '/bin/fish')).toBe(command);
   } finally {
