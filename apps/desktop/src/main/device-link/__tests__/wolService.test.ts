@@ -7265,9 +7265,9 @@ describe('WolService & WolRegistryStore', () => {
       });
       const capturedBetweenAB = handleC.captureDeviceScopeVersion('global:user-1', targetId, 'official');
 
-      // Handle B also revokes the same device under `renameSync EIO`.
+      // Handle B also revokes the same device under `renameSync EIO` (already tombstoned in shared path overlay).
       expect(handleB.removeDevice('global:user-1', targetId)).toEqual({
-        removed: false,
+        removed: true,
         persisted: false,
         errorCode: 'EIO',
       });
@@ -7337,6 +7337,150 @@ describe('WolService & WolRegistryStore', () => {
         registryStore: handleC,
       });
       const wakeRes = await serviceC.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: targetId },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      );
+      expect(wakeRes).toMatchObject({ packetsSent: 1, alreadyOnline: false });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.packet).toHaveLength(102);
+    }
+  });
+
+  it('preserves empty-token live baseline across original and sibling flush when account deletion history overflows', async () => {
+    const makePeer = (deviceId: string, online: boolean): WolAccountDevice => ({
+      deviceId,
+      platform: 'linux',
+      online,
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      platform: 'darwin',
+      online: true,
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+
+    for (const flusher of ['A', 'B'] as const) {
+      const dir = fs.mkdtempSync(path.join(tempDir, `r43-overflow-${flusher}-`));
+      let failRename = false;
+      const fsOps = {
+        renameSync: (oldPath: fs.PathLike, newPath: fs.PathLike) => {
+          if (failRename) {
+            throw Object.assign(new Error('transient EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      };
+      const handleA = createWolRegistryStore({ getUserDataDir: () => dir, fsOps });
+      const handleB = createWolRegistryStore({ getUserDataDir: () => dir, fsOps });
+      const targetId = `existing-overflow-${flusher}`;
+
+      // 1. Seed an existing live profile for `targetId` with EMPTY device-level prune tokens.
+      expect(
+        handleA.upsertDeviceProfile(
+          'global:user-1',
+          targetId,
+          [{ mac: 'A4:83:E7:AA:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          undefined,
+          { directoryScope: 'official' },
+        ),
+      ).toMatchObject({ outcome: 'created', persisted: true });
+
+      // 2. Delete 129 other devices so the account builds a non-empty `deletedDevicesOverflowTokens`.
+      for (let i = 0; i < 129; i += 1) {
+        expect(handleA.removeDevice('global:user-1', `overflow-other-${flusher}-${i}`)).toMatchObject({
+          persisted: true,
+        });
+      }
+
+      // Capture pre-revocation snapshot (still pointing at the live record with empty device token).
+      const capturedBeforeRevoke = handleB.captureDeviceScopeVersion('global:user-1', targetId, 'official');
+      expect(capturedBeforeRevoke.registrationId).not.toBeNull();
+      expect(capturedBeforeRevoke.scopePruneToken).toBe('');
+
+      // 3. Handle A revokes `targetId` during a transient `renameSync EIO`.
+      failRename = true;
+      expect(handleA.removeDevice('global:user-1', targetId)).toEqual({
+        removed: true,
+        persisted: false,
+        errorCode: 'EIO',
+      });
+      expect(handleA.getDevice('global:user-1', targetId)).toBeNull();
+      expect(handleB.getDevice('global:user-1', targetId)).toBeNull();
+
+      // Sibling handle must also respect the pending revocation on `attachDirectoryScope` and
+      // `pruneUnregisteredDevices` without resurrecting or diverging the revocation baseline.
+      expect(handleB.attachDirectoryScope('global:user-1', targetId, 'relay:alt')).toBe(false);
+      expect(handleB.pruneUnregisteredDevices('global:user-1', new Set(), 'official')).toEqual({
+        removedIds: [],
+        prunedScopeIds: [],
+        persisted: false,
+        errorCode: 'EIO',
+      });
+
+      // 4. Target re-authorizes; Handle B captures post-revocation version before disk recovers.
+      const capturedAfterRevoke = handleB.captureDeviceScopeVersion('global:user-1', targetId, 'official');
+      expect(capturedAfterRevoke.registrationId).toBeNull();
+      expect(capturedAfterRevoke.scopePruneToken).not.toBe('');
+      expect(capturedAfterRevoke.scopePruneToken).toBe(
+        handleA.captureDeviceScopeVersion('global:user-1', targetId, 'official').scopePruneToken,
+      );
+
+      // 5. Disk recovers; EITHER original revoking handle A OR sibling handle B flushes.
+      failRename = false;
+      const flusherStore = flusher === 'A' ? handleA : handleB;
+      expect(flusherStore.flushPendingChanges()).toEqual({ persisted: true });
+      expect(handleA.hasPendingPersistenceFailure()).toBe(false);
+      expect(handleB.hasPendingPersistenceFailure()).toBe(false);
+
+      // Pre-revocation reply MUST still be rejected as `stale`.
+      expect(
+        handleB.upsertDeviceProfile(
+          'global:user-1',
+          targetId,
+          [{ mac: 'A4:83:E7:AA:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          undefined,
+          { directoryScope: 'official', expectedScopeVersion: capturedBeforeRevoke },
+        ),
+      ).toMatchObject({ outcome: 'stale', interfacesPersisted: false });
+
+      // Re-authorized reply started after revocation MUST succeed regardless of which handle flushed.
+      expect(
+        handleB.upsertDeviceProfile(
+          'global:user-1',
+          targetId,
+          [{ mac: 'A4:83:E7:AA:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          undefined,
+          { directoryScope: 'official', expectedScopeVersion: capturedAfterRevoke },
+        ),
+      ).toMatchObject({ outcome: 'created', persisted: true, interfacesPersisted: true });
+      expect(handleB.getDevice('global:user-1', targetId)?.interfaces[0]?.mac).toBe('A4:83:E7:AA:00:99');
+
+      // Offline wake succeeds with a 102-byte Magic Packet.
+      const sent: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+      const serviceB = createWolService({
+        getUserDataDir: () => dir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'proxy-mac',
+        listAccountDevices: async () => [selfRow, makePeer(targetId, false)],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: async () => {
+          throw Object.assign(new Error('offline'), { code: 'WOL_UNAVAILABLE' });
+        },
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        }),
+        sendUdpPacket: async (packet, broadcastAddress, port) => {
+          sent.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+        },
+        registryStore: handleB,
+      });
+      const wakeRes = await serviceB.handleRemoteRequest(
         { op: 'wake', targetDeviceId: targetId },
         'phone-1',
         { controllerPlatform: 'ios', isMobileController: true },
