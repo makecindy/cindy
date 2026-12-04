@@ -642,6 +642,7 @@ it('投递诊断：回注 retry 对快照可见，受理后收尾；首次 retry
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error('start should succeed');
   // 退出后第一次投递被队列拒收：滞留对快照可见（retrying），首次 retry 有宿主日志。
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   const pending = service.getStatusSnapshot().pendingReports;
@@ -671,6 +672,7 @@ it('投递诊断：滞留报告遇 dispose 落 discarded 诊断态', async () =>
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error('start should succeed');
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   // 报告滞留期间服务被作废：下一次 attempt 看到 disposed，落 discarded 诊断态
   // （诊断快照能看到「报告被丢弃」，宿主日志也有 WARN，不再无声消失）。

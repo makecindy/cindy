@@ -95,6 +95,14 @@ export function registerBackgroundCommandTool(
     handler: async (args) => {
       const context = deps.getSessionContext();
       if (!context?.sessionId) {
+        // 完成回报必须投递到发起任务;插件调用者没有绑定任务时能力不可达,
+        // 与 create_task_worktree 同口径报 UNSUPPORTED_CAPABILITY(可声明组的探针契约)。
+        if (context?.hostCaller?.kind === "plugin") {
+          return errorPayload(
+            "UNSUPPORTED_CAPABILITY",
+            "后台命令的完成回报要投递到发起任务;插件调用没有绑定任务,无处投递。",
+          );
+        }
         return errorPayload(
           "NO_SESSION_CONTEXT",
           "当前调用没有绑定的 Cindy 任务,无法投递完成回报。",
