@@ -8,6 +8,7 @@
  * - Bug／规则依据：docs/remote-daemon-architecture.md & packages/device-link/src/allowlist.ts。
  * - 现有覆盖缺口：DeviceLinkEdge 的真实 relay 协议帧路由与断连保留策略此前缺少独立单测。
  * - 最小失败输入：relay 下发非白名单 channel 或 revoked 控制端发 invoke 若未拦截即越权。
+ *   大于旧版传输单帧预算的业务结果必须返回小型错误，不能让控制端等到超时。
  * - tier：unit（本地 loopback 0 端口 WS relay + 内存假适配器，无 sleep，运行 < 1s）。
  */
 import fs from 'node:fs/promises';
@@ -17,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import {
   MACHINE_STATUS_CHANNEL,
+  MAX_FRAME_BYTES,
   DeviceLinkError,
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
@@ -130,7 +132,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  it.each(['LINK_NOT_OPEN', 'BACKPRESSURE'] as const)(
+  it.each(['LINK_NOT_OPEN', 'BACKPRESSURE', 'PAYLOAD_TOO_LARGE'] as const)(
     'contains %s while sending results and still serves the next controller', async (code) => {
       const transport = await createLoopbackRelay();
       relay = transport;
@@ -140,7 +142,9 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
       daemon = server;
       await server.start();
-      const onInvoke = vi.fn().mockResolvedValueOnce('completed').mockRejectedValueOnce(new Error('upstream failed'))
+      const oversized = code === 'PAYLOAD_TOO_LARGE';
+      const result = oversized ? 'x'.repeat(MAX_FRAME_BYTES) : 'completed';
+      const onInvoke = vi.fn().mockResolvedValueOnce(result).mockRejectedValueOnce(new Error('upstream failed'))
         .mockResolvedValueOnce('next-result');
       desktop = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke });
       await desktop.connect();
@@ -148,7 +152,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       edge = running;
       const send = running.client.sendInvokeResult.bind(running.client);
       const attempted = vi.fn((peer: string, id: string, reply: Parameters<typeof send>[2]) => {
-        if (peer === 'first') throw new DeviceLinkError(code, 'delivery failed');
+        if (peer === 'first' && !oversized) throw new DeviceLinkError(code, 'delivery failed');
         send(peer, id, reply);
       });
       running.client.sendInvokeResult = attempted;
@@ -165,8 +169,15 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       const invoke = (peer: string, id: string, channel: string = MACHINE_STATUS_CHANNEL) => transport.sendToDaemon({
         v: PROTOCOL_VERSION, kind: 'invoke', src: peer, dst: 'daemon-dev-1', id, payload: { channel, args: [] },
       });
+      const tooLarge = oversized
+        ? transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'completed')
+        : null;
       invoke('first', 'completed');
-      await vi.waitFor(() => expect(attempted).toHaveBeenCalledWith('first', 'completed', { ok: true, result: 'completed' }));
+      await vi.waitFor(() => expect(attempted).toHaveBeenCalledTimes(oversized ? 2 : 1));
+      expect(attempted.mock.calls[0]).toEqual(['first', 'completed', { ok: true, result }]);
+      if (tooLarge) {
+        expect((await tooLarge).payload).toMatchObject({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE' } });
+      }
       invoke('first', 'failed');
       await vi.waitFor(() => expect(attempted).toHaveBeenCalledWith('first', 'failed', {
         ok: false, error: { code: 'IPC_ERROR', message: 'upstream failed' },
@@ -175,7 +186,9 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       const next = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'next');
       invoke('second', 'next');
       expect((await next).payload).toEqual({ ok: true, result: 'next-result' });
-      expect(attempted.mock.calls.map(([, id]) => id)).toEqual(['completed', 'failed', 'blocked', 'next']);
+      expect(attempted.mock.calls.map(([, id]) => id)).toEqual([
+        'completed', ...(oversized ? ['completed'] : []), 'failed', 'blocked', 'next',
+      ]);
       expect(onInvoke).toHaveBeenCalledTimes(3);
     },
   );

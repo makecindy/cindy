@@ -22,6 +22,11 @@ import {
 import type { DeviceLinkTransportMode } from '../protocol.js';
 import type { RemoteDaemonServer } from './daemonServer.js';
 
+const OVERSIZED_INVOKE_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'PAYLOAD_TOO_LARGE', message: 'Remote reply exceeds the transport limit.' },
+};
+
 export interface AgentNetEdgeConfig {
   /**
    * Custom `@cindy/agent-net` socket factory (e.g., `AgentNetWorkerSocket.open(...)`
@@ -328,14 +333,20 @@ export class DeviceLinkEdge {
   }
 
   private sendInvokeResult(peer: string, id: string, reply: InvokeResultPayload): void {
-    try {
-      this.client.sendInvokeResult(peer, id, reply);
-    } catch (error) {
-      if (error instanceof DeviceLinkError && (
-        error.code === 'LINK_NOT_OPEN' || error.code === 'NOT_CONNECTED' || error.code === 'BACKPRESSURE' ||
-        error.code === 'DEVICE_OFFLINE'
-      )) return;
-      throw error;
+    for (const candidate of [reply, OVERSIZED_INVOKE_RESULT]) {
+      try {
+        this.client.sendInvokeResult(peer, id, candidate);
+        return;
+      } catch (error) {
+        if (error instanceof DeviceLinkError) {
+          if (error.code === 'PAYLOAD_TOO_LARGE' && candidate === reply) continue;
+          if (
+            error.code === 'LINK_NOT_OPEN' || error.code === 'NOT_CONNECTED' ||
+            error.code === 'BACKPRESSURE' || error.code === 'DEVICE_OFFLINE'
+          ) return;
+        }
+        throw error;
+      }
     }
   }
 }
