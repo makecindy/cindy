@@ -22,8 +22,9 @@ function runtime(restored = true) {
     isInterruptedTurnAutoResumeEnabled: () => true,
     guardLog: { debug: vi.fn(), warn: vi.fn() },
     bookkeeping: {
-      persistSuppressedError: vi.fn(),
+      persistSuppressedError: vi.fn(() => 'held-error-id'),
       surfaceSuppressedError: vi.fn(),
+      finalizeOrcaSuppressedTerminal: vi.fn(),
       markOutcome: vi.fn(),
       abandonTakeover: vi.fn(),
       onAutoResumeFailed: vi.fn(),
@@ -71,7 +72,7 @@ describe('auto-resume runtime', () => {
     expect(rt.ports.bookkeeping.persistSuppressedError).toHaveBeenCalledWith(SID, { message: 'Stream ended' });
     // The coordinator restored the recovery, so the held error is surfaced with its banner.
     expect(rt.ports.bookkeeping.surfaceSuppressedError).toHaveBeenCalledWith(SID, { message: 'Stream ended' });
-    expect(rt.ports.bookkeeping.abandonTakeover).toHaveBeenCalledWith(SID, 'Stream ended', token);
+    expect(rt.ports.bookkeeping.abandonTakeover).toHaveBeenCalledWith(SID, 'Stream ended', token, 'held-error-id');
     expect(rt.ports.bookkeeping.onAutoResumeFailed).toHaveBeenCalledWith(SID, token);
     expect(rt.ports.finishScheduledUsageLimitWait).not.toHaveBeenCalled();
     // The pending resume is rolled back: the next interruption is decided again instead of skipped.
@@ -86,7 +87,7 @@ describe('auto-resume runtime', () => {
 
     expect(rt.ports.bookkeeping.persistSuppressedError).toHaveBeenCalledOnce();
     expect(rt.ports.bookkeeping.surfaceSuppressedError).not.toHaveBeenCalled();
-    expect(rt.ports.bookkeeping.abandonTakeover).toHaveBeenCalledWith(SID, undefined, token);
+    expect(rt.ports.bookkeeping.abandonTakeover).toHaveBeenCalledWith(SID, undefined, token, undefined);
   });
 
   it('leaves another item\'s retry and the guard alone', () => {
@@ -124,5 +125,22 @@ describe('auto-resume runtime', () => {
     rt.autoResumeBookkeeping.teardown(SID);
 
     expect(rt.interruptedTurnAutoResumeGuard.onInterruptedTurn(SID, Date.now()).action).toBe('resume');
+  });
+
+  it('passes restoredRecovery to finalizeOrcaSuppressedTerminal only when coordinator restored recovery', () => {
+    const orcaTerminal = { status: 'error' as const, finalText: '', diagnostic: 'eof', capture: { sessionId: SID } };
+    const restored = runtime(true);
+    const restoredToken = grantedRetry(restored, 'retry');
+    restored.autoResumeBookkeeping.stashOrcaSuppressedTerminal(SID, orcaTerminal);
+
+    expect(restored.settleUndispatchedInterruptedAutoResume(SID, queued('retry', { sessionTotal: restoredToken }))).toBe(true);
+    expect(restored.ports.bookkeeping.finalizeOrcaSuppressedTerminal).toHaveBeenCalledWith(SID, orcaTerminal, true);
+
+    const superseded = runtime(false);
+    const supersededToken = grantedRetry(superseded, 'retry');
+    superseded.autoResumeBookkeeping.stashOrcaSuppressedTerminal(SID, orcaTerminal);
+
+    expect(superseded.settleUndispatchedInterruptedAutoResume(SID, queued('retry', { sessionTotal: supersededToken }))).toBe(true);
+    expect(superseded.ports.bookkeeping.finalizeOrcaSuppressedTerminal).not.toHaveBeenCalled();
   });
 });

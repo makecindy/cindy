@@ -209,6 +209,50 @@ describe('provider share link admission', () => {
 });
 
 describe('provider share invoke', () => {
+  // Unit / real invoke boundary: metadata must survive as bounded wire causes,
+  // so O cannot turn an owner's refusal into another executor's grant/check.
+  // Previous coverage only exercised admission denials, not handler exceptions.
+  it.each([
+    [{ statusCode: 401 }, 'ACCESS_DENIED'],
+    [{ status: 403 }, 'ACCESS_DENIED'],
+    [{ statusCode: 404 }, 'ACCESS_DENIED'],
+    [{ code: 'PERMISSION_DENIED', statusCode: 503 }, 'ACCESS_DENIED'],
+    [{ code: 'NOT_FOUND' }, 'ACCESS_DENIED'],
+    [{ statusCode: 400 }, 'INVALID'],
+    [{ statusCode: 429 }, 'RATE_LIMITED'],
+    [{ statusCode: 503 }, 'UNAVAILABLE'],
+  ] as const)('keeps handler failure %j as a bounded %s response', async (metadata, expected) => {
+    state.access = ACCESS;
+    const handle = vi.fn(async () => { throw Object.assign(new Error('owner-private-details'), metadata); });
+    setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+    const response = await runInvoke(GUEST, { channel: 'maker:remote-agent:v1', args: [{ op: 'delegate', action: 'grant' }] });
+    expect(response).toMatchObject({ ok: false, error: { code: 'IPC_ERROR', message: expect.stringContaining(`[REMOTE_AGENT_${expected}]`) } });
+    expect(JSON.stringify(response)).not.toContain('owner-private-details');
+    if (expected === 'ACCESS_DENIED' && !response.ok) {
+      expect(sharedTaskFailureReason(Object.assign(new Error(response.error.message), { code: response.error.code }))).toBe('denied');
+    }
+  });
+
+  // Production 2026-12-03, unit: explicit bracketed [REMOTE_AGENT_*] wire errors must not be
+  // clobbered by providerShareDelegationErrorKind, and delegate failures must emit a sanitized
+  // executor warning instead of disappearing silently.
+  it.each([
+    { thrown: '[REMOTE_AGENT_INVALID] delegation is not active', expectedCode: 'REMOTE_AGENT_INVALID' },
+    { thrown: '[REMOTE_AGENT_ACCOUNT_CHANGED] owner account changed', expectedCode: 'REMOTE_AGENT_ACCOUNT_CHANGED' },
+  ])('preserves explicit bracketed error $expectedCode and logs sanitized delegate refusal', async ({ thrown, expectedCode }) => {
+    state.access = ACCESS;
+    warn.mockClear();
+    const handle = vi.fn(async () => { throw new Error(thrown); });
+    setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+    const response = await runInvoke(GUEST, { channel: 'maker:remote-agent:v1', args: [{ op: 'delegate', action: 'grant' }] });
+    expect(response).toEqual({ ok: false, error: { code: 'IPC_ERROR', message: thrown } });
+    expect(warn).toHaveBeenCalledWith('remote agent handler failed', expect.objectContaining({
+      op: 'delegate',
+      action: 'grant',
+      wireCode: expectedCode,
+    }));
+  });
+
   // #10848 unit: real dispatch admission, post-handler and send/outbox gates
   // must retain bounded pending diagnostics without admitting or leaking data.
   it.each(['snapshot-not-loaded', 'member-cleanup-pending'])('keeps %s pending at admission and after the handler', async (denial) => {
@@ -1143,5 +1187,31 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
     await expect(dispatch.runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
       .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'claude-sonnet-5' }] } });
     expect(listProviders).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit: host shutdown notifies active remote-agent controllers (captured before abortAll marks them closing),
+  // caps best-effort notifications at 64 peers to avoid burst/quit stalls, and sends 0 frames when idle.
+  it('sends bounded shutdown link-close only to active remote-agent controllers and does zero work when idle', () => {
+    const closeLink = vi.fn();
+    const client = { closeLink } as unknown as Parameters<typeof dropAllControllers>[0];
+
+    // Idle non-shared provider: zero active controllers -> zero closeLink calls.
+    setRemoteAgentHandler({ handle: vi.fn(), abortAll: vi.fn(), activeControllers: () => [] });
+    dropAllControllers(client, 'shutdown');
+    expect(closeLink).not.toHaveBeenCalled();
+
+    // Active remote-agent controllers: captured BEFORE abortAll clears them, capped at 64.
+    const peers = Array.from({ length: 80 }, (_, i) => `ps:share-1:guest-${i}`);
+    let closed = false;
+    const abortAll = vi.fn(() => { closed = true; });
+    setRemoteAgentHandler({
+      handle: vi.fn(),
+      abortAll,
+      activeControllers: () => (closed ? [] : peers),
+    });
+    dropAllControllers(client, 'shutdown');
+    expect(abortAll).toHaveBeenCalledWith('app-quit');
+    expect(closeLink).toHaveBeenCalledTimes(64);
+    expect(closeLink).toHaveBeenCalledWith('ps:share-1:guest-0', 'shutdown', 'inbound');
   });
 });

@@ -253,7 +253,7 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     for (const line of [
       'claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),',
       'registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),',
-      'getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),',
+      'getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),',
     ]) {
       assert.equal(desktop.split(line).length - 1, 1, `desktop: ${line}`);
       assert.equal(host.split(line).length - 1, 1, `host: ${line}`);
@@ -492,13 +492,16 @@ describe('Host copies of desktop expressions', () => {
       '26b5e363262ad7e18d1b5f2cc350fe39a6b158ea4af6519ae54e7a290e1f887e');
   });
 
-  // 规则：Host 的 Pi 持久子代理入口与桌面入口逐行相同，只有 ready 帧的发法、断开通道和父进程监视不同。
-  // 失效后果：Host 上的 runner 行为与桌面分叉（P4、m1-cp18c 审核方定乙）。
-  it('starts the Pi subagent runner with the desktop entry, except the ready frame, the channel and the watchdog', () => {
+  // 规则：Host 的 Pi 持久子代理入口与桌面入口逐行相同，只有 ready 帧的发法、断开通道、父进程监视，
+  // 以及桌面独有的空闲退出不同（utilityProcess 事件循环清空后不会自行退出，Node fork 会）。
+  // 失效后果：Host 上的 runner 行为与桌面分叉（P4、m1-cp18c 审核方定乙）；桌面丢掉空闲退出时，
+  // 旧版 runner.cjs 结束后会留下常驻 utilityProcess（2026-12 Mac mini 631 个 NodeService 事故）。
+  it('starts the Pi subagent runner with the desktop entry, except the ready frame, the channel, the watchdog and the idle exit', () => {
     const lines = (file: string) => read(file).split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('//'));
     const desktop = lines(path.join(desktopMain, 'cindy-brain/piSubagentRunnerProcess.ts'));
     const host = lines(path.join(hostAgent, 'pi-subagent-runner-process.cts'));
     assert.deepEqual(desktop.filter(line => !host.includes(line)), [
+      "import { exitWhenEventLoopIdle } from './utilityProcessIdleExit.js';",
       'interface ParentPortLike {',
       'postMessage(message: unknown): void;',
       'const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;',
@@ -509,6 +512,7 @@ describe('Host copies of desktop expressions', () => {
       'configurable: true,',
       'value: undefined,',
       '} catch {',
+      'exitWhenEventLoopIdle();',
     ]);
     assert.deepEqual(host.filter(line => !desktop.includes(line)), [
       "import { startParentWatchdog } from './pi-subagent-parent-watchdog.cjs';",
@@ -648,7 +652,9 @@ describe('shared turn files moved out of register.ts', () => {
   // 或只续接型的续接在重建后丢失。
   it('keeps the auto-resume hooks\' attempt, rebuild and unconfirmed-turn steps', () => {
     expect(autoResumeHooksSource).toContain('if (!attempt.isCurrent()) {');
-    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(signals.reason)) {');
+    // 续接型判定读接管时记下的 reason（Antigravity 上游瞬时 404 会从 acp-request-failed 换成只续接型）。
+    expect(autoResumeHooksSource).toContain('const resumeReason = autoResumeReasonForSignals(signals);');
+    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(resumeReason)) {');
     expect(autoResumeHooksSource).toContain(
       'pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);',
     );
@@ -1196,8 +1202,9 @@ describe('Host Chromium proxy helper (row 28, 28c)', () => {
  * apps/host/src/host-network-modules.ts: whether its traffic to other machines takes the outbound proxy resolver
  * (release table row 28). Collection over the Host's import graph (as for the setters below): a value import of
  * node:http, https, net, tls, http2, dgram, undici or ws (import, require or dynamic import), a reference to the
- * global fetch, a direct fetch call, or `new WebSocket(…)`. Counts also catch additional calls through an
- * existing network import, fetch or WebSocket constructor in an already classified file. Failure without it: a new
+ * global fetch, a direct fetch call, or `new WebSocket(…)`, including static source passed to an eval Worker.
+ * Counts also catch additional calls through an existing network import, fetch or WebSocket constructor in an
+ * already classified file. Failure without it: a new
  * outbound call that bypasses the resolver (direct in a network that needs a proxy) lands unnoticed.
  */
 describe('network modules the Host loads, classified for the Host', () => {
@@ -1213,11 +1220,28 @@ describe('network modules the Host loads, classified for the Host', () => {
     let socketConstructors = 0;
     let fetchCalls = 0;
     let networkCalls = 0;
-    const importedNames = new Set<string>();
+    const workerSources = new Map<string, ts.Expression>();
+    for (const statement of sf.statements) {
+      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (ts.isIdentifier(name) && initializer) workerSources.set(name.text, initializer);
+      }
+    }
     const declares = (n: ts.Node): n is ts.ParameterDeclaration | ts.VariableDeclaration | ts.BindingElement | ts.FunctionDeclaration =>
       ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n);
-    const visit = (n: ts.Node): void => {
+    const visit = (n: ts.Node, importedNames: Set<string>, inWorker = false): void => {
       if (ts.isTypeNode(n)) return;
+      if (!inWorker && ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'Worker') {
+        const [input, options] = n.arguments ?? [];
+        if (input && options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
+          ts.isPropertyAssignment(property) && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+          && property.name.text === 'eval' && property.initializer.kind === ts.SyntaxKind.TrueKeyword)) {
+          const source = ts.isIdentifier(input) ? workerSources.get(input.text) : input;
+          if (source && (ts.isStringLiteral(source) || ts.isNoSubstitutionTemplateLiteral(source))) {
+            visit(ts.createSourceFile(file + '.worker.js', source.text, ts.ScriptTarget.Latest, true), new Set(), true);
+          }
+        }
+      }
       if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && NETWORK.has(bare(n.moduleSpecifier.text))) {
         const clause = n.importClause;
         const typeOnly = !!clause && (clause.isTypeOnly || (!clause.name && !!clause.namedBindings && ts.isNamedImports(clause.namedBindings)
@@ -1234,6 +1258,7 @@ describe('network modules the Host loads, classified for the Host', () => {
       if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) && NETWORK.has(bare(n.arguments[0].text))
         && ((ts.isIdentifier(n.expression) && n.expression.text === 'require') || n.expression.kind === ts.SyntaxKind.ImportKeyword)) {
         uses.add(`imports ${bare(n.arguments[0].text)}`);
+        if (inWorker && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) importedNames.add(n.parent.name.text);
       }
       if (declares(n) && n.name && ts.isIdentifier(n.name) && n.name.text === 'fetch') declaresFetch = true;
       if (ts.isIdentifier(n) && n.text === 'fetch') {
@@ -1255,9 +1280,9 @@ describe('network modules the Host loads, classified for the Host', () => {
         while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) base = base.expression;
         if (ts.isIdentifier(base) && importedNames.has(base.text)) networkCalls++;
       }
-      ts.forEachChild(n, visit);
+      ts.forEachChild(n, child => visit(child, importedNames, inWorker));
     };
-    visit(sf);
+    visit(sf, new Set());
     const fetchUses = qualifiedFetches + (declaresFetch ? fetchCalls : fetchReferences);
     if (fetchUses) uses.add(`fetch ×${fetchUses}`);
     if (socketConstructors) uses.add(`new WebSocket ×${socketConstructors}`);

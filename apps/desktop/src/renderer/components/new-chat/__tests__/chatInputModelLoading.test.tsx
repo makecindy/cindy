@@ -40,7 +40,7 @@ import {
 
 const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
-  setModel: vi.fn(), selectModel: undefined as undefined | ((id: string) => Promise<void | boolean>), selectEffort: undefined as string | null | undefined, remoteProviders: [] as ProviderView[],
+  setModel: vi.fn(), selectModel: undefined as undefined | ((id: string) => Promise<void | boolean>), selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as undefined | ((effort: string) => Promise<boolean> | void), selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
@@ -91,10 +91,11 @@ vi.mock('@/components/sidebar/SortableList', () => ({
     </div>
   ),
 }));
-vi.mock('../ModelSelector', async (original) => ({ ...await original<typeof import('../ModelSelector')>(), ModelSelector: ({ modelId, onModelChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled }: { modelId: string; onModelChange: typeof h.selectModel; disabled?: boolean; effort?: string | null; sshCodex?: typeof h.sshCodex; onThinkingChange?: typeof h.selectThinking; thinkingEnabled?: boolean }) => {
+vi.mock('../ModelSelector', async (original) => ({ ...await original<typeof import('../ModelSelector')>(), ModelSelector: ({ modelId, onModelChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled }: { modelId: string; onModelChange: typeof h.selectModel; onEffortChange?: typeof h.selectEffortChange; disabled?: boolean; effort?: string | null; sshCodex?: typeof h.sshCodex; onThinkingChange?: typeof h.selectThinking; thinkingEnabled?: boolean }) => {
   h.sshCodex = sshCodex;
   h.selectModel = onModelChange;
   h.selectEffort = effort;
+  h.selectEffortChange = onEffortChange;
   h.selectThinking = onThinkingChange;
   h.thinkingValue = thinkingEnabled;
   return <button data-testid="model-selector" disabled={disabled}>{modelId}</button>;
@@ -104,7 +105,20 @@ vi.mock('@/hooks/useSshCodexProviders', () => ({ useSshCodexProviders: (hostId?:
   return { providers: hostId ? h.remoteProviders : [], status: hostId ? h.remoteStatus : 'loading', refresh: () => {} };
 } }));
 vi.mock('../ExtraDirsButton', () => ({ ExtraDirsButton: () => null }));
-vi.mock('../PermissionSelector', () => ({ PermissionSelector: () => <span data-testid="permission-selector" /> }));
+vi.mock('../PermissionSelector', () => ({
+  PermissionSelector: ({
+    disabled,
+    shortcut,
+    onPermissionModeChange,
+  }: {
+    disabled?: boolean;
+    shortcut?: string;
+    onPermissionModeChange?: typeof h.selectPermissionMode;
+  }) => {
+    h.selectPermissionMode = onPermissionModeChange;
+    return <button type="button" data-testid="permission-selector" disabled={disabled} data-shortcut={shortcut ?? ''} />;
+  },
+}));
 vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
 vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addRecentFolder: vi.fn() }));
 vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => h.showPluginChoices
@@ -155,7 +169,7 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -344,6 +358,77 @@ it.each(['removed-source', 'removed-model'])('sends the first message through ho
   expect(onSend.mock.calls[0][0]).toBe('Retry companion');
   expect(onSend.mock.calls[0][6]).toMatchObject({ baselineRecovery: true, providerId: route.providerId });
   expect(h.confirm).not.toHaveBeenCalled();
+});
+
+// #14540, unit: the ordinary disconnected-session cases do not exercise managed
+// pre-send routing. Losing the previous source must allow the automatic turn to reach the host.
+it('hands a disconnected automatic route to the host and gates a subsequent manual selection', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  const route = { agentKind: 'codex' as const, model: 'retired-model', providerId: 'removed', effort: null, fastMode: false };
+  const sessionProps = { ...props, deviceLinkDeviceId: null, initialModel: route.model,
+    initialProviderId: route.providerId, runtimeEffective: route, allowManagedSourceSwitch: true, onSend };
+  const view = render(<ChatInput {...sessionProps} />);
+  await act(async () => { h.editor!.commands.setContent('<p>Continue with my route</p>'); });
+  const send = () => screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+  expect(send().disabled).toBe(false);
+  await act(async () => { fireEvent.click(send()); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: route.providerId, managedSourceRecovery: true });
+  expect(h.confirm).not.toHaveBeenCalled();
+
+  view.rerender(<ChatInput {...sessionProps} runtimePending={{ generation: 1, source: 'agent',
+    profile: { ...route, providerId: 'manual-choice' } }} />);
+  await act(async () => { h.editor!.commands.setContent('<p>Use my choice</p>'); });
+  expect(send().disabled).toBe(true);
+
+  // Staged deferred smart route (pendingSwitch: true) supersedes the dead source and any stale
+  // runtimePending left from an earlier failed route so the user can send immediately.
+  onSend.mockClear();
+  view.rerender(<ChatInput {...sessionProps}
+    runtimePending={{ generation: 1, source: 'fallback', profile: { ...route, providerId: 'stale-fallback' } }}
+    modelGroups={{
+      config: { routes: [{ id: 'healthy', name: 'Healthy', strategy: 'order', autoSwitch: false, candidates: [] }] },
+      active: { type: 'route', id: 'healthy' },
+      managedMeta: { selection: { type: 'route', id: 'healthy' }, routeName: 'Healthy', autoSwitch: false, pendingSwitch: true },
+      onSelect: vi.fn(),
+    }}
+  />);
+  await act(async () => { h.editor!.commands.setContent('<p>Send via healthy route</p>'); });
+  expect(send().disabled).toBe(false);
+  await act(async () => { fireEvent.click(send()); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: 'stale-fallback', managedSourceRecovery: true });
+  expect(h.confirm).not.toHaveBeenCalled();
+});
+
+// #14546 review, unit: the default steer action cannot recover a disconnected
+// source, but both mouse paths to queue must still work without changing that default.
+it('queues a disconnected managed turn from the mouse menu and modifier click when steer is default', async () => {
+  localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
+  _resetComposerFollowUpPreferenceForTests();
+  const onSend = vi.fn().mockResolvedValue(true);
+  const route = { agentKind: 'codex' as const, model: 'retired', providerId: 'removed', effort: null, fastMode: false };
+  try {
+    render(<ChatInput {...props} deviceLinkDeviceId={null} runtimeEffective={route} initialModel={route.model}
+      initialProviderId={route.providerId} allowManagedSourceSwitch isStreaming onQueueSteer={vi.fn()} onSend={onSend} />);
+    await act(async () => { h.editor!.commands.setContent('<p>Queue this</p>'); });
+    const trigger = () => screen.getByRole('button', { name: 'newChat.sendButton.steer' });
+    await act(async () => { fireEvent.click(trigger()); });
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.contextMenu(trigger()); });
+    expect((screen.getByRole('menuitem', { name: /followUp.options.steer/ }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /followUp.options.queue/ })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await act(async () => { h.editor!.commands.setContent('<p>Another queued turn</p>'); });
+    await act(async () => { fireEvent.click(trigger(), { ctrlKey: true }); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    for (const call of onSend.mock.calls) {
+      expect(call[6]).toMatchObject({ deliveryMode: 'queue', managedSourceRecovery: true });
+    }
+  } finally {
+    localStorage.removeItem(COMPOSER_FOLLOW_UP_STORAGE_KEY);
+    _resetComposerFollowUpPreferenceForTests();
+  }
 });
 
 it.each([false, undefined])('keeps disconnected ordinary sessions blocked without a host recovery offer (%s)', async (allowBaselineRecovery) => {
@@ -1172,7 +1257,9 @@ it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside th
   expect(h.editor!.getText()).toBe('');
 
   view.rerender(<ChatInput {...inputProps} voiceConversationActive />);
-  expect(screen.queryByText(prompt)).toBeNull();
+  // Voice calls keep the composer unlocked, so prompt recommendations remain visible and usable.
+  expect(screen.getByText(prompt)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.startConversation' })).toBeNull();
   view.rerender(<ChatInput {...inputProps} />);
   expect(screen.getByText(prompt)).toBeTruthy();
   await act(async () => {
@@ -1225,22 +1312,21 @@ it('switches one companion action between call and send, retaining focus and dis
   // Voice availability cannot disable a valid text send.
   expect(call.disabled).toBe(false);
   view.rerender(<ChatInput {...inputProps} voiceConversationActive />);
-  // The call now leaves the composer visible. Its production mutation lock
-  // must reject text sends (not just dim the controls) while retaining drafts.
-  expect(h.editor?.isEditable).toBe(false);
-  expect((send as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(send);
-  expect(onSend).not.toHaveBeenCalled();
-  expect(h.editor?.getText()).toBe('Keep this draft');
-  view.rerender(<ChatInput {...inputProps} voiceConversationActive={false} />);
+  // Active voice calls leave the composer fully editable so the user can type and send normally.
   expect(h.editor?.isEditable).toBe(true);
-  expect(h.editor?.getText()).toBe('Keep this draft');
-  expect(document.activeElement).toBe(call);
-
+  expect((send as HTMLButtonElement).disabled).toBe(false);
   await act(async () => { fireEvent.click(send); });
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   expect(onSend.mock.calls[0][0]).toBe('Keep this draft');
+  // Once sent (empty composer during an active call), keep the disabled Send slot instead of a duplicate Start Call icon.
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.startConversation' })).toBeNull();
+  expect((screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Ending the voice call while not editing restores the Start Call slot and focuses it.
+  view.rerender(<ChatInput {...inputProps} voiceConversationActive={false} />);
+  expect(h.editor?.isEditable).toBe(true);
   expect(screen.getByRole('button', { name: 'bots.voiceMode.startConversation' })).toBe(call);
+  expect(document.activeElement).toBe(call);
   expect(fireEvent.keyDown(call, { key: 'Enter', repeat: true })).toBe(false);
   expect(onStartVoiceConversation).toHaveBeenCalledOnce();
   view.rerender(<ChatInput {...inputProps} voiceConversationDisabled />);
@@ -1250,6 +1336,61 @@ it('switches one companion action between call and send, retaining focus and dis
   expect(screen.queryByRole('button', { name: 'bots.voiceMode.startConversation' })).toBeNull();
   expect(screen.getByRole('button', { name: 'newChat.sendButton.send' })).toBeTruthy();
   await act(async () => {});
+});
+
+it('keeps typing, sending, dictation, stop task, model/effort and permission controls interactive during a voice call', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  const onStop = vi.fn();
+  const onStartVoiceConversation = vi.fn();
+  const onPermissionModeDidChange = vi.fn();
+  const inputProps = {
+    ...companionProps(),
+    hideRuntimeControls: false,
+    initialEffort: 'medium' as const,
+    initialPermissionMode: 'default' as const,
+    onSend,
+    onStop,
+    onStartVoiceConversation,
+    onPermissionModeDidChange,
+  };
+  const view = render(<ChatInput {...inputProps} voiceConversationActive isStreaming />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  // Text editing and dictation stay unlocked so the user can type or send normally during a voice call.
+  expect(h.editor?.isEditable).toBe(true);
+  const dictation = screen.getByRole('button', { name: 'newChat.chatInput.voiceInput.start' }) as HTMLButtonElement;
+  expect(dictation.disabled).toBe(false);
+
+  // Model / effort and permission selectors remain interactive for the next turn.
+  const modelSelector = screen.getByTestId('model-selector') as HTMLButtonElement;
+  const permissionSelector = screen.getByTestId('permission-selector') as HTMLButtonElement;
+  expect(modelSelector.disabled).toBe(false);
+  expect(permissionSelector.disabled).toBe(false);
+  await act(async () => { await h.selectPermissionMode?.('acceptEdits'); });
+  expect(onPermissionModeDidChange).toHaveBeenCalledWith('acceptEdits');
+
+  // When empty and streaming, Stop stays in the primary slot.
+  const stopButtons = screen.getAllByRole('button', { name: 'newChat.sendButton.stop' }) as HTMLButtonElement[];
+  expect(stopButtons).toHaveLength(1);
+  expect(stopButtons[0]!.disabled).toBe(false);
+  fireEvent.click(stopButtons[0]!);
+  expect(onStop).toHaveBeenCalledTimes(1);
+
+  // Typing a draft while streaming switches the primary slot to Send/Queue and moves Stop to the secondary slot.
+  await act(async () => { h.editor?.commands.setContent('<p>Typed during voice call</p>'); });
+  const stopWithDraft = screen.getAllByRole('button', { name: 'newChat.sendButton.stop' }) as HTMLButtonElement[];
+  expect(stopWithDraft).toHaveLength(1);
+  const sendWithDraft = screen.getByRole('button', { name: /newChat\.sendButton\.(send|queue|steer)/ }) as HTMLButtonElement;
+  expect(sendWithDraft.disabled).toBe(false);
+  await act(async () => { fireEvent.click(sendWithDraft); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0]).toBe('Typed during voice call');
+
+  // Explicit read-only / disabled prop still locks editor, model and permission selectors.
+  view.rerender(<ChatInput {...inputProps} voiceConversationActive disabled />);
+  expect(h.editor?.isEditable).toBe(false);
+  expect((screen.getByTestId('model-selector') as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByTestId('permission-selector') as HTMLButtonElement).disabled).toBe(true);
 });
 
 it.each(['pointer', 'Space'] as const)('does not activate a changed companion action after a %s press', async (input) => {

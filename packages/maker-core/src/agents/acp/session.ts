@@ -26,7 +26,11 @@ import {
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
-import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
+  ACP_SIGN_IN_REQUIRED_MESSAGE,
+} from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -77,6 +81,7 @@ import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRpcError, 
 import { encodeAcpElicitationResponse, parseAcpElicitationForm } from './elicitation.js';
 import {
   defusePluginEngineSlashMentions,
+  fitAcpPromptBlocksToUtf8Budget,
   formatPluginEngineDirectoryGrants,
   formatPluginEngineDirectoryGrantsUpdate,
   isLeadingSlashCommand,
@@ -153,6 +158,13 @@ export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
  * instead of streaming forever and being lost on reload.
  */
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
+/**
+ * A reply segment emitted inside a long-running turn (for example before the agent
+ * waits on an internal timer or background subagent) has no `done` yet. Closing the
+ * open text segment after this much silence persists it without ending the turn or
+ * splitting ordinary streaming pauses.
+ */
+export const ACP_IN_TURN_TEXT_IDLE_MS = 15_000;
 /** A native `/compact` still running after this long is cancelled and reported as failed. */
 export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 /**
@@ -810,6 +822,7 @@ export class AcpSession {
   private directoryGeneration = 0;
   private directoryGrantsDirty = false;
   private initialDirectoryBriefingPending: boolean;
+  private compactionDirectoryBriefingPending = false;
   private readonly captureSessionId: string;
   private readonly cindySessionId: string | undefined;
   private readonly providerId: string | null | undefined;
@@ -888,8 +901,6 @@ export class AcpSession {
   private resolver: InteractionResolver | null = null;
   private turn: ActiveTurn | null = null;
   private turnSeq = 0;
-  private permissionSeq = 0;
-  private elicitationSeq = 0;
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   private lastTurnUsage: AcpTurnUsage | null = null;
   private readonly generationTiming: AcpGenerationTiming;
@@ -903,6 +914,7 @@ export class AcpSession {
   private lastBackgroundAt = 0;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
+  private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private currentAutoReviewIntent: AutoReviewUserIntent = '';
   private autoReviewIntentInitialized = false;
   private currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
@@ -922,8 +934,10 @@ export class AcpSession {
     this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
       ? []
       : userExtraDirsForHandshake(init.options.extraDirs, init.options.libraryRoot);
-    this.writableDirs = this.reviewMode ? [] : [...(init.options.writableDirs ?? [])];
-    this.libraryRoot = this.reviewMode ? undefined : init.options.libraryRoot;
+    this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
+    this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
+      ? undefined
+      : init.options.libraryRoot;
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
@@ -981,7 +995,7 @@ export class AcpSession {
       if (restored.briefingRefreshPending && this.refreshDurableBriefing) {
         this.durableBriefingRefreshPending = true;
         if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-          this.initialDirectoryBriefingPending = true;
+          this.compactionDirectoryBriefingPending = true;
         }
         void this.prefetchDurableBriefingRefresh();
       }
@@ -1268,6 +1282,7 @@ export class AcpSession {
         onResult: (reply) => {
           // Finish the old segment before the decoder handles any following update.
           if (reply.outcome === 'injected' && this.turn === turn) {
+            this.clearInTurnTextIdleClose();
             this.generationTiming.noteSteerInjected(this.now());
             this.emit(this.translator.flushPending());
           }
@@ -1386,7 +1401,11 @@ export class AcpSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.reviewMode) return;
+    const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
+    if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
+      this.directoryGrantsDirty = true;
+    }
     await this.applyAgentMode(mode);
   }
 
@@ -1429,7 +1448,10 @@ export class AcpSession {
   async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
     if (this.reviewMode) return;
     const normalized = [...new Set(dirs.map((dir) => dir.trim()).filter(Boolean))];
-    const nextLibraryRoot = libraryRoot !== undefined ? libraryRoot : this.libraryRoot;
+    const noPriorLibraryMapping = this.resumeOutcome === 'new' && this.libraryRoot === undefined;
+    const nextLibraryRoot = libraryRoot === undefined || (libraryRoot === null && noPriorLibraryMapping)
+      ? this.libraryRoot
+      : libraryRoot;
     const nextAdditionalDirs = userExtraDirsForHandshake(dirs, nextLibraryRoot);
     const additionalDirsUnchanged = nextAdditionalDirs.length === this.boundAdditionalDirs.length
       && nextAdditionalDirs.every((dir, index) => dir === this.boundAdditionalDirs[index]);
@@ -1458,7 +1480,11 @@ export class AcpSession {
 
   async setWritableDirs(dirs: string[]): Promise<void> {
     if (this.reviewMode) return;
-    this.writableDirs = [...dirs];
+    const normalized = [...new Set(dirs.map((dir) => dir.trim()).filter(Boolean))];
+    const unchanged = normalized.length === this.writableDirs.length
+      && normalized.every((dir, index) => dir === this.writableDirs[index]);
+    if (unchanged) return;
+    this.writableDirs = normalized;
     this.directoryGeneration += 1;
     this.autoReviewDecisionCache.clear();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
@@ -1590,6 +1616,7 @@ export class AcpSession {
     // Output the agent wrote between turns is closed off first, as before an ordinary turn.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
@@ -1817,6 +1844,11 @@ export class AcpSession {
         }
         this.emit(this.translator.handleUpdate(update));
         if (this.turn) {
+          if (update.sessionUpdate === 'agent_message_chunk') {
+            this.armInTurnTextIdleClose(this.turn);
+          } else {
+            this.clearInTurnTextIdleClose();
+          }
           if (this.observeTurnSpeedUpdate(update)) {
             this.emitRunningStatus();
           }
@@ -1852,6 +1884,24 @@ export class AcpSession {
     if (!this.backgroundSegmentTimer) return;
     clearTimeout(this.backgroundSegmentTimer);
     this.backgroundSegmentTimer = null;
+  }
+
+  /** Closes an open in-turn text segment after prolonged silence so it persists without ending the turn. */
+  private armInTurnTextIdleClose(turn: ActiveTurn): void {
+    this.clearInTurnTextIdleClose();
+    this.inTurnTextIdleTimer = setTimeout(() => {
+      this.inTurnTextIdleTimer = null;
+      if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
+        this.emit(this.translator.flushPendingText());
+      }
+    }, ACP_IN_TURN_TEXT_IDLE_MS);
+    this.inTurnTextIdleTimer.unref?.();
+  }
+
+  private clearInTurnTextIdleClose(): void {
+    if (!this.inTurnTextIdleTimer) return;
+    clearTimeout(this.inTurnTextIdleTimer);
+    this.inTurnTextIdleTimer = null;
   }
 
   /** @internal Called by the connection router. */
@@ -1948,10 +1998,13 @@ export class AcpSession {
         : undefined;
       const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
       if (!this.reviewMode) {
+        const grantOptions = { bypassPermissions: this.permissionMode === 'bypassPermissions' };
         if (this.initialDirectoryBriefingPending) {
-          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot));
+          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
         } else if (this.directoryGrantsDirty) {
-          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot));
+          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+        } else if (this.compactionDirectoryBriefingPending) {
+          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
         }
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
@@ -1967,7 +2020,14 @@ export class AcpSession {
         next.blocks.push({ type: 'text', text: defusePluginEngineSlashMentions(libCtx, this.commandNames) });
       }
     }
-    const params: AcpRecord = { sessionId: this.id, prompt: next.blocks };
+    const fitted = fitAcpPromptBlocksToUtf8Budget(next.blocks);
+    if (fitted.trimmed) {
+      this.logger?.info('acp: trimmed handoff replay to fit prompt UTF-8 byte budget', {
+        beforeBytes: fitted.beforeBytes,
+        afterBytes: fitted.afterBytes,
+      });
+    }
+    const params: AcpRecord = { sessionId: this.id, prompt: fitted.blocks };
     if (turn.permissionTurnId) {
       params._meta = { permissionGate: {
         turnId: turn.permissionTurnId,
@@ -1987,6 +2047,7 @@ export class AcpSession {
     // Only an admitted turn supersedes ongoing background work.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.turn = turn;
     this.resetTurnChangeCaptureState();
@@ -2019,6 +2080,7 @@ export class AcpSession {
       if (deliveredRoleText) this.lastDeliveredRoleBriefing = deliveredRoleText;
       this.pendingLegacyRoleBriefing = undefined;
       this.initialDirectoryBriefingPending = false;
+      this.compactionDirectoryBriefingPending = false;
       this.directoryGrantsDirty = false;
       discovery?.onSent();
       roleBriefing?.onSent();
@@ -2026,6 +2088,7 @@ export class AcpSession {
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
+    this.translator.beginPrompt();
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2069,6 +2132,11 @@ export class AcpSession {
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
           }
+          return;
+        }
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
+          // An account failure, not an answer: the pool cools the account and clients explain the license.
+          this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
         this.finishTurn(turn.token, { stopReason });
@@ -2118,6 +2186,7 @@ export class AcpSession {
     const turn = this.turn;
     if (!turn || turn.token !== token || turn.settled) return;
     turn.settled = true;
+    this.clearInTurnTextIdleClose();
     turn.verification?.abort();
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
@@ -2280,7 +2349,7 @@ export class AcpSession {
       this.pendingDurableBriefingRefresh = null;
       this.durableBriefingRefreshPromise = null;
       if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-        this.initialDirectoryBriefingPending = true;
+        this.compactionDirectoryBriefingPending = true;
       }
       void this.prefetchDurableBriefingRefresh();
     }
@@ -2589,7 +2658,7 @@ export class AcpSession {
     if (child && (this.subagents.effectiveCwd(child.id, this.cwd) !== this.cwd
       || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) return selected(reject);
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
-      .noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
+      .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
     if (child) this.subagents.tools(child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
@@ -2759,9 +2828,10 @@ export class AcpSession {
     const forwardAbort = (): void => controller.abort();
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
+    // Desktop indexes pending interactions globally by requestId across sessions.
     const baseRequest: InteractionRequest = {
       kind: 'permission',
-      requestId: `acp-permission-${++this.permissionSeq}`,
+      requestId: `acp-permission-${randomUUID()}`,
       toolUseId: toolCall.toolCallId,
       // A gated turn's confirmation goes through the channel's checks, which know tools by these names.
       toolName,
@@ -2820,9 +2890,10 @@ export class AcpSession {
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
     const toolCallId = asNonEmptyString(params.toolCallId);
+    // Desktop indexes pending interactions globally by requestId across sessions.
     const request: InteractionRequest = {
       kind: 'ask_user_question',
-      requestId: `acp-elicitation-${++this.elicitationSeq}`,
+      requestId: `acp-elicitation-${randomUUID()}`,
       ...(toolCallId ? { toolUseId: toolCallId } : {}),
       questions: form.questions,
     };
@@ -3248,6 +3319,7 @@ export class AcpSession {
       this.emit(this.translator.settleOpenTools('interrupted'));
     }
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     if (info.reason === 'protocol-error') this.retireEndpoint();
   }
@@ -3294,6 +3366,7 @@ export class AcpSession {
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.detachTransportClose?.();
     this.queue.end();

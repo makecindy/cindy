@@ -94,6 +94,7 @@ import { FieldVoiceInputNotice } from '../FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '../useFieldVoiceInput';
 import { VoiceInputButton } from '../VoiceInputButton';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
 
 type Trigger = { id: string; phase?: 'start' | 'tap' | 'end' };
 const events = new Set<(event: VoiceInputRendererEvent) => void>();
@@ -762,5 +763,131 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
     });
     expect(screen.queryByRole('button', { name: 'voiceInputOverlay.retryRecognition' })).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:真实 useFieldVoiceInput 宿主与真实 ImageLightbox 同屏渲染；
+  //   打开图片后首次 Escape 关闭图片而保持听写，图片卸载后再次 Escape 才取消听写。
+  // - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 应关闭图片而非取消语音输入。
+  // - 现有覆盖缺口:原测试仅覆盖 AlertDialog 内听写与 text/mermaid 标记，未覆盖真实 ImageLightbox。
+  // - 最小失败输入:FieldHarness 启动听写后挂载 ImageLightbox，依次触发两次 Escape。
+  // - tier:unit (jsdom)。
+  it('closes an open ImageLightbox on Escape before cancelling field dictation', async () => {
+    const onClose = vi.fn();
+    function FieldWithImageLightbox() {
+      const [imageOpen, setImageOpen] = useState(false);
+      return (
+        <Tooltip.Provider>
+          <FieldHarness id="with-image" />
+          <button type="button" onClick={() => setImageOpen(true)}>open-image</button>
+          {imageOpen ? (
+            <ImageLightbox
+              src="data:image/png;base64,AA=="
+              onClose={() => {
+                onClose();
+                setImageOpen(false);
+              }}
+            />
+          ) : null}
+        </Tooltip.Provider>
+      );
+    }
+
+    render(<FieldWithImageLightbox />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('with-image-voice'));
+    });
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('open-image'));
+      vi.advanceTimersByTime(200);
+    });
+    expect(document.querySelector('[data-lightbox-layer]')).not.toBeNull();
+
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-lightbox-layer]')).toBeNull();
+    expect(voiceApi.cancel).not.toHaveBeenCalled();
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+    });
+    expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  // 回归测试：挂载带提示音开关的输入框不得提前构造 AudioContext，实际点击录音后才按需创建。
+  // 依据：CN-AWGZ-B4NP 视图切换期同步 new AudioContext() 阻塞主线程 20ms。
+  // 缺口：既有 useFieldVoiceInput 用例 playInteractionSound 为 false，未校验 AudioContext 构造时机。
+  // 最小输入：playInteractionSound=true 挂载 Host（0 次构造）→ 点击麦克风触发录音（按需构造播放提示音）。
+  // tier: unit（jsdom）。
+  it('defers cue AudioContext creation until voice input actually starts', async () => {
+    const previousPlaySound = mocks.settings.playInteractionSound;
+    mocks.settings.playInteractionSound = true;
+    const createdContexts: Array<{ state: string }> = [];
+    const createdOscillators: Array<{
+      disconnect: ReturnType<typeof vi.fn>;
+      onended: (() => void) | null;
+    }> = [];
+    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+    const audioContextCtor = vi.fn(function () {
+      const ctx = {
+        state: 'running',
+        currentTime: 0,
+        destination: {},
+        createOscillator: () => {
+          const osc = {
+            type: '',
+            frequency: parameter,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+            start: vi.fn(),
+            stop: vi.fn(),
+            onended: null as (() => void) | null,
+          };
+          createdOscillators.push(osc);
+          return osc;
+        },
+        createGain: () => ({ gain: parameter, connect: vi.fn(), disconnect: vi.fn() }),
+        resume: vi.fn().mockResolvedValue(undefined),
+      };
+      createdContexts.push(ctx);
+      return ctx;
+    });
+    vi.stubGlobal('AudioContext', audioContextCtor);
+    let view: ReturnType<typeof render> | null = null;
+    try {
+      view = render(
+        <Tooltip.Provider>
+          <FieldHarness id="lazy-cue" />
+        </Tooltip.Provider>,
+      );
+      expect(audioContextCtor).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('lazy-cue-voice'));
+      });
+      expect(audioContextCtor).toHaveBeenCalledTimes(1);
+      expect(createdOscillators).toHaveLength(1);
+
+      // 确定性结束提示音播放，清理 startCue 内部的 310ms fallback 定时器与音频节点。
+      const timersBeforeCueEnd = vi.getTimerCount();
+      await act(async () => {
+        createdOscillators[0].onended?.();
+        await Promise.resolve();
+      });
+      expect(createdOscillators[0].disconnect).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(timersBeforeCueEnd - 1);
+    } finally {
+      view?.unmount();
+      mocks.settings.playInteractionSound = previousPlaySound;
+      for (const ctx of createdContexts) ctx.state = 'closed';
+      vi.unstubAllGlobals();
+    }
   });
 });

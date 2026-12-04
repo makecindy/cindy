@@ -13,14 +13,12 @@ import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { toast } from '@/lib/toast';
-import { cn } from '@/lib/utils';
+import { SettingsCard } from '@/components/ui/settings-rows';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import type { GhostHandoffFile } from '../../../shared/ghost';
 import { PluginLimitedList } from './PluginPermissionList';
 
 const SECTION_CLASS = 'mt-10';
-const SURFACE_CLASS =
-  'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
 const DANGER_BUTTON_CLASS =
   'shrink-0 text-13 font-medium text-[var(--error-fg)] transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -131,7 +129,7 @@ function HandoffFilesBody({
 
   return (
     <section className={SECTION_CLASS} aria-labelledby="ghost-handoff-title">
-      <div className="flex max-w-[760px] items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <h3 id="ghost-handoff-title" className="flex items-center gap-2 text-18 font-medium leading-[1.444] text-[var(--text-primary)]">
           <FileText size={18} className="shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
           {t('settings.ghosts.handoff.title')}
@@ -164,9 +162,9 @@ function HandoffFilesBody({
           </Tip>
         </div>
       </div>
-      <p className="mt-2 max-w-[760px] text-13 text-[var(--text-secondary)]">{t('settings.ghosts.handoff.description')}</p>
+      <p className="mt-2 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.handoff.description')}</p>
 
-      <div className={cn(SURFACE_CLASS, 'mt-4 max-w-[760px] rounded-xl')}>
+      <SettingsCard className="mt-4">
         {failed ? (
           <p className="p-4 text-13 text-[var(--warning-fg)]">{t('settings.ghosts.handoff.loadFailed')}</p>
         ) : files === null ? null : files.length === 0 ? (
@@ -201,7 +199,7 @@ function HandoffFilesBody({
               </li>
           )} />
         )}
-      </div>
+      </SettingsCard>
     </section>
   );
 }

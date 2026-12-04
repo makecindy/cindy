@@ -1,3 +1,4 @@
+import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import {
   pickModelMetadata,
@@ -6,11 +7,8 @@ import {
 
 /** The official Copilot account endpoints share one models discovery contract. */
 export function copilotModelsUrl(value: string): URL | undefined {
-  let url: URL;
-  try { url = new URL(value); } catch { return undefined; }
-  if (url.protocol !== 'https:' || url.port || url.username || url.password
-    || !/^api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com$/.test(url.hostname)
-    || !/^\/(?:v1\/?|(?:v1\/)?models\/?)?$/.test(url.pathname)) return undefined;
+  const url = parseCopilotAccountUrl(value);
+  if (!url || !/^\/(?:v1\/?|(?:v1\/)?models\/?)?$/.test(url.pathname)) return undefined;
   url.pathname = '/models';
   return url;
 }
@@ -148,11 +146,20 @@ export function parseModelsListResponse(
     const generationMethods = item && typeof item === 'object'
       ? (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods
       : undefined;
-    const google = item && typeof item === 'object'
+    const isGoogleResource = item && typeof item === 'object'
       && typeof (item as { name?: unknown }).name === 'string'
       && (item as { name: string }).name.startsWith('models/')
-      && Array.isArray(generationMethods)
-      && generationMethods.includes('generateContent')
+      && Array.isArray(generationMethods);
+    const googleModelId = isGoogleResource ? (item as { name: string }).name.slice('models/'.length) : '';
+    const googleGenerate = isGoogleResource && generationMethods.includes('generateContent');
+    // Conversational Gemini Live models expose `bidiGenerateContent` instead of `generateContent`.
+    // Exclude dedicated translation streams (`*-translate*`) from conversational voice discovery.
+    const googleLive = isGoogleResource
+      && !googleGenerate
+      && generationMethods.includes('bidiGenerateContent')
+      && /^gemini-[a-z0-9.-]*(?:-live(?:$|-)|-native-audio(?:$|-))/i.test(googleModelId)
+      && !/(?:^|-)(?:translate|transcribe|whisper|asr)(?:$|-)/i.test(googleModelId);
+    const google = (googleGenerate || googleLive)
       ? item as { name: string; displayName?: string; inputTokenLimit?: number; outputTokenLimit?: number }
       : undefined;
     const id =
@@ -275,6 +282,7 @@ export function parseModelsListResponse(
       && architecture.output_modalities.includes('speech');
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
+    const liveRealtime = glmRealtime || googleLive;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -283,9 +291,9 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? (glmRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
+      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
-      modalities: modalities ?? (glmRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
+      modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
@@ -321,7 +329,7 @@ export function parseModelsListResponse(
           ? [] : undefined),
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
-        : info.supports_function_calling ?? capabilities.trained_for_tool_use,
+        : info.supports_function_calling ?? capabilities.trained_for_tool_use ?? (googleLive ? true : undefined),
       reasoningRequired: reasoning?.required ?? reasoning?.mandatory,
       defaultEffort: rawDefault === "none" ? null : rawDefault,
       supportsFastMode: record.supports_fast_mode ?? record.supportsServiceTier ??

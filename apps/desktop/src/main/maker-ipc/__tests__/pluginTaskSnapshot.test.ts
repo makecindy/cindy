@@ -154,7 +154,7 @@ it.each(['other-computer', 'share:provider'])('uses the %s catalog in the produc
     readSessionRuntimeProfiles: async () => ({ effective: { agentKind: 'codex', model: 'old', effort: null, fastMode: false } }),
     readUsableAgentDeviceProviders: remote, getDesktopProviderService: local, assertModelRouteUsable: local,
     agentSwitchDeps: {},
-    updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    keepSessionTaskChoice: async () => {},
   };
   const run = createSessionControlRuntimeWriter(ports as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
   const request = { targetSessionId: 'task', expectedGeneration: getSessionRuntimeControlSnapshot('task').generation,
@@ -295,7 +295,7 @@ it('applies project permission only after the selected idle Agent has replaced t
     permission = mode;
   });
   const control = createSessionControlService({
-    sessionExists: async () => true, getLiveSession: () => live,
+    sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
     getSessionActivitySnapshot: async () => ({}),
     getSessionRuntimeDetails: async () => ({ runtimeGeneration: generation, effectiveProfile: effective,
       baselineProfile: effective, pendingMutation: pending ? { profile: pending } : null, permissionMode: permission }),

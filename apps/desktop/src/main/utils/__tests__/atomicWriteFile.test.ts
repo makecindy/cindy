@@ -212,4 +212,34 @@ describe('readAtomicFileSync', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('only-snapshot');
     expect(fs.existsSync(`${file}.bak`)).toBe(false);
   });
+
+  /* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：消除 readAtomicFileSync 热路径前置 existsSync 冗余系统调用）
+   * - 生产入口与可观察结果：readAtomicFileSync 在主文件存在时直接读盘（0 次 existsSync），缺失且无 .bak 时只做 1 次 readFileSync + 1 次 existsSync(.bak)。
+   * - 规则依据：docs/dev-rules/engineering-conventions.md §4（Windows 同步 FS 开销敏感）。
+   * - 现有覆盖缺口：原用例仅断言返回值与恢复语义，未锁住冗余 existsSync/readFileSync 次数。
+   * - 最小失败输入：读取已存在文件与不存在文件各一次。
+   * - tier：unit（临时目录，毫秒级）。
+   * - 实测耗时：~0.4s（整个 atomicWriteFile.test.ts 墙钟，单条用例 < 5ms）。
+   */
+  it('avoids redundant existsSync checks on present files and duplicate reads on absent files', () => {
+    const present = makeFile('fast-path');
+    const absent = path.join(path.dirname(present), 'absent.json');
+    const existsSpy = vi.spyOn(fs, 'existsSync');
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+    try {
+      expect(readAtomicFileSync(present)).toBe('fast-path');
+      expect(existsSpy).toHaveBeenCalledTimes(0);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+
+      existsSpy.mockClear();
+      readSpy.mockClear();
+      expect(readAtomicFileSync(absent)).toBeNull();
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(existsSpy).toHaveBeenCalledTimes(1);
+      expect(existsSpy).toHaveBeenCalledWith(`${absent}.bak`);
+    } finally {
+      existsSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+  });
 });

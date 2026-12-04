@@ -163,6 +163,8 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   apiKey?: { connectionId: string; checks: NonNullable<OpenAiGroupAccount['checks']> };
   /** Owner-only verified account/workspace digest, for duplicate quota presentation. */
   accountKey?: string;
+  /** Optional owner-chosen display label for this account; never replaces `identity`. */
+  label?: string;
   legacy?: boolean;
   identity?: string;
   plan?: string;
@@ -199,6 +201,8 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  /** Active failure/limit cooldowns by normalized cooling scope (`''` = account-wide, else `claude:<family>` / `model:<id>`) → expiry ms. Older hosts omit it. */
+  coolingScopes?: Record<string, number>;
 }
 export interface SubscriptionPoolView {
   /**
@@ -279,6 +283,8 @@ export type SubscriptionAccountCommand =
       /** null clears the setting: unlimited concurrency. */
       limit?: number | null;
       weight?: number;
+      /** null clears the custom display label and restores the default account identity. */
+      label?: string | null;
     };
 
 /**

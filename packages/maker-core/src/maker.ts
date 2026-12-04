@@ -783,7 +783,7 @@ export class Maker {
     // Visible application tasks use the ordinary persistence path, but their
     // remote engine need not be installed on this controller either. The same
     // holds for a plugin engine of another computer: the plugin lives there.
-    const agent = (opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp') && opts.agentDeviceId
+    const agent = opts.agentDeviceId && (this.startDeviceAgentSession || opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp')
       ? this.agents[opts.agentKind] : this.requireAgent(opts.agentKind);
     const id = opts.id ?? generateSessionId();
     const localPiPackageGeneration = (
@@ -1263,6 +1263,7 @@ export class Maker {
       ),
       logger: this.logger,
       permissionMode: startOpts.permissionMode,
+      resumedFromNativeSession: Boolean(startOpts.resumeSessionId),
       // 透传 remoteHostId 让 host 层在 hot path 上能 O(1) 判 local/remote
       // (不用每次 send 回 DB 读 SessionMeta — register.ts checkWorkDirExists 走这条)。
       remoteHostId: meta.remoteHostId ?? null,

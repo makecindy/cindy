@@ -18,7 +18,13 @@ const PEER = 'https://device-link.cindy.app';
 const state = vi.hoisted(() => ({
   calls: [] as Array<{ path: string; opts: Record<string, unknown> }>,
   responses: new Map<string, unknown>(),
-  clients: [] as Array<{ opts: Record<string, unknown>; started: boolean; stopped: boolean; onFrame?: (frame: Envelope) => void }>,
+  clients: [] as Array<{
+    opts: Record<string, unknown>;
+    started: boolean;
+    stopped: boolean;
+    onFrame?: (frame: Envelope) => void;
+    onPeerStreamAccepted?: (peer: string, streamId?: string) => void;
+  }>,
   localReceivedError: false,
   localHasGroupShare: false,
   localReceivedReads: 0,
@@ -41,6 +47,7 @@ vi.mock('electron', () => ({ app: { getVersion: () => '0.0.0-test' } }));
 vi.mock('ws', () => ({ default: class {} }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => 0,
   activeOwnerScopeKey: () => state.userId,
   isAppSessionBoundaryPending: () => false,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.userId, ownerGeneration: 1 }),
@@ -94,7 +101,13 @@ vi.mock('../providerShareApi.js', () => ({
 vi.mock('@cindy/device-link', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@cindy/device-link')>()),
   DeviceLinkClient: class {
-    record: { opts: Record<string, unknown>; started: boolean; stopped: boolean; onFrame?: (frame: Envelope) => void };
+    record: {
+      opts: Record<string, unknown>;
+      started: boolean;
+      stopped: boolean;
+      onFrame?: (frame: Envelope) => void;
+      onPeerStreamAccepted?: (peer: string, streamId?: string) => void;
+    };
     constructor(opts: Record<string, unknown>) {
       this.record = { opts, started: false, stopped: false };
       state.clients.push(this.record);
@@ -102,6 +115,7 @@ vi.mock('@cindy/device-link', async (importOriginal) => ({
     start() { this.record.started = true; }
     stop() { this.record.stopped = true; }
     onFrame(callback: (frame: Envelope) => void) { this.record.onFrame = callback; }
+    onPeerStreamAccepted(callback: (peer: string, streamId?: string) => void) { this.record.onPeerStreamAccepted = callback; }
     async waitUntilOnline() {}
     hasOfflineDirectPath() { return false; }
     isLinkReady() { return false; }
@@ -138,7 +152,8 @@ import {
 } from '../providerShareCrossRegion';
 import { DeviceLinkError, PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS, providerShareHostPeer } from '@cindy/device-link';
 import { sha256Hex } from '../providerShareApi';
-import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedSharesSnapshot, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { captureProviderShareGroupRecovery, findReceivedShare, getConfirmedReceivedShareIds, getReceivedShares, getReceivedSharesSnapshot, onProviderSharePeerRestart, onProviderShareReceivedChanged, isReceivedSharesReady, previewProviderShare, refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, sendProviderShareRequest, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest';
+import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from '../peerRestartNotice';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient';
 
 const share = {
@@ -1744,6 +1759,100 @@ describe('cross-region identity request owner boundary', () => {
     } catch (error) {
       expect(error).toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(error).not.toHaveProperty('statusCode');
+    }
+  });
+
+  // Regression (P1 #3): cross-region shares run on a dedicated DeviceLinkClient.
+  // Its real `onFrame` and `onStreamAccepted` hooks must forward shutdown / terminal-close /
+  // stream-accepted lifecycle events for the concrete peer, while ignoring frames from a
+  // stale or stopped client.
+  it('forwards cross-region link-close shutdown/terminal and stream-accepted events while gating stale clients', async () => {
+    state.responses.set('/session', {
+      credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share],
+    });
+    const observed: Array<{ type: string; peer: string }> = [];
+    const peer = providerShareHostPeer('share-x', 'exec-cross-m');
+    startProviderShareCrossRegion({
+      changed: vi.fn(),
+      peerRestart: (event: { type: string; peer: string }) => { observed.push(event); },
+    } as Parameters<typeof startProviderShareCrossRegion>[0], { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    await crossRegionInvoke(peer, 'maker:remote-agent:v1', [{ op: 'caps' }], 5_000);
+
+    const client = state.clients[0];
+    expect(client?.onFrame).toBeTypeOf('function');
+    expect(client?.onPeerStreamAccepted).toBeTypeOf('function');
+
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'shutdown' } } as unknown as Envelope);
+    client!.onPeerStreamAccepted!(peer, 'stream-2');
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'revoked' } } as unknown as Envelope);
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'transport-timeout' } } as unknown as Envelope);
+
+    expect(observed).toEqual([
+      { type: 'restarting', peer },
+      { type: 'recovered', peer },
+      { type: 'terminally-closed', peer },
+    ]);
+
+    // After runtime stops, stale frames from the old client must be ignored.
+    stopProviderShareCrossRegion();
+    client!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'shutdown' } } as unknown as Envelope);
+    client!.onPeerStreamAccepted!(peer, 'stream-3');
+    expect(observed).toHaveLength(3);
+  });
+
+  // Regression (P1 #3 + #4): verifies the real providerShareGuest bridge forwards cross-region
+  // shutdown notices via `onProviderSharePeerRestart`, and keeps the peer's restart grace
+  // intact when local/cross-region directory REST polling fails temporarily (`listUnavailable`).
+  it('bridges cross-region shutdown through providerShareGuest and retains restart grace across transient REST failure', async () => {
+    state.responses.set('/session', {
+      credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share],
+    });
+    const tracker = createPeerRestartNoticeTracker({ now: () => 0 });
+    const lastObserved = new Map<string, boolean>();
+    const offRestart = onProviderSharePeerRestart((event) => {
+      if (event.type === 'restarting') tracker.noteRestarting(event.peer);
+      else if (event.type === 'recovered') tracker.noteRecovered(event.peer);
+      else if (event.type === 'terminally-closed') tracker.noteTerminallyClosed(event.peer);
+    });
+    const offChanged = onProviderShareReceivedChanged(() => {
+      reconcileReceivedShareRestartState(
+        tracker,
+        lastObserved,
+        getReceivedShares(),
+        getReceivedShares({ retainUnavailable: true }),
+        getConfirmedReceivedShareIds(),
+      );
+    });
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+      await refreshReceivedShares('initial');
+      await refreshProviderShareCrossRegion('global');
+      const peer = providerShareHostPeer('share-x', 'exec-cross-m');
+      await crossRegionInvoke(peer, 'maker:remote-agent:v1', [{ op: 'caps' }], 5_000);
+
+      // Cross-region executor sends shutdown frame -> tracked via real guest bridge.
+      state.clients[0]!.onFrame!({ kind: 'link-close', src: peer, payload: { reason: 'shutdown' } } as unknown as Envelope);
+      expect(tracker.isRestarting(peer)).toBe(true);
+      expect(tracker.wasRecentlyRestarted(peer)).toBe(true);
+
+      // Transient REST failure masks `getReceivedShares()`, but retained view keeps share-x active:
+      // reconciliation must NOT invoke noteTerminallyClosed or wipe peer's restart grace.
+      state.localReceivedError = true;
+      state.responses.set('/session', Object.assign(new Error('unavailable'), { statusCode: 503 }));
+      await refreshReceivedShares('transient-failure');
+      await refreshProviderShareCrossRegion('global');
+      expect(getReceivedShares()).toEqual([]);
+      expect(getReceivedShares({ retainUnavailable: true }).some(s => s.shareId === 'share-x')).toBe(true);
+      expect(tracker.isRestarting(peer)).toBe(true);
+      expect(tracker.wasRecentlyRestarted(peer)).toBe(true);
+    } finally {
+      offRestart();
+      offChanged();
     }
   });
 

@@ -227,8 +227,13 @@ beforeEach(() => {
   });
 });
 
-function openSourceMenu() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }), { key: 'ArrowDown' });
+// Every source is a flat choice; its accessible name is the label followed by the count.
+function sourceChoice(name: RegExp) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' })).getByRole('radio', { name });
+}
+function selectedSource() {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' }))
+    .getAllByRole('radio').find(radio => radio.getAttribute('aria-checked') === 'true')?.textContent;
 }
 
 function openPluginSearch() {
@@ -518,13 +523,11 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   const reads = query.mock.calls.length;
   fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   expect(screen.getByRole('button', { name: detail.name })).toBeTruthy();
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/1$/);
-  const community = screen.getByRole('option', { name: /publisherKind.community/ });
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/1$/);
+  const community = sourceChoice(/publisherKind.community/);
   expect(community.textContent).toMatch(/0$/);
   fireEvent.click(community);
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria.*publisherKind\.community 0$/ }).textContent)
-    .toBe('settings.ghosts.market.publisherKind.community0');
+  expect(selectedSource()).toBe('settings.ghosts.market.publisherKind.community0');
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(query).toHaveBeenCalledTimes(reads);
 });
@@ -537,8 +540,7 @@ it('reopens the installed list with a clean view while retaining catalog data af
   await screen.findByRole('button', { name: detail.name });
   const search = openPluginSearch();
   fireEvent.change(search, { target: { value: 'Navigation' } });
-  openSourceMenu();
-  fireEvent.click(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }));
+  fireEvent.click(sourceChoice(/^settings\.ghosts\.market\.publisherKind\.official\d*$/));
   await screen.findByRole('button', { name: detail.name });
   fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: 640 } });
   const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
@@ -645,19 +647,15 @@ it.each(['official', 'community'])('starts search across all plugins after brows
   render(page('/plugins'));
   fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   await screen.findByRole('button', { name: detail.name });
-  openSourceMenu();
-  fireEvent.click(screen.getByRole('option', { name: new RegExp(`publisherKind\\.${source}`) }));
+  fireEvent.click(sourceChoice(new RegExp(`publisherKind\\.${source}`)));
   let input = openPluginSearch();
   fireEvent.change(input, { target: { value: 'Navigation' } });
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
-    .toContain('settings.ghosts.page.filterAll');
+  expect(selectedSource()).toContain('settings.ghosts.page.filterAll');
   await screen.findByRole('button', { name: detail.name });
   await screen.findByRole('button', { name: community.name });
-  openSourceMenu();
-  fireEvent.click(screen.getByRole('option', { name: /publisherKind\.official/ }));
+  fireEvent.click(sourceChoice(/publisherKind\.official/));
   fireEvent.change(input, { target: { value: 'Navigation ' } });
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
-    .toContain('settings.ghosts.market.publisherKind.official');
+  expect(selectedSource()).toContain('settings.ghosts.market.publisherKind.official');
   expect(screen.queryByRole('button', { name: community.name })).toBeNull();
   // Review regression: author management unmounts the catalog while its query
   // remains; returning must retain the chosen source as well as the query.
@@ -666,8 +664,7 @@ it.each(['official', 'community'])('starts search across all plugins after brows
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.title' }));
   input = screen.getByRole('textbox', { name: 'settings.ghosts.page.search' });
   expect((input as HTMLInputElement).value).toBe('Navigation ');
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
-    .toContain('settings.ghosts.market.publisherKind.official');
+  expect(selectedSource()).toContain('settings.ghosts.market.publisherKind.official');
   expect(screen.queryByRole('button', { name: community.name })).toBeNull();
   fireEvent.change(input, { target: { value: '' } });
   fireEvent.change(input, { target: { value: 'Navigation' } });
@@ -2600,9 +2597,12 @@ describe('plugin use details and independent author management', () => {
     let finishPreview!: (value: ContributionTransferView['prepared']) => void;
     api.prepare.mockImplementation(() => new Promise<ContributionTransferView['prepared']>(resolve => { finishPreview = resolve; }));
     Object.assign(window.electronAPI, { pluginContributions: { ...api, discard: vi.fn().mockResolvedValue(undefined) } });
+    if (membershipKind === 'org') Object.assign(window.electronAPI, { pluginAuthor: { listPlugins: vi.fn().mockResolvedValue({ plugins: [], nextCursor: null }) } });
     render(page(`/plugins?ghost=${installed.instanceKey}`));
     expect(api.prepare).not.toHaveBeenCalled();
     const picker = await openLocalPublishing();
+    // Organization members start on team sharing from the detail; the public update is a manual switch.
+    if (membershipKind === 'org') fireEvent.click(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.public`) }));
     await waitFor(() => expect(api.prepare).toHaveBeenCalledTimes(1));
     expect(within(picker).queryByRole('button', { name: `${prefix}.submitVersion` })).toBeNull();
     expect(api.submit).not.toHaveBeenCalled();
@@ -2619,6 +2619,44 @@ describe('plugin use details and independent author management', () => {
     expect(api.releases).toHaveBeenCalledWith(detail.pluginId, 'older');
     expect(api.submit).not.toHaveBeenCalled();
   });
+  // Product round 2 (#12495): the detail's 「发布插件」 for an organization member starts on team
+  // sharing with this plugin selected, reads the member's team plugins once, and marks a version
+  // already submitted there (approved, returned or cancelled) like the 「发布插件」 page.
+  it.each([
+    { name: 'an unused version', latestRelease: null, usable: true },
+    { name: 'a version already returned', latestRelease: { id: 'r1', version: '2.0.0', reviewStatus: 'rejected' as const }, usable: false },
+  ])('opens the detail publish dialog on team sharing with the plugin selected for $name', async ({ latestRelease, usable }) => {
+    auth.mode = 'cloud';
+    auth.user.membershipKind = 'org';
+    const installed = localAuthorInstallation('2.0.0');
+    window.electronAPI.ghosts.listSync = () => ({ ghosts: [installed] });
+    const api = authorApi();
+    const listPlugins = vi.fn().mockResolvedValue({ nextCursor: null, plugins: [
+      { id: 'team-1', ghostId: detail.ghostId, name: 'Local Author Plugin', myRole: 'creator', status: 'disabled',
+        currentRelease: null, latestRelease, pendingRelease: null },
+    ] });
+    Object.assign(window.electronAPI, { pluginContributions: api, pluginAuthor: { listPlugins } });
+    render(page(`/plugins?ghost=${installed.instanceKey}`));
+    expect(listPlugins).not.toHaveBeenCalled();
+    const picker = await openLocalPublishing();
+    expect(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.team`) }).getAttribute('aria-checked')).toBe('true');
+    const row = within(picker).getByRole('button', { name: `Local Author Plugin · 2.0.0 · ${installed.instanceKey}` });
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(1));
+    const next = within(picker).getByRole('button', { name: `${prefix}.next` });
+    if (usable) {
+      await waitFor(() => expect(row.getAttribute('aria-pressed')).toBe('true'));
+      expect(next).toHaveProperty('disabled', false);
+    } else {
+      expect(await within(row).findByText(`${prefix}.errors.VERSION_ALREADY_SUBMITTED`)).toBeTruthy();
+      expect(row).toHaveProperty('disabled', true);
+      expect(next).toHaveProperty('disabled', true);
+    }
+    // Team sharing reads nothing from the public market until the member switches to it.
+    expect(api.list).not.toHaveBeenCalled();
+    expect(api.prepare).not.toHaveBeenCalled();
+    expect(listPlugins).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, { kind: 'unavailable' }, { kind: 'public-market', pluginId: detail.pluginId }] satisfies InstalledGhost['publishingSource'][])(
     'does not expose publishing or prepare ordinary/unknown downloads (%j)', async publishingSource => {
       auth.mode = 'cloud';
@@ -2751,9 +2789,8 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
   await screen.findByRole('button', { name: detail.name });
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }).getAttribute('data-state')).toBe('checked');
-  const option = screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.community' });
+  expect(sourceChoice(/publisherKind\.official/).getAttribute('aria-checked')).toBe('true');
+  const option = sourceChoice(/publisherKind\.community/);
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
   root.scrollTop = 50;

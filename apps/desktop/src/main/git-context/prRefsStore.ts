@@ -10,16 +10,20 @@
  */
 
 import { createId } from '@paralleldrive/cuid2';
-import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, like, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 
 import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
 import type { DbClient } from '../localDb/client/DbClient';
+import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility';
 import { messages, migrationMeta, sessionPrRefs, sessions } from '../localDb/schema';
 import { messageToCamel } from '../localDb/mapper';
+import { listProvisionalSessionIds } from '../localDb/provisionalSessions';
+import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
 import { createLogger } from '../logger.js';
 import { extractPrRefs, messageContentToText, type PrRef } from './prRefExtractor.js';
-import { prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
+import { parseGithubPr, parseGithubReadArgs, prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
+import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
 import { throwIpcError } from '../utils/ipcValidate';
 
 const log = createLogger('git-context/pr-refs');
@@ -398,6 +402,46 @@ export async function listAllPrRefs(): Promise<SessionPrRef[]> {
   return rows.map(rowToSessionPrRef);
 }
 
+/** Look up the normalized PR on the owner database before applying the page limit. */
+export async function listGithubPrSessions(input: unknown, sourceDevice: string, remote: boolean) {
+  const args = parseGithubReadArgs(input);
+  const pr = parseGithubPr(args.pr);
+  const limit = args.limit ?? 50;
+  const dbClient = getDbClient();
+  const drafts = remote ? listProvisionalSessionIds() : [];
+  const rows = await dbClient.drizzle.select({
+    sessionId: sessionPrRefs.sessionId, title: sessions.title, status: sessions.status,
+  }).from(sessionPrRefs).innerJoin(sessions, eq(sessions.id, sessionPrRefs.sessionId)).where(and(
+    eq(sessionPrRefs.provider, 'github'),
+    eq(sessionPrRefs.host, 'github.com'),
+    eq(sessionPrRefs.owner, pr.owner),
+    eq(sessionPrRefs.repo, pr.repo),
+    eq(sessionPrRefs.prNumber, pr.prNumber),
+    eq(sessionPrRefs.associationSource, 'explicit'),
+    isNull(sessionPrRefs.removedAt),
+    ordinaryTaskListFilter(),
+    ne(sessions.status, 'deleted'),
+    remote ? sql.raw(remoteVisibleSessionSql('sessions')) : undefined,
+    drafts.length ? sql`${sessions.id} not in (select value from json_each(${JSON.stringify(drafts)}))` : undefined,
+    args.after ? gt(sessionPrRefs.sessionId, args.after) : undefined,
+  )).orderBy(asc(sessionPrRefs.sessionId)).limit(limit + 1);
+  if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+  const page = rows.slice(0, limit);
+  const hasMore = rows.length > limit;
+  return {
+    ok: true,
+    source_device: sourceDevice,
+    sessions: page.map(row => ({
+      session_id: remote ? `${sourceDevice}::${row.sessionId}` : row.sessionId,
+      title: row.title ?? '',
+      status: row.status,
+      sessionUrl: buildTaskDeepLink(row.sessionId, sourceDevice),
+    })),
+    has_more: hasMore,
+    next_cursor: hasMore ? page.at(-1)!.sessionId : null,
+  };
+}
+
 /** 列出任务可见的 PR 引用，固定与手动优先顺序在前。 */
 export async function listPrRefs(sessionId: string): Promise<SessionPrRef[]> {
   const db = getDbClient().drizzle;
@@ -447,26 +491,31 @@ export async function managePrRefs(
   action: SessionPrRefAction | { action: 'list' },
   verifyPr: (ref: PrRef) => Promise<void>,
   origin = 'ui',
+  assertCurrent?: () => void,
 ): Promise<SessionPrRef[]> {
   const dbClient = getDbClient();
+  const assertScope = () => {
+    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertCurrent?.();
+  };
   let verified: PrRef | undefined;
   for (;;) {
     const release = await acquirePrWrite(dbClient, sessionId);
     let result: SessionPrRef[] | { verify: PrRef };
     try {
-      if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+      assertScope();
       // Re-read every row and validate the action on each pass. A concurrent
       // removal or publication during verification must not be overwritten.
-      result = await managePrRefsWithinWrite(dbClient, sessionId, action, origin, verified);
+      result = await managePrRefsWithinWrite(dbClient, sessionId, action, origin, verified, assertScope);
     } finally {
       release();
     }
     if (Array.isArray(result)) return result;
     // GitHub can take seconds. The shared PR lock must stay available to
     // message reconciliation running inside the global persistence FIFO.
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     await verifyPr(result.verify);
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     verified = result.verify;
   }
 }
@@ -478,6 +527,7 @@ async function managePrRefsWithinWrite(
   action: SessionPrRefAction | { action: 'list' },
   origin: string,
   verified: PrRef | undefined,
+  assertScope: () => void,
 ): Promise<SessionPrRef[] | { verify: PrRef }> {
   const isVerified = (ref: PrRef) =>
     verified !== undefined && prStatusKey(verified) === prStatusKey(ref);
@@ -524,7 +574,7 @@ async function managePrRefsWithinWrite(
       throwIpcError('ALREADY_EXISTS', 'Restore the removed PR first');
     if (!existing || existing.associationSource === 'legacy' || !existing.manuallyAdded) {
       if (!isVerified(ref)) return { verify: ref };
-      if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+      assertScope();
       const now = Date.now();
       if (existing) {
         await db
@@ -563,7 +613,7 @@ async function managePrRefsWithinWrite(
     ) {
       throwIpcError('INVALID_PARAMS', 'Reorder requires every active PR in one pin group');
     }
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     // One statement is atomic for both local SQLite and the async DB client.
     await db
       .update(sessionPrRefs)
@@ -594,7 +644,8 @@ async function managePrRefsWithinWrite(
       return { verify: row };
     const patch =
       action.action === 'remove'
-        ? { removedAt: row.removedAt ?? Date.now(), pinned: false }
+        ? { removedAt: row.removedAt ?? Date.now(), pinned: false,
+            ...(row.removedAt === null && origin.startsWith('plugin:') ? { associationOrigin: origin } : {}) }
         : action.action === 'restore'
           ? {
               removedAt: null,
@@ -608,7 +659,7 @@ async function managePrRefsWithinWrite(
               associationSource: 'explicit',
               associationOrigin: origin,
             };
-    if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+    assertScope();
     await db.update(sessionPrRefs).set(patch).where(eq(sessionPrRefs.id, row.id));
   }
   const result = await db
@@ -620,7 +671,7 @@ async function managePrRefsWithinWrite(
       desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     );
-  if (getDbClient() !== dbClient) throwIpcError('PERMISSION_DENIED', 'Account changed');
+  assertScope();
   if (action.action !== 'list') onRefsChanged?.(sessionId);
   return result.map(rowToSessionPrRef);
 }

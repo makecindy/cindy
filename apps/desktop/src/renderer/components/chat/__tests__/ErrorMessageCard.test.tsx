@@ -196,6 +196,12 @@ describe('ErrorMessageCard', () => {
       'acp-auth-required',
       'chat.subscriptionAccountError.verificationRequired',
     ],
+    // Google #3501: the account lacks a license; a bare "sign in again" hid the admin / account choice.
+    [
+      'The Google account has no valid license for this product.',
+      'acp-auth-required',
+      'chat.subscriptionAccountError.licenseRequired',
+    ],
   ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {
     render(createElement(ErrorMessageCard, { message: raw, reason }));
     expect(screen.getByText(expectedKey)).toBeTruthy();
@@ -240,5 +246,19 @@ describe('output-limit guidance', () => {
     render(createElement(ErrorMessageCard, { message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens } }));
     const expected = reasoningTokens === 131064 ? 'logic.errors.outputLimitReasoning' : 'logic.errors.outputLimit';
     expect(screen.getByText(`logic.errors.outputLimitUsage ${expected}`)).toBeTruthy();
+  });
+});
+
+// Unit: the reason mapping is also what keeps a bridge closure from being
+// re-attributed to another cause. The upstream-status heuristic only applies
+// when no reason copy exists, so removing the mapping flips this case to the
+// upstream-status copy. Smallest failing input: a persisted row that carries
+// the bridge reason together with a message the status heuristic recognises.
+describe('bridge closure reason is not re-attributed', () => {
+  it('keeps the reason copy instead of the upstream-status copy', () => {
+    const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend. 550 status code (no body)';
+    render(createElement(ErrorMessageCard, { message: raw, reason: 'bridge_stream_closed' }));
+    expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByText(/chat\.errorBanner\.upstreamStatusError/)).toBeNull();
   });
 });

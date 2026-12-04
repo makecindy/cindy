@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   providerCatalogForPi,
   providerModelRecord,
+  providerModelsForRoute,
 } from "../providerModelCatalog.js";
 import { buildUserProvider } from "../user-provider.js";
 import { BUNDLED_CATALOG } from '../builtin.js';
@@ -49,8 +50,30 @@ describe("standard provider catalog", () => {
     const first = mergeDiscoveredRuntimeModels([], discover({ supported_endpoints: ['/responses'] }));
     const sparse = mergeDiscoveredRuntimeModels(first, discover({}));
     expect(sparse[0].discoveredMetadata?.nativeApi).toBe('openai-responses');
-    const updated = mergeDiscoveredRuntimeModels(sparse, discover({ supported_endpoints: [] }));
-    expect(updated[0].discoveredMetadata?.nativeApi).toBeNull();
+    const updated = mergeDiscoveredRuntimeModels(sparse, discover({ supported_endpoints: ['/chat/completions'] }));
+    expect(updated[0].discoveredMetadata?.nativeApi).toBe('openai-completions');
+    const withdrawn = mergeDiscoveredRuntimeModels(updated, discover({ supported_endpoints: [] }));
+    expect(withdrawn[0].discoveredMetadata?.nativeApi).toBeNull();
+  });
+
+  // #14313, unit: direct account addresses must retain both destination and exact model metadata.
+  it.each([
+    ['business', ''], ['enterprise', ''], ['business', '/v1'], ['enterprise', '/v1/'], ['individual', '/v1'],
+    ['', ''], ['', '/v1'], ['BUSINESS', ''], ['Enterprise', ':443/v1/'],
+  ])('keeps Carbon on the configured %s account at %s', (account, path) => {
+    const root = account ? `https://api.${account}.githubcopilot.com` : 'https://api.githubcopilot.com';
+    const upstream = root + path;
+    expect(providerModelRecord('gemini-4-carbon', upstream, 'openai-chat')).toMatchObject({
+      upstream, execution: { pi: { headers: { 'Copilot-Integration-Id': 'vscode-chat' },
+        compat: { supportsReasoningEffort: true } } },
+    });
+    expect(providerModelRecord('gemini-4-carbon', root + '.example.org' + path)).toBeUndefined();
+    const chatModels = providerModelsForRoute(upstream, 'openai-chat');
+    expect(chatModels.filter(row => row.id === 'gemini-4-carbon')).toEqual([
+      providerModelRecord('gemini-4-carbon', upstream, 'openai-chat'),
+    ]);
+    expect(chatModels.every(row => row.execution.pi.api === 'openai-completions')).toBe(true);
+    expect(providerModelsForRoute(root + '.example.org' + path)).toEqual([]);
   });
 
   // #10269, unit: discovery supplies only Carbon's ID on a Messages connection.

@@ -1,5 +1,7 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
+import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -7,6 +9,7 @@ import {
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
   localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
   parseAgentErrorCode,
   isRemoteCompactEncryptedContentError,
 } from '@cindy/maker-shared/error-redaction';
@@ -21,6 +24,15 @@ import {
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
 } from './chatErrorExplain';
+
+function unavailableModelGroupGuidance(message: string): string | null {
+  return localizeUnavailableModelGroup(message, (key, options) => i18n.t(`models.${key}`, options));
+}
+
+function isRequestContextOverflow(message: string, reason: unknown): boolean {
+  return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
+    && !isRemoteCompactEncryptedContentError(message, reason);
+}
 
 /**
  * 临时的供应商故障(繁忙、回复中途中断、上游 5xx、网络不可达):用户关掉尾部提示后，历史错误卡
@@ -57,6 +69,7 @@ export function describeNonRetryableAgentError(text: string, reason?: unknown): 
   if (authGuidance) return authGuidance;
   if (/thread not found/i.test(text)) return i18n.t('session.tail.codexThreadLost');
   if (isRemoteCompactEncryptedContentError(text, reason)) return null;
+  if (isRequestContextOverflow(text, reason)) return i18n.t('session.tail.contextOverflow');
   if (/invalid_encrypted_content/i.test(text)) return i18n.t('session.tail.encryptedContentInvalid');
   return null;
 }
@@ -136,9 +149,14 @@ export function localizeAgentError(
   }
   if (parseGeminiInputRateLimit(message) !== null) return i18n.t(reason === 'gemini-input-retry-exhausted'
     ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
+  const routeGuidance = unavailableModelGroupGuidance(message);
+  if (routeGuidance) return routeGuidance;
   const subscriptionGuidance = localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
+  if (isRequestContextOverflow(message, reason)) {
+    return i18n.t('session.tail.contextOverflow');
+  }
   if (reason === 'user_model_access_denied') {
     return provider
       ? i18n.t('session.tail.modelAccessDeniedWithProvider', { provider })
@@ -150,6 +168,7 @@ export function localizeAgentError(
       : i18n.t('session.tail.usageLimitReached');
   }
   if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
+  if (isAcpAccountLicenseRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.licenseRequired');
   if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
   if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
     if (retry) {
@@ -261,6 +280,7 @@ export function remoteActionErrorI18nKey(message: string): string | null {
 }
 
 export function localizeUnclassifiedAgentError(message: string, sessionSource?: unknown): string {
-  return localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)
+  return unavailableModelGroupGuidance(message)
+    ?? localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)
     ?? i18n.t(unclassifiedAgentErrorI18nKey(message, sessionSource));
 }

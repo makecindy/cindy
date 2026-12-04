@@ -11,6 +11,9 @@ export default {
     },
   },
   cases: {
+    'worktree-roundtrip': {
+      about: 'A dismissed worktree group stays hidden after switching to the list and back',
+    },
     structure: {
       about: 'Switch modes and filter automation tasks from the inbox menu',
       // Leave room next to the sidebar for its cascading desktop menus.
@@ -34,7 +37,7 @@ export default {
       about: 'Offline remote computer tasks support queueing Done, Snooze, pending-sync labels, and offline Undo',
     },
     cleared: {
-      about: 'Done on the last pending task fires confetti once and shows an encouraging cleared state',
+      about: 'Done on the last pending task shows an encouraging cleared state without confetti',
     },
     'health-single': {
       about: 'Single environment health alert renders compact one-click fix card at top of Inbox',
@@ -47,10 +50,25 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'worktree-roundtrip') {
+      const toggle = page.locator('[data-task-list-mode-toggle]');
+      const strip = page.getByTestId('inbox-environment-health');
+      await toggle.click();
+      await strip.waitFor();
+      await ui.capture('paused');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.dismiss') }).click();
+      await strip.waitFor({ state: 'detached' });
+      await toggle.click();
+      await page.locator('[data-project-header]').first().waitFor();
+      await toggle.click();
+      await page.locator('[data-task-inbox-section="inbox"]').waitFor();
+      await ui.capture('returned-to-inbox');
+      assert.equal(await strip.count(), 0);
+      return;
+    }
     if (ui.case === 'cleared') {
       await page.evaluate(() => {
         window.__confettiSeen = false;
-        // Read the records: under reduced motion the canvas mounts and unmounts at once.
         new MutationObserver((records) => {
           for (const record of records) {
             for (const node of record.addedNodes) {
@@ -63,8 +81,7 @@ export default {
       await ready.hover();
       await ready.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.complete'), exact: true }).click();
       await page.locator('[data-inbox-cleared]').waitFor();
-      await page.waitForFunction(() => window.__confettiSeen === true);
-      await page.locator('[data-confetti-burst]').waitFor({ state: 'detached', timeout: 10_000 });
+      assert.equal(await page.evaluate(() => window.__confettiSeen), false);
       const mood = await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared');
       const pendingHeader = page.locator('[data-task-inbox-section="inbox"] > button');
       await pendingHeader.click();
@@ -72,6 +89,7 @@ export default {
       await pendingHeader.click();
       await page.locator('[data-inbox-cleared]').waitFor();
       assert.equal(await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared'), mood);
+      assert.equal(await page.evaluate(() => window.__confettiSeen), false);
       await page.mouse.move(1, 639);
       await ui.capture('cleared');
       return;

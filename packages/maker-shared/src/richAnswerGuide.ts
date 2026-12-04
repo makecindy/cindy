@@ -1,8 +1,52 @@
 /** When components help (full protocol). The resident prompt states the same cases in one sentence. */
 const WHEN_TO_USE = `Default to plain text or Markdown for ordinary conversation, explanations, progress updates and concise results. Use cindy-ui when charts, interaction, media presentation or structured layout materially improve understanding — typically reports, dashboards, budgets and other figures to compare, trends, the status of several items, and anything the user fills in, picks or submits — or when the user explicitly requests components. Do not wrap plain prose in text or markdown components just for decoration. Keep surrounding prose in Markdown and use components only for the parts that benefit. Follow the user's requested format.`;
 
-/** Complete component protocol; returned only by the on-demand rich-answers capability. */
-const CORE_RICH_ANSWER_GUIDE = `${WHEN_TO_USE}
+/**
+ * Component syntax & interactive reference first so partial/sliced reads of the on-demand
+ * rich-answers capability still expose button/form/input/select/expression syntax immediately.
+ */
+const COMPONENT_SYNTAX_GUIDE = `Components and props (no arbitrary HTML, CSS or scripts):
+- button/form: label, and one of set:{stateKey:expression} for local UI changes, send:expression for a user message, or call (see plugin data below). send resolves to a nonempty string (up to 16000 characters), using the same scalar/ref/op expressions as values. The host displays this exact text beside the button; only an explicit click submits it as a visible user message in the current conversation through normal sending/queueing and permissions. Input/selection changes never send or call. Use readable sentences with the selected values, and a clear action label. Layout, wording and controls are yours to compose; no fixed templates. Local set buttons keep their existing behavior. No navigation, recipients or scripts can be specified. Sending is unavailable on read-only surfaces. A failed submission keeps entered values; an accepted submission cannot be repeated unchanged on that device.
+- range: label, bind?, min,max,step,default,suffix?. input: label,bind?,default,placeholder,type? (text|number|date|textarea). check: label,bind?,default boolean. select: label,bind?,default,options:[{label,value}].
+- details: label,default boolean,children. tabs: children are containers with label; default is selected child id.
+- text/heading: text; markdown: text supports lists/tables/links.
+- icon: name (mail, calendar, folder, chart, check, info, clock, location, coffee, image, users, star), label, text?. size?, strokeWidth?.
+- stack/group: vertical children. row/grid: columns?, mobileColumns?, weights? (relative column widths); layout:"aside" for side-by-side content.
+- divider.
+- image/video/audio: src (existing managed reference, URL or task file), alt, caption. Reuse actual media; never invent asset URLs or embed base64 data. Video src accepts a playable media file URL or a YouTube watch/share/shorts URL (the host uses the site player). Other website pages are links, not video files; link to those pages instead of treating them as media bytes.
+- code: text, language. math: text (LaTeX). diagram: text (Mermaid; svg and composed components can also express diagrams).
+- stat: label, value, prefix?, suffix?.
+- chart: label, variant:"bar"|"line", data:[{label,value}], color? (role), colors? (bar roles), height?, yMin?, yMax?, includeZero?, ticks?, decimals?, showValues?, showLabels?, showPoints?, pointRadius?, strokeWidth?, showGrid?, left?, right?, top?, bottom?. Line domains fit the data unless specified. Chart options are optional; use svg for other chart types or custom composition.
+- svg: label/alt, viewBox:[x,y,width,height], shapes:[{type,...attributes}]. Shape types: path, rect, circle, ellipse, line, polyline, polygon, text. Attributes: x,y,x1,y1,x2,y2,width,height,rx,ry,cx,cy,r,d,points,fill and stroke (a color role or "none"),strokeWidth,strokeDasharray,strokeLinecap,strokeLinejoin,opacity,fillOpacity,strokeOpacity,fontSize,fontWeight,letterSpacing,textAnchor,transform. text shapes use text. Coordinates and paths are model-designed; the viewBox scales to the available width. No script, events, HTML, external references or URL paints.
+
+bind defaults to node id. User values persist locally per account/device/message and take precedence over later model defaults. They are not automatically sent to the model or synchronized across viewing devices. Only values explicitly included in a send expression are submitted when the user clicks its button. Do not ask for credentials in these controls.
+value and chart data may use a scalar, {ref:"stateKeyOrComputedNodeId"}, or {op,args:[...]}. Supported op: add,sub,mul,div,min,max,lt,gt,eq,if,concat. References can target input bindings or computed stat/text node ids, including nodes declared later. Never create circular references. Missing or invalid references are unavailable, not zero. No JavaScript evaluation.
+Each expression accepts at most 32 entries in its args array. Literal strings, references, and nested expressions each count as one entry. For a longer concat, split the entries across smaller nested concat expressions and concatenate their results.
+
+For example, a button with props {"label":"Plan my trip","send":{"op":"concat","args":["Plan a ",{"ref":"days"},"-day trip to ",{"ref":"destination"}]}} sends the displayed sentence after the user clicks. Define days and destination controls first. Do not request passwords, tokens or other credentials in these controls.
+
+Component syntax example, not a prescribed answer layout. When using components, include BOTH fence lines shown below, with one JSON object per line; do not copy only the JSON:
+\`\`\`cindy-ui
+{"version":1,"seq":1,"op":"create","id":"months","kind":"range","props":{"label":"Months","min":1,"max":24,"default":6}}
+{"seq":2,"op":"create","id":"cost","kind":"stat","props":{"label":"Total","prefix":"¥","value":{"op":"mul","args":[{"ref":"months"},20]}}}
+{"seq":3,"op":"patch","id":"cost","props":{"value":{"op":"mul","args":[{"ref":"months"},18]}}}
+\`\`\``;
+
+/** Fence, operations, styling, diagrams and cross-device guidelines. */
+const CORE_GUIDELINES = `To use components, place newline-delimited JSON operations inside a cindy-ui fenced block. The opening fence must be a line containing \`\`\`cindy-ui, and the closing fence must be a line containing \`\`\`. Bare JSON or a generic json code block will display as text, not components. Each complete JSON line is rendered immediately; do not wait for a whole document. Only when showing the protocol as source code, nest the block inside a longer outer Markdown fence; omit that outer fence when delivering rendered components.
+
+Each block starts seq=1 and increments by one. Its first operation has version:1. Node id: 1–80 letters/digits/underscore/hyphen, stable across edits. Operations:
+- create: {seq,version:1,op:"create",id,kind,parent?,index?,props?}. Omit parent for root. Create containers before children.
+- append: {seq,op:"append",id,text} appends text to text/markdown/heading/code/math/diagram.
+- patch: {seq,op:"patch",id,props} changes only supplied properties. Use this for local revisions; do not repeat whole blocks.
+- move: {seq,op:"move",id,parent:"root"|containerId,index?}.
+- remove: {seq,op:"remove",id} removes the subtree.
+
+Every node accepts props.style (style beside props is also accepted) with optional color (a role), opacity, width/maxWidth/minWidth/height/minHeight/maxHeight, padding/paddingTop/paddingRight/paddingBottom/paddingLeft, marginTop/marginBottom, gap, borderRadius/borderWidth/borderStyle (borders are 1 px in Cindy's border color), fontSize/fontWeight/fontFamily/fontStyle/lineHeight/letterSpacing/textAlign/textDecorationLine, flexGrow/flexShrink, alignItems/justifyContent/flexDirection/flexWrap. Lengths are numbers in display pixels; dimensions also accept percentages. lineHeight up to 4 is a font-size multiplier; larger values are pixels. Model-specified styles override host defaults within these limits. Custom visualizations and icons can use svg primitives instead of the preset chart/icon. SVG is structured data, not a markup string.
+
+Keep blocks under 128 KB, with no more than 2048 nodes and depth 32. Finish each line before starting the next. Media loads via the existing host path. Interrupted output keeps committed nodes; incomplete lines wait for completion. Unknown or malformed operations show a local readable fallback, never execute code. New Cindy clients render components; older clients may show the fenced source. Use Markdown when the receiving channel does not support components.
+
+${WHEN_TO_USE}
 
 When components are useful, write them directly in progress messages or final answers, alongside Markdown. Choose content and layout freely; no HTML file, tool call or extra model call is needed.
 
@@ -14,46 +58,7 @@ For complex diagrams, preserve the decisions, branches, joins and loops. Organiz
 
 Every answer must work across devices and modes. The same stored answer is shown in a desktop message column (about 560–900 px wide) and on phones (about 320–430 px wide), and is often generated on one device and read later on another. It is shown in light and dark mode, and the user can switch modes at any time after generation. A [客户端说明] note on the message says the user is reading on a phone or another computer right now, a [渠道说明] note names an IM channel, and no note means this computer. Design first for where the user is now, and keep the answer working at the other widths and in both modes, since it may be read again elsewhere.
 - Layout: keep the answer readable at 320 px without horizontal scrolling. Prefer unset or percentage widths; use fixed pixel sizes only for small elements. Below 600 px, rows and grids become one column unless mobileColumns sets more. To make an answer responsive like a web page, read {ref:"$width"}: the width in px the answer has right now, updated live as the window, split view, rotation or a folded screen changes. Layout props (columns, mobileColumns, weights, direction, layout, variant, height, hidden) and style values may be expressions of it, and hidden:true leaves a node out — for example more columns when wide, or a row of tabs or buttons when wide and a select when narrow. Without $width the default layout applies; older Cindy versions ignore hidden and show every version. Cindy keeps nodes within the available width, so oversized fixed widths shrink rather than overflow.
-- Color: answers have no backgrounds or custom color values; Cindy draws every color from its theme, so both modes follow automatically. Where color carries meaning, name a role: "primary", "secondary" or "tertiary" for text emphasis, and "success", "warning" or "danger" only for results, cautions and problems. Other color values are ignored. When asked for a colorful or themed look, build it from layout, typography, icons and spacing instead of colors.
-
-To use components, place newline-delimited JSON operations inside a cindy-ui fenced block. The opening fence must be a line containing \`\`\`cindy-ui, and the closing fence must be a line containing \`\`\`. Bare JSON or a generic json code block will display as text, not components. Each complete JSON line is rendered immediately; do not wait for a whole document. Only when showing the protocol as source code, nest the block inside a longer outer Markdown fence; omit that outer fence when delivering rendered components.
-
-Each block starts seq=1 and increments by one. Its first operation has version:1. Node id: 1–80 letters/digits/underscore/hyphen, stable across edits. Operations:
-- create: {seq,version:1,op:"create",id,kind,parent?,index?,props?}. Omit parent for root. Create containers before children.
-- append: {seq,op:"append",id,text} appends text to text/markdown/heading/code/math/diagram.
-- patch: {seq,op:"patch",id,props} changes only supplied properties. Use this for local revisions; do not repeat whole blocks.
-- move: {seq,op:"move",id,parent:"root"|containerId,index?}.
-- remove: {seq,op:"remove",id} removes the subtree.
-
-Components and props (no arbitrary HTML, CSS or scripts):
-- text/heading: text; markdown: text supports lists/tables/links.
-- icon: name (mail, calendar, folder, chart, check, info, clock, location, coffee, image, users, star), label, text?. size?, strokeWidth?.
-- stack/group: vertical children. row/grid: columns?, mobileColumns?, weights? (relative column widths); layout:"aside" for side-by-side content.
-- divider.
-- image/video/audio: src (existing managed reference, URL or task file), alt, caption. Reuse actual media; never invent asset URLs or embed base64 data. Video src accepts a playable media file URL or a YouTube watch/share/shorts URL (the host uses the site player). Other website pages are links, not video files; link to those pages instead of treating them as media bytes.
-- code: text, language. math: text (LaTeX). diagram: text (Mermaid; svg and composed components can also express diagrams).
-- stat: label, value, prefix?, suffix?.
-- chart: label, variant:"bar"|"line", data:[{label,value}], color? (role), colors? (bar roles), height?, yMin?, yMax?, includeZero?, ticks?, decimals?, showValues?, showLabels?, showPoints?, pointRadius?, strokeWidth?, showGrid?, left?, right?, top?, bottom?. Line domains fit the data unless specified. Chart options are optional; use svg for other chart types or custom composition.
-- svg: label/alt, viewBox:[x,y,width,height], shapes:[{type,...attributes}]. Shape types: path, rect, circle, ellipse, line, polyline, polygon, text. Attributes: x,y,x1,y1,x2,y2,width,height,rx,ry,cx,cy,r,d,points,fill and stroke (a color role or "none"),strokeWidth,strokeDasharray,strokeLinecap,strokeLinejoin,opacity,fillOpacity,strokeOpacity,fontSize,fontWeight,letterSpacing,textAnchor,transform. text shapes use text. Coordinates and paths are model-designed; the viewBox scales to the available width. No script, events, HTML, external references or URL paints.
-- range: label, bind?, min,max,step,default,suffix?. input: label,bind?,default,placeholder,type? (text|number|date|textarea). check: label,bind?,default boolean. select: label,bind?,default,options:[{label,value}].
-- details: label,default boolean,children. tabs: children are containers with label; default is selected child id.
-- button/form: label, and one of set:{stateKey:expression} for local UI changes, send:expression for a user message, or call (see plugin data below). send resolves to a nonempty string (up to 16000 characters), using the same scalar/ref/op expressions as values. The host displays this exact text beside the button; only an explicit click submits it as a visible user message in the current conversation through normal sending/queueing and permissions. Input/selection changes never send or call. Use readable sentences with the selected values, and a clear action label. Layout, wording and controls are yours to compose; no fixed templates. Local set buttons keep their existing behavior. No navigation, recipients or scripts can be specified. Sending is unavailable on read-only surfaces. A failed submission keeps entered values; an accepted submission cannot be repeated unchanged on that device.
-
-Every node accepts props.style (style beside props is also accepted) with optional color (a role), opacity, width/maxWidth/minWidth/height/minHeight/maxHeight, padding/paddingTop/paddingRight/paddingBottom/paddingLeft, marginTop/marginBottom, gap, borderRadius/borderWidth/borderStyle (borders are 1 px in Cindy's border color), fontSize/fontWeight/fontFamily/fontStyle/lineHeight/letterSpacing/textAlign/textDecorationLine, flexGrow/flexShrink, alignItems/justifyContent/flexDirection/flexWrap. Lengths are numbers in display pixels; dimensions also accept percentages. lineHeight up to 4 is a font-size multiplier; larger values are pixels. Model-specified styles override host defaults within these limits. Custom visualizations and icons can use svg primitives instead of the preset chart/icon. SVG is structured data, not a markup string.
-
-bind defaults to node id. User values persist locally per account/device/message and take precedence over later model defaults. They are not automatically sent to the model or synchronized across viewing devices. Only values explicitly included in a send expression are submitted when the user clicks its button. Do not ask for credentials in these controls.
-value and chart data may use a scalar, {ref:"stateKeyOrComputedNodeId"}, or {op,args:[...]}. Supported op: add,sub,mul,div,min,max,lt,gt,eq,if,concat. References can target input bindings or computed stat/text node ids, including nodes declared later. Never create circular references. Missing or invalid references are unavailable, not zero. No JavaScript evaluation.
-
-For example, a button with props {"label":"Plan my trip","send":{"op":"concat","args":["Plan a ",{"ref":"days"},"-day trip to ",{"ref":"destination"}]}} sends the displayed sentence after the user clicks. Define days and destination controls first. Do not request passwords, tokens or other credentials in these controls.
-
-Component syntax example, not a prescribed answer layout. When using components, include BOTH fence lines shown below, with one JSON object per line; do not copy only the JSON:
-\`\`\`cindy-ui
-{"version":1,"seq":1,"op":"create","id":"months","kind":"range","props":{"label":"Months","min":1,"max":24,"default":6}}
-{"seq":2,"op":"create","id":"cost","kind":"stat","props":{"label":"Total","prefix":"¥","value":{"op":"mul","args":[{"ref":"months"},20]}}}
-{"seq":3,"op":"patch","id":"cost","props":{"value":{"op":"mul","args":[{"ref":"months"},18]}}}
-\`\`\`
-
-Keep blocks under 128 KB, with no more than 2048 nodes and depth 32. Finish each line before starting the next. Media loads via the existing host path. Interrupted output keeps committed nodes; incomplete lines wait for completion. Unknown or malformed operations show a local readable fallback, never execute code. New Cindy clients render components; older clients may show the fenced source. Use Markdown when the receiving channel does not support components.`;
+- Color: answers have no backgrounds or custom color values; Cindy draws every color from its theme, so both modes follow automatically. Where color carries meaning, name a role: "primary", "secondary" or "tertiary" for text emphasis, and "success", "warning" or "danger" only for results, cautions and problems. Other color values are ignored. When asked for a colorful or themed look, build it from layout, typography, icons and spacing instead of colors.`;
 
 /** Plugin-backed pages. Only in the on-demand protocol, so resident prompts stay small. */
 const PLUGIN_DATA_GUIDE = `Data, lists and actions:
@@ -73,11 +78,11 @@ const PLUGIN_DATA_GUIDE = `Data, lists and actions:
 - button/form call:{plugin,tool,args}: runs a plugin tool that you can call with ghost_call, using the same plugin id and tool name. args is an object whose values are literals, expressions, or literal lists/objects containing expressions. result:"key" stores the returned JSON so other nodes can ref it, e.g. a Search button that refreshes a table or chart, or a Submit button whose result shows the new request. once:true for submissions so the same values cannot be sent twice. Use only one of send, set or call. The host shows progress and errors, runs the tool only on an explicit click under the task's normal permissions, and does not tell you the result. Fetch the current data yourself first and render it as rows, defaults or chart data so the page is useful before any click.`;
 
 /** Full protocol returned by the on-demand rich-answers capability. */
-export const RICH_ANSWER_GUIDE = `${CORE_RICH_ANSWER_GUIDE}
+export const RICH_ANSWER_GUIDE = `${COMPONENT_SYNTAX_GUIDE}
 
 ${PLUGIN_DATA_GUIDE}
 
-Each expression accepts at most 32 entries in its args array. Literal strings, references, and nested expressions each count as one entry. For a longer concat, split the entries across smaller nested concat expressions and concatenate their results.`;
+${CORE_GUIDELINES}`;
 
 const LOOKUP = `{"name":"get_capabilities","args":{"key":"rich-answers"}}`;
 
@@ -98,6 +103,7 @@ Write one complete JSON operation per line inside a fenced block opened with \`\
 Basic kinds and props:
 - text/heading/markdown: {text}; code: {text,language}; math: {text} (LaTeX); diagram: {text} (Mermaid).
 - stack/group: vertical children; row/grid: {columns?,mobileColumns?,weights?}; divider: {}.
+- button: {label,send} submits literal nonempty text (up to 16000 chars) as a user message only on an explicit click; shown beside the button.
 - stat: {label,value,prefix?,suffix?}.
 - chart: {label,variant:"bar"|"line",data:[{label,value}],height?,yMin?,yMax?,includeZero?,decimals?,showValues?}. Values here are numbers. Do not invent data; use supplied or verified values.
 - image/video/audio: {src,alt?,caption?}. Use existing managed media, task paths or URLs; never invent assets or embed base64. Video takes playable files or YouTube URLs; other webpages are links.
@@ -109,7 +115,7 @@ Example syntax, not a fixed layout; include both fences:
 {"version":1,"seq":1,"op":"create","id":"comparison","kind":"chart","props":{"label":"Example values","variant":"bar","data":[{"label":"A","value":10},{"label":"B","value":15}],"showValues":true}}
 \`\`\`
 
-For interactive inputs, calculations, buttons/forms, tables, progress steps, plugin data and actions, SVG, tabs/details or other advanced options, first read the full protocol: ${lookup}; reuse it while in context and do not guess advanced syntax. If lookup fails, basic components still work; say which requested interaction you cannot provide. Components never run scripts; send and plugin actions run only on an explicit user click. Never request credentials.
+For interactive inputs, forms, dynamic send expressions, local set/plugin actions, calculations, tables, progress steps, plugin data, SVG, tabs/details or other advanced options, first read the full protocol: ${lookup}; reuse it while in context and do not guess advanced syntax. If lookup fails, basic components still work; say which requested interaction you cannot provide. Components never run scripts; send and plugin actions run only on an explicit user click. Never request credentials.
 
 Do not wrap the cindy-ui fence in another code block unless showing source.`
 }

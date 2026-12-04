@@ -77,6 +77,8 @@ export function registerCreateTaskWorktreeTool(
     },
     handler: async ({ repo_dir, base_ref }) => {
       const context = deps.getSessionContext();
+      if (!context.sessionId && context.hostCaller?.kind === 'plugin')
+        return errorPayload('UNSUPPORTED_CAPABILITY', 'A task worktree belongs to the calling task; plugins have none.');
       if (!context.sessionId)
         return errorPayload('NO_SESSION_CONTEXT', `No ${BRAND_NAME} task is bound to this call.`);
       if (context.remoteHostId)

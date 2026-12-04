@@ -33,6 +33,7 @@ export default {
   },
   cases: {
     default: { about: 'One route by model and two that combine whole providers' },
+    'quota-history': { about: '#14738: current local OpenAI balance with only a historical remote reading', data: { quotaHistory: true } },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
     'merged-source': { about: 'A route by model takes a model of a combined provider as one source: the map, the source row and the picker', data: { mergedSource: true }, viewport: { width: 1100, height: 860 } },
@@ -41,15 +42,88 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'quota-history') {
+      await page.waitForFunction(() => document.querySelector('[data-model-group-node="route:quota"] [data-model-group-node-left]')?.textContent === '80%');
+      assert.equal(await page.locator('[data-model-group-node^="source:"]').count(), 2);
+      assert.equal(await page.locator('[data-model-group-node^="source:"] [data-model-group-node-left]').allTextContents().then((texts) => texts.includes('20%')), false);
+      await ui.capture('current-quota');
+      return;
+    }
     if (ui.case === 'merged-source-busy') {
       await page.locator('[data-model-group-node="route:code"]').waitFor();
+      await page.waitForFunction(() => document.querySelectorAll('[data-model-group-node^="account:"]').length === 10);
+      const sonnetRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first();
+      const opusRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Opus' }).first();
+      const agyMember = page.locator('[data-model-group-node^="source:provider"]').filter({ hasText: 'Antigravity' }).first();
+      const agyAccount = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'kai@example.com' }).first();
+      // Antigravity only lends Claude Opus, not Claude Sonnet: Sonnet shows 3 sources while Opus shows 4.
+      assert.match(await sonnetRef.locator('[data-model-group-node-detail]').textContent(), /3/);
+      assert.match(await opusRef.locator('[data-model-group-node-detail]').textContent(), /4/);
       await ui.capture('map');
       await page.locator('[data-model-group-node="route:code"]').hover();
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity accounts');
       await ui.capture('hover-route');
       await page.locator('[data-model-group-node="route:auto:anthropic"]').hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), '');
       await ui.capture('hover-merged');
-      await page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first().hover();
+      await sonnetRef.hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity accounts');
       await ui.capture('hover-reference');
+      // Reverse hover: hovering Antigravity highlights Opus reference and routes using Opus, but never Sonnet or route:code.
+      await agyMember.hover();
+      assert.equal(await opusRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), null);
+      assert.equal(await page.locator('[data-model-group-node="route:code"]').getAttribute('data-model-group-related'), null);
+      await page.locator('[data-model-group-node="route:code"]').click();
+      // Real Settings → Model providers → Smart routing right pane is ~700px wide (748px minus p-6).
+      // Both TierSelect and sourceEffort Select use width="xs" (120px) so a regular candidate row with
+      // ModelSelector stays on one line; when a narrower window does force a wrap, trailing stays right-aligned.
+      await page.setViewportSize({ width: 748, height: 980 });
+      const editableRow = page.locator('[data-model-group-candidate="2"]');
+      await editableRow.waitFor();
+      const singleLine = await page.locator('[data-model-group-candidate]').evaluateAll((rows) => rows.map((row) => {
+        const titleBlock = row.children[1]?.getBoundingClientRect();
+        const tier = row.querySelector('[data-model-group-candidate-tier] [role="combobox"]')?.getBoundingClientRect();
+        const effort = row.querySelector('[data-model-group-candidate-effort] [role="combobox"]')?.getBoundingClientRect();
+        const toggle = row.querySelector('[role="switch"]')?.getBoundingClientRect();
+        return { titleBlock, tier, effort, toggle };
+      }));
+      assert.equal(singleLine.length, 3);
+      for (const [index, row] of singleLine.entries()) {
+        assert.ok(row.titleBlock && row.tier && row.effort && row.toggle, `candidate row ${index} controls should render`);
+        assert.ok(Math.abs(row.tier.width - row.effort.width) <= 1, `row ${index}: tier and effort selects should share width="xs"`);
+        assert.ok(row.tier.left >= row.titleBlock.right - 1 && row.tier.top < row.titleBlock.bottom, `row ${index}: tier select should share one line with title at ~700px card width`);
+        assert.ok(Math.abs(row.effort.top - row.tier.top) <= 2, `row ${index}: effort select should share the same line as tier select`);
+        assert.ok(Math.abs((row.toggle.top + row.toggle.height / 2) - (row.tier.top + row.tier.height / 2)) <= 4, `row ${index}: switch should stay vertically aligned on the same line`);
+      }
+      await ui.capture('route-detail-700px');
+      await page.setViewportSize({ width: 620, height: 980 });
+      const wrapped = await editableRow.evaluate((row) => {
+        const rowRect = row.getBoundingClientRect();
+        const field = row.querySelector('[data-model-field]')?.getBoundingClientRect();
+        const toggle = row.querySelector('[role="switch"]')?.getBoundingClientRect();
+        const padRight = parseFloat(getComputedStyle(row).paddingRight);
+        return { rowRight: rowRect.right - padRight, fieldBottom: field?.bottom ?? 0, toggleTop: toggle?.top ?? 0, toggleRight: toggle?.right ?? 0 };
+      });
+      assert.ok(wrapped.toggleTop >= wrapped.fieldBottom - 2, 'narrow viewport should still wrap trailing below the 200px model field');
+      assert.ok(Math.abs(wrapped.rowRight - wrapped.toggleRight) <= 4, 'wrapped trailing controls should stay right-aligned');
+      await ui.capture('route-detail-narrow-wrap');
+      await page.setViewportSize({ width: 1100, height: 980 });
+      const mergedTier = page.locator('[data-model-group-candidate-merged] [data-model-group-candidate-tier]').first().getByRole('combobox');
+      const followSource = await ui.t('modelGroups.settings.tierFollowSource');
+      await mergedTier.getByText(followSource, { exact: true }).waitFor();
+      await mergedTier.click();
+      const options = page.getByRole('listbox').getByRole('option');
+      assert.deepEqual(await options.allTextContents(), [
+        followSource,
+        await ui.t('modelGroups.settings.tierOptions.primary'),
+        await ui.t('modelGroups.settings.tierOptions.secondary'),
+        await ui.t('modelGroups.settings.tierOptions.fallback'),
+      ]);
+      await ui.capture('merged-tier-options');
       return;
     }
     if (ui.case === 'merged-source') {
@@ -74,8 +148,8 @@ export default {
       await detail.getByRole('button', { name: new RegExp(await ui.t('modelGroups.settings.addSource')) }).click();
       await page.getByRole('listbox').waitFor();
       await ui.capture('picker');
-      console.log('RAIL', JSON.stringify(await page.locator('[data-rail-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-rail-item')))));
-      await page.locator('[data-rail-item="provider:sroute:auto:openai"]').click();
+      await page.locator('[data-rail-item="model-groups"]').click();
+      await page.locator('[data-picker-sub-tab="sroute:auto:openai"]').click();
       await ui.capture('picker-merged');
       await page.getByRole('option').filter({ hasText: 'GPT-6-Astra' }).first().getByText('GPT-6-Astra', { exact: true }).click();
       await detail.locator('[data-model-group-candidate-merged]').nth(1).waitFor();

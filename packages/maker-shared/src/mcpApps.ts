@@ -1,5 +1,6 @@
 /** Data-only, additive MCP Apps contract shared by Desktop and Mobile. */
 export const MCP_APPS_INVOKE = 'maker:mcp-apps:v1';
+export const MCP_APP_CINDY_LINKS = 'cindy/open-link';
 /** Local renderer-only event for a page resource added to the task composer. */
 export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
 export type McpAppComposerAttachment = {
