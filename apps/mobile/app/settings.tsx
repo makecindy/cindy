@@ -251,7 +251,8 @@ export default function SettingsScreen() {
     isTestFlightBuild: IS_TESTFLIGHT_BUILD,
     isGooglePlayInstallation: playManagedUpdates,
   });
-  const updateCheckEnabled = bundleCheckEnabled || tfUpdateCheckEnabled || updatesEnabled;
+  const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;
+  const manualUpdateCheckAvailable = updateCheckEnabled || tfUpdateCheckEnabled;
   // 保存未翻译的结果，语言切换触发重渲染时用当前 t() 重新生成提示。
   const updateMessage = useMemo(
     () => updateOutcome && manualUpdateCheckMessage(updateOutcome, {
@@ -374,16 +375,26 @@ export default function SettingsScreen() {
 
   const checkForUpdate = useCallback(async () => {
     // 审核模式:入口按钮已隐藏,这里再挡一层(状态由代码保证,不依赖 UI 层记得隐藏)。
-    if (REVIEW_MODE || !updateCheckEnabled || updateCheckInFlightRef.current) return;
+    if (REVIEW_MODE || !manualUpdateCheckAvailable || updateCheckInFlightRef.current) return;
     updateCheckInFlightRef.current = true;
     setUpdateOutcome(null);
     try {
+      if (tfUpdateCheckEnabled) {
+        setUpdatePhase('checking');
+        const tfOutcome = await checkTestFlightUpdate();
+        if (tfOutcome === 'update-available') {
+          setUpdateOutcome({ kind: 'bundle-update-available' });
+          setUpdatePhase('idle');
+          return;
+        }
+        if (tfOutcome === 'busy') {
+          setUpdateOutcome({ kind: 'busy' });
+          setUpdatePhase('idle');
+          return;
+        }
+      }
       const outcome = await runManualUpdateCheck({
-        checkBundleUpdate: bundleCheckEnabled
-          ? checkBundleUpdate
-          : tfUpdateCheckEnabled
-            ? checkTestFlightUpdate
-            : undefined,
+        checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,
         otaEnabled: updatesEnabled,
         // 自建线由事务协调器覆盖共享 UUID，因此不再借用 analytics consent；EAS /
         // TestFlight 仍保留原同意闸门，TapDB 的 consent 状态也完全不在这里修改。
@@ -426,10 +437,10 @@ export default function SettingsScreen() {
     checkBundleUpdate,
     checkTestFlightUpdate,
     currentlyRunning.isEmergencyLaunch,
+    manualUpdateCheckAvailable,
     t,
     tfUpdateCheckEnabled,
     updateChannel.channel,
-    updateCheckEnabled,
     updatesEnabled,
   ]);
 
@@ -679,6 +690,7 @@ export default function SettingsScreen() {
             ? t('settings.version.updateMethodPackage')
             : t('settings.version.updateMethodUnavailable');
   const showUpdateCheck = !REVIEW_MODE && updateCheckEnabled;
+  const showManualUpdateCheck = showUpdateCheck || (!REVIEW_MODE && tfUpdateCheckEnabled);
   const openDeveloperSettings = useCallback(() => {
     push('/settings/developer');
   }, [push]);
@@ -803,7 +815,7 @@ export default function SettingsScreen() {
               value={DESKTOP_PACKAGE_VERSION}
             />
           ) : null}
-          {showUpdateCheck ? (
+          {showManualUpdateCheck ? (
             <ActionInfoRow
               accessibilityLabel={updateBusy
                 ? t(
