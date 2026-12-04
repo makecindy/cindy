@@ -1099,8 +1099,7 @@ export class Scheduler extends EventEmitter {
     outerSignal: AbortSignal,
     budgetMs?: number,
   ): Promise<void> {
-    const ensure = this.runner.ensureResidentExecutor;
-    if (!ensure) {
+    if (!this.runner.ensureResidentExecutor) {
       throw new Error('Resident executor is not ready: runner does not implement ensureResidentExecutor');
     }
     const config = resolveResidentConfig(schedule.residentConfig);
@@ -1141,12 +1140,12 @@ export class Scheduler extends EventEmitter {
       throw await abortPromise;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let hookPromise: ReturnType<typeof ensure> | undefined;
+    let hookPromise: ReturnType<NonNullable<ScheduleRunner['ensureResidentExecutor']>> | undefined;
     try {
       // 条目挂在钩子自身的 settle 上而非 race 上：race 超时后钩子还在跑，
       // 此时编辑/删除仍要能经 abortResidentEnsure 中止它（review r2 P1-2）。
       try {
-        hookPromise = ensure({
+        hookPromise = this.runner.ensureResidentExecutor({
           schedule,
           config,
           signal: controller.signal,
@@ -1255,8 +1254,7 @@ export class Scheduler extends EventEmitter {
   private releaseResidentExecutorQuiet(schedule: Schedule): Promise<void> {
     // 单点注销（review r5）：所有放掉路径都经此函数，持有登记同步摘除。
     this.residentExecutorHolders.delete(schedule.id);
-    const release = this.runner.releaseResidentExecutor;
-    if (!release) return Promise.resolve();
+    if (!this.runner.releaseResidentExecutor) return Promise.resolve();
     const controller = new AbortController();
     const capMs = resolveResidentConfig(schedule.residentConfig).stopGraceMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1276,7 +1274,9 @@ export class Scheduler extends EventEmitter {
     });
     let invoked: Promise<void>;
     try {
-      invoked = Promise.resolve(release({ schedule, signal: controller.signal }));
+      invoked = Promise.resolve(
+        this.runner.releaseResidentExecutor({ schedule, signal: controller.signal }),
+      );
     } catch (syncErr) {
       // 钩子同步 throw（review r9 Codex P2）：转 rejection 走同一条安静
       // 失败路径。update/delete 在栅栏在持窗口里调用本函数，同步异常

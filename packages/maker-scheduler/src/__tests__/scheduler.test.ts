@@ -728,6 +728,8 @@ interface Harness {
 
 function makeHarness(opts?: {
   runnerImpl?: (s: Schedule, ctx: FireContext) => Promise<FireResult>;
+  /** 直接以现成对象作 runner（类实例守卫用例用，保留方法接收者语义）。 */
+  runnerOverride?: ScheduleRunner & { fire: (s: Schedule, ctx: FireContext) => Promise<FireResult> };
   ensureResidentExecutor?: (input: ResidentExecutorEnsureInput) => Promise<void>;
   releaseResidentExecutor?: (input: ResidentExecutorReleaseInput) => Promise<void>;
   captureFireContext?: () => () => void;
@@ -762,7 +764,7 @@ function makeHarness(opts?: {
   const impl =
     opts?.runnerImpl ??
     (async (s: Schedule) => ({ sessionId: `sess-${s.id}` }));
-  const runner = {
+  const runner = opts?.runnerOverride ?? {
     fire: vi.fn(async (s: Schedule, ctx: FireContext) => {
       fireCalls.push({ schedule: s, ctx });
       return impl(s, ctx);
@@ -794,7 +796,9 @@ function makeHarness(opts?: {
     instanceId: 'test-scheduler',
     processId: 1234,
   });
-  return { scheduler, storage, clock, runner, fireCalls };
+  // runnerOverride（类实例守卫用例）不带 vi.fn 包装，运行期仍兼容默认路径的
+  // mock 访问（仅默认 harness 的用例访问 .fire.mock）。
+  return { scheduler, storage, clock, runner: runner as Harness['runner'], fireCalls };
 }
 
 describe('Scheduler', () => {
@@ -10102,6 +10106,35 @@ describe('resident lifecycle (持续运行)', () => {
     // 名字改动不触及执行体，也不重新拉起。
     await expect(h.scheduler.update(s.id, { name: 'renamed' })).resolves.toBeTruthy();
     expect(calls).toBe(1);
+  });
+
+  it('resident 钩子以 runner 为接收者调用（保留 this）', async () => {
+    const clock = new FakeClock();
+    class ReceiverRunner {
+      seen: string[] = [];
+      async fire(s: Schedule): Promise<FireResult> {
+        return { sessionId: `sess-${s.id}` };
+      }
+      // 刻意用普通原型方法：若引擎取出函数后裸调，this 为 undefined，
+      // 读 this.seen 即抛 TypeError——守卫「从 this.runner 取钩子再裸调」这族回归。
+      ensureResidentExecutor(): Promise<void> {
+        this.seen.push('ensure');
+        return Promise.resolve();
+      }
+      releaseResidentExecutor(): Promise<void> {
+        this.seen.push('release');
+        return Promise.resolve();
+      }
+    }
+    const probe = new ReceiverRunner();
+    const h = makeHarness({
+      clock,
+      runnerOverride: probe as unknown as NonNullable<Parameters<typeof makeHarness>[0]>['runnerOverride'],
+    });
+    const s = await h.scheduler.create(residentInput);
+    expect(probe.seen).toContain('ensure');
+    await h.scheduler.pause(s.id);
+    expect(probe.seen).toContain('release');
   });
 
   it('启动装载为全部活跃持续运行拉起执行体，单个失败不阻断其余', async () => {
