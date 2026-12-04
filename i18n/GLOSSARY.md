@@ -109,6 +109,9 @@
 | Active | pt-PT | ativo | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Active** | pt-BR | Ativo | 默认 |
 | Active | pt-BR | ativo | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Active | pt-BR | Ativa | 阴性单数（sessão/execução 等阴性名词） |
+| Active | pt-BR | Ativos | 阳性复数 |
+| Active | pt-BR | Ativas | 阴性复数 |
 | **Active** | id | Aktif | 默认 |
 | Active | id | aktif | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | **Agent session** | es | Sesión de Agent | 默认 |

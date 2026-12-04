@@ -116,6 +116,18 @@
           {
             "text": "ativo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Ativa",
+            "when": "阴性单数（sessão/execução 等阴性名词）"
+          },
+          {
+            "text": "Ativos",
+            "when": "阳性复数"
+          },
+          {
+            "text": "Ativas",
+            "when": "阴性复数"
           }
         ],
         "id": [
