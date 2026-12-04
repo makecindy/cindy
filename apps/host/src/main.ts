@@ -119,8 +119,17 @@ import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.js';
 import {
   CODEX_POOL_RESET_PREFIX,
   createHostDefaultClaudeSubscriptionUsagePort,
+  readDefaultSubscriptionPoolUsage,
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
+import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
+import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
+import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/modelPricingCore.js';
+import { getReferenceModelPricing, REFERENCE_MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/referenceModelPricingCore.js';
+import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
+import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
+import { onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
+import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
 import { hasClaudeNativeLogin } from '../../desktop/src/main/maker-host/claude-native-auth.js';
@@ -270,7 +279,7 @@ import { createOwnerBoundaryStop, runOwnerBoundary } from './agent/owner-boundar
 import { createEventHub } from './events.mjs';
 import { createTaskTagService } from '../../desktop/src/main/localDb/ipc/taskTagService.js';
 import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/search.js';
-import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
@@ -1068,6 +1077,11 @@ let agentAuth: ReturnType<typeof createHostAgentAuth> | null = null;
 const usagePricing = createHostUsagePricing({
   profileDir,
   modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+  onModelPricingChanged: pricing => eventHub.publish({
+    type: 'plugin_push',
+    channel: MODEL_PRICING_CHANGED_CHANNEL,
+    payload: pricing,
+  }),
 });
 /**
  * The desktop's turn usage recorders over this process's owner database (release table row 13, 3d;
@@ -1081,9 +1095,19 @@ const usageRecording = createHostUsageRecording({
   readGatewayKey: () => currentGateway()?.credential ?? null,
   codexProxyAuthInjection: () => codexRuntime?.proxy.getCodexProxyAuthInjection() ?? 'env-key',
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
+  onUsagePush: (channel, payload, ownerStamp) => eventHub.publish({
+    type: 'plugin_push',
+    channel,
+    payload,
+    ...(ownerStamp !== undefined ? { ownerStamp } : {}),
+  }),
 });
 const listProviders = createProviderCatalog({
   readProviders: connected => providerConfig?.publicViews(connected) ?? Promise.resolve([]),
+  readProviderOrder,
+  readModelVisibilityOverrides: providers => getModelVisibilityMirrorSnapshot(providers, true),
+  readDisabledProviders: () => readModelDisableOverrides().disabledProviders ?? {},
+  readHiddenProviders: () => readModelDisableOverrides().hiddenProviders ?? {},
   // Keep each engine's model list in step with the account's models (the desktop refreshes on catalog change).
   applyModels: (models: Parameters<typeof setXdGatewayModels>[0], options: Parameters<typeof setXdGatewayModels>[1]) => {
     setXdGatewayModels(models, options);
@@ -1122,6 +1146,10 @@ let pluginManager: ReturnType<typeof createHostGhostManager> | null = null;
 let hostTools: ReturnType<typeof createHostToolService> | null = null;
 let hostConfirmations: ReturnType<typeof createHostConfirmations> | null = null;
 let availabilityPolicy: ReturnType<typeof createAvailabilityPolicy> | null = null;
+let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore> | null = null;
+let hostUsageService: HostUsageService | null = null;
+let disposeHostUsageRuntime: (() => void) | null = null;
+let offClaudeSessionRouteChange: (() => void) | null = null;
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
 /** Owner-scoped Maker Memory; null until the runtime owns an account. */
@@ -1263,6 +1291,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: the xAI login is neither renewed nor signed out while held (agent/xai-held-login.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     gatewayConnected: () => Boolean(currentGateway()),
+    getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? true,
     getCodexBinary: () => harnessBinaryPaths.codex,
     getClaudeBinary: () => harnessBinaryPaths['claude-code'],
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
@@ -1273,6 +1302,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     disableFetch: process.env.XDT_DISABLE_MODELS_FETCH === '1',
   });
   availabilityPolicy = createAvailabilityPolicy(disableShareAvailability);
+  remoteProviderAccessStore = createRemoteProviderAccessStore({
+    withAvailabilityPolicyMutation: (providerId, work) =>
+      availabilityPolicy!.withAvailabilityPolicyMutation(providerId, work),
+  });
   const providerSecrets = providerConfig.builtinStore;
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
     readKey: () => providerSecrets.get('xd'),
@@ -1516,6 +1549,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (held) plugins.pauseForDesktop(held);
   pluginEngines = createHostPluginEngines({
     availabilityPolicy: availabilityPolicy!,
+    remoteAccessStore: remoteProviderAccessStore!,
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
   });
 
@@ -1894,6 +1928,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       } }),
     }, hostLog);
   }
+  initHostUsageRuntime(pluginOwner);
+  offClaudeSessionRouteChange?.();
+  offClaudeSessionRouteChange = onClaudeSessionRouteChange((sessionId, route) => {
+    if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
+    eventHub.publish({
+      type: 'plugin_push',
+      channel: MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED,
+      payload: { sessionId, route },
+    });
+  });
   runtime.state = 'ready';
   runtime.unavailable = null;
   telegram?.start();
@@ -2101,8 +2145,13 @@ const inputQueue = createInputQueue({
   // idle release only looks at the pending switch (claudeIdleReleaseWatcher's isHostBusy); at a turn's
   // end the pending credential switch, then the gateway restart; a runtime's own Plan change is saved.
   ...hostRuntimeSelectionQueueHooks(() => runtimeSelection, {
-    isSessionRestarting: (id: string) => agentGraph?.gatewayRestart.isSessionRestarting(id) ?? false,
-    afterTurnSettled: () => agentGraph?.gatewayRestart.onSessionSettled(),
+    isSessionRestarting: (id: string) =>
+      (agentGraph?.gatewayRestart.isSessionRestarting(id) ?? false)
+      || (agentGraph?.deferredCodexRestart.isSessionRestarting(id) ?? false),
+    afterTurnSettled: () => {
+      agentGraph?.gatewayRestart.onSessionSettled();
+      agentGraph?.deferredCodexRestart.onSessionSettled();
+    },
   }),
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   // Another device's task is read over Device Link, which the Host does not have: it answers as the
@@ -2515,6 +2564,39 @@ const ipcRoute = createHostIpcRoute({
       (model, agent) => agentGraph?.modelContext.resolveContextProviderId(getActiveCatalog(), agent, null, model) ?? null,
     ),
     broadcastProviderChanged: () => eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} }),
+    listProviderIds: () => getActiveCatalog().providers.map(provider => provider.id),
+    withAvailabilityPolicyMutation: (providerId, run) =>
+      availabilityPolicy ? availabilityPolicy.withAvailabilityPolicyMutation(providerId, run) : run(),
+    setRemoteProviderInvocationEnabled: async (providerId, enabled) => {
+      if (!remoteProviderAccessStore) {
+        throwIpcError('PRECONDITION_FAILED', 'Host runtime is not ready');
+      }
+      await remoteProviderAccessStore.setRemoteProviderInvocationEnabled(providerId, enabled);
+    },
+    refreshCustomProviders: async () => {
+      await providerConfig?.list();
+    },
+    hasCodexRuntime: () => Boolean(agentGraph?.codex),
+    applyCodexSpawnConfigChangeWithRestart: (persist, stillValid) => {
+      if (!agentGraph) {
+        throwIpcError('PRECONDITION_FAILED', 'Host agent runtime is not ready');
+      }
+      return agentGraph.applyCodexSpawnConfigChangeWithRestart(persist, stillValid);
+    },
+    broadcastModelFavoritesChanged: () => eventHub.publish({
+      type: 'plugin_push',
+      channel: MODEL_FAVORITES_CHANGED,
+      payload: {},
+    }),
+    broadcastReferenceModelPricingChanged: () => eventHub.publish({
+      type: 'plugin_push',
+      channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
+      payload: getReferenceModelPricing({
+        providers: agentGraph?.modelContext.getSelectableCatalog().providers,
+      }),
+    }),
+    getUsageService: () => hostUsageService,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
   }),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -3329,6 +3411,11 @@ async function disposeOwnerRuntime(): Promise<void> {
     await attempt(() => agentAuth?.close());
     await attempt(() => modelAccess?.close());
     agentGraph?.gatewayRestart.clear();
+    agentGraph?.deferredCodexRestart.clear();
+    offClaudeSessionRouteChange?.(); offClaudeSessionRouteChange = null;
+    disposeHostUsageRuntime?.(); disposeHostUsageRuntime = null;
+    hostUsageService = null;
+    clearModelVisibilityMirror();
     agentGraph?.disposePluginEngines();
     pluginEngines?.dispose(); pluginEngines = null;
     await attempt(() => providerConfig?.close());
@@ -3386,6 +3473,10 @@ async function disposeOwnerRuntime(): Promise<void> {
     agentAuth = null;
     modelAccess = null;
     availabilityPolicy = null;
+    remoteProviderAccessStore = null;
+    hostUsageService = null;
+    disposeHostUsageRuntime = null;
+    offClaudeSessionRouteChange = null;
     makerMemory = null;
     closeStorage = null;
     sessionStorage = null;
@@ -3698,6 +3789,364 @@ async function setSessionExtraDirs(sessionId: string, requestedDirs: string[]): 
   });
 }
 
+function initHostUsageRuntime(ownerScope: string): void {
+  disposeHostUsageRuntime?.();
+  disposeHostUsageRuntime = null;
+  hostUsageService = null;
+
+  async function readHostCodexAccountIdentity(providerId?: string): Promise<{ email: string | null; accountId: string | null }> {
+    const id = providerId ?? 'openai';
+    const pooled = id.startsWith(CODEX_POOL_RESET_PREFIX) ? resolveHostPooledCodexResetAccount(id) : null;
+    const home = pooled
+      ? pooled.directory
+      : id === 'openai'
+        ? path.join(profileDir, 'codex-home')
+        : providerConfig?.codexAccounts.codexAccountHome(id);
+    if (!home) return { email: null, accountId: null };
+    try {
+      const parsed = JSON.parse(await readFile(path.join(home, 'auth.json'), 'utf8')) as {
+        tokens?: { id_token?: unknown; access_token?: unknown; account_id?: unknown };
+      };
+      const tokens = parsed?.tokens;
+      if (!tokens || typeof tokens.access_token !== 'string' || !tokens.access_token) {
+        return { email: null, accountId: null };
+      }
+      const idToken = typeof tokens.id_token === 'string' ? tokens.id_token : tokens.access_token;
+      const claims = readChatgptIdTokenClaims(idToken) as { email?: unknown } | null;
+      const email = typeof claims?.email === 'string' && claims.email.includes('@') ? claims.email : null;
+      const accountId = codexWorkspaceIdFromTokens(tokens);
+      return { email, accountId };
+    } catch {
+      return { email: null, accountId: null };
+    }
+  }
+  const enterpriseQuota = createHostEnterpriseQuotaReader({
+    isOrgAccount: () => Boolean(account.authenticated && accountUser?.membershipKind === 'org' && runtime.owner),
+    modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    fetchQuota: (baseUrl) => serverApi('/api/model-access/quota', { baseUrl, timeoutMs: 8000, redactErrorDetails: true }),
+  });
+  const currentClaudeAccountFingerprint = (): string | null => {
+    const email = peekClaudeCliLoginStatus()?.email;
+    return email ? createHash('sha256').update(`claude-usage:${email}`).digest('hex').slice(0, 16) : null;
+  };
+  let defaultClaudeUsagePort: ReturnType<typeof createHostDefaultClaudeSubscriptionUsagePort> | null = null;
+  const claudeSubscriptionReader = createClaudeSubscriptionUsageReader({
+    readAccount: () => (!inputQueue.isHeldForDesktop() && hasClaudeNativeLogin()
+      ? currentClaudeAccountFingerprint() ?? ''
+      : null),
+    fetchSnapshot: async () => {
+      if (inputQueue.isHeldForDesktop()) throw new Error('Profile held by Desktop');
+      const usage = await providerConfig?.claudeNative.readClaudeCliPlanUsage();
+      if (!usage) return 'empty';
+      const snapshot = parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now());
+      if (!snapshot) throw new Error('claude get_usage returned unrecognized rate_limits');
+      const subscriptionType = usage.subscriptionType ?? peekClaudeCliLoginStatus()?.subscriptionType;
+      const planTier = peekClaudeCliLoginStatus()?.planTier;
+      const planDisplayName = peekClaudeCliLoginStatus()?.planDisplayName ?? null;
+      return {
+        ...snapshot,
+        ...(subscriptionType ? { subscriptionType } : {}),
+        ...(planTier ? { planTier } : {}),
+        planDisplayName,
+      };
+    },
+    recordSnapshot: (snapshot) => {
+      if (inputQueue.isHeldForDesktop()) return Promise.resolve();
+      defaultClaudeUsagePort?.noteRecorded();
+      return recordClaudeSubscriptionUsageSnapshot(snapshot);
+    },
+    clearSnapshot: () =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearClaudeSubscriptionUsageSnapshot(),
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    now: () => Date.now(),
+    onRefreshError: (err) => {
+      hostLog.warn('Claude subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
+    },
+  });
+  defaultClaudeUsagePort = createHostDefaultClaudeSubscriptionUsagePort({
+    activeOwnerScopeKey,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    hasClaudeNativeLogin,
+    currentAccountFingerprint: currentClaudeAccountFingerprint,
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    readLive: (options) => claudeSubscriptionReader.read(options),
+    syncForCredentialChange: () => claudeSubscriptionReader.syncForCredentialChange(),
+    markActivity: () => claudeSubscriptionReader.markActivity(),
+    triggerRefresh: (options) => claudeSubscriptionReader.triggerRefresh(options),
+  });
+  flushPendingDefaultClaudeInvalidation = () => defaultClaudeUsagePort!.syncIfAccountChanged();
+  const peekXaiAccessToken = (providerId: string): string | null => (
+    providerConfig?.grok.hasGrokOAuthLogin(providerId)
+      ? (providerConfig.grok.peekGrokAccessToken(providerId) ?? null)
+      : null
+  );
+  let lastDefaultXaiOwner = activeOwnerScopeKey();
+  let lastDefaultXaiToken: string | null | undefined;
+  let defaultXaiInvalidationPending = false;
+  const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
+    readCredentials: async () => {
+      if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
+      try {
+        const accessToken = await providerConfig.grok.getGrokAccessToken('xai');
+        return accessToken ? { accessToken } : null;
+      } catch {
+        return null;
+      }
+    },
+    fetchSnapshot: (credentials) =>
+      fetchXaiSubscriptionUsageSnapshot({
+        accessToken: credentials.accessToken,
+        fetchFn: hostOutbound.outboundFetch,
+      }),
+    recordSnapshot: (snapshot) => {
+      if (inputQueue.isHeldForDesktop()) return Promise.resolve();
+      lastDefaultXaiOwner = activeOwnerScopeKey();
+      lastDefaultXaiToken = peekXaiAccessToken('xai');
+      return recordXaiSubscriptionUsageSnapshot(snapshot);
+    },
+    clearSnapshot: () =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearXaiSubscriptionUsageSnapshot(),
+    readCachedSnapshot: () => readXaiSubscriptionUsageSnapshot(),
+    now: () => Date.now(),
+    isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
+    isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
+    onRefreshError: (err) => {
+      hostLog.warn('xAI subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
+    },
+  });
+  const syncDefaultXaiIfTokenChanged = async () => {
+    const currentOwner = activeOwnerScopeKey();
+    const currentToken = peekXaiAccessToken('xai');
+    const ownerChanged = currentOwner !== lastDefaultXaiOwner;
+    const tokenChanged = lastDefaultXaiToken !== undefined && currentToken !== lastDefaultXaiToken;
+    if (ownerChanged || tokenChanged) {
+      defaultXaiInvalidationPending = true;
+    }
+    if (defaultXaiInvalidationPending) {
+      if (inputQueue.isHeldForDesktop()) return;
+      lastDefaultXaiOwner = currentOwner;
+      lastDefaultXaiToken = currentToken;
+      defaultXaiInvalidationPending = false;
+      await xaiSubscriptionReader.syncForCredentialChange().catch(() => {});
+      return;
+    }
+    lastDefaultXaiOwner = currentOwner;
+    lastDefaultXaiToken = currentToken;
+  };
+  flushPendingDefaultXaiInvalidation = () => syncDefaultXaiIfTokenChanged();
+  const independentXaiReaders = new Map<string, {
+    reader: ReturnType<typeof createXaiSubscriptionUsageReader>;
+    peekCached: () => XaiSubscriptionUsageSnapshot | null;
+    invalidateForCredentialChange: () => Promise<void>;
+    syncIfTokenChanged: () => Promise<void>;
+  }>();
+  const getIndependentXaiReader = (providerId: string) => {
+    const scope = activeOwnerScopeKey();
+    const key = `${scope}:${providerId}`;
+    const existing = independentXaiReaders.get(key);
+    if (existing) return existing;
+    const isCurrentOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope;
+    let cached: XaiSubscriptionUsageSnapshot | null = null;
+    let cachedToken: string | null = peekXaiAccessToken(providerId);
+    const record = async (value: XaiSubscriptionUsageSnapshot | null) => {
+      if (!isCurrentOwner() || inputQueue.isHeldForDesktop()) return;
+      cached = value;
+      cachedToken = peekXaiAccessToken(providerId);
+      broadcastSubscriptionAccountUsage(providerId, value);
+    };
+    const reader = createXaiSubscriptionUsageReader({
+      readCredentials: async () => {
+        if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
+          return null;
+        }
+        try {
+          const accessToken = await providerConfig.grok.getGrokAccessToken(providerId);
+          return isCurrentOwner() && accessToken ? { accessToken } : null;
+        } catch {
+          return null;
+        }
+      },
+      fetchSnapshot: (credentials) =>
+        fetchXaiSubscriptionUsageSnapshot({
+          accessToken: credentials.accessToken,
+          fetchFn: hostOutbound.outboundFetch,
+        }),
+      recordSnapshot: record,
+      clearSnapshot: () => record(null),
+      readCachedSnapshot: async () => (isCurrentOwner() ? cached : null),
+      now: () => Date.now(),
+      isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
+      isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
+      onRefreshError: (err) => {
+        hostLog.warn('xAI subscription usage refresh failed', {
+          providerId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      },
+    });
+    const invalidateForCredentialChange = async () => {
+      cached = null;
+      cachedToken = peekXaiAccessToken(providerId);
+      if (!inputQueue.isHeldForDesktop() && isCurrentOwner()) {
+        await reader.syncForCredentialChange().catch(() => {});
+      }
+    };
+    const syncIfTokenChanged = async () => {
+      const currentToken = peekXaiAccessToken(providerId);
+      if (currentToken !== cachedToken) {
+        await invalidateForCredentialChange();
+      }
+    };
+    const entry = {
+      reader,
+      peekCached: () => {
+        const currentToken = peekXaiAccessToken(providerId);
+        if (!isCurrentOwner() || currentToken !== cachedToken) return null;
+        return cached;
+      },
+      invalidateForCredentialChange,
+      syncIfTokenChanged,
+    };
+    independentXaiReaders.set(key, entry);
+    return entry;
+  };
+  const offUsageEvents = eventHub.subscribe((event: { type?: string; channel?: string; payload?: { providerId?: unknown } }) => {
+    if (event.type === 'auth_changed') {
+      const currentOwner = activeOwnerScopeKey();
+      if (currentOwner !== lastDefaultXaiOwner) {
+        independentXaiReaders.clear();
+      } else {
+        for (const entry of independentXaiReaders.values()) {
+          void entry.syncIfTokenChanged();
+        }
+      }
+      void defaultClaudeUsagePort!.syncIfAccountChanged();
+      void syncDefaultXaiIfTokenChanged();
+      return;
+    }
+    if (event.type === 'provider_changed' || event.channel === MAKER_PUSH.PROVIDER_CHANGED) {
+      const changedId = typeof event.payload?.providerId === 'string' ? event.payload.providerId : undefined;
+      if (!changedId || changedId === 'anthropic') {
+        void defaultClaudeUsagePort!.syncIfAccountChanged();
+      }
+      if (!changedId || changedId === 'xai') {
+        void syncDefaultXaiIfTokenChanged();
+      }
+      if (!changedId) {
+        for (const entry of independentXaiReaders.values()) {
+          void entry.syncIfTokenChanged();
+        }
+      } else {
+        const entry = independentXaiReaders.get(`${activeOwnerScopeKey()}:${changedId}`);
+        if (entry) void entry.syncIfTokenChanged();
+      }
+    }
+  });
+  usageRecording.bindQuotaRefreshers({
+    triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+    triggerClaudeSubscriptionUsageRefresh: (providerId, options) =>
+      defaultClaudeUsagePort!.triggerRefresh(providerId, options),
+    triggerXaiSubscriptionUsageRefresh: (providerId, options) => {
+      if (inputQueue.isHeldForDesktop()) return;
+      const source = options?.source ?? 'turn';
+      const refreshOpts = source === 'manual' ? { manual: true } : { activity: source === 'turn' };
+      if (!providerId || providerId === 'xai') {
+        void syncDefaultXaiIfTokenChanged().then(() => {
+          if (!inputQueue.isHeldForDesktop()) xaiSubscriptionReader.triggerRefresh(refreshOpts);
+        });
+        return;
+      }
+      if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) return;
+      const entry = getIndependentXaiReader(providerId);
+      void entry.syncIfTokenChanged().then(() => {
+        if (!inputQueue.isHeldForDesktop()) entry.reader.triggerRefresh(refreshOpts);
+      });
+    },
+  });
+  const isOwnerCurrent = () => activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
+  const assertOwnerCurrent = () => {
+    if (!isOwnerCurrent()) {
+      throwIpcError('PERMISSION_DENIED', 'Host account changed');
+    }
+  };
+  hostUsageService = createHostUsageService({
+    current: isOwnerCurrent,
+    assertCurrent: assertOwnerCurrent,
+    refuseWhileHeld: assertHostIpcWritable,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    emitScoped: (channel, payload) => {
+      if (!isOwnerCurrent()) return;
+      const stamp = getActiveDataOwnerPushStamp();
+      eventHub.publish({ type: 'plugin_push', channel, payload });
+      tapWindowBroadcast(channel, payload, stamp);
+    },
+    readSubscriptionPoolUsage: readDefaultSubscriptionPoolUsage,
+    usage: {
+      readApiKey: () => currentGateway()?.credential ?? null,
+      readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
+      readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
+      triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+      readClaudeSubscriptionUsageSnapshot: (providerId, options) =>
+        defaultClaudeUsagePort!.readSnapshot(providerId, options),
+      readXaiSubscriptionUsageSnapshot: async (providerId, options) => {
+        if (!providerId || providerId === 'xai') {
+          const currentOwner = activeOwnerScopeKey();
+          const currentToken = peekXaiAccessToken('xai');
+          if (lastDefaultXaiToken === undefined) {
+            lastDefaultXaiOwner = currentOwner;
+            lastDefaultXaiToken = currentToken;
+          }
+          if (inputQueue.isHeldForDesktop()) {
+            if (defaultXaiInvalidationPending || currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
+              defaultXaiInvalidationPending = true;
+              return null;
+            }
+            return options?.fresh === true ? null : readXaiSubscriptionUsageSnapshot();
+          }
+          await syncDefaultXaiIfTokenChanged();
+          return xaiSubscriptionReader.read();
+        }
+        if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
+          return null;
+        }
+        const entry = getIndependentXaiReader(providerId);
+        if (inputQueue.isHeldForDesktop()) {
+          return options?.fresh === true ? null : entry.peekCached();
+        }
+        await entry.syncIfTokenChanged();
+        return entry.reader.read();
+      },
+      codexRateLimits: {
+        readRateLimits: (providerId) => {
+          if (!agentGraph) throw new Error('Agent runtime is unavailable');
+          return agentGraph.maker.readAgentAccountRateLimits('codex', providerId);
+        },
+        consumeResetCredit: (params, providerId) => {
+          if (!agentGraph) throw new Error('Agent runtime is unavailable');
+          return agentGraph.maker.consumeAgentAccountRateLimitResetCredit('codex', params, providerId);
+        },
+        readAccountIdentity: (providerId) => readHostCodexAccountIdentity(providerId),
+        isOpenAiSubscriptionProviderId: (id) => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
+      },
+      readGatewayModelPricing: () => usagePricing.getGatewayModelPricing(),
+      readReferenceModelPricing: () => usagePricing.readReferenceModelPricing({
+        providers: agentGraph?.modelContext.getSelectableCatalog().providers,
+      }),
+      isModelPricingRefreshInFlight: () => usagePricing.isModelPricingRefreshInFlight(),
+      getUsageCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
+      readSelfDeviceId: () => currentDeviceId,
+    },
+  });
+  disposeHostUsageRuntime = () => {
+    offUsageEvents();
+    independentXaiReaders.clear();
+    flushPendingDefaultClaudeInvalidation = null;
+    flushPendingDefaultXaiInvalidation = null;
+    usageRecording.bindQuotaRefreshers({});
+  };
+}
+
 function startDeviceLink(): void {
   if (deviceLink) return;
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
@@ -3980,278 +4429,6 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
-  async function readHostCodexAccountIdentity(providerId?: string): Promise<{ email: string | null; accountId: string | null }> {
-    const id = providerId ?? 'openai';
-    const pooled = id.startsWith(CODEX_POOL_RESET_PREFIX) ? resolveHostPooledCodexResetAccount(id) : null;
-    const home = pooled
-      ? pooled.directory
-      : id === 'openai'
-        ? path.join(profileDir, 'codex-home')
-        : providerConfig?.codexAccounts.codexAccountHome(id);
-    if (!home) return { email: null, accountId: null };
-    try {
-      const parsed = JSON.parse(await readFile(path.join(home, 'auth.json'), 'utf8')) as {
-        tokens?: { id_token?: unknown; access_token?: unknown; account_id?: unknown };
-      };
-      const tokens = parsed?.tokens;
-      if (!tokens || typeof tokens.access_token !== 'string' || !tokens.access_token) {
-        return { email: null, accountId: null };
-      }
-      const idToken = typeof tokens.id_token === 'string' ? tokens.id_token : tokens.access_token;
-      const claims = readChatgptIdTokenClaims(idToken) as { email?: unknown } | null;
-      const email = typeof claims?.email === 'string' && claims.email.includes('@') ? claims.email : null;
-      const accountId = codexWorkspaceIdFromTokens(tokens);
-      return { email, accountId };
-    } catch {
-      return { email: null, accountId: null };
-    }
-  }
-  const enterpriseQuota = createHostEnterpriseQuotaReader({
-    isOrgAccount: () => Boolean(account.authenticated && accountUser?.membershipKind === 'org' && runtime.owner),
-    modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
-    isProfileHeld: () => inputQueue.isHeldForDesktop(),
-    fetchQuota: (baseUrl) => serverApi('/api/model-access/quota', { baseUrl, timeoutMs: 8000, redactErrorDetails: true }),
-  });
-  const currentClaudeAccountFingerprint = (): string | null => {
-    const email = peekClaudeCliLoginStatus()?.email;
-    return email ? createHash('sha256').update(`claude-usage:${email}`).digest('hex').slice(0, 16) : null;
-  };
-  let defaultClaudeUsagePort: ReturnType<typeof createHostDefaultClaudeSubscriptionUsagePort> | null = null;
-  const claudeSubscriptionReader = createClaudeSubscriptionUsageReader({
-    readAccount: () => (!inputQueue.isHeldForDesktop() && hasClaudeNativeLogin()
-      ? currentClaudeAccountFingerprint() ?? ''
-      : null),
-    fetchSnapshot: async () => {
-      if (inputQueue.isHeldForDesktop()) throw new Error('Profile held by Desktop');
-      const usage = await providerConfig?.claudeNative.readClaudeCliPlanUsage();
-      if (!usage) return 'empty';
-      const snapshot = parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now());
-      if (!snapshot) throw new Error('claude get_usage returned unrecognized rate_limits');
-      const subscriptionType = usage.subscriptionType ?? peekClaudeCliLoginStatus()?.subscriptionType;
-      const planTier = peekClaudeCliLoginStatus()?.planTier;
-      const planDisplayName = peekClaudeCliLoginStatus()?.planDisplayName ?? null;
-      return {
-        ...snapshot,
-        ...(subscriptionType ? { subscriptionType } : {}),
-        ...(planTier ? { planTier } : {}),
-        planDisplayName,
-      };
-    },
-    recordSnapshot: (snapshot) => {
-      if (inputQueue.isHeldForDesktop()) return Promise.resolve();
-      defaultClaudeUsagePort?.noteRecorded();
-      return recordClaudeSubscriptionUsageSnapshot(snapshot);
-    },
-    clearSnapshot: () =>
-      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearClaudeSubscriptionUsageSnapshot(),
-    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
-    now: () => Date.now(),
-    onRefreshError: (err) => {
-      hostLog.warn('Claude subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
-    },
-  });
-  defaultClaudeUsagePort = createHostDefaultClaudeSubscriptionUsagePort({
-    activeOwnerScopeKey,
-    isProfileHeld: () => inputQueue.isHeldForDesktop(),
-    hasClaudeNativeLogin,
-    currentAccountFingerprint: currentClaudeAccountFingerprint,
-    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
-    readLive: (options) => claudeSubscriptionReader.read(options),
-    syncForCredentialChange: () => claudeSubscriptionReader.syncForCredentialChange(),
-    markActivity: () => claudeSubscriptionReader.markActivity(),
-    triggerRefresh: (options) => claudeSubscriptionReader.triggerRefresh(options),
-  });
-  flushPendingDefaultClaudeInvalidation = () => defaultClaudeUsagePort!.syncIfAccountChanged();
-  const peekXaiAccessToken = (providerId: string): string | null => (
-    providerConfig?.grok.hasGrokOAuthLogin(providerId)
-      ? (providerConfig.grok.peekGrokAccessToken(providerId) ?? null)
-      : null
-  );
-  let lastDefaultXaiOwner = activeOwnerScopeKey();
-  let lastDefaultXaiToken: string | null | undefined;
-  let defaultXaiInvalidationPending = false;
-  const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
-    readCredentials: async () => {
-      if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
-      try {
-        const accessToken = await providerConfig.grok.getGrokAccessToken('xai');
-        return accessToken ? { accessToken } : null;
-      } catch {
-        return null;
-      }
-    },
-    fetchSnapshot: (credentials) =>
-      fetchXaiSubscriptionUsageSnapshot({
-        accessToken: credentials.accessToken,
-        fetchFn: hostOutbound.outboundFetch,
-      }),
-    recordSnapshot: (snapshot) => {
-      if (inputQueue.isHeldForDesktop()) return Promise.resolve();
-      lastDefaultXaiOwner = activeOwnerScopeKey();
-      lastDefaultXaiToken = peekXaiAccessToken('xai');
-      return recordXaiSubscriptionUsageSnapshot(snapshot);
-    },
-    clearSnapshot: () =>
-      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearXaiSubscriptionUsageSnapshot(),
-    readCachedSnapshot: () => readXaiSubscriptionUsageSnapshot(),
-    now: () => Date.now(),
-    isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
-    isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
-    onRefreshError: (err) => {
-      hostLog.warn('xAI subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
-    },
-  });
-  const syncDefaultXaiIfTokenChanged = async () => {
-    const currentOwner = activeOwnerScopeKey();
-    const currentToken = peekXaiAccessToken('xai');
-    const ownerChanged = currentOwner !== lastDefaultXaiOwner;
-    const tokenChanged = lastDefaultXaiToken !== undefined && currentToken !== lastDefaultXaiToken;
-    if (ownerChanged || tokenChanged) {
-      defaultXaiInvalidationPending = true;
-    }
-    if (defaultXaiInvalidationPending) {
-      if (inputQueue.isHeldForDesktop()) return;
-      lastDefaultXaiOwner = currentOwner;
-      lastDefaultXaiToken = currentToken;
-      defaultXaiInvalidationPending = false;
-      await xaiSubscriptionReader.syncForCredentialChange().catch(() => {});
-      return;
-    }
-    lastDefaultXaiOwner = currentOwner;
-    lastDefaultXaiToken = currentToken;
-  };
-  flushPendingDefaultXaiInvalidation = () => syncDefaultXaiIfTokenChanged();
-  // Independent SuperGrok connections keep per-(owner, providerId) isolated caches and readers,
-  // and invalidate on credential change / sign-out / account switch so stale usage is never served.
-  const independentXaiReaders = new Map<string, {
-    reader: ReturnType<typeof createXaiSubscriptionUsageReader>;
-    peekCached: () => XaiSubscriptionUsageSnapshot | null;
-    invalidateForCredentialChange: () => Promise<void>;
-    syncIfTokenChanged: () => Promise<void>;
-  }>();
-  const getIndependentXaiReader = (providerId: string) => {
-    const scope = activeOwnerScopeKey();
-    const key = `${scope}:${providerId}`;
-    const existing = independentXaiReaders.get(key);
-    if (existing) return existing;
-    const isCurrentOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope;
-    let cached: XaiSubscriptionUsageSnapshot | null = null;
-    let cachedToken: string | null = peekXaiAccessToken(providerId);
-    const record = async (value: XaiSubscriptionUsageSnapshot | null) => {
-      if (!isCurrentOwner() || inputQueue.isHeldForDesktop()) return;
-      cached = value;
-      cachedToken = peekXaiAccessToken(providerId);
-      broadcastSubscriptionAccountUsage(providerId, value);
-    };
-    const reader = createXaiSubscriptionUsageReader({
-      readCredentials: async () => {
-        if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
-          return null;
-        }
-        try {
-          const accessToken = await providerConfig.grok.getGrokAccessToken(providerId);
-          return isCurrentOwner() && accessToken ? { accessToken } : null;
-        } catch {
-          return null;
-        }
-      },
-      fetchSnapshot: (credentials) =>
-        fetchXaiSubscriptionUsageSnapshot({
-          accessToken: credentials.accessToken,
-          fetchFn: hostOutbound.outboundFetch,
-        }),
-      recordSnapshot: record,
-      clearSnapshot: () => record(null),
-      readCachedSnapshot: async () => (isCurrentOwner() ? cached : null),
-      now: () => Date.now(),
-      isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
-      isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
-      onRefreshError: (err) => {
-        hostLog.warn('xAI subscription usage refresh failed', {
-          providerId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      },
-    });
-    const invalidateForCredentialChange = async () => {
-      cached = null;
-      cachedToken = peekXaiAccessToken(providerId);
-      if (!inputQueue.isHeldForDesktop() && isCurrentOwner()) {
-        await reader.syncForCredentialChange().catch(() => {});
-      }
-    };
-    const syncIfTokenChanged = async () => {
-      const currentToken = peekXaiAccessToken(providerId);
-      if (currentToken !== cachedToken) {
-        await invalidateForCredentialChange();
-      }
-    };
-    const entry = {
-      reader,
-      peekCached: () => {
-        const currentToken = peekXaiAccessToken(providerId);
-        if (!isCurrentOwner() || currentToken !== cachedToken) return null;
-        return cached;
-      },
-      invalidateForCredentialChange,
-      syncIfTokenChanged,
-    };
-    independentXaiReaders.set(key, entry);
-    return entry;
-  };
-  eventHub.subscribe((event: { type?: string; channel?: string; payload?: { providerId?: unknown } }) => {
-    if (event.type === 'auth_changed') {
-      const currentOwner = activeOwnerScopeKey();
-      if (currentOwner !== lastDefaultXaiOwner) {
-        independentXaiReaders.clear();
-      } else {
-        for (const entry of independentXaiReaders.values()) {
-          void entry.syncIfTokenChanged();
-        }
-      }
-      void defaultClaudeUsagePort.syncIfAccountChanged();
-      void syncDefaultXaiIfTokenChanged();
-      return;
-    }
-    if (event.type === 'provider_changed' || event.channel === MAKER_PUSH.PROVIDER_CHANGED) {
-      const changedId = typeof event.payload?.providerId === 'string' ? event.payload.providerId : undefined;
-      if (!changedId || changedId === 'anthropic') {
-        void defaultClaudeUsagePort.syncIfAccountChanged();
-      }
-      if (!changedId || changedId === 'xai') {
-        void syncDefaultXaiIfTokenChanged();
-      }
-      if (!changedId) {
-        for (const entry of independentXaiReaders.values()) {
-          void entry.syncIfTokenChanged();
-        }
-      } else {
-        const entry = independentXaiReaders.get(`${activeOwnerScopeKey()}:${changedId}`);
-        if (entry) void entry.syncIfTokenChanged();
-      }
-    }
-  });
-  usageRecording.bindQuotaRefreshers({
-    triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
-    triggerClaudeSubscriptionUsageRefresh: (providerId, options) =>
-      defaultClaudeUsagePort.triggerRefresh(providerId, options),
-    triggerXaiSubscriptionUsageRefresh: (providerId, options) => {
-      if (inputQueue.isHeldForDesktop()) return;
-      const source = options?.source ?? 'turn';
-      const refreshOpts = source === 'manual' ? { manual: true } : { activity: source === 'turn' };
-      if (!providerId || providerId === 'xai') {
-        void syncDefaultXaiIfTokenChanged().then(() => {
-          if (!inputQueue.isHeldForDesktop()) xaiSubscriptionReader.triggerRefresh(refreshOpts);
-        });
-        return;
-      }
-      if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) return;
-      const entry = getIndependentXaiReader(providerId);
-      void entry.syncIfTokenChanged().then(() => {
-        if (!inputQueue.isHeldForDesktop()) entry.reader.triggerRefresh(refreshOpts);
-      });
-    },
-  });
   deviceLink = createHostDeviceLink({
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
@@ -4346,54 +4523,7 @@ function startDeviceLink(): void {
     }) : undefined,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
-    usage: {
-      readApiKey: () => currentGateway()?.credential ?? null,
-      readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
-      readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
-      triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
-      readClaudeSubscriptionUsageSnapshot: (providerId, options) =>
-        defaultClaudeUsagePort.readSnapshot(providerId, options),
-      readXaiSubscriptionUsageSnapshot: async (providerId, options) => {
-        if (!providerId || providerId === 'xai') {
-          const currentOwner = activeOwnerScopeKey();
-          const currentToken = peekXaiAccessToken('xai');
-          if (lastDefaultXaiToken === undefined) {
-            lastDefaultXaiOwner = currentOwner;
-            lastDefaultXaiToken = currentToken;
-          }
-          if (inputQueue.isHeldForDesktop()) {
-            if (defaultXaiInvalidationPending || currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
-              defaultXaiInvalidationPending = true;
-              return null;
-            }
-            return options?.fresh === true ? null : readXaiSubscriptionUsageSnapshot();
-          }
-          await syncDefaultXaiIfTokenChanged();
-          return xaiSubscriptionReader.read();
-        }
-        if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
-          return null;
-        }
-        const entry = getIndependentXaiReader(providerId);
-        if (inputQueue.isHeldForDesktop()) {
-          return options?.fresh === true ? null : entry.peekCached();
-        }
-        await entry.syncIfTokenChanged();
-        return entry.reader.read();
-      },
-      codexRateLimits: {
-        readRateLimits: (providerId) => {
-          if (!agentGraph) throw new Error('Agent runtime is unavailable');
-          return agentGraph.maker.readAgentAccountRateLimits('codex', providerId);
-        },
-        consumeResetCredit: (params, providerId) => {
-          if (!agentGraph) throw new Error('Agent runtime is unavailable');
-          return agentGraph.maker.consumeAgentAccountRateLimitResetCredit('codex', params, providerId);
-        },
-        readAccountIdentity: (providerId) => readHostCodexAccountIdentity(providerId),
-        isOpenAiSubscriptionProviderId: (id) => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
-      },
-    },
+    usageService: hostUsageService ?? undefined,
     subscriptionAccounts: {
       isPluginEngineRemoteOffered: (providerId, model) => Boolean(
         pluginEngines

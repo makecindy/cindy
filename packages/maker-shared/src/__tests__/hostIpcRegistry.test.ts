@@ -33,6 +33,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
   'database-size-warning:reset-settings': '3788a2987f6c1e1b',
   'database-size-warning:set-settings': '243ee38faa168f76',
+  'maker:api-key:present': 'ef683af9a825bba6',
+  'maker:claude-session-route:get': '5ecd714df283636f',
   'maker:codex-compaction:get': '9cda9ed92449f337',
   'maker:codex-compaction:set': 'c2a4617a5d991d86',
   'maker:compaction:get-pct': 'c7eea16dc291e64a',
@@ -47,10 +49,23 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:model-context-limit:get': 'f9a43507a388e86c',
   'maker:model-context-limit:reset': '6026794afc913e9f',
   'maker:model-context-limit:set': '3dcf3af413195da2',
+  'maker:model-disable:set': 'b9ce791fc561c8ca',
+  'maker:model-favorites:apply': '513ed3f3c99fe9de',
+  'maker:model-favorites:get': '027981113bd1362d',
+  'maker:model-image-input:get': '495808362153ce17',
+  'maker:model-image-input:set': '5cae63db9a41d656',
+  'maker:model-price-override:get': '37b413335a785a77',
+  'maker:model-price-override:reset': 'e27de4e448e31f8a',
+  'maker:model-price-override:set': '57ce2ad44b58c431',
+  'maker:model-visibility:sync': 'd065a3dbbdfc90c4',
   'maker:pi-compaction:get-pct': 'd4ffbe75be6def92',
   'maker:pi-compaction:get-state': '557409bb81bc8cd5',
   'maker:pi-compaction:reset-pct': '1363be37356a62f2',
   'maker:pi-compaction:set-pct': '3e763e7a05d2e44a',
+  'maker:provider:order:set': 'aab1c56a189321ad',
+  'maker:provider:presentation:set': '295075c3c17f8486',
+  'maker:provider:remote-access:set': '70a3381cfa421adc',
+  'maker:provider:run-location:set': '52420ad15034556f',
   'maker:session-background-activity': '271ba90bc46486f6',
   'maker:session-background-activity:list': '7f25b8d92705de17',
   'maker:session-background-tasks:list': '57eb48ca440d1aa0',
@@ -63,6 +78,19 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:silent-encrypted-retry:get': '5f92ec46a6a2d3e5',
   'maker:silent-encrypted-retry:reset': 'a12ca518bd949bb6',
   'maker:silent-encrypted-retry:set': 'c42a726aaca7a6cb',
+  'maker:subagent-model-settings:get': 'd5a7a556909eb5c7',
+  'maker:subagent-model-settings:reset': 'ca1fcc8c4d70535b',
+  'maker:subagent-model-settings:set': 'dd19495c4ef34a13',
+  'maker:usage:account': 'c0ca3acf0faf705d',
+  'maker:usage:claude-subscription': '8817d098961dfe77',
+  'maker:usage:codex-rate-limit-reset': '4839da201ee3e621',
+  'maker:usage:codex-rate-limits': 'e6cf19f557a35789',
+  'maker:usage:codex-reset-auto-use': '9be281a4d0cc6e24',
+  'maker:usage:device-rows': 'bebfc7a78257b18d',
+  'maker:usage:history': '5d8e0479428bdbed',
+  'maker:usage:subscription-capacity': '238f88262720be64',
+  'maker:usage:today': 'e23a90332558ed8c',
+  'maker:usage:xai-subscription': '1a15a9912fc4159c',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -195,5 +223,43 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(bounds, [])).toMatch(/expected 1\.\.2 argument/);
     expect(checkHostIpcArgs(bounds, ['sess-1', null, 'extra'])).toMatch(/expected 1\.\.2 argument/);
     expect(checkHostIpcArgs(bounds, ['sess-1', 42])).toBe('argument 2 must be an object');
+  });
+
+  it('validates record (keyless errors), oneOf unions, and boolean literals', () => {
+    const mapSchema = {
+      type: 'record' as const,
+      values: { type: 'boolean' as const },
+      maxEntries: 2,
+      maxKeyLength: 16,
+    };
+    expect(checkHostIpcValue(mapSchema, { 'a:b:c': true, 'd:e:f': false })).toBeNull();
+    expect(checkHostIpcValue(mapSchema, [])).toBe('value must be an object');
+    expect(checkHostIpcValue(mapSchema, { a: true, b: true, c: true })).toBe('value has too many entries');
+    // Key names are user data and must never appear in error strings.
+    const badValueErr = checkHostIpcValue(mapSchema, { 'secret-key': 'nope' });
+    expect(badValueErr).toBe('value[*] must be a boolean');
+    expect(badValueErr).not.toContain('secret-key');
+    const badKeyErr = checkHostIpcValue(mapSchema, { 'secret-key-longer-than-16': true });
+    expect(badKeyErr).toBe('value[*] key is too long');
+    expect(badKeyErr).not.toContain('secret-key');
+
+    const unionSchema = {
+      type: 'oneOf' as const,
+      nullable: true,
+      variants: [
+        { type: 'boolean' as const, literal: true },
+        { type: 'string' as const, enum: ['ultrafast'] },
+      ],
+    };
+    expect(checkHostIpcValue(unionSchema, null)).toBeNull();
+    expect(checkHostIpcValue(unionSchema, true)).toBeNull();
+    expect(checkHostIpcValue(unionSchema, 'ultrafast')).toBeNull();
+    expect(checkHostIpcValue(unionSchema, false)).toBe('value did not match any allowed shape');
+    expect(checkHostIpcValue(unionSchema, 'other')).toBe('value did not match any allowed shape');
+
+    const syncEntry = findHostIpcEntry('maker:model-visibility:sync')!;
+    expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }])).toBeNull();
+    expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }, { fallback: false, followCatalogKeys: [] }])).toBeNull();
+    expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': 'bad' }])).toBe('argument 3[*] must be a boolean');
   });
 });

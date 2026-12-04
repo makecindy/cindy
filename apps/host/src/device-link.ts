@@ -70,6 +70,7 @@ import {
   type HostSubscriptionAccountsPorts,
   type HostUsagePorts,
 } from './device-link-usage-plugins.js';
+import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
 import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
@@ -312,6 +313,7 @@ export interface HostDeviceLinkPorts {
     releaseCaller(caller: string): Promise<void>;
   };
   usage?: HostUsagePorts;
+  usageService?: HostUsageService;
   subscriptionAccounts?: HostSubscriptionAccountsPorts;
   modelCatalog?: HostModelCatalogPorts;
   modelFavorites?: HostModelFavoritesPorts;
@@ -1707,6 +1709,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     },
     usage: deps.usage,
+    usageService: deps.usageService,
     subscriptionAccounts: deps.subscriptionAccounts,
     modelCatalog: deps.modelCatalog,
     modelFavorites: deps.modelFavorites,
