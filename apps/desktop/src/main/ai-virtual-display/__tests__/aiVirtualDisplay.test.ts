@@ -4847,6 +4847,163 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       await fs.rm(sharedDir, { recursive: true, force: true });
     }
   });
+
+  /**
+   * Paired eviction-without-revocation vs eviction-with-revocation regression (tier: unit).
+   * - 生产入口与可观察结果：经真实 wireInboundDispatch，同账号控制端曾被撤权并恢复（当前撤权版本 > 0），
+   *   在无活动链路下开始慢 invoke：
+   *   1) 执行期间仅淘汰 controllerRetainedStateVersion（未发生新撤权），完成时必须正常回包，且再次淘汰版本表后
+   *      同请求 ID 重试仍命中去重缓存复用原结果（不重复执行 handler）；
+   *   2) 对照：执行期间淘汰版本表且实际发生跨实例撤权→恢复，旧回包必须被丢弃。
+   * - Bug／规则依据：PR #15378 review 6189125129。
+   * - 现有覆盖缺口：此前仅测试淘汰版本表并伴随新撤权时丢弃回包，未测试当前撤权版本 > 0 时仅淘汰版本表不误杀有效调用与去重缓存。
+   * - 最小失败输入：先撤权→恢复使 deviceVer = 1，无 link-open 发起慢调用 -> 4096 次准入淘汰版本表 -> 放行并同 ID 重试；
+   *   再发起第二条慢调用 -> 4096 次准入淘汰版本表 + 外部撤权→恢复 -> 放行验证丢弃。
+   */
+  it('delivers valid in-flight reply and preserves dedup reuse across version-map eviction when authorization stays valid at version > 0, while dropping on actual revocation', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-evict-valid-vs-revoked-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      // Advance 'peer-valid' to a non-zero persisted device revocation version (revoke -> restore).
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-valid']);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((id) => id !== 'peer-valid'),
+      );
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+
+      let executions = 0;
+      let slowGate: Promise<void> | null = null;
+      let slowEntered: (() => void) | null = null;
+      const customRemoteHandler = async () => {
+        executions += 1;
+        const run = executions;
+        if (slowGate) {
+          slowEntered?.();
+          await slowGate;
+        }
+        return { ok: true, op: 'status', run };
+      };
+
+      const { client, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        customRemoteHandler as never,
+      );
+
+      const evictRetainedVersionMap = (prefix: string) => {
+        for (let i = 0; i < 4096; i += 1) {
+          client.emitFrame({
+            v: 1,
+            kind: 'link-open',
+            src: `${prefix}-${i}`,
+            id: `${prefix}-open-${i}`,
+            payload: {},
+          });
+        }
+      };
+
+      try {
+        // 1) Eviction ONLY (no new revocation while deviceVer === 1): reply MUST be delivered.
+        let releaseValid!: () => void;
+        slowGate = new Promise<void>((resolve) => {
+          releaseValid = resolve;
+        });
+        const validEnteredPromise = new Promise<void>((resolve) => {
+          slowEntered = resolve;
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-valid',
+          id: 'req-valid-across-evict',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await validEnteredPromise;
+
+        evictRetainedVersionMap('evict-a');
+        client.sendInvokeResult.mockClear();
+
+        releaseValid();
+        await vi.waitFor(() => {
+          const replies = client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-valid');
+          expect(replies.length).toBe(1);
+        });
+        expect(
+          client.sendInvokeResult.mock.calls.find(([dst]) => dst === 'peer-valid')?.[2],
+        ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
+        expect(executions).toBe(1);
+
+        // 2) Evict version map AGAIN, then retry the same request ID: MUST reuse dedup cache without re-running handler!
+        evictRetainedVersionMap('evict-b');
+        client.sendInvokeResult.mockClear();
+        slowGate = null;
+        slowEntered = null;
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-valid',
+          id: 'req-valid-across-evict',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await vi.waitFor(() => {
+          const replies = client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-valid');
+          expect(replies.length).toBe(1);
+        });
+        expect(
+          client.sendInvokeResult.mock.calls.find(([dst]) => dst === 'peer-valid')?.[2],
+        ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
+        expect(executions).toBe(1);
+
+        // 3) Contrast: eviction + ACTUAL cross-instance revoke->restore (deviceVer 1 -> 2) MUST drop the old reply.
+        let releaseRevoked!: () => void;
+        slowGate = new Promise<void>((resolve) => {
+          releaseRevoked = resolve;
+        });
+        const revokedEnteredPromise = new Promise<void>((resolve) => {
+          slowEntered = resolve;
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-valid',
+          id: 'req-revoked-across-evict',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await revokedEnteredPromise;
+
+        evictRetainedVersionMap('evict-c');
+        client.sendInvokeResult.mockClear();
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-valid']);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-valid'),
+        );
+
+        releaseRevoked();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(
+          client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-valid'),
+        ).toEqual([]);
+        expect(executions).toBe(2);
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // Keep AiVirtualDisplayError referenced for type/export verification.

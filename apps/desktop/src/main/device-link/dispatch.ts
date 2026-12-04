@@ -3834,6 +3834,9 @@ function isControllerLinkBeforeRevocation(
       (link.admittedDeviceRevocationVersion ?? 0) < minDeviceRevocationVersion
     );
   }
+  if (hasStaleVersionedInvokeState(deviceId, minControlRevocationVersion, minDeviceRevocationVersion)) {
+    return true;
+  }
   const retained = controllerRetainedStateVersion.get(deviceId);
   if (retained) {
     return (
@@ -3841,7 +3844,10 @@ function isControllerLinkBeforeRevocation(
       retained.device < minDeviceRevocationVersion
     );
   }
-  return true;
+  if (hasUnversionedRetainedControllerState(deviceId)) {
+    return true;
+  }
+  return !hasAnyVersionedInvokeState(deviceId);
 }
 
 function retireClientInboundPendingFrames(client: PeerLinks | null | undefined, dst: string): void {
@@ -3916,12 +3922,53 @@ function isExistingLinkStaleForSettings(src: string, settings: DeviceLinkSetting
   );
 }
 
-function hasRetainedControllerState(deviceId: string): boolean {
-  if (controllerRetainedStateVersion.has(deviceId)) return true;
+function hasUnversionedRetainedControllerState(deviceId: string): boolean {
   if (topicSubscriptionControllers.has(deviceId)) return true;
   if (subscriptions.getKnownControllerIds().includes(deviceId)) return true;
   if (offlinePushQueue.snapshot(deviceId).length > 0) return true;
-  if (remoteInvokeResultOutboxState(deviceId).messages > 0) return true;
+  return false;
+}
+
+function hasStaleVersionedInvokeState(
+  deviceId: string,
+  minControlVersion: number,
+  minDeviceVersion: number,
+): boolean {
+  const prefix = `${deviceId}\u0000`;
+  const isEntryBefore = (controlVer?: number, deviceVer?: number): boolean => {
+    if (controlVer === undefined || deviceVer === undefined) {
+      return minControlVersion > 0 || minDeviceVersion > 0;
+    }
+    return controlVer < minControlVersion || deviceVer < minDeviceVersion;
+  };
+  for (const [key, entry] of inFlightRemoteInvokeResults) {
+    if (
+      key.startsWith(prefix)
+      && isEntryBefore(entry.admittedControlRevocationVersion, entry.admittedDeviceRevocationVersion)
+    ) {
+      return true;
+    }
+  }
+  for (const [key, entry] of completedRemoteInvokeResults) {
+    if (
+      key.startsWith(prefix)
+      && isEntryBefore(entry.admittedControlRevocationVersion, entry.admittedDeviceRevocationVersion)
+    ) {
+      return true;
+    }
+  }
+  for (const queued of remoteInvokeResultOutbox.values()) {
+    if (
+      queued.src === deviceId
+      && isEntryBefore(queued.controlRevocationVersion, queued.deviceRevocationVersion)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasAnyVersionedInvokeState(deviceId: string): boolean {
   const prefix = `${deviceId}\u0000`;
   for (const key of inFlightRemoteInvokeResults.keys()) {
     if (key.startsWith(prefix)) return true;
@@ -3929,23 +3976,34 @@ function hasRetainedControllerState(deviceId: string): boolean {
   for (const key of completedRemoteInvokeResults.keys()) {
     if (key.startsWith(prefix)) return true;
   }
+  for (const queued of remoteInvokeResultOutbox.values()) {
+    if (queued.src === deviceId) return true;
+  }
   return false;
 }
 
 /**
- * Checks whether an offline (or active) ordinary peer holds retained reconnect state
- * (remembered subscriptions, offline pushes, pending invoke results) admitted before
- * a persisted revocation. Fail-closed when retained state exists without a tracked
- * version after map eviction and a revocation version is non-zero.
+ * Checks whether an offline (or active) ordinary peer holds retained state admitted
+ * before a persisted revocation.
+ *
+ * Self-versioned invoke entries (in-flight, cached dedup, outbox) are checked directly
+ * against their own captured admission versions so bounded eviction of
+ * `controllerRetainedStateVersion` does not falsely purge a still-valid call or its
+ * dedup cache when a prior revocation left `controlVer > 0 || deviceVer > 0`.
+ * Unversioned state (remembered subscriptions, offline push queue) still fails closed
+ * when `controllerRetainedStateVersion` was evicted and a revocation version is non-zero.
  */
 function isRetainedStateStaleForSettings(src: string, settings: DeviceLinkSettings): boolean {
   const controlVer = settings.remoteControlRevocationVersion ?? 0;
   const deviceVer = effectiveControllerRevocationVersion(settings, src);
+  if (hasStaleVersionedInvokeState(src, controlVer, deviceVer)) {
+    return true;
+  }
   const retained = controllerRetainedStateVersion.get(src);
   if (retained) {
     return retained.control < controlVer || retained.device < deviceVer;
   }
-  return hasRetainedControllerState(src) && (controlVer > 0 || deviceVer > 0);
+  return hasUnversionedRetainedControllerState(src) && (controlVer > 0 || deviceVer > 0);
 }
 
 /** 显式撤销时清理短时离线队列与 remembered topic，避免恢复后重放撤权期间数据。 */
