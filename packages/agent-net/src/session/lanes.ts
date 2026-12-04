@@ -89,17 +89,31 @@ function isFrame(value: unknown, lane: SessionLane): value is Frame {
       && (y as number[]).reduce((total, part) => total + part, 0) === (z as number[])[1]));
 }
 /** See the module comment. `id`: a result's request id (session v2 progress and `abandonResult`). */
-export interface SessionSendOptions { unordered?: boolean; afterEarlier?: boolean; id?: string }
+export interface SessionSendOptions {
+  unordered?: boolean;
+  afterEarlier?: boolean;
+  id?: string;
+  /** Transport-layer live send gate checked before queued bytes leave JS. */
+  authorizeSend?: () => boolean;
+  /** Ephemeral pixel reply: prefer dedicated abandonable body stream or fail closed on multi-chunk lane writes. */
+  ephemeral?: boolean;
+  /** Pixel-free replacement message sent if `authorizeSend()` turns false while queued or body is abandoned. */
+  fallbackMessage?: unknown;
+}
 
 export interface SessionLanesOptions {
   /** Write one framed message to the lane's core stream. */
-  write(lane: SessionLane, bytes: Uint8Array): void;
+  write(lane: SessionLane, bytes: Uint8Array, options?: import('../types.js').SessionWriteOptions): void;
   /** Hand a message to the business. Returning a promise holds the lane until it settles. */
   deliver(message: unknown, lane: SessionLane): void | Promise<void>;
   /** The peer sent something this side cannot parse or hold: the session must be closed and reopened. */
   onError(error: Error): void;
   /** Session v2, the peer declared it: a body stream for one large message, or null to keep it on its lane. Absent: v1. */
-  openBody?(lane: SessionLane, key: number): import('../types.js').SessionBodyWriter | null;
+  openBody?(
+    lane: SessionLane,
+    key: number,
+    options?: import('../types.js').SessionOpenBodyOptions,
+  ): import('../types.js').SessionBodyWriter | null;
   /** Session v2: `received` of `total` bytes of the result for request `id` have arrived. */
   onProgress?(id: string, received: number, total: number): void;
 }
@@ -153,9 +167,40 @@ export class SessionLanes {
     }
     const index = LANE_INDEX[lane];
     if (body.length > MAX_SESSION_MESSAGE_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
-    if (body.length >= BODY_STREAM_BYTES && json !== undefined && this.options.openBody) {
+    const encodeFallback = (): Uint8Array | undefined => {
+      if (options.fallbackMessage === undefined) return undefined;
+      const fallbackJson = JSON.stringify(options.fallbackMessage) as string | undefined;
+      const fallbackFrame: Frame = { ...frame, m: options.fallbackMessage };
+      return encoder.encode(
+        fallbackJson === undefined
+          ? JSON.stringify(fallbackFrame)
+          : `{"m":${fallbackJson},${JSON.stringify({ ...fallbackFrame, m: undefined }).slice(1)}`,
+      );
+    };
+    const useBodyStream =
+      json !== undefined
+      && this.options.openBody
+      && (body.length >= BODY_STREAM_BYTES || (kind === 'result' && (options.ephemeral === true || Boolean(options.authorizeSend))));
+    if (useBodyStream && this.options.openBody) {
       const key = this.nextBodyKey;
-      const writer = this.options.openBody(lane, key);
+      const fallbackBody = options.authorizeSend ? encodeFallback() : undefined;
+      const writer = this.options.openBody(
+        lane,
+        key,
+        options.authorizeSend
+          ? {
+              authorizeSend: options.authorizeSend,
+              onAbandoned: () => {
+                if (options.id && this.outgoingBodies.get(options.id)?.key === key) {
+                  this.outgoingBodies.delete(options.id);
+                }
+                if (this.closed) return;
+                this.writeFrame('control', encoder.encode(JSON.stringify({ c: 'control', x: key } satisfies Frame)));
+                if (fallbackBody) this.writeFrame(lane, fallbackBody);
+              },
+            }
+          : undefined,
+      );
       if (writer) {
         this.nextBodyKey = this.nextBodyKey >= 0x7fffffff ? 1 : this.nextBodyKey + 1;
         // Long base64 strings go as their bytes (binarySegments.ts), after the rest of the message.
@@ -177,16 +222,41 @@ export class SessionLanes {
         return lane;
       }
     }
-    this.writeFrame(lane, body);
+    const fallbackBody = options.authorizeSend || options.ephemeral ? encodeFallback() : undefined;
+    // Without a dedicated body stream, frames larger than a single native write chunk (64 KiB)
+    // could split across async turns on a shared lane stream; fail closed to pixel-free fallback.
+    if (options.ephemeral && body.length > BODY_STREAM_BYTES && fallbackBody) {
+      this.writeFrame(lane, fallbackBody);
+      this.counted(kind, lane, index, moved, options);
+      return lane;
+    }
+    this.writeFrame(
+      lane,
+      body,
+      options.authorizeSend
+        ? {
+            authorizeSend: options.authorizeSend,
+            ...(fallbackBody ? { fallbackBytes: this.frameBytes(fallbackBody) } : {}),
+          }
+        : undefined,
+    );
     this.counted(kind, lane, index, moved, options);
     return lane;
   }
 
-  private writeFrame(lane: SessionLane, body: Uint8Array): void {
+  private frameBytes(body: Uint8Array): Uint8Array {
     const bytes = new Uint8Array(4 + body.length);
     new DataView(bytes.buffer).setUint32(0, body.length, false);
     bytes.set(body, 4);
-    this.options.write(lane, bytes);
+    return bytes;
+  }
+
+  private writeFrame(
+    lane: SessionLane,
+    body: Uint8Array,
+    writeOptions?: import('../types.js').SessionWriteOptions,
+  ): void {
+    this.options.write(lane, this.frameBytes(body), writeOptions);
   }
 
   private counted(kind: SessionMessageClass, lane: SessionLane, index: number, moved: boolean, options: SessionSendOptions): void {

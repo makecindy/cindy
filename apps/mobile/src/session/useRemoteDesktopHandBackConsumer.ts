@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  claimRemoteDesktopHandBack,
   consumeRemoteDesktopHandBack,
-  peekRemoteDesktopHandBack,
+  releaseRemoteDesktopHandBackClaim,
+  subscribeRemoteDesktopHandBackInbox,
 } from '@/session/composerAttachmentInbox';
 
 export interface UseRemoteDesktopHandBackConsumerParams {
@@ -17,13 +19,13 @@ export interface UseRemoteDesktopHandBackConsumerParams {
   modelSheetOpen?: boolean;
   /**
    * Target session's send pipeline entry.
-   * Must invoke `onEntered` only after passing pre-send busy/hydration guards,
-   * and invoke `onAccepted` (or resolve `true`) only after the message is durably
-   * accepted by the send pipeline.
+   * Receives the stable idempotent `clientId` bound to this signal, invokes `onEntered`
+   * only after passing pre-send busy/hydration guards, and invokes `onAccepted` (or
+   * resolves `true`) only after the message is durably accepted by the send pipeline.
    */
   sendHandBack: (
     text: string,
-    callbacks: { onEntered: () => void; onAccepted: () => void },
+    callbacks: { clientId: string; onEntered: () => void; onAccepted: () => void },
   ) => Promise<boolean | undefined>;
 }
 
@@ -31,11 +33,13 @@ export interface UseRemoteDesktopHandBackConsumerParams {
  * Consumes a pending remote-desktop hand-back signal for the focused session once
  * draft hydration, message-edit submission, and any concurrent send have settled.
  *
- * Guarantees:
- *  - Preserves the queued signal whenever `send()` cannot accept yet.
- *  - Removes the queued signal only when the target session's send pipeline confirms
- *    acceptance (matched by unique signal ID).
- *  - Tracks in-flight submission by signal ID so re-renders / re-focuses never resend.
+ * Cross-remount guarantees:
+ *  - Claim / release state lives in the shared inbox (`composerAttachmentInbox`), so
+ *    unmounting and remounting `[sessionId].tsx` while an earlier instance is awaiting
+ *    `mobileDurableOutbox.add()` cannot claim or duplicate-send the same signal.
+ *  - Every queued signal carries a stable idempotent `clientId` reused across retries.
+ *  - If an unmounted instance fails before durable commit, releasing its claim wakes
+ *    any mounted replacement instance to deliver the signal once.
  */
 export function useRemoteDesktopHandBackConsumer(
   params: UseRemoteDesktopHandBackConsumerParams,
@@ -57,9 +61,19 @@ export function useRemoteDesktopHandBackConsumer(
   const sendHandBackRef = useRef(sendHandBack);
   sendHandBackRef.current = sendHandBack;
 
-  const inFlightSignalIdRef = useRef<number | null>(null);
+  const instanceOwnerRef = useRef<symbol | null>(null);
+  if (instanceOwnerRef.current === null) {
+    instanceOwnerRef.current = Symbol('remoteDesktopHandBackConsumer');
+  }
+  const instanceOwner = instanceOwnerRef.current;
+
+  const [inboxRevision, setInboxRevision] = useState(0);
   const pausedSignalIdRef = useRef<number | null>(null);
   const prevModelSheetOpenRef = useRef(modelSheetOpen);
+
+  useEffect(() => subscribeRemoteDesktopHandBackInbox(() => {
+    setInboxRevision((rev) => rev + 1);
+  }, instanceOwner), [instanceOwner]);
 
   useEffect(() => {
     const modelSheetClosed = prevModelSheetOpenRef.current && !modelSheetOpen;
@@ -87,24 +101,25 @@ export function useRemoteDesktopHandBackConsumer(
     ) {
       return;
     }
-    const pending = peekRemoteDesktopHandBack(sessionId, accountKey);
-    if (!pending) return;
-    if (inFlightSignalIdRef.current === pending.id) return;
-    if (pausedSignalIdRef.current === pending.id) return;
+    const claimed = claimRemoteDesktopHandBack(sessionId, accountKey, {
+      skipSignalId: pausedSignalIdRef.current,
+    });
+    if (!claimed) return;
 
-    inFlightSignalIdRef.current = pending.id;
+    const { signal, claimToken } = claimed;
     let entered = false;
     let accepted = false;
     const markAccepted = () => {
       if (accepted) return;
       accepted = true;
-      consumeRemoteDesktopHandBack(sessionId, pending.id);
+      consumeRemoteDesktopHandBack(sessionId, signal.id);
     };
 
     let resultPromise: Promise<boolean | undefined>;
     try {
       resultPromise = Promise.resolve(
-        sendHandBackRef.current(pending.text, {
+        sendHandBackRef.current(signal.text, {
+          clientId: signal.clientId,
           onEntered: () => {
             entered = true;
           },
@@ -120,17 +135,17 @@ export function useRemoteDesktopHandBackConsumer(
         if (result === true) {
           markAccepted();
         } else if (entered && !accepted) {
-          pausedSignalIdRef.current = pending.id;
+          pausedSignalIdRef.current = signal.id;
         }
       })
       .catch(() => {
         if (entered && !accepted) {
-          pausedSignalIdRef.current = pending.id;
+          pausedSignalIdRef.current = signal.id;
         }
       })
       .finally(() => {
-        if (inFlightSignalIdRef.current === pending.id) {
-          inFlightSignalIdRef.current = null;
+        if (!accepted) {
+          releaseRemoteDesktopHandBackClaim(sessionId, signal.id, claimToken, instanceOwner);
         }
       });
   }, [
@@ -140,6 +155,8 @@ export function useRemoteDesktopHandBackConsumer(
     focused,
     hasDevice,
     hasSession,
+    inboxRevision,
+    instanceOwner,
     messageEditSubmitting,
     modelSheetOpen,
     sending,

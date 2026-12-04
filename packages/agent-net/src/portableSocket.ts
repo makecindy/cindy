@@ -377,16 +377,21 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       });
       const unauthorized = () => { queueMicrotask(() => session.dispose('UNAUTHORIZED')); return new Error('UNAUTHORIZED'); };
       const checked: SessionWire = {
-        write: (lane, bytes) => {
+        write: (lane, bytes, options) => {
           if (!current()) throw unauthorized();
-          wire.write(lane, bytes);
+          wire.write(lane, bytes, options);
         },
         get bufferedAmount() { return wire.bufferedAmount; },
+        get supportsAuthorizedSend() { return wire.supportsAuthorizedSend === true; },
         onData: (handler) => wire.onData(handler),
         ...(wire.openBody ? {
-          openBody: (lane: Parameters<NonNullable<SessionWire['openBody']>>[0], key: number) => {
+          openBody: (
+            lane: Parameters<NonNullable<SessionWire['openBody']>>[0],
+            key: number,
+            options?: Parameters<NonNullable<SessionWire['openBody']>>[2],
+          ) => {
             if (!current()) throw unauthorized();
-            const body = wire.openBody!(lane, key);
+            const body = wire.openBody!(lane, key, options);
             return body && {
               write: (bytes: Uint8Array) => { if (!current()) throw unauthorized(); body.write(bytes); },
               finish: () => body.finish(),

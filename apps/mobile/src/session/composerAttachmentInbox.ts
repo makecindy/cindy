@@ -90,10 +90,47 @@ export interface RemoteDesktopHandBackSignal {
 
 export interface QueuedRemoteDesktopHandBack extends RemoteDesktopHandBackSignal {
   readonly id: number;
+  /** Stable idempotent client ID reused if this same signal retries across remounts. */
+  readonly clientId: string;
+}
+
+export interface ClaimedRemoteDesktopHandBack {
+  readonly signal: QueuedRemoteDesktopHandBack;
+  readonly claimToken: number;
+}
+
+interface HandBackInboxEntry {
+  readonly signal: QueuedRemoteDesktopHandBack;
+  claimToken: number | null;
 }
 
 let nextHandBackId = 1;
-const handBackInbox = new Map<string, QueuedRemoteDesktopHandBack>();
+let nextHandBackClaimToken = 1;
+const handBackInbox = new Map<string, HandBackInboxEntry>();
+const handBackListeners = new Set<{ owner?: symbol; listener: () => void }>();
+
+function notifyHandBackListeners(excludeOwner?: symbol): void {
+  for (const entry of [...handBackListeners]) {
+    if (excludeOwner !== undefined && entry.owner === excludeOwner) continue;
+    try {
+      entry.listener();
+    } catch {
+      /* ignore subscriber errors */
+    }
+  }
+}
+
+/** Subscribes to shared hand-back inbox updates (new queues or claims released by other mounts). */
+export function subscribeRemoteDesktopHandBackInbox(
+  listener: () => void,
+  owner?: symbol,
+): () => void {
+  const record = { owner, listener };
+  handBackListeners.add(record);
+  return () => {
+    handBackListeners.delete(record);
+  };
+}
 
 /**
  * Queues a one-shot "manual operation complete, hand back to Agent" signal for
@@ -105,11 +142,17 @@ export function queueRemoteDesktopHandBack(
 ): void {
   const key = sessionId.trim();
   if (!key || !signal.accountKey || !signal.text.trim()) return;
+  const id = nextHandBackId++;
   handBackInbox.set(key, {
-    id: nextHandBackId++,
-    accountKey: signal.accountKey,
-    text: signal.text,
+    signal: {
+      id,
+      clientId: `rdhb-${Date.now().toString(36)}-${id}`,
+      accountKey: signal.accountKey,
+      text: signal.text,
+    },
+    claimToken: null,
   });
+  notifyHandBackListeners();
 }
 
 /**
@@ -121,13 +164,55 @@ export function peekRemoteDesktopHandBack(
   accountKey: string,
 ): QueuedRemoteDesktopHandBack | null {
   const key = sessionId.trim();
-  const signal = handBackInbox.get(key) ?? null;
-  if (!signal) return null;
-  if (signal.accountKey !== accountKey) {
+  const entry = handBackInbox.get(key) ?? null;
+  if (!entry) return null;
+  if (entry.signal.accountKey !== accountKey) {
     handBackInbox.delete(key);
     return null;
   }
-  return signal;
+  return entry.signal;
+}
+
+/**
+ * Atomically claims the pending hand-back signal in the shared inbox so remounted
+ * session screen instances cannot submit a duplicate while an earlier instance is
+ * still awaiting durable outbox persistence.
+ */
+export function claimRemoteDesktopHandBack(
+  sessionId: string,
+  accountKey: string,
+  options?: { skipSignalId?: number | null },
+): ClaimedRemoteDesktopHandBack | null {
+  const key = sessionId.trim();
+  const entry = handBackInbox.get(key) ?? null;
+  if (!entry) return null;
+  if (entry.signal.accountKey !== accountKey) {
+    handBackInbox.delete(key);
+    return null;
+  }
+  if (entry.claimToken !== null) return null;
+  if (options?.skipSignalId !== undefined && options.skipSignalId === entry.signal.id) return null;
+  const claimToken = nextHandBackClaimToken++;
+  entry.claimToken = claimToken;
+  return { signal: entry.signal, claimToken };
+}
+
+/**
+ * Releases an unaccepted claim so the signal stays available for the next ready
+ * render or a newly mounted session instance, and wakes mounted consumers.
+ */
+export function releaseRemoteDesktopHandBackClaim(
+  sessionId: string,
+  signalId: number,
+  claimToken: number,
+  owner?: symbol,
+): boolean {
+  const key = sessionId.trim();
+  const entry = handBackInbox.get(key);
+  if (!entry || entry.signal.id !== signalId || entry.claimToken !== claimToken) return false;
+  entry.claimToken = null;
+  notifyHandBackListeners(owner);
+  return true;
 }
 
 /**
@@ -139,8 +224,8 @@ export function consumeRemoteDesktopHandBack(
   signalId: number,
 ): boolean {
   const key = sessionId.trim();
-  const current = handBackInbox.get(key);
-  if (!current || current.id !== signalId) return false;
+  const entry = handBackInbox.get(key);
+  if (!entry || entry.signal.id !== signalId) return false;
   handBackInbox.delete(key);
   return true;
 }
@@ -151,10 +236,10 @@ export function drainRemoteDesktopHandBack(
   accountKey: string,
 ): RemoteDesktopHandBackSignal | null {
   const key = sessionId.trim();
-  const signal = handBackInbox.get(key) ?? null;
+  const entry = handBackInbox.get(key) ?? null;
   handBackInbox.delete(key);
-  if (!signal || signal.accountKey !== accountKey) return null;
-  return signal;
+  if (!entry || entry.signal.accountKey !== accountKey) return null;
+  return entry.signal;
 }
 
 export function clearRemoteDesktopHandBackInbox(): void {

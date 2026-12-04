@@ -4843,6 +4843,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     modelSheetOpen,
     sendHandBack: (text, callbacks) => send({
       independentText: text,
+      clientIdOverride: callbacks.clientId,
       onMessageEntered: callbacks.onEntered,
       onMessageAccepted: callbacks.onAccepted,
     }),
@@ -7225,6 +7226,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     draftOverride?: string;
     documentOverride?: ComposerDocument;
     independentText?: string;
+    /** Stable idempotent client ID for retries of a single hand-back signal. */
+    clientIdOverride?: string;
     /** 编辑消息提交流程内部的重发:绕过编辑入口与提交锁。 */
     messageEditResend?: boolean;
     /** Invoked synchronously once pre-send busy/hydration guards pass and send lock is acquired. */
@@ -7479,7 +7482,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
-    const outboxClientId = useDurableOutbox ? createOutboxClientId() : undefined;
+    const outboxClientId = useDurableOutbox ? (options.clientIdOverride ?? createOutboxClientId()) : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
       ? (readSessionRowNow() ?? currentSession).planModeEnabled === true
       : undefined;

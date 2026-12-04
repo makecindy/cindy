@@ -804,6 +804,11 @@ export interface SendInvokeResultOptions {
    * or replay across reconnect after an initial send attempt (callers re-invoke host instead).
    */
   ephemeral?: boolean;
+  /**
+   * Optional pixel-free fallback payload sent when an ephemeral transport cannot guarantee
+   * immediate authorized writes or authorization fails before queued bytes leave JS.
+   */
+  fallbackPayload?: InvokeResultPayload;
 }
 
 function isInvokeResultSendAuthorized(authorizeSend?: () => boolean): boolean {

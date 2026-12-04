@@ -4903,6 +4903,14 @@ function trySendInvokeResult(
     ? {
         authorizeSend: () => authorizeRemoteDesktopThumbnailSend(thumbnailPixelResult),
         ephemeral: true,
+        fallbackPayload: {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'unavailable',
+            capturedAt: new Date().toISOString(),
+          },
+        },
       }
     : undefined;
   try {

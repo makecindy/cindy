@@ -99,11 +99,30 @@ export interface SessionBodyWriter {
   abandon(): void;
 }
 
+export interface SessionWriteOptions {
+  /** Re-evaluated right before queued bytes leave JS for the native engine/wire. */
+  authorizeSend?: () => boolean;
+  /** Framed pixel-free replacement written instead if `authorizeSend()` turns false before byte 0 is written. */
+  fallbackBytes?: Uint8Array;
+}
+
+export interface SessionOpenBodyOptions {
+  /** Re-evaluated before opening the body stream and before every queued chunk write. */
+  authorizeSend?: () => boolean;
+  /** Invoked when the underlying transport abandons this body because `authorizeSend()` turned false. */
+  onAbandoned?: () => void;
+}
+
 /** The session's three core streams on one connection, independent of the Device Link frame stream. */
 export interface SessionWire {
-  write(lane: 'control' | 'normal' | 'background', bytes: Uint8Array): void;
+  write(lane: 'control' | 'normal' | 'background', bytes: Uint8Array, options?: SessionWriteOptions): void;
   /** Bytes the session wrote that the core has not taken yet, all lanes together. */
   readonly bufferedAmount: number;
+  /**
+   * True when this wire enforces `authorizeSend` inside its underlying send queue before writing
+   * bytes to the native engine (and abandons/replaces queued pixel payloads on revocation).
+   */
+  readonly supportsAuthorizedSend?: boolean;
   /** Each chunk is handed over to the session, which may keep it until its frame is complete: the wire must not reuse it. */
   onData(handler: (lane: 'control' | 'normal' | 'background', bytes: Uint8Array) => void): void;
   /**
@@ -111,7 +130,11 @@ export interface SessionWire {
    * and `key`. Null when the connection cannot open one (stream limit): the message then goes on its lane as in v1.
    * Only after the peer declared `AGENT_NET_SESSION_V2`.
    */
-  openBody?(lane: 'control' | 'normal' | 'background', key: number): SessionBodyWriter | null;
+  openBody?(
+    lane: 'control' | 'normal' | 'background',
+    key: number,
+    options?: SessionOpenBodyOptions,
+  ): SessionBodyWriter | null;
   /** Bytes of a body stream the peer opened (after its kind and key), then `null` once that stream ended. Same rule as `onData`. */
   onBody?(handler: (key: number, bytes: Uint8Array | null) => void): void;
   /** Optional: fires when the underlying channel backlog drains (`PeerChannel.onDrain`). */

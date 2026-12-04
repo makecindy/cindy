@@ -83,13 +83,14 @@ function mountConsumer(initial: Partial<HarnessState> = {}) {
       root.render(createElement(Harness, { value: state }));
     });
   };
-  cleanups.push(() => {
+  const unmount = () => {
     act(() => {
       root.unmount();
     });
-  });
+  };
+  cleanups.push(unmount);
   rerender();
-  return { rerender, defaultSend, get state() { return state; } };
+  return { rerender, unmount, defaultSend, get state() { return state; } };
 }
 
 describe('useRemoteDesktopHandBackConsumer', () => {
@@ -285,5 +286,117 @@ describe('useRemoteDesktopHandBackConsumer', () => {
     });
     expect(harness.defaultSend).not.toHaveBeenCalled();
     expect(peekRemoteDesktopHandBack('sess-1', 'user-1:1')).toBeNull();
+  });
+
+  it('delivers exactly once across unmount and remount while durable outbox persistence is pending', async () => {
+    // Case A: Instance 1 enters durable outbox persistence -> unmounts -> Instance 2 mounts
+    // while persistence is still pending -> Instance 2 must NOT send a duplicate ->
+    // persistence resolves -> accepted count === 1 and inbox is empty.
+    let resolvePersist!: () => void;
+    const committed: Array<{ text: string; clientId: string }> = [];
+    const send1 = vi.fn<UseRemoteDesktopHandBackConsumerParams['sendHandBack']>(
+      async (text, callbacks) => {
+        callbacks.onEntered();
+        await new Promise<void>((resolve) => {
+          resolvePersist = resolve;
+        });
+        committed.push({ text, clientId: callbacks.clientId });
+        callbacks.onAccepted();
+        return true;
+      },
+    );
+    const send2 = vi.fn<UseRemoteDesktopHandBackConsumerParams['sendHandBack']>(
+      async (text, callbacks) => {
+        callbacks.onEntered();
+        committed.push({ text, clientId: callbacks.clientId });
+        callbacks.onAccepted();
+        return true;
+      },
+    );
+
+    queueRemoteDesktopHandBack('sess-1', {
+      accountKey: 'user-1:1',
+      text: '已人工操作完，继续',
+    });
+
+    const firstMount = mountConsumer({ sendHandBack: send1 });
+    expect(send1).toHaveBeenCalledTimes(1);
+
+    // Unmount first session screen instance while durable outbox persistence is still pending.
+    firstMount.unmount();
+
+    // Remount target session screen while first commit is still pending: shared inbox claim blocks duplicate.
+    const secondMount = mountConsumer({ sendHandBack: send2 });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(send2).not.toHaveBeenCalled();
+
+    // Pending outbox persistence completes -> consumes shared inbox entry; second mount never resends.
+    await act(async () => {
+      resolvePersist();
+      await Promise.resolve();
+    });
+    expect(committed).toHaveLength(1);
+    expect(committed[0]?.text).toBe('已人工操作完，继续');
+    expect(send2).not.toHaveBeenCalled();
+    expect(peekRemoteDesktopHandBack('sess-1', 'user-1:1')).toBeNull();
+    secondMount.rerender({ focused: false });
+    secondMount.rerender({ focused: true });
+    expect(send2).not.toHaveBeenCalled();
+    secondMount.unmount();
+
+    // Case B: Instance 1 unmounts while persistence is pending, Instance 2 mounts, then
+    // Instance 1 fails before committing -> claim releases and wakes Instance 2, which
+    // delivers ONCE using the EXACT SAME stable idempotent clientId.
+    let rejectPersist!: (err: Error) => void;
+    const seenClientIds: string[] = [];
+    const acceptedAfterFail: Array<{ text: string; clientId: string }> = [];
+    const failingSend1 = vi.fn<UseRemoteDesktopHandBackConsumerParams['sendHandBack']>(
+      async (_text, callbacks) => {
+        seenClientIds.push(callbacks.clientId);
+        callbacks.onEntered();
+        await new Promise<void>((_resolve, reject) => {
+          rejectPersist = reject;
+        });
+        return false;
+      },
+    );
+    const recoverySend2 = vi.fn<UseRemoteDesktopHandBackConsumerParams['sendHandBack']>(
+      async (text, callbacks) => {
+        seenClientIds.push(callbacks.clientId);
+        callbacks.onEntered();
+        acceptedAfterFail.push({ text, clientId: callbacks.clientId });
+        callbacks.onAccepted();
+        return true;
+      },
+    );
+
+    queueRemoteDesktopHandBack('sess-2', {
+      accountKey: 'user-1:1',
+      text: '失败后由新实例恢复交还',
+    });
+
+    const mountA = mountConsumer({ sessionId: 'sess-2', sendHandBack: failingSend1 });
+    expect(failingSend1).toHaveBeenCalledTimes(1);
+    mountA.unmount();
+
+    const mountB = mountConsumer({ sessionId: 'sess-2', sendHandBack: recoverySend2 });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(recoverySend2).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rejectPersist(new Error('storage busy'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(recoverySend2).toHaveBeenCalledTimes(1);
+    expect(acceptedAfterFail).toHaveLength(1);
+    expect(seenClientIds).toHaveLength(2);
+    expect(seenClientIds[0]).toBe(seenClientIds[1]);
+    expect(peekRemoteDesktopHandBack('sess-2', 'user-1:1')).toBeNull();
+    mountB.unmount();
   });
 });

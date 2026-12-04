@@ -102,7 +102,10 @@ export type SessionOpenOutcome = { opened: unknown } | { error: Error };
 
 /** What the business side uses of a session, the same whether it runs on this thread or in the Agent-Net worker. */
 export type SessionHandle = Pick<SessionPeer, 'open' | 'accept' | 'reject' | 'close' | 'presence' | 'request' | 'respond' | 'push'
-  | 'dispose' | 'bufferedAmount' | 'closedReason' | 'cancelRequest'>;
+  | 'dispose' | 'bufferedAmount' | 'closedReason' | 'cancelRequest'> & {
+  /** True only when the underlying wire enforces `authorizeSend` right before writing queued bytes. */
+  readonly supportsAuthorizedSend?: boolean;
+};
 
 interface Pending {
   resolve(result: SessionResult): void; timer: ReturnType<typeof setTimeout> | null; written: boolean;
@@ -159,7 +162,7 @@ export class SessionPeer {
   constructor(private readonly options: SessionPeerOptions) {
     const openBody = options.bodies ? options.wire.openBody?.bind(options.wire) : undefined;
     this.lanes = new SessionLanes({
-      write: (lane, bytes) => options.wire.write(lane, bytes),
+      write: (lane, bytes, writeOptions) => options.wire.write(lane, bytes, writeOptions),
       deliver: (message, lane) => this.deliver(message as Message, lane),
       onError: (error) => this.dispose(error.message),
       ...(openBody ? { openBody } : {}),
@@ -171,6 +174,7 @@ export class SessionPeer {
   }
 
   get bufferedAmount(): number { return this.options.wire.bufferedAmount; }
+  get supportsAuthorizedSend(): boolean { return this.options.wire.supportsAuthorizedSend === true; }
   get closedReason(): string | null { return this.broken; }
 
   /** Ask the peer for its control link; resolves with its accept payload. */
@@ -241,10 +245,24 @@ export class SessionPeer {
     });
   }
 
-  respond(id: string, result: SessionResult): void {
+  respond(
+    id: string,
+    result: SessionResult,
+    options?: {
+      authorizeSend?: () => boolean;
+      ephemeral?: boolean;
+      fallbackResult?: SessionResult;
+    },
+  ): void {
     if (this.cancelledInFlight.delete(id)) { this.inboundLane.delete(id); return; }
     const lane = this.inboundLane.get(id) ?? 'normal';
-    this.send(lane, 'result', { t: 'result', id, result, at: performance.now() }, { id });
+    const at = performance.now();
+    this.send(lane, 'result', { t: 'result', id, result, at }, {
+      id,
+      ...(options?.authorizeSend ? { authorizeSend: options.authorizeSend } : {}),
+      ...(options?.ephemeral ? { ephemeral: true } : {}),
+      ...(options?.fallbackResult ? { fallbackMessage: { t: 'result', id, result: options.fallbackResult, at } } : {}),
+    });
     this.inboundLane.delete(id);
   }
 

@@ -734,39 +734,56 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     dst: string,
     requestId: string,
     payload: InvokeResultPayload,
-    options?: { authorizeSend?: () => boolean; ephemeral?: boolean },
+    options?: { authorizeSend?: () => boolean; ephemeral?: boolean; fallbackPayload?: InvokeResultPayload },
   ): void {
-    if (options?.authorizeSend) {
-      let authorized = false;
+    const checkAuthorized = (): boolean => {
+      if (!options?.authorizeSend) return true;
       try {
-        authorized = options.authorizeSend() === true;
+        return options.authorizeSend() === true;
       } catch {
-        authorized = false;
+        return false;
       }
-      if (!authorized) {
-        this.peers.get(dst)?.requests.delete(requestId);
-        return;
-      }
-    }
+    };
     const session = this.requireSession(dst);
+    const respondFallbackOrDrop = (): void => {
+      if (options?.fallbackPayload) {
+        session.respond(requestId, { ok: true, result: options.fallbackPayload });
+      }
+      const peer = this.peers.get(dst);
+      peer?.requests.delete(requestId);
+      if (peer) peer.sentAt = performance.now();
+    };
+    if (!checkAuthorized()) {
+      respondFallbackOrDrop();
+      return;
+    }
+    // Ephemeral pixel replies require an underlying send queue that re-checks `authorizeSend`
+    // right before writing bytes and has zero existing backlog; otherwise fail closed with the
+    // pixel-free fallback payload instead of queueing pixels behind an unguarded/congested link.
+    if (options?.ephemeral && (!session.supportsAuthorizedSend || session.bufferedAmount > 0)) {
+      respondFallbackOrDrop();
+      return;
+    }
     const transfer = this.options.transferCodec ? this.inboundTransfer.get(dst, requestId) : undefined;
     if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.options.transferCodec!, { src: dst, bases: this.deltaBases });
     if (roughBytes(payload) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'invoke result too large for an Agent-Net session message');
     if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
-    if (options?.authorizeSend) {
-      let authorized = false;
-      try {
-        authorized = options.authorizeSend() === true;
-      } catch {
-        authorized = false;
-      }
-      if (!authorized) {
-        this.peers.get(dst)?.requests.delete(requestId);
-        return;
-      }
+    if (!checkAuthorized()) {
+      respondFallbackOrDrop();
+      return;
     }
     // 会话层的结果一律包一层：外层只表示送达，业务的成功与失败原样在里面，不和会话层自己的失败码混在一起。
-    session.respond(requestId, { ok: true, result: payload });
+    session.respond(
+      requestId,
+      { ok: true, result: payload },
+      options?.authorizeSend || options?.ephemeral
+        ? {
+            authorizeSend: options.authorizeSend,
+            ephemeral: options.ephemeral,
+            ...(options.fallbackPayload ? { fallbackResult: { ok: true, result: options.fallbackPayload } } : {}),
+          }
+        : undefined,
+    );
     const peer = this.peers.get(dst);
     peer?.requests.delete(requestId);
     if (peer) peer.sentAt = performance.now();
