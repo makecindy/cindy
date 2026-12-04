@@ -534,7 +534,7 @@ import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
-import { resumeDeletedPiSubagentCleanup, setWorktreePathInDb } from './localDb/ipc/sessions';
+import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
 import {
   didMigrateLegacyDataForUser,
   registerLegacyMigrationIpc,
@@ -708,6 +708,7 @@ import {
 } from './windowFocusClassifier.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
   isTrustedCindyRendererWindow,
@@ -794,6 +795,7 @@ import {
   waitForSharedTaskRelay,
   releaseDeviceLinkOwnershipBeforeLogout,
   handleDeviceLinkSystemResume,
+  onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
@@ -984,6 +986,7 @@ import { resolveRsbHostContextFromSession } from './right-sidebar-window/resolve
 import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
+import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
 import { createResourceUsageWindow } from './resource-usage-window/window.js';
 import { registerResourceUsageWindowIpc } from './resource-usage-window/ipc.js';
@@ -1007,6 +1010,18 @@ import {
   suspendUsageLimitWaits,
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
+  resumeStartupQueuedSessionsForCurrentOwner,
+  cancelStartupQueuedSessionResumes,
+  restoreNetworkRecoveryWaits,
+  suspendNetworkRecoveryWaits,
+  flushNetworkRecoveryWaits,
+  reconcileScheduledNetworkRecoveryWaits,
+  snapshotPendingAutoResumesForQuit,
+  notifyNetworkRecoveryConnectivityChange,
+  notifyNetworkRecoveryRemoteDeviceOnline,
+  runStartupInterruptedAutoResumeForActiveOwner,
+  cancelStartupInterruptedAutoResume,
+  getStartupInterruptedAutoResumeSummary,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
   collectAgentInputQueueScanTexts,
@@ -1213,6 +1228,7 @@ import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
 import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
   destroySecondaryWindowSpare,
@@ -1478,6 +1494,7 @@ import { attachProjectAutomationEventListeners, registerProjectAutomationIpc } f
 import {
   startGoalController,
   getGoalController,
+  notifyGoalConnectivityRecovered,
   resetGoalController,
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
@@ -1893,6 +1910,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   const automationGitBaselineHooks = createAutomationUserTurnGitBaselineHooks();
   try {
     await restoreUsageLimitWaits();
+    await restoreNetworkRecoveryWaits();
     if (getGoalTeardownGeneration() !== goalGenBefore) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
@@ -1932,6 +1950,8 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       scheduler.on('changed', event => {
         void reconcileScheduledUsageLimitWaits(event.scheduleId).catch(error =>
           console.warn('[usage-limit] schedule reconciliation failed', error));
+        void reconcileScheduledNetworkRecoveryWaits(event.scheduleId).catch(error =>
+          console.warn('[network-recovery] schedule reconciliation failed', error));
       });
       attachSchedulerEventListeners(scheduler, getScheduleStorage());
       attachProjectAutomationEventListeners(getProjectAutomationLoader());
@@ -1999,6 +2019,13 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   } catch (err) {
     console.error('[bootstrap-electron] startLearnHost failed (non-fatal):', err);
   }
+  if (getGoalTeardownGeneration() !== goalGenBefore) return;
+  // Unattended restart recovery: auto-continue tasks interrupted by app exit/crash
+  // (staggered when online, or parked in durable network-recovery waits when offline).
+  void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
+    console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
+  });
+  void resumeStartupQueuedSessionsForCurrentOwner();
 }
 
 const _scheduleIpcRegistered = new WeakSet<object>();
@@ -2477,6 +2504,7 @@ function clearAccountBoundaryAbortMark(): void {
 
 async function teardownAuthAccountBoundary(reason: string): Promise<void> {
   remoteDesktopViewerWindows.reset();
+  deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
   const blockingFailures: unknown[] = [];
   // Goal timers can dispatch through the outgoing Maker while launch-fence
@@ -2655,9 +2683,13 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 等 relogin 后的 setSchedulerReady 喂入**新实例**(与 worker bug #1 的 relogin
     // 路径同构,这里关掉 teardown 路径的对偶窗口)。
     // 不 reject _pending — 让在途请求继续等下次 setSchedulerReady,30s 超时兜底。
+    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
+    cancelStartupInterruptedAutoResume();
+    suspendNetworkRecoveryWaits();
     resetSchedulerReady();
     await flushUsageLimitWaits();
+    await flushNetworkRecoveryWaits();
     agentIslandService = getAgentIslandService();
     agentIslandService?.resetRuntimeState();
     // ② 再停旧 scheduler。scheduler 持有旧 user 的 storage drizzle 引用,必须在
@@ -3143,6 +3175,16 @@ const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) => !!mainWindowRef && !mainWindowRef.isDestroyed() && mainWindowRef.webContents === sender,
 );
 remoteDesktopViewerWindows.register(pluginLiveScreenViews);
+// 设备「终端」：与远程桌面同一套开窗权限（主窗口或副窗），每台设备一扇 ssh 窗口。
+const deviceTerminalWindows = new DeviceTerminalWindows((sender) =>
+  isResourceUsageOpenSender({
+    sender,
+    mainWindow: mainWindowRef,
+    senderWindow: BrowserWindow.fromWebContents(sender),
+    isSecondaryAppWindow,
+  }),
+);
+deviceTerminalWindows.register();
 
 const rsbBrowserRegistry = getRsbBrowserBridge();
 registerRsbNativePopupSurfaceIpc(rsbBrowserRegistry);
@@ -3368,6 +3410,7 @@ setAppSessionCommitBoundaryHook(() => {
   cancelClaudeCliLogin();
   clearAllSessionAttention();
   remoteDesktopViewerWindows.reset();
+  deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
   // 弹出的页签窗口带着旧 owner 的任务指派与 renderer 本地页签缓存:同步销毁,不让新 owner 看到旧内容。
   sidebarTabWindowsController.destroyAllWindows();
@@ -4003,6 +4046,7 @@ ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } =>
   refreshWindowsAppBadge();
   resourceUsageWindowController.setLocale(currentApplicationMenuLocale);
   remoteDesktopViewerWindows.setLocale(currentApplicationMenuLocale);
+  deviceTerminalWindows.setLocale(currentApplicationMenuLocale);
   cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale);
   rsbWindowController.setLocale(currentApplicationMenuLocale);
   sidebarTabWindowsController.setLocale(currentApplicationMenuLocale);
@@ -5195,6 +5239,7 @@ const createWindow = () => {
     windowsQuotaPanel?.destroyWindow();
     linuxQuotaPanelLifecycle.onMainWindowClosed();
     remoteDesktopViewerWindows.reset();
+    deviceTerminalWindows.reset();
     cloudLoginWindowLifecycle.destroy();
     rsbWindowController.destroyWindow();
     sidebarTabWindowsController.destroyAllWindows();
@@ -5406,6 +5451,9 @@ const createWindow = () => {
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
       remoteDesktopViewerWindows.prewarm();
+      // 只在有设备的 ssh 别名可用时才备一扇隐藏终端窗口。
+      deviceTerminalWindows.setLocale(currentApplicationMenuLocale ?? getInitialApplicationLocale());
+      void deviceTerminalWindows.syncSpare();
       cloudLoginWindowLifecycle.setLocale(currentApplicationMenuLocale ?? getPreferredApplicationLocale());
       // 侧栏「弹出」已改为按页签弹出(sidebar tab window):预热一扇未指派的隐藏
       // 窗口,弹出时直接指派 → 首份内容 → show。整栏子窗口(rsbWindowController)
@@ -5459,6 +5507,7 @@ const createWindow = () => {
     return { observedMainWindowState, observedScreenState };
   });
   installWindowHiddenBroadcast(mainWindow);
+  installWindowNavigationGestures(mainWindow, { role: 'main' });
   // Keyboard hello when the window comes back from hide / minimize / Dock.
   attachWorkLouderCodexWindowReveal(mainWindow);
 
@@ -6106,7 +6155,7 @@ const registerIpcHandlers = () => {
   });
 
   ipcMain.on('theme:apply-vibrancy', (event, rawPayload: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'theme:apply-vibrancy')) return;
     const payload = parseWindowThemeVibrancyPayload(rawPayload);
     if (!payload) return;
     if (payload.mode === undefined || payload.systemModeFollowsSystem === undefined) return;
@@ -6566,7 +6615,14 @@ const registerIpcHandlers = () => {
     },
   );
   ipcMain.on(WINDOW_BEHAVIOR_LINUX_CLOSE_BEHAVIOR_SHOWN_CHANNEL, (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !guardTrustedAppRendererIpcOnEvent(
+        event,
+        WINDOW_BEHAVIOR_LINUX_CLOSE_BEHAVIOR_SHOWN_CHANNEL,
+      )
+    ) {
+      return;
+    }
     if (BrowserWindow.fromWebContents(event.sender) === mainWindowRef) {
       linuxClosePromptFallback.acknowledge();
     }
@@ -6966,9 +7022,9 @@ const registerIpcHandlers = () => {
   // Exit-only fallback for macOS native fullscreen. Resolve the target from
   // the trusted sender so a secondary window can never manipulate the main window.
   ipcMain.on('window-exit-fullscreen', (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'window-exit-fullscreen')) return;
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
+    if (!win || win.isDestroyed()) return;
     if (win.isSimpleFullScreen()) {
       win.setSimpleFullScreen(false);
     } else if (win.isFullScreen()) {
@@ -11140,6 +11196,15 @@ app.on('ready', async () => {
   registerLegacyMigrationIpc();
   setToolProcessMediaRemoteReader(materializeSshRemoteMedia);
   setHistoryToolNameReader(getHistoryToolName);
+  setStartupAutoResumeSummaryReader(
+    // Host client mode has no startup auto-resume runner of its own; run() lives in the
+    // Desktop main process only, while the Host still exposes the manual interrupted-task
+    // candidates. Report 'disabled' so the renderer keeps that batch recovery dialog
+    // instead of silently dropping both automatic and manual recovery.
+    hostClientMode
+      ? async () => ({ mode: 'disabled', count: 0 })
+      : getStartupInterruptedAutoResumeSummary,
+  );
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
@@ -11956,7 +12021,22 @@ app.on('ready', async () => {
     syncPluginMarketForActiveOwner(30_000, 'resume');
     // device-link:睡醒立即重连 relay,不干等退避计时器 + 心跳判死(最坏合计 ~75s)。
     handleDeviceLinkSystemResume();
+    notifyNetworkRecoveryConnectivityChange('system-resume');
+    notifyGoalConnectivityRecovered();
   });
+  const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
+    if (signal.kind === 'network-changed') {
+      notifyNetworkRecoveryConnectivityChange('network-change');
+      notifyGoalConnectivityRecovered();
+    } else if (signal.kind === 'relay-online') {
+      notifyNetworkRecoveryConnectivityChange('device-link-connected');
+      notifyGoalConnectivityRecovered();
+    } else if (signal.kind === 'peer-online') {
+      notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
+      notifyGoalConnectivityRecovered();
+    }
+  });
+  onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
   powerMonitor.on('unlock-screen', handleProviderModelScreenUnlock);
   powerMonitor.on('lock-screen', authCredentialRecovery.onScreenLock);
   powerMonitor.on('unlock-screen', authCredentialRecovery.onScreenUnlock);
@@ -12033,7 +12113,11 @@ let schedulerQuit: Promise<void> | undefined;
 onQuit(
   'session-active-turn-freeze',
   () => {
+    cancelStartupQueuedSessionResumes();
     suspendUsageLimitWaits();
+    cancelStartupInterruptedAutoResume();
+    snapshotPendingAutoResumesForQuit();
+    suspendNetworkRecoveryWaits();
     disposeRemoteStartupRecoveriesForOwnerBoundary();
     freezeSessionActiveTurnMarkers();
     // Fence scheduler completion before process reapers / Maker close emit
@@ -12046,6 +12130,7 @@ onQuit(
   'sync',
 );
 onQuit('usage-limit-waits-flush', flushUsageLimitWaits, 'async');
+onQuit('network-recovery-waits-flush', flushNetworkRecoveryWaits, 'async');
 onQuit(
   'reap-claude-children',
   () => {
@@ -12683,3 +12768,4 @@ function startReadyWorktreeMaintenance(): void {
 
 onQuit('cloud-login-window', () => cloudLoginWindowLifecycle.destroy(), 'sync');
 onQuit('remote-desktop-viewer', () => remoteDesktopViewerWindows.reset(), 'sync');
+onQuit('device-terminal', () => deviceTerminalWindows.reset(), 'sync');

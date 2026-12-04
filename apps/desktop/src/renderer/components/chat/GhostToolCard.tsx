@@ -40,7 +40,7 @@ import sliderCss from '@/components/ui/slider.css?inline';
  * 历史卡片纯静态(净化器已剥 CSS 动画之外的一切动源,iframe 无脚本)。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-react';
 
@@ -1256,7 +1256,7 @@ function GhostCardCanvas({
   );
 }
 
-export function GhostToolCard({
+export const GhostToolCard = memo(function GhostToolCard({
   callId,
   ghostId,
   toolName,
@@ -1485,4 +1485,4 @@ export function GhostToolCard({
       })}
     </div>
   );
-}
+});

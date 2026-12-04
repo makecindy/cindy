@@ -23,6 +23,7 @@ import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGr
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
+import { addSessionAttention, clearSessionAttention, getSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -2174,6 +2175,35 @@ describe('BotGroupChatView', () => {
     fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
     expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe(`${text}\nafter newline`);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实群聊 BotGroupComposer 在 smart 模式下，折叠粘贴 chip（24 行原文但单行显示）按 Enter 直接发送，而可见多行内容按 Enter 不发送、按 Ctrl+Enter 发送。
+  // - Bug／规则依据：PR #15190 review P2（BotGroupTextEditor 的 textOf 会展开 chip 载荷里的换行，按原文判多行会误把单行折叠 chip 当多行）。
+  // - 现有覆盖缺口：此前仅测试 modifier-enter 与 enter，未测试 smart 模式下折叠 chip 与多行文本的分流。
+  // - 最小失败输入：smart 模式下向群聊输入框粘贴 24 行文本形成 chip 后按 Enter；以及输入两行可见文本后分别按 Enter 与 Ctrl+Enter。
+  // - tier：unit/jsdom。
+  it('in smart mode treats a single-line folded paste chip as single-line and visible multiline text as multiline', async () => {
+    localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+    renderView();
+    const input = await screen.findByRole('textbox');
+    const folded = Array.from({ length: 24 }, (_, i) => `line ${i}`).join('\n');
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => folded } });
+    await waitFor(() => expect(document.querySelector('[data-pasted-text-chip]')).not.toBeNull());
+
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe(folded);
+
+    const multiline = 'first visible line\nsecond visible line';
+    const editorAfterSend = screen.getByRole('textbox');
+    fireEvent.paste(editorAfterSend, { clipboardData: { items: [], getData: () => multiline } });
+    fireEvent.keyDown(editorAfterSend, { key: 'Enter' });
+    expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(editorAfterSend, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(2));
+    expect(mocks.sendBotGroupMessage.mock.calls[1][0].text).toBe(multiline);
   });
 
   it('sends with Enter, parses mentions, and re-reads after main accepts', async () => {
@@ -4519,6 +4549,44 @@ it('keeps copy/share in the more menu and includes folded human text in exported
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(1200);
     expect(bubbles.hasAttribute('inert')).toBe(false);
   } finally { focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
+// Unit, #15551: opening only the group must consume its exact task result.
+it('reads the matching task completion in the group and preserves independent attention', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  resetCompanionCloudStoreForTests({ enabled: true, selfDeviceId: 'here', humanActorId: 'me', demotedBotIds: [], actors: [] });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 30));
+  const clearBridge = vi.fn().mockResolvedValue(undefined);
+  const originalBridge = window.electronAPI.notificationClearSessionAttention;
+  window.electronAPI.notificationClearSessionAttention = clearBridge;
+  const ids = ['matched', 'different-turn', 'extra-output', 'awaiting', 'early'];
+  const sources = new Map<string, NonNullable<ReturnType<typeof makerChatStore.getLastGroupTaskReply>>>();
+  const source = vi.spyOn(makerChatStore, 'getLastGroupTaskReply').mockImplementation(id => sources.get(id));
+  const messages = ids.map((sessionId, index) => {
+    const executionId = 'execution-' + sessionId;
+    const clientId = 'group-cindy:' + executionId + ':1';
+    const content = 'Answer ' + sessionId;
+    if (sessionId !== 'extra-output') sources.set(sessionId, { clientId: sessionId === 'different-turn' ? 'other' : clientId, content, answerId: 'result' });
+    if (sessionId !== 'early') addSessionAttention(sessionId, sessionId === 'awaiting' ? 'awaiting' : 'done', sources.get(sessionId));
+    return msg({ id: sessionId, sequence: index + 1, content, authorKind: 'bot', authorBotId: 'mimi',
+      process: { groupId: 'g1', sessionId, clientId, executionId, deviceId: 'here' } });
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages }) });
+  try {
+    renderView();
+    await screen.findByText('Answer matched');
+    act(() => window.dispatchEvent(new Event('focus')));
+    addSessionAttention('early', 'done', sources.get('early'));
+    expect(clearBridge).toHaveBeenCalledWith('early', 'passive');
+    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting', undefined]);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  } finally {
+    rect.mockRestore();
+    focus.mockRestore();
+    source.mockRestore();
+    ids.forEach(id => clearSessionAttention(id));
+    window.electronAPI.notificationClearSessionAttention = originalBridge;
+  }
 });
 
 // Unit: a warm entry with several screens after NEW must start there before the fresh read.

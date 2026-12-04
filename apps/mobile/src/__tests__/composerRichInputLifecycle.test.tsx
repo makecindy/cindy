@@ -713,6 +713,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   const createMessageSession = pageCallback('createMessageSession', {
     leaveForeignOutboxRecovery: () => false,
     creatingRef: { current: false },
+    mainCheckoutBusyRef: { current: false },
     voicePermissionRequestInFlightRef: { current: false },
     voiceStartupInFlightRef: { current: false },
     voiceStopInFlightRef: { current: false },

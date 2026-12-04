@@ -68,6 +68,25 @@ import { deriveAvailableModels } from '../catalog-to-descriptors.js';
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
 
+// #15368, unit: bound only explicit output on the mainland M4 Messages route.
+// A compatible proxy can advertise the same model with a different limit.
+it.each([
+  ['https://api.minimaxi.com/anthropic', 32_768, 32_768],
+  // Missing active metadata falls back to the mainland generation record.
+  ['https://api.minimaxi.com/anthropic', undefined, 262_144],
+  ['https://proxy.example/anthropic', undefined, undefined],
+  ['https://api.minimax.io/anthropic', 512_000, 512_000],
+] as const)('preserves the M4 output declaration on %s (%s)', (baseUrl, declared, expected) => {
+  const config = { id: 'saved', name: 'Saved', runtimes: { pi: {
+    baseUrl, wireProtocol: 'anthropic-messages' as const, models: [{ id: 'MiniMax-M4', name: 'MiniMax-M4' }],
+  } } };
+  const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  provider.models.pi![0].maxOutput = declared;
+  const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [provider] });
+  expect(result.providers[0].models[0].maxTokens).toBe(expected);
+});
+
 /** 连接态判定只需要目录里的 provider 身份与 auth 家族标记。 */
 const catalogOf = (providers: unknown[]): Catalog =>
   ({ providers } as unknown as Catalog);

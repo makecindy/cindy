@@ -101,6 +101,35 @@ export async function handleSshDeviceHostsRequest(
   }
 }
 
+/**
+ * The terminal alias of a device whose host is ready (the same condition under which the device panel shows
+ * `ssh <alias>`), or null. The device terminal window spawns OpenSSH with it, so main reads it here instead of taking
+ * it from a renderer.
+ */
+export async function readyDeviceSshAlias(deviceId: string): Promise<string | null> {
+  if (!deviceHostsController) return null;
+  let views: SshDeviceHostView[];
+  try {
+    views = await deviceHostsController.readState();
+  } catch {
+    return null;
+  }
+  const view = views.find((entry) => entry.deviceId === deviceId);
+  return view?.state === 'ready' && view.hostId !== null && view.alias ? view.alias : null;
+}
+
+/** Whether any of the person's devices has a ready terminal alias (worth keeping a terminal window warm). */
+export async function hasReadyDeviceSshAlias(): Promise<boolean> {
+  if (!deviceHostsController) return false;
+  try {
+    return (await deviceHostsController.readState()).some(
+      (view) => view.state === 'ready' && view.hostId !== null && !!view.alias,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function registerSshAccessIpc(): void {
   ipcMain.handle(SSH_ACCESS_IPC_CHANNEL, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -119,9 +148,18 @@ export function broadcastSshAccessChanged(): void {
   }
 }
 
-/** Main → Cindy's own app windows: the hosts kept for the person's other devices changed. */
+const deviceHostsListeners = new Set<() => void>();
+
+/** Main-side subscribers of the same change (the device terminal windows keep their spare by it). */
+export function onSshDeviceHostsChanged(listener: () => void): () => void {
+  deviceHostsListeners.add(listener);
+  return () => deviceHostsListeners.delete(listener);
+}
+
+/** Main → Cindy's own app windows and main-side subscribers: the hosts kept for the person's other devices changed. */
 export function broadcastSshDeviceHostsChanged(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed() && isTrustedAppRendererWindow(window)) window.webContents.send(SSH_DEVICE_HOSTS_CHANGED_CHANNEL);
   }
+  for (const listener of deviceHostsListeners) listener();
 }
