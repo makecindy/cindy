@@ -237,6 +237,31 @@ afterEach(() => {
   desktopModelGroupRuntime.dispose();
 });
 
+// Production Desktop resolver: a full display-only quota is not evidence that
+// the model key is exhausted (#14976), through either overview snapshot path.
+it.each(['routing', 'display'] as const)('does not route on Bailian display quota (%s)', async snapshot => {
+  const now = Date.now();
+  host.route = { ...route, strategy: 'order' };
+  const source: MenubarSubscriptionInput = {
+    kind: 'subscription', id: sources[0], providerId: sources[0],
+    family: 'bailian-personal', brand: 'Bailian', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + 86_400_000, windowMinutes: 43_200 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  };
+  const setQuota = (input: MenubarSubscriptionInput) => {
+    host.quotaSources = [input];
+    host.quotaRouting = snapshot === 'routing' ? { subscriptions: [input], pools: [] } : null;
+  };
+  const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
+  setQuota(source);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+
+  setQuota({ ...source, family: 'claude' });
+  const result = await resolver.resolve(request);
+  expect(result).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
+  expect(result.trace[0]).toMatchObject({ providerId: sources[0], state: 'skipped', why: 'limited' });
+});
+
 it('previews an idle source over an equally eligible source running a task', async () => {
   setSessionProvider('busy-task', sources[0]);
   host.activities.mockReturnValue([{ sessionId: 'busy-task', phase: 'running' }]);

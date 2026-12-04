@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "打开百炼用量页",
+      "title": "百炼账号余量",
+      "connect": "连接百炼",
+      "disconnect": "断开百炼",
+      "cliMissing": "请先安装百炼官方 CLI（bl），再连接。",
+      "note": "显示已登录的百炼账号余量，不校验模型 Key 归属。退出应用后需要重新授权。",
+      "error": {
+        "no-credentials": "请先连接百炼账号以查看余量。",
+        "auth": "百炼官方 CLI 授权失败，请重新连接百炼账号。",
+        "rate-limited": "百炼限制了余量查询频率，请稍后重试。",
+        "network": "Cindy 无法连接百炼余量服务，请检查网络。",
+        "server": "百炼暂时无法返回余量，请稍后重试。",
+        "invalid-response": "百炼 CLI 返回了无法读取的余量数据。",
+        "throttled": "刚刚查询过百炼余量，请稍后重试。",
+        "unknown": "Cindy 无法读取百炼账号余量，请重试。",
+        "updating": "百炼连接状态已变化，请刷新余量。"
+      }
+    },
     "kimi": {
       "refresh": "刷新配额",
       "usage": "查看 Kimi Code 用量",
@@ -1136,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "需要关注的任务：{{count}}"
+  },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "打不开终端",
+    "ended": "SSH 连接已结束",
+    "disconnected": "连接已断开（退出码 {{code}}）",
+    "reconnect": "重新连接",
+    "retry": "重试",
+    "errors": {
+      "SSH_NOT_READY": "这台设备的 SSH 还没准备好",
+      "SSH_NOT_FOUND": "这台电脑上没有找到 ssh 命令",
+      "SPAWN_FAILED": "终端没能启动"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "锁屏控制",
@@ -5864,10 +5896,16 @@
     "composer": {
       "title": "消息输入",
       "sendShortcut": {
-        "label": "使用 {{shortcut}} 发送",
+        "label": "发送快捷键",
         "hint": "按 Enter 发送，Shift+Enter 换行。",
-        "ariaLabel": "使用 {{shortcut}} 发送消息",
-        "hintModifierEnter": "按 {{shortcut}} 发送，Enter 换行。"
+        "hintSmart": "单行按 Enter 发送；多行按 {{shortcut}} 发送，Enter 换行。",
+        "ariaLabel": "发送消息快捷键",
+        "hintModifierEnter": "按 {{shortcut}} 发送，Enter 换行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "智能",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "运行中发送方式",
@@ -10301,6 +10339,42 @@
         "noProjects": "这台电脑还没有可选项目。",
         "projectLoading": "正在读取项目开关…",
         "projectReadFailed": "项目开关读取失败，请重试。"
+      },
+      "reviews": {
+        "tab": "评价",
+        "edit": "修改评价",
+        "noText": "暂无文字评论",
+        "moderationPending": "审核中 · 仅自己可见",
+        "moderationRejected": "未通过审核 · 仅自己可见",
+        "noPublicReviews": "暂无公开评价",
+        "title": "评分与评价",
+        "view": "查看评价",
+        "mine": "我的评价",
+        "all": "全部评价",
+        "reviewPlugin": "评价 {{name}}",
+        "rating": "评分",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "评价文字（选填）",
+        "submit": "提交评价",
+        "update": "更新评价",
+        "cancel": "取消",
+        "action": "评价",
+        "distribution": "评分分布",
+        "open": "评价插件",
+        "collapse": "收起评价",
+        "choosePlugin": "选择要评价的插件",
+        "loading": "正在读取评价…",
+        "loadFailed": "无法读取或保存评价。",
+        "notInstalled": "安装此插件后即可评价。",
+        "more": "加载更多",
+        "count": "{{count}} 人评分",
+        "score": "{{value}} · {{count}} 人评分",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名用户",
+        "noReviews": "暂无评价",
+        "publicName": "将以 {{name}} 公开",
+        "signIn": "登录后即可评价此插件。"
       },
       "usage": {
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
@@ -17353,6 +17427,9 @@
       "usageLimitAutoContinueTitle": "用量上限重置后，如果你还没处理，这个任务会自动继续",
       "usageLimitAutoContinueCancel": "取消",
       "usageLimitAutoContinueCancelTitle": "取消自动继续，错误与重试仍保留",
+      "networkRecoveryAutoContinue": "网络恢复后自动继续",
+      "networkRecoveryRemoteDeviceAutoContinue": "设备重新连上后自动继续",
+      "networkRecoveryAutoContinueTitle": "网络恢复后，如果你还没处理，这个任务会自动继续",
       "usageLimitReached": "模型账号已达到用量上限",
       "usageLimitReachedWithReset": "模型账号已达到用量上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoReset": "模型账号已达到用量上限。请等待用量上限重置，或切换其他模型后再重试。",
@@ -17476,6 +17553,10 @@
       "later": "暂不继续",
       "continueFailed_one": "有 {{count}} 个任务没能继续，可以打开任务后重试。",
       "continueFailed_other": "有 {{count}} 个任务没能继续，可以打开任务后重试。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自动继续 {{count}} 个上次中断的任务",
+      "waitingNetworkToast": "发现 {{count}} 个上次中断的任务，将在网络恢复后自动继续"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
@@ -17908,6 +17989,7 @@
         "labelFailed": "重新连接未成功",
         "labelNeutral": "重新连接",
         "labelUsageReset": "用量已重置，已自动继续",
+        "labelNetworkRecovered": "网络已恢复，已自动继续",
         "detail": {
           "reason": "中断原因",
           "attempt": "本次重试 {{attempt}}/{{total}}",
@@ -19397,7 +19479,7 @@
             "body": "需要你动手的事都处理完了，起来走走，晒晒太阳。"
           },
           "moon": {
-            "title": "可以安心休息了",
+            "title": "享受片刻宁静",
             "body": "暂时没有等你处理的任务，有新进展会再出现在这里。"
           },
           "sprout": {
@@ -22479,7 +22561,8 @@
       "complete": "已完成",
       "budgetLimited": "已达上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服务繁忙"
+      "capacityLimited": "模型服务繁忙",
+      "networkWaiting": "等待网络恢复"
     },
     "turns": "{{used}} 轮",
     "turnsWithMax": "{{used}} / {{max}} 轮",
@@ -22506,6 +22589,7 @@
     "capacityRetryAt": "{{time}} 重试",
     "usageResumeNotice": "用量限制已重置，继续推进目标",
     "capacityRetryNotice": "模型服务繁忙，正在重试目标",
+    "networkResumeNotice": "网络已恢复，继续推进目标",
     "complete": {
       "record": "目标已达成 · {{turns}} 轮 · 耗时 {{duration}}"
     },

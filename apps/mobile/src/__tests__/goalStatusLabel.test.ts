@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  GOAL_NETWORK_OUTAGE_LAST_REASON,
   GOAL_OVERLOAD_LAST_REASON,
   GOAL_TOOL_LOOP_LAST_REASON,
   GOAL_STATUS_LABEL,
@@ -23,6 +24,12 @@ describe('goalStatusLabel', () => {
   it('过载退避说「模型服务繁忙」, 不说「用量受限」', () => {
     const label = goalStatusLabel('usageLimited', GOAL_OVERLOAD_LAST_REASON);
     expect(label).toBe(i18n.t('interaction.contextSheet.goalStatus.capacityLimited'));
+    expect(label).not.toBe(GOAL_STATUS_LABEL.usageLimited);
+  });
+
+  it('断网等待说「等待网络恢复」, 不说「用量受限」', () => {
+    const label = goalStatusLabel('usageLimited', GOAL_NETWORK_OUTAGE_LAST_REASON);
+    expect(label).toBe(i18n.t('interaction.contextSheet.goalStatus.networkWaiting'));
     expect(label).not.toBe(GOAL_STATUS_LABEL.usageLimited);
   });
 
@@ -46,6 +53,12 @@ describe('goalReasonText', () => {
     const text = goalReasonText(GOAL_OVERLOAD_LAST_REASON);
     expect(text).toBe(i18n.t('interaction.contextSheet.goalCapacityHint'));
     expect(text).not.toBe(GOAL_OVERLOAD_LAST_REASON);
+  });
+
+  it('断网等待判据串换成本地化说明, 不外发内部英文', () => {
+    const text = goalReasonText(GOAL_NETWORK_OUTAGE_LAST_REASON);
+    expect(text).toBe(i18n.t('interaction.contextSheet.goalNetworkHint'));
+    expect(text).not.toBe(GOAL_NETWORK_OUTAGE_LAST_REASON);
   });
 
   it('工具循环判据串换成本地化说明, 不外发模型原始 message', () => {

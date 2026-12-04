@@ -110,11 +110,13 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
     }
   }
 
-  function poll(): void {
+  function poll(
+    prefetchedSettings?: ReturnType<ExternalSettingsPollerDeps<never>['readDeviceLinkSettings']>,
+  ): void {
     const client = deps.getClient();
     if (!client || !deps.isOwner()) return;
     const prev = appliedSnapshot;
-    const current = captureSnapshot(deps.readDeviceLinkSettings());
+    const current = captureSnapshot(prefetchedSettings ?? deps.readDeviceLinkSettings());
     appliedSnapshot = current;
 
     // Apply the same permission boundary for an external settings write before

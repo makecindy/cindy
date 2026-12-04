@@ -23,13 +23,17 @@ function timingLine(metrics: Record<string, unknown>, warmup = false): string {
     `${ESC}[2m2026-11-22T09:01:24.836523Z${ESC}[0m ${ESC}[35mTRACE${ESC}[0m`,
     `${ESC}[2mcodex_api::responses_websocket_timing${ESC}[0m${ESC}[2m:${ESC}[0m responses websocket timing`,
     field('model', '"gpt-6.2-sol"'),
-    field('session_id', '"thread-1"'),
     field('thread_id', '"thread-1"'),
     field('turn_id', '"turn-1"'),
     field('previous_response_id', '"resp_0000"'),
     field('warmup', String(warmup)),
     field('payload', JSON.stringify(payload)),
   ].join(' ');
+}
+
+function plainTimingLine(metrics: Record<string, unknown>): string {
+  const payload = JSON.stringify({ type: 'responsesapi.websocket_timing', timing_metrics: metrics });
+  return `TRACE codex_api::responses_websocket_timing: responses websocket timing session_id="outer" thread_id="thread-1" turn_id="turn-1" warmup=false payload=${JSON.stringify(payload)}`;
 }
 
 const recordedMetrics = {
@@ -51,6 +55,11 @@ describe('parseCodexResponseTiming', () => {
   });
 
   it.each([
+    ['a text span carrying an outer request id', timingLine(recordedMetrics).replace(
+      'codex_api::responses_websocket_timing',
+      'request{thread_id="outer"}: codex_api::responses_websocket_timing',
+    )],
+    ['a text session id field', plainTimingLine(recordedMetrics)],
     ['the warm-up request', timingLine({ ...recordedMetrics, num_sampled_tokens_total: 0 }, true)],
     ['a release that leaves the sampling time null', timingLine({
       ...recordedMetrics,

@@ -29,6 +29,7 @@ import { subscriptionAccountState, isXaiSubscriptionProviderId, resetSubscriptio
 import { app, net } from 'electron';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 import { subscriptionProviderAccountKeys, hasConnectedSubscriptionPool, hasUnavailableSubscriptionPoolAccount, isSubscriptionPoolReadUnreachable, lastConfirmedSubscriptionModelsAt, refreshSubscriptionPool,
   refreshSubscriptionPoolCodexModels,
@@ -192,6 +193,7 @@ function fetchText(url: string, timeoutMs: number): Promise<string> {
     try {
       const request = net.request(url);
       request.setHeader('Cache-Control', 'no-cache');
+      const decoder = new StringDecoder('utf8');
       let body = '';
       const timer = setTimeout(() => {
         request.abort();
@@ -211,11 +213,11 @@ function fetchText(url: string, timeoutMs: number): Promise<string> {
           return;
         }
         response.on('data', (chunk) => {
-          body += chunk.toString();
+          body += decoder.write(chunk);
         });
         response.on('end', () => {
           clearTimeout(timer);
-          settle(() => resolve(body));
+          settle(() => resolve(body + decoder.end()));
         });
       });
       request.on('error', (err) => {

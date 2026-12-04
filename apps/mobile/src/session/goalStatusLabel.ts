@@ -17,6 +17,9 @@ import type { MobileGoalStatus } from '@cindy/maker-shared/device-link-contract'
  */
 export const GOAL_OVERLOAD_LAST_REASON = 'model service at capacity';
 
+/** goal-host 在「断网/代理中断等待恢复」时写进 GoalState.lastReason 的判据串（与桌面 goal-host/usageLimit.ts 同步）。 */
+export const GOAL_NETWORK_OUTAGE_LAST_REASON = 'network unavailable';
+
 /** Stable Goal projection reason for a tool-loop terminal error. */
 export const GOAL_TOOL_LOOP_LAST_REASON = 'tool_use_loop_detected';
 
@@ -47,18 +50,24 @@ export function goalStatusLabel(
   if (status === 'usageLimited' && lastReason === GOAL_OVERLOAD_LAST_REASON) {
     return i18n.t('interaction.contextSheet.goalStatus.capacityLimited');
   }
+  if (status === 'usageLimited' && lastReason === GOAL_NETWORK_OUTAGE_LAST_REASON) {
+    return i18n.t('interaction.contextSheet.goalStatus.networkWaiting');
+  }
   return GOAL_STATUS_LABEL[status];
 }
 
 /**
  * lastReason 的展示文案。内部判据串是英文(goal-host 写给自己看的), 直接渲染等于把实现
- * 细节推给用户 —— 过载这条本 PR 新引入, 必须本地化(review #844 codex P1)。
- * 其它 reason 的裸英文是既有行为, 未在本 PR 内一并处理。
+ * 细节推给用户 —— 过载与断网这两条本仓新引入, 必须本地化(review #844 codex P1)。
+ * 其它 reason 的裸英文是既有行为, 未在此一并处理。
  */
 export function goalReasonText(lastReason?: string | null): string | null {
   if (!lastReason) return null;
   if (lastReason === GOAL_OVERLOAD_LAST_REASON) {
     return i18n.t('interaction.contextSheet.goalCapacityHint');
+  }
+  if (lastReason === GOAL_NETWORK_OUTAGE_LAST_REASON) {
+    return i18n.t('interaction.contextSheet.goalNetworkHint');
   }
   if (lastReason === GOAL_TOOL_LOOP_LAST_REASON) {
     return i18n.t('session.tail.toolUseLoopDetected');
