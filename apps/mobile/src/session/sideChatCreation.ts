@@ -128,12 +128,14 @@ export function consumePendingSideChatMenuAction(
   state: PendingSideChatMenuState,
   input: {
     canUseSideChats: boolean;
+    usePickerFallback: boolean;
     session: Pick<RemoteSession, 'source' | 'status'> | null | undefined;
   },
 ): SideChatMenuAction | null {
   if (!state.pending) return null;
   state.pending = false;
   if (!input.canUseSideChats) return null;
+  if (input.usePickerFallback) return 'picker';
   return resolveSideChatMenuAction(input.session);
 }
 

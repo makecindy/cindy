@@ -104,20 +104,24 @@ it.each([
 
 it('consumes a pending menu tap once and re-evaluates live task state at dismissal', () => {
   const pending = { pending: true };
-  expect(consumePendingSideChatMenuAction(pending, { canUseSideChats: true, session: parent })).toBe('create');
+  const input = { canUseSideChats: true, usePickerFallback: false, session: parent };
+  expect(consumePendingSideChatMenuAction(pending, input)).toBe('create');
   expect(pending.pending).toBe(false);
-  expect(consumePendingSideChatMenuAction(pending, { canUseSideChats: true, session: parent })).toBeNull();
+  expect(consumePendingSideChatMenuAction(pending, input)).toBeNull();
+
+  pending.pending = true;
+  expect(consumePendingSideChatMenuAction(pending, { ...input, usePickerFallback: true })).toBe('picker');
 
   // Task archived while the menu sheet is dismissing falls back to the picker.
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, {
-    canUseSideChats: true,
+    ...input,
     session: { ...parent, status: 'archived' },
   })).toBe('picker');
 
   // Task becoming ineligible before dismissal cancels the pending action.
   pending.pending = true;
-  expect(consumePendingSideChatMenuAction(pending, { canUseSideChats: false, session: parent })).toBeNull();
+  expect(consumePendingSideChatMenuAction(pending, { ...input, canUseSideChats: false })).toBeNull();
   expect(pending.pending).toBe(false);
 });
 
