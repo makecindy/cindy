@@ -104,6 +104,9 @@ export class RemoteDesktopThumbnailWallController {
   private waveRunning = false;
   private currentWave: Promise<void> | null = null;
   private queuedManualRefresh = false;
+  /** Live in-flight invoke count across ALL generations (never reset until requests settle). */
+  private inFlightCount = 0;
+  private slotWaiters: Array<() => void> = [];
   private disposed = false;
 
   private entries = new Map<string, MonitorWallCardEntry>();
@@ -226,10 +229,32 @@ export class RemoteDesktopThumbnailWallController {
     this.currentWave = null;
     this.queuedManualRefresh = false;
     this.unsupportedDevices.clear();
+    // Wake any workers waiting for a slot so superseded generations exit immediately,
+    // while keeping inFlightCount accurate for requests still settled on the wire.
+    const waiters = this.slotWaiters.splice(0, this.slotWaiters.length);
+    for (const wake of waiters) wake();
     if (this.entries.size > 0) {
       this.entries.clear();
       this.emit();
     }
+  }
+
+  private async acquireSlot(generation: number): Promise<boolean> {
+    while (this.inFlightCount >= this.maxConcurrency) {
+      if (this.disposed || !this.visible || generation !== this.generation) return false;
+      await new Promise<void>((resolve) => {
+        this.slotWaiters.push(resolve);
+      });
+    }
+    if (this.disposed || !this.visible || generation !== this.generation) return false;
+    this.inFlightCount += 1;
+    return true;
+  }
+
+  private releaseSlot(): void {
+    this.inFlightCount = Math.max(0, this.inFlightCount - 1);
+    const next = this.slotWaiters.shift();
+    if (next) next();
   }
 
   private clearTimer(): void {
@@ -328,6 +353,12 @@ export class RemoteDesktopThumbnailWallController {
     request: RemoteDesktopThumbnailRequest,
     generation: number,
   ): Promise<void> {
+    if (this.inFlightCount >= this.maxConcurrency) {
+      if (!(await this.acquireSlot(generation))) return;
+    } else {
+      if (this.disposed || !this.visible || generation !== this.generation) return;
+      this.inFlightCount += 1;
+    }
     try {
       const raw = await this.invoke(deviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
         request,
@@ -396,6 +427,8 @@ export class RemoteDesktopThumbnailWallController {
       });
     } catch (error) {
       this.handleFailure(deviceId, error, generation);
+    } finally {
+      this.releaseSlot();
     }
   }
 

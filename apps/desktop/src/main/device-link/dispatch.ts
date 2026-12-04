@@ -4838,6 +4838,7 @@ function sendInvokeResultSafe(
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && channel !== REMOTE_DESKTOP_THUMBNAIL_CHANNEL
     && !isFilePeerStreamTransfer({ channel, args })
   ) {
     rememberRemoteInvokeResult(key, fingerprint, attempt.result);
@@ -4845,6 +4846,12 @@ function sendInvokeResultSafe(
   if (attempt.sent) {
     removeRemoteInvokeResultOutboxEntry(key, true);
     return true;
+  }
+  // 缩略图帧严禁进入延迟重发队列：发送背压或断链恢复时不能重放旧像素，
+  // 重试必须重新进入宿主实时隐私/锁屏/权限/敏感代输入门禁。
+  if (channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+    removeRemoteInvokeResultOutboxEntry(key, true);
+    return false;
   }
   return enqueueRemoteInvokeResult({
     src,
@@ -5112,6 +5119,10 @@ function flushRemoteInvokeResultOutbox(onlySrc?: string): void {
     // presence 短暂滞后/误报不得把这条恢复事件一并拦死(review P2)。
     if (!onlySrc && isKnownUnroutable(queued.src)) {
       blockedPeers.add(queued.src);
+      continue;
+    }
+    if (queued.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+      removeRemoteInvokeResultOutboxEntry(key, true);
       continue;
     }
     if (hasRemoteBotSessionLookup() && queued.result.ok) {

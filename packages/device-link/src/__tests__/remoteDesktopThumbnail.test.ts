@@ -355,4 +355,59 @@ describe("RemoteDesktopThumbnailWallController", () => {
       }),
     ).toBeNull();
   });
+
+  it("enforces global <=4 live concurrency even across immediate hide and re-show with 4 requests in flight", async () => {
+    let active = 0;
+    let peak = 0;
+    const resolvers: Array<() => void> = [];
+    const invoke = vi.fn(() => {
+      active += 1;
+      peak = Math.max(peak, active);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          active -= 1;
+          resolve({
+            version: 1,
+            status: "ok",
+            format: "jpeg",
+            dataBase64: SMALL_JPEG_B64,
+            width: 320,
+            height: 180,
+            capturedAt: "2026-12-03T00:00:00.000Z",
+          });
+        });
+      });
+    });
+
+    const controller = new RemoteDesktopThumbnailWallController({
+      invoke,
+      maxConcurrency: 4,
+    });
+    const devices = ["d1", "d2", "d3", "d4"];
+    controller.setContext({ visible: true, accountKey: "acct-a", deviceIds: devices });
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+
+    // Hide and immediately re-show while all 4 requests are still unsettled:
+    // snapshots wipe immediately, and the new wave waits for old slots to free so peak stays <= 4 (never 8).
+    controller.setContext({ visible: false, accountKey: "acct-a", deviceIds: devices });
+    expect(controller.getSnapshot()).toEqual({});
+    controller.setContext({ visible: true, accountKey: "acct-a", deviceIds: devices });
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+    expect(invoke).toHaveBeenCalledTimes(4);
+
+    // As each old request settles, the new wave acquires the freed slot one by one (peak strictly <= 4).
+    while (resolvers.length > 0) {
+      resolvers.shift()!();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(active).toBeLessThanOrEqual(4);
+    }
+    expect(peak).toBe(4);
+    expect(invoke).toHaveBeenCalledTimes(8);
+    expect(controller.getSnapshot().d1?.status).toBe("ok");
+
+    controller.dispose();
+  });
 });

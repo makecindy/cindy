@@ -25,6 +25,7 @@ import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
 import {
   LIVE_SCREEN_EMBED,
   REMOTE_VIEWER,
+  sameViewerScope,
   type RemoteViewerTarget,
 } from '../../shared/remoteDesktopViewer.js';
 import {
@@ -170,17 +171,48 @@ export class RemoteDesktopViewerWindows {
       target.name.length > 256 ||
       (target.handoff !== undefined &&
         (typeof target.handoff !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(target.handoff))) ||
+      (target.screen !== undefined &&
+        (target.handoff !== undefined ||
+          !target.screen ||
+          typeof target.screen !== 'object' ||
+          Array.isArray(target.screen) ||
+          typeof target.screen.plugin !== 'string' ||
+          !target.screen.plugin.trim() ||
+          target.screen.plugin.length > 128 ||
+          typeof target.screen.id !== 'string' ||
+          !target.screen.id.trim() ||
+          target.screen.id.length > 128 ||
+          (target.screen.pluginIdentity !== undefined &&
+            (typeof target.screen.pluginIdentity !== 'string' ||
+              !target.screen.pluginIdentity.trim() ||
+              target.screen.pluginIdentity.length > 256)) ||
+          (target.screen.name !== undefined &&
+            (typeof target.screen.name !== 'string' || target.screen.name.length > 256)))) ||
       (target.sessionId !== undefined &&
         (typeof target.sessionId !== 'string' || !target.sessionId.trim() || target.sessionId.length > 256)) ||
       (target.sessionTitle !== undefined &&
         (typeof target.sessionTitle !== 'string' || target.sessionTitle.length > 256))
     )
       throwIpcError('INVALID_PARAMS', 'Invalid remote desktop target');
-    // A 代输入 window view is its own window, separate from a whole-desktop viewer.
+    const normalizedScreen = target.screen
+      ? {
+          plugin: target.screen.plugin.trim(),
+          id: target.screen.id.trim(),
+          ...(target.screen.pluginIdentity?.trim()
+            ? { pluginIdentity: target.screen.pluginIdentity.trim() }
+            : {}),
+          ...(target.screen.name !== undefined ? { name: target.screen.name } : {}),
+        }
+      : undefined;
+    const normalizedScope = {
+      deviceId: target.deviceId,
+      ...(target.handoff ? { handoff: target.handoff } : {}),
+      ...(normalizedScreen ? { screen: normalizedScreen } : {}),
+    };
+    // Match full viewer scope (device + handoff + plugin screen/identity) so a plugin live-screen
+    // window is never reused for a different plugin screen or a whole-desktop viewer.
     let entry = [...this.entries].find(
-      (e) =>
-        e.connection.target?.deviceId === target.deviceId &&
-        e.connection.target.handoff === target.handoff,
+      (e) => e.connection.target !== null && sameViewerScope(e.connection.target, normalizedScope),
     );
     if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
     const nextSessionId = target.sessionId?.trim() || undefined;
@@ -190,7 +222,7 @@ export class RemoteDesktopViewerWindows {
         deviceId: target.deviceId,
         name: target.name,
         ...(target.handoff ? { handoff: target.handoff } : {}),
-        ...(target.screen ? { screen: target.screen } : {}),
+        ...(normalizedScreen ? { screen: normalizedScreen } : {}),
         ...(nextSessionId ? { sessionId: nextSessionId } : {}),
         ...(nextSessionTitle ? { sessionTitle: nextSessionTitle } : {}),
       });

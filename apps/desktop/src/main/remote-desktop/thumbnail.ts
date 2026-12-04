@@ -74,6 +74,8 @@ export interface ThumbnailCaptureResult {
   image: ThumbnailImageLike;
   displayId?: string;
   displayCount?: number;
+  /** Optional lease/frame generation associated with the captured image. */
+  captureEpoch?: string | number;
 }
 
 export interface RemoteDesktopThumbnailDeps {
@@ -86,12 +88,23 @@ export interface RemoteDesktopThumbnailDeps {
   readLockState(): Promise<'locked' | 'unlocked' | 'unavailable'>;
   readScreenPermission(): Promise<'granted' | 'missing' | 'notRequired' | 'unknown'>;
   readAttention?(): RemoteDesktopThumbnailAttention | undefined;
+  /**
+   * Optional synchronous epoch/generation reader for the current capture source
+   * (e.g. active plugin live-screen lease generation). If the epoch changes between
+   * capture and delivery, the captured pixels are discarded.
+   */
+  readCaptureEpoch?(screen?: RemoteDesktopThumbnailScreenTarget): string | number | null;
   captureDisplay(
     displayId: string | undefined,
     maxWidth: number,
     screen?: RemoteDesktopThumbnailScreenTarget,
   ): Promise<ThumbnailCaptureResult | null>;
   now?: () => number;
+}
+
+interface InFlightResult {
+  response: RemoteDesktopThumbnailResponse;
+  captureEpoch: string | number | null;
 }
 
 /**
@@ -101,37 +114,84 @@ export interface RemoteDesktopThumbnailDeps {
  *  - Checks authorization, remoteDesktopEnabled, privacy/away cover, sensitive input-handoff,
  *    OS lock state (only explicit 'unlocked' passes), and screen recording permission
  *    (only explicit 'granted' / 'notRequired' passes) BEFORE capturing any pixels.
- *  - Re-checks ALL of those guards AFTER async capture to close TOCTOU windows so zero pixels
- *    leak if the host locks, enables privacy cover, revokes permission, or enters sensitive
- *    handoff mid-capture.
- *  - Coalesces concurrent same-parameter captures to avoid redundant host CPU spikes.
+ *  - Re-checks ALL of those guards AFTER async capture AND synchronously AFTER the final
+ *    async probe (with zero awaits remaining before return) to close TOCTOU windows so zero
+ *    pixels leak if privacy cover, sensitive handoff, control authorization, or lease/frame
+ *    epoch changes while awaiting lock/permission probes.
+ *  - Coalesces concurrent same-parameter captures while still verifying each caller's live
+ *    authorization and privacy state right before returning pixels.
  */
 export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnailDeps) {
-  const inFlight = new Map<string, Promise<RemoteDesktopThumbnailResponse>>();
+  const inFlight = new Map<string, Promise<InFlightResult>>();
   const now = deps.now ?? Date.now;
 
   const isoNow = () => new Date(now()).toISOString();
 
-  const checkBlocked = async (
+  const makeBlocked = (
+    status: Exclude<RemoteDesktopThumbnailResponse['status'], 'ok'>,
     attention: RemoteDesktopThumbnailAttention | undefined,
-  ): Promise<RemoteDesktopThumbnailResponse | null> => {
+  ): RemoteDesktopThumbnailResponse => ({
+    version: 1,
+    status,
+    capturedAt: isoNow(),
+    ...(attention ? { attention } : {}),
+  });
+
+  const checkSyncGuards = (
+    peer: string,
+    screen: RemoteDesktopThumbnailScreenTarget | undefined,
+    expectedEpoch?: string | number | null,
+  ): {
+    blocked: RemoteDesktopThumbnailResponse | null;
+    attention: RemoteDesktopThumbnailAttention | undefined;
+  } => {
     const settings = deps.readSettings();
+    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer)) {
+      throw new Error('DESKTOP_UNAVAILABLE');
+    }
+    const attention = deps.readAttention?.();
     if (!settings.remoteDesktopEnabled) {
-      return {
-        version: 1,
-        status: 'disabled',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
-      };
+      return { blocked: makeBlocked('disabled', attention), attention };
+    }
+    if (deps.isPrivacyCovered()) {
+      return { blocked: makeBlocked('privacy-covered', attention), attention };
+    }
+    if (attention?.activeHandoffPassword) {
+      return { blocked: makeBlocked('sensitive-handoff', attention), attention };
+    }
+    if (expectedEpoch !== undefined && deps.readCaptureEpoch) {
+      const currentEpoch = deps.readCaptureEpoch(screen);
+      if (currentEpoch === null || currentEpoch !== expectedEpoch) {
+        return { blocked: makeBlocked('unavailable', attention), attention };
+      }
+    }
+    return { blocked: null, attention };
+  };
+
+  const checkBlocked = async (
+    peer: string,
+    screen: RemoteDesktopThumbnailScreenTarget | undefined,
+    expectedEpoch?: string | number | null,
+  ): Promise<{
+    blocked: RemoteDesktopThumbnailResponse | null;
+    attention: RemoteDesktopThumbnailAttention | undefined;
+  }> => {
+    // Fast-fail synchronously before any async probes.
+    const settings = deps.readSettings();
+    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer)) {
+      throw new Error('DESKTOP_UNAVAILABLE');
+    }
+    const initialAttention = deps.readAttention?.();
+    if (!settings.remoteDesktopEnabled) {
+      return { blocked: makeBlocked('disabled', initialAttention), attention: initialAttention };
     }
     if (deps.isPrivacyCovered()) {
       return {
-        version: 1,
-        status: 'privacy-covered',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
+        blocked: makeBlocked('privacy-covered', initialAttention),
+        attention: initialAttention,
       };
     }
+
     let lockState: 'locked' | 'unlocked' | 'unavailable';
     try {
       lockState = await deps.readLockState();
@@ -139,21 +199,14 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
       lockState = 'unavailable';
     }
     if (lockState === 'locked') {
-      return {
-        version: 1,
-        status: 'locked',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
-      };
+      const latest = deps.readAttention?.() ?? initialAttention;
+      return { blocked: makeBlocked('locked', latest), attention: latest };
     }
     if (lockState !== 'unlocked') {
-      return {
-        version: 1,
-        status: 'unavailable',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
-      };
+      const latest = deps.readAttention?.() ?? initialAttention;
+      return { blocked: makeBlocked('unavailable', latest), attention: latest };
     }
+
     let permission: 'granted' | 'missing' | 'notRequired' | 'unknown';
     try {
       permission = await deps.readScreenPermission();
@@ -161,30 +214,19 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
       permission = 'unknown';
     }
     if (permission === 'missing') {
-      return {
-        version: 1,
-        status: 'permission-required',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
-      };
+      const latest = deps.readAttention?.() ?? initialAttention;
+      return { blocked: makeBlocked('permission-required', latest), attention: latest };
     }
     if (permission !== 'granted' && permission !== 'notRequired') {
-      return {
-        version: 1,
-        status: 'unavailable',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
-      };
+      const latest = deps.readAttention?.() ?? initialAttention;
+      return { blocked: makeBlocked('unavailable', latest), attention: latest };
     }
-    if (attention?.activeHandoffPassword) {
-      return {
-        version: 1,
-        status: 'sensitive-handoff',
-        capturedAt: isoNow(),
-        ...(attention ? { attention } : {}),
-      };
-    }
-    return null;
+
+    // Final synchronous guard AFTER all async probes (lock + permission): zero awaits
+    // remain between this check and returning pixels, so toggling privacy cover,
+    // sensitive handoff, control authorization, or lease epoch during async probes
+    // immediately discards any captured pixels.
+    return checkSyncGuards(peer, screen, expectedEpoch);
   };
 
   return async function handleRemoteDesktopThumbnail(
@@ -192,70 +234,91 @@ export function createRemoteDesktopThumbnailHandler(deps: RemoteDesktopThumbnail
     rawRequest: unknown,
   ): Promise<RemoteDesktopThumbnailResponse> {
     const request = parseRemoteDesktopThumbnailRequest(rawRequest);
-    const settings = deps.readSettings();
-    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer)) {
-      throw new Error('DESKTOP_UNAVAILABLE');
-    }
+    const before = await checkBlocked(peer, request.screen);
+    if (before.blocked) return before.blocked;
 
-    const attention = deps.readAttention?.();
-    const blockedBefore = await checkBlocked(attention);
-    if (blockedBefore) return blockedBefore;
+    const epochBefore = deps.readCaptureEpoch ? deps.readCaptureEpoch(request.screen) : undefined;
+    if (deps.readCaptureEpoch && epochBefore === null) {
+      return makeBlocked('unavailable', before.attention);
+    }
 
     const screenKey = request.screen
       ? `screen:${request.screen.plugin}:${request.screen.id}:${request.screen.pluginIdentity ?? ''}`
       : `display:${request.displayId ?? ''}`;
-    const key = `${screenKey}:${request.maxWidth}`;
-    const existing = inFlight.get(key);
-    if (existing) return existing;
+    const key = `${screenKey}:${request.maxWidth}:${epochBefore ?? ''}`;
+    let task = inFlight.get(key);
+    if (!task) {
+      const created: Promise<InFlightResult> = (async (): Promise<InFlightResult> => {
+        const captured = await deps.captureDisplay(
+          request.displayId,
+          request.maxWidth,
+          request.screen,
+        );
+        const expectedEpoch =
+          captured?.captureEpoch !== undefined ? captured.captureEpoch : epochBefore;
+        // Re-verify lock, permission, privacy cover, sensitive handoff, authorization,
+        // and capture epoch after async capture before emitting any pixels.
+        const after = await checkBlocked(peer, request.screen, expectedEpoch);
+        if (after.blocked) {
+          return { response: after.blocked, captureEpoch: expectedEpoch ?? null };
+        }
 
-    const task = (async (): Promise<RemoteDesktopThumbnailResponse> => {
-      const captured = await deps.captureDisplay(request.displayId, request.maxWidth, request.screen);
-      // Re-verify privacy/lock/enablement/permission/sensitive-handoff after async capture
-      // before emitting any pixels.
-      const latestAttention = deps.readAttention?.() ?? attention;
-      const blockedAfter = await checkBlocked(latestAttention);
-      if (blockedAfter) return blockedAfter;
+        if (!captured) {
+          return {
+            response: makeBlocked('unavailable', after.attention),
+            captureEpoch: expectedEpoch ?? null,
+          };
+        }
 
-      if (!captured) {
+        const encoded = encodeThumbnailImage(
+          captured.image,
+          request.maxWidth,
+          REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES,
+        );
+        if (!encoded) {
+          return {
+            response: makeBlocked('unavailable', after.attention),
+            captureEpoch: expectedEpoch ?? null,
+          };
+        }
+
+        // Synchronous check immediately prior to building the pixel response.
+        const finalGuard = checkSyncGuards(peer, request.screen, expectedEpoch);
+        if (finalGuard.blocked) {
+          return { response: finalGuard.blocked, captureEpoch: expectedEpoch ?? null };
+        }
+
         return {
-          version: 1,
-          status: 'unavailable',
-          capturedAt: isoNow(),
-          ...(latestAttention ? { attention: latestAttention } : {}),
+          captureEpoch: expectedEpoch ?? null,
+          response: {
+            version: 1,
+            status: 'ok',
+            format: 'jpeg',
+            dataBase64: encoded.dataBase64,
+            width: encoded.width,
+            height: encoded.height,
+            capturedAt: isoNow(),
+            ...(captured.displayId ? { displayId: captured.displayId } : {}),
+            ...(captured.displayCount !== undefined ? { displayCount: captured.displayCount } : {}),
+            ...(finalGuard.attention ? { attention: finalGuard.attention } : {}),
+          },
         };
-      }
+      })().finally(() => {
+        if (inFlight.get(key) === created) inFlight.delete(key);
+      });
+      inFlight.set(key, created);
+      task = created;
+    }
 
-      const encoded = encodeThumbnailImage(
-        captured.image,
-        request.maxWidth,
-        REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES,
-      );
-      if (!encoded) {
-        return {
-          version: 1,
-          status: 'unavailable',
-          capturedAt: isoNow(),
-          ...(latestAttention ? { attention: latestAttention } : {}),
-        };
-      }
-
-      return {
-        version: 1,
-        status: 'ok',
-        format: 'jpeg',
-        dataBase64: encoded.dataBase64,
-        width: encoded.width,
-        height: encoded.height,
-        capturedAt: isoNow(),
-        ...(captured.displayId ? { displayId: captured.displayId } : {}),
-        ...(captured.displayCount !== undefined ? { displayCount: captured.displayCount } : {}),
-        ...(latestAttention ? { attention: latestAttention } : {}),
-      };
-    })().finally(() => {
-      if (inFlight.get(key) === task) inFlight.delete(key);
-    });
-
-    inFlight.set(key, task);
-    return task;
+    const settled = await task;
+    // Per-caller final synchronous authorization & privacy check (also protects peers
+    // that joined a coalesced in-flight capture).
+    const callerGuard = checkSyncGuards(
+      peer,
+      request.screen,
+      settled.response.status === 'ok' && deps.readCaptureEpoch ? settled.captureEpoch : undefined,
+    );
+    if (callerGuard.blocked) return callerGuard.blocked;
+    return settled.response;
   };
 }

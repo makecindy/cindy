@@ -939,6 +939,8 @@ function liveScreenSource(): LiveScreenProvider {
 }
 
 /** Plugin screens for remote desktop; one session at a time, owned by the lease. */
+let liveSessionGeneration = 0;
+
 function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   return {
     liveScreens: {
@@ -960,6 +962,7 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
         if (listed.state !== 'running') throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
         const previous = liveSession;
         liveSession = null;
+        liveSessionGeneration += 1;
         liveRetirement.retire(previous);
         await liveRetirement.settled();
         const opened = await source.open(plugin, id);
@@ -973,13 +976,17 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
           opened,
           source,
           () => {
-            if (liveSession === session) liveSession = null;
+            if (liveSession === session) {
+              liveSession = null;
+              liveSessionGeneration += 1;
+            }
             // The session closed itself: it still has to finish before a reopen.
             liveRetirement.retire(session);
             ended();
           },
         );
         liveSession = session;
+        liveSessionGeneration += 1;
         return {
           screen,
           width,
@@ -991,6 +998,7 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
       close: () => {
         const session = liveSession;
         liveSession = null;
+        liveSessionGeneration += 1;
         liveRetirement.retire(session);
         syncControlledOverlay();
       },
@@ -1170,7 +1178,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       activeHandoffPassword,
     };
   },
-  captureDisplay: async (requestedDisplayId, maxWidth, requestedScreen) => {
+  readCaptureEpoch: (requestedScreen) => {
     if (requestedScreen) {
       const session = liveSession;
       if (
@@ -1184,15 +1192,50 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       ) {
         return null;
       }
+      return `screen:${liveSessionGeneration}:${videoLease}:${offerGeneration}`;
+    }
+    return `desktop:${sessionTransition}`;
+  },
+  captureDisplay: async (requestedDisplayId, maxWidth, requestedScreen) => {
+    if (requestedScreen) {
+      const originSession = liveSession;
+      const originLease = videoLease;
+      const originLiveGen = liveSessionGeneration;
+      const originOfferGen = offerGeneration;
+      if (
+        !originSession ||
+        !originLease ||
+        !remoteDesktop.hasLease(originLease) ||
+        originSession.plugin !== requestedScreen.plugin ||
+        originSession.id !== requestedScreen.id ||
+        (requestedScreen.pluginIdentity !== undefined &&
+          originSession.screen.pluginIdentity !== requestedScreen.pluginIdentity)
+      ) {
+        return null;
+      }
       const result = await requestHost(
-        { id: randomUUID(), op: 'frame', lease: videoLease },
+        { id: randomUUID(), op: 'frame', lease: originLease },
         2000,
       ).catch(() => null);
+      // Discard frame if the live screen lease or offer generation changed mid-capture.
+      if (
+        liveSession !== originSession ||
+        videoLease !== originLease ||
+        liveSessionGeneration !== originLiveGen ||
+        offerGeneration !== originOfferGen ||
+        !remoteDesktop.hasLease(originLease)
+      ) {
+        return null;
+      }
       if (typeof result !== 'string' || !result) return null;
       const image = nativeImage.createFromBuffer(Buffer.from(result, 'base64'));
       if (image.isEmpty()) return null;
-      return { image };
+      return {
+        image,
+        captureEpoch: `screen:${originLiveGen}:${originLease}:${originOfferGen}`,
+      };
     }
+    const originTransition = sessionTransition;
     const displays = screen.getAllDisplays();
     if (displays.length === 0) return null;
     const targetDisplay = requestedDisplayId
@@ -1210,6 +1253,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
         image: nativeImage.createFromBuffer(Buffer.from(jpeg, 'base64')),
         displayId: targetId,
         displayCount: displays.length,
+        captureEpoch: `desktop:${originTransition}`,
       };
     }
     const available = await desktopCapturer
@@ -1225,6 +1269,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       image: source.thumbnail,
       displayId: targetId,
       displayCount: displays.length,
+      captureEpoch: `desktop:${originTransition}`,
     };
   },
 });

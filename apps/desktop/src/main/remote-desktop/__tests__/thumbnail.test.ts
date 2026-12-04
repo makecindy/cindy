@@ -293,6 +293,92 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     expect(sensitiveMidRes.status).toBe('sensitive-handoff');
     expect('dataBase64' in sensitiveMidRes).toBe(false);
   });
+
+  it('discards captured pixels when privacy cover, sensitive handoff, peer revocation, or lease epoch changes during the final async probe', async () => {
+    // 1) Privacy cover flips on while awaiting the final readScreenPermission() probe after capture.
+    let privacyCovered = false;
+    let captureDone = false;
+    const privacyDuringFinalProbe = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => privacyCovered,
+      readLockState: async () => 'unlocked',
+      readScreenPermission: async () => {
+        if (captureDone) privacyCovered = true;
+        return 'granted';
+      },
+      captureDisplay: async () => {
+        captureDone = true;
+        return { image: fakeImage(640, 360, 0.05), displayId: '1', displayCount: 1 };
+      },
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+    const res1 = await privacyDuringFinalProbe('peer-1', { version: 1 });
+    expect(res1.status).toBe('privacy-covered');
+    expect('dataBase64' in res1).toBe(false);
+
+    // 2) Sensitive password handoff activates while awaiting the final readLockState() probe after capture.
+    let sensitiveActive = false;
+    let captureDone2 = false;
+    const sensitiveDuringFinalProbe = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => {
+        if (captureDone2) sensitiveActive = true;
+        return 'unlocked';
+      },
+      readScreenPermission: async () => 'granted',
+      readAttention: () => ({
+        pendingHandoffCount: sensitiveActive ? 1 : 0,
+        pendingInteractionCount: 0,
+        activeHandoffPassword: sensitiveActive,
+      }),
+      captureDisplay: async () => {
+        captureDone2 = true;
+        return { image: fakeImage(640, 360, 0.05), displayId: '1', displayCount: 1 };
+      },
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+    const res2 = await sensitiveDuringFinalProbe('peer-1', { version: 1 });
+    expect(res2.status).toBe('sensitive-handoff');
+    expect('dataBase64' in res2).toBe(false);
+
+    // 3) Lease/capture epoch changes while awaiting the final probe -> discards frame with unavailable.
+    let epoch = 'screen:1:lease-a:1';
+    let captureDone3 = false;
+    const epochChangedHandler = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => 'unlocked',
+      readScreenPermission: async () => {
+        if (captureDone3) epoch = 'screen:2:lease-b:2';
+        return 'granted';
+      },
+      readCaptureEpoch: () => epoch,
+      captureDisplay: async () => {
+        captureDone3 = true;
+        return { image: fakeImage(640, 360, 0.05), captureEpoch: 'screen:1:lease-a:1' };
+      },
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+    const res3 = await epochChangedHandler('peer-1', {
+      version: 1,
+      screen: { plugin: 'sim', id: 'phone-1' },
+    });
+    expect(res3.status).toBe('unavailable');
+    expect('dataBase64' in res3).toBe(false);
+  });
 });
 
 describe('dispatch same-account gate for thumbnail channel', () => {
@@ -376,5 +462,147 @@ describe('dispatch same-account gate for thumbnail channel', () => {
       },
     });
     expect(requestRemoteDesktopThumbnail).toHaveBeenCalledTimes(1);
+  });
+
+  it('never caches or replays thumbnail pixel frames across transport backpressure or duplicate requestId retries', async () => {
+    let locked = false;
+    const hostThumbnail = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => (locked ? 'locked' : 'unlocked'),
+      readScreenPermission: async () => 'granted',
+      captureDisplay: async () => ({
+        image: fakeImage(640, 360, 0.05),
+        displayId: '1',
+        displayCount: 1,
+      }),
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+    const requestRemoteDesktopThumbnail = vi.fn((peer: string, value: unknown) =>
+      hostThumbnail(peer, value),
+    );
+
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '1.0.0' },
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        keepAwake: false,
+        revokedControllers: [],
+      }),
+      noteControllerAccessAllowed: vi.fn(),
+      noteControllerAccessDenied: vi.fn(),
+      syncRemoteControlAccessGeneration: vi.fn(),
+      dispatchLocalInvoke: vi.fn(async () => undefined),
+      assertRemoteBotInvocationAllowed: vi.fn(),
+      projectRemoteSessionResult: (_ch: string, _args: unknown, value: unknown) => value,
+      projectRemoteBotPush: (_ch: string, payload: unknown) => payload,
+      hasRemoteBotSessionLookup: () => false,
+      setRemoteBotSessionLookup: vi.fn(),
+      captureSharedTaskPeer: () => null,
+      captureSharedTaskPush: () => null,
+      assertSharedTaskInvoke: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      sharedTaskMetadataTopic: () => null,
+      sharedTaskAccessFailure: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      MAX_SHARED_TASK_TOPICS: 32,
+      refreshSharedTaskPeer: vi.fn(),
+      releaseSharedTaskWatchesOnWorkdirChange: vi.fn(),
+      admitSharedTaskFsWatchTopics: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      readTelegramRemoteStatus: vi.fn(async () => ({ online: false })),
+      setTelegramRemoteOnline: vi.fn(async () => ({ online: false })),
+      setBroadcastTapListener: vi.fn(),
+      broadcastTap: {
+        setBroadcastTapListener: vi.fn(),
+        tapBroadcast: vi.fn(),
+        isTapActive: () => false,
+      },
+      RECOVERY_CHECKPOINT_MARKER: '__checkpoint__',
+      sanitizeBotAuthorizationMetaForRemote: (m: unknown) => m,
+      projectInteractionDismissedForRemote: (p: unknown) => p,
+      projectInteractionRequestForRemote: (p: unknown) => p,
+      remoteWorkingDirRejectionToIpcError: () => new Error('denied'),
+      executeTaskTags: vi.fn(async () => ({ ok: false })),
+      TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
+      requestRemoteDesktopThumbnail,
+    } as unknown as InboundDispatchPorts);
+
+    let onFrame!: (env: any) => void;
+    let simulateBackpressure = true;
+    const delivered: Array<{ dst: string; requestId: string; payload: any }> = [];
+    const client = {
+      onInboundPeerReleased: () => () => {},
+      onPeerSendProgress: () => () => {},
+      onFrame: (cb: (env: any) => void) => {
+        onFrame = cb;
+        return () => {};
+      },
+      isConnected: () => true,
+      canSendToPeer: () => true,
+      hasPeerRoute: () => true,
+      sendLinkOpenAck: vi.fn(),
+      sendLinkClose: vi.fn(),
+      sendInvokeResult: vi.fn((dst: string, requestId: string, payload: any) => {
+        if (simulateBackpressure) {
+          const err = new Error('backpressure') as Error & { code?: string };
+          err.code = 'BACKPRESSURE';
+          throw err;
+        }
+        delivered.push({ dst, requestId, payload });
+      }),
+    };
+
+    const flushAsync = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      await dispatch.drainInboundExecutions();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+    const unwire = dispatch.wireInboundDispatch(client as never);
+    try {
+      // Establish peer link first so inbound invoke is accepted.
+      onFrame({ kind: 'link-open', src: 'own-laptop-1', id: 'lo-1', payload: { protocolVersion: 1 } });
+      await flushAsync();
+
+      // Attempt 1: host is unlocked -> captures ok+pixels, but transport throws BACKPRESSURE.
+      // Pixel response must NOT enter outbox or dedup cache.
+      onFrame({
+        kind: 'invoke',
+        src: 'own-laptop-1',
+        id: 'req-thumb-1',
+        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+      });
+      await flushAsync();
+      expect(requestRemoteDesktopThumbnail).toHaveBeenCalledTimes(1);
+      expect(delivered).toHaveLength(0);
+
+      // Host now locks and backpressure clears. Flushing the outbox must NOT replay the old pixels.
+      locked = true;
+      simulateBackpressure = false;
+      dispatch.flushRemoteInvokeResultOutboxOnReconnect();
+      await flushAsync();
+      expect(delivered).toHaveLength(0);
+
+      // Attempt 2: controller retries the EXACT SAME requestId after host locked.
+      // Must re-invoke host gate (not serve dedup cache) and return locked with ZERO pixels.
+      onFrame({
+        kind: 'invoke',
+        src: 'own-laptop-1',
+        id: 'req-thumb-1',
+        payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+      });
+      await flushAsync();
+      expect(requestRemoteDesktopThumbnail).toHaveBeenCalledTimes(2);
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]?.payload).toMatchObject({
+        ok: true,
+        result: { version: 1, status: 'locked' },
+      });
+      expect('dataBase64' in (delivered[0]?.payload?.result ?? {})).toBe(false);
+    } finally {
+      unwire();
+    }
   });
 });

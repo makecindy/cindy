@@ -784,3 +784,94 @@ it('rebinds linked task session when reusing an active viewer window and invalid
     deviceName: 'Studio',
   });
 });
+
+// 测试价值：经真实 RemoteDesktopViewerWindows.open() 与 SEND_FRAME_TO_TASK 入口，
+// 验证复用窗口纳入 plugin screen 与 pluginIdentity 作用域：从任务 B 打开同一设备的另一插件画面或整个桌面时，
+// 绝不复用任务 A 的插件画面窗口，截图请求不会把任务 A 的插件画面附给任务 B。
+it('scopes viewer window reuse by plugin screen and pluginIdentity so Task B never captures Task A plugin screen', async () => {
+  const opener = { id: 1 } as never;
+  manager = new RemoteDesktopViewerWindows((value) => value === opener);
+  manager.register();
+
+  // Task A opens plugin screen phone-a on remote-mac.
+  manager.open(opener, {
+    deviceId: 'remote-mac',
+    name: 'Studio',
+    sessionId: 'task-A',
+    screen: { plugin: 'sim', id: 'phone-a', pluginIdentity: 'sim-1' },
+  });
+  const winA = fixture.windows[0]!;
+  call(REMOTE_VIEWER.READY, winA);
+  call(REMOTE_VIEWER.PRESENTED, winA);
+
+  // Task B opens a different plugin screen (phone-b) on the same device -> must open a distinct window.
+  manager.open(opener, {
+    deviceId: 'remote-mac',
+    name: 'Studio',
+    sessionId: 'task-B',
+    screen: { plugin: 'sim', id: 'phone-b', pluginIdentity: 'sim-1' },
+  });
+  const winB = fixture.windows.find(
+    (w) => w !== winA && call(REMOTE_VIEWER.STATE, w).target?.screen?.id === 'phone-b',
+  );
+  expect(winB).toBeDefined();
+  call(REMOTE_VIEWER.READY, winB);
+  call(REMOTE_VIEWER.PRESENTED, winB);
+
+  // Task C opens the whole desktop (no screen) on the same device -> must NOT reuse phone-a or phone-b.
+  manager.open(opener, {
+    deviceId: 'remote-mac',
+    name: 'Studio',
+    sessionId: 'task-C',
+  });
+  const winDesktop = fixture.windows.find(
+    (w) =>
+      w !== winA &&
+      w !== winB &&
+      call(REMOTE_VIEWER.STATE, w).target?.deviceId === 'remote-mac' &&
+      call(REMOTE_VIEWER.STATE, w).target?.screen === undefined,
+  );
+  expect(winDesktop).toBeDefined();
+  call(REMOTE_VIEWER.READY, winDesktop);
+  call(REMOTE_VIEWER.PRESENTED, winDesktop);
+
+  const capturedPayloads: unknown[] = [];
+  fixture.thumbnailResponder = async (_deviceId, _ch, args) => {
+    capturedPayloads.push(args[0]);
+    return {
+      ok: true,
+      result: {
+        version: 1,
+        status: 'ok',
+        format: 'jpeg',
+        dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+        width: 640,
+        height: 360,
+        capturedAt: '2026-12-03T10:00:00.000Z',
+      },
+    };
+  };
+
+  const stateB = call(REMOTE_VIEWER.STATE, winB);
+  await call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, winB, stateB.generation, {
+    sessionBindingGen: stateB.sessionBindingGen,
+  });
+  expect(capturedPayloads[0]).toEqual({
+    version: 1,
+    maxWidth: 640,
+    format: 'jpeg',
+    screen: { plugin: 'sim', id: 'phone-b', pluginIdentity: 'sim-1' },
+  });
+
+  const stateDesktop = call(REMOTE_VIEWER.STATE, winDesktop);
+  await call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, winDesktop, stateDesktop.generation, {
+    sessionBindingGen: stateDesktop.sessionBindingGen,
+    displayId: 'display-2',
+  });
+  expect(capturedPayloads[1]).toEqual({
+    version: 1,
+    maxWidth: 640,
+    format: 'jpeg',
+    displayId: 'display-2',
+  });
+});

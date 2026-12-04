@@ -3496,7 +3496,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!deviceId) return;
     guardedPush({
       pathname: '/devices/desktop/[deviceId]',
-      params: { deviceId, deviceName, liveScreen: liveScreenParam(screen) },
+      params: {
+        deviceId,
+        deviceName,
+        ...(sessionId ? { sessionId } : {}),
+        liveScreen: liveScreenParam(screen),
+      },
     });
   };
   const homeNewSessionActionRef = newSessionActionRef;

@@ -64,6 +64,7 @@ export async function liveScreenStream(
   let wantKey = false;
   let timestamp = 0;
   let painted = false;
+  let frameEpoch = 0;
   /** Still pictures: one decode at a time, newest waiting, so a slow decode never queues up. */
   let imageBusy = false;
   let imageNext: { type: number; payload: Uint8Array<ArrayBuffer> } | null = null;
@@ -86,6 +87,7 @@ export async function liveScreenStream(
     context.rotate((rotation * Math.PI) / 2);
     context.drawImage(picture, -width / 2, -height / 2, width, height);
     track.requestFrame();
+    frameEpoch += 1;
     if (!painted) {
       painted = true;
       resolveFirst?.();
@@ -100,6 +102,10 @@ export async function liveScreenStream(
     decoder = null;
     awaitingKey = true;
     wantKey = true;
+    painted = false;
+    frameEpoch = 0;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, canvas.width, canvas.height);
     // Rebuild from the last configuration: the keyframe asked for next has
     // nothing to decode it otherwise and the picture would stay stuck.
     if (description && !stopped) {
@@ -201,7 +207,11 @@ export async function liveScreenStream(
       /* already closed */
     }
     decoder = null;
+    painted = false;
+    frameEpoch = 0;
     track.stop();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, canvas.width, canvas.height);
     canvas.width = canvas.height = 1;
   };
   const refresh = setInterval(() => {
@@ -247,7 +257,7 @@ export async function liveScreenStream(
   }
   if (stopped) throw new Error('DESKTOP_VIDEO_STOPPED');
   const frame = (): string | null => {
-    if (!painted || stopped || canvas.width <= 0 || canvas.height <= 0) return null;
+    if (!painted || stopped || frameEpoch <= 0 || canvas.width <= 0 || canvas.height <= 0) return null;
     try {
       const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
       const comma = dataUrl.indexOf(',');
