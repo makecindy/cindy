@@ -44,6 +44,7 @@ import {
   localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
+import { extractIpcError } from '@/utils/ipcError';
 import { isInvalidEncryptedContentError } from '@/utils/encryptedContentError';
 import { isNetworkishErrorMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
@@ -166,7 +167,9 @@ export function ErrorMessageCard({
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;
-  if (isProviderSafetyRefusal) {
+  if (extractIpcError(new Error(message))?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
+    fallbackText = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+  } else if (isProviderSafetyRefusal) {
     fallbackText = externalProviderName
       ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider: externalProviderName })
       : t('chat.errorBanner.providerSafetyRefusal');
