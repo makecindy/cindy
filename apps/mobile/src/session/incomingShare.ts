@@ -168,9 +168,13 @@ export async function deleteIncomingSharedFiles(uris: readonly string[]): Promis
   )));
 }
 
-function acknowledgeBatch(batch: IncomingShareBatch): void {
-  try { (batch.discard ?? batch.acknowledge)(); } catch {
+function acknowledgeBatch(batch: IncomingShareBatch): boolean {
+  try {
+    (batch.discard ?? batch.acknowledge)();
+    return true;
+  } catch {
     // Older native binaries may not expose the App Group.
+    return false;
   }
 }
 
@@ -216,7 +220,7 @@ function updateIncomingShareOwner(
   });
   for (const batch of discarded) {
     pendingBatches.splice(pendingBatches.indexOf(batch), 1);
-    acknowledgeBatch(batch);
+    if (acknowledgeBatch(batch)) forgetShareFirstSeen(batch.id);
     void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map((payload) => payload.contentUri ?? payload.value))
       .catch(() => undefined);
   }
@@ -244,9 +248,29 @@ function nativeSnapshotKey(native: IncomingShareNative, raw: SharePayload[]): st
   return native.getSharedPayloadId?.(raw) ?? JSON.stringify(raw);
 }
 
-function discardNativeShare(native: IncomingShareNative, raw: SharePayload[]): void {
+function resolveIncomingSharePayloads(raw: SharePayload[]): ResolvedSharePayload[] {
+  return raw.map((payload): ResolvedSharePayload => {
+    const common = { ...payload, contentMimeType: payload.mimeType ?? null,
+      originalName: basenameFromUri(payload.value), contentSize: null };
+    return payload.shareType === 'text'
+      ? { ...common, contentUri: null, contentType: 'text' }
+      : { ...common, contentUri: payload.value,
+        contentType: payload.shareType === 'url' ? 'website' : payload.shareType === 'image' ? 'image' : 'file' };
+  });
+}
+
+function forgetShareFirstSeen(id: string): void {
+  if (legacyFirstSeenAt.delete(ledgerKey(id))) persistIncomingShareLedger();
+}
+
+function discardNativeShare(native: IncomingShareNative, raw: SharePayload[], id?: string): void {
+  const observedId = raw.length > 0 && legacyFirstSeenAt.size > 0
+    ? id ?? native.getSharedPayloadId?.(raw) ?? incomingShareBatchId(resolveIncomingSharePayloads(raw))
+    : undefined;
   if (native.discardSharedPayloads) native.discardSharedPayloads(raw);
   else native.clearSharedPayloads(raw);
+  // Clear the clock only once the old snapshot is cleared or replaced.
+  if (observedId !== undefined) forgetShareFirstSeen(observedId);
 }
 
 /** Also clear a native payload not yet observed by the JS mailbox on logout/switch. */
@@ -434,7 +458,7 @@ function finalizeConsumedBatch(consumed: IncomingShareBatch): void {
   for (const completed of pendingNativeReads) completed.add(consumed.id);
   const currentIndex = pendingBatches.indexOf(consumed);
   if (currentIndex >= 0) pendingBatches.splice(currentIndex, 1);
-  if (legacyFirstSeenAt.delete(ledgerKey(consumed.id))) persistIncomingShareLedger();
+  forgetShareFirstSeen(consumed.id);
   refreshCurrentBatch();
   emit();
 }
@@ -458,6 +482,7 @@ export async function prepareIncomingShareBatch(batch: IncomingShareBatch): Prom
   if (!batch.acknowledgeAsync || !batch.owner.accountKey || !isMobileAuthOwnerCurrent(batch.owner)
     || !pendingBatches.includes(batch)) return;
   await batch.acknowledgeAsync();
+  forgetShareFirstSeen(batch.id);
   const index = pendingBatches.indexOf(batch);
   if (index < 0 || !isMobileAuthOwnerCurrent(batch.owner)) return;
   pendingBatches[index] = {
@@ -584,14 +609,7 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
     }
     return;
   }
-  const payloads = raw.map((payload): ResolvedSharePayload => {
-    const common = { ...payload, contentMimeType: payload.mimeType ?? null,
-      originalName: basenameFromUri(payload.value), contentSize: null };
-    return payload.shareType === 'text'
-      ? { ...common, contentUri: null, contentType: 'text' }
-      : { ...common, contentUri: payload.value,
-        contentType: payload.shareType === 'url' ? 'website' : payload.shareType === 'image' ? 'image' : 'file' };
-  });
+  const payloads = resolveIncomingSharePayloads(raw);
   const nativeId = native.getSharedPayloadId?.(raw);
   const id = nativeId ?? incomingShareBatchId(payloads);
   if (completed?.has(id)) return;
@@ -626,9 +644,17 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
   }
   const now = Date.now();
   const createdAt = native.getSharedPayloadCreatedAt?.(raw);
+  let ledgerChanged = false;
+  for (const seenKey of [...legacyFirstSeenAt.keys()]) {
+    if (seenKey !== key) {
+      legacyFirstSeenAt.delete(seenKey);
+      ledgerChanged = true;
+    }
+  }
   const firstSeenAt = legacyFirstSeenAt.get(key);
   const expiresAt = (createdAt ?? firstSeenAt ?? now) + INCOMING_SHARE_SNAPSHOT_TTL_MS;
   if (now > expiresAt) {
+    if (ledgerChanged) persistIncomingShareLedger();
     if (expireIncomingShareBatch(id)) return;
     let nativeFailed = false;
     try { discardNativeShare(native, raw); } catch { nativeFailed = true; }
@@ -638,14 +664,15 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
   }
   if (createdAt === undefined && firstSeenAt === undefined) {
     legacyFirstSeenAt.set(key, now);
-    persistIncomingShareLedger();
+    ledgerChanged = true;
   }
+  if (ledgerChanged) persistIncomingShareLedger();
   stageIncomingShareBatch(payloads, () => {
     // Native compares the captured bytes and clears under the writer's lock.
     native.clearSharedPayloads(raw);
   }, id, {
     ...(native.clearSharedPayloadsAsync ? { acknowledgeAsync: () => native.clearSharedPayloadsAsync!(raw) } : {}),
-    discard: () => discardNativeShare(native, raw),
+    discard: () => discardNativeShare(native, raw, id),
     hasNativeId: !!nativeId,
     expiresAt,
   });

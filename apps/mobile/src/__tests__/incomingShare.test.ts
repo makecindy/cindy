@@ -342,6 +342,64 @@ describe('incoming Share Extension payloads', () => {
     stop();
   });
 
+  // 入口/结果：watchIncomingShareAccount + receiveIncomingShare；
+  // 依据：#15369 旧原生包账号切换/退出或覆盖清槽后，不复用旧快照的 legacyFirstSeenAt；
+  // 缺口：原测试未覆盖跨账号清槽、失败重试清槽或被新分享覆盖后 31 分钟再次分享同文本；
+  // 最小反例：account-a 接收旧快照后切到 account-b，31 分钟后再分享同文本被误判过期；tier: unit。
+  it.each(['switch', 'logout and retry', 'replaced after failed clear'] as const)(
+    'accepts identical legacy text after %s and old expiry',
+    (transition) => {
+      const share = { shareType: 'text' as const, value: 'legacy share across accounts' };
+      const other = { shareType: 'text' as const, value: 'replacement share' };
+      let raw = [share];
+      let failClear = transition !== 'switch';
+      const native = {
+        getSharedPayloads: () => raw.map(item => ({ ...item })),
+        clearSharedPayloads: vi.fn(() => {
+          if (failClear) throw new Error('App Group unavailable');
+          raw = [];
+        }),
+      };
+      const stop = watchIncomingShareAccount(native);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        receiveIncomingShare(native);
+        expect(currentIncomingShareBatch()?.owner.accountId).toBe('account-a');
+
+        if (transition === 'logout and retry') setMobileAuthOwner(null);
+        setMobileAuthOwner('account-b');
+        expect(currentIncomingShareBatch()).toBeNull();
+        if (transition === 'logout and retry') {
+          receiveIncomingShare(native);
+          expect(currentIncomingShareBatch()).toBeNull();
+          expect(raw).toEqual([share]);
+          failClear = false;
+          receiveIncomingShare(native);
+          expect(currentIncomingShareBatch()).toBeNull();
+          expect(raw).toEqual([]);
+        } else if (transition === 'replaced after failed clear') {
+          failClear = false;
+          raw = [other];
+          receiveIncomingShare(native);
+          expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(other.value);
+          expect(discardIncomingShareBatch(currentIncomingShareBatch()!.id)).toBe(true);
+        } else {
+          expect(raw).toEqual([]);
+        }
+
+        clock.mockReturnValue(now + 31 * 60 * 1000);
+        raw = [share];
+        receiveIncomingShare(native);
+        expect(currentIncomingShareBatch()?.owner.accountId).toBe('account-b');
+        expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(share.value);
+      } finally {
+        clock.mockRestore();
+        stop();
+      }
+    },
+  );
+
   it('persists an unknown-slot fence when the account transition cannot read native storage', () => {
     const native = {
       getSharedPayloads: vi.fn(() => { throw new Error('App Group unavailable'); }),
