@@ -1,7 +1,15 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RemoteControlConsent, consentDeviceName } from '../remoteControlConsent.js';
 import { promptRemoteControlConsent } from '../remoteControlConsentPrompt.js';
 import { clearControllerPlatforms, getControllerApp, setControllerPlatform } from '../controllerPlatform.js';
+import { createExternalSettingsPoller } from '../externalSettingsSync.js';
+import {
+  createDeviceLinkSettingsStore,
+  effectiveControllerRevocationVersion,
+} from '../settings-store.js';
 import type { BrowserWindow } from 'electron';
 
 const nativeDialog = vi.hoisted(() => vi.fn());
@@ -173,5 +181,193 @@ describe('remote control consent', () => {
     await vi.advanceTimersByTimeAsync(47_000); expect(await pending).toBe('no_response');
     const next = h.consent.request('other', 'Download source');
     h.consent.reset(); expect(await next).toBe('unavailable');
+  });
+
+  /**
+   * Untracked-peer consent revocation fencing regression (tier: unit).
+   * - 生产入口与可观察结果：经真实 createDeviceLinkSettingsStore + createExternalSettingsPoller
+   *   + RemoteControlConsent，远控关闭且控制端尚未建立任何控制链路或发起 invoke 时：
+   *   1) 旧确认框打开期间另一实例完成该设备撤权→恢复（deviceVer 0 -> 1），本机 poll 立即过期旧确认框，
+   *      用户随后点击同意也无法开启远控；恢复后发起的新确认请求仍可正常弹窗并开启远控；
+   *   2) 未及 poll 时用户点击旧确认框同样被 peerVersion 拦截拒绝开启，且恢复后新打开的确认框在迟到
+   *      poll 看到版本变化时被保留、可正常完成开启。
+   * - Bug／规则依据：PR #15378 review 6189955917。
+   * - 现有覆盖缺口：此前外部逐设备轮询仅对 dispatch 跟踪表内设备触发清理，漏掉仅有待确认请求的设备，
+   *   且 RemoteControlConsent 仅复核当前 eligible 而未校验准入时的撤权版本。
+   * - 最小失败输入：远控关闭、无链路无 invoke 下收到确认请求 -> 跨实例撤权再恢复 -> poll / 点击旧确认框
+   *   -> 验证远控仍关 -> 发新确认请求验证可完成开启。
+   */
+  it('expires pre-revocation consent dialogs for untracked peers across external revoke->restore while preserving post-restore requests', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'consent-ext-revoke-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', false);
+
+      const peer = 'peer-consent-only';
+      const send = vi.fn();
+      const pendingPrompts: Array<{ signal: AbortSignal; decide: (accepted: boolean) => void }> = [];
+      const prompt = vi.fn((_peer: string, _purpose: string, signal: AbortSignal) =>
+        new Promise<boolean>((resolve) => {
+          pendingPrompts.push({ signal, decide: resolve });
+        }),
+      );
+      const enable = vi.fn(async (assertCurrent: () => void) => {
+        assertCurrent();
+        await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+      });
+
+      const consent = new RemoteControlConsent({
+        scope: () => 'owner-a',
+        app: () => 'cindy',
+        peerVersion: (deviceId) =>
+          effectiveControllerRevocationVersion(storeHolder.readDeviceLinkSettings(), deviceId),
+        eligible: (deviceId) =>
+          !storeHolder.readDeviceLinkSettings().revokedControllers.includes(deviceId),
+        enabled: () => storeHolder.readDeviceLinkSettings().remoteControlEnabled,
+        send,
+        prompt,
+        enable,
+      });
+
+      const fakeClient = {
+        closeLink: vi.fn(),
+        sendPresence: vi.fn(),
+      };
+      // Deliberately NO tracked dispatch links or invokes (`getTrackedControllerIds` is empty).
+      const poller = createExternalSettingsPoller({
+        isOwner: () => true,
+        getClient: () => fakeClient as never,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        syncRemoteControlAccessGeneration: vi.fn(),
+        syncDeviceAccessGeneration: vi.fn(),
+        bumpDeviceAccessGeneration: vi.fn(),
+        noteControllerAccessAllowed: vi.fn(),
+        getTrackedControllerIds: () => [],
+        isControllerLinkBeforeRevocation: () => false,
+        dropAllControllers: vi.fn(),
+        dropControllersBeforeRevocation: vi.fn(() => []),
+        forgetControllerInvokeState: vi.fn(),
+        handleControllerOffline: vi.fn(),
+        purgeRevokedController: vi.fn(),
+        onControllerGone: (deviceId) => consent.peerGone(deviceId),
+        expireConsentBeforeRevocation: (deviceId, minVer) =>
+          consent.expirePeerBeforeVersion(deviceId, minVer),
+      });
+
+      poller.refreshBaseline();
+
+      // 1) Poll sees external revoke->restore (deviceVer 0 -> 1) while old dialog is open:
+      //    old dialog aborts immediately, clicking Approve cannot enable remote control,
+      //    and a fresh post-restore request succeeds.
+      const req1 = consent.receive(peer, {
+        version: 1,
+        kind: 'request',
+        id: '11111111-1111-1111-1111-111111111111',
+        purpose: 'Old pre-revocation request',
+        ttlMs: 45_000,
+      });
+      await vi.waitFor(() => expect(pendingPrompts).toHaveLength(1));
+      expect(pendingPrompts[0]!.signal.aborted).toBe(false);
+
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, peer]);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((item) => item !== peer),
+      );
+      poller.poll();
+
+      expect(pendingPrompts[0]!.signal.aborted).toBe(true);
+      pendingPrompts[0]!.decide(true);
+      await req1;
+      expect(enable).not.toHaveBeenCalled();
+      expect(storeHolder.readDeviceLinkSettings().remoteControlEnabled).toBe(false);
+
+      const req2 = consent.receive(peer, {
+        version: 1,
+        kind: 'request',
+        id: '22222222-2222-2222-2222-222222222222',
+        purpose: 'Post-restore request',
+        ttlMs: 45_000,
+      });
+      await vi.waitFor(() => expect(pendingPrompts).toHaveLength(2));
+      expect(pendingPrompts[1]!.signal.aborted).toBe(false);
+      pendingPrompts[1]!.decide(true);
+      await req2;
+      expect(enable).toHaveBeenCalledTimes(1);
+      expect(storeHolder.readDeviceLinkSettings().remoteControlEnabled).toBe(true);
+      expect(send).toHaveBeenLastCalledWith(
+        peer,
+        expect.objectContaining({
+          id: '22222222-2222-2222-2222-222222222222',
+          result: 'enabled',
+        }),
+      );
+
+      // 2) User clicks Approve BEFORE local poll runs after another revoke->restore (deviceVer 0 -> 1):
+      //    old dialog is still blocked by peerVersion check; then a fresh post-restore dialog opened
+      //    before the delayed poll survives poller.poll() and completes.
+      const peer2 = 'peer-consent-before-poll';
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', false);
+      poller.refreshBaseline();
+
+      const req3 = consent.receive(peer2, {
+        version: 1,
+        kind: 'request',
+        id: '33333333-3333-3333-3333-333333333333',
+        purpose: 'Second stale request before poll',
+        ttlMs: 45_000,
+      });
+      await vi.waitFor(() => expect(pendingPrompts).toHaveLength(3));
+
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, peer2]);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((item) => item !== peer2),
+      );
+
+      // Click Approve BEFORE poller.poll() runs -> still rejected!
+      pendingPrompts[2]!.decide(true);
+      await req3;
+      expect(enable).toHaveBeenCalledTimes(1);
+      expect(storeHolder.readDeviceLinkSettings().remoteControlEnabled).toBe(false);
+      expect(send).toHaveBeenLastCalledWith(
+        peer2,
+        expect.objectContaining({
+          id: '33333333-3333-3333-3333-333333333333',
+          result: 'expired',
+        }),
+      );
+
+      // Fresh post-restore request arrives BEFORE delayed poller.poll(), then poll runs -> dialog survives!
+      const req4 = consent.receive(peer2, {
+        version: 1,
+        kind: 'request',
+        id: '44444444-4444-4444-4444-444444444444',
+        purpose: 'Fresh post-restore request before delayed poll',
+        ttlMs: 45_000,
+      });
+      await vi.waitFor(() => expect(pendingPrompts).toHaveLength(4));
+      poller.poll();
+      expect(pendingPrompts[3]!.signal.aborted).toBe(false);
+
+      pendingPrompts[3]!.decide(true);
+      await req4;
+      expect(enable).toHaveBeenCalledTimes(2);
+      expect(storeHolder.readDeviceLinkSettings().remoteControlEnabled).toBe(true);
+      expect(send).toHaveBeenLastCalledWith(
+        peer2,
+        expect.objectContaining({
+          id: '44444444-4444-4444-4444-444444444444',
+          result: 'enabled',
+        }),
+      );
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
   });
 });

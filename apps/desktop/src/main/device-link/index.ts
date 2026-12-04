@@ -127,6 +127,7 @@ import {
   updateDeviceLinkSetting,
   writeDeviceLinkSetting,
 } from './settings-store.desktop';
+import { effectiveControllerRevocationVersion } from './settings-store';
 import { keepAwakeController } from './power-blocker';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createDnsFallbackLookup } from './dnsFallbackLookup';
@@ -772,6 +773,8 @@ const externalSettingsPoller = createExternalSettingsPoller({
   handleControllerOffline,
   purgeRevokedController,
   onControllerGone: (deviceId) => remoteControlConsent.peerGone(deviceId),
+  expireConsentBeforeRevocation: (deviceId, minVersion) =>
+    remoteControlConsent.expirePeerBeforeVersion(deviceId, minVersion),
   invalidatePluginSync: (deviceId) => pluginSyncAccess.invalidate(deviceId),
   broadcastControlEnabledChanged: (remoteControlEnabled) =>
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled }),
@@ -1024,6 +1027,7 @@ async function readSshAccessDeviceDirectory(): Promise<readonly string[] | null>
 const remoteControlConsent = new RemoteControlConsent({
   scope: activeOwnerScopeKey,
   app: getControllerApp,
+  peerVersion: (peer) => effectiveControllerRevocationVersion(readDeviceLinkSettings(), peer),
   eligible: peer => !!client && client.getStatus() === 'online' && !isAppSessionBoundaryPending() &&
     !isScopedPeer(peer) && peer !== client.getSelfDeviceId() && !isDeviceRevoked(peer) && !revokedByRemote.has(peer) &&
     presenceOnlineByDevice.get(peer) === true && !isMobilePlatform(getControllerPlatform(peer)),

@@ -59,6 +59,7 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
   handleControllerOffline: (deviceId: string) => void;
   purgeRevokedController: (deviceId: string) => void;
   onControllerGone?: (deviceId: string) => void;
+  expireConsentBeforeRevocation?: (deviceId: string, minDeviceRevocationVersion: number) => void;
   invalidatePluginSync?: (deviceId: string) => void;
   broadcastControlEnabledChanged?: (remoteControlEnabled: boolean) => void;
   onTaskActivityShareChanged?: () => void;
@@ -194,7 +195,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       ...Object.keys(current.controllerRevocationVersions),
       ...deps.getTrackedControllerIds(),
     ]);
-    const bumpedDeviceIds = new Set<string>();
+    const bumpedDeviceVersions = new Map<string, number>();
     for (const deviceId of candidateDeviceIds) {
       if (current.revokedControllers.includes(deviceId)) continue;
       const currentVersion = effectiveControllerRevocationVersion(current, deviceId);
@@ -203,11 +204,13 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
 
       // Sync the observed revocation version without double-bumping a fresh post-restore grant.
       deps.syncDeviceAccessGeneration(deviceId);
-      bumpedDeviceIds.add(deviceId);
+      bumpedDeviceVersions.set(deviceId, currentVersion);
     }
 
     let droppedStaleRestoredCount = 0;
-    if (bumpedDeviceIds.size > 0) {
+    if (bumpedDeviceVersions.size > 0) {
+      const trackedIds = new Set(deps.getTrackedControllerIds());
+      const bumpedDeviceIds = new Set(bumpedDeviceVersions.keys());
       // Reuse the exact same dropControllersBeforeRevocation cleanup policy as global polling:
       // peers holding only fresh post-restore versioned invoke state + evicted version-map
       // unversioned topics have only their unversioned state conservatively purged without
@@ -219,12 +222,26 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
         (deviceId) => effectiveControllerRevocationVersion(current, deviceId),
         bumpedDeviceIds,
       );
-      for (const deviceId of droppedPerDevice) {
-        droppedStaleRestoredCount += 1;
-        deps.invalidatePluginSync?.(deviceId);
-        deps.onControllerGone?.(deviceId);
-        deps.noteControllerAccessAllowed(deviceId);
-        deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
+      const droppedSet = new Set(droppedPerDevice);
+      for (const [deviceId, currentVersion] of bumpedDeviceVersions) {
+        // Expire any pre-revocation remote-control consent dialog/request for this peer even when
+        // it has no tracked dispatch link or invoke yet, while preserving post-restore requests.
+        if (deps.expireConsentBeforeRevocation) {
+          deps.expireConsentBeforeRevocation(deviceId, currentVersion);
+        } else if (droppedSet.has(deviceId) || !trackedIds.has(deviceId)) {
+          deps.onControllerGone?.(deviceId);
+        }
+        if (droppedSet.has(deviceId)) {
+          droppedStaleRestoredCount += 1;
+          deps.invalidatePluginSync?.(deviceId);
+          deps.noteControllerAccessAllowed(deviceId);
+          deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
+        } else if (!trackedIds.has(deviceId)) {
+          // Peer had no tracked dispatch link/invoke (e.g. only consent or plugin-sync state).
+          deps.invalidatePluginSync?.(deviceId);
+          deps.noteControllerAccessAllowed(deviceId);
+          deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
+        }
       }
     }
 

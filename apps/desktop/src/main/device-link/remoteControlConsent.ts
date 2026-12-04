@@ -7,6 +7,8 @@ export type ConsentResult = 'enabled' | 'declined' | 'expired' | 'unavailable' |
 interface Deps {
   scope(): unknown;
   eligible(peer: string): boolean;
+  /** Optional per-peer authorization/revocation version; bumps expire older pending consent requests. */
+  peerVersion?(peer: string): number;
   /** UX routing only: these dialogs are implemented by Cindy, not other Apps. */
   app?(peer: string): string | undefined;
   enabled(): boolean;
@@ -30,17 +32,31 @@ export function consentDeviceName(name: string | undefined, deviceId: string): s
  * Pending state is scoped to this connection/account and is discarded on teardown.
  */
 export class RemoteControlConsent {
-  private outgoing = new Map<string, { peer: string; scope: unknown; finish(result: ConsentResult): void }>();
-  private incoming: { peer: string; id: string; abort: AbortController } | null = null;
+  private outgoing = new Map<
+    string,
+    { peer: string; scope: unknown; peerVersion: number | undefined; finish(result: ConsentResult): void }
+  >();
+  private incoming: {
+    peer: string;
+    id: string;
+    peerVersion: number | undefined;
+    abort: AbortController;
+  } | null = null;
   private seen = new Map<string, number>();
-  private prompted = new Map<string, number>();
+  private prompted = new Map<string, { expiry: number; peerVersion: number | undefined }>();
   constructor(private readonly deps: Deps) {}
+
+  private isPeerVersionStale(peer: string, admittedVersion: number | undefined): boolean {
+    if (admittedVersion === undefined || !this.deps.peerVersion) return false;
+    return this.deps.peerVersion(peer) !== admittedVersion;
+  }
 
   request(peer: string, purpose: string): Promise<ConsentResult> {
     if (!isCindyApp(this.deps.app?.(peer)) || !this.deps.eligible(peer)) return Promise.resolve('unavailable');
     if (!purpose.trim() || purpose.length > 500) return Promise.resolve('failed');
     if ([...this.outgoing.values()].some(p => p.peer === peer)) return Promise.resolve('busy');
     const id = randomUUID();
+    const peerVersion = this.deps.peerVersion?.(peer);
     return new Promise(resolve => {
       const timer = setTimeout(() => finish('no_response'), TTL + 2_000);
       const finish = (result: ConsentResult) => {
@@ -48,7 +64,7 @@ export class RemoteControlConsent {
         this.outgoing.delete(id);
         resolve(result);
       };
-      this.outgoing.set(id, { peer, scope: this.deps.scope(), finish });
+      this.outgoing.set(id, { peer, scope: this.deps.scope(), peerVersion, finish });
       try { this.deps.send(peer, { version: 1, kind: 'request', id, purpose: purpose.trim(), ttlMs: TTL }); }
       catch { finish('unavailable'); }
     });
@@ -61,7 +77,12 @@ export class RemoteControlConsent {
     const id = frame.id;
     if (frame.kind === 'result') {
       const pending = this.outgoing.get(id);
-      if (pending?.peer === peer && pending.scope === this.deps.scope() && ['enabled', 'declined', 'expired', 'busy', 'failed', 'unavailable'].includes(String(frame.result))) {
+      if (
+        pending?.peer === peer &&
+        pending.scope === this.deps.scope() &&
+        !this.isPeerVersionStale(peer, pending.peerVersion) &&
+        ['enabled', 'declined', 'expired', 'busy', 'failed', 'unavailable'].includes(String(frame.result))
+      ) {
         pending.finish(frame.result as ConsentResult);
       }
       return;
@@ -80,17 +101,40 @@ export class RemoteControlConsent {
     // Bounds unsolicited requests and avoids repeatedly presenting a replayed dialog.
     if (this.seen.size >= 64) return;
     this.seen.set(key, now + TTL + 5_000);
+    const peerVersion = this.deps.peerVersion?.(peer);
     const reply = (result: ConsentResult) => {
       if (this.deps.eligible(peer)) {
         try { this.deps.send(peer, { version: 1, kind: 'result', id, result }); } catch { /* requester times out */ }
       }
     };
     if (this.deps.enabled()) { reply('enabled'); return; }
-    for (const [p, expiry] of this.prompted) if (expiry <= now) this.prompted.delete(p);
+    // If a pre-revocation dialog for this same peer is still open while a post-restore request
+    // arrives before the background poll fires, expire the older-version dialog on the spot.
+    if (
+      this.incoming &&
+      this.incoming.peer === peer &&
+      this.incoming.peerVersion !== undefined &&
+      peerVersion !== undefined &&
+      this.incoming.peerVersion < peerVersion
+    ) {
+      const stale = this.incoming;
+      this.incoming = null;
+      stale.abort.abort();
+    }
+    for (const [p, entry] of this.prompted) if (entry.expiry <= now) this.prompted.delete(p);
+    const promptedEntry = this.prompted.get(peer);
+    if (
+      promptedEntry &&
+      promptedEntry.peerVersion !== undefined &&
+      peerVersion !== undefined &&
+      promptedEntry.peerVersion < peerVersion
+    ) {
+      this.prompted.delete(peer);
+    }
     if (this.incoming || this.prompted.has(peer)) { reply('busy'); return; }
-    this.prompted.set(peer, now + 60_000);
+    this.prompted.set(peer, { expiry: now + 60_000, peerVersion });
     const scope = this.deps.scope();
-    const active = { peer, id, abort: new AbortController() };
+    const active = { peer, id, peerVersion, abort: new AbortController() };
     this.incoming = active;
     const timer = setTimeout(() => active.abort.abort(), Math.min(remaining, TTL));
     let onAbort!: () => void;
@@ -105,19 +149,61 @@ export class RemoteControlConsent {
         this.deps.prompt(peer, consentDisplayText(frame.purpose), active.abort.signal), aborted,
       ]);
       if (this.incoming !== active || this.deps.scope() !== scope || !this.deps.eligible(peer)) return;
-      if (active.abort.signal.aborted || Date.now() >= expiresAt) { reply('expired'); return; }
+      if (active.abort.signal.aborted || Date.now() >= expiresAt || this.isPeerVersionStale(peer, peerVersion)) {
+        reply('expired');
+        return;
+      }
       if (!accepted) { reply('declined'); return; }
       await this.deps.enable(() => {
-        if (this.incoming !== active || this.deps.scope() !== scope || active.abort.signal.aborted || Date.now() >= expiresAt || !this.deps.eligible(peer)) {
+        if (
+          this.incoming !== active ||
+          this.deps.scope() !== scope ||
+          active.abort.signal.aborted ||
+          Date.now() >= expiresAt ||
+          !this.deps.eligible(peer) ||
+          this.isPeerVersionStale(peer, peerVersion)
+        ) {
           throw new Error('Remote control consent is no longer current');
         }
       });
-      if (this.incoming === active && this.deps.scope() === scope && this.deps.eligible(peer)) reply(this.deps.enabled() ? 'enabled' : 'failed');
-    } catch { if (this.incoming === active && this.deps.scope() === scope) reply(active.abort.signal.aborted ? 'expired' : 'failed'); }
+      if (
+        this.incoming === active &&
+        this.deps.scope() === scope &&
+        this.deps.eligible(peer) &&
+        !this.isPeerVersionStale(peer, peerVersion)
+      ) {
+        reply(this.deps.enabled() ? 'enabled' : 'failed');
+      }
+    } catch {
+      if (this.incoming === active && this.deps.scope() === scope) {
+        reply(active.abort.signal.aborted || this.isPeerVersionStale(peer, peerVersion) ? 'expired' : 'failed');
+      }
+    }
     finally {
       clearTimeout(timer);
       active.abort.signal.removeEventListener('abort', onAbort);
       if (this.incoming === active) this.incoming = null;
+    }
+  }
+
+  /**
+   * Expires only pending consent dialogs/requests for `peer` admitted before `minVersion`,
+   * preserving fresh post-restore requests admitted at or above `minVersion`.
+   */
+  expirePeerBeforeVersion(peer: string, minVersion: number): void {
+    const promptedEntry = this.prompted.get(peer);
+    if (promptedEntry && (promptedEntry.peerVersion ?? 0) < minVersion) {
+      this.prompted.delete(peer);
+    }
+    if (this.incoming?.peer === peer && (this.incoming.peerVersion ?? 0) < minVersion) {
+      const stale = this.incoming;
+      this.incoming = null;
+      stale.abort.abort();
+    }
+    for (const pending of [...this.outgoing.values()]) {
+      if (pending.peer === peer && (pending.peerVersion ?? 0) < minVersion) {
+        pending.finish('unavailable');
+      }
     }
   }
 
