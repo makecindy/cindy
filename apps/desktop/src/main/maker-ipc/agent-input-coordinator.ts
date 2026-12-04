@@ -1903,9 +1903,10 @@ export class AgentInputCoordinator {
     const active = this.states.get(sessionId)?.activeTurn;
     if (!active || (vendorGeneration !== undefined && active.vendorTurnGeneration !== null
       && vendorGeneration !== active.vendorTurnGeneration)) return [];
-    const item = active.item;
-    return [...new Set([...(active.replyInputClientIds ?? []),
-      item?.clientId, item?.retrySourceClientId, item?.supersedesUserClientId].filter((id): id is string => !!id))];
+    // A replayed batch answers every original row, not only its head's.
+    const members = active.batchItems ?? (active.item ? [active.item] : []);
+    return [...new Set([...(active.replyInputClientIds ?? []), ...members.flatMap(item =>
+      [item.clientId, item.retrySourceClientId, item.supersedesUserClientId])].filter((id): id is string => !!id))];
   }
 
   /** Live ownership, not the deduplication window or a failed input awaiting manual retry. */

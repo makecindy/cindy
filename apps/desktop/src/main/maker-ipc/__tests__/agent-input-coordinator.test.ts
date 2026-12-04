@@ -8464,6 +8464,8 @@ describe('AgentInputCoordinator send transaction', () => {
       [sid, { supersededUserClientId: 'a', retryUserClientId: replayIds[0] }],
       [sid, { supersededUserClientId: 'b', retryUserClientId: replayIds[1] }],
     ]);
+    // The running replay still answers both original rows (remote Worker reply attribution).
+    expect(h.coordinator.getActiveInputClientIds(sid)).toEqual(expect.arrayContaining(['a', 'b', ...replayIds]));
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
