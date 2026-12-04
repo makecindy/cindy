@@ -115,6 +115,33 @@ function splitFileName(fileName: string): { stem: string; ext: string } {
   return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
 }
 
+/**
+ * Serializes destination candidate selection and `File.move()` publication per receive directory
+ * so concurrent same-basename downloads (e.g. multi-file clipboard handoff) never race on the
+ * same free filename or let Android's two-phase `renameTo` / NIO fallback overwrite another file.
+ */
+const receiveDirPublishChains = new Map<string, Promise<void>>();
+
+async function withReceiveDirPublishLock<T>(dirUri: string, fn: () => Promise<T>): Promise<T> {
+  const key = (dirUri || 'cindy-received').replace(/\/+$/, '');
+  const prev = receiveDirPublishChains.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  receiveDirPublishChains.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (receiveDirPublishChains.get(key) === tail) {
+      receiveDirPublishChains.delete(key);
+    }
+  }
+}
+
 export function createExpoFileStoragePort(
   loadFs: () => Promise<typeof import('expo-file-system')> = () => import('expo-file-system'),
 ): MobileFileStoragePort {
@@ -166,73 +193,130 @@ export function createExpoFileStoragePort(
       if (!safeName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
       const dir = await receiveDir();
       hooks?.assertAllowed();
-      const source = new File(stagedUri);
-      const pickDest = (): { destUri: string; finalName: string; targetExists: boolean } => {
-        if (conflictPolicy === 'overwrite') {
-          const target = new File(dir, safeName);
-          return { destUri: target.uri, finalName: safeName, targetExists: target.exists };
-        }
-        const first = new File(dir, safeName);
-        if (!first.exists) {
-          return { destUri: first.uri, finalName: safeName, targetExists: false };
-        }
-        if (conflictPolicy === 'reject') throw new Error('FILE_TRANSFER_EXISTS');
-        const { stem, ext } = splitFileName(safeName);
-        for (let i = 1; i <= 9999; i++) {
-          const candidateName = `${stem} (${i})${ext}`;
-          const candidate = new File(dir, candidateName);
-          if (!candidate.exists) {
-            return { destUri: candidate.uri, finalName: candidateName, targetExists: false };
+
+      return withReceiveDirPublishLock(dir.uri, async () => {
+        // Re-verify authorization/cancel/epoch AFTER acquiring the receive-dir publish lock
+        // and BEFORE picking a destination filename or mutating files.
+        hooks?.assertAllowed();
+        const source = new File(stagedUri);
+        const pickDest = (): { destUri: string; finalName: string; targetExists: boolean } => {
+          if (conflictPolicy === 'overwrite') {
+            const target = new File(dir, safeName);
+            return { destUri: target.uri, finalName: safeName, targetExists: target.exists };
           }
-        }
-        throw new Error('FILE_TRANSFER_EXISTS');
-      };
-      const { destUri, finalName, targetExists } = pickDest();
-      hooks?.assertAllowed();
-      if (conflictPolicy === 'overwrite' && targetExists) {
-        const backupUri = new File(
-          dir,
-          `.cindy-backup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`,
-        ).uri;
-        hooks?.enterPublish();
-        let movedOriginalToBackup = false;
-        try {
-          // Use fresh File instances from pinned URIs because Expo File.move() is async and
-          // mutates the source File's `uri` property to the destination URI on completion.
-          await new File(destUri).move(new File(backupUri));
-          movedOriginalToBackup = true;
-          await source.move(new File(destUri));
-        } catch (error) {
-          if (movedOriginalToBackup) {
-            const pinnedTarget = new File(destUri);
+          const first = new File(dir, safeName);
+          if (!first.exists) {
+            return { destUri: first.uri, finalName: safeName, targetExists: false };
+          }
+          if (conflictPolicy === 'reject') throw new Error('FILE_TRANSFER_EXISTS');
+          const { stem, ext } = splitFileName(safeName);
+          for (let i = 1; i <= 9999; i++) {
+            const candidateName = `${stem} (${i})${ext}`;
+            const candidate = new File(dir, candidateName);
+            if (!candidate.exists) {
+              return { destUri: candidate.uri, finalName: candidateName, targetExists: false };
+            }
+          }
+          throw new Error('FILE_TRANSFER_EXISTS');
+        };
+        const { destUri, finalName, targetExists } = pickDest();
+        hooks?.assertAllowed();
+        if (conflictPolicy === 'overwrite' && targetExists) {
+          const backupUri = new File(
+            dir,
+            `.cindy-backup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`,
+          ).uri;
+          hooks?.enterPublish();
+          let movedOriginalToBackup = false;
+          let sourceMoveAttempted = false;
+          try {
+            // Use fresh File instances from pinned URIs because Expo File.move() is async and
+            // mutates the source File's `uri` property to the destination URI on completion.
+            await new File(destUri).move(new File(backupUri));
+            movedOriginalToBackup = true;
+            // Re-verify authorization across the async backup boundary before overwriting target.
+            hooks?.assertAllowed();
+            sourceMoveAttempted = true;
+            await source.move(new File(destUri));
+          } catch (error) {
+            let restoreError: unknown = null;
             const pinnedBackup = new File(backupUri);
-            if (!pinnedTarget.exists && pinnedBackup.exists) {
-              try {
-                await pinnedBackup.move(new File(destUri));
-              } catch {
-                /* best-effort restore */
+            if (movedOriginalToBackup) {
+              if (pinnedBackup.exists) {
+                try {
+                  const pinnedTarget = new File(destUri);
+                  if (pinnedTarget.exists) {
+                    if (!sourceMoveAttempted) {
+                      throw new Error('Target path unexpectedly exists before replacement');
+                    }
+                    // Expo Android copy+delete fallback can leave copied/partial bytes at `destUri`
+                    // even when `source.move()` rejects (e.g. failed source delete). Because we hold
+                    // the receive-dir publish lock, remove that leftover target before restoring.
+                    pinnedTarget.delete();
+                  }
+                  await pinnedBackup.move(new File(destUri));
+                } catch (err) {
+                  restoreError = err;
+                }
+              }
+            } else if (pinnedBackup.exists) {
+              const pinnedTarget = new File(destUri);
+              if (pinnedTarget.exists) {
+                try {
+                  pinnedBackup.delete();
+                } catch {
+                  /* best-effort cleanup of duplicate backup after failed backup move */
+                }
+              } else {
+                try {
+                  await pinnedBackup.move(new File(destUri));
+                } catch (err) {
+                  restoreError = err;
+                }
               }
             }
+            hooks?.rollbackPublish();
+            if (restoreError) {
+              const baseMsg = error instanceof Error ? error.message : String(error);
+              const restoreMsg =
+                restoreError instanceof Error ? restoreError.message : String(restoreError);
+              const wrapped = new Error(
+                `${baseMsg} (restore failed; backup preserved at ${backupUri}: ${restoreMsg})`,
+              ) as Error & { backupUri?: string; cause?: unknown };
+              wrapped.backupUri = backupUri;
+              wrapped.cause = error;
+              throw wrapped;
+            }
+            throw error;
+          }
+          try {
+            const pinnedBackup = new File(backupUri);
+            if (pinnedBackup.exists) pinnedBackup.delete();
+          } catch {
+            /* best-effort backup cleanup */
+          }
+          return { savedUri: destUri, finalName };
+        }
+        hooks?.enterPublish();
+        try {
+          await source.move(new File(destUri));
+        } catch (error) {
+          // If Expo Android copy+delete fallback wrote `destUri` before rejecting (e.g. failed
+          // source deletion), remove that leftover destination while holding the publish lock.
+          try {
+            const pinnedTarget = new File(destUri);
+            const pinnedSource = new File(stagedUri);
+            if (pinnedTarget.exists && pinnedSource.exists) {
+              pinnedTarget.delete();
+            }
+          } catch {
+            /* best-effort cleanup of leftover destination after failed move */
           }
           hooks?.rollbackPublish();
           throw error;
         }
-        try {
-          const pinnedBackup = new File(backupUri);
-          if (pinnedBackup.exists) pinnedBackup.delete();
-        } catch {
-          /* best-effort backup cleanup */
-        }
         return { savedUri: destUri, finalName };
-      }
-      hooks?.enterPublish();
-      try {
-        await source.move(new File(destUri));
-      } catch (error) {
-        hooks?.rollbackPublish();
-        throw error;
-      }
-      return { savedUri: destUri, finalName };
+      });
     },
   };
 }

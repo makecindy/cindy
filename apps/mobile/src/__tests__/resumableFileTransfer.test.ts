@@ -1733,7 +1733,12 @@ describe('Mobile resumableFileTransfer adapter', () => {
 
       const makeFakeExpoFs = (opts?: {
         onReceiveDirLoad?: () => Promise<void>;
-        onMove?: (srcUri: string, dstUri: string) => Promise<void> | void;
+        onReceiveDirCreated?: () => void;
+        onMove?: (
+          srcUri: string,
+          dstUri: string,
+          fsFiles: Map<string, Uint8Array>,
+        ) => Promise<void> | void;
       }) => {
         const fsFiles = new Map<string, Uint8Array>();
         const joinUri = (base: string, seg: string) => `${base.replace(/\/$/, '')}/${seg}`;
@@ -1743,7 +1748,11 @@ describe('Mobile resumableFileTransfer adapter', () => {
             const p = typeof parent === 'string' ? parent : parent.uri;
             this.uri = joinUri(p, name);
           }
-          create() {}
+          create() {
+            if (this.uri.endsWith('/cindy-received')) {
+              opts?.onReceiveDirCreated?.();
+            }
+          }
         }
         class FakeFile {
           uri: string;
@@ -1767,15 +1776,16 @@ describe('Mobile resumableFileTransfer adapter', () => {
           delete() {
             fsFiles.delete(this.uri);
           }
-          // Matches Expo FileSystem 58.0.13 SDK contract: async Promise<void>, rejects EEXIST
-          // when destination already exists, and mutates `this.uri` to `dest.uri` on completion.
+          // Matches Expo FileSystem 58.0.13 Android CopyMoveStrategy.kt two-phase behavior:
+          // Phase 1 checks existence before async move; Phase 2 replaces via renameTo / NIO
+          // REPLACE_EXISTING and mutates `this.uri` to `dest.uri` on completion.
           async move(dest: FakeFile): Promise<void> {
             const srcUri = this.uri;
             const dstUri = dest.uri;
-            await opts?.onMove?.(srcUri, dstUri);
             if (fsFiles.has(dstUri)) {
               throw new Error(`EEXIST: destination already exists: ${dstUri}`);
             }
+            await opts?.onMove?.(srcUri, dstUri, fsFiles);
             const data = fsFiles.get(srcUri);
             if (!data) throw new Error(`ENOENT: ${srcUri}`);
             fsFiles.set(dstUri, new Uint8Array(data));
@@ -2062,6 +2072,387 @@ describe('Mobile resumableFileTransfer adapter', () => {
         expect(failed?.state).toBe('failed');
         expect(mgr.cancel(failed!.id)).toBe(true);
         expect(mgr.list().find((r) => r.id === failed!.id)?.state).toBe('cancelled');
+      }
+
+      // Part E: Concurrent default `rename` downloads with the SAME filename (e.g. multi-file
+      //         clipboard handoff) must serialize candidate selection + move per receive directory
+      //         so both finish with distinct paths and exact SHA-256 even under Android two-phase
+      //         renameTo/NIO replacement semantics. Also verify a queued waiter cancelled/switched
+      //         before acquiring the lock aborts without creating a file.
+      {
+        authOwnerTesting.reset();
+        setMobileAuthOwner('mobile-owner-concurrent-same-name');
+        const payloadA = new Uint8Array(2 * 1024);
+        const payloadB = new Uint8Array(2 * 1024);
+        for (let i = 0; i < payloadA.length; i++) {
+          payloadA[i] = (i * 7 + 1) & 0xff;
+          payloadB[i] = (i * 13 + 5) & 0xff;
+        }
+        const hashA = bytesToHex(sha256(payloadA));
+        const hashB = bytesToHex(sha256(payloadB));
+        const b64A = uint8ArrayToBase64(payloadA);
+        const b64B = uint8ArrayToBase64(payloadB);
+
+        let firstEnteredMove!: () => void;
+        const firstInMove = new Promise<void>((r) => {
+          firstEnteredMove = r;
+        });
+        let releaseFirstMove!: () => void;
+        const firstMoveGate = new Promise<void>((r) => {
+          releaseFirstMove = r;
+        });
+        let firstMovePaused = false;
+        let receiveDirCreates = 0;
+        let bothAtReceiveDir!: () => void;
+        const secondReachedPublishLock = new Promise<void>((r) => {
+          bothAtReceiveDir = r;
+        });
+        const fake = makeFakeExpoFs({
+          onReceiveDirCreated: () => {
+            receiveDirCreates += 1;
+            if (receiveDirCreates === 2) bothAtReceiveDir();
+          },
+          onMove: async (srcUri, dstUri) => {
+            if (!firstMovePaused && srcUri.endsWith('.part') && dstUri.endsWith('/same.bin')) {
+              firstMovePaused = true;
+              firstEnteredMove();
+              await firstMoveGate;
+            }
+          },
+        });
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        let chunkServedCount = 0;
+        let bothChunksServed!: () => void;
+        const allChunksServed = new Promise<void>((r) => {
+          bothChunksServed = r;
+        });
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: async (_peer, _channel, args, opts) => {
+            opts?.preSend?.();
+            const req = args[0] as ResumableFileTransferRequest;
+            if (req.action === 'init' && req.direction === 'download') {
+              const isA =
+                req.source.kind === 'clipboard' && req.source.token === 'clip-tok-a';
+              return {
+                transferId: isA
+                  ? '61111111-1111-4111-8111-111111111111'
+                  : '62222222-2222-4222-8222-222222222222',
+                direction: 'download',
+                fileName: 'same.bin',
+                size: isA ? payloadA.length : payloadB.length,
+                sha256: isA ? hashA : hashB,
+                chunkSize: 8 * 1024,
+                receivedBytes: 0,
+                state: 'active',
+                createdAt: 1,
+                updatedAt: 1,
+                expiresAt: 100_000,
+              } satisfies ResumableTransferSnapshot;
+            }
+            if (req.action === 'chunk') {
+              const isA = req.transferId === '61111111-1111-4111-8111-111111111111';
+              chunkServedCount += 1;
+              if (chunkServedCount === 2) bothChunksServed();
+              return {
+                transferId: req.transferId,
+                offset: 0,
+                data: isA ? b64A : b64B,
+                chunkSha256: isA ? hashA : hashB,
+                eof: true,
+                totalSize: isA ? payloadA.length : payloadB.length,
+              };
+            }
+            return { transferId: 'transferId' in req ? req.transferId : '', state: 'completed' };
+          },
+        });
+
+        const dlA = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'clipboard', token: 'clip-tok-a' },
+        });
+        const dlB = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'clipboard', token: 'clip-tok-b' },
+        });
+        await Promise.all([firstInMove, allChunksServed, secondReachedPublishLock]);
+        await Promise.resolve();
+        await Promise.resolve();
+        releaseFirstMove();
+
+        const [doneA, doneB] = await Promise.all([dlA, dlB]);
+        expect(doneA.state).toBe('completed');
+        expect(doneB.state).toBe('completed');
+        expect(doneA.savedUri).toBeTruthy();
+        expect(doneB.savedUri).toBeTruthy();
+        expect(doneA.savedUri).not.toBe(doneB.savedUri);
+        expect(new Set([doneA.savedUri, doneB.savedUri])).toEqual(
+          new Set(['file:///doc/cindy-received/same.bin', 'file:///doc/cindy-received/same (1).bin']),
+        );
+        expect(bytesToHex(sha256(fake.fsFiles.get(doneA.savedUri!)!))).toBe(hashA);
+        expect(bytesToHex(sha256(fake.fsFiles.get(doneB.savedUri!)!))).toBe(hashB);
+
+        // Part E2: A queued download waiting on the receive-dir publish lock that is cancelled
+        //          before acquiring the lock must re-check `hooks.assertAllowed()` upon waking up
+        //          and abort BEFORE picking a destination filename or moving its `.part`.
+        let holderEnteredMove!: () => void;
+        const holderInMove = new Promise<void>((r) => {
+          holderEnteredMove = r;
+        });
+        let releaseHolder!: () => void;
+        const holderGate = new Promise<void>((r) => {
+          releaseHolder = r;
+        });
+        let waiterDirCalls = 0;
+        let waiterQueued!: () => void;
+        const waiterAtLock = new Promise<void>((r) => {
+          waiterQueued = r;
+        });
+        const fakeQ = makeFakeExpoFs({
+          onReceiveDirCreated: () => {
+            waiterDirCalls += 1;
+            if (waiterDirCalls === 2) waiterQueued();
+          },
+          onMove: async (srcUri, dstUri) => {
+            if (srcUri.endsWith('.part') && dstUri.endsWith('/queued.bin')) {
+              holderEnteredMove();
+              await holderGate;
+            }
+          },
+        });
+        const storageQ = createExpoFileStoragePort(fakeQ.loadFs);
+        const mgrQ = createMobileResumableFileTransferManager({
+          storage: storageQ,
+          invokePeer: async (_peer, _channel, args, opts) => {
+            opts?.preSend?.();
+            const req = args[0] as ResumableFileTransferRequest;
+            if (req.action === 'init' && req.direction === 'download') {
+              const isFirst = req.source.kind === 'clipboard' && req.source.token === 'q-1';
+              return {
+                transferId: isFirst
+                  ? '66111111-1111-4111-8111-111111111111'
+                  : '66222222-2222-4222-8222-222222222222',
+                direction: 'download',
+                fileName: 'queued.bin',
+                size: payloadA.length,
+                sha256: hashA,
+                chunkSize: 8 * 1024,
+                receivedBytes: 0,
+                state: 'active',
+                createdAt: 1,
+                updatedAt: 1,
+                expiresAt: 100_000,
+              } satisfies ResumableTransferSnapshot;
+            }
+            if (req.action === 'chunk') {
+              return {
+                transferId: req.transferId,
+                offset: 0,
+                data: b64A,
+                chunkSha256: hashA,
+                eof: true,
+                totalSize: payloadA.length,
+              };
+            }
+            return { transferId: 'transferId' in req ? req.transferId : '', state: 'completed' };
+          },
+        });
+        const qFirst = mgrQ.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'clipboard', token: 'q-1' },
+        });
+        await holderInMove;
+        const qSecond = mgrQ.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'clipboard', token: 'q-2' },
+        });
+        await waiterAtLock;
+        await Promise.resolve();
+        // Second download is queued on the receive-dir lock -> cancel() succeeds BEFORE publish.
+        const secondRec = mgrQ
+          .list()
+          .find((r) => r.remoteTransferId === '66222222-2222-4222-8222-222222222222');
+        expect(secondRec).toBeTruthy();
+        expect(mgrQ.cancel(secondRec!.id)).toBe(true);
+        releaseHolder();
+
+        const firstDone = await qFirst;
+        expect(firstDone.savedUri).toBe('file:///doc/cindy-received/queued.bin');
+        await expect(qSecond).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(fakeQ.fsFiles.has('file:///doc/cindy-received/queued (1).bin')).toBe(false);
+      }
+
+      // Part F: Account switch while async overwrite backup move is in flight must re-verify
+      //         `hooks.assertAllowed()` BEFORE overwriting target, restore original bytes from
+      //         backup, abort with FILE_TRANSFER_CANCELLED, and never send `finalize`.
+      {
+        authOwnerTesting.reset();
+        setMobileAuthOwner('mobile-owner-backup-switch');
+        const originalBytes = new TextEncoder().encode('ORIGINAL-BEFORE-ACCOUNT-SWITCH');
+        let enteredBackupMove!: () => void;
+        const backupPaused = new Promise<void>((r) => {
+          enteredBackupMove = r;
+        });
+        let releaseBackupMove!: () => void;
+        const backupGate = new Promise<void>((r) => {
+          releaseBackupMove = r;
+        });
+        let sourceMoveHits = 0;
+        const fake = makeFakeExpoFs({
+          onMove: async (srcUri, dstUri) => {
+            if (
+              srcUri === 'file:///doc/cindy-received/acct-switch.bin' &&
+              dstUri.includes('.cindy-backup-')
+            ) {
+              enteredBackupMove();
+              await backupGate;
+            }
+            if (srcUri.endsWith('.part') && dstUri === 'file:///doc/cindy-received/acct-switch.bin') {
+              sourceMoveHits += 1;
+            }
+          },
+        });
+        fake.fsFiles.set('file:///doc/cindy-received/acct-switch.bin', new Uint8Array(originalBytes));
+
+        const seenActions: string[] = [];
+        const baseInvoke = makeInvoke('63333333-3333-4333-8333-333333333333', 'acct-switch.bin');
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: async (peer, channel, args, opts) => {
+            const req = args[0] as ResumableFileTransferRequest;
+            seenActions.push(req.action);
+            return baseInvoke(peer, channel, args, opts);
+          },
+        });
+
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: 'acct-switch.bin' },
+          conflictPolicy: 'overwrite',
+        });
+        await backupPaused;
+        // Switch accounts while backup move is in flight.
+        invalidateMobileAuthOwnerForSwitch();
+        releaseBackupMove();
+
+        await expect(dlPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(sourceMoveHits).toBe(0);
+        expect(seenActions).not.toContain('finalize');
+        expect(fake.fsFiles.get('file:///doc/cindy-received/acct-switch.bin')).toEqual(originalBytes);
+        expect([...fake.fsFiles.keys()].filter((k) => k.includes('.cindy-backup-'))).toEqual([]);
+        expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(false);
+      }
+
+      // Part G1: Expo Android copy+delete fallback writes destination bytes then fails to delete
+      //          staged source (rejecting `source.move()`). Under the receive-dir publish lock,
+      //          overwrite rollback must remove the leftover destination written by this failed move
+      //          and restore the original file from backup.
+      {
+        authOwnerTesting.reset();
+        setMobileAuthOwner('mobile-owner-copy-delete-rollback');
+        const originalBytes = new TextEncoder().encode('ORIGINAL-BEFORE-COPY-DELETE-FAIL');
+        let copyDeleteHits = 0;
+        const fake = makeFakeExpoFs({
+          onMove: async (srcUri, dstUri, fsFiles) => {
+            if (srcUri.endsWith('.part') && dstUri === 'file:///doc/cindy-received/copy-del.bin') {
+              copyDeleteHits += 1;
+              // Simulate Android CopyMoveStrategy fallback: destination already written,
+              // staged source deletion fails and move() rejects.
+              const stagedData = fsFiles.get(srcUri);
+              if (stagedData) {
+                fsFiles.set(dstUri, new Uint8Array(stagedData));
+              }
+              throw new Error('EIO: copy succeeded but deleting source failed');
+            }
+          },
+        });
+        fake.fsFiles.set('file:///doc/cindy-received/copy-del.bin', new Uint8Array(originalBytes));
+
+        const seenActions: string[] = [];
+        const baseInvoke = makeInvoke('64444444-4444-4444-8444-444444444444', 'copy-del.bin');
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: async (peer, channel, args, opts) => {
+            const req = args[0] as ResumableFileTransferRequest;
+            seenActions.push(req.action);
+            return baseInvoke(peer, channel, args, opts);
+          },
+        });
+
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: 'copy-del.bin' },
+          conflictPolicy: 'overwrite',
+        });
+        await expect(dlPromise).rejects.toThrow(/copy succeeded but deleting source failed/);
+        expect(copyDeleteHits).toBe(1);
+        expect(seenActions).not.toContain('finalize');
+        // Original bytes restored at target URI (NOT overwritten by copied new bytes).
+        expect(fake.fsFiles.get('file:///doc/cindy-received/copy-del.bin')).toEqual(originalBytes);
+        expect([...fake.fsFiles.keys()].filter((k) => k.includes('.cindy-backup-'))).toEqual([]);
+        const failed = mgr.list()[0];
+        expect(failed?.state).toBe('failed');
+        expect(mgr.cancel(failed!.id)).toBe(true);
+        await vi.waitFor(() => {
+          expect([...fake.fsFiles.keys()].some((k) => k.endsWith('.part'))).toBe(false);
+        });
+      }
+
+      // Part G2: If restoring the original file from backup ALSO fails, preserve the backup intact
+      //          and report its URI in the thrown error.
+      {
+        authOwnerTesting.reset();
+        setMobileAuthOwner('mobile-owner-restore-fail-preserves-backup');
+        const originalBytes = new TextEncoder().encode('ORIGINAL-PRESERVED-IN-BACKUP');
+        let capturedBackupUri = '';
+        const fake = makeFakeExpoFs({
+          onMove: async (srcUri, dstUri, fsFiles) => {
+            if (
+              srcUri === 'file:///doc/cindy-received/restore-fail.bin' &&
+              dstUri.includes('.cindy-backup-')
+            ) {
+              capturedBackupUri = dstUri;
+              return;
+            }
+            if (srcUri.endsWith('.part') && dstUri === 'file:///doc/cindy-received/restore-fail.bin') {
+              const stagedData = fsFiles.get(srcUri);
+              if (stagedData) fsFiles.set(dstUri, new Uint8Array(stagedData));
+              throw new Error('EIO: replacement move failed');
+            }
+            if (
+              srcUri.includes('.cindy-backup-') &&
+              dstUri === 'file:///doc/cindy-received/restore-fail.bin'
+            ) {
+              throw new Error('EACCES: backup restore move denied');
+            }
+          },
+        });
+        fake.fsFiles.set('file:///doc/cindy-received/restore-fail.bin', new Uint8Array(originalBytes));
+
+        const storage = createExpoFileStoragePort(fake.loadFs);
+        const mgr = createMobileResumableFileTransferManager({
+          storage,
+          invokePeer: makeInvoke('65555555-5555-4555-8555-555555555555', 'restore-fail.bin'),
+        });
+
+        let caught: (Error & { backupUri?: string }) | null = null;
+        try {
+          await mgr.receiveFile({
+            peerDeviceId: 'desktop-mac-1',
+            source: { kind: 'workdir', workdir: '/repo', relPath: 'restore-fail.bin' },
+            conflictPolicy: 'overwrite',
+          });
+        } catch (err) {
+          caught = err as Error & { backupUri?: string };
+        }
+        expect(caught).toBeTruthy();
+        expect(capturedBackupUri).toContain('.cindy-backup-');
+        expect(caught?.message).toContain('restore failed; backup preserved at');
+        expect(caught?.message).toContain(capturedBackupUri);
+        expect(caught?.backupUri).toBe(capturedBackupUri);
+        expect(fake.fsFiles.get(capturedBackupUri)).toEqual(originalBytes);
       }
     } finally {
       authOwnerTesting.reset();
