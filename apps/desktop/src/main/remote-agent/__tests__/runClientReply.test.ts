@@ -11,7 +11,57 @@ import { createDeviceUnresponsiveError } from '../../device-link/responsivenessT
 import { RemoteAgentPoller } from '../controller/poller';
 import { remoteAgentInvoker, remoteAgentLinkError, RemoteAgentRunClient } from '../controller/runClient';
 
+import { withScheduledModelDispatch } from '../controller/scheduledModelDispatch';
+
 afterEach(() => vi.useRealTimers());
+
+describe('scheduled remote setModel pre-write recovery', () => {
+  // #15631: Simulate Device Link admission and report the business execution at
+  // dispatch. A retry that finishes waiting must still be cancellable in admission.
+  it.each(['recovery', 'cancel-at-admission', 'busy', 'unknown', 'manual'] as const)(
+    'keeps one bounded attempt at the production dispatch boundary (%s)', async mode => {
+      const abort = new AbortController();
+      const executions = vi.fn();
+      const error = Object.assign(new DeviceLinkError('BACKPRESSURE', 'before socket write'), {
+        inFlight: mode === 'unknown' ? undefined : false,
+      });
+      const transport = vi.fn(async (_device: string, _channel: string, args: unknown[],
+        options?: { beforeDispatch?: () => void }) => {
+        if (mode === 'cancel-at-admission' && transport.mock.calls.length === 2) abort.abort();
+        options?.beforeDispatch?.();
+        if (transport.mock.calls.length === 1 || mode === 'busy') throw error;
+        const request = parseRemoteAgentRequest(args[0]);
+        if (request.op !== 'call') throw new Error('expected model call');
+        executions();
+        client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: request.callId, ok: true, value: 'applied' }) + '\n'), false);
+        return { ok: true, result: {} };
+      });
+      const client = new RemoteAgentRunClient(randomUUID(), {
+        invoke: remoteAgentInvoker('host', transport), unregister() {},
+      } as unknown as RemoteAgentPoller, {
+        onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+        onRequest: async () => ({ type: 'callback', value: null }),
+      }, randomUUID);
+      try {
+        // No explicit schedule model: this can be a pending pick on the bound task.
+        const call = () => client.call('setModel', ['bound-task-model']);
+        const result = mode === 'manual' ? call()
+          : withScheduledModelDispatch({ signal: abort.signal }, call);
+        if (mode === 'recovery') await expect(result).resolves.toBe('applied');
+        else if (mode === 'cancel-at-admission') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+        else await expect(result).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+        expect(transport).toHaveBeenCalledTimes(['manual', 'unknown'].includes(mode) ? 1 : 2);
+        expect(executions).toHaveBeenCalledTimes(mode === 'recovery' ? 1 : 0);
+        if (transport.mock.calls.length === 2) {
+          expect(transport.mock.calls[0]![2]).toEqual(transport.mock.calls[1]![2]);
+        }
+      } finally {
+        client.abandon('fixture-complete');
+      }
+    },
+  );
+});
+
 
 // Unit regression: the production open/payload entry must deliver over a slow
 // relay without a single upload/inline request outliving its 30s deadline.

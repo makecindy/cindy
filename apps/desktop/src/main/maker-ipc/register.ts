@@ -1,4 +1,5 @@
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
+import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
@@ -6660,7 +6661,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
 ): Promise<(() => void) | ScheduledModelSelectionLease> {
   if (selection && !pendingAgentSwitchApplyHolder) throw new Error('Scheduled model selection is not initialized');
   const scheduled = options?.scheduled ?? Boolean(selection || scheduledModelOverride);
-  const lease = await pendingAgentSwitchApplyHolder?.(
+  const acquire = () => pendingAgentSwitchApplyHolder?.(
     sessionId,
     signal,
     selection,
@@ -6670,6 +6671,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
     options?.hasImages,
     options?.skipPrepareUnhealthySession,
   );
+  const lease = await (scheduled ? withScheduledModelDispatch({ signal }, acquire) : acquire());
   if (!selection) return lease?.release ?? (() => {});
   if (!lease?.selection) {
     lease?.release();

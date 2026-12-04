@@ -6,9 +6,10 @@
  * 大载荷先分段上传再引用。
  *
  * 链路抖动由拉取器处理(poll 按游标幂等)；reply / push 链路失败时按同一 id / 序号重试(对方按
- * id 去重，歧义交付不会重复投递)；open / call 不自动重放，结果不明时由调用方决定。对方长时间
+ * id 去重，歧义交付不会重复投递)；open / call 交付不明时不自动重放。定时选模确认未写出才补试一次。对方长时间
  * 不可达时拉取器结束任务并报告原因。
  */
+import { setTimeout as delayFor } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
@@ -41,6 +42,7 @@ import { LineSplitter } from '../eventLog';
 import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadStats } from '../startupTiming';
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
 import { isDeliveryBackpressure, RemoteAgentDeliveryGate } from './deliveryPressure';
+import { currentScheduledModelDispatch } from './scheduledModelDispatch';
 
 export { isRetryableLinkError, RemoteAgentPoller, type RemoteAgentInvoke } from './poller';
 
@@ -127,6 +129,11 @@ export interface RemoteAgentRunHandlers {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isUnwrittenBackpressure(error: unknown): boolean {
+  const transport = error instanceof DeviceLinkError ? error : error instanceof Error ? error.cause : undefined;
+  return transport instanceof DeviceLinkError && transport.code === 'BACKPRESSURE' && transport.inFlight === false;
 }
 
 function isInvokeResultTimeout(error: unknown): error is Error {
@@ -391,15 +398,32 @@ export class RemoteAgentRunClient implements PolledRun {
       // Stop can overtake gzip or a chunk acknowledgement, including the final
       // await before dispatch. Never deliver that old send after Stop.
       requireActive();
-      const delivery = this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
+      const schedule = method === 'setModel' ? currentScheduledModelDispatch() : undefined;
+      const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
         beforeDispatch: () => {
           requireActive();
+          schedule?.signal?.throwIfAborted();
+          schedule?.assertCurrent?.();
+          if (retry && generation !== this.sendGeneration) {
+            throw new DOMException('The scheduled model selection was stopped.', 'AbortError');
+          }
           onDispatch?.();
         },
       });
+      const delivery = async () => {
+        try {
+          await dispatch(false);
+        } catch (error) {
+          if (!schedule || !isUnwrittenBackpressure(error)) throw error;
+          await delayFor(500, undefined, { signal: schedule.signal });
+          requireActive();
+          await dispatch(true);
+        }
+      };
+      const delivered = delivery();
       if (method === 'send') this.handlers.onSend?.();
       try {
-        await delivery;
+        await delivered;
       } catch (error) {
         if (!isInvokeResultTimeout(error)) throw error;
         // The peer may have handled this call already. Keep its callId attached
