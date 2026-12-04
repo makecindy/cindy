@@ -4,7 +4,7 @@
  * screen: it cannot be answered remotely through this request, and closes itself (as a refusal)
  * when nobody answers in time.
  */
-import { dialog, type BrowserWindow } from 'electron';
+import { Notification, dialog, type BrowserWindow } from 'electron';
 
 import { t } from '../i18n.desktop.js';
 import type { SetupTransferPrompt } from './transfer.js';
@@ -34,6 +34,9 @@ export function setupTransferPromptText(prompt: SetupTransferPrompt): { message:
       : '';
     sections.push(`${t('setupMigration.transfer.prompt.ssh')}\n${bulletList(prompt.ssh.hosts)}${fingerprint}`);
   }
+  if (prompt.skills && prompt.skills.length > 0) {
+    sections.push(`${t('setupMigration.transfer.prompt.skills')}\n${bulletList(prompt.skills)}`);
+  }
   sections.push(fill(t('setupMigration.transfer.prompt.code'), { code: prompt.code }));
   sections.push(t('setupMigration.transfer.prompt.notice'));
   return {
@@ -52,10 +55,24 @@ export async function confirmSetupTransfer(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const window = parent && !parent.isDestroyed() ? parent : null;
+    const wasFocused = Boolean(window && !window.isMinimized() && window.isFocused());
     if (window) {
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
+    }
+    // Raise an OS notification when the window wasn't already focused so the user notices
+    // the 2-minute confirmation window even if Cindy was minimized or behind another app.
+    try {
+      if (!wasFocused && Notification.isSupported()) {
+        const notice = new Notification({
+          title: t('setupMigration.transfer.prompt.title'),
+          body: `${message} (${prompt.code})`,
+        });
+        notice.show();
+      }
+    } catch {
+      // Best-effort attention cue; the modal confirmation dialog still governs approval.
     }
     const options = {
       type: 'warning' as const,

@@ -1,7 +1,7 @@
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
-import { TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
@@ -32,6 +32,7 @@ import {
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
+import { readStartupReplayScope } from '../../shared/sharedTaskRecovery.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnosticId, type WorkdirDiagnosticLogger } from '../workdirDiagnostics.js';
 
@@ -86,6 +87,7 @@ import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
+import { runTaskActionRequest } from './taskActionAuthorization.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -987,11 +989,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.closeSession(sessionId);
         // Rebuild the SDK handle with the repaired cwd and current MCP options.
         createOpts.preserveStartupStoppedError = true;
+        // Rebuilding the receiver is Host runtime work, not another mutation by
+        // the sender's admitting turn. Account/startup fences remain inside
+        // bootstrap; the queued input keeps its own per-message delivery guard.
         const {
           session: newSess,
           didInjectOrcaInstructions,
           didInjectProjectContext,
-        } = await deps.bootstrapSession(createOpts);
+        } = await runTaskActionRequest(() => deps.bootstrapSession(createOpts));
         await deps.markOrcaRoleIfNeeded(newSess.id, createOpts.orcaRole);
         deps.log.info('send: rehydrate active session', {
           sessionId,
@@ -1048,12 +1053,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         };
       }
+      const replayScope = readStartupReplayScope(startupError);
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'REHYDRATE_FAILED',
             err instanceof Error ? err.message : 'rehydrate failed',
+            replayScope ? { startupReplayScope: replayScope } : undefined,
           ),
         ),
       };
@@ -1122,11 +1129,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?.();
     try {
       createOpts.preserveStartupStoppedError = true;
+      // A queued receiver may also need its first runtime after the sender rolled over.
       const {
         session: lazySess,
         didInjectOrcaInstructions,
         didInjectProjectContext,
-      } = await (recovery
+      } = await runTaskActionRequest(() => recovery
         ? deps.bootstrapSession(createOpts, assertStartupCurrent, recovery)
         : assertStartupCurrent ? deps.bootstrapSession(createOpts, assertStartupCurrent) : deps.bootstrapSession(createOpts));
       await deps.markOrcaRoleIfNeeded(lazySess.id, createOpts.orcaRole);
@@ -1185,12 +1193,22 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         };
       }
+      const replayScope = readStartupReplayScope(startupError);
+      const remoteAgentDeviceId = !createOpts.remoteHostId && typeof createOpts.agentDeviceId === 'string' && createOpts.agentDeviceId.length > 0
+        ? createOpts.agentDeviceId
+        : undefined;
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
             err instanceof Error ? err.message : 'lazy create failed',
+            replayScope || remoteAgentDeviceId
+              ? {
+                  ...(replayScope ? { startupReplayScope: replayScope } : {}),
+                  ...(remoteAgentDeviceId ? { remoteAgentDeviceId } : {}),
+                }
+              : undefined,
           ),
         ),
       };
@@ -1924,7 +1942,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // the owning task's authored requests at dispatch, including later revocations.
       // Never use the agent-authored schedule prompt as evidence of permission.
       const plannedModes = createOpts as Partial<CreateOpts> | undefined;
-      const expectedScheduledModes = so.origin?.kind === 'scheduler' ? routinePermissionSnapshot(undefined, {
+      const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
+      const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
         planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
       }) : null;
@@ -1938,7 +1957,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwIpcError('PRECONDITION_FAILED', 'Scheduled task modes changed before vendor dispatch');
         }
       };
-      const scheduledOrigin = so.origin?.kind === 'scheduler' ? so.origin : undefined;
       const resolveScheduledIntent = scheduledOrigin ? async () => {
         // A queued teammate routine is reviewed against its own instruction, exactly as
         // when it dispatches directly; never against unrelated main-task chat.
@@ -2249,7 +2267,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         uuid: so.messageUuid,
                         ...(persistUserMessage[FORWARDED_REQUEST_RECEIPT]
                           ? { autoReviewUserText: persistUserMessage[FORWARDED_REQUEST_RECEIPT] }
-                          : so.origin?.kind === 'scheduler'
+                          : scheduledOrigin
                           ? { autoReviewUserText: { kind: 'scheduled-continuation' } }
                           : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
                             ? { autoReviewUserText: { kind: 'delegated-continuation' } }
@@ -2336,7 +2354,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const desktopUser = mainOwnedSendContext?.origin.kind === 'desktop' ||
               (!!persistUserMessage?.clientId && !so.origin && !so.fromMobileClient);
             if (!persistUserMessage?.autoResume && desktopUser) deps.onUserProviderDispatch?.(sess.id);
-            if (sess.agentKind === 'pi' && !scheduledOrigin && !persistUserMessage?.autoResume &&
+            if (sess.agentKind === 'pi' && so.origin?.kind !== 'scheduler' && !persistUserMessage?.autoResume &&
                 (mainOwnedSendContext ? ['desktop', 'im'].includes(mainOwnedSendContext.origin.kind) : !!persistUserMessage?.clientId)) {
               deps.onManualPiDispatch?.(sess.id);
             }

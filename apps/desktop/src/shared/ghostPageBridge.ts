@@ -1,5 +1,5 @@
 import type { PluginModelPickerOptions, PluginModelPickerResult } from './pluginModelPicker';
-import type { GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
+import type { GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
 /** Transport only. The execution-side dispatcher checks every request. */
@@ -88,8 +88,13 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   },
   send: (payload: unknown): Promise<unknown> => ports.send(payload),
   host: {
-    call: (server: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> =>
-      ports.send({ type: 'host-tool-request', server, tool, args }),
+    capabilities: (): Promise<GhostHostCapabilitiesResult> =>
+      ports.send({ type: 'host-request', kind: 'capabilities' }),
+    call: (server: string, tool: string, args: Record<string, unknown> = {}, options?: { callId?: string }): Promise<unknown> =>
+      ports.send({
+        type: 'host-tool-request', server, tool, args,
+        ...(typeof options?.callId === 'string' && options.callId.length > 0 ? { callId: options.callId } : {}),
+      }),
   },
   recommendations: (items: unknown[]): Promise<unknown> =>
     ports.send({ type: 'recommendations-update', items }),

@@ -27,7 +27,10 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
+import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
+import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import type { StandaloneProvider } from '@/features/model-groups/relationGraph';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
@@ -41,6 +44,7 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource';
 import { cn } from '@/lib/utils';
 
 import {
@@ -69,7 +73,7 @@ import {
 import type { RouteStrategy } from '../../../shared/routeStrategy';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
-import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput } from './ModelGroupRowControls';
+import { RouteNameRow, RouteTypeSection, RowIconButton, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -239,6 +243,8 @@ export interface SourceOption {
   pluginEngine?: PluginEngineView;
   /** 现在能用(已连接、没暂停)。不能用的也列着，只为成员行照样显示名字、标出「未连接」，不能新加。 */
   usable: boolean;
+  /** 本机多账号池内并入的按量 API Key 成员：自动选法下默认归入兜底档。 */
+  accountPayAsYouGo?: boolean;
   /** 本机多账号供应商已拆平为多个单账号项时，原整供应商项仅作历史回退显示，不再放进「添加来源」下拉（避免嵌套两层自动）。 */
   fallbackOnly?: boolean;
   /** 不在本机的来源：那台电脑自己的模型显示开关(随它的供应商目录带来)；读不到时没有。 */
@@ -252,7 +258,7 @@ const usableLocalPluginEngine = (engine: PluginEngineView) =>
 const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
-export function useSourceOptions(): SourceOption[] {
+export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []): SourceOption[] {
   const { t } = useTranslation();
   const { providers } = useProviders();
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
@@ -260,7 +266,8 @@ export function useSourceOptions(): SourceOption[] {
   const catalogs = useDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
   const localPluginEngines = usePluginEngines(true);
   const { devices: selectableDevices } = useSelectableDevices();
-  const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
+  const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices(rememberedDeviceIds);
+  const { received: receivedShares } = useProviderShareReceived();
   const pluginDeviceList = useMemo(() => [
     ...selectableDevices
       .filter((device) => device.online && !isProviderShareAgentDeviceId(device.deviceId) && !isSharedTaskPeer(device.deviceId))
@@ -273,12 +280,17 @@ export function useSourceOptions(): SourceOption[] {
     if (pluginDeviceIds.length > 0) readRemotePluginCatalogues();
   }, [pluginDeviceIds, readRemotePluginCatalogues]);
 
-  // 读取本机多账号订阅池的账号列表，把每个账号平铺成独立来源选项，彻底消除两层自动。
-  const poolProviderKey = useMemo(() => providers
-    .filter((provider) => !provider.removed && !provider.subscriptionPoolAlias && ((provider.subscriptionAccountKeys?.length ?? 0) >= 2 || Boolean(provider.subscriptionPool) || Boolean(provider.subscriptionAccountPool)))
-    .map((provider) => provider.id)
+  // 读取本机多账号订阅池与插件引擎账号池的账号列表，把每个账号平铺成独立来源选项，彻底消除两层自动。
+  const poolProviderKey = useMemo(() => [
+    ...providers
+      .filter((provider) => !provider.removed && !provider.subscriptionPoolAlias && ((provider.subscriptionAccountKeys?.length ?? 0) >= 2 || Boolean(provider.subscriptionPool) || Boolean(provider.subscriptionAccountPool)))
+      .map((provider) => provider.id),
+    ...localPluginEngines
+      .filter((engine) => !engine.suspended && Boolean(engine.accounts?.methods.length))
+      .map((engine) => engine.providerId),
+  ]
     .sort()
-    .join('\n'), [providers]);
+    .join('\n'), [providers, localPluginEngines]);
   const [poolViews, setPoolViews] = useState<Record<string, SubscriptionPoolView>>({});
   useEffect(() => {
     const api = window.electronAPI?.subscriptionAccounts;
@@ -313,8 +325,25 @@ export function useSourceOptions(): SourceOption[] {
       // A detached Key may still have a cached pool view, but no longer owns it.
       const pool = !provider.subscriptionPoolAlias && (provider.subscriptionPool || provider.subscriptionAccountPool || (provider.subscriptionAccountKeys?.length ?? 0) >= 2)
         ? poolViews[provider.id] : undefined;
-      // 与主进程拆平口径一致：按账号数决定是否拆开，只列未暂停的账号。
+      // 与主进程拆平口径一致：按账号数决定是否拆开，只列未暂停的账号；
+      // 暂停的账号仍以 fallbackOnly 保留元数据，便于已有引用展示真实名称与按量默认档位，不进入「添加来源」。
       const activeAccounts = pool?.accounts.filter((account) => !account.paused) ?? [];
+      const pausedAccountOptions = (pool?.accounts ?? [])
+        .filter((account) => account.paused)
+        .map((account, index): SourceOption => {
+          const identity = account.identity?.trim() || t('providerGroup.member.accountFallback', { index: activeAccounts.length + index + 1 });
+          const label = identity === provider.name ? identity : `${provider.name} · ${identity}`;
+          return {
+            key: optionKey({ providerId: provider.id, accountId: account.id }),
+            providerId: provider.id,
+            accountId: account.id,
+            label,
+            provider,
+            ...(account.apiKey ? { accountPayAsYouGo: true } : {}),
+            usable: false,
+            fallbackOnly: true,
+          };
+        });
       if ((pool?.accounts.length ?? 0) >= 2 && activeAccounts.length > 0) {
         const accountOptions = activeAccounts.map((account, index): SourceOption => {
           const identity = account.identity?.trim() || t('providerGroup.member.accountFallback', { index: index + 1 });
@@ -325,11 +354,13 @@ export function useSourceOptions(): SourceOption[] {
             accountId: account.id,
             label,
             provider,
+            ...(account.apiKey ? { accountPayAsYouGo: true } : {}),
             usable: usableProvider(provider) && account.status !== 'signed-out' && account.status !== 'unavailable',
           };
         });
         return [
           ...accountOptions,
+          ...pausedAccountOptions,
           {
             key: optionKey({ providerId: provider.id }),
             providerId: provider.id,
@@ -340,21 +371,53 @@ export function useSourceOptions(): SourceOption[] {
           },
         ];
       }
+      return [
+        {
+          key: optionKey({ providerId: provider.id }),
+          providerId: provider.id,
+          label: provider.name,
+          provider,
+          usable: usableProvider(provider),
+        },
+        ...pausedAccountOptions,
+      ];
+    }),
+    ...localPluginEngines.flatMap((engine): SourceOption[] => {
+      const pool = !engine.suspended && engine.accounts?.methods.length ? poolViews[engine.providerId] : undefined;
+      const activeAccounts = pool?.accounts.filter((account) => !account.paused) ?? [];
+      if ((pool?.accounts.length ?? 0) >= 2 && activeAccounts.length > 0) {
+        const accountOptions = activeAccounts.map((account, index): SourceOption => {
+          const identity = account.identity?.trim() || t('providerGroup.member.accountFallback', { index: index + 1 });
+          const label = identity === engine.name ? identity : `${engine.name} · ${identity}`;
+          return {
+            key: optionKey({ providerId: engine.providerId, accountId: account.id }),
+            providerId: engine.providerId,
+            accountId: account.id,
+            label,
+            pluginEngine: engine,
+            usable: usableLocalPluginEngine(engine) && account.status !== 'signed-out' && account.status !== 'unavailable',
+          };
+        });
+        return [
+          ...accountOptions,
+          {
+            key: optionKey({ providerId: engine.providerId }),
+            providerId: engine.providerId,
+            label: engine.name,
+            pluginEngine: engine,
+            usable: usableLocalPluginEngine(engine),
+            fallbackOnly: true,
+          },
+        ];
+      }
       return [{
-        key: optionKey({ providerId: provider.id }),
-        providerId: provider.id,
-        label: provider.name,
-        provider,
-        usable: usableProvider(provider),
+        key: optionKey({ providerId: engine.providerId }),
+        providerId: engine.providerId,
+        label: engine.name,
+        pluginEngine: engine,
+        usable: usableLocalPluginEngine(engine),
       }];
     }),
-    ...localPluginEngines.map((engine): SourceOption => ({
-      key: optionKey({ providerId: engine.providerId }),
-      providerId: engine.providerId,
-      label: engine.name,
-      pluginEngine: engine,
-      usable: usableLocalPluginEngine(engine),
-    })),
     ...(devices ?? []).flatMap((device) => (catalogs.get(device.deviceId)?.providers ?? [])
       .filter((provider) => !provider.removed && provider.remoteInvocationEnabled !== false)
       .map((provider): SourceOption => ({
@@ -366,24 +429,122 @@ export function useSourceOptions(): SourceOption[] {
         label: isProviderShareAgentDeviceId(device.deviceId) ? device.name : `${provider.name} · ${device.name}`,
         provider,
       }))),
-    ...pluginDeviceList.flatMap((device) => (remotePluginCatalogues.get(device.deviceId) ?? [])
-      .filter((engine) => !!pluginEngineKeyFromProviderId(engine.providerId))
-      .map((engine): SourceOption => ({
-        usable: usableRemotePluginEngine(engine),
-        key: optionKey({ providerId: engine.providerId, agentDeviceId: device.deviceId }),
-        providerId: engine.providerId,
+    ...pluginDeviceList.flatMap((device) => {
+      const listed = (remotePluginCatalogues.get(device.deviceId) ?? [])
+        .filter((engine) => !!pluginEngineKeyFromProviderId(engine.providerId))
+        .map((engine): SourceOption => ({
+          usable: usableRemotePluginEngine(engine),
+          key: optionKey({ providerId: engine.providerId, agentDeviceId: device.deviceId }),
+          providerId: engine.providerId,
+          agentDeviceId: device.deviceId,
+          label: device.name ? `${engine.name} · ${device.name}` : engine.name,
+          pluginEngine: engine,
+        }));
+      if (listed.length > 0 || !isProviderShareAgentDeviceId(device.deviceId)) return listed;
+      // 已收到的插件引擎分享暂时离线或目录未返回时保留名称回退，避免已加入路由的成员露出原始 providerId。
+      const share = receivedShares.find((item) => providerShareAgentDeviceId(item.shareId) === device.deviceId);
+      if (!share || !pluginEngineKeyFromProviderId(share.providerId)) return [];
+      const baseName = share.providerLabel || share.providerId;
+      return [{
+        usable: false,
+        key: optionKey({ providerId: share.providerId, agentDeviceId: device.deviceId }),
+        providerId: share.providerId,
         agentDeviceId: device.deviceId,
-        label: device.name ? `${engine.name} · ${device.name}` : engine.name,
-        pluginEngine: engine,
-      }))),
-  ], [providers, poolViews, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, t]);
+        label: device.name ? `${baseName} · ${device.name}` : baseName,
+      }];
+    }),
+  ], [providers, poolViews, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
 }
 
-/** 还没并进任何路由的供应商里，自己有几个账号或几台电脑可分的：各占路由列表里的一行，点了去它的供应商页。 */
+export interface StandaloneSharedPluginEngine extends StandaloneProvider {
+  agentDeviceId: string;
+  location: string;
+  pluginEngine?: PluginEngineView;
+}
+
+/**
+ * 已收到的、尚未整家并入任何显示中合并路由的共享插件引擎(本机没装同名插件时也能在智能路由列表和关系图里看到并点进详情)。
+ * 只并同名模型的来源(sameModelsOnly，如借给 Anthropic 路由的 Claude 模型)不算整家并入，仍在这里独立列出。
+ */
+export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): StandaloneSharedPluginEngine[] {
+  const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
+  const { received: receivedShares } = useProviderShareReceived();
+  const shareDeviceIds = useMemo(
+    () => sharedPluginEngineDevices.map((device) => device.deviceId),
+    [sharedPluginEngineDevices],
+  );
+  const { catalogues, read } = useDevicesPluginEngines(shareDeviceIds, true);
+  useEffect(() => {
+    if (shareDeviceIds.length > 0) read();
+  }, [shareDeviceIds, read]);
+
+  return useMemo(() => {
+    if (sharedPluginEngineDevices.length === 0) return [];
+    const mergedKeys = new Set(
+      (config.sourceRoutes ?? [])
+        .filter((route) => !route.hidden)
+        .flatMap((route) => route.sources
+          .filter((source) => isMergedRouteSource(source) && !!source.agentDeviceId)
+          .map((source) => optionKey(source))),
+    );
+    const out: StandaloneSharedPluginEngine[] = [];
+    for (const device of sharedPluginEngineDevices) {
+      const offered = (catalogues.get(device.deviceId) ?? [])
+        .filter((engine) => !!pluginEngineKeyFromProviderId(engine.providerId) && usableRemotePluginEngine(engine));
+      if (offered.length > 0) {
+        for (const engine of offered) {
+          if (mergedKeys.has(optionKey({ providerId: engine.providerId, agentDeviceId: device.deviceId }))) continue;
+          out.push({
+            providerId: engine.providerId,
+            agentDeviceId: device.deviceId,
+            name: engine.name,
+            location: device.name,
+            ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
+            pluginEngine: engine,
+          });
+        }
+        continue;
+      }
+      const share = receivedShares.find((item) => providerShareAgentDeviceId(item.shareId) === device.deviceId);
+      if (!share || !pluginEngineKeyFromProviderId(share.providerId)) continue;
+      if (mergedKeys.has(optionKey({ providerId: share.providerId, agentDeviceId: device.deviceId }))) continue;
+      out.push({
+        providerId: share.providerId,
+        agentDeviceId: device.deviceId,
+        name: share.providerLabel || share.providerId,
+        location: device.name,
+      });
+    }
+    return out;
+  }, [sharedPluginEngineDevices, catalogues, receivedShares, config.sourceRoutes]);
+}
+
+function SharedPluginEngineRow({ item }: { item: StandaloneSharedPluginEngine }) {
+  const open = useProviderOpen({ providerId: item.providerId, agentDeviceId: item.agentDeviceId });
+  return (
+    <SettingsRow
+      media
+      data-auto-route={`shared-engine:${item.agentDeviceId}`}
+      data-route-provider={item.providerId}
+      data-settings-search-action="Opens a received shared plugin engine in Model providers"
+      lead={
+        <SettingsRowIcon>
+          <PluginEngineIcon size={16} iconDataUrl={item.iconDataUrl} />
+        </SettingsRowIcon>
+      }
+      title={item.name}
+      hint={item.location}
+      {...(open ? { chevron: true, onClick: open } : {})}
+    />
+  );
+}
+
+/** 还没并进任何路由的供应商里，自己有几个账号或几台电脑可分的，以及未整家并入路由的共享插件引擎：各占路由列表里的一行，点了去它的供应商页。 */
 export function ProviderAllocationRows({ config }: { config: ModelGroupsConfig }) {
   const { providers } = useProviders();
   const engines = usePluginEngines();
   const groups = useLocalProviderGroups();
+  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
   // 已隐藏的供应商路由或被取消参与(source.off)的成员恢复独立显示，其账号/电脑分配行一并恢复。
   // 只并同名模型的来源(别家的插件引擎)一直独立显示：它别的模型不在那条路由里。
   const members = new Set((config.sourceRoutes ?? [])
@@ -402,6 +563,10 @@ export function ProviderAllocationRows({ config }: { config: ModelGroupsConfig }
       {engines.filter((engine) => engine.accounts && !engine.suspended && !members.has(engine.providerId)).map((engine) => (
         <ProviderAllocationRow key={engine.providerId} providerId={engine.providerId} name={engine.name} group={undefined} pooled
           lead={<ProviderLead pluginEngine={engine} />} />
+      ))}
+      {/* 别人分享来的插件引擎(本机未装同名插件或尚未整家并入合并路由)：独立展示并可点进分享详情。 */}
+      {standaloneSharedEngines.map((item) => (
+        <SharedPluginEngineRow key={`${item.agentDeviceId}\u0000${item.providerId}`} item={item} />
       ))}
     </>
   );
@@ -652,7 +817,9 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
             title={t('modelGroups.settings.sources')}
             description={route.strategy === 'weighted'
               ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.weightHint')}`
-              : t('modelGroups.sources.models', { count: models })}
+              : route.strategy === 'expiring'
+                ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.tierHint')}`
+                : t('modelGroups.sources.models', { count: models })}
           >
             <SettingsCard>
               <SortableSettingsRows<ModelGroupSource>
@@ -670,6 +837,21 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                 // 逐个可控开关与先后，绝不嵌套第二层自动选路。
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
+                const tierSource = {
+                  agentKind: option?.pluginEngine ? 'acp' as const : undefined,
+                  providerId: source.providerId,
+                  agentDeviceId: source.agentDeviceId,
+                  provider: option?.provider,
+                  accountPayAsYouGo: option?.accountPayAsYouGo,
+                };
+                const engineTiers = option?.provider?.agents.map((agent) => defaultModelGroupSourceTier({
+                  ...tierSource,
+                  agentKind: agent === 'claude-code' ? 'cc' : agent,
+                })) ?? [];
+                const firstTier = engineTiers[0];
+                const defaultTier = engineTiers.every((tier) => tier === firstTier)
+                  ? firstTier ?? defaultModelGroupSourceTier(tierSource)
+                  : undefined;
                 // 只并同名模型的来源(别家的插件引擎，如 Antigravity)：写明这条路由只用它的哪几个模型，多了只写个数。
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
@@ -703,6 +885,20 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                     className={cn(source.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                     trailing={
                       <span className="flex shrink-0 items-center gap-1">
+                        {route.strategy === 'expiring' && (
+                          <span className="mr-2 flex items-center" data-model-group-source-tier={source.tier ?? defaultTier ?? 'follow'}>
+                            <TierSelect
+                              value={source.tier}
+                              defaultTier={defaultTier}
+                              label={t('modelGroups.settings.tierAria', { name: label })}
+                              onChange={(tier) => void patchSource(key, (item) => {
+                                const { tier: _tier, ...rest } = item;
+                                void _tier;
+                                return tier ? { ...rest, tier } : rest;
+                              })}
+                            />
+                          </span>
+                        )}
                         {route.strategy === 'weighted' && (
                           <span className="mr-2 flex items-center">
                             <WeightInput

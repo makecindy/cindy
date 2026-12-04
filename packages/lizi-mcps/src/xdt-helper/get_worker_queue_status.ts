@@ -25,6 +25,8 @@ export interface WorkerQueuedMessageEntry {
   content: string;
   consuming: boolean;
   acknowledgementToken?: string;
+  /** 队列停点:这一条及其之后的条目都不会自动执行(用户手动挂起)。 */
+  held: boolean;
 }
 
 export interface GetWorkerQueueStatusDeps {
@@ -46,9 +48,11 @@ export interface GetWorkerQueueStatusDeps {
         isWorking: boolean;
         willQueue: boolean;
         queuePaused: boolean;
+        /** 队列里有用户停点:排队条目不会自动执行,直到用户恢复。 */
+        queueHeld?: boolean;
         messages: WorkerQueuedMessageEntry[];
       },
-      'WORKER_NOT_FOUND'
+      'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'
     >
   >;
 }
@@ -62,7 +66,9 @@ const DESCRIPTION =
   'source=lead / worker 的条目可用 steer_queued_message / move_queued_message 转插话或调整顺序。' +
   'source=user / scheduler 的条目正文可见(供理解排队顺序与内容),但不可修改/撤回。' +
   'consuming=true 表示该条正在投递中,已不可修改/撤回。' +
-  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND。';
+  'held=true 是用户设置的队列停点:该条及其之后的条目都不会自动执行,也不能转插话,' +
+  '需要用户先恢复;此时 queue_held=true。' +
+  '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND / UNSUPPORTED_CAPABILITY（Lead 无法查看远端 Worker 队列）。';
 
 export function registerGetWorkerQueueStatusTool(
   registry: XdtHelperToolRegistry,
@@ -99,6 +105,7 @@ export function registerGetWorkerQueueStatusTool(
         will_queue: result.willQueue,
         queued_count: result.messages.length,
         queue_paused: result.queuePaused,
+        queue_held: result.queueHeld === true,
         queue: result.messages.map((entry) => ({
           queued_message_id: entry.queuedMessageId,
           position: entry.position,
@@ -106,6 +113,7 @@ export function registerGetWorkerQueueStatusTool(
           content: entry.content,
           consuming: entry.consuming,
           ...(entry.acknowledgementToken ? { acknowledgement_token: entry.acknowledgementToken } : {}),
+          held: entry.held,
         })),
       });
     },

@@ -114,8 +114,12 @@ function queueOwner() {
 function assertQueueOwner(owner: CurrentDbClientSnapshot) {
   if (getCurrentDbClientSnapshot()?.clientEpoch !== owner.clientEpoch) throw new Error('DbClient not ready');
 }
+interface ExpiredInputReceipt {
+  senderSessionId: string;
+  expiresAtMs: number;
+}
 const ACKNOWLEDGED_ORCA_REPORT = '"orca-report-acknowledged"';
-type DeliveryTombstone = 'null' | typeof ACKNOWLEDGED_ORCA_REPORT;
+type DeliveryTombstone = 'null' | typeof ACKNOWLEDGED_ORCA_REPORT | ExpiredInputReceipt;
 const pendingDeliveryTombstones = new Map<string, Map<string, DeliveryTombstone>>();
 // Keep terminal intents in memory too: a concurrent enqueue's final SELECT may have completed
 // before the tombstone committed. This fences replay; the actual receipt is read from SQLite.
@@ -130,7 +134,8 @@ async function flushDeliveryTombstones(owner: CurrentDbClientSnapshot, sessionId
     const now = Date.now();
     await owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
-      content, createdAt: now, rewindAt: now,
+      content: typeof content === 'string' ? content : JSON.stringify({ state: 'expired', ...content }),
+      createdAt: now, rewindAt: now,
     }).onConflictDoNothing();
     intents.delete(clientId);
   }
@@ -190,8 +195,8 @@ export async function awaitAgentInputQueueSnapshotPersistence(sessionId: string)
 }
 
 /** Seal cancellation before the following queue snapshot can forget its delivery ID. */
-export function saveCancelledInputDelivery(sessionId: string, clientId: string): Promise<boolean> {
-  return saveDeliveryTombstone(sessionId, clientId, 'null');
+export function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt): Promise<boolean> {
+  return saveDeliveryTombstone(sessionId, clientId, expiry ?? 'null');
 }
 
 /** Accepted by the Lead via queue inspection, without creating a visible history message. */
@@ -227,6 +232,19 @@ async function saveDeliveryTombstone(
   if (!rows[0]) throw new Error('Input delivery tombstone unavailable');
   return rows[0].role === 'message_tombstone'
     && (rows[0].acknowledged === 1) === (content === ACKNOWLEDGED_ORCA_REPORT);
+}
+
+/** Only the sender can retrieve its terminal receipt; message text is never retained here. */
+export async function readExpiredSessionInput(sessionId: string, clientId: string, senderSessionId: string) {
+  const owner = queueOwner();
+  await chainWrite(sessionId, 'delivery-tombstone', async () => undefined);
+  const [row] = await owner.client.drizzle.select({ content: messages.content }).from(messages)
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'message_tombstone')));
+  assertQueueOwner(owner);
+  const receipt = row?.content ? JSON.parse(row.content) : null;
+  return receipt?.state === 'expired' && receipt.senderSessionId === senderSessionId && Number.isFinite(receipt.expiresAtMs)
+    ? { status: 'expired' as const, source: senderSessionId, expires_at: new Date(receipt.expiresAtMs).toISOString() }
+    : null;
 }
 
 /** Queue ownership and terminal history share the existing durable clientId namespace. */

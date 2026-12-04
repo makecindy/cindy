@@ -3,10 +3,10 @@
  * ---------------------------------------------------------------------------
  * In-process MCP server (`cindy_orca`) 暴露多 worker 协同(Orca team)控制工具。
  *
- * 暴露 20 个 team 工具(直接 server.tool() 注册到顶层,不走 list_tools/call_tool 入口):
+ * 暴露 22 个 team 工具(直接 server.tool() 注册到顶层,不走 list_tools/call_tool 入口):
  *   start_team / create_worker / create_workers / send_to_worker / interrupt_worker /
  *   get_worker_queue_status / acknowledge_queued_message / update_queued_message / cancel_queued_message /
- *   merge_queued_messages / steer_queued_message / move_queued_message /
+ *   merge_queued_messages / steer_queued_message / move_queued_message / hold_queued_message / release_queue_hold /
  *   list_workers / switch_focus / idle_worker / end_team / archive_worker /
  *   update_worker / set_worker_runtime / list_available_models
  *
@@ -39,7 +39,7 @@ import {
   type XdtHelperToolCategory,
   type XdtHelperToolHandler,
 } from '../lizi_xdtHelperToolRegistry.js';
-// 20 个 team 工具的注册函数留在 xdt-helper/ 目录(register 是 registry-agnostic,
+// 22 个 team 工具的注册函数留在 xdt-helper/ 目录(register 是 registry-agnostic,
 // 物理搬迁收益低)。本 server 通过 DirectToolSink 把它们直接注册到 McpServer。
 import {
   registerStartTeamTool,
@@ -56,6 +56,7 @@ import {
   registerMergeQueuedMessagesTool,
   registerSteerQueuedMessageTool,
   registerMoveQueuedMessageTool,
+  registerHoldQueuedMessageTool,
   registerIdleWorkerTool,
   registerEndTeamTool,
   registerArchiveWorkerTool,
@@ -79,7 +80,7 @@ import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 // ── Host deps ──────────────────────────────────────────────────────────────
 
 /**
- * 协同(team)控制类工具的 host 回调集合。注入即注册 cindy_orca 的 20 个 team 工具
+ * 协同(team)控制类工具的 host 回调集合。注入即注册 cindy_orca 的 22 个 team 工具
  * (per-session 闭包绑定 ctx)。
  *
  * 回调返 Result 而非抛 Promise<T>: 让 host 能用 `HOST_NOT_READY` errorCode 表达
@@ -109,6 +110,7 @@ export interface OrcaMcpDeps {
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
+    modelGroup?: string;
     effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
     fast?: boolean | 'ultrafast';
     label: string;
@@ -192,7 +194,7 @@ export interface OrcaMcpDeps {
         queuePaused: boolean;
         messages: WorkerQueuedMessageEntry[];
       },
-      'WORKER_NOT_FOUND'
+      'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'
     >
   >;
   /** 修改一条尚未被消费的 lead 排队消息(整条正文替换)。 */
@@ -260,6 +262,18 @@ export interface OrcaMcpDeps {
       { workerId: string | null; queuedMessageId: string; position: number },
       QueuedMessageControlErrorCode
     >
+  >;
+  /** 把队列停点挂到一条排队协同消息上;workerRef 省略时操作调用方自身队列。 */
+  holdWorkerQueuedMessage: (params: {
+    callerLeadSessionId: string;
+    workerRef?: string;
+    queuedMessageId: string;
+  }) => Promise<
+    ControlResult<{ workerId: string | null; queuedMessageId: string }, QueuedMessageControlErrorCode>
+  >;
+  /** 解掉调用方自己队列上的停点(worker 队列上的停点由用户解除)。 */
+  releaseOwnQueueHold: (params: { callerLeadSessionId: string }) => Promise<
+    ControlResult<{ released: true }, QueuedMessageControlErrorCode>
   >;
   /** 主动将 worker 设为 idle。 */
   idleWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
@@ -529,7 +543,7 @@ export function createOrcaMcpServer(
     version: '1.0.0',
   });
 
-  // 20 个 team 工具经 DirectToolSink 直接注册到顶层。handler 闭包绑定 ctx
+  // 22 个 team 工具经 DirectToolSink 直接注册到顶层。handler 闭包绑定 ctx
   // (sessionId / vendorOptions), 调用时把请求路由回 host。
   const sink = new DirectToolSink(server, deps.authorizeCall, () => resolveLiziMcpSessionContext(ctx).sessionId);
   const getSessionContext = () => resolveLiziMcpSessionContext(ctx);
@@ -595,6 +609,11 @@ export function createOrcaMcpServer(
       return current.vendorOptions?.orcaRole === 'worker' || current.vendorOptions?.orcaRemoteWorker ? {} : current;
     },
     acknowledgeWorkerQueuedMessage: deps.acknowledgeWorkerQueuedMessage,
+  });
+  registerHoldQueuedMessageTool(sink, {
+    getSessionContext,
+    holdWorkerQueuedMessage: deps.holdWorkerQueuedMessage,
+    releaseOwnQueueHold: deps.releaseOwnQueueHold,
   });
   registerIdleWorkerTool(sink, {
     getSessionContext,

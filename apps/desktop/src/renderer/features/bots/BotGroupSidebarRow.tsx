@@ -1,3 +1,4 @@
+import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -21,9 +22,10 @@ import { groupTeammateStatus } from './teammateRosterStatus';
  * 别人带来的伙伴按「伙伴名 (主人昵称)」显示（与群聊页同一规则）。
  */
 import { useId, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { canStopBotGroupWork, isOwnBotGroupSpeaker, type BotGroupSummary } from '../../../shared/botGroupChat';
@@ -63,6 +65,7 @@ export function BotGroupSidebarRow({
   islandActivity,
   now,
   selected,
+  pinned = false,
   onOpenGroup,
   onContextMenu,
   onKeyDown,
@@ -73,6 +76,7 @@ export function BotGroupSidebarRow({
   islandActivity: ReadonlyMap<string, AgentIslandSessionActivity>;
   now: number;
   selected: boolean;
+  pinned?: boolean;
   onOpenGroup: (groupId: string, event?: SidebarClickModifiers) => void;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
@@ -143,7 +147,7 @@ export function BotGroupSidebarRow({
         >
           {/* 呼吸只挂在 HTML 包装层上(engineering-conventions §7:常驻动画 compositor-only)。 */}
           <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-            <Sparkles size={11} />
+            <RunningSparkle size={11} />
           </span>
           <span className="min-w-0 flex-1 truncate" title={names}>
             {names}{' '}{t('bots.groupChat.sidebar.waiting')}
@@ -163,6 +167,7 @@ export function BotGroupSidebarRow({
     <div className="relative">
     <div
       data-bot-group-id={group.id}
+      onPointerDown={event => { if (!selected && event.button === 0 && group.serverBacked) void preloadBotGroupDetail(group.id, group.conversationKind === 'direct'); }}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => onOpenGroup(group.id, event)}
       onAuxClick={(event) => {
@@ -187,6 +192,13 @@ export function BotGroupSidebarRow({
       </span>
       <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">
+          {pinned ? (
+            <Pin
+              size={11}
+              aria-label={t('bots.list.pinned')}
+              className={cn('shrink-0', mutedClass)}
+            />
+          ) : null}
           <span className="min-w-0 truncate text-14 leading-5" title={group.name}>{group.name}</span>
           {isExternalGroup && <BotGroupExternalBadge />}
           {group.archived && <span className={cn('shrink-0 text-11 leading-4', mutedClass)}>{t('bots.archived')}</span>}

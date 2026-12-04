@@ -16,7 +16,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits.js';
 import type { BotGroupChatService } from './botGroupChatService.js';
-import { parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
 
@@ -166,6 +166,7 @@ export async function settleUndispatchedBotGroupTurn(
     failureCode: botGroupRuntimeFailureCode(error),
     failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'dispatch', sessionId),
     undispatched: true,
+    imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
   });
 }
 

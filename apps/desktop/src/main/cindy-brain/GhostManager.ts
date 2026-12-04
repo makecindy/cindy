@@ -25,7 +25,9 @@ import {
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
   installedGhostStoragePart,
+  isPluginInstanceKey,
   isValidPluginInstallRelId,
+  isValidPluginStoragePart,
   LOCAL_PLUGIN_NAMESPACE,
   parsePluginInstallRelId,
   parsePluginStoragePart,
@@ -37,6 +39,7 @@ import {
   pluginInstallStoragePart,
   pluginInstallRelId,
   pluginStoragePart,
+  type PluginLogicalIdentity,
 } from '../../shared/pluginIdentity.js';
 
 
@@ -119,6 +122,7 @@ import {
   assertManagedPluginParentSync,
   approvedCindyModelActionsField,
   approvedHarnessesField,
+  runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
@@ -326,6 +330,19 @@ function cloneParsedGhostPackage(parsed: ParsedGhostPackage): ParsedGhostPackage
   return { ...structuredClone(metadata), allEntries };
 }
 
+/**
+ * 单实例身份与批准核验所需的最小实时事实（与 `findInstalledInstance` 同源，
+ * 但不做市场账本 / 安装来源 / 本地化 UI 等完整投影）。
+ */
+export interface InstalledGhostTargetFacts {
+  dir: string;
+  instanceKey: string;
+  manifest: GhostManifest;
+  approval: { state: 'approved'; revision: string };
+  namespaceState: PluginInstanceRecord['namespaceState'];
+  namespace?: string | null;
+}
+
 export interface GhostManagerOptions {
   /** Read-only source projections. Does not affect running, installation, or publishing ACL. */
   sourcesForInstance?: (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) =>
@@ -356,6 +373,8 @@ export interface GhostManagerOptions {
    * 生产接线明确放行。
    */
   isTrustedBundledId?: (id: string) => boolean;
+  /** 单次列表扫描的随包种子判断器（避免一次扫描内对 N 个插件重复扫种子目录）。 */
+  prepareTrustedBundledIds?: () => (id: string) => boolean;
   /** Historical seed ownership only restricts namespace inference; it never grants approval. */
   wasBuiltinSeeded?: (id: string) => boolean;
   /**
@@ -404,6 +423,13 @@ export interface GhostManagerOptions {
   onNamespaceCommitted?: (ghostId: string, namespace: string | null) => void;
   beforeNamespaceCommit?: (ghostId: string, namespace: string | null) => void;
   onArchiveSourceState?: (fromPart: string, archivePart: string) => Promise<void>;
+  /**
+   * Idempotent post-commit cleanup for a committed source-change archive (e.g.
+   * clearing stale task-page activity relocated to `archivePart`). Runs before
+   * clearing the durable pending-mutation journal and is retried on startup
+   * recovery only for confirmed committed archives (never on rollback).
+   */
+  onCommittedSourceArchive?: (archivePart: string) => Promise<void>;
   /** Clean owner state while the journal isolates the source. Return false to defer
    * non-credential state cleanup without retaining the package. */
   onUninstallSourceState?: (fromPart: string, context: GhostUninstallStateContext) => Promise<boolean | void>;
@@ -774,6 +800,8 @@ export class GhostManager {
   private readonly retirements = new FeatureRetirementStore(() => this.receiptStore.rootDir());
   private ownerContextKey: string;
   private mutationTail: Promise<void> = Promise.resolve();
+  /** 已完成的互斥变更（安装、更新、卸载、启停、批准等）次数；变更结束、放行下一个之前前进。 */
+  private completedMutations = 0;
   /** One small archive, for the inspect → consent → install path only. */
   private parsedPackageCache: {
     manifestSource?: 'stored-release';
@@ -896,10 +924,9 @@ export class GhostManager {
       () => this.stateRootDir(),
       this.options.mutateSnapshot,
     );
-    const contentRoot = this.resolveContentRoot();
-    const stateRoot = this.resolveStateRoot();
+    const { contentRoot, stateRoot } = this.resolvePhysicalRoots();
     this.assertDisjointRoots(contentRoot, stateRoot);
-    this.ownerContextKey = this.currentOwnerContextKey();
+    this.ownerContextKey = this.ownerContextKeyForRoots(contentRoot, stateRoot);
     this.recoverInterruptedMutationsSync();
   }
 
@@ -977,8 +1004,32 @@ export class GhostManager {
     stateRoot: string;
   } | null = null;
 
+  /**
+   * 仅限单次同步读操作内部复用本次刚校验通过的物理根，并绑定当时的 ownerContextKey；
+   * 操作退出立即释放（绝不跨调用缓存），若重入期间发生 owner 切换则自动失效。
+   * 每次进入读入口仍经 ensureCurrentOwnerContextSync -> resolvePhysicalRoots 新鲜核验受管根。
+   */
+  private activeReadRoots: { ownerContextKey: string; contentRoot: string; stateRoot: string } | null = null;
+
+  private withResolvedReadRootsSync<T>(run: (roots: { contentRoot: string; stateRoot: string }) => T): T {
+    const roots = this.ensureCurrentOwnerContextSync();
+    const ownerKey = this.ownerContextKey;
+    const previous = this.activeReadRoots;
+    this.activeReadRoots = { ownerContextKey: ownerKey, ...roots };
+    try {
+      return run(roots);
+    } finally {
+      this.activeReadRoots =
+        previous && previous.ownerContextKey === this.ownerContextKey ? previous : null;
+    }
+  }
+
   private contentRootDir(): string {
-    return this.activeMutationContext?.contentRoot ?? this.resolveContentRoot();
+    if (this.activeMutationContext) return this.activeMutationContext.contentRoot;
+    if (this.activeReadRoots && this.activeReadRoots.ownerContextKey === this.ownerContextKey) {
+      return this.activeReadRoots.contentRoot;
+    }
+    return this.resolveContentRoot();
   }
 
   private contentPath(relId: string): string {
@@ -1494,7 +1545,11 @@ export class GhostManager {
   }
 
   private stateRootDir(): string {
-    return this.activeMutationContext?.stateRoot ?? this.resolveStateRoot();
+    if (this.activeMutationContext) return this.activeMutationContext.stateRoot;
+    if (this.activeReadRoots && this.activeReadRoots.ownerContextKey === this.ownerContextKey) {
+      return this.activeReadRoots.stateRoot;
+    }
+    return this.resolveStateRoot();
   }
 
   private assertDisjointRoots(contentRoot: string, stateRoot: string): void {
@@ -1548,15 +1603,31 @@ export class GhostManager {
    * dynamically by the host. Re-run synchronous recovery whenever that namespace
    * changes before any list/mutation can consume the new owner's files.
    */
-  private ensureCurrentOwnerContextSync(): void {
-    if (this.activeMutationContext) return;
-    const next = this.currentOwnerContextKey();
-    if (next === this.ownerContextKey) return;
-    this.assertDisjointRoots(this.resolveContentRoot(), this.resolveStateRoot());
+  private ensureCurrentOwnerContextSync(): { contentRoot: string; stateRoot: string } {
+    if (this.activeMutationContext) {
+      return {
+        contentRoot: this.activeMutationContext.contentRoot,
+        stateRoot: this.activeMutationContext.stateRoot,
+      };
+    }
+    const roots = this.resolvePhysicalRoots();
+    const next = this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot);
+    if (next === this.ownerContextKey) return roots;
+    this.assertDisjointRoots(roots.contentRoot, roots.stateRoot);
     this.ownerContextKey = next;
     this.notificationIndex.dispose();
     this.instanceRegistryService.clear();
-    this.recoverInterruptedMutationsSync();
+    const previousReadRoots = this.activeReadRoots;
+    this.activeReadRoots = { ownerContextKey: next, ...roots };
+    try {
+      this.recoverInterruptedMutationsSync();
+    } finally {
+      this.activeReadRoots =
+        previousReadRoots && previousReadRoots.ownerContextKey === this.ownerContextKey
+          ? previousReadRoots
+          : null;
+    }
+    return roots;
   }
 
   retryInterruptedMutationsAfterDbReady(): Promise<void> {
@@ -1587,8 +1658,13 @@ export class GhostManager {
       this.pendingRecoverySideEffects.size > 0;
   }
 
+  private ownerContextKeyForRoots(contentRoot: string, stateRoot: string): string {
+    return `${this.options.getOwnerContextKey?.() ?? ''}\u0000${contentRoot}\u0000${stateRoot}`;
+  }
+
   private currentOwnerContextKey(): string {
-    return `${this.options.getOwnerContextKey?.() ?? ''}\u0000${this.resolveContentRoot()}\u0000${this.resolveStateRoot()}`;
+    const { contentRoot, stateRoot } = this.resolvePhysicalRoots();
+    return this.ownerContextKeyForRoots(contentRoot, stateRoot);
   }
 
   private approvalNamespaceKey(): string {
@@ -1852,6 +1928,10 @@ export class GhostManager {
                   );
                   assertRecoveryCurrent();
                   if (committed) {
+                    if (this.options.onCommittedSourceArchive) {
+                      await this.options.onCommittedSourceArchive(archivePart);
+                      assertRecoveryCurrent();
+                    }
                     if (this.recoveryEntryKind(backupPath) === 'directory') {
                       fs.rmSync(backupPath, { recursive: true, force: true });
                     }
@@ -2327,7 +2407,7 @@ export class GhostManager {
     if (this.recoveryBlockedApprovalNamespaces.has(this.approvalNamespaceKey())) {
       return { state: 'invalid', reason: 'ghost mutation journal namespace is unreadable' };
     }
-    if (this.untrustedApprovals.has(this.isolationKey(id))) {
+    if (this.untrustedApprovals.size > 0 && this.untrustedApprovals.has(this.isolationKey(id))) {
       return { state: 'invalid', reason: '批准状态已被判定不可信(撤销失败)' };
     }
     return readReceipt(id);
@@ -2452,8 +2532,17 @@ export class GhostManager {
       capabilityActive = false;
       this.activeMutationContext = null;
       this.notificationIndex.invalidate();
+      this.completedMutations++;
       release();
     }
+  }
+
+  /**
+   * 已装集合与批准状态的变更代次：每完成一次互斥变更就前进（只增，进程内）。读取方据此判断一个在途读取是否早于
+   * 某次变更，不读盘、不扫描。
+   */
+  installationRevision(): number {
+    return this.completedMutations;
   }
 
   /**
@@ -3089,8 +3178,9 @@ export class GhostManager {
       });
       const result: InstalledGhost[] = [];
       const sources = this.createListingSources();
+      const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
       for (const entry of entries) {
-        result.push(...this.projectListedEntries([entry], readReceipt, disabled, sources?.project));
+        result.push(...this.projectListedEntries([entry], readReceipt, disabled, sources?.project, isTrustedBundledId));
         await new Promise<void>((resolve) => setImmediate(resolve));
         assertOwner();
         if (mutations !== this.mutationTail) break;
@@ -3160,28 +3250,30 @@ export class GhostManager {
   }
 
   private scanInstalled(): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry } {
-    this.ensureCurrentOwnerContextSync();
-    const entries = this.listContentEntries();
-    const receipts = new Map<string, GhostInstallReceiptReadResult>();
-    const readReceipt = (relId: string): GhostInstallReceiptReadResult => {
-      let receipt = receipts.get(relId);
-      if (!receipt) {
-        receipt = this.receiptStore.read(relId);
-        receipts.set(relId, receipt);
-      }
-      return receipt;
-    };
-    // Registry facts and the list projection consume the same validated bytes.
-    // No cache survives this synchronous scan; isolation checks still run below.
-    const registry = this.instanceRegistryService.sync({
-      listContentEntries: () => entries,
-      receiptFact: (relId) => this.receiptFact(relId, readReceipt(relId)),
-      isPresenceUnknown: (relId) => this.isContentPresenceUnknown(relId),
+    return this.withResolvedReadRootsSync(() => {
+      const entries = this.listContentEntries();
+      const receipts = new Map<string, GhostInstallReceiptReadResult>();
+      const readReceipt = (relId: string): GhostInstallReceiptReadResult => {
+        let receipt = receipts.get(relId);
+        if (!receipt) {
+          receipt = this.receiptStore.read(relId);
+          receipts.set(relId, receipt);
+        }
+        return receipt;
+      };
+      // Registry facts and the list projection consume the same validated bytes.
+      // No cache survives this synchronous scan; isolation checks still run below.
+      const registry = this.instanceRegistryService.sync({
+        listContentEntries: () => entries,
+        receiptFact: (relId) => this.receiptFact(relId, readReceipt(relId)),
+        isPresenceUnknown: (relId) => this.isContentPresenceUnknown(relId),
+      });
+      const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
+      const result = this.projectListedEntries(entries, readReceipt, undefined,
+        this.createListingSources()?.project, isTrustedBundledId);
+      result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+      return { ghosts: result, registry };
     });
-    const result = this.projectListedEntries(entries, readReceipt, undefined,
-      this.createListingSources()?.project);
-    result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
-    return { ghosts: result, registry };
   }
 
   /**
@@ -3190,19 +3282,129 @@ export class GhostManager {
    * cannot answer, so the caller must fall back to list().
    */
   findInstalledInstance(instanceKey: string): InstalledGhost | undefined {
+    return this.withResolvedReadRootsSync(() => {
+      if (this.instanceRegistryService.isBlocked()) return undefined;
+      const record = this.instanceRegistryService.current()?.instances[instanceKey];
+      if (!record?.active || !isValidPluginInstallRelId(record.contentRelId)) return undefined;
+      let dir: string;
+      try {
+        dir = this.contentPath(record.contentRelId);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
+      } catch {
+        return undefined;
+      }
+      const [ghost] = this.projectListedEntries([{ relId: record.contentRelId, dir }]);
+      return ghost && installedGhostStoragePart(ghost) === instanceKey ? ghost : undefined;
+    });
+  }
+
+  /**
+   * 单实例身份与批准复核所需的最小实时事实。只读内存注册表、实例目录类型（一次 lstat）
+   * 与该实例的实时批准记录（经 readApproval，隔离/篡改/撤销与 list() 同一口径），
+   * 不做安装来源、市场账本、随包种子与本地化 UI 等完整实例投影。
+   * 注册表答不了、目录不在或批准不是 approved 时返回 undefined，由调用方按需回退。
+   */
+  readInstalledInstanceTarget(instanceKey: string): InstalledGhostTargetFacts | undefined {
+    return this.withResolvedReadRootsSync(() => {
+      if (this.instanceRegistryService.isBlocked()) return undefined;
+      const registry = this.instanceRegistryService.current();
+      const record = registry?.instances[instanceKey];
+      if (
+        !record?.active ||
+        record.instanceKey !== instanceKey ||
+        !isValidPluginInstallRelId(record.contentRelId) ||
+        !isPluginInstanceKey(record.instanceKey)
+      ) {
+        return undefined;
+      }
+      // 与实例投影（instanceProjection）同一口径：注册表里这份内容目录对应的正是这个实例键、同一个 ghostId。迁移后的
+      // 模拟器实例键沿用旧名而内容目录是新名，不能按目录名推实例键。
+      const identity = parsePluginInstallRelId(record.contentRelId);
+      if (!identity || !registry || record.ghostId !== identity.ghostId ||
+          findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return undefined;
+      let dir: string;
+      try {
+        dir = this.contentPath(record.contentRelId);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
+      } catch {
+        return undefined;
+      }
+      const approval = this.readApproval(record.contentRelId);
+      if (approval.state !== 'approved') return undefined;
+      return {
+        dir,
+        instanceKey: record.instanceKey,
+        manifest: approval.receipt.manifest,
+        approval: { state: 'approved', revision: approval.receipt.revision },
+        namespaceState: record.namespaceState,
+        ...(record.namespaceState === 'confirmed' || record.namespaceState === 'unconfirmed'
+          ? { namespace: record.namespace } : {}),
+      };
+    });
+  }
+
+  /**
+   * 契约 V2.10（远程归属复核）：一个已装实例当前的批准事实。只读实例注册表（内存）、实例目录类型（一次 stat）和该
+   * 实例的批准记录，不做完整实例投影：不读安装来源、不读市场账本、不读其它实例。批准经 readApproval，与 list() 同
+   * 一口径（隔离中的换装读作不可信）。注册表答不了、目录不在或批准不是 approved 时返回 undefined。
+   */
+  readInstalledInstanceApproval(
+    instanceKey: string,
+  ): { revision: string; manifest: GhostManifest } | undefined {
+    const target = this.readInstalledInstanceTarget(instanceKey);
+    return target ? { revision: target.approval.revision, manifest: target.manifest } : undefined;
+  }
+
+  /**
+   * Resolve the physical skill-projection `storagePart` (`instanceKey`) for the unique active,
+   * approved, enabled, namespace-confirmed plugin matching `identity`.
+   *
+   * Reads the owner's plugin instance registry and verifies the matched instance's live approval
+   * receipt; never infers logical namespace from a bare directory name. Returns `null` when the
+   * registry is blocked, no unique confirmed match exists, or the live approval disagrees.
+   */
+  resolveConfirmedSkillProjectionStoragePart(identity: PluginLogicalIdentity): string | null {
     this.ensureCurrentOwnerContextSync();
-    if (this.instanceRegistryService.isBlocked()) return undefined;
-    const record = this.instanceRegistryService.current()?.instances[instanceKey];
-    if (!record?.active || !isValidPluginInstallRelId(record.contentRelId)) return undefined;
+    if (this.instanceRegistryService.isBlocked()) return null;
+    const registry = this.instanceRegistryService.current() ?? this.syncInstanceRegistry();
+    if (this.instanceRegistryService.isBlocked()) return null;
+    const matches = Object.values(registry.instances).filter((record) =>
+      record.active &&
+      record.namespaceState === 'confirmed' &&
+      record.ghostId === identity.ghostId &&
+      record.namespace === identity.namespace,
+    );
+    if (matches.length !== 1) return null;
+    const record = matches[0]!;
+    if (!isValidPluginInstallRelId(record.contentRelId) || !isValidPluginStoragePart(record.instanceKey)) {
+      return null;
+    }
+    const contentIdentity = parsePluginInstallRelId(record.contentRelId);
+    if (!contentIdentity || contentIdentity.ghostId !== record.ghostId) return null;
+    // Non-bare content directories (_ns/_root/<id> or _ns/<ns>/<id>) must agree with the
+    // confirmed logical namespace; bare directories may carry an in-place confirmed org namespace.
+    if (record.contentRelId !== record.ghostId && contentIdentity.namespace !== record.namespace) {
+      return null;
+    }
+    if (findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== record.instanceKey) {
+      return null;
+    }
+    if (this.hasPendingMutationJournal(record.contentRelId)) return null;
     let dir: string;
     try {
       dir = this.contentPath(record.contentRelId);
-      if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
+      if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
     } catch {
-      return undefined;
+      return null;
     }
-    const [ghost] = this.projectListedEntries([{ relId: record.contentRelId, dir }]);
-    return ghost && installedGhostStoragePart(ghost) === instanceKey ? ghost : undefined;
+    const approval = this.readApproval(record.contentRelId);
+    if (approval.state !== 'approved' || approval.receipt.id !== record.ghostId) return null;
+    if (!hasDeliveryNamespace(approval.receipt) || (approval.receipt.namespace ?? null) !== record.namespace) {
+      return null;
+    }
+    if (!this.effectiveEnabled(dir, approval.receipt.enabled)) return null;
+    if (findFeatureRetirement(approval.receipt.manifest)) return null;
+    return record.instanceKey;
   }
 
   private projectListedEntries(
@@ -3210,6 +3412,7 @@ export class GhostManager {
     readReceipt?: (relId: string) => GhostInstallReceiptReadResult,
     disabledMarkers?: ReadonlyMap<string, boolean>,
     sources = this.options.sourcesForInstance,
+    isTrustedBundledId = this.options.isTrustedBundledId,
   ): InstalledGhost[] {
     const result: InstalledGhost[] = [];
     for (const listed of listedDirs) {
@@ -3264,6 +3467,7 @@ export class GhostManager {
           ...(receipt.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
+          ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
@@ -3276,7 +3480,7 @@ export class GhostManager {
               }
             : {}),
           ...(receipt.iconDataUrl !== undefined ? { iconDataUrl: receipt.iconDataUrl } : {}),
-          ...(identity.namespace === null && this.options.isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
+          ...(identity.namespace === null && isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
         });
         continue;
       }
@@ -3351,7 +3555,7 @@ export class GhostManager {
           reviewed: false,
         },
         ...(iconDataUrl !== null ? { iconDataUrl } : {}),
-        ...(identity.namespace === null && this.options.isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
+        ...(identity.namespace === null && isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
       });
     }
     return result;
@@ -3634,9 +3838,8 @@ export class GhostManager {
     // 阶段 2:receipt。走到这里镜像已确认落盘,catch 里才允许按"镜像已生效"降级。
     if (receiptResult.state === 'approved') {
       try {
-        // 快照被外部删掉时从当前安装目录重建(内容与批准 manifest 的一致性由
-        // ensureSkillSnapshot 的 SKILL.md 逐字校验兜住);停用方向即使重建不了
-        // 也照样落盘,由技能对账把落链撤掉。
+        // 启用时验证／重建快照，仍按批准的内容指纹核对。停用只保留已有快照，
+        // 不等待快照子进程；由技能对账撤掉落链，下次启用再验证／重建。
         await this.receiptStore.write(
           { ...receiptResult.receipt, enabled },
           { skillSourceDir: dir, requireSkillSnapshot: enabled, relId },
@@ -4228,6 +4431,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4268,6 +4472,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4459,6 +4664,7 @@ export class GhostManager {
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
+          approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -4597,6 +4803,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4642,6 +4849,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4992,6 +5200,8 @@ export class GhostManager {
           ...(opts.approvedHarnesses ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedHarnesses ?? [] : []),
         ],
+        approvedRuntimeDefaultOn: opts.approvedRuntimeDefaultOn === true ||
+          (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.approvedRuntimeDefaultOn === true),
         ...((opts.observeCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.observeCapabilityApproved === true)) &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...((opts.companionsCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.companionsCapabilityApproved === true)) &&
@@ -5091,8 +5301,12 @@ export class GhostManager {
         },
       };
     }
-    // receipt 已就位 = 事务提交,清标记后再回收 backup;顺序保证"标记在 ⟺ 可能未提交"。
+    // receipt 已就位 = 事务提交,先完成已提交归档的幂等清理再清标记并回收 backup;
+    // 任一步失败均保留 journal 与 quarantine,重启或 DB 就绪后幂等重试。
     try {
+      if (archiveId !== undefined && this.options.onCommittedSourceArchive) {
+        await this.options.onCommittedSourceArchive(archiveId);
+      }
       if (previousRelId) await this.receiptStore.remove(previousRelId);
       await this.receiptStore.clearPendingMutation(relId);
       this.untrustedApprovals.delete(this.isolationKey(relId));
@@ -5429,6 +5643,8 @@ export class GhostManager {
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         // 随包种子与控制节点同口径：Cindy 自己发布，声明的执行引擎随版本视为已批准。
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
+        // 「对本机所有任务默认生效」不由发行方代批：它让插件读取、改写每个任务的模型请求，
+        // 必须由用户本人在安装／更新确认里同意。随包种子只带声明，不带同意。
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),

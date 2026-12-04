@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
@@ -34,6 +35,18 @@ const state = vi.hoisted(() => ({
     { id: 'remote-only', efforts: ['ultra'], supportsFastMode: true },
   ],
   modelGroupIds: [] as string[],
+  pluginEngineShares: [] as { deviceId: string; name: string }[],
+  pluginEngineCatalogues: new Map<string, unknown[] | null>(),
+}));
+vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
+  useProviderShareAgentDevices: () => ({
+    devices: [], pluginEngineDevices: state.pluginEngineShares, loaded: true,
+    nameFor: () => null, isKnown: () => true, isReceived: () => true,
+  }),
+}));
+vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  useDevicesPluginEngines: () => ({ catalogues: state.pluginEngineCatalogues, read: () => {} }),
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }) }));
@@ -88,9 +101,14 @@ vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => (
 }));
 vi.mock('../ScheduleChips', () => ({
   ProjectChip: () => null, ScheduleChip: () => null, ScheduleSettingsButton: () => null, ThreadPickerInline: () => null,
-  ModelEffortChip: ({ onSelect, followModel, ...selection }: { onSelect: (choice: unknown) => void; followModel?: { label: string; active: boolean; onFollow: () => void } }) => (
+  ModelEffortChip: ({ onSelect, followModel, ...selection }: { onSelect: (choice: unknown) => void; pluginEngines?: PluginEnginesPickerProps; followModel?: { label: string; active: boolean; onFollow: () => void } }) => (
     <>
     {followModel && <button data-active={String(followModel.active)} onClick={followModel.onFollow}>{followModel.label}</button>}
+    {selection.pluginEngines?.engines.flatMap(engine => engine.models.map(model =>
+      <button key={JSON.stringify([engine.providerId, engine.deviceId, model.id])}
+        onClick={() => selection.pluginEngines?.onSelect({ providerId: engine.providerId, deviceId: engine.deviceId, modelId: model.id })}>
+        {engine.name} {model.id}
+      </button>))}
     <button data-testid="model-selection" data-selection={JSON.stringify(selection)} onClick={() => onSelect({ engine: 'codex', modelId: 'remote-only', providerId: 'source',
       effort: 'ultra', fast: true, agentDevice: { deviceId: 'studio' } })}>select remote</button>
     </>
@@ -149,6 +167,8 @@ beforeEach(() => {
   state.pendingCapabilities.clear();
   state.vendors = new Set(['cc', 'codex', 'pi']);
   state.modelGroupIds = [];
+  state.pluginEngineShares = [];
+  state.pluginEngineCatalogues = new Map();
   localStorage.clear();
   vi.stubGlobal('electronAPI', { localDb: { bots: {
     // Opening the editor must work without loading profiles or resuming invitations (PR 10847).
@@ -161,6 +181,39 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 afterEach(() => vi.unstubAllGlobals());
+
+// User-reported: a plugin engine received through a provider share (`share:<id>`) could be used
+// for new tasks but never appeared in the automation model picker, because the dialog only read
+// sources from useModelRouteDevices (built-in provider shares). Main already admits such routes.
+// Entry: the real dialog's picker props. Minimal failing input: one received plugin-engine share
+// with a remotely offered engine and no other sources. Tier: unit/jsdom.
+it('creates and reopens an automation with a plugin engine received through a provider share', async () => {
+  state.pluginEngineShares = [{ deviceId: 'share:s1', name: 'Shared by Magi' }];
+  state.pluginEngineCatalogues = new Map([['share:s1', [{
+    key: 'ghost:engine', providerId: 'acp-plugin:ghost:engine', ghostId: 'ghost', harnessId: 'engine', name: 'Engine',
+    availability: { state: 'available' }, models: [{ id: 'm1', displayName: 'M1' }],
+    permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+  }]]]);
+  const submit = vi.fn<ComponentProps<typeof ScheduleFormDialog>['onSubmit']>(async () => {});
+  const view = render(<ScheduleFormDialog open initial={null} initialValues={{ name: 'New', prompt: 'Check' }}
+    onOpenChange={() => {}} onSubmit={submit} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Engine m1' }));
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  const [saved, edit] = submit.mock.calls[0];
+  expect(edit).toBe(false);
+  expect(saved).toMatchObject({ agentKind: 'acp', providerId: 'acp-plugin:ghost:engine', model: 'm1',
+    agentDeviceId: 'share:s1', modelAgentDeviceId: 'share:s1' });
+  view.unmount();
+  const { agentKind, model, providerId, modelAgentKind, modelAgentDeviceId, agentDeviceId } = saved;
+  const reopened = mount(schedule({ agentKind, model, providerId, modelAgentKind, modelAgentDeviceId, agentDeviceId }));
+  expect(JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!).pluginEngines.active)
+    .toMatchObject({ providerId: saved.providerId, modelId: saved.model, deviceId: 'share:s1' });
+  reopened.save();
+  await waitFor(() => expect(reopened.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    modelAgentDeviceId: 'share:s1', providerId: saved.providerId, model: saved.model,
+  }), true));
+});
 
 // User-requested form grouping / unit: run options share the form with the content. Existing
 // model tests do not protect configured run options when another field is edited and saved.

@@ -2,6 +2,7 @@ import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, ty
 import { randomUUID } from 'node:crypto';
 
 import { getDeviceId } from '../authManager.js';
+import { createLogger } from '../logger.js';
 import { isRemoteProviderInvocationAllowed, remoteProviderAccessEpoch } from '../maker-host/remote-provider-access-store.js';
 import { checkProviderShareDelegation, providerShareOwnerKey } from './providerShareApi.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
@@ -12,9 +13,13 @@ import { agentNetProviderExecutorProof } from './agentNetSharing.js';
 import { linkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { remoteControlAccessGeneration } from './remoteControlAccess.js';
+import { standbyGuestFenceState } from './providerShareAvailabilityGuests.js';
 
+const log = createLogger('provider-share:delegated-access');
 const LEASE_MS = 30 * 60_000;
 const MAX_LEASES = 512;
+/** Keep at least 75% of executor lease capacity available for primary tasks across owner restarts and multiple issuers. */
+const MAX_STANDBY_ONLY_LEASES = 128;
 /** A completed turn can report its counters just after its execution lease expires. */
 const RECEIPT_GRACE_MS = 5 * 60_000;
 const MAX_RECEIPT_AUTHORITIES = 20_000;
@@ -45,7 +50,7 @@ const leases = new Map<string, Map<string, Lease>>();
 /** Accounting only: never consulted by guest admission, model access, or run lifetime. */
 const receiptOnlyAuthorities = new Map<string, ReceiptAuthority>();
 const pending = new Map<string, { mark: symbol; generation: string; ownerDeviceId: string;
-  cleanupEpoch: number }>();
+  cleanupEpoch: number; standbyOnly?: true }>();
 const blockedPeers = new Map<string, { ownerScope: string; ownerDeviceId: string }>();
 const peerDenialHistory = new Map<string, { ownerScope: string; reason: 'expired' | 'revoked' }>();
 const standbyReservations = new Map<string, { providerId: string; until: number; active?: true }>();
@@ -110,6 +115,11 @@ function prune(): void {
   }
 }
 
+function standbyFenceBlocked(peer: string): boolean {
+  const fence = standbyGuestFenceState(peer);
+  return fence === 'pending_cleanup' || fence === 'unreadable';
+}
+
 function leaseAllowed(lease: Lease): boolean {
   const settings = readDeviceLinkSettings();
   return settings.remoteControlEnabled && !settings.revokedControllers?.includes(lease.ownerDeviceId)
@@ -118,6 +128,7 @@ function leaseAllowed(lease: Lease): boolean {
 
 function validTask(peer: string, sessionId: string): Lease | null {
   prune();
+  if (standbyFenceBlocked(peer)) return null;
   const lease = leases.get(peer)?.get(sessionId);
   return lease && !lease.standby?.only && leaseAllowed(lease) && (!lease.standbySource
     || standbyAnchor(peer, lease.standbySource.sessionId)?.standby?.token === lease.standbySource.token)
@@ -134,7 +145,7 @@ function executorProof(peer: string, linkedShareAgentNet?: boolean) {
 /** A standby task is authorized by a previously confirmed scoped grant on this executor. */
 function standbyAnchor(peer: string, sessionId: string): Lease | null {
   const lease = leases.get(peer)?.get(sessionId);
-  if (!lease?.standby || lease.standbySource || guestBlocked(peer)
+  if (!lease?.standby || lease.standbySource || guestBlocked(peer) || standbyFenceBlocked(peer)
     || !leaseAllowed(lease) || remoteProviderAccessEpoch(lease.access.providerId) !== lease.standby.providerEpoch
     || remoteControlAccessGeneration() !== lease.standby.controlEpoch
     || !remoteModelAccess.allows(lease.access.providerId, lease.model)) return null;
@@ -244,16 +255,49 @@ export function releaseUnusedAgentNetStandby(peer: string, sessionId: string, ge
   return true;
 }
 
+function standbyOnlyLeaseCount(excludeKey?: string): number {
+  const keys = new Set<string>();
+  for (const [peer, tasks] of leases) {
+    for (const [sessionId, lease] of tasks) {
+      if (!lease.standby?.only) continue;
+      const key = receiptKey(peer, sessionId);
+      if (key !== excludeKey) keys.add(key);
+    }
+  }
+  for (const [pendingKey, grant] of pending) {
+    if (grant.standbyOnly && pendingKey !== excludeKey) keys.add(pendingKey);
+  }
+  return keys.size;
+}
+
 /** A grant only comes from a same-account, authenticated device-link peer; runHost checks that before calling. */
 export async function applyProviderShareDelegation(ownerDeviceId: string, request: Delegate,
   check: typeof checkProviderShareDelegation = checkProviderShareDelegation, availability = false): Promise<boolean> {
+  const grantRejection = (
+    code: 'REMOTE_AGENT_INVALID' | 'REMOTE_AGENT_UNAVAILABLE',
+    reason: string,
+    wireReason: string,
+    extra?: Record<string, boolean>,
+  ): Error => {
+    log.warn('provider share delegation grant rejected', {
+      reason,
+      code,
+      share: request.shareId.slice(0, 8),
+      owner: ownerDeviceId.slice(0, 8),
+      linkedShareAgentNet: Boolean(request.linkedShareAgentNet),
+      ...(extra ?? {}),
+    });
+    return new Error(`[${code}] ${wireReason}`);
+  };
   if (isProviderSharePeer(ownerDeviceId) || !getDeviceId() || ownerDeviceId === getDeviceId()) {
-    throw new Error('REMOTE_AGENT_INVALID');
+    throw grantRejection('REMOTE_AGENT_INVALID', 'invalid_owner_identity', 'delegation owner identity is invalid');
   }
   const settings = readDeviceLinkSettings();
   if (request.action === 'grant'
     && (!settings.remoteControlEnabled || settings.revokedControllers?.includes(ownerDeviceId))) {
-    throw new Error('REMOTE_AGENT_UNAVAILABLE');
+    throw grantRejection('REMOTE_AGENT_UNAVAILABLE',
+      !settings.remoteControlEnabled ? 'remote_control_disabled' : 'owner_revoked',
+      'remote control is unavailable for delegation');
   }
   const peer = providerShareGuestPeer(request.shareId, request.memberId, request.guestDeviceId);
   const key = receiptKey(peer, request.sessionId);
@@ -288,19 +332,28 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     }
     return false;
   }
-  if (!request.generation) throw new Error('REMOTE_AGENT_INVALID');
+  if (!request.generation) throw grantRejection('REMOTE_AGENT_INVALID', 'missing_generation', 'delegation generation is missing');
+  if (standbyFenceBlocked(peer)) throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'standby_fence_blocked', 'standby fence blocked delegation');
   const count = [...leases.values()].reduce((sum, entries) => sum + entries.size, 0);
-  if (!isRemoteProviderInvocationAllowed(request.providerId)
-    || (!tasks?.has(request.sessionId) && count >= MAX_LEASES)) throw new Error('REMOTE_AGENT_UNAVAILABLE');
+  if (!isRemoteProviderInvocationAllowed(request.providerId)) {
+    throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'provider_not_remote', 'remote provider is unavailable for delegation');
+  }
+  if (!tasks?.has(request.sessionId) && count >= MAX_LEASES) {
+    throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'lease_limit', 'executor lease capacity reached');
+  }
+  if (request.standby?.only && standbyOnlyLeaseCount(key) >= MAX_STANDBY_ONLY_LEASES) {
+    throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'standby_lease_limit', 'executor standby lease capacity reached');
+  }
   if (tasks && [...tasks.values()].some((lease) => lease.ownerDeviceId !== ownerDeviceId)) {
-    throw new Error('REMOTE_AGENT_INVALID');
+    throw grantRejection('REMOTE_AGENT_INVALID', 'lease_owner_mismatch', 'delegation owner conflicts with existing lease');
   }
   const scope = providerShareOwnerKey();
   const standbyEpoch = request.standby && !availability
     ? { providerEpoch: remoteProviderAccessEpoch(request.providerId), controlEpoch: remoteControlAccessGeneration() } : undefined;
   const mark = Symbol();
   pending.set(key, { mark, generation: request.generation, ownerDeviceId,
-    cleanupEpoch: request.cleanupEpoch ?? 0 });
+    cleanupEpoch: request.cleanupEpoch ?? 0,
+    ...(request.standby?.only ? { standbyOnly: true as const } : {}) });
   let approved: Awaited<ReturnType<typeof check>>;
   try {
     approved = await check({ shareId: request.shareId, memberId: request.memberId,
@@ -311,21 +364,48 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     throw error;
   }
   try {
-    if (pending.get(key)?.mark !== mark || !approved.active || approved.ownerDeviceId !== ownerDeviceId
-      || approved.generation !== request.generation
-      || !approved.expiresAt || approved.expiresAt <= Date.now()
-      || providerShareOwnerKey() !== scope) throw new Error('REMOTE_AGENT_INVALID');
+    if (pending.get(key)?.mark !== mark) {
+      throw grantRejection('REMOTE_AGENT_INVALID', 'grant_superseded', 'delegation grant was superseded');
+    }
+    if (!approved.active) {
+      throw grantRejection('REMOTE_AGENT_INVALID', 'delegation_not_active', 'delegation is not active');
+    }
+    if (approved.ownerDeviceId !== ownerDeviceId) {
+      throw grantRejection('REMOTE_AGENT_INVALID', 'owner_device_mismatch', 'delegation owner device mismatch');
+    }
+    if (approved.generation !== request.generation) {
+      throw grantRejection('REMOTE_AGENT_INVALID', 'generation_mismatch', 'delegation generation mismatch', {
+        hasApprovedGeneration: typeof approved.generation === 'string' && approved.generation.length > 0,
+      });
+    }
+    if (!approved.expiresAt || approved.expiresAt <= Date.now()) {
+      throw grantRejection('REMOTE_AGENT_INVALID', 'delegation_expired', 'delegation has expired');
+    }
+    if (providerShareOwnerKey() !== scope) {
+      throw grantRejection('REMOTE_AGENT_INVALID', 'owner_scope_changed', 'delegation owner account changed');
+    }
     // Revalidate after the network round trip; a settings/account change cannot
     // turn an old response into a fresh local guest permission.
     const currentSettings = readDeviceLinkSettings();
     if (!currentSettings.remoteControlEnabled || currentSettings.revokedControllers?.includes(ownerDeviceId)
-      || !isRemoteProviderInvocationAllowed(request.providerId)) throw new Error('REMOTE_AGENT_UNAVAILABLE');
+      || !isRemoteProviderInvocationAllowed(request.providerId)) {
+      throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'access_revoked_midflight', 'remote provider access is no longer available');
+    }
     const assertCurrent = () => {
       const settings = readDeviceLinkSettings();
-      if (pending.get(key)?.mark !== mark || providerShareOwnerKey() !== scope
-        || !settings.remoteControlEnabled || settings.revokedControllers?.includes(ownerDeviceId)
-        || !isRemoteProviderInvocationAllowed(request.providerId)
-        || !approved.expiresAt || approved.expiresAt <= Date.now()) throw new Error('REMOTE_AGENT_INVALID');
+      if (pending.get(key)?.mark !== mark) {
+        throw grantRejection('REMOTE_AGENT_INVALID', 'grant_superseded', 'delegation grant was superseded');
+      }
+      if (providerShareOwnerKey() !== scope) {
+        throw grantRejection('REMOTE_AGENT_INVALID', 'owner_scope_changed', 'delegation owner account changed');
+      }
+      if (!settings.remoteControlEnabled || settings.revokedControllers?.includes(ownerDeviceId)
+        || !isRemoteProviderInvocationAllowed(request.providerId)) {
+        throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'access_revoked_midflight', 'remote provider access is no longer available');
+      }
+      if (!approved.expiresAt || approved.expiresAt <= Date.now()) {
+        throw grantRejection('REMOTE_AGENT_INVALID', 'delegation_expired', 'delegation has expired');
+      }
     };
     if (request.fastPolicy) {
       // The existing delegation check authenticates O once. Do not issue another
@@ -344,10 +424,13 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     }
     const next = leases.get(peer) ?? new Map<string, Lease>();
     if ([...next.values()].some((lease) => lease.ownerDeviceId !== ownerDeviceId)) {
-      throw new Error('REMOTE_AGENT_INVALID');
+      throw grantRejection('REMOTE_AGENT_INVALID', 'lease_owner_mismatch', 'delegation owner conflicts with existing lease');
     }
     if (!next.has(request.sessionId) && [...leases.values()].reduce((sum, entries) => sum + entries.size, 0) >= MAX_LEASES) {
-      throw new Error('REMOTE_AGENT_UNAVAILABLE');
+      throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'lease_limit', 'executor lease capacity reached');
+    }
+    if (standbyFenceBlocked(peer)) {
+      throw grantRejection('REMOTE_AGENT_UNAVAILABLE', 'standby_fence_blocked', 'standby fence blocked delegation');
     }
     const duration = Math.min(LEASE_MS, approved.expiresAt - Date.now());
     const previous = next.get(request.sessionId);
@@ -355,7 +438,10 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
       && standbyEpoch.providerEpoch === remoteProviderAccessEpoch(request.providerId)
       && standbyEpoch.controlEpoch === remoteControlAccessGeneration()
       ? { ...request.standby, ...standbyEpoch, proofId: approved.proofId } : undefined;
-    if (request.standby?.only && !standby) throw new Error('REMOTE_AGENT_UNAVAILABLE');
+    if (request.standby?.only && (!standby || standbyOnlyLeaseCount(key) >= MAX_STANDBY_ONLY_LEASES)) {
+      throw grantRejection('REMOTE_AGENT_UNAVAILABLE', !standby ? 'standby_unavailable' : 'standby_lease_limit',
+        'executor standby lease is unavailable');
+    }
     const original = previous?.standby;
     const sameStandby = standby && original && previous.model === request.model && previous.access.providerId === request.providerId
       && original.agentKind === standby.agentKind && original.limit === standby.limit && original.providerEpoch === standby.providerEpoch
@@ -413,6 +499,7 @@ export function invalidateProviderShareDelegation(peer: string, sessionId: strin
 
 export function delegatedProviderShareGuestAccess(controller: string): Access | null {
   prune();
+  if (guestBlocked(controller) || standbyFenceBlocked(controller)) return null;
   for (const lease of leases.get(controller)?.values() ?? []) {
     if (leaseAllowed(lease)) return lease.access;
   }
@@ -424,6 +511,7 @@ export function delegatedProviderShareGuestDenial(controller: string): Delegated
   const peer = parseProviderSharePeer(controller);
   if (!peer || peer.role !== 'guest') return null;
   prune();
+  if (guestBlocked(controller) || standbyFenceBlocked(controller)) return 'delegation-blocked';
   const tasks = leases.get(controller);
   if (tasks?.size) {
     const values = [...tasks.values()];
@@ -435,7 +523,6 @@ export function delegatedProviderShareGuestDenial(controller: string): Delegated
     }
     return 'provider-not-remote';
   }
-  if (guestBlocked(controller)) return 'delegation-blocked';
   const prefix = `[${JSON.stringify(controller)},`;
   for (const key of pending.keys()) {
     if (key.startsWith(prefix)) return 'delegation-pending';
@@ -448,14 +535,23 @@ export function delegatedProviderShareGuestDenial(controller: string): Delegated
   return null;
 }
 
-/** A live signed Agent Net route makes a legacy standby lookup unnecessary. */
+/** A live signed Agent Net route makes a legacy standby lookup unnecessary, unless this executor holds a persisted legacy standby fence for the guest. */
 export function locallyProvenProviderShareDelegation(controller: string): boolean {
   if (guestBlocked(controller)) return false;
+  if (standbyGuestFenceState(controller) !== 'none') return false;
   prune();
   const tasks = leases.get(controller);
   if (!tasks?.size) return false;
-  const proof = executorProof(controller);
-  return !!proof && [...tasks.values()].some(lease => !lease.availability && lease.ownerDeviceId === proof.ownerDeviceId && leaseAllowed(lease));
+  let nativeProof: ReturnType<typeof executorProof> | undefined;
+  let linkedProof: ReturnType<typeof executorProof> | undefined;
+  const proofFor = (linkedShareAgentNet?: boolean) => linkedShareAgentNet
+    ? (linkedProof ??= executorProof(controller, true))
+    : (nativeProof ??= executorProof(controller, false));
+  return [...tasks.values()].some(lease => {
+    if (lease.availability || !leaseAllowed(lease)) return false;
+    const proof = proofFor(lease.linkedShareAgentNet);
+    return !!proof && lease.ownerDeviceId === proof.ownerDeviceId;
+  });
 }
 
 /** A delegated provider belongs to one task, even when the same guest uses another local provider concurrently. */

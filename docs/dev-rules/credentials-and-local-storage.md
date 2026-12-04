@@ -397,6 +397,7 @@ relay 原有 60 秒主动续期节流保持不变。
 | 主进程 V8 编译缓存 | `userData/main-compile-cache/<packaged｜source>/<版本>-<打包目录内 .js 文件名的摘要>/`，Node 在其下再按 Node／V8 版本分目录、按模块文件名存条目，只含编译产物，不含凭证或用户数据。各块按内容哈希命名，任一块重建都会换目录，旧条目不会在同一目录里累积。只在源码运行和代码位于当前用户目录下的 Windows 正式版开启（安全边界见 [Electron 安全与进程边界](electron-security-and-process-boundaries.md) §7）。主进程代码加载完后主动写盘一次（`process.exit()` 与崩溃不会触发 Node 的退出写盘），再删除本版本形态目录里其它构建的目录；本次未启用时清空本形态目录，因此每种形态最多保留一个构建，开发版实测约 20MB。源码运行和正式版可以共用同一 userData 同时运行，各自只清理自己的 `source`／`packaged` 目录，不删对方正在用的缓存；直接位于根目录下的旧布局目录由任一方删除。共用 userData 的 passive 开发实例不清理，交给主实例。启动环境已用 `NODE_COMPILE_CACHE` 开启缓存时，不知道缓存放在哪里，因此不清理任何目录；在允许开启的安装上照常写盘，在不允许的安装上不沿用。条目缺失、损坏或被 V8 拒绝时照常重新编译。`NODE_DISABLE_COMPILE_CACHE=1` 可关闭。见 `mainCompileCache.ts` |
 | Codex 包内 shell 入口 | `<userData>/codex-package/<版本>/codex-path/codex`，打包版 macOS/Linux 在 `getMaker()` 选定实际运行的 Codex 后由主进程原子写入，转发到同包的 `bin/codex`；只更新带 Cindy 标记的旧脚本，不覆盖外来文件。随旧版本目录整体删除，不含凭证。实现见 `agent-binaries/codex-cli-launcher.ts` |
 | Cindy 管理的持久数据                | Desktop 使用 `app.getPath('userData')`，共享 package 由宿主注入等价根目录                                                                                                                                                                                                                                                                                                                                       |
+| 自定义插件市场来源标识密钥与取包记录 | `userData/owners/<账号>/plugin-market/source-id/v<N>/key`：32 字节随机密钥（十六进制），按代存放、用最高的一代；新的一代在同目录暂存子目录里以 0600 写好后整体 rename 成 `v<N>`，同一代只有一个写入者胜出（Windows 上与其它本机状态文件一样依赖用户 profile 目录的 ACL；读写都是异步的），只在本机，用来做 HMAC 生成不透明的 `sourceId`；不是用户凭证，不进日志、错误详情、备份、同步、日志上报或任何投影。缺失或内容损坏时发布下一代并读回胜出的那把（并发创建或修复的各方用同一把，跨进程同样成立）；在但读不到时不重建。重建只会让控制端把旧安装核实为「未确认」，不影响已装插件、批准状态或账本。`…/plugin-market/sources/<槽>/versions/<版本>/.git/cindy-fetch-identity.json`：该缓存版本实际取包地址去敏后的 `host/owner/repo`、`sourceId`、算出它的密钥标识 `keyId` 与 revision，随版本目录回收；不存原始解析地址或 `insteadOf` 注入的凭证。同一把密钥还用独立域名为远程管理操作的发起方（控制端设备身份）算不可逆标识，随操作号写进安装账本的可选字段 `remoteOperationBinding`（契约 V2.9），不存原始设备号；操作号与该标识不进日志。见 `plugin-market/sources/sourceId.ts`、`fetchIdentity.ts` 与[协议记录](protocol-compatibility/same-account-remote-plugin-management.md#自定义市场的来源身份) |
 | 手动日志上传授权 | `<userData>/manual-log-upload-consent.json`。只保存用户在桌面「关于」明确同意的政策版本字符串，由主进程异步原子替换。记录随本机 profile 保留，删除文件或政策版本变化后需重新同意，损坏或不可读时禁用手动授权并保留文件。既有全局同意仍单独校验。崩溃设置恢复默认不清除此记录，不向其他设备同步。见 [日志上报授权](../client-log-upload-implementation-plan.md#44-隐私授权读取与持久化)。 |
 | 浏览器用户配方与经验 | `userData/browser-recipes/<site>/recipes/<id 的 SHA-256>.json`，每站多个流程，原子替换；兼容旧 `recipe.json`，新文件优先。只保存参数化定义及 candidate/active/suspended 状态、浏览器 profile 范围，不保存试跑 inputs/页面返回值；禁止写入凭据，业务变动值用 inputs。同站 `experience.json` 最多保存 32 种操作形状（动作枚举、次数、时间），不保存 URL 路径/查询、选择器、脚本或输入输出；删除站点目录一并重置。重复形状仅提示当前 Agent 判断，不触发后台模型。试跑凭证与单轮修复预算只在 MCP 会话内存，暂停状态跨重启保留。 |
 | 浏览器大结果补读 | MCP 工具会话内存中保留最近四份原始 JSON，每份最多 200 万字符；不落盘、不上传，关闭会话后释放。`readResult` 只能读当前会话生成的引用，沿用原页面实际 profile 的代输入读取限制；切换后端、stop 或读取受保护页面时清除。工具复用宿主现有生命周期与后端对象引用，在下一次访问及异步预检后核对，包括设置/其它任务切换、切走再切回和嵌入后端恢复；切换中的动作仍报告真实结果，但不缓存原文或保存试跑凭证。超过上限明确截断，不能声称完整原文已保存。 |
@@ -425,7 +426,7 @@ relay 原有 60 秒主动续期节流保持不变。
 | 对话交给插件的文件副本 | `owners/<账号>/ghost-handoff/<插件实例键>/<uuid>/`：以清理后的原文件名（每段最多 64 字符、无保留字符与尾点、避开 Windows 保留名）存批准时读入的字节，便于用户在设置页打开目录后认出；`.cindy-handoff.json` 只含显示用原文件名、磁盘文件名、类型、大小、SHA-256 与时间，不含原路径。写入先落 `.tmp/<uuid>` 并刷盘后整目录改名；删除先改名进 `.tmp/del-*`。连续 7 天未使用（签发页面地址、页面读取、上传成功会顺延）后在访问时、启动后延迟清理及切换账号时删除，卸载随插件删除，换源随归档实例键搬走；每实例 512 MiB／200 个。见 `cindy-brain/handoffStore.ts` |
 | 可丢弃的临时数据                    | `app.getPath('temp')` 或 `os.tmpdir()` 下的任务专属目录                                                                                                                                                                                                                                                                                                                                                         |
 | 测试生成物                          | `os.tmpdir()` 下通过 `mkdtemp` 创建的独立目录，并在测试结束时清理                                                                                                                                                                                                                                                                                                                                               |
-| Skill 卸载清理回执                  | `app.getPath('userData')/skillhub/uninstall-cleanups/<token>.json`，记录操作 owner、旧文件/注册/偏好身份与完成阶段；跨窗口和重启保留，当前 owner 重试完成后删除，不作为授权凭据                                                                                                                                                                                                                                 |
+| Skill 卸载清理回执                  | `app.getPath('userData')/skillhub/uninstall-cleanups/<token>.json`，记录操作 owner、旧文件/注册/偏好身份与完成阶段；跨窗口和重启保留，当前 owner 重试完成后删除，不作为授权凭据。身份精度及版本兼容见下文「Skill 卸载回执的文件身份」 |
 | 跨 profile 的 Cindy 内置 Skill 副本 | `app.getPath('appData')/Cindy/shared-system-skills`，只保存随应用发布、可由 bundle 重建的官方 Skill；Global、China、dev 与 isolated profile 共用稳定物理路径，更新和共享发现链接必须持有下述互斥锁                                                                                                                                                                                                              |
 | 跨 profile 的共享 Skill 文件互斥    | `app.getPath('appData')/Cindy/shared-skill-mutation-locks`，仅存文件锁及未完成操作的 token/名称哈希，保证正式版/dev/isolated 共用；短期锁复用既有崩溃回收，持久屏障必须等对应清理完成后删除，读取损坏只阻止相关名称                                                                                                                                                                                             |
 | 旧跨 profile 的 worktree 借用租约   | `app.getPath('appData')/Cindy/shared-worktree-runtime-leases`，内置模拟器下线后不再创建共享租约；回收器仍读取旧证据并重试已有 `.release` 回执。普通 Agent 的当前 profile 租约（`userData/worktree-runtime-leases`）照常创建与释放；持有它的主进程每 5 分钟刷新一次修改时间作为心跳（租约带 `heartbeatMs`）。租约只在显式释放后，或下列条件同时满足时不再保护：持有进程与记录的子进程都已不在（进程已退出，或该进程号已被启动更晚的进程复用：租约带持有进程自己的系统身份 `processIdentity` 时比对系统记录的启动时间，不受事后校时影响，旧租约与子进程比对租约最后修改时间；租约只由写入进程自己持有、不会被接管，因此不按进程名豁免；身份查询失败按仍在处理）；并且租约写于本次开机之前（留 10 分钟时钟余量），或最后一次心跳距今超过 1 小时（无心跳的旧客户端租约为 24 小时）。当前进程持有的租约、兼容的存活实例的租约始终保护。`.dev-instances` 里不支持租约协议的旧实例登记，在进程身份证明进程号被复用时不再一票否决；身份查询失败时，开机前登记的也按复用处理，POSIX 的 SingletonLock 仍要先核对进程身份。见 `worktree/runtimeLeases.ts` |
@@ -498,6 +499,33 @@ relay 原有 60 秒主动续期节流保持不变。
   实现见 `packages/opencli-vendor/cindy/host.ts` 与
   `apps/desktop/src/main/mcp-integrations/browser-backend/rsb-webview-upload-policy.ts`；
   回归见对应上传策略测试和 `packages/lizi-mcps/src/browser/opencli-recipes.test.ts`。
+
+### Skill 卸载回执的文件身份
+
+SkillHub 的后台对账和卸载回执共用 `skillhub/uninstallJournal.ts` 的文件身份读取。
+新回执为 version 2，以十进制字符串保存 BigInt dev、ino 和 birthtimeNs，并区分链接本身与
+跟随链接的来源；Windows 的大整数（含有符号值）不能先转成 Number。移入回收站前再次核验
+操作目录项和来源，恢复流程只清理旧元数据或链接，不重复移入回收站。
+
+读取 version 1 时，只有 dev／ino 都是安全整数、ino 非零，且原 Number birthtimeMs
+与当前纳秒时间按 Node 的 seconds * 1000 + nanoseconds / 1e6 计算一致，才认可相同身份。
+已证明缺失或替换的目录项可继续按旧恢复条件收尾：即使旧 dev／ino 不安全，只要当前
+dev／ino 的旧 Number 投影、原 birthtimeMs、链接类型或已保存的 readlink 目标不匹配，
+就已证明不是原项。操作项和发现链接共用完整条目判定；目标不可读时保留回执和屏障。
+投影全部相同但旧身份精度不可证明时，保留数据、回执与原共享
+mutation 屏障，不把跳过清理当成完成。completed 阶段只重试最终收尾，不重放身份相关副作用。
+存量回执不批量转换，不改变 owner、批准、卸载授权或租约范围。
+
+新 version 2 回执以 `deferIgnore: true` 保存自动同步退订意图，调用回收站前不写退订。
+只有 removed 结果，或 prepared 的旧操作项已证明缺失，才先持久推进 removed 后提交退订；
+prepared 的替换项仍存在时不新增退订，保留替换数据。偏好或收尾写失败时保留回执及屏障，
+当前 owner 可继续恢复；原先已有的退订不改。已有回执没有此字段时沿原恢复判定；
+仍兼容 `cancelledBeforeTrash: true` 的旧 v2 取消记录，只撤回该次新退订，不清理路径。
+
+回退到只认识 version 1 的客户端时，version 2 回执会被拒绝读取，文件及共享屏障仍保留；
+须前滚到支持 version 2 的客户端完成恢复，不降精度改写为旧格式。行为证据见
+`skillhub/__tests__/installService.test.ts` 的落盘／重启恢复矩阵和
+`registryReconciliation.test.ts` 的真实 rename／recreate 回归。
 
 ## Telegram 群准入记录
 

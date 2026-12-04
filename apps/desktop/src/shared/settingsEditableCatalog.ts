@@ -67,7 +67,7 @@ export const additionalSettingsSchemas = {
   claudeCompaction: z.strictObject({ claudeCodeAutoCompactPct: int(50, 95) }),
   piCompaction: z.strictObject({ piAutoCompactPct: int(50, 95) }),
   contacts: z.strictObject({ enabled: bool }),
-  shortcuts: z.strictObject({ entries: z.array(z.strictObject({ id: z.enum(SETTINGS_READ_SHORTCUT_IDS), code: z.enum(SETTINGS_READ_KEY_CODES).nullable(), meta: bool, ctrl: bool, alt: bool, shift: bool })).max(27) }),
+  shortcuts: z.strictObject({ entries: z.array(z.strictObject({ id: z.enum(SETTINGS_READ_SHORTCUT_IDS), code: z.enum(SETTINGS_READ_KEY_CODES).nullable(), meta: bool, ctrl: bool, alt: bool, shift: bool })).max(60) }),
   contactsSync: z.strictObject({ deviceSyncEnabled: bool }),
   browserBackend: z.strictObject({ kind: z.enum(BROWSER_BACKEND_KINDS) }),
   computerTools: z.strictObject({ computer: bool }),

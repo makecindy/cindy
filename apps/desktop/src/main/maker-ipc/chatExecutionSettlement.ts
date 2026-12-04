@@ -212,7 +212,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           const ordinaryReply = !run.plan || run.plan.kind === 'talk';
           const validateUpload = async () => {
             assertCurrent();
-            if (pending.fileReply?.attachments.length || pending.fileReply?.omittedFiles
+            if (pending.fileReply?.attachments.length || pending.fileReply?.omittedFiles || pending.fileReply?.unavailableFiles
               || pending.reply?.attachments.some(attachment => attachment.mimeType === 'video/mp4')) {
               try { await validateExecutionAuthority(run); }
               catch (error) {
@@ -231,11 +231,12 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                   assertCurrent();
                   if (run.execution.access_mode === 'chat') throw new Error('ATTACHMENT_UNAVAILABLE');
                 }, !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined, !run.execution.mask_owner_id);
-                // Shared reference classification reads file bytes before image import.
-                // Retain the later upload/seal checks and authorize this read as well.
-                if (!pending.reply && (pending.fileReply.attachments.length || pending.fileReply.omittedFiles)) await validateUpload();
+                // Authorize media preparation before it reads any local bytes. A text-only
+                // result needs just the delivery check below, even if all links were omitted.
+                const hasReplyFiles = pending.fileReply.attachments.length > 0;
+                if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
-                  pending.fileReply.attachments) };
+                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload) };
                 contentText = pending.reply.text;
                 // Keep the notice inside the existing text budget, including on
                 // retries. It describes omitted references, not a failed turn.
@@ -245,8 +246,14 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 if (produced.length > BOT_GROUP_ATTACHMENTS_MAX) throw new Error('ATTACHMENT_UNAVAILABLE');
               }
               if (ordinaryReply) await validateUpload();
+              let omittedDuringUpload = false;
               files = await media.upload(run.execution.conversation_id, `step:${run.execution.id}:${run.execution.epoch}`,
-                produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined);
+                produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined,
+                ordinaryReply ? () => { omittedDuringUpload = true; } : undefined);
+              if (omittedDuringUpload) await validateUpload();
+              if (omittedDuringUpload || pending.fileReply?.unavailableFiles) {
+                contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
+              }
               assertCurrent();
             }
           } catch (error) {
@@ -307,6 +314,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         const action = pending.cancelled ? 'cancel' : pending.terminal.outcome === 'error' ? 'fail' : 'complete';
         await settleRun(run, action, pending);
+        if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {
@@ -316,14 +324,30 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           });
           else textProgress.delete(run.sessionId);
         }
-        if (!pending.cancelled && pending.terminal.outcome !== 'error' && run.attachmentAfter !== undefined) {
+        const rejectedBatch = action === 'fail' && pending.terminal.undispatched && pending.terminal.imageBudgetRejected
+          ? run.historyImageBatch : undefined;
+        if (rejectedBatch || (action === 'complete' && run.attachmentAfter !== undefined)) {
           // Remember the attachment window examined by this settled lane. This is local progress,
           // not server authority, and cannot cross an authorization or Thread lane.
           try {
             const settings = workspaces().read(run.execution.conversation_id) ?? { projectDir: null, plans: {} };
             const previous = settings.attachmentAfter?.[run.sessionId] ?? '0';
-            if (BigInt(run.attachmentAfter) > BigInt(previous)) {
+            const rejected = settings.rejectedHistory?.[run.sessionId] ?? {};
+            if (rejectedBatch) {
+              for (const mediaId of rejectedBatch.media) {
+                const seen = rejected[mediaId];
+                if (seen === undefined || BigInt(seen) > BigInt(rejectedBatch.sourceSeq)) rejected[mediaId] = rejectedBatch.sourceSeq;
+              }
+              settings.rejectedHistory = { ...settings.rejectedHistory, [run.sessionId]: rejected };
+              workspaces().save(run.execution.conversation_id, settings);
+            } else if (run.attachmentAfter !== undefined && BigInt(run.attachmentAfter) > BigInt(previous)) {
               settings.attachmentAfter = { ...settings.attachmentAfter, [run.sessionId]: run.attachmentAfter };
+              if (settings.rejectedHistory) {
+                for (const [id, seq] of Object.entries(rejected)) {
+                  if (BigInt(seq) <= BigInt(run.attachmentAfter)) delete rejected[id];
+                }
+                if (!Object.keys(rejected).length) delete settings.rejectedHistory[run.sessionId];
+              }
               workspaces().save(run.execution.conversation_id, settings);
             }
           } catch (error) {
