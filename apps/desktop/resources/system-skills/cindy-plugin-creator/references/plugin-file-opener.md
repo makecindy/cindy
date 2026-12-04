@@ -7,8 +7,10 @@
 
 ```json
 "node": { "entry": "node/worker.cjs", "protocol": "json-rpc-stdio" },
-"fileOpener": { "extensions": [".docx", ".xlsx", ".pptx"] }
+"fileOpener": { "extensions": [".docx", ".xlsx", ".pptx"], "view": "studio" }
 ```
+
+- 可选 `view`:填写本插件 `mcpApps.host.views[]` 中已声明的具名视图 ID。用户在聊天中直接点击匹配扩展名的本机文件链接或文件卡片时,Cindy 会优先在右侧边栏打开该视图并传入 `{ path, filePath }`,跳过「此文件类型不支持在应用内预览」弹窗;若插件停用、用户在插件详情关闭了文件接管开关或打开失败,自动回退到 Cindy 原生预览弹窗。
 
 - 只用于 `schemaVersion: 3`,必须同时声明 `node`:插件会拿到用户所开文件的完整路径,
   与 `pick` 一样只开放给有本机工作进程的插件。

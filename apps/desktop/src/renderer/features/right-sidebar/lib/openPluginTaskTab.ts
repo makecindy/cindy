@@ -15,7 +15,7 @@ export async function openPluginTaskTab(
   sessionId: string,
   instanceId: string,
   options: { userInitiated?: boolean; resourceViewId?: string; resourceInput?: Record<string, unknown>; resourceWorkingDir?: string } = {},
-): Promise<void> {
+): Promise<boolean> {
   const userInitiated = options.userInitiated !== false;
   const resource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
@@ -61,5 +61,7 @@ export async function openPluginTaskTab(
   }
   if (route === 'attached' || route === 'routed') {
     requestRightSidebarVisibility('open', { sessionId, userInitiated });
+    return true;
   }
+  return false;
 }

@@ -25,5 +25,6 @@ export async function openPluginUiView(instanceId: string, viewId: string, sessi
   }
   if (!sessionId) throw new Error('MCP_APP_TASK_REQUIRED');
   const resourceWorkingDir = getApprovedGhostHostUi(ghost)?.capabilities?.includes('context') ? workingDir : undefined;
-  await openPluginTaskTab(sessionId, instanceId, { resourceViewId: viewId, resourceInput: input, resourceWorkingDir });
+  const opened = await openPluginTaskTab(sessionId, instanceId, { resourceViewId: viewId, resourceInput: input, resourceWorkingDir });
+  if (!opened) throw new Error('MCP_APP_HOST_NOT_READY');
 }
