@@ -160,14 +160,14 @@ describe('plugin entries in the message More menu', () => {
 });
 
 describe('message read-aloud', () => {
-  const identity = { sessionId: 'companion-task', messageId: 'reply' };
+  const identity = { sessionId: 'companion-task', messageId: 'reply', text: 'Saved reply' };
   const capability = (patch: Partial<MessageReadAloud> = {}): MessageReadAloud => ({
     sessionId: identity.sessionId, available: true, disabled: false,
     messageId: null, phase: 'idle', canRead: () => true, toggle: vi.fn(), ...patch,
   });
   const bar = (value: MessageReadAloud | null, companion = true, eligible = true, compact = false) => (
     <MessageReadAloudContext.Provider value={value}>
-      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="Saved reply" align="left" hovered={false}
+      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText={'Saved reply\n{"goal_status":"complete","reason":"ok"}'} align="left" hovered={false}
         simplifiedBotConversation={companion}
         compact={compact}
         readAloudMessage={eligible ? identity : undefined} />

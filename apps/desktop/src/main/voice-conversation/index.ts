@@ -1,3 +1,4 @@
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost';
 import { getDbClient } from '../localDb/client/current.js';
@@ -251,7 +252,8 @@ export function registerVoiceConversationIpc(deps: {
       const meta = JSON.parse(row.agentMeta);
       if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || meta.parentUuid || meta.ghostReplyPending ||
           meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
-      return richAnswerText(visibleMessageText('assistant', row.content, { preserveWhitespace: true }));
+      const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
+      return richAnswerText(stripGoalVerdictBlock(body));
     },
     assertCompanionBot: async (botId) => {
       const bot = await getBotRemoteResourceSource(botId);

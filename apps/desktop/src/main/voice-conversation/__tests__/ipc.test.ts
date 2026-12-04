@@ -76,6 +76,7 @@ vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
+import { VoiceConversationService } from '../service.js';
 import { getRemoteVoiceCallBridge, getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
@@ -138,14 +139,19 @@ it('opens a usage-only rich reply but excludes failed sampling attempts', async 
     version: 1, seq: 1, op: 'create', id: 'reply', kind: 'text', props: { text: 'A saved answer' },
   }), '```'].join('\n');
   const usage = { turnUsageDetails: { totalTokens: 12 } };
-  const row = { content: rich, agentMeta: JSON.stringify(usage) };
+  const row = { content: rich + '\n{"goal_status":"complete","reason":"ok"}', agentMeta: JSON.stringify(usage) };
   h.queryOne.mockResolvedValueOnce({ ...row, agentMeta: JSON.stringify({ ...usage, failedSamplingAttempt: true }) })
     .mockResolvedValueOnce(row);
   const push = vi.fn();
   await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow();
+  const speak = vi.spyOn(VoiceConversationService.prototype, 'speak').mockRejectedValueOnce(new Error('mock synthesis'));
   try {
     await expect(bridge.handleInvoke('phone', open, push)).resolves.toEqual({ count: 1 });
+    await expect(bridge.handleInvoke('phone', { op: 'read-segment', callId: 'read', index: 0 }, push))
+      .rejects.toThrow('mock synthesis');
+    expect(speak).toHaveBeenCalledWith('remote:phone', 'read', '0', 'A saved answer');
   } finally {
+    speak.mockRestore();
     await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, push);
   }
   expect(outboundFetch).not.toHaveBeenCalled();
