@@ -717,6 +717,24 @@ describe('makerChatStore text delta batching', () => {
     vi.useRealTimers();
   });
 
+  // Unit, #15551: establish the source from the unopened task's persisted rows
+  // and terminal event. A separate task update must keep its completion badge.
+  it.each(['none', 'update', 'large-update', 'file'] as const)('scopes a group task completion with task-only output=%s', extra => {
+    const clientId = 'group-cindy:execution-1:1';
+    emitDbMessageCreated({ clientId, role: 'user', content: 'Question', createdAt: '2026-10-01T00:00:01Z' });
+    if (extra === 'file') emitDbMessageCreated({ clientId: 'write', role: 'tool_use', toolUseId: 'write-file',
+      content: JSON.stringify({ toolName: 'Write', toolInput: { file_path: '/work/report.txt', content: 'Report' } }),
+      createdAt: '2026-10-01T00:00:02Z' });
+    if (extra === 'update' || extra === 'large-update') emitDbMessageCreated({ clientId: 'report', role: 'assistant',
+      content: extra === 'large-update' ? 'x'.repeat(150_000) : 'Private report',
+      createdAt: '2026-10-01T00:00:02Z' });
+    emitDbMessageCreated({ clientId: 'result', role: 'assistant', content: 'Answer',
+      createdAt: '2026-10-01T00:00:03Z', agentMeta: { replyToClientId: clientId, turnCompleted: true } });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'done', source: 'codex',
+      agentMeta: { replyToClientId: clientId }, data: {} } });
+    expect(makerChatStore.getLastGroupTaskReply(SESSION_ID)).toEqual(extra === 'none' ? { clientId, content: 'Answer', answerId: 'result' } : undefined);
+  });
+
   // #11113 / unit: terminal events can arrive without a running render or text.
   // Exercise sendMessage + the actual event subscription. Old coverage only checked
   // arrival order: a prior turn's late terminal after the new send must not settle it.

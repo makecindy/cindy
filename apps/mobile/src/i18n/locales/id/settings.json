@@ -206,7 +206,8 @@
     "currentLabel": "Versi saat ini",
     "pairedDesktopLabel": "Versi desktop pasangannya",
     "tryBetaHint": "Ingin mencoba versi pratinjau? Lihat di situs resmi ›",
-    "tryBetaHintAccessibility": "Buka halaman unduhan resmi di browser untuk versi pratinjau"
+    "tryBetaHintAccessibility": "Buka halaman unduhan resmi di browser untuk versi pratinjau",
+    "releaseNotesAction": "Catatan Rilis"
   },
   "betaChannel": {
     "title": "Saluran Beta",

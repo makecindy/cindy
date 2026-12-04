@@ -1115,4 +1115,247 @@ describe('installQuitHandler', () => {
       snapshot.restore();
     }
   });
+
+  // 回归依据：全网定时任务前置检查钩子 (cindy-schedule-hook) 按 pre-run-hook.ts 协议以
+  // exit 2 正常跳过本轮时，Electron child-process-gone 在 Windows 上报 reason='crashed'
+  // exitCode=2，在 macOS/Linux 上报 reason='abnormal-exit' exitCode=512 (waitpid 2<<8)。
+  // 覆盖缺口：此前 lifecycle.test.ts 未覆盖 child-process-gone 分支，导致正常跳过被记为 ERROR。
+  // 最小失败输入：installQuitHandler() 注册的 child-process-gone 收到 cindy-schedule-hook 的跳过事件。
+  // tier: unit（经真实 installQuitHandler 入口驱动，无真实子进程）。
+  describe('child-process-gone: cindy-schedule-hook protocol skip downgrade', () => {
+    async function emitChildProcessGone(
+      platformValue: NodeJS.Platform,
+      details: {
+        type: string;
+        reason: string;
+        exitCode: number;
+        name?: string;
+        serviceName?: string;
+      },
+    ) {
+      const snapshot = snapshotProcessListeners([
+        'SIGINT',
+        'SIGTERM',
+        'exit',
+        'uncaughtException',
+        'unhandledRejection',
+      ]);
+      const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
+      const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      mocks.logger.info.mockClear();
+      mocks.logger.warn.mockClear();
+      mocks.logger.error.mockClear();
+      try {
+        const lifecycle = await freshLifecycle();
+        if (platformValue === 'win32') {
+          lifecycle.prepareShutdownWatchdogScript({ platform: 'win32', tmpDir: watchdogTmpDir });
+        }
+        Object.defineProperty(process, 'platform', { ...platformDesc, value: platformValue });
+        lifecycle.installQuitHandler();
+
+        const { app } = await import('electron');
+        const [, onChildProcessGone] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<
+            [string, (event: unknown, d: typeof details) => void]
+          >
+        ).find(([event]) => event === 'child-process-gone')!;
+        onChildProcessGone({}, details);
+      } finally {
+        Object.defineProperty(process, 'platform', platformDesc);
+        for (const listener of process.listeners('SIGBREAK')) {
+          if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
+        }
+        snapshot.restore();
+      }
+    }
+
+    it.each([
+      {
+        label: 'win32 crashed exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 abnormal-exit exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin abnormal-exit exitCode=512 (waitpid 2<<8)',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'linux abnormal-exit exitCode=512 (waitpid 2<<8)',
+        platform: 'linux' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+    ])('downgrades $label to info without logging error', async ({ platform, details }) => {
+      await emitChildProcessGone(platform, details);
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(mocks.logger.info).toHaveBeenCalledWith(
+        `child-process-gone: type=${details.type} reason=${details.reason} ` +
+          `exitCode=${details.exitCode} name=${details.name} serviceName=${details.serviceName} ` +
+          '(expected pre-run hook skip)',
+      );
+    });
+
+    it.each([
+      {
+        label: 'win32 schedule-hook exitCode=1',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 1,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook negative exitCode=-1',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: -1,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook exitCode=512 is a real failure on Windows',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook oom even with exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'oom',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook launch-failed even with exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'launch-failed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin schedule-hook abnormal-exit exitCode=256 (exit 1)',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 256,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin schedule-hook crashed signal exitCode=2 must not be swallowed',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin schedule-hook oom even with exitCode=512',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'oom',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 other utility cindy-ghost-node:* exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-ghost-node:plugin-a',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin other utility cindy-ghost-node:* exitCode=512',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 512,
+          name: 'cindy-ghost-node:plugin-a',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 non-Utility process with same name exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'GPU',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+        },
+      },
+    ])('still logs error for $label', async ({ platform, details }) => {
+      await emitChildProcessGone(platform, details);
+      expect(mocks.logger.error).toHaveBeenCalledOnce();
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `child-process-gone: type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`,
+        ),
+      );
+      expect(mocks.logger.info).not.toHaveBeenCalledWith(
+        expect.stringContaining('child-process-gone:'),
+      );
+    });
+  });
 });
