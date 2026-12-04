@@ -1,5 +1,11 @@
 import type Database from 'better-sqlite3';
 
+/**
+ * 0173 — custom_mcp_servers.stdio：本地 stdio MCP 的加密命令/参数/环境。
+ *
+ * 早期试用过 stdio 的存量库已经有这一列，直接 ALTER 会报 duplicate column；
+ * 这里按 PRAGMA 守卫，表不存在（legacy 库）或列已存在时保持 no-op。
+ */
 function run(db: Database.Database): void {
   const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'custom_mcp_servers'").get();
   if (!table) return;

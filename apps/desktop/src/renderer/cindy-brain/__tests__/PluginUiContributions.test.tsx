@@ -5,7 +5,7 @@ import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
-import { type InstalledGhost } from '../../../shared/ghost';
+import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
 import type { PluginUiStateChange } from '../../../shared/pluginUi';
 import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
@@ -552,24 +552,27 @@ it('exposes header controls through the existing actions and removes the empty h
   }
 });
 
+const sidebarGhost: InstalledGhost = { enabled: true, dir: '/fixture',
+  approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
+    kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
+      ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} }, host: {
+        views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'global' }],
+        contributions: [{ id: 'summary', title: 'Summary', position: 'sidebar.section', view: 'view' }],
+      },
+    } } };
+
 // Unit, sidebar lifecycle: no page before expansion; close/revoke releases the View.
 // Existing popover tests cannot cover a persistent sidebar section. Empty directory
 // must keep the original aside with no native IPC. Frame protocol is tested separately.
 it('keeps the sidebar view through collapse and releases it immediately on revocation', async () => {
+  setDataOwnerGeneration('sidebar-owner');
   const Sections = () => {
     const entries = readPluginUiEntries('sidebar.section');
     return <aside><span>Original sidebar</span>{entries.length > 0 && <PluginUiSidebarSections entries={entries} sessionId={null} />}</aside>;
   };
   const view = render(<PluginUiProvider><Sections /></PluginUiProvider>);
   expect(screen.getByText('Original sidebar')).toBeTruthy(); expect(invoke).not.toHaveBeenCalled();
-  const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
-    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
-      kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
-        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} }, host: {
-          views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'global' }],
-          contributions: [{ id: 'summary', title: 'Summary', position: 'sidebar.section', view: 'view' }],
-        },
-      } } };
+  const ghost = sidebarGhost;
   installed.ghosts = [ghost];
   view.rerender(<PluginUiProvider><Sections /></PluginUiProvider>);
   expect(page.mounted).not.toHaveBeenCalled();
@@ -591,6 +594,73 @@ it('keeps the sidebar view through collapse and releases it immediately on revoc
   view.rerender(<PluginUiProvider><Sections /></PluginUiProvider>);
   expect(screen.queryByRole('button', { name: 'Summary · Planner' })).toBeNull();
   expect(page.released).toHaveBeenCalledTimes(2); expect(screen.getByText('Original sidebar')).toBeTruthy();
+});
+
+// #15475, unit: a fresh sidebar must restore only the instance and contribution
+// the user expanded. The animation test above never remounts an expanded section.
+it('restores each sidebar section on remount and waits for visibility to load its page', async () => {
+  let visibility!: IntersectionObserverCallback;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) { visibility = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+
+  const contribution = getApprovedGhostHostUi(sidebarGhost)!.contributions![0]!;
+  const entries = [
+    { ghost: sidebarGhost, instanceId: 'planner', contribution },
+    { ghost: sidebarGhost, instanceId: 'planner', contribution: { ...contribution, id: 'details', title: 'Details' } },
+    { ghost: { ...sidebarGhost, manifest: { ...sidebarGhost.manifest, name: 'Second' } }, instanceId: 'planner-copy', contribution },
+  ];
+  const mount = () => render(<aside><PluginUiSidebarSections entries={entries} sessionId={null} /></aside>);
+  const showSidebar = () => act(() => {
+    const target = screen.getByRole('complementary');
+    const bounds = target.getBoundingClientRect();
+    visibility([{ target, boundingClientRect: bounds, intersectionRect: bounds, rootBounds: null,
+      intersectionRatio: 1, isIntersecting: true, time: performance.now() }], {} as IntersectionObserver);
+  });
+  const summary = () => screen.getByRole('button', { name: 'Summary · Planner' });
+  const legacyKey = 'sidebar.pluginSection.expanded:planner:summary';
+  localStorage.setItem(legacyKey, 'true');
+  setDataOwnerGeneration('owner-a');
+  const first = mount();
+  showSidebar();
+  expect(summary().getAttribute('aria-expanded')).toBe('false');
+  expect(page.mounted).not.toHaveBeenCalled();
+  fireEvent.click(summary());
+  await screen.findByText('Local page');
+  act(() => setDataOwnerGeneration(null));
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByText('Local page')).toBeNull();
+
+  act(() => setDataOwnerGeneration('owner-b'));
+  showSidebar();
+  expect(summary().getAttribute('aria-expanded')).toBe('false');
+  expect(page.mounted).toHaveBeenCalledTimes(1);
+  fireEvent.click(summary());
+  await screen.findByText('Local page');
+  fireEvent.click(summary());
+  act(() => setDataOwnerGeneration('owner-a'));
+  expect(summary().getAttribute('aria-expanded')).toBe('true');
+  expect(screen.queryByText('Local page')).toBeNull();
+  first.unmount();
+
+  const second = mount();
+  expect(summary().getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Details · Planner' }).getAttribute('aria-expanded')).toBe('false');
+  expect(screen.getByRole('button', { name: 'Summary · Second' }).getAttribute('aria-expanded')).toBe('false');
+  expect(page.mounted).toHaveBeenCalledTimes(2);
+  showSidebar();
+  await screen.findByText('Local page');
+  fireEvent.click(summary());
+  second.unmount();
+
+  mount();
+  showSidebar();
+  expect(summary().getAttribute('aria-expanded')).toBe('false');
+  expect(page.mounted).toHaveBeenCalledTimes(3);
+  localStorage.removeItem(legacyKey);
 });
 
 // Unit: titlebar actions use the original native action IPC and disappear on revoke.

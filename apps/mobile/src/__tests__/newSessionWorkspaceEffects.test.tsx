@@ -365,7 +365,13 @@ describe('new task page reads the host project catalog', () => {
     invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
     initial: { availability?: boolean | null; deviceId?: string } = {},
   ) {
-    let catalog = { rows: [] as RegisteredProjectRow[], settled: false, refresh: () => {} };
+    let catalog = {
+      rows: [] as RegisteredProjectRow[],
+      allRows: [] as Array<{ path: string; lastUsedAt: string; exists?: boolean }>,
+      authoritative: false,
+      settled: false,
+      refresh: () => {},
+    };
     let refreshCatalog = () => {};
     let availability = initial.availability ?? null;
     let deviceId = initial.deviceId ?? 'a';
@@ -378,6 +384,8 @@ describe('new task page reads the host project catalog', () => {
     await act(async () => { root!.render(createElement(Harness)); });
     return {
       get rows() { return catalog.rows; },
+      get allRows() { return catalog.allRows; },
+      get authoritative() { return catalog.authoritative; },
       get settled() { return catalog.settled; },
       async refresh() {
         await act(async () => { refreshCatalog(); });
@@ -414,6 +422,30 @@ describe('new task page reads the host project catalog', () => {
     const page = await mountRegisteredProjects(invoke);
 
     expect(page.rows).toEqual([{ path: '/projects/here', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
+  it('marks malformed catalog replies non-authoritative instead of retaining stale host rows', async () => {
+    // 先成功读到权威目录,后续刷新收到含非法行的响应时,不能保留旧的 allRows/authoritative
+    // 与新解析的 rows 混拼(Codex inline 4782208419)。
+    const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValueOnce([
+        { path: '/projects/old', lastUsedAt: '2026-09-01T00:00:00Z', exists: true },
+      ])
+      .mockResolvedValueOnce([
+        { path: '/projects/next', lastUsedAt: '2026-09-02T00:00:00Z', exists: true },
+        { path: '', lastUsedAt: '2026-09-02T00:00:00Z' },
+      ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(page.authoritative).toBe(true);
+    expect(page.allRows).toEqual([{ path: '/projects/old', lastUsedAt: '2026-09-01T00:00:00Z', exists: true }]);
+
+    await page.refresh();
+
+    expect(page.settled).toBe(true);
+    expect(page.authoritative).toBe(false);
+    expect(page.allRows).toEqual([]);
+    expect(page.rows).toEqual([{ path: '/projects/next', lastUsedAt: '2026-09-02T00:00:00Z' }]);
   });
 
   it('leaves the session-derived projects in place when the host cannot answer', async () => {

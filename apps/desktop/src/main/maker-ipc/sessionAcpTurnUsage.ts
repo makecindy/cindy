@@ -3,9 +3,10 @@
 // when called.
 import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
-import { recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution.js';
+import { recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
+import { recordSubscriptionCapacityTurn } from '../usage/subscriptionCapacityRuntime.js';
 import { rebroadcastTodaySpend, recordModelTurnUsage } from '../usageBroadcaster.js';
 import { bindTurnUsagePorts } from './turnUsagePorts.js';
 import { recordSessionAcpTurnUsage as recordUsage } from './sessionAcpTurnUsageCore.js';
@@ -14,6 +15,7 @@ bindTurnUsagePorts({
   recordModelTurnUsage: (...args) => recordModelTurnUsage(...args),
   rebroadcastTodaySpend: (...args) => rebroadcastTodaySpend(...args),
   recordTurnUsageOnMessage: (...args) => recordTurnUsageOnMessage(...args),
+  recordSubscriptionCapacityTurn: (...args) => recordSubscriptionCapacityTurn(...args),
 });
 
 export function recordSessionAcpTurnUsage(

@@ -120,7 +120,7 @@ export interface RegisterSkillhubIpcOptions {
    * owner is still being restored.
    */
   prepareSharedSkills?: () => Promise<void>;
-  getAllowedProjectRoots: () => Promise<readonly string[]>;
+  getAllowedProjectRoots: (requestedAliases?: Map<string, string>) => Promise<readonly string[]>;
   marketService?: SkillhubMarketService;
   publishService?: SkillPublishService;
 }
@@ -144,18 +144,29 @@ async function validateRequestedProjects(
   const projects = requestedProjects ?? [];
   if (projects.length === 0) return [];
 
+  const aliases = new Map<string, string>();
+  for (const project of projects) {
+    const key = projectRootKey(project.projectRoot);
+    if (key) aliases.set(key, '');
+  }
   const allowedKeys = new Set(
-    (await getAllowedProjectRoots())
+    (await getAllowedProjectRoots(aliases))
       .map(projectRootKey)
       .filter((key): key is string => key !== null),
   );
   const validated: import('./scanner').ProjectInput[] = [];
   for (const project of projects) {
     const key = projectRootKey(project.projectRoot);
-    if (!key || !allowedKeys.has(key)) {
+    if (key && allowedKeys.has(key)) {
+      validated.push(project);
+      continue;
+    }
+    const owned = key && aliases.get(key);
+    const ownedKey = projectRootKey(owned);
+    if (!owned || !ownedKey || !allowedKeys.has(ownedKey)) {
       throw new Error('projectRoot is not owned by an active local project session');
     }
-    validated.push(project);
+    if (!aliases.has(ownedKey)) validated.push({ ...project, projectRoot: owned });
   }
   return validated;
 }

@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "啟百煉用量頁",
+      "title": "百煉帳戶餘量",
+      "connect": "連百煉",
+      "disconnect": "斷百煉之連",
+      "cliMissing": "請先裝百煉官方命令列（bl），乃可連。",
+      "note": "示所登入百煉之餘量，不驗模型密鑰之所歸。閉應用則須再授權。",
+      "error": {
+        "no-credentials": "請先連百煉帳戶，乃可觀其餘量。",
+        "auth": "百煉官方命令列授權未成，請再連帳戶。",
+        "rate-limited": "百煉限餘量之詢頻，請稍後再試。",
+        "network": "Cindy 不得連百煉餘量之服務，請察網絡。",
+        "server": "百煉暫不能回餘量，請稍後再試。",
+        "invalid-response": "百煉命令列所回餘量，Cindy 不得讀。",
+        "throttled": "百煉餘量方詢，請稍後再試。",
+        "unknown": "Cindy 不得讀百煉帳戶餘量，請再試。",
+        "updating": "百煉之連已變，請刷新以讀餘量。"
+      }
+    },
     "kimi": {
       "refresh": "重察限額",
       "usage": "察 Kimi Code 耗用",
@@ -1137,6 +1156,19 @@
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
   },
+  "deviceTerminal": {
+    "title": "終端",
+    "openFailed": "終端未能開啟",
+    "ended": "SSH 連線已終",
+    "disconnected": "連線已斷（退出碼 {{code}}）",
+    "reconnect": "重連",
+    "retry": "再試",
+    "errors": {
+      "SSH_NOT_READY": "此裝置之 SSH 尚未就緒",
+      "SSH_NOT_FOUND": "本機未見 ssh 指令",
+      "SPAWN_FAILED": "終端未能啟動"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "鎖屏操控",
     "windowsready": "已為此番執行之 Cindy 啟用。重啟 Cindy 後，須再由管理員授權。",
@@ -1728,7 +1760,19 @@
       "deviceSub": "君之他機",
       "full": "滿額",
       "notStarted": "尚未啟計",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "週滿額約估",
+      "monthlyCapacity": "月滿額約估",
+      "windowCapacity": "期滿額約估",
+      "capacitySub": "餘 {{remaining}} · 約 {{tokens}} token",
+      "capacityTokensOnly": "約 {{tokens}} token",
+      "capacityLeftOnly": "餘 {{remaining}}",
+      "capacityLocalOnly": "本機參估",
+      "capacityDetail": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%）推算，他機耗用不計入校準。",
+      "capacityDetailCache": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）推算，他機耗用不計入校準。",
+      "capacityWarmingProgress": "已採 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待續用以校準",
+      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新開差事",
@@ -1855,7 +1899,13 @@
       "needsInput_other": "{{n}} 件差事待君定奪",
       "unreadCount_other": "{{n}} 件未閱",
       "moreRunning": "+{{n}} 件方行",
-      "runningCount_other": "{{n}} 件方行"
+      "runningCount_other": "{{n}} 件方行",
+      "listPlans": "方案體量",
+      "plansNote": "依公開 API 參價與本機所觀限額之變於本地推算，實得 token 數隨模型與快取比例而異。"
+    },
+    "plans": {
+      "meta": "餘 {{remaining}} · 約 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "餘 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -5864,10 +5914,16 @@
     "composer": {
       "title": "書訊",
       "sendShortcut": {
-        "label": "以 {{shortcut}} 遣之",
+        "label": "遣訊捷鍵",
         "hint": "Enter 則遣，Shift+Enter 則換行。",
-        "ariaLabel": "以 {{shortcut}} 遣訊",
-        "hintModifierEnter": "{{shortcut}} 則遣，Enter 則換行。"
+        "hintSmart": "單行 Enter 則遣；多行 {{shortcut}} 則遣，Enter 則換行。",
+        "ariaLabel": "遣訊捷鍵",
+        "hintModifierEnter": "{{shortcut}} 則遣，Enter 則換行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "靈變",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "行中遣訊之法",
@@ -10288,6 +10344,42 @@
         "projectLoading": "方讀案之開關…",
         "projectReadFailed": "案之開關讀取未成，請再試。"
       },
+      "reviews": {
+        "tab": "評",
+        "edit": "改評",
+        "noText": "暫無文評",
+        "moderationPending": "待審 · 惟己可見",
+        "moderationRejected": "審而未准 · 惟己可見",
+        "noPublicReviews": "尚無公開評語",
+        "title": "星評",
+        "view": "閱評",
+        "mine": "吾評",
+        "all": "眾評",
+        "reviewPlugin": "評 {{name}}",
+        "rating": "星數",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "評語（可略）",
+        "submit": "呈評",
+        "update": "更評",
+        "cancel": "取消",
+        "action": "評",
+        "distribution": "評分分布",
+        "open": "評法器",
+        "collapse": "收評",
+        "choosePlugin": "擇所評法器",
+        "loading": "正讀評…",
+        "loadFailed": "未能讀取或存評。",
+        "notInstalled": "裝此法器即可評。",
+        "more": "再載",
+        "count": "{{count}} 人評",
+        "score": "{{value}} · {{count}} 人評",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名使用者",
+        "noReviews": "尚無評價",
+        "publicName": "將署 {{name}} 公之",
+        "signIn": "登入即可評此法器。"
+      },
       "usage": {
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
         "downloadsValue": "取下 {{value}}",
@@ -11532,7 +11624,9 @@
     "paceTrendFast": "依今均速，偏快（約略之勢）",
     "paceTrendNormal": "依今均速，如常（約略之勢）",
     "paceTrendSlow": "依今均速，偏慢（約略之勢）",
-    "includedLabel": "內含 {{name}}"
+    "includedLabel": "內含 {{name}}",
+    "capacityLine": "尚餘 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
+    "capacityLineNoTokens": "尚餘 {{remaining}} / 滿額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -17348,6 +17442,9 @@
       "usageLimitAutoContinueTitle": "耗用上限重置之時，若君尚未處置，此差事將自續",
       "usageLimitAutoContinueCancel": "罷",
       "usageLimitAutoContinueCancelTitle": "罷其自續；謬誤與再試仍留",
+      "networkRecoveryAutoContinue": "待網路復通後自續",
+      "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
+      "networkRecoveryAutoContinueTitle": "網路復通之時，若君尚未處置，此差事將自續",
       "usageLimitReached": "模型名籍，耗用已達上限",
       "usageLimitReachedWithReset": "模型名籍，耗用已達上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoReset": "模型名籍，耗用已達上限。請俟上限重置，或易他模型，再試。",
@@ -17471,6 +17568,10 @@
       "later": "暫不續",
       "continueFailed_one": "有 {{count}} 件差事未能續，可開差事再試。",
       "continueFailed_other": "有 {{count}} 件差事未能續，可開差事再試。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自續前番中斷之差事 {{count}} 件",
+      "waitingNetworkToast": "查得前番中斷之差事 {{count}} 件，將於網路復通後自續"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "模型清單暫未能核實。已保留所選模型，可刷新清單後重試。",
@@ -17903,6 +18004,7 @@
         "labelFailed": "重連未成",
         "labelNeutral": "重連",
         "labelUsageReset": "耗用已復，已自續",
+        "labelNetworkRecovered": "網路已復，已自續",
         "detail": {
           "reason": "中斷之由",
           "attempt": "此番再試 {{attempt}}/{{total}}",
@@ -18073,6 +18175,18 @@
       "orcaFromWorker": "Worker 之訊",
       "orcaFromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之訊",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所報凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事畢，自動回報",
+        "autoFailed": "Worker 中輟 · 自動回報",
+        "openWorker": "於協同欄觀之",
+        "openTask": "啟此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 來",
       "deviceSentMobileNamed": "自手機「{{name}}」所遣",
       "deviceSentMobile": "自手機所遣",
@@ -19324,6 +19438,10 @@
         "rename": "案易名",
         "pin": "置頂此案",
         "unpin": "解置頂此案",
+        "hideProject": "隱專案",
+        "hideProjectTitle": "自專案錄隱「{{name}}」乎？",
+        "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。",
+        "hideProjectFailed": "專案未能隱。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
         "removeFromSidebarConfirmDescription": "未歸檔之差事凡 {{count}}，仍可於「對話」續辦。",
@@ -19401,7 +19519,7 @@
             "body": "當親為者皆已理畢，出戶行行，沐日之光。"
           },
           "moon": {
-            "title": "可安寢矣",
+            "title": "且享片時清靜",
             "body": "暫無待君之務，新果既至，復見於此。"
           },
           "sprout": {
@@ -22483,7 +22601,8 @@
       "complete": "已畢",
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候網路復通"
     },
     "turns": "{{used}} 輪",
     "turnsWithMax": "{{used}} / {{max}} 輪",
@@ -22510,6 +22629,7 @@
     "capacityRetryAt": "{{time}} 再試",
     "usageResumeNotice": "耗用已復，續推目標",
     "capacityRetryNotice": "模型服務繁忙，方再試目標",
+    "networkResumeNotice": "網路已復，續推目標",
     "complete": {
       "record": "目標已達 · {{turns}} 輪 · 歷時 {{duration}}"
     },
@@ -25156,7 +25276,19 @@
     "quotaUpdating": "餘量待新",
     "quotaResetSoon": "將重置",
     "quotaAverageHint": "週限額 · 諸帳號等權均值",
-    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。"
+    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。",
+    "capacity": {
+      "weeklyLabel": "週滿額參估",
+      "monthlyLabel": "月滿額參估",
+      "readyFull": "{{full}}（尚餘 {{remaining}} · 約 {{tokens}} token）",
+      "readyTokens": "{{full}}（約 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚餘 {{remaining}}）",
+      "warmingProgress": "採錄中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "採錄中，續用乃估",
+      "provenance": "據本機 {{samples}} 次限額之變（累 {{delta}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "provenanceCache": "據本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "warmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其參估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此輪已畢，終答如下：",

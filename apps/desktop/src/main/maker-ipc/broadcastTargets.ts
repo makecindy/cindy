@@ -25,7 +25,7 @@ export function shouldReceiveMakerBroadcast(
 ): win is BrowserWindow {
   if (!win || win.isDestroyed()) return false;
   const wc = win.webContents;
-  if (!wc || wc.isDestroyed()) return false;
+  if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return false;
   const checkAppContent = deps.isAppContentWindow ?? isAppContentWindow;
   if (!checkAppContent(win)) return false;
   const checkPrewarmedSecondary = deps.isPrewarmedSecondaryWindow ?? isPrewarmedSecondaryWindow;

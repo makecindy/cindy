@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "4797b010-1812-4d0b-a1a0-d03d60814d54",
+  "id": "64a89a09-ace4-4716-8a7c-3f340070b245",
   "prevId": "71880613-2645-4d87-8967-0b74a3dfcc22",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -5646,6 +5639,21 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "network_first_failed_at": {
+          "name": "network_first_failed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "network_online_attempts": {
+          "name": "network_online_attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         },
         "last_reason": {
           "name": "last_reason",
