@@ -99,6 +99,7 @@ export interface PluginEngineView {
   harnessId: string;
   /** Localized by the main process. */
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   /** The providing plugin's icon as a data URL; absent = the generic engine mark. */
   iconDataUrl?: string;
@@ -157,6 +158,14 @@ export interface PluginEngineView {
    * and this names the engine it runs. Absent for the engine itself.
    */
   accountProviderOf?: string;
+  /**
+   * Present when this plugin harness can consume Cindy's host model providers and account pools
+   * through a single-session loopback proxy instead of managing its own sign-in.
+   */
+  hostModelRouting?: {
+    protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
+    providers?: string[];
+  };
 }
 
 /** One change to an engine's settings; only the fields present are changed. */
@@ -209,6 +218,17 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       ? view.permissionModes.filter((mode): mode is PluginEnginePermissionMode =>
         !!mode && typeof mode === 'object' && isPluginEnginePermissionModeId(mode.id) && typeof mode.displayName === 'string')
       : [];
+    const rawRouting = view.hostModelRouting;
+    const validProtocols = Array.isArray(rawRouting?.protocols)
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      : [];
+    const validProviders = Array.isArray(rawRouting?.providers)
+      ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
+      : undefined;
+    const hostModelRouting = validProtocols.length > 0
+      ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
+      : undefined;
     const offered: PluginEngineView = {
       ...(view as PluginEngineView),
       models,
@@ -220,7 +240,9 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
         enabled: remoteUse.enabled === true,
         ...(typeof remoteUse.shareSupported === 'boolean' ? { shareSupported: remoteUse.shareSupported } : {}),
       },
+      ...(hostModelRouting ? { hostModelRouting } : {}),
     };
+    if (!hostModelRouting) delete offered.hostModelRouting;
     // The owner's picker and settings choices stay on the owner's computer: an engine that is
     // offered here is listed for this computer's tasks whether or not its owner hid it there.
     delete offered.hidden;
@@ -242,16 +264,53 @@ export function pluginEngineSettingsPath(key: string): string {
   return `/settings?${params.toString()}`;
 }
 
+// eslint-disable-next-line no-control-regex
+const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
+
 export function pluginEngineProviderId(key: string): string {
   return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}`;
 }
 
-/** `acp-plugin:<ghostId>:<harnessId>` → `<ghostId>:<harnessId>`, else null. */
+/** `(<ghostId>:<harnessId>, <hostProviderId>)` → `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>`. */
+export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: string): string {
+  return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}@${hostProviderId}`;
+}
+
+/**
+ * `acp-plugin:<ghostId>:<harnessId>` (or `…~<suffix>` or `…@<hostProviderId>`) →
+ * `<ghostId>:<harnessId>` (or `…~<suffix>` for taken-out account providers), else null.
+ */
 export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
-  const key = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const separator = key.lastIndexOf(':');
-  return separator > 0 && separator < key.length - 1 ? key : null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
+  const separator = raw.lastIndexOf(':');
+  if (separator <= 0 || separator >= raw.length - 1) return null;
+  return raw;
+}
+
+/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
+export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at <= 0) return null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
 }
 
 export function isPluginEngineKind(kind: unknown): kind is typeof PLUGIN_ENGINE_AGENT_KIND {

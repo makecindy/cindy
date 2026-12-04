@@ -33,19 +33,15 @@ describe('mobile session list drawer', () => {
 
   it('drives all motion through the shared motion tokens (no hardcoded durations)', () => {
     const text = source();
-    // 动效全走 motionDuration/motionEasing 档位(review #1328):入场 enter+out、
-    // 退场 exit+in、回弹 fast+move、spinner 走 spinnerCycle 语义例外档。
-    expect(text).toContain('duration: motionDuration.enter');
+    // 动效全走共享 motion token（临界阻尼弹簧 mobileDrawerSpring + 退场 exit/in 档位，禁止硬编码时长）。
+    expect(text).toContain('mobileDrawerSpring');
     expect(text).toContain('const remainingDuration = motionDuration.exit * effective;');
     expect(text).toContain('duration: remainingDuration');
-    expect(text).toContain('duration: motionDuration.fast');
-    expect(text).toContain('Easing.bezier(...motionEasing.out)');
     expect(text).toContain('Easing.bezier(...motionEasing.in)');
-    expect(text).toContain('Easing.bezier(...motionEasing.move)');
     expect(text).not.toMatch(/duration:\s*\d/);
   });
 
-  it('closes on Android hardware back and folds drag offset into the timing animation', () => {
+  it('closes on Android hardware back and folds drag offset into the spring animation', () => {
     const text = source();
     expect(text).toContain("BackHandler.addEventListener('hardwareBackPress', () => {");
     // 多处除以 panelWidth,宽度必须有正下限(除零保险,不寄托在调用方身上)。
@@ -53,9 +49,9 @@ describe('mobile session list drawer', () => {
     // 手势位移并回 progress:关闭动画从当前视觉位置继续,不跳帧。
     expect(text).toContain('progress.value + dragX.value / panelWidth');
     // A cancelled left swipe must animate the merged visual position back to
-    // the fully open state, even if a render/layout update interrupts dragX.
+    // the fully open state with release velocity, even if a render/layout update interrupts dragX.
     expect(text).toContain('const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));');
-    expect(text).toContain('progress.value = withTiming(1, {');
+    expect(text).toContain('progress.value = withSpring(1, { ...mobileDrawerSpring, velocity: velocityX / panelWidth });');
     // 拖拽关闭只认「向左」意图:右拖 16pt 判失败,纵向 16pt 先到滚动优先(review #1328)。
     expect(text).toContain('.activeOffsetX(-16)');
     expect(text).toContain('.failOffsetX(16)');

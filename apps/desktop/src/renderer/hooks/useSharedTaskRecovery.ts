@@ -49,11 +49,13 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
     return () => abort.abort();
   }, [input.active, input.sessionId, key, episode, request, reason, stage, confirm, t]);
   const askAgain = useCallback(() => setManual(value => ({ episode, nonce: value.nonce + 1 })), [episode]);
+  const openModelPicker = () => setPicker(value => ({ sessionId: input.sessionId, nonce: value.nonce + 1 }));
   const consumeModelPickerRequest = useCallback((nonce: number) => {
     setConsumed({ sessionId: input.sessionId, nonce });
   }, [input.sessionId]);
   return { modelPickerRequest: picker.sessionId === input.sessionId
       && !(consumed.sessionId === input.sessionId && consumed.nonce === picker.nonce) ? picker.nonce : 0,
+    openModelPicker,
     consumeModelPickerRequest,
     askAgain: reason && input.active ? askAgain : undefined };
 }

@@ -19,6 +19,20 @@ import {
 import { SettingsTextInput } from './SettingsTextInput';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
+export function sourceRowClassName(off: boolean | undefined, unavailable: boolean) {
+  if (off) return '[&>span:nth-child(-n+2)]:opacity-60';
+  if (unavailable) return '[&>span:first-child]:opacity-60 [&>span:nth-child(2)>span:first-child>span:first-child]:opacity-60';
+}
+
+export function sourceRowHint(hint: ReactNode, reason: string | false | null | undefined) {
+  if (!reason) return hint;
+  return (
+    <span className="whitespace-normal [overflow-wrap:anywhere]">
+      {hint}{hint && ' · '}<span className="text-[var(--form-field-hint)]">{reason}</span>
+    </span>
+  );
+}
+
 export type RouteKind = 'model' | 'provider';
 
 /**

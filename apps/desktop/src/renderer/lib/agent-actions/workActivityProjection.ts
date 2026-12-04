@@ -1,6 +1,6 @@
 /** Desktop type adapter for the framework-agnostic shared activity projection. */
 import {
-  projectRecentWorkActivities as projectRecentSharedWorkActivities,
+  projectLiveWorkPreview as projectSharedLiveWorkPreview,
   projectWorkActivities as projectSharedWorkActivities,
   type ExplorationActivity,
   type ExplorationActivityKind,
@@ -21,12 +21,12 @@ export type WorkActivityProjection = SharedWorkActivityProjection<ChatMessage>;
 
 const projectSnapshot = createMessageProjectionCache<ChatMessage, WorkActivityProjection>();
 
-export function projectRecentWorkActivities(
+/** Folded running preview, slow running call included (shared rule). */
+export function projectLiveWorkPreview(
   childItems: readonly ProjectableWorkChild<ChatMessage>[],
   isStreaming: boolean,
-  limit: number,
-): ProjectedWorkActivity[] {
-  return projectRecentSharedWorkActivities(childItems, isStreaming, limit);
+): { activities: ProjectedWorkActivity[]; hasHidden: boolean } {
+  return projectSharedLiveWorkPreview(childItems, isStreaming);
 }
 
 export function projectWorkActivities(

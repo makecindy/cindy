@@ -39,7 +39,7 @@ export type HostSendOutcome = {
   /** CREDENTIAL_SWITCH_BUSY 专用:挡路的本地会话 ids(coordinator 用于事件驱动唤醒 + renderer 展示)。 */
   busySessionIds?: string[];
   /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */
-  startupAdmission?: 'subscription-account-limited';
+  startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable';
   /** Main-only structured replayability verdict from startup bootstrap (never replays uncertain non-idempotent writes). */
   startupReplayScope?: 'full-bootstrap' | 'none';
   /** Main-only reconciled remote agentDeviceId for a failed non-SSH startup (replaces parallel session->device maps). */

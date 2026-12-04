@@ -418,7 +418,7 @@ describe('desktop MCP approval policy', () => {
   it('auto-approves only explicitly reviewed builtin servers', () => {
     for (const serverName of [
       'cindy_android',
-      'cindy_computer',
+      // cindy_computer needs a known action; unnamed calls could be desktop control or trajectory replay.
       // cindy_feishu_bot / cindy_telegram_bot 也在 trusted 表里, 但省略 toolName 时按次审批
       // (都带 call_api; 见下方专项用例)。
       'cindy_slack',
@@ -848,5 +848,48 @@ describe('cross-device actions use the task permission mode', () => {
     expect(helper('sess-9')).toBe('prompt-each-time');
     expect(helper('local::sess-9')).toBe('prompt-each-time');
     expect(helper(undefined)).toBe('prompt-each-time');
+  });
+});
+
+describe('cindy_computer tool authorization', () => {
+  const computer = (name: string, args: Record<string, unknown>, toolName: string | undefined = 'call_tool') =>
+    getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy_computer',
+      ...(toolName ? { toolName } : {}),
+      toolParams: { name, args },
+    });
+
+  it('keeps discovery and ordinary window-scoped calls quiet while reviewing desktop control and replay', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'list_tools' })).toBe('auto-approve');
+    expect(computer('get_window_state', { pid: 1, window_id: 2 })).toBe('auto-approve');
+    expect(computer('click', { pid: 1, window_id: 2, x: 10, y: 20 })).toBe('auto-approve');
+    expect(computer('invoke_menu', { pid: 1, window_id: 2, path: ['File', 'Save'] })).toBe('auto-approve');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'click', args: { x: 1, y: 1 } }] })).toBe('auto-approve');
+    // Codex progressive call without toolName stays auto-approved when envelope is an exact safe window call.
+    expect(computer('get_window_state', { pid: 1, window_id: 2 }, undefined)).toBe('auto-approve');
+
+    // Whole-display foreground desktop control and local trajectory replay require per-call review.
+    const desktopArgs = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'c1', delivery_mode: 'foreground', x: 10, y: 10 };
+    expect(computer('click', desktopArgs)).toBe('prompt-each-time');
+    expect(computer('click', desktopArgs, undefined)).toBe('prompt-each-time');
+    expect(computer('drag', { ...desktopArgs, from_x: 1, from_y: 1, to_x: 2, to_y: 2 })).toBe('prompt-each-time');
+    expect(computer('replay_trajectory', { dir: 'rec' })).toBe('prompt-each-time');
+    expect(computer('replay_trajectory', { dir: 'rec' }, undefined)).toBe('prompt-each-time');
+    // Stringified Claude in-process bridge payload preserves the same boundary.
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_computer',
+        toolName: 'call_tool',
+        toolParams: JSON.stringify({ name: 'click', args: JSON.stringify(desktopArgs) }),
+      }),
+    ).toBe('prompt-each-time');
+
+    // Malformed, nested, or desktop-targeting run_steps and unnamed/missing envelopes fail closed.
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'click', args: desktopArgs }] })).toBe('prompt-each-time');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'replay_trajectory', args: { dir: 'rec' } }] })).toBe('prompt-each-time');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [{ tool: 'run_steps', args: {} }] })).toBe('prompt-each-time');
+    expect(computer('run_steps', { pid: 1, window_id: 2, steps: [] })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer' })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'call_tool', toolParams: {} })).toBe('prompt-each-time');
   });
 });
