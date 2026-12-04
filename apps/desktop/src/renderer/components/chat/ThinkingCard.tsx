@@ -35,7 +35,7 @@ import {
   ACTIVITY_ROW_HOVER_SURFACE_CLASS,
   ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
 } from './activityRowChrome';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Sparkles, ChevronRight, Lock } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -86,7 +86,7 @@ function BodyRail({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function ThinkingCard({
+export const ThinkingCard = memo(function ThinkingCard({
   renderItemKey,
   content,
   isStreaming,
@@ -276,4 +276,4 @@ export function ThinkingCard({
       </div>
     </div>
   );
-}
+});

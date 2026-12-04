@@ -6038,10 +6038,16 @@
     "composer": {
       "title": "Entrada de mensaje",
       "sendShortcut": {
-        "label": "Usar {{shortcut}} para enviar",
+        "label": "Atajo para enviar",
         "hint": "Enter envía. Shift+Enter inserta un salto de línea.",
-        "ariaLabel": "Usar {{shortcut}} para enviar mensajes",
-        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea."
+        "hintSmart": "Enter envía mensajes de una línea. {{shortcut}} envía mensajes de varias líneas; Enter inserta un salto de línea.",
+        "ariaLabel": "Atajo para enviar mensajes",
+        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Inteligente",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envío mientras la tarea se ejecuta",
@@ -17644,6 +17650,9 @@
       "usageLimitAutoContinueTitle": "Si no has realizado ninguna acción cuando se restablezca el límite de uso, esta tarea continuará automáticamente",
       "usageLimitAutoContinueCancel": "Cancelar",
       "usageLimitAutoContinueCancelTitle": "Cancelar la continuación automática. El error y la opción Reintentar seguirán disponibles.",
+      "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
+      "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",
+      "networkRecoveryAutoContinueTitle": "Esta tarea continuará automáticamente cuando se restablezca la conexión, salvo que intervengas antes",
       "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
       "usageLimitReachedWithReset": "La cuenta del modelo alcanzó su límite de uso. Se espera que el uso se restablezca el {{resetAt}}.",
       "usageLimitReachedNoReset": "La cuenta del modelo alcanzó su límite de uso. Espera a que se restablezca el límite o cambia a otro modelo antes de reintentar.",
@@ -17772,6 +17781,10 @@
       "description_many": "{{appName}} se cerró inesperadamente y {{count}} sesiones no terminaron. Las sesiones seleccionadas revisarán la conversación y continuarán desde donde se quedaron.",
       "continueSelected_many": "Reanudar {{count}} sesiones",
       "continueFailed_many": "No se pudieron reanudar {{count}} sesiones. Ábrelas para volver a intentarlo."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "Se continuaron automáticamente {{count}} tarea(s) interrumpida(s)",
+      "waitingNetworkToast": "Se encontraron {{count}} tarea(s) interrumpida(s); continuarán automáticamente al volver la red"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
@@ -18213,6 +18226,7 @@
         "labelFailed": "Error al volver a conectar",
         "labelNeutral": "Reconectar",
         "labelUsageReset": "Uso restablecido; se continuó automáticamente",
+        "labelNetworkRecovered": "Red restablecida; continuado automáticamente",
         "detail": {
           "reason": "Motivo de la interrupción",
           "attempt": "Intento {{attempt}}/{{total}}",
@@ -22890,7 +22904,8 @@
       "complete": "Completado",
       "budgetLimited": "Límite alcanzado",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Servicio de modelo ocupado"
+      "capacityLimited": "Servicio de modelo ocupado",
+      "networkWaiting": "Esperando red"
     },
     "turns": "{{used}} turnos",
     "turnsWithMax": "{{used}} / {{max}} turnos",
@@ -22917,6 +22932,7 @@
     "capacityRetryAt": "Se reintentará a las {{time}}",
     "usageResumeNotice": "Límite de uso restablecido: reanudando el objetivo",
     "capacityRetryNotice": "El servicio de modelo estaba ocupado: reintentando el objetivo",
+    "networkResumeNotice": "Red restablecida — reanudando el objetivo",
     "complete": {
       "record": "Objetivo alcanzado · {{turns}} turnos · {{duration}}"
     },

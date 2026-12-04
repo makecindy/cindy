@@ -5896,10 +5896,16 @@
     "composer": {
       "title": "书讯",
       "sendShortcut": {
-        "label": "以 {{shortcut}} 遣之",
+        "label": "遣讯捷键",
         "hint": "Enter 则遣，Shift+Enter 则换行。",
-        "ariaLabel": "以 {{shortcut}} 遣讯",
-        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。"
+        "hintSmart": "单行 Enter 则遣；多行 {{shortcut}} 则遣，Enter 则换行。",
+        "ariaLabel": "遣讯捷键",
+        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "灵变",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "行中遣讯之法",
@@ -17438,6 +17444,9 @@
       "usageLimitAutoContinueTitle": "耗用上限重置之时，若君尚未处置，此差事将自续",
       "usageLimitAutoContinueCancel": "罢",
       "usageLimitAutoContinueCancelTitle": "罢其自续；谬误与再试仍留",
+      "networkRecoveryAutoContinue": "待网络复通后自续",
+      "networkRecoveryRemoteDeviceAutoContinue": "待设备重连后自续",
+      "networkRecoveryAutoContinueTitle": "网络复通之时，若君尚未处置，此差事将自续",
       "usageLimitReached": "模型名籍，耗用已达上限",
       "usageLimitReachedWithReset": "模型名籍，耗用已达上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoReset": "模型名籍，耗用已达上限。请俟上限重置，或易他模型，再试。",
@@ -17561,6 +17570,10 @@
       "later": "暂不续",
       "continueFailed_one": "有 {{count}} 件差事未能续，可开差事再试。",
       "continueFailed_other": "有 {{count}} 件差事未能续，可开差事再试。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自续前番中断之差事 {{count}} 件",
+      "waitingNetworkToast": "查得前番中断之差事 {{count}} 件，将于网络复通后自续"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "模型清单暂未能核实。已保留所选模型，可刷新清单后重试。",
@@ -17993,6 +18006,7 @@
         "labelFailed": "重连未成",
         "labelNeutral": "重连",
         "labelUsageReset": "耗用已复，已自续",
+        "labelNetworkRecovered": "网络已复，已自续",
         "detail": {
           "reason": "中断之由",
           "attempt": "此番再试 {{attempt}}/{{total}}",
@@ -22573,7 +22587,8 @@
       "complete": "已毕",
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候网络复通"
     },
     "turns": "{{used}} 轮",
     "turnsWithMax": "{{used}} / {{max}} 轮",
@@ -22600,6 +22615,7 @@
     "capacityRetryAt": "{{time}} 再试",
     "usageResumeNotice": "耗用已复，续推目标",
     "capacityRetryNotice": "模型服务繁忙，方再试目标",
+    "networkResumeNotice": "网络已复，续推目标",
     "complete": {
       "record": "目标已达 · {{turns}} 轮 · 历时 {{duration}}"
     },
