@@ -63,6 +63,7 @@
     "./task-snooze-options": "./src/taskSnoozeOptions.ts",
     "./offline-inbox-intent": "./src/offlineInboxIntent.ts",
     "./live-task-priority": "./src/liveTaskPriority.ts",
+    "./speech-text": "./src/speechText.ts",
     "./math-markdown": "./src/mathMarkdown.ts",
     "./markdown-carousel": "./src/markdownCarousel.ts",
     "./mention-ref": "./src/mentionRef.ts",
@@ -166,6 +167,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
+    "marked": "^16.4.2",
     "parse5": "8.0.1",
     "pinyin-pro": "3.29.5"
   },

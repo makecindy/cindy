@@ -58,6 +58,7 @@ export const REMOTE_VOICE_CALL_PING_INTERVAL_MS = 15_000;
 /** Host watchdog timeout when no uplink audio, control frame, or ping arrives from the controller. */
 export const REMOTE_VOICE_CALL_IDLE_TIMEOUT_MS = 45_000;
 /** Mobile invoke timeout budgets for remote voice call operations. */
+export const REMOTE_REPLY_SEGMENT_TIMEOUT_MS = 45_000;
 export const REMOTE_VOICE_CALL_START_TIMEOUT_MS = 30_000;
 export const REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS = 8_000;
 

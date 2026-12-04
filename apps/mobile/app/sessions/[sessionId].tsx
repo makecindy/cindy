@@ -6024,6 +6024,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(nextDocument);
   }, [applyComposerDocument]);
 
+  const stopReplyForRecording = useRef<(() => Promise<void>) | null>(null);
   const startVoiceRecording = useCallback(async () => {
     const requestedAt = Date.now();
     if (
@@ -6072,6 +6073,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voicePermissionRequestInFlightRef.current = true;
       let permissionResult: Awaited<ReturnType<typeof resolveMobileVoiceRecordingPermission>>;
       try {
+        await stopReplyForRecording.current?.();
+        if (currentPermissionAbortController.signal.aborted) return;
         permissionResult = await resolveMobileVoiceRecordingPermission({
           getPermission: getRecordingPermissionsAsync,
           requestPermission: requestRecordingPermissionsAsync,
@@ -8797,7 +8800,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId, sessionId, botId: companionChat ? companionDisplay?.ref.id : undefined,
     enabled: (isCompanionVoiceTarget || isOrdinarySessionVoiceTarget) && !!deviceId && !!sessionId
       && !isScopedPeer(deviceId) && canUseComposer && appStateActive && liveScreensFocused
-      && !remoteUnavailableReason && !voiceCallState.target,
+      && !remoteUnavailableReason && !voiceCallState.target && voiceState !== 'listening' && !voiceIsProcessing,
+    stopForRecording: stopReplyForRecording,
+    recordingBusy: () => voicePermissionRequestInFlightRef.current || voiceStartupInFlightRef.current || voiceRecordingActiveRef.current || voiceStopInFlightRef.current,
     owner: auth.accountGeneration, invoke, failed: () => showTransientNotice(t('message.voiceCall.readAloudFailed')),
   });
 

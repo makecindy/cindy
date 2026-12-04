@@ -2,20 +2,30 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createAudioPlayer } from 'expo-audio';
 import { File, Paths } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
-import { DL_VOICE_CALL_CHANNEL, type RemoteVoiceCallProbeResult } from '@cindy/device-link';
+import { DL_VOICE_CALL_CHANNEL, REMOTE_REPLY_SEGMENT_TIMEOUT_MS, type RemoteVoiceCallProbeResult } from '@cindy/device-link';
 import { subscribeRemoteVoiceCallEvent, subscribeRemoteVoiceCallHostDisconnected, useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { decodeBase64ToArrayBuffer } from '@/session/mobileRealtimeAudio';
 import { buildWav } from '@/session/mobileVoiceCue';
 
 export function useMobileReplyReadAloud(options: {
   deviceId: string; sessionId: string; botId?: string; enabled: boolean; owner: number;
+  stopForRecording?: { current: (() => Promise<void>) | null };
+  recordingBusy?(): boolean;
   invoke: ReturnType<typeof useDeviceLink>['invoke']; failed(): void;
 }) {
   const { deviceId, sessionId, botId, enabled, owner, invoke } = options;
+  const recordingBusy = useRef(options.recordingBusy);
+  recordingBusy.current = options.recordingBusy;
   const failed = useRef(options.failed);
   failed.current = options.failed;
   const [messageId, setMessageId] = useState<string | null>(null);
   const active = useRef<{ id: string; stop(): Promise<void> } | null>(null);
+  const stopRef = options.stopForRecording;
+  useEffect(() => {
+    if (!stopRef) return;
+    stopRef.current = async () => { await active.current?.stop(); };
+    return () => { stopRef.current = null; };
+  }, [stopRef]);
   const [available, setAvailable] = useState('');
   const scope = JSON.stringify([owner, deviceId, sessionId, botId]);
   useEffect(() => {
@@ -38,7 +48,7 @@ export function useMobileReplyReadAloud(options: {
   }, [enabled, scope, deviceId, sessionId, botId, invoke]);
 
   const toggle = useCallback(async (id: string) => {
-    if (!enabled || available !== scope) return;
+    if (!enabled || available !== scope || recordingBusy.current?.()) return;
     const previous = active.current;
     const stopped = previous?.stop();
     if (previous?.id === id) return;
@@ -69,7 +79,7 @@ export function useMobileReplyReadAloud(options: {
           let seq = 0;
           let length = 0;
           const chunks: Uint8Array[] = [];
-          const timer = setTimeout(() => reject(new Error('audio_timeout')), 45_000);
+          const timer = setTimeout(() => reject(new Error('audio_timeout')), REMOTE_REPLY_SEGMENT_TIMEOUT_MS);
           const unsubscribe = subscribeRemoteVoiceCallEvent((peer, payload) => {
             if (active.current !== run || peer !== deviceId || payload.callId !== callId) return;
             const frame = payload.event;

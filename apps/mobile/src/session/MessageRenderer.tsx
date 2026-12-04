@@ -181,6 +181,7 @@ import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
 import { NoticeExplainButton } from '@/session/NoticeExplainSheet';
 import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
 import { messageCostParts } from '@cindy/maker-shared/usage-cost-details';
+import { streamingSpeechText } from '@cindy/maker-shared/speech-text';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { buildMobileMessageMenu, type MobileMessageMenuActionId } from '@/session/messageActionMenu';
 import { isShareableMessage } from '@/session/shareSelectionStore';
@@ -4257,8 +4258,11 @@ function MessageBubble({
   // label 走 i18n.t,所以语言必须进依赖:否则用户在任务页挂载期间切语言,菜单会一直
   // 停在切换前的语言,直到 capability 变化或组件重挂。
   const readAloud = useContext(ReplyReadAloudContext);
+  const readAvailable = Boolean(readAloud);
+  const readableText = useMemo(() => readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
+    ? streamingSpeechText(copyText, true) : '', [readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
   const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
-    && !item.message.systemCardType && !actions.intermediateProcess && copyText.trim()
+    && !item.message.systemCardType && !actions.intermediateProcess && readableText
     ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
   const messageMenu = useMemo(() => buildMobileMessageMenu({
     readAction, canSideChat,
