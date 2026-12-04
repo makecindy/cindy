@@ -1530,6 +1530,314 @@ describe('saved user routes', () => {
     expect(effortOf()).not.toBe(routeLabel);
   });
 
+  // 2026-12-03 回归（model-groups.md §推理强度）：
+  // 1) 未显式存 effort 的自定义路由在收起态与弹层统一落具体默认档 medium，不显示泛化文案「推理强度」；
+  // 2) 草稿从任务覆盖档拖回路由默认档时回调 null 清除覆盖；
+  // 3) 托管已落地态若路由目标档位超出当前模型支持上限（如 xhigh 落到 [low, medium, high]），「路由默认」标在就近钳位档（high）上。
+  // 最小失败输入：route.effort 省略的自定义路由草稿 + effort:'xhigh' 落在仅支持 high 上限的 Opus 4.8；tier: unit（真 ModelSelector 渲染）。
+  it('shows concrete default medium for unset custom route drafts, clears task override on return to route default, and clamps routeDefault badge on settled models', async () => {
+    const onChange = vi.fn();
+    const onManage = vi.fn();
+    const unsetRouteConfig: ModelGroupsConfig = {
+      routes: [{ ...routeConfig.routes[0]!, effort: undefined }],
+    };
+    const draftView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: unsetRouteConfig,
+        active: { type: 'route', id: 'dashen' },
+        onSelect: vi.fn(),
+        onManage,
+        taskEffort: { value: null, onChange },
+      },
+    });
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn.textContent).toContain('medium');
+    expect(effortBtn.textContent).not.toContain('newChat.modelSelector.effortLabel');
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-menu]')?.textContent).toContain('modelGroups.picker.routeDefault');
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('high');
+    // 拉杆底栏提供直达当前路由详情的设置入口，点击后回调 onManage(routeId) 并收起浮层。
+    const settingsLink = document.querySelector('[data-effort-quick-action]') as HTMLElement;
+    expect(settingsLink).toBeTruthy();
+    await act(async () => fireEvent.click(settingsLink));
+    expect(onManage).toHaveBeenCalledExactlyOnceWith('dashen');
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+    draftView.unmount();
+
+    // 从任务覆盖档 high 拖回路由默认档 medium 时，回调 null 清除本次任务覆盖。
+    onChange.mockClear();
+    const overrideView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: unsetRouteConfig,
+        active: { type: 'route', id: 'dashen' },
+        onSelect: vi.fn(),
+        taskEffort: { value: 'high', onChange },
+      },
+    });
+    const overrideBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(overrideBtn));
+    const overrideSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(overrideSlider, { key: 'ArrowLeft' }));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    overrideView.unmount();
+
+    // 已落地托管态：路由默认 xhigh 在仅支持 [low, medium, high] 的模型上钳位到 high 并标「路由默认」。
+    const xhighConfig: ModelGroupsConfig = {
+      routes: [{ ...routeConfig.routes[0]!, effort: 'xhigh' }],
+    };
+    const selection = { type: 'route' as const, id: 'dashen' };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'high',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: xhighConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '大神', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    const settledBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(settledBtn));
+    await waitFor(() => {
+      const menu = document.querySelector('[data-effort-quick-menu]');
+      expect(menu?.textContent).toContain('最高');
+      expect(menu?.textContent).toContain('modelGroups.picker.routeDefault');
+    });
+  });
+
+  // 2026-12-04 回归：混合分来源推理强度的自定义路由在草稿中展示「自定义」，点击中档即可提交本次任务覆写，
+  // 覆写后可通过「恢复自定义」清除覆写；进行中已落地态匹配当前运行来源（含合并供应商展开行）的独立 effort 标「路由默认」。
+  it('shows custom effort state for mixed per-source routes, allows committing medium and resetting, and uses matched merged candidate effort on settled tasks', async () => {
+    const onChange = vi.fn();
+    const mixedConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'expert',
+          name: '专家',
+          strategy: 'order',
+          effort: 'medium',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', effort: 'low' },
+          ],
+        },
+      ],
+    };
+
+    const draftView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: null, onChange },
+      },
+    });
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn.textContent).toContain('modelGroups.picker.customEffort');
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-value="custom"]')?.textContent).toContain('modelGroups.picker.customEffort');
+    // 5 档中点为空心占位(index 2 = high)，按左键立即提交 medium，再按右键切到 high，不再被旧兜底值吞掉。
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
+    expect(onChange).toHaveBeenLastCalledWith('medium');
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('high');
+    draftView.unmount();
+
+    onChange.mockClear();
+    const overriddenView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: 'medium', onChange },
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const resetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.click(resetBtn));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    overriddenView.unmount();
+
+    // 进行中待切换混合自定义路由（pendingSwitch: true + deferredEffort: 'high'）：
+    // 打开推理强度浮层应提供「恢复自定义」按钮，点击后调用 onResetDeferredEffort 清除待切换强度。
+    const onResetDeferredEffort = vi.fn();
+    const pendingSelection = { type: 'route' as const, id: 'expert' };
+    const pendingMixedView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mixedConfig,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: '专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'high',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const pendingResetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(pendingResetBtn.textContent).toContain('modelGroups.picker.restoreCustomEffort');
+    await act(async () => fireEvent.click(pendingResetBtn));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    pendingMixedView.unmount();
+
+    // 进行中待切换统一默认档路由（route.effort: 'high' + deferredEffort: 'medium'）：
+    // 拖回路由默认档 high 时调用 onResetDeferredEffort 清除任务覆写而非继续写入固定档位。
+    onResetDeferredEffort.mockClear();
+    const onUniformEffortChange = vi.fn();
+    const uniformPendingConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'uniform-expert',
+          name: '统一专家',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5' },
+          ],
+        },
+      ],
+    };
+    const uniformSelection = { type: 'route' as const, id: 'uniform-expert' };
+    const pendingUniformView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: onUniformEffortChange,
+      modelGroups: {
+        config: uniformPendingConfig,
+        active: uniformSelection,
+        managedMeta: {
+          selection: uniformSelection,
+          routeName: '统一专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const uniformSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(uniformSlider, { key: 'ArrowRight' }));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    expect(onUniformEffortChange).not.toHaveBeenCalled();
+    pendingUniformView.unmount();
+
+    // 已落地托管态：运行模型命中自定义路由中引用合并供应商且单独配置 effort:'high' 的行，
+    // 虽然路由默认是 low，拉杆仍将 high 标为「路由默认」。
+    const mergedSettledConfig: ModelGroupsConfig = {
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', strategy: 'order', sources: [{ providerId: 'anthropic' }] }],
+      routes: [
+        {
+          id: 'expert-merged',
+          name: '专家',
+          strategy: 'order',
+          effort: 'low',
+          candidates: [
+            {
+              agentKind: 'cc',
+              providerId: 'other-anthropic',
+              model: 'claude-opus-4-8',
+              effort: 'high',
+              merged: { id: 'auto:anthropic', model: 'opus' },
+            },
+          ],
+        },
+        {
+          id: 'src:auto:anthropic|opus',
+          name: 'Opus 4.8',
+          strategy: 'order',
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'opus' },
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+          ],
+        },
+      ],
+    };
+    const selection = { type: 'route' as const, id: 'expert-merged' };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'high',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mergedSettledConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '专家', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    await waitFor(() => {
+      const menu = document.querySelector('[data-effort-quick-menu]');
+      expect(menu?.textContent).toContain('最高');
+      expect(menu?.textContent).toContain('modelGroups.picker.routeDefault');
+    });
+  });
+
   // 2026-12-02 用户裁决：自定义智能路由托管态（含内置模型与插件引擎）收起态显示 `路由名 (极简模型短名)`，
   // 拆出仅含思考强度的快捷按钮，调整思考强度直接走会话/插件引擎回调且带作用域提示；展开后选中路由行尾同样带统一强度按钮。
   it('shows compact model name in parens and unified effort controls for settled custom managed routes (builtin and plugin engine)', async () => {

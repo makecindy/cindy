@@ -42,9 +42,11 @@ import {
   getSingleTabSnapshot,
   importTabSnapshot,
   isTabClosing,
+  patchTabState,
   refreshSessionFromDb,
   subscribe,
 } from '@/features/right-sidebar/store';
+import { topicKeyForTab } from '@/features/bots/botGroupSidebarSession';
 import {
   findGlobalTab,
   isGlobalTabId,
@@ -137,6 +139,34 @@ export function SidebarTabWindowLayout() {
     for (const id of [...seenRef.current]) if (!nextIds.has(id)) seenRef.current.delete(id);
     setAssignment(next);
     if (next.sessionId && next.revealTabId && nextIds.has(next.revealTabId)) {
+      if (next.revealStatePatch) {
+        const rawPatch = next.revealStatePatch;
+        const targetTab = getBucket(next.sessionId).tabs.find((t) => t.id === next.revealTabId);
+        // Only apply allowlisted reveal fields to matching topic tab kinds; never overwrite identity or unrelated tab kinds.
+        const filteredPatch: Record<string, unknown> = {};
+        if (targetTab?.kind === 'group-thread') {
+          if (typeof rawPatch.focusMessageId === 'string' && rawPatch.focusMessageId) {
+            filteredPatch.focusMessageId = rawPatch.focusMessageId;
+          }
+          if (typeof rawPatch.focusNonce === 'number' && Number.isFinite(rawPatch.focusNonce)) {
+            filteredPatch.focusNonce = rawPatch.focusNonce;
+          }
+        } else if (targetTab?.kind === 'group-thread-list') {
+          if (rawPatch.filter === 'mine' || rawPatch.filter === 'all') {
+            filteredPatch.filter = rawPatch.filter;
+          }
+        }
+        if (Object.keys(filteredPatch).length > 0) {
+          void patchTabState(next.sessionId, next.revealTabId, (current) => {
+            if (current && typeof current === 'object' && !Array.isArray(current)) {
+              return { ...(current as Record<string, unknown>), ...filteredPatch };
+            }
+            return filteredPatch;
+          }).catch((err) =>
+            log.warn('apply reveal state patch failed', { tabId: next.revealTabId, err }),
+          );
+        }
+      }
       requestRevealSessionTab(next.sessionId, next.revealTabId);
     }
   }, []);
@@ -345,7 +375,16 @@ export function SidebarTabWindowLayout() {
       const created = isGlobalTabId(tabId) ? null : sessionId;
       // 不可持久化会话的新页签只存在于本 renderer:带上内存态,窗口崩溃时 main 才能把它交回。
       const snapshot = created ? getSingleTabSnapshot(created, tabId) : null;
-      void api?.adoptTab?.({ tabId, sessionId: created, snapshot }).catch((err) => {
+      const createdTab = created
+        ? getBucket(created).tabs.find((candidate) => candidate.id === tabId)
+        : undefined;
+      const topicKey = createdTab ? topicKeyForTab(createdTab, created) : undefined;
+      void api?.adoptTab?.({
+        tabId,
+        sessionId: created,
+        snapshot,
+        ...(topicKey ? { topicKey } : {}),
+      }).catch((err) => {
         log.warn('adopt new tab failed', { tabId, err });
       });
     },
