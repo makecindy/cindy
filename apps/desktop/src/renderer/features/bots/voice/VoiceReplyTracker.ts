@@ -8,9 +8,9 @@ export type VoiceTaskFailure = { clientId: string; reason: 'error' | 'cancelled'
 export function voiceTaskFailure(state: Pick<SessionChatState,
   'messages' | 'agentStatus' | 'isStreaming' | 'error' | 'inputRecovery'
   | 'usageLimitWait' | 'turnStoppedByUser' | 'lastStopWasSideTask'
->): VoiceTaskFailure | null {
+> & { networkRecoveryWait?: SessionChatState['networkRecoveryWait'] }): VoiceTaskFailure | null {
   if (state.agentStatus.isRunning || state.isStreaming || state.usageLimitWait
-    || state.lastStopWasSideTask) return null;
+    || state.networkRecoveryWait || state.lastStopWasSideTask) return null;
   // Failed input ownership comes from the canonical recovery projection, not
   // the latest bubble (which may belong to a different queued input).
   if (state.error && state.inputRecovery?.kind === 'active-turn')

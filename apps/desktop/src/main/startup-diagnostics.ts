@@ -286,6 +286,8 @@ export class RunMarkerStore {
   private readonly warn: (msg: string, err?: unknown) => void;
   private current: RunMarker | null = null;
   private writeFailureLogged = false;
+  private persistSeq = 0;
+  private asyncPersistInFlight = false;
 
   constructor(deps: RunMarkerStoreDeps) {
     this.dir = deps.dir;
@@ -316,6 +318,7 @@ export class RunMarkerStore {
    */
   private persist(): void {
     if (!this.current) return;
+    this.persistSeq += 1;
     const tmp = `${this.markerPath}.${this.pid}.tmp`;
     let fd: number | null = null;
     let tmpCreated = false;
@@ -360,6 +363,39 @@ export class RunMarkerStore {
   }
 
   /**
+   * 异步原子落盘，仅供周期心跳调用（避免每 30s 在 Electron 主线程同步阻塞事件循环）。
+   * 若落盘途中发生了同步状态切换（shutdown/exit/suspend），persistSeq 递增，直接放弃覆盖并清理临时文件。
+   */
+  private async persistAsync(): Promise<void> {
+    if (!this.current || this.asyncPersistInFlight) return;
+    const seq = this.persistSeq;
+    const payload = JSON.stringify(this.current);
+    const tmp = `${this.markerPath}.${this.pid}.async.tmp`;
+    this.asyncPersistInFlight = true;
+    try {
+      await fs.promises.mkdir(this.dir, { recursive: true });
+      await fs.promises.writeFile(tmp, payload);
+      if (this.persistSeq !== seq || this.current?.state !== 'running') {
+        await fs.promises.unlink(tmp).catch(() => {});
+        return;
+      }
+      // Keep the heavy mkdir + writeFile off-thread while running the final sequence check
+      // and atomic rename in one JS turn so synchronous shutdown/suspend/exit markers can
+      // never race with or be overwritten by an in-flight libuv rename (including Windows).
+      fs.renameSync(tmp, this.markerPath);
+      this.writeFailureLogged = false;
+    } catch (err) {
+      await fs.promises.unlink(tmp).catch(() => {});
+      if (!this.writeFailureLogged) {
+        this.writeFailureLogged = true;
+        this.warn('failed to persist run marker (will not repeat)', err);
+      }
+    } finally {
+      this.asyncPersistInFlight = false;
+    }
+  }
+
+  /**
    * 标记的 startedAt 取**进程启动时刻**,不是写标记的时刻:写标记发生在 crashReporter
    * 初始化之后,慢启动时进程已经跑了几十秒,用写标记时刻会把退出报告的存活时长算成
    * ~0s(issue #11838)。读不到进程启动时刻时退回写标记时刻。
@@ -389,6 +425,13 @@ export class RunMarkerStore {
     if (!this.current) return;
     this.current.heartbeatAt = this.now().toISOString();
     this.persist();
+  }
+
+  /** 周期心跳异步落盘版本：不阻塞 Electron 主线程，且绝不覆盖同步写入的退出/挂起标记。 */
+  heartbeatAsync(): Promise<void> {
+    if (!this.current || this.current.state !== 'running') return Promise.resolve();
+    this.current.heartbeatAt = this.now().toISOString();
+    return this.persistAsync();
   }
 
   /** 系统即将挂起:记下时刻。进程若在睡眠中被系统重启结束,下次启动据此不报崩溃。 */
@@ -866,7 +909,9 @@ export function initStartupDiagnostics(): void {
     if (stillRunning.length > 0) scheduleReusedPidCheck(store, stillRunning);
     store.begin();
     _store = store;
-    _heartbeatTimer = setInterval(() => _store?.heartbeat(), HEARTBEAT_INTERVAL_MS);
+    _heartbeatTimer = setInterval(() => {
+      void _store?.heartbeatAsync();
+    }, HEARTBEAT_INTERVAL_MS);
     // 心跳定时器不该阻止进程退出(Electron main 实际由 app 生命周期决定,unref 纯防御)。
     _heartbeatTimer.unref?.();
     // process 'exit' 是 JS 层一切退出路径(含 process.exit 强退)的最后同步时机。

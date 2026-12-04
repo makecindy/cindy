@@ -116,6 +116,7 @@ import {
   sidebarContentFilterCount,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
+import { HideProjectMenuItem } from './HideProjectMenuItem';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { useTaskListModeSwitch } from './TaskInboxIntro';
 
@@ -1097,43 +1098,45 @@ export function SidebarFilterPopover({
                           projectFilterIncludes(projectsAsSet, project.projectKey, localPlatform));
                       const remoteIdentity = getRemoteProjectMachineIdentity(project);
                       return (
-                        <DropdownMenuItem
-                          key={project.projectKey}
-                          onSelect={(event) => {
-                            event.preventDefault();
-                            toggleProject(project.projectKey);
-                          }}
-                          className={MENU_ITEM_CLASS}
-                        >
-                          {project.scope === 'remote' ? (
-                            <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
-                              <Globe
-                                size={14}
-                                strokeWidth={2}
-                                className="shrink-0 text-[var(--folder-item-icon)]"
+                        <div key={project.projectKey} className="flex items-center">
+                          <DropdownMenuItem
+                            onSelect={(event) => {
+                              event.preventDefault();
+                              toggleProject(project.projectKey);
+                            }}
+                            className={cn(MENU_ITEM_CLASS, 'min-w-0 flex-1')}
+                          >
+                            {project.scope === 'remote' ? (
+                              <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
+                                <Globe
+                                  size={14}
+                                  strokeWidth={2}
+                                  className="shrink-0 text-[var(--folder-item-icon)]"
+                                />
+                              </Tip>
+                            ) : (
+                              <MenuItemIcon Icon={Folder} />
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate">{project.displayName}</span>
+                              {remoteIdentity ? (
+                                <span className="block truncate text-xs text-[var(--cmd-palette-item-meta)]">
+                                  {remoteIdentity.displayLabel}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
+                              {project.sessions.length}
+                            </span>
+                            {selected && (
+                              <Check
+                                size={15}
+                                className="shrink-0 text-[var(--msg-assistant-text)]"
                               />
-                            </Tip>
-                          ) : (
-                            <MenuItemIcon Icon={Folder} />
-                          )}
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate">{project.displayName}</span>
-                            {remoteIdentity ? (
-                              <span className="block truncate text-xs text-[var(--cmd-palette-item-meta)]">
-                                {remoteIdentity.displayLabel}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
-                            {project.sessions.length}
-                          </span>
-                          {selected && (
-                            <Check
-                              size={15}
-                              className="shrink-0 text-[var(--msg-assistant-text)]"
-                            />
-                          )}
-                        </DropdownMenuItem>
+                            )}
+                          </DropdownMenuItem>
+                          <HideProjectMenuItem project={project} compact />
+                        </div>
                       );
                     })}
                   </div>
