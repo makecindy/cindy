@@ -307,8 +307,24 @@ test('a control pause landing during a queue write survives the write', async t 
   // An explicit Resume releases the owner's holder and delivers exactly once.
   await h.queue.enqueue(id, { clientId: 'after-resume', text: 'stays queued' });
   assert.equal(coordinator.isExecutionPaused(id), true, 'a later write still keeps the owner pause');
+  // Wait for the send event rather than a poll budget: a send probes the working directory
+  // on disk, which can take seconds on a loaded worker.
+  const delivered = new Promise((resolve, reject) => {
+    // real-wait: only fires when the resumed input never reaches the engine.
+    const limit = setRealTimeout(() => {
+      off();
+      reject(new Error(`the resumed input did not reach the engine: ${JSON.stringify(h.queue.projection(id))}`));
+    }, ENQUEUE_EVENT_LIMIT_MS);
+    const off = h.maker.onSent(sessionId => {
+      if (sessionId !== id || session.sent.length < 2) return;
+      clearRealTimeout(limit);
+      off();
+      resolve();
+    });
+  });
+  delivered.catch(() => {});
   await h.queue.resume(id);
-  await waitFor(() => session.sent.length === 2);
+  await delivered;
   assert.deepEqual(session.sent, ['long job', 'stays queued']);
 });
 
@@ -2512,6 +2528,37 @@ test('a rejected queue mutation does not strand the queue', async () => {
   await waitFor(() => session.sent.length === 2);
   assert.deepEqual(session.sent, ['first', 'second']);
   await h.queue.dispose();
+});
+
+// #15052: editing a queued input takes the same write guard, and a rejected snapshot write
+// used to leave that guard's holder behind. `persistenceFailed` keeps its own pause, so the
+// owner resume after storage recovers only clears that one; the leaked holder then keeps
+// `execution-pause` and the edited queue never dispatches again.
+//
+// 测试价值
+// - 生产入口与可观察结果：`updateContent`（队列编辑入口）的写盘失败 + `resume`；观察
+//   `queueInteractionLocks` 不再含 `execution-pause`，且回合结束后编辑过的输入被派发。
+// - Bug／规则依据：#15052；写盘守卫只持有写盘期间那份暂停，失败路径也必须归还。
+// - 现有覆盖缺口：既有用例只覆盖写盘成功时保留用户暂停，没有覆盖写盘失败后的持有权。
+// - 最小失败输入：`persistQueueSnapshot` 在 `updateContent` 时抛错一次后放行。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+test('a rejected queue write hands its dispatch holder back', async t => {
+  let fail = false;
+  const h = createHarness({ persistQueueSnapshot: async () => { if (fail) throw new Error('disk full'); } });
+  t.after(() => h.queue.dispose());
+  const id = 'write-failure-holder';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  await enqueue(h, id, { clientId: 'queued', text: 'queued job' });
+  fail = true;
+  await assert.rejects(h.queue.updateContent(id, 'queued', { text: 'queued job, edited' }), /disk full/);
+  fail = false;
+  await h.queue.resume(id);
+  assert.ok(!h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'done', data: {} });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['long job', 'queued job, edited']);
 });
 
 // Unit, deterministic authorization fence: while setHold waits behind another queue

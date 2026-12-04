@@ -311,13 +311,13 @@ export function createInputQueue(deps) {
      * `persistenceFailed`, so this must not leave the holder behind or the queue would
      * never dispatch again after the owner resumes.
      */
-    function releaseWritePause(id, guard) {
+    function releaseWritePause(id, guard, { resume = true } = {}) {
       if (!guard) return;
       coordinator.setInputWritePause(id, false);
       // The write used to lift the shared lock, and that also resumed deferred interaction
       // cards. Keep that when the guard was the last holder; a pause the owner still holds
       // must not deliver them.
-      if (profileHold || coordinator.isExecutionPaused(id)) return;
+      if (!resume || profileHold || coordinator.isExecutionPaused(id)) return;
       deps.interactions?.resume?.(id);
     }
     function stateFor(id) {
@@ -1010,17 +1010,22 @@ export function createInputQueue(deps) {
             accepted = true;
             return { ok: true, targetSessionId: id, wakeKind: 'queued' };
           } finally {
-            if (!accepted) {
-              removeAccepted();
-              if (runs.get(clientId) === run) forgetGroupInput(id, clientId);
-              if (coordinator.hasPendingQueueItem(id, clientId)) {
-                coordinator.remove(id, clientId);
-                await flushed(id);
+            try {
+              if (!accepted) {
+                removeAccepted();
+                if (runs.get(clientId) === run) forgetGroupInput(id, clientId);
+                if (coordinator.hasPendingQueueItem(id, clientId)) {
+                  coordinator.remove(id, clientId);
+                  await flushed(id);
+                }
+                if (prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
               }
-              if (prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
+            } finally {
+              // Release even when the cleanup flush rejects: a leaked holder keeps
+              // `execution-pause` after the owner resume clears only its own flag.
+              if (pausedBeforeWrite !== undefined)
+                releaseWritePause(id, pausedBeforeWrite, { resume: !state.persistenceError });
             }
-            if (pausedBeforeWrite !== undefined && !state.persistenceError)
-              releaseWritePause(id, pausedBeforeWrite);
           }
         }));
       },
@@ -1449,14 +1454,19 @@ export function createInputQueue(deps) {
             return { ...before, inputDeliveryCancelled: false };
           }
           const pausedForCancellation = pauseForWrite(id);
-          // Claim the client ID even when its enqueue has not arrived yet, just as on Desktop.
-          const cancellation = saveCancelledInputDelivery(id, clientId);
-          removeInput();
-          const cancelled = await cancellation;
-          await flushed(id);
-          releaseWritePause(id, pausedForCancellation);
-          caller?.assertInputDeliveryAccess?.();
-          return { ...api.projection(id), inputDeliveryCancelled: cancelled };
+          try {
+            // Claim the client ID even when its enqueue has not arrived yet, just as on Desktop.
+            const cancellation = saveCancelledInputDelivery(id, clientId);
+            removeInput();
+            const cancelled = await cancellation;
+            await flushed(id);
+            caller?.assertInputDeliveryAccess?.();
+            return { ...api.projection(id), inputDeliveryCancelled: cancelled };
+          } finally {
+            // A rejected tombstone write or flush must hand the holder back too, or the
+            // session's dispatch stays paused after the owner resume clears its own flag.
+            releaseWritePause(id, pausedForCancellation, { resume: !stateFor(id).persistenceError });
+          }
         }, { restoreQueue: false });
       },
       async updateText(id, clientId, text, opts) {
@@ -1493,9 +1503,10 @@ export function createInputQueue(deps) {
             }
             await flushed(id);
             await attachmentOwnership.markDurable(id, clientId);
-            releaseWritePause(id, pausedBeforeWrite);
             return api.projection(id);
           } finally {
+            if (pausedBeforeWrite !== undefined)
+              releaseWritePause(id, pausedBeforeWrite, { resume: !stateFor(id).persistenceError });
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
           }
         });
