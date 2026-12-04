@@ -716,6 +716,34 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
     } finally { await current.dispose(); }
   });
+  it.each(['silent', 'notify'] as const)('expires a goal turn’s explicit %s override without advancing list activity', async mode => {
+    const turnNotificationRegistry = createTurnNotificationRegistry({ isProjectKeyMuted: () => mode === 'notify' });
+    const current = harness();
+    Object.assign(current.deps, { turnNotificationRegistry });
+    const first = { turnOrigin: { kind: 'goal' as const }, sessionTurnGeneration: 1 };
+    const second = { ...first, sessionTurnGeneration: 2 };
+    try {
+      current.emit(event('status', { isRunning: true }, first));
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      turnNotificationRegistry.setMode('task', mode);
+      current.emit(event('done', {}, { ...first, turnScope: 'background' }));
+      current.emit(event('done', {}, { ...first, turnContinuationId: 0 }));
+      current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+      current.emit(event('done', {}, first));
+      expect(turnNotificationRegistry.getActiveRecord('task')?.explicitOverride).toBe(mode);
+
+      current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+      current.emit(event('done', {}, first));
+      expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      current.emit(event('status', { isRunning: true }, second));
+      expect(turnNotificationRegistry.isSilenced('task')).toBe(mode === 'notify');
+      current.emit(event('done', {}, second));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+    } finally { await current.dispose(); }
+  });
+
   // 回归: 静默调度轮次(silentWhenIdle 或 schedule_silence_current_run)正常结束时不应推进
   // SessionListActivityTracker, 避免在收件箱/侧栏把任务顶到最前; 提醒或失败轮次照常推进。
   it.each([false, true])('skips list activity for silenced scheduler turns (doneFirst: %s), but records notified and failed turns', async doneFirst => {

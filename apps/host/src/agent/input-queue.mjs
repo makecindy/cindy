@@ -1735,6 +1735,11 @@ export function createInputQueue(deps) {
         turnNotificationRegistry.setMode(sessionId, mode);
         return { ok: true, sessionId, mode };
       },
+      wakePresetSilentTurnForInteraction(sessionId) {
+        if (turnNotificationRegistry.noteUserInteraction(sessionId)) {
+          void deps.touchUserSend?.(sessionId)?.catch(() => undefined);
+        }
+      },
     };
     api.sendAppMessage = createAppMessageSender({
       queueOnly: true, owner: deps.getOwner,

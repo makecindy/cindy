@@ -1920,7 +1920,10 @@ const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
-const interactionBroker = createInteractionBroker({ hub: eventHub });
+const interactionBroker = createInteractionBroker({
+  hub: eventHub,
+  onPendingInteraction: (sessionId: string) => inputQueue.wakePresetSilentTurnForInteraction(sessionId),
+});
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
     ...(payload as Record<string, unknown>),

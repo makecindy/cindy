@@ -5005,6 +5005,12 @@ function describeInputHandoffDevice(deviceId: string): Omit<InputHandoffHolder, 
   };
 }
 const inputHandoffImNotifier = createFeishuDesktopConfirmNotifier(buildInputHandoffNoticeText);
+function wakePresetSilentTurnForInteraction(sessionId: string): void {
+  if (turnNotificationRegistry.noteUserInteraction(sessionId)) {
+    void touchUserSendInDb(sessionId).catch(() => undefined);
+  }
+}
+
 /**
  * Tell the owner a screen is waiting, wherever they are. The phone push is
  * sent from main (not the renderer) so an unattended desktop with Cindy
@@ -5012,6 +5018,7 @@ const inputHandoffImNotifier = createFeishuDesktopConfirmNotifier(buildInputHand
  * copy: no screen contents, no purpose text, never a value.
  */
 function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapshot): void {
+  wakePresetSilentTurnForInteraction(sessionId);
   // 「消息免打扰」任务不提醒主人:这一行的 IM 指引(渠道内一行 / 飞书兜底)与
   // 手机推送都不发。推送侧另有同一道门,这里同时收掉 IM 一侧。
   if (isSessionNotificationsMutedSync(sessionId)) return;
@@ -7542,6 +7549,7 @@ export function installDesktopInteractionListener(session: {
       // 必须先登记 pending,再广播。否则 renderer / device-link 回得太快会打到
       // 「no pending resolver」,确认卡看起来没反应,Codex 最终却记成用户拒绝。
       pendingInteractionResolvers.set(req.requestId, entry);
+      wakePresetSilentTurnForInteraction(session.id);
       publishWorkerQuestionState(entry);
       if (sharedPermission) {
         bindSharedPermission(req.requestId, entry, sharedPermission);

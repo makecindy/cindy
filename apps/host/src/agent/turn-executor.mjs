@@ -813,6 +813,7 @@ export function createTurnExecutor(deps) {
           const settled = deps.turnNotificationRegistry.settleTurn(
             sessionId,
             isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
+            event.sessionTurnGeneration,
           );
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
             const quietArchive = settled.quietArchive;

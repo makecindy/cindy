@@ -509,9 +509,7 @@ export function finishSessionTerminalEvent(
       if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
         deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
       }
-      if (
-        event.turnScope !== 'background' && event.turnOrigin?.kind !== 'goal'
-      ) {
+      if (event.turnScope !== 'background') {
         const isSilentStopDone =
           event.type === 'done' && (event.data as { silentStop?: boolean } | null)?.silentStop === true;
         const holdForResume =
@@ -526,25 +524,28 @@ export function finishSessionTerminalEvent(
           !isTerminalTurnErrorEvent(event) &&
           isSuccessfulAssistantReplyDoneData(event.data) &&
           (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data));
-        const turnSilenced =
-          isSuccessfulDone &&
-          (isEventMarkedSilentCompletion(attributedEvent) ||
-            deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) === true);
-        if (turnSilenced) {
-          // 静默轮正常结束不推进列表活动时间；清掉可能已由 status(false) 排队的 statusOnly 兜底。
-          deps.sessionListActivityTracker.deleteSession(session.id);
-        } else {
-          deps.sessionListActivityTracker.end(session.id, {
-            identity: event.sessionTurnGeneration === undefined ? undefined
-              : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`,
-            hold: holdForResume,
-          });
+        if (event.turnOrigin?.kind !== 'goal') {
+          const turnSilenced =
+            isSuccessfulDone &&
+            (isEventMarkedSilentCompletion(attributedEvent) ||
+              deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) === true);
+          if (turnSilenced) {
+            // 静默轮正常结束不推进列表活动时间；清掉可能已由 status(false) 排队的 statusOnly 兜底。
+            deps.sessionListActivityTracker.deleteSession(session.id);
+          } else {
+            deps.sessionListActivityTracker.end(session.id, {
+              identity: event.sessionTurnGeneration === undefined ? undefined
+                : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`,
+              hold: holdForResume,
+            });
+          }
         }
         // Only settle the turn notification record on a final logical boundary (not continuation / silent-stop / auto-resume hold).
         if (!holdForResume && deps.turnNotificationRegistry) {
           const settled = deps.turnNotificationRegistry.settleTurn(
             session.id,
             isSuccessfulDone ? 'done' : 'error',
+            event.sessionTurnGeneration,
           );
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
             deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken);

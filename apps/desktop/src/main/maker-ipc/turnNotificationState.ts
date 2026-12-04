@@ -106,11 +106,12 @@ export interface TurnNotificationRegistry {
   bindProjectKey(sessionId: string, projectKey: string | null | undefined): void;
   setMode(sessionId: string, mode: TurnNotificationMode): TurnNotificationRecord;
   onUserAction(sessionId: string): void;
+  noteUserInteraction(sessionId: string): boolean;
   getActiveRecord(sessionId: string): TurnNotificationRecord | undefined;
   isSilenced(sessionId: string, event?: Pick<AgentEvent, 'turnOrigin' | 'agentMeta' | 'sessionTurnGeneration'>): boolean;
   getInflightSilentToken(sessionId: string): string | null;
   hasQuietArchivePending(sessionId: string): boolean;
-  settleTurn(sessionId: string, outcome: 'done' | 'error' | 'aborted'): SettledTurnNotification;
+  settleTurn(sessionId: string, outcome: 'done' | 'error' | 'aborted', generation?: number): SettledTurnNotification;
   clearSession(sessionId: string): void;
   clearAll(): void;
   subscribe(listener: (event: TurnNotificationChangeEvent) => void): () => void;
@@ -262,6 +263,13 @@ export function createTurnNotificationRegistry(
       }
     },
 
+    noteUserInteraction(sessionId) {
+      const record = records.get(sessionId);
+      if (!record?.presetSilent) return false;
+      record.quietArchive = undefined;
+      return true;
+    },
+
     getActiveRecord(sessionId) {
       return records.get(sessionId);
     },
@@ -291,9 +299,9 @@ export function createTurnNotificationRegistry(
       return record !== undefined && resolveMode(record) === 'silent' && record.quietArchive !== undefined;
     },
 
-    settleTurn(sessionId, outcome) {
+    settleTurn(sessionId, outcome, generation) {
       const record = records.get(sessionId);
-      if (!record) {
+      if (!record || (generation !== undefined && record.turnGeneration != null && record.turnGeneration !== generation)) {
         return { silenced: false, presetSilent: false };
       }
       records.delete(sessionId);

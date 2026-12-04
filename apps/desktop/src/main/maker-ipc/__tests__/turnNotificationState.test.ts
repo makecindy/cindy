@@ -21,6 +21,30 @@ afterEach(() => {
 });
 
 describe('createTurnNotificationRegistry', () => {
+  it('wakes only a preset-silent turn on interaction, without unmuting its completion or quietly archiving it', () => {
+    const registry = createTurnNotificationRegistry();
+    expect(registry.noteUserInteraction('task')).toBe(false);
+    registry.beginTurn('task', { mode: 'notify' });
+    expect(registry.noteUserInteraction('task')).toBe(false);
+    registry.beginTurn('task', {
+      mode: 'silent', presetSilent: true,
+      quietArchive: { startedAtMs: 1_000, createdForSilentDispatch: true },
+    });
+    expect(registry.noteUserInteraction('task')).toBe(true);
+    expect(registry.settleTurn('task', 'done')).toEqual({
+      silenced: true, presetSilent: true, turnToken: expect.any(String),
+    });
+    expect(registry.getActiveRecord('task')).toBeUndefined();
+  });
+
+  it('does not settle a newer record on a stale terminal', () => {
+    const registry = createTurnNotificationRegistry();
+    const record = registry.beginTurn('task', { mode: 'silent', turnGeneration: 2 });
+    expect(registry.settleTurn('task', 'done', 1)).toEqual({ silenced: false, presetSilent: false });
+    expect(registry.getActiveRecord('task')).toBe(record);
+    expect(registry.settleTurn('task', 'done', 2).turnToken).toBe(record.turnToken);
+  });
+
   it('publishes explicit inbox decisions only for the matching turn and not for the project default', () => {
     const registry = createTurnNotificationRegistry({ isProjectKeyMuted: () => true });
     const done = { type: 'done' as const, data: {}, sessionTurnGeneration: 2 };
