@@ -463,7 +463,7 @@ describe('task list mark-read', () => {
     mount();
     await markRead();
     expect(Alert.alert).not.toHaveBeenCalled();
-    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:list', []);
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:list', [null, { summaryOnly: true }]);
   });
 
   it('reports a missing Host before sending any request', async () => {

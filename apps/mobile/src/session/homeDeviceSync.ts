@@ -151,3 +151,73 @@ export async function readHomeSessionList<T extends { id: string; updatedAt?: st
   }
   return [...byId.values()].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
 }
+
+/** Backoff schedule and cap for consecutive mutation-epoch reruns during live streaming bursts. */
+export const HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS = [600, 1500, 3000] as const;
+
+export interface HomeHydrateRerunTracker {
+  /** External hydration started: cancel any pending mutation-rerun timer and reset cap. */
+  onExternalStart(deviceId: string): void;
+  /** Hydration settled cleanly without a mutation-epoch conflict. */
+  onSettled(deviceId: string): void;
+  /**
+   * Schedule one backed-off rerun after a mutation-epoch conflict (`needsRerun`).
+   * Returns false once consecutive mutation reruns exceed the retry cap so an active
+   * host emitting frequent patches/usage pushes cannot livelock Home hydration.
+   */
+  scheduleMutationRerun(deviceId: string, run: () => void): boolean;
+  /** Cancel pending rerun timer and clear counter for one device. */
+  cancel(deviceId: string): void;
+  /** Cancel all pending rerun timers and clear all counters. */
+  cancelAll(): void;
+}
+
+export function createHomeHydrateRerunTracker(
+  delaysMs: readonly number[] = HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS,
+): HomeHydrateRerunTracker {
+  const attempts = new Map<string, number>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const clearTimer = (deviceId: string) => {
+    const timer = timers.get(deviceId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.delete(deviceId);
+    }
+  };
+
+  return {
+    onExternalStart(deviceId) {
+      clearTimer(deviceId);
+      attempts.delete(deviceId);
+    },
+    onSettled(deviceId) {
+      clearTimer(deviceId);
+      attempts.delete(deviceId);
+    },
+    scheduleMutationRerun(deviceId, run) {
+      clearTimer(deviceId);
+      const attempt = attempts.get(deviceId) ?? 0;
+      if (attempt >= delaysMs.length) {
+        attempts.delete(deviceId);
+        return false;
+      }
+      attempts.set(deviceId, attempt + 1);
+      const timer = setTimeout(() => {
+        if (timers.get(deviceId) === timer) timers.delete(deviceId);
+        run();
+      }, delaysMs[attempt]);
+      timers.set(deviceId, timer);
+      return true;
+    },
+    cancel(deviceId) {
+      clearTimer(deviceId);
+      attempts.delete(deviceId);
+    },
+    cancelAll() {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      attempts.clear();
+    },
+  };
+}

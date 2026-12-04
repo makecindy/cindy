@@ -98,6 +98,47 @@ it('publishes ordinary rows and cached lane ownership before optional history co
   expect(initial?.[0].taskTeammate?.id).toBe('cindy-default');
 });
 
+// Unit regression: serial bot-delegations:list stretched Home's mutation-epoch fence
+// across N sequential round-trips. Fan out with bounded concurrency (4) and keep order.
+it('reads bot delegations with bounded concurrency while keeping deterministic attribution and current fencing', async () => {
+  let active = 0;
+  let peak = 0;
+  const releases: Array<() => void> = [];
+  const bots = Array.from({ length: 6 }, (_, index) => ({
+    ...bot(`bot-${index}`),
+    display: { title: `Bot ${index}` },
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId: `canon-${index}` } }],
+  }));
+  const invoke = vi.fn(async (_device: string, api: string, args: any[]) => {
+    if (api === 'local-db:history:query') return { ok: true, sessions: [] };
+    if (api === REMOTE_RESOURCE_LIST_CHANNEL) return { collectionId: 'teammates', items: bots };
+    if (api === 'maker:bot-delegations:list') {
+      const idx = Number(String(args[0]).replace('canon-', ''));
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>(resolve => releases.push(resolve));
+      active -= 1;
+      return { ok: true, delegations: [{ requestingBotId: `bot-${idx}`, childSessionId: `child-${idx}` }] };
+    }
+    throw new Error(api);
+  });
+
+  const sessions = bots.map((_, idx) => task(`child-${idx}`));
+  let settled = false;
+  const reading = readTeammateTasks({ ...input, invoke: invoke as RemoteInvoke, sessions }).finally(() => {
+    settled = true;
+  });
+  await vi.waitFor(() => expect(active).toBe(4));
+  expect(peak).toBe(4);
+  for (let pass = 0; pass < 20 && !settled; pass += 1) {
+    releases.splice(0).forEach(release => release());
+    await Promise.resolve();
+  }
+  const rows = await reading;
+  expect(peak).toBe(4);
+  expect(rows.map(row => row.taskTeammate?.id)).toEqual(bots.map((_, idx) => `bot-${idx}`));
+});
+
 // Unit: wire/cache parsing must preserve group membership without guessing missing ownership.
 it('keeps owner-project membership across mobile parsing and rejects unresolved ownership', () => {
   const companion = parseTaskCompanion({ id: 'buddy', role: 'group', taskProjectDir: '/buddy/workspace' });
