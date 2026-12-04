@@ -18,6 +18,7 @@
   "inputPlaceholder": "Type command or input…",
   "ctrlArmedPlaceholder": "Ctrl armed — type a key (e.g. d, l, z)…",
   "keys": {
+    "secret": "Secret",
     "ctrl": "Control modifier",
     "ctrlC": "Ctrl+C interrupt",
     "tab": "Tab",
@@ -37,5 +38,6 @@
     "limit": "Too many remote terminals are already open on this computer. Close an existing terminal and try again.",
     "offline": "Cannot reach this computer right now. Make sure it is online and try again.",
     "generic": "Could not start Remote Terminal. Try again."
-  }
+  },
+  "secretPlaceholder": "Enter secret (hidden)…"
 }

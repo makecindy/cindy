@@ -201,6 +201,12 @@ export type RemoteTerminalPushEvent =
       type: 'data';
       seq: number;
       chunk: string;
+      /**
+       * When multiple ring chunks are coalesced into one push frame, carries the
+       * exact per-chunk monotonic `seq` boundaries so reconnect catch-up cannot
+       * duplicate an overlapping prefix.
+       */
+      chunks?: RemoteTerminalOutputChunk[];
       truncated?: boolean;
       droppedBytes?: number;
     }
@@ -212,6 +218,15 @@ export type RemoteTerminalPushEvent =
       type: 'closed';
       reason: RemoteTerminalCloseReason;
     };
+
+/** Expand a `data` push event into its exact `{ seq, data }` slices. */
+export function remoteTerminalPushDataChunks(
+  ev: Extract<RemoteTerminalPushEvent, { type: 'data' }>,
+): RemoteTerminalOutputChunk[] {
+  if (ev.chunks && ev.chunks.length > 0) return ev.chunks;
+  if (ev.chunk.length > 0) return [{ seq: ev.seq, data: ev.chunk }];
+  return [];
+}
 
 export interface RemoteTerminalPushPayload {
   sessionId: string;
@@ -492,6 +507,17 @@ export function parseRemoteTerminalReadReply(raw: unknown): RemoteTerminalReadRe
   };
 }
 
+/** Field-tolerant parser for `op: 'ping'` reply. */
+export function parseRemoteTerminalPingReply(raw: unknown): RemoteTerminalPingReply | null {
+  if (!isPlainRecord(raw) || raw.ok !== true) return null;
+  if (raw.status !== 'running' && raw.status !== 'exited') return null;
+  return {
+    ok: true,
+    status: raw.status,
+    exit: parseExitInfo(raw.exit),
+  };
+}
+
 /** Validate host → controller push payload on `DL_REMOTE_TERMINAL_EVENT_CHANNEL`. */
 export function parseRemoteTerminalPushPayload(raw: unknown): RemoteTerminalPushPayload | null {
   if (!isPlainRecord(raw)) return null;
@@ -502,21 +528,37 @@ export function parseRemoteTerminalPushPayload(raw: unknown): RemoteTerminalPush
   const ev = raw.event;
   switch (ev.type) {
     case 'data': {
-      if (
-        typeof ev.seq !== 'number' ||
-        !Number.isSafeInteger(ev.seq) ||
-        ev.seq < 0 ||
-        typeof ev.chunk !== 'string'
-      ) {
+      if (typeof ev.seq !== 'number' || !Number.isSafeInteger(ev.seq) || ev.seq < 0) {
         return null;
       }
+      let chunks: RemoteTerminalOutputChunk[] | undefined;
+      if (ev.chunks !== undefined) {
+        if (!Array.isArray(ev.chunks)) return null;
+        const parsedChunks: RemoteTerminalOutputChunk[] = [];
+        for (const item of ev.chunks) {
+          if (
+            !isPlainRecord(item) ||
+            typeof item.seq !== 'number' ||
+            !Number.isSafeInteger(item.seq) ||
+            item.seq < 0 ||
+            typeof item.data !== 'string'
+          ) {
+            return null;
+          }
+          parsedChunks.push({ seq: item.seq, data: item.data });
+        }
+        chunks = parsedChunks;
+      }
+      const chunk = typeof ev.chunk === 'string' ? ev.chunk : chunks ? '' : null;
+      if (chunk === null) return null;
       return {
         sessionId,
         generation: raw.generation,
         event: {
           type: 'data',
           seq: ev.seq,
-          chunk: ev.chunk,
+          chunk,
+          ...(chunks ? { chunks } : {}),
           ...(ev.truncated === true ? { truncated: true } : {}),
           ...(typeof ev.droppedBytes === 'number' &&
           Number.isSafeInteger(ev.droppedBytes) &&

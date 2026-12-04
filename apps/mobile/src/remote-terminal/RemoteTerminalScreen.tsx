@@ -22,6 +22,7 @@ import {
   ClipboardPaste,
   CornerDownLeft,
   Eraser,
+  Lock,
   Power,
   RotateCw,
   Terminal as TerminalIcon,
@@ -35,8 +36,10 @@ import {
   REMOTE_TERMINAL_PING_INTERVAL_MS,
   isScopedPeer,
   parseRemoteTerminalOpenReply,
+  parseRemoteTerminalPingReply,
   parseRemoteTerminalReadReply,
   parseRemoteTerminalStatusReply,
+  remoteTerminalPushDataChunks,
   type RemoteTerminalCloseReason,
   type RemoteTerminalExitInfo,
   type RemoteTerminalPushPayload,
@@ -155,6 +158,7 @@ export default function RemoteTerminalScreen() {
   const [hostTruncated, setHostTruncated] = useState(false);
   const [draft, setDraft] = useState('');
   const [ctrlArmed, setCtrlArmed] = useState(false);
+  const [secureInput, setSecureInput] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [autoFollow, setAutoFollow] = useState(true);
 
@@ -197,13 +201,23 @@ export default function RemoteTerminalScreen() {
 
       const ev = payload.event;
       if (ev.type === 'data') {
-        if (ev.seq <= lastSeqRef.current && ev.chunk.length > 0 && !ev.truncated) return;
         if (ev.truncated) setHostTruncated(true);
-        if (ev.chunk.length > 0) {
-          bufferRef.current.append(ev.chunk);
+        const items = remoteTerminalPushDataChunks(ev);
+        let appended = false;
+        for (const item of items) {
+          if (item.seq <= lastSeqRef.current) continue;
+          if (item.data.length > 0) {
+            bufferRef.current.append(item.data);
+            appended = true;
+          }
+          lastSeqRef.current = Math.max(lastSeqRef.current, item.seq);
+        }
+        if (items.length === 0 && ev.seq > lastSeqRef.current) {
+          lastSeqRef.current = ev.seq;
+        }
+        if (appended) {
           flushSnapshot();
         }
-        lastSeqRef.current = Math.max(lastSeqRef.current, ev.seq);
         return;
       }
       if (ev.type === 'exit') {
@@ -239,6 +253,12 @@ export default function RemoteTerminalScreen() {
       lastSeqRef.current = 0;
       replayingRef.current = false;
       bufferedEventsRef.current = [];
+      draftRef.current = '';
+      if (mountedRef.current) {
+        setDraft('');
+        setSecureInput(false);
+        setCtrlArmed(false);
+      }
       if (sid && deviceId && !isScopedPeer(deviceId)) {
         try {
           await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: sid }]);
@@ -476,15 +496,34 @@ export default function RemoteTerminalScreen() {
       active = state === 'active';
     });
     const timer = setInterval(() => {
-      const sid = sessionIdRef.current;
-      if (!active || !sid) return;
-      void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'ping', sessionId: sid }]).catch(
-        () => {
-          if (mountedRef.current && phaseRef.current === 'running') {
+      const sentSid = sessionIdRef.current;
+      const sentGen = generationRef.current;
+      if (!active || !sentSid || !sentGen) return;
+      void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'ping', sessionId: sentSid }])
+        .then((raw) => {
+          if (
+            !mountedRef.current ||
+            sessionIdRef.current !== sentSid ||
+            generationRef.current !== sentGen
+          ) {
+            return;
+          }
+          const reply = parseRemoteTerminalPingReply(raw);
+          if (reply?.status === 'exited') {
+            setExitInfo(reply.exit ?? { code: null, signal: null });
+            setPhase('exited');
+          }
+        })
+        .catch(() => {
+          if (
+            mountedRef.current &&
+            sessionIdRef.current === sentSid &&
+            generationRef.current === sentGen &&
+            phaseRef.current === 'running'
+          ) {
             setPhase('disconnected');
           }
-        },
-      );
+        });
     }, REMOTE_TERMINAL_PING_INTERVAL_MS);
     return () => {
       sub.remove();
@@ -548,6 +587,7 @@ export default function RemoteTerminalScreen() {
       }
       setCtrlArmed(false);
       if (mode === 'clear-draft') {
+        setSecureInput(false);
         void sendData(seq);
         return;
       }
@@ -590,6 +630,7 @@ export default function RemoteTerminalScreen() {
     const payload = pending.length > 0 ? `${pending}\r` : '\r';
     updateDraft('');
     setCtrlArmed(false);
+    setSecureInput(false);
     void sendData(payload);
   }, [sendData, updateDraft]);
 
@@ -932,6 +973,38 @@ export default function RemoteTerminalScreen() {
                 </Pressable>
 
                 <Pressable
+                  accessibilityLabel={t('remoteTerminal.keys.secret')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: secureInput }}
+                  disabled={!inputEnabled}
+                  onPress={() => {
+                    setSecureInput((v) => !v);
+                    inputRef.current?.focus();
+                  }}
+                  style={({ pressed }) => [
+                    styles.shortcutKey,
+                    secureInput && styles.shortcutKeyActive,
+                    !inputEnabled && styles.shortcutKeyDisabled,
+                    pressed && mobileInteractionStyles.pressed,
+                  ]}
+                  testID="remoteTerminal.key.secret"
+                >
+                  <Lock
+                    color={secureInput ? colors.ctaText : colors.textPrimary}
+                    size={iconSize.xs}
+                    strokeWidth={iconStroke.regular}
+                  />
+                  <Text
+                    style={[
+                      styles.shortcutKeyText,
+                      secureInput && styles.shortcutKeyTextActive,
+                    ]}
+                  >
+                    {t('remoteTerminal.keys.secret')}
+                  </Text>
+                </Pressable>
+
+                <Pressable
                   accessibilityLabel={t('remoteTerminal.keys.ctrlC')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
@@ -1082,21 +1155,26 @@ export default function RemoteTerminalScreen() {
                 ref={inputRef}
                 accessibilityLabel={t('remoteTerminal.inputPlaceholder')}
                 autoCapitalize="none"
+                autoComplete="off"
                 autoCorrect={false}
                 blurOnSubmit={false}
                 editable={inputEnabled}
                 onChangeText={handleDraftChange}
                 onSubmitEditing={handleSubmitDraft}
                 placeholder={
-                  ctrlArmed
-                    ? t('remoteTerminal.ctrlArmedPlaceholder')
-                    : t('remoteTerminal.inputPlaceholder')
+                  secureInput
+                    ? t('remoteTerminal.secretPlaceholder')
+                    : ctrlArmed
+                      ? t('remoteTerminal.ctrlArmedPlaceholder')
+                      : t('remoteTerminal.inputPlaceholder')
                 }
                 placeholderTextColor={colors.textPlaceholder}
                 returnKeyType="send"
+                secureTextEntry={secureInput}
                 spellCheck={false}
                 style={styles.inputField}
                 testID="remoteTerminal.input"
+                textContentType="none"
                 value={draft}
               />
               <Pressable

@@ -18,6 +18,7 @@
   "inputPlaceholder": "书令或入文…",
   "ctrlArmedPlaceholder": "已按 Ctrl — 请入一键（如 d、l、z）…",
   "keys": {
+    "secret": "隐入",
     "ctrl": "Ctrl 修饰键",
     "ctrlC": "Ctrl+C 中断",
     "tab": "Tab 键",
@@ -37,5 +38,6 @@
     "limit": "此机所启远程终端已满额。请闭他终端后再试。",
     "offline": "今暂难通此机。请察其在线后再试。",
     "generic": "未能启远程终端，请重试。"
-  }
+  },
+  "secretPlaceholder": "入密令（隐示）…"
 }

@@ -14,6 +14,7 @@ import {
   DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   isInteractiveInvoke,
   parseRemoteTerminalOpenReply,
+  parseRemoteTerminalPingReply,
   parseRemoteTerminalPushPayload,
   parseRemoteTerminalReadReply,
   parseRemoteTerminalRequest,
@@ -23,6 +24,7 @@ import {
   REMOTE_TERMINAL_OPEN_TIMEOUT_MS,
   REMOTE_TERMINAL_OP_TIMEOUT_MS,
   remoteTerminalErrorCode,
+  remoteTerminalPushDataChunks,
   resolveRemoteInvokeTimeoutMs,
 } from '../index.js';
 
@@ -179,6 +181,54 @@ describe('remote terminal device-link protocol contract', () => {
         event: { type: 'unknown' },
       }),
     ).toBeNull();
+
+    expect(
+      parseRemoteTerminalPushPayload({
+        sessionId: 'term_12345678',
+        generation: 'g1',
+        event: {
+          type: 'data',
+          seq: 5,
+          chunk: '',
+          chunks: [
+            { seq: 4, data: 'A' },
+            { seq: 5, data: 'B' },
+          ],
+        },
+      }),
+    ).toEqual({
+      sessionId: 'term_12345678',
+      generation: 'g1',
+      event: {
+        type: 'data',
+        seq: 5,
+        chunk: '',
+        chunks: [
+          { seq: 4, data: 'A' },
+          { seq: 5, data: 'B' },
+        ],
+      },
+    });
+    expect(
+      remoteTerminalPushDataChunks({
+        type: 'data',
+        seq: 5,
+        chunk: '',
+        chunks: [
+          { seq: 4, data: 'A' },
+          { seq: 5, data: 'B' },
+        ],
+      }),
+    ).toEqual([
+      { seq: 4, data: 'A' },
+      { seq: 5, data: 'B' },
+    ]);
+    expect(parseRemoteTerminalPingReply({ ok: true, status: 'exited', exit: { code: 0, signal: null } })).toEqual({
+      ok: true,
+      status: 'exited',
+      exit: { code: 0, signal: null },
+    });
+    expect(parseRemoteTerminalPingReply({ ok: false, status: 'exited', exit: null })).toBeNull();
 
     expect(remoteTerminalErrorCode('[REMOTE_TERMINAL_DISABLED] disabled')).toBe('REMOTE_TERMINAL_DISABLED');
     expect(remoteTerminalErrorCode('[REMOTE_TERMINAL_LIMIT] too many')).toBe('REMOTE_TERMINAL_LIMIT');

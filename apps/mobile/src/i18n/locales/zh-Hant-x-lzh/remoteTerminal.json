@@ -18,6 +18,7 @@
   "inputPlaceholder": "書令或入文…",
   "ctrlArmedPlaceholder": "已按 Ctrl — 請入一鍵（如 d、l、z）…",
   "keys": {
+    "secret": "隱入",
     "ctrl": "Ctrl 修飾鍵",
     "ctrlC": "Ctrl+C 中斷",
     "tab": "Tab 鍵",
@@ -37,5 +38,6 @@
     "limit": "此機所啟遠端終端已滿額。請閉他終端後再試。",
     "offline": "今暫難通此機。請察其在線後再試。",
     "generic": "未能啟遠端終端，請重試。"
-  }
+  },
+  "secretPlaceholder": "入密令（隱示）…"
 }

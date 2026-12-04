@@ -61,6 +61,7 @@ export const {
   setProviderShareAccess,
   notifyProviderShareCatalogChanged,
   invalidateSharedProviderCatalogCache,
+  invalidateRemoteTerminalAuthorization,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,

@@ -18,6 +18,7 @@
   "inputPlaceholder": "Ketik perintah atau masukan…",
   "ctrlArmedPlaceholder": "Ctrl aktif — ketik tombol (mis. d, l, z)…",
   "keys": {
+    "secret": "Rahasia",
     "ctrl": "Pengubah Ctrl",
     "ctrlC": "Interupsi Ctrl+C",
     "tab": "Tab",
@@ -37,5 +38,6 @@
     "limit": "Terlalu banyak terminal jarak jauh yang terbuka di komputer ini. Tutup salah satu terminal lalu coba lagi.",
     "offline": "Tidak dapat menjangkau komputer ini sekarang. Pastikan komputer sedang online lalu coba lagi.",
     "generic": "Tidak dapat memulai Terminal jarak jauh. Coba lagi."
-  }
+  },
+  "secretPlaceholder": "Masukkan rahasia (tersembunyi)…"
 }

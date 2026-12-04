@@ -18,6 +18,7 @@
   "inputPlaceholder": "輸入指令或內容…",
   "ctrlArmedPlaceholder": "已按下 Ctrl — 輸入按鍵（如 d、l、z）…",
   "keys": {
+    "secret": "隱私",
     "ctrl": "Ctrl 修飾鍵",
     "ctrlC": "Ctrl+C 中斷",
     "tab": "Tab 鍵",
@@ -37,5 +38,6 @@
     "limit": "這台電腦上開啟的遠端終端數量已達上限。請關閉其他終端後重試。",
     "offline": "暫時無法連線至這台電腦。請確認電腦在線後重試。",
     "generic": "無法啟動遠端終端，請重試。"
-  }
+  },
+  "secretPlaceholder": "輸入密碼或金鑰（隱藏顯示）…"
 }

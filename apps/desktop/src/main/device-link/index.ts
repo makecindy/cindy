@@ -151,6 +151,7 @@ import {
   getControllerDisplayName,
   setRemoteDesktopSessionActivity,
   setDispatchPresenceOfflineCheck,
+  invalidateRemoteTerminalAuthorization,
 } from './dispatch.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { createDesktopSshAccessController } from '../ssh-access/sshAccessController.desktop.js';
@@ -2674,6 +2675,7 @@ export async function setRemoteTerminalEnabled(enabled: boolean): Promise<void> 
   }
   broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled: enabled });
   if (!enabled) {
+    invalidateRemoteTerminalAuthorization();
     getDesktopRemoteTerminalService(false)?.closeAll('disabled');
   }
   log.info(`remote terminal ${enabled ? 'enabled' : 'disabled'}`);
@@ -2833,6 +2835,7 @@ function pollExternalSettingsChange(): void {
   if (prev.remoteTerminalEnabled !== remoteTerminalEnabled) {
     broadcast(DEVICE_LINK_PUSH.REMOTE_TERMINAL_ENABLED_CHANGED, { remoteTerminalEnabled });
     if (!remoteTerminalEnabled) {
+      invalidateRemoteTerminalAuthorization();
       getDesktopRemoteTerminalService(false)?.closeAll('disabled');
     }
     log.info(

@@ -138,6 +138,7 @@ vi.mock('lucide-react-native', async () => {
     ClipboardPaste: icon,
     CornerDownLeft: icon,
     Eraser: icon,
+    Lock: icon,
     Power: icon,
     RotateCw: icon,
     Terminal: icon,
@@ -173,6 +174,7 @@ vi.mock('@/components/AppText', async () => {
           editable,
           value,
           placeholder,
+          secureTextEntry,
         }: {
           onChangeText?: (v: string) => void;
           onSubmitEditing?: () => void;
@@ -181,11 +183,13 @@ vi.mock('@/components/AppText', async () => {
           editable?: boolean;
           value?: string;
           placeholder?: string;
+          secureTextEntry?: boolean;
         },
         ref,
       ) =>
         React.createElement('input', {
           ref,
+          type: secureTextEntry ? 'password' : 'text',
           'data-testid': testID,
           'aria-label': accessibilityLabel,
           disabled: editable === false,
@@ -687,5 +691,233 @@ describe('RemoteTerminalScreen', () => {
           (args[0] as { sessionId?: string }).sessionId === 'term_late_unmount',
       ),
     ).toBe(true);
+  });
+
+  it('deduplicates partially overlapping coalesced push batches after replay without repeating prefix', async () => {
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+      if (req.op === 'open') {
+        return {
+          version: 1,
+          sessionId: 'term_overlap_1',
+          generation: 'gen-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1005,
+          cwd: '/Users/dev',
+          cols: 80,
+          rows: 24,
+          cursor: 1,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      if (req.op === 'read') {
+        return {
+          version: 1,
+          sessionId: 'term_overlap_1',
+          generation: 'gen-1',
+          chunks: [{ seq: 1, data: 'A' }],
+          cursor: 1,
+          hasMore: false,
+          resetRequired: false,
+          truncated: false,
+          droppedBytes: 0,
+          exit: null,
+        };
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    // Coalesced push carries seq 1 ("A") + seq 2 ("B"); seq 1 was already replayed so output must be "AB", not "AAB".
+    await act(async () => {
+      for (const listener of mocks.eventListeners) {
+        listener('pc-1', {
+          sessionId: 'term_overlap_1',
+          generation: 'gen-1',
+          event: {
+            type: 'data',
+            seq: 2,
+            chunk: '',
+            chunks: [
+              { seq: 1, data: 'A' },
+              { seq: 2, data: 'B' },
+            ],
+          },
+        });
+      }
+    });
+
+    const output = container.textContent ?? '';
+    expect(output).toContain('AB');
+    expect(output).not.toContain('AAB');
+  });
+
+  it('recovers missed exit state from successful ping reply and ignores stale pre-restart ping replies', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveFirstPing!: (value: unknown) => void;
+      let pingCalls = 0;
+      mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+        const req = args[0] as { op: string };
+        if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+        if (req.op === 'open' || req.op === 'restart') {
+          return {
+            version: 1,
+            sessionId: 'term_ping_1',
+            generation: req.op === 'restart' ? 'gen-2' : 'gen-1',
+            shellId: 'zsh',
+            shellDisplayName: 'zsh',
+            pid: 1006,
+            cwd: '/Users/dev',
+            cols: 80,
+            rows: 24,
+            cursor: 0,
+            status: 'running',
+            exit: null,
+            reattached: false,
+          };
+        }
+        if (req.op === 'ping') {
+          pingCalls += 1;
+          if (pingCalls === 1) {
+            return { ok: true, status: 'exited', exit: { code: 130, signal: null } };
+          }
+          return new Promise((resolve) => {
+            resolveFirstPing = resolve;
+          });
+        }
+        return { ok: true };
+      });
+
+      await act(async () => {
+        root.render(createElement(RemoteTerminalScreen));
+      });
+      await act(async () => {});
+
+      // Advance one heartbeat interval: ping succeeds with status='exited' -> restores exited banner & Restart button.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await act(async () => {});
+      expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).not.toBeNull();
+
+      // Click Restart -> moves to generation 'gen-2' (running).
+      const restartBtn = container.querySelector('[data-testid="remoteTerminal.restart"]') as HTMLButtonElement;
+      await act(async () => {
+        restartBtn.click();
+      });
+      await act(async () => {});
+      expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).toBeNull();
+
+      // Trigger a second ping on gen-2, then simulate an exit + another restart to gen-3, or simply verify
+      // delayed stale ping resolution after sessionId/generation changes does NOT flip the new running session back to exited.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      // Push exit + restart to bump generation before the in-flight ping resolves.
+      await act(async () => {
+        for (const listener of mocks.eventListeners) {
+          listener('pc-1', {
+            sessionId: 'term_ping_1',
+            generation: 'gen-2',
+            event: { type: 'exit', exit: { code: 0, signal: null } },
+          });
+        }
+      });
+      mocks.invoke.mockImplementationOnce(async () => ({
+        version: 1,
+        sessionId: 'term_ping_1',
+        generation: 'gen-3',
+        shellId: 'zsh',
+        shellDisplayName: 'zsh',
+        pid: 1007,
+        cwd: '/Users/dev',
+        cols: 80,
+        rows: 24,
+        cursor: 0,
+        status: 'running',
+        exit: null,
+        reattached: false,
+      }));
+      const restartBtn2 = container.querySelector('[data-testid="remoteTerminal.restart"]') as HTMLButtonElement;
+      await act(async () => {
+        restartBtn2.click();
+      });
+      await act(async () => {});
+      expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).toBeNull();
+
+      // Stale gen-2 ping finally resolves as exited -> MUST be ignored for gen-3.
+      await act(async () => {
+        resolveFirstPing({ ok: true, status: 'exited', exit: { code: 1, signal: null } });
+      });
+      await act(async () => {});
+      expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('masks no-echo secret input via explicit secure toggle and disarms after submit', async () => {
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+      if (req.op === 'open') {
+        return {
+          version: 1,
+          sessionId: 'term_secret_1',
+          generation: 'gen-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1008,
+          cwd: '/Users/dev',
+          cols: 80,
+          rows: 24,
+          cursor: 0,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    const input = container.querySelector('[data-testid="remoteTerminal.input"]') as HTMLInputElement;
+    const secretToggle = container.querySelector('[data-testid="remoteTerminal.key.secret"]') as HTMLButtonElement;
+    const sendBtn = container.querySelector('[data-testid="remoteTerminal.send"]') as HTMLButtonElement;
+    expect(input.type).toBe('text');
+
+    await act(async () => {
+      secretToggle.click();
+    });
+    expect(input.type).toBe('password');
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      setter?.call(input, 'my-sudo-pass');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+
+    const writes = mocks.invoke.mock.calls
+      .filter(([, ch, args]) => ch === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op: string }).op === 'write')
+      .map(([, , args]) => (args[0] as { data: string }).data);
+    expect(writes).toEqual(['my-sudo-pass\r']);
+    expect(input.value).toBe('');
+    expect(input.type).toBe('text');
   });
 });

@@ -18,6 +18,7 @@
   "inputPlaceholder": "Escribe un comando o entrada…",
   "ctrlArmedPlaceholder": "Ctrl activado — escribe una tecla (ej. d, l, z)…",
   "keys": {
+    "secret": "Oculto",
     "ctrl": "Modificador Ctrl",
     "ctrlC": "Interrupción Ctrl+C",
     "tab": "Tab",
@@ -37,5 +38,6 @@
     "limit": "Ya hay demasiados terminales remotos abiertos en esta computadora. Cierra uno e inténtalo de nuevo.",
     "offline": "No se puede conectar con esta computadora en este momento. Asegúrate de que esté en línea e inténtalo de nuevo.",
     "generic": "No se pudo iniciar el terminal remoto. Inténtalo de nuevo."
-  }
+  },
+  "secretPlaceholder": "Escribe un secreto (oculto)…"
 }

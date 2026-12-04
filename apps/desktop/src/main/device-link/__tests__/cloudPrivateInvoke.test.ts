@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
     handleInvoke: ReturnType<typeof vi.fn>;
     controllerGone: ReturnType<typeof vi.fn>;
     closeAll: ReturnType<typeof vi.fn>;
+    isTerminalEnabled?: () => boolean;
   },
 }));
 
@@ -53,10 +54,18 @@ vi.mock('../../terminal/remoteTerminalService.desktop', () => ({
 
 import {
   __testing,
+  invalidateRemoteTerminalAuthorization,
   runInvoke,
   setCloudPrivateInvokeHandler,
   setProviderShareAccess,
 } from '../dispatch.desktop';
+import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary.js';
+import {
+  DeviceLinkError,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  type InvokeResultPayload,
+  type RemoteTerminalPushPayload,
+} from '@cindy/device-link';
 import { clearControllerPlatforms, setControllerPlatform } from '../controllerPlatform';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import { SshAccessTargetError } from '../../ssh-access/sshAccessTargetCore';
@@ -80,6 +89,7 @@ beforeEach(() => {
     handleInvoke: vi.fn(async () => ({ version: 1, enabled: true })),
     controllerGone: vi.fn(),
     closeAll: vi.fn(),
+    isTerminalEnabled: () => state.settings.remoteControlEnabled && state.settings.remoteTerminalEnabled === true,
   };
   setProviderShareAccess({
     guestAccess: () => state.access,
@@ -293,5 +303,157 @@ describe('Remote terminal channel admission', () => {
       error: { code: 'REMOTE_DISABLED' },
     });
     expect(state.remoteTerminal!.handleInvoke).not.toHaveBeenCalled();
+  });
+
+  it('invalidates cached read replies, backpressure outbox replies, and queued data pushes across toggle-off/re-enable while preserving write dedup', async () => {
+    const sentResults: Array<{ dst: string; requestId: string; result: InvokeResultPayload }> = [];
+    const sentPushes: Array<{ dst: string; channel: string; payload: unknown }> = [];
+    let backpressureSend = false;
+    const fakeClient = {
+      getStatus: () => 'online',
+      hasAcceptedLink: () => true,
+      hasActiveLink: () => true,
+      canSendPush: () => true,
+      sendInvokeResult: vi.fn((dst: string, requestId: string, result: InvokeResultPayload) => {
+        if (backpressureSend) {
+          throw new DeviceLinkError('BACKPRESSURE', 'send queue full');
+        }
+        sentResults.push({ dst, requestId, result });
+      }),
+      sendPush: vi.fn((dst: string, channel: string, payload: unknown) => {
+        sentPushes.push({ dst, channel, payload });
+      }),
+    };
+    __testing.setActiveClient(fakeClient as unknown as Parameters<typeof __testing.setActiveClient>[0]);
+
+    // 1) Cache hit invalidation on read + side-effect dedup preservation on write across toggle OFF -> ON.
+    let readCount = 0;
+    let writeCount = 0;
+    let capturedSendPush: ((ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => void) | null = null;
+    state.remoteTerminal!.handleInvoke.mockImplementation(async (_src, req, sendPush) => {
+      const op = (req as { op: string }).op;
+      if (op === 'open') {
+        capturedSendPush = sendPush;
+        return { version: 1, sessionId: 'term_12345678', generation: 'g1', shellId: 'zsh', shellDisplayName: 'zsh', pid: 1, cwd: '/tmp', cols: 80, rows: 24, cursor: 0, status: 'running', exit: null, reattached: false };
+      }
+      if (op === 'read') {
+        readCount += 1;
+        return { version: 1, sessionId: 'term_12345678', generation: 'g1', chunks: [{ seq: readCount, data: `SECRET_${readCount}` }], cursor: readCount, hasMore: false, resetRequired: false, truncated: false, droppedBytes: 0, exit: null };
+      }
+      if (op === 'write') {
+        writeCount += 1;
+        return { ok: true };
+      }
+      return { ok: true };
+    });
+
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-read-1', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
+    });
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-1', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'write', sessionId: 'term_12345678', data: 'echo hi\r' }],
+    });
+    expect(readCount).toBe(1);
+    expect(writeCount).toBe(1);
+
+    // Toggle remote terminal OFF then BACK ON.
+    state.settings.remoteTerminalEnabled = false;
+    invalidateRemoteTerminalAuthorization();
+    state.settings.remoteTerminalEnabled = true;
+
+    // Retrying req-read-1 MUST NOT serve cached SECRET_1 from the previous auth epoch.
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-read-1', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
+    });
+    expect(readCount).toBe(2);
+    expect(JSON.stringify(sentResults[sentResults.length - 1]!.result)).not.toContain('SECRET_1');
+
+    // Retrying req-write-1 MUST still deduplicate without running write a second time.
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-1', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'write', sessionId: 'term_12345678', data: 'echo hi\r' }],
+    });
+    expect(writeCount).toBe(1);
+
+    // 2) Backpressure outbox recovery after toggle OFF -> ON must not leak queued terminal output.
+    backpressureSend = true;
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-read-bp', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
+    });
+    expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+
+    state.settings.remoteTerminalEnabled = false;
+    invalidateRemoteTerminalAuthorization();
+    state.settings.remoteTerminalEnabled = true;
+    backpressureSend = false;
+
+    const beforeFlush = sentResults.length;
+    __testing.flushRemoteInvokeResultOutbox();
+    expect(sentResults.length).toBe(beforeFlush + 1);
+    const flushed = sentResults[sentResults.length - 1]!;
+    expect(flushed.requestId).toBe('req-read-bp');
+    expect(flushed.result).toMatchObject({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: expect.stringContaining('REMOTE_TERMINAL_DISABLED') },
+    });
+
+    // 3) Async push queue (via botPushChecks) must drop old-epoch data pushes across toggle OFF -> ON,
+    //    while still delivering `closed(disabled)` notifications.
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-open-1', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'open' }],
+    });
+    expect(capturedSendPush).not.toBeNull();
+
+    let releaseBotCheck!: () => void;
+    const botGate = new Promise<'ordinary'>((resolve) => {
+      releaseBotCheck = () => resolve('ordinary');
+    });
+    setRemoteBotSessionLookup(() => botGate);
+    try {
+      // Queue a non-terminal push first so the botPushChecks queue is pending when terminal data arrives,
+      // or let bot lookup hold directly on the terminal data push.
+      capturedSendPush!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
+        sessionId: 'term_12345678',
+        generation: 'g1',
+        event: { type: 'data', seq: 1, chunk: 'SHOULD_NOT_DELIVER_AFTER_DISABLE' },
+      });
+      // Toggle OFF then BACK ON while the push is still queued in botPushChecks.
+      state.settings.remoteTerminalEnabled = false;
+      invalidateRemoteTerminalAuthorization();
+      state.settings.remoteTerminalEnabled = true;
+
+      // Closed notification must still be delivered.
+      capturedSendPush!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
+        sessionId: 'term_12345678',
+        generation: 'g1',
+        event: { type: 'closed', reason: 'disabled' },
+      });
+
+      releaseBotCheck?.();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(
+        sentPushes.some(
+          (p) =>
+            p.channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL &&
+            JSON.stringify(p.payload).includes('SHOULD_NOT_DELIVER_AFTER_DISABLE'),
+        ),
+      ).toBe(false);
+      expect(
+        sentPushes.some(
+          (p) =>
+            p.channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL &&
+            (p.payload as RemoteTerminalPushPayload).event.type === 'closed',
+        ),
+      ).toBe(true);
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
   });
 });

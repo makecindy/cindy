@@ -298,6 +298,10 @@ export class RemoteTerminalHostService {
     return this.sessions.size;
   }
 
+  isTerminalEnabled(): boolean {
+    return this.isEnabled();
+  }
+
   private requireOwnedSession(
     controllerDeviceId: string,
     sessionId: string,
@@ -701,7 +705,7 @@ export class RemoteTerminalHostService {
       session.flushTimer = null;
     }
     while (session.pending.length > 0) {
-      let combined = '';
+      const batch: RemoteTerminalOutputChunk[] = [];
       let combinedBytes = 0;
       let lastSeq = session.seq;
 
@@ -710,7 +714,7 @@ export class RemoteTerminalHostService {
         if (combinedBytes > 0 && combinedBytes + head.bytes > this.maxPushBytes) break;
         session.pending.shift();
         session.pendingBytes -= head.bytes;
-        combined += head.data;
+        batch.push({ seq: head.seq, data: head.data });
         combinedBytes += head.bytes;
         lastSeq = head.seq;
       }
@@ -720,15 +724,40 @@ export class RemoteTerminalHostService {
       session.pendingTruncated = false;
       session.pendingDroppedBytes = 0;
 
-      if (combined.length > 0 || truncated) {
+      if (batch.length === 1) {
+        const only = batch[0]!;
+        this.safeSendPush(session, {
+          sessionId: session.sessionId,
+          generation: session.generation,
+          event: {
+            type: 'data',
+            seq: only.seq,
+            chunk: only.data,
+            ...(truncated ? { truncated: true, droppedBytes } : {}),
+          },
+        });
+      } else if (batch.length > 1) {
         this.safeSendPush(session, {
           sessionId: session.sessionId,
           generation: session.generation,
           event: {
             type: 'data',
             seq: lastSeq,
-            chunk: combined,
+            chunk: '',
+            chunks: batch,
             ...(truncated ? { truncated: true, droppedBytes } : {}),
+          },
+        });
+      } else if (truncated) {
+        this.safeSendPush(session, {
+          sessionId: session.sessionId,
+          generation: session.generation,
+          event: {
+            type: 'data',
+            seq: lastSeq,
+            chunk: '',
+            truncated: true,
+            droppedBytes,
           },
         });
       }

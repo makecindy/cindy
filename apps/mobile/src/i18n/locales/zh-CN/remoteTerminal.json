@@ -18,6 +18,7 @@
   "inputPlaceholder": "输入命令或内容…",
   "ctrlArmedPlaceholder": "已按下 Ctrl — 输入按键（如 d、l、z）…",
   "keys": {
+    "secret": "隐私",
     "ctrl": "Ctrl 修饰键",
     "ctrlC": "Ctrl+C 中断",
     "tab": "Tab 键",
@@ -37,5 +38,6 @@
     "limit": "这台电脑上打开的远程终端数量已达上限。请关闭其他终端后重试。",
     "offline": "暂时无法连接到这台电脑。请确认电脑在线后重试。",
     "generic": "无法启动远程终端，请重试。"
-  }
+  },
+  "secretPlaceholder": "输入密码或密钥（隐藏显示）…"
 }

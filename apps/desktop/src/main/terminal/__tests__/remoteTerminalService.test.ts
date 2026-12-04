@@ -16,6 +16,7 @@ import type { IPty } from 'node-pty';
 import {
   DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   REMOTE_TERMINAL_MAX_INPUT_BYTES,
+  remoteTerminalPushDataChunks,
   type RemoteTerminalOpenReply,
   type RemoteTerminalPushPayload,
   type RemoteTerminalReadReply,
@@ -258,7 +259,15 @@ describe('RemoteTerminalHostService', () => {
 
     await vi.advanceTimersByTimeAsync(200);
     expect(pushes.length).toBeGreaterThan(0);
-    expect(pushes.every((p) => p.event.type === 'data' && Buffer.byteLength(p.event.chunk, 'utf8') <= 128)).toBe(true);
+    expect(
+      pushes.every((p) => {
+        if (p.event.type !== 'data') return false;
+        const text = remoteTerminalPushDataChunks(p.event)
+          .map((c) => c.data)
+          .join('');
+        return Buffer.byteLength(text, 'utf8') <= 128;
+      }),
+    ).toBe(true);
     expect(pushes.some((p) => p.event.type === 'data' && p.event.truncated === true && (p.event.droppedBytes ?? 0) > 0)).toBe(true);
 
     // Reconnect re-attach + read with stale cursor reports resetRequired + truncated + bounded tail.
@@ -468,5 +477,38 @@ describe('RemoteTerminalHostService', () => {
     await expect(
       service.handleInvoke('phone-a', { op: 'ping', sessionId: opened.sessionId }, sendPush),
     ).rejects.toThrow(/REMOTE_TERMINAL_NOT_FOUND/);
+  });
+
+  it('preserves per-chunk seq boundaries inside coalesced push batches', async () => {
+    const harness = createFakePtyHarness();
+    const terminalService = new HostTerminalService({ spawn: harness.spawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+      flushIntervalMs: 40,
+    });
+    const pushes: RemoteTerminalPushPayload[] = [];
+    const sendPush = (_ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => {
+      pushes.push(payload);
+    };
+
+    await service.handleInvoke('phone-a', { op: 'open' }, sendPush);
+    const pty = harness.spawned[0]!;
+    pty.__triggerData('A');
+    pty.__triggerData('B');
+
+    await vi.advanceTimersByTimeAsync(40);
+    expect(pushes).toHaveLength(1);
+    const ev = pushes[0]!.event;
+    expect(ev.type).toBe('data');
+    if (ev.type === 'data') {
+      expect(ev.seq).toBe(2);
+      expect(remoteTerminalPushDataChunks(ev)).toEqual([
+        { seq: 1, data: 'A' },
+        { seq: 2, data: 'B' },
+      ]);
+    }
+    service.closeAll('closed');
   });
 });

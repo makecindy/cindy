@@ -18,6 +18,7 @@
   "inputPlaceholder": "Befehl oder Eingabe…",
   "ctrlArmedPlaceholder": "Ctrl aktiv — Taste eingeben (z. B. d, l, z)…",
   "keys": {
+    "secret": "Verdeckt",
     "ctrl": "Strg-Modifikator",
     "ctrlC": "Ctrl+C Abbruch",
     "tab": "Tab",
@@ -37,5 +38,6 @@
     "limit": "Auf diesem Computer sind bereits zu viele Remote-Terminals geöffnet. Schließe ein Terminal und versuche es erneut.",
     "offline": "Dieser Computer ist derzeit nicht erreichbar. Prüfe, ob er online ist, und versuche es erneut.",
     "generic": "Remote-Terminal konnte nicht gestartet werden. Versuche es erneut."
-  }
+  },
+  "secretPlaceholder": "Geheimnis eingeben (verdeckt)…"
 }

@@ -18,6 +18,7 @@
   "inputPlaceholder": "Saisir une commande ou une entrée…",
   "ctrlArmedPlaceholder": "Ctrl actif — saisissez une touche (ex. d, l, z)…",
   "keys": {
+    "secret": "Secret",
     "ctrl": "Modificateur Ctrl",
     "ctrlC": "Interruption Ctrl+C",
     "tab": "Tab",
@@ -37,5 +38,6 @@
     "limit": "Trop de terminaux distants sont déjà ouverts sur cet ordinateur. Fermez-en un puis réessayez.",
     "offline": "Impossible de joindre cet ordinateur pour le moment. Vérifiez qu’il est en ligne puis réessayez.",
     "generic": "Impossible de démarrer le terminal à distance. Réessayez."
-  }
+  },
+  "secretPlaceholder": "Saisir un secret (masqué)…"
 }
