@@ -84,8 +84,9 @@ describe('手机上的混合余额', () => {
       '/old': { accounts: [{ id: 'default', usage: claude(0, 0) }] },
     });
     const balance = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
-    // anthropic 这一格只剩 a 在用 = 20%；team = 60%；old 整个关掉。平均 40%。
-    expect(balance?.left).toBe(40);
+    // 2026-12-05 规则：多账号池只要有可运行账号，整池按周期余量汇总 (a 周限 90% + team 周限 60% = 75%)，
+    // 单账号成员格 anthropic 仍展示其立即可用 20%（受 5h 约束），old 关掉不算。
+    expect(balance?.left).toBe(75);
     expect(balance?.members.map((member) => [member.name, member.left, member.off])).toEqual([
       ['anthropic', 20, false],
       ['team', 60, false],
@@ -565,16 +566,40 @@ describe('任务菜单看哪一份混合余额', () => {
     );
     const mixed = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
     expect(mixed).toBeDefined();
-    // 权重 1200:300 = 80%:20%。立即可用 = 0.8*20 + 0.2*10 = 18%；周限 = 0.8*80 + 0.2*10 = 66%。
-    expect(mixed!.left).toBe(18);
+    // 权重 1200:300 = 80%:20%。small 仍可运行，所以整池不进入 5h 限流态，显示加权周余量 = 0.8*80 + 0.2*10 = 66%。
+    expect(mixed!.left).toBe(66);
+    expect(mixed!.pool?.shortThrottled).toBe(false);
     expect(mixed!.pool?.cycleRemainingPercent).toBe(66);
-    expect(mixed!.pool?.lockedByShortPercent).toBe(48);
+    expect(mixed!.pool?.lockedByShortPercent).toBe(0);
     expect(mixed!.pool?.hasWeightedCapacity).toBe(true);
-    expect(mixed!.pool?.recovery.nextWave).toMatchObject({
+    expect(mixed!.pool?.recovery.cadence.staggeredWavesPerCycle).toBe(2);
+
+    // 当两个账号全部撞 5h 限流（均为 0%）时，整池切入 5h 限流双层态：立即可用 0%，周期余量 66%，下一波为 5h 解锁。
+    const allBlocked = build(
+      payloadOf({
+        sourceRoutes: [{
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          sources: [{ providerId: 'anthropic' }],
+        }],
+      }),
+      {
+        '/anthropic': {
+          accounts: [
+            { id: 'big', identity: 'big@x.dev', plan: 'Max 20x', capacity: bigCapacity, usage: claude(100, 20, 72) },
+            { id: 'small', identity: 'small@x.dev', plan: 'Pro', capacity: smallCapacity, usage: claude(100, 90, 24) },
+          ],
+        },
+      },
+    ).get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
+    expect(allBlocked!.left).toBe(0);
+    expect(allBlocked!.pool?.shortThrottled).toBe(true);
+    expect(allBlocked!.pool?.cycleRemainingPercent).toBe(66);
+    expect(allBlocked!.pool?.lockedByShortPercent).toBe(66);
+    expect(allBlocked!.pool?.recovery.nextWave).toMatchObject({
       kind: 'unlock',
-      deltaPercent: 48,
+      deltaPercent: 66,
       projectedPercent: 66,
     });
-    expect(mixed!.pool?.recovery.cadence.staggeredWavesPerCycle).toBe(2);
   });
 });

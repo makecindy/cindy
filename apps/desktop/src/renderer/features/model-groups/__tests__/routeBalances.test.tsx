@@ -85,16 +85,17 @@ it('loads the single local subscription used by the overview', () => {
 });
 const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
 
-// #14738 + 2026-12-05 flat capacity-weighted aggregation:
-// deduplicates overlapping verified logins across devices and weights distinct accounts equally
-// when uncalibrated (3 distinct accounts at 80%, 20%, 40% -> (80+20+40)/3 = 47%, instead of
-// hierarchical 50/50 re-averaging that gave the 1 local account double the weight of each remote account).
+// #14738 + 2026-12-05 flat capacity-weighted aggregation & multi-account 5h rule:
+// deduplicates overlapping verified logins across devices, and while any account in a multi-account
+// pool remains runnable, aggregates by cycle capacity (`one` has 7d=90% alongside 5h=80%, so
+// 2 distinct accounts (90%, 40%) -> 65% and 3 distinct accounts (90%, 20%, 40%) -> 50%).
+// Single active source (`disabled source`) still uses its own immediately usable 5h=80%.
 it.each([
-  { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 60 },
-  { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 60 },
-  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 47 },
-  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 47 },
-  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 47 },
+  { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 65 },
+  { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 65 },
+  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 50 },
+  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 50 },
+  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 50 },
   { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 80 },
 ])('aggregates OpenAI windows for $label', ({ remoteNewer, remoteKey, duration, off, expected }) => {
   const reset = nowSec() + HOUR;

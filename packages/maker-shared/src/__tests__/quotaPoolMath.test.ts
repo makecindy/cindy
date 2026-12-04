@@ -119,6 +119,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(pool.usableNowPercent).toBe(0);
     expect(pool.cycleRemainingPercent).toBe(80);
     expect(pool.lockedByShortPercent).toBe(80);
+    expect(pool.shortThrottled).toBe(true);
     expect(pool.recovery.waves).toHaveLength(2);
     expect(pool.recovery.waves[0]).toMatchObject({
       kind: 'unlock',
@@ -134,6 +135,96 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     });
     expect(pool.recovery.cadence.shortIntervalMinutes).toBe(300);
     expect(pool.recovery.cadence.shortTypicalTokens).toBe(360_000_000);
+  });
+
+  it('keeps multi-account pool on cycle capacity while any account is runnable, and switches to dual-layer 5h throttle only when all accounts are 5h-blocked', () => {
+    const weeklyEst = readyEst({ fullUsd: 1000, fullTokens: 2_000_000_000 });
+    // Case 1: Only 1 of 2 accounts is 5h-blocked; sibling is healthy -> NOT shortThrottled.
+    const partial = computeWeightedQuotaPool(
+      [
+        {
+          id: 'acct-a',
+          name: 'Account A',
+          family: 'claude',
+          usage: {
+            claude: {
+              fiveHour: { utilization: 100, resetsAt: (NOW + 2 * HOUR) / 1000 },
+              sevenDay: { utilization: 20, resetsAt: (NOW + 3 * DAY) / 1000 },
+            },
+          },
+          capacity: [weeklyEst],
+        },
+        {
+          id: 'acct-b',
+          name: 'Account B',
+          family: 'claude',
+          usage: {
+            claude: {
+              fiveHour: { utilization: 40, resetsAt: (NOW + 4 * HOUR) / 1000 },
+              sevenDay: { utilization: 40, resetsAt: (NOW + 5 * DAY) / 1000 },
+            },
+          },
+          capacity: [weeklyEst],
+        },
+      ],
+      NOW,
+    );
+
+    expect(partial.shortThrottled).toBe(false);
+    // Weighted cycle remaining = (80% + 60%) / 2 = 70%, NOT distorted down to 30%.
+    expect(partial.usableNowPercent).toBe(70);
+    expect(partial.cycleRemainingPercent).toBe(70);
+    expect(partial.lockedByShortPercent).toBe(0);
+    // Recovery only forecasts cycle refills (70% -> 80% -> 100%), no false 5h unlock wave.
+    expect(partial.recovery.waves.every((w) => w.kind === 'refill')).toBe(true);
+    expect(partial.recovery.waves.reduce((sum, w) => sum + w.deltaPercent, 0)).toBe(30);
+    // Per-member detail still shows acct-a is individually 5h-throttled.
+    expect(partial.members.find((m) => m.id === 'acct-a')).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 80,
+      lockedByShortPercent: 80,
+    });
+
+    // Case 2: ALL accounts in the pool hit 5h limit (0% usable) while weekly remains -> shortThrottled!
+    const allBlocked = computeWeightedQuotaPool(
+      [
+        {
+          id: 'acct-a',
+          name: 'Account A',
+          family: 'claude',
+          usage: {
+            claude: {
+              fiveHour: { utilization: 100, resetsAt: (NOW + 1 * HOUR) / 1000 },
+              sevenDay: { utilization: 20, resetsAt: (NOW + 3 * DAY) / 1000 },
+            },
+          },
+          capacity: [weeklyEst],
+        },
+        {
+          id: 'acct-b',
+          name: 'Account B',
+          family: 'claude',
+          usage: {
+            claude: {
+              fiveHour: { utilization: 100, resetsAt: (NOW + 3 * HOUR) / 1000 },
+              sevenDay: { utilization: 40, resetsAt: (NOW + 5 * DAY) / 1000 },
+            },
+          },
+          capacity: [weeklyEst],
+        },
+      ],
+      NOW,
+    );
+
+    expect(allBlocked.shortThrottled).toBe(true);
+    expect(allBlocked.usableNowPercent).toBe(0);
+    expect(allBlocked.cycleRemainingPercent).toBe(70);
+    expect(allBlocked.lockedByShortPercent).toBe(70);
+    expect(allBlocked.recovery.nextWave).toMatchObject({
+      kind: 'unlock',
+      deltaPercent: 40,
+      projectedPercent: 40,
+    });
   });
 
   it('clusters simultaneous multi-account resets, deduplicates same login, and borrows sibling tier capacity', () => {

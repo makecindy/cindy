@@ -63,6 +63,29 @@ export interface QuotaPoolWindow {
   windowMinutes: number;
   /** Optional window role hint (`session` = 5h, `week` = 7d, `scoped` = model-scoped, `period` = monthly). */
   kind?: 'session' | 'week' | 'scoped' | 'period' | 'custom';
+  /** Optional human/plugin label used to pair short & cycle windows belonging to the same model group. */
+  label?: string | null;
+  /** Explicit model-group key; windows in different groups never pair as short/cycle of each other. */
+  groupKey?: string | null;
+}
+
+/**
+ * Derives a stable model-group key from a plugin/share window label so that e.g.
+ * `Gemini Models · 5h` pairs with `Gemini Models · weekly` while never pairing
+ * `Gemini Models · 5h` with `Claude and GPT models · weekly`.
+ */
+function deriveWindowGroupKey(label: string | null | undefined): string {
+  const raw = label?.trim();
+  if (!raw) return '';
+  const sep = raw.split(/\s*[·|]\s*/);
+  if (sep.length >= 2) {
+    return sep[0]!.trim().toLowerCase();
+  }
+  const lower = raw.toLowerCase();
+  if (/^(5h|5-?hour|weekly|week|7d|monthly|month|30d|daily|day|session|limit_)/.test(lower)) {
+    return '';
+  }
+  return lower;
 }
 
 export interface ExtractedAccountQuotaState {
@@ -186,8 +209,15 @@ export interface WeightedQuotaPoolResult {
   usableNowPercent: number | null;
   /** Upper dual-layer percentage (0..100): capacity-weighted full-cycle remaining quota. */
   cycleRemainingPercent: number | null;
-  /** Percentage points currently held behind 5h windows (`cycle - usableNow`). */
+  /** Percentage points currently held behind 5h windows (`cycle - usableNow`). Non-zero only when `shortThrottled` is true. */
   lockedByShortPercent: number;
+  /**
+   * True when this pool is genuinely constrained by 5h rate-limits:
+   * - Single-account pool (`measuredMemberCount === 1`): its 5h window is tighter than its cycle window.
+   * - Multi-account pool (`measuredMemberCount >= 2`): EVERY active account is currently at 0% usable
+   *   while at least one account still has cycle quota locked behind 5h (no runnable account left to route to).
+   */
+  shortThrottled: boolean;
   /** True when member weights are non-uniform (calibrated or plan-tier prior). */
   hasWeightedCapacity: boolean;
   /** How much of the active pool weight is backed by real/sibling calibration. */
@@ -261,6 +291,8 @@ function extractWindowsFromUsage(
           resetsAtMs: finite(w.resetsAt) && w.resetsAt > 0 ? w.resetsAt : null,
           windowMinutes: mins,
           kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 && mins <= 8 * 1440 ? 'week' : 'custom',
+          label: w.label,
+          groupKey: deriveWindowGroupKey(w.label),
         };
       });
     return { windows: live, pluginGroupName: selected.groupName ?? null };
@@ -369,23 +401,51 @@ export function extractAccountQuotaState(
   const isShort = (w: QuotaPoolWindow): boolean =>
     w.kind === 'session' || (w.windowMinutes > 0 && w.windowMinutes <= SHORT_WINDOW_MAX_MINUTES);
 
-  const longWindows = rawWindows.filter((w) => !isShort(w));
-  const shortWindows = rawWindows.filter((w) => isShort(w));
-
   const tightest = (list: readonly QuotaPoolWindow[]): QuotaPoolWindow | null =>
     list.reduce<QuotaPoolWindow | null>(
       (best, win) => (!best || win.remainingPercent < best.remainingPercent ? win : best),
       null,
     );
 
-  const mainWindow = tightest(longWindows.length > 0 ? longWindows : rawWindows);
-  const shortWindow = longWindows.length > 0 ? tightest(shortWindows) : null;
+  // Pair short (<=6h) and long cycle windows strictly within the same quota group so an
+  // unrelated model group's standalone short window (e.g. Claude 60m alongside Gemini weekly)
+  // is treated as its own primary cycle rather than a 5h throttle on the other group.
+  const groups = new Map<string, QuotaPoolWindow[]>();
+  for (const w of rawWindows) {
+    const key = w.groupKey !== undefined && w.groupKey !== null ? w.groupKey : deriveWindowGroupKey(w.label);
+    const list = groups.get(key) ?? [];
+    list.push(w);
+    groups.set(key, list);
+  }
+
+  let mainWindow: QuotaPoolWindow | null = null;
+  let shortWindow: QuotaPoolWindow | null = null;
+  let cycleRemainingPercent = 100;
+  let usableNowPercent = 100;
+
+  for (const groupWindows of groups.values()) {
+    const gLong = groupWindows.filter((w) => !isShort(w));
+    const gShort = groupWindows.filter((w) => isShort(w));
+    const gMain = tightest(gLong.length > 0 ? gLong : groupWindows);
+    if (!gMain) continue;
+    const gShortPaired = gLong.length > 0 ? tightest(gShort) : null;
+    const gCycle = clampPercent(gMain.remainingPercent);
+    const gUsable = gShortPaired
+      ? Math.min(gCycle, clampPercent(gShortPaired.remainingPercent))
+      : gCycle;
+
+    if (!mainWindow || gCycle < cycleRemainingPercent) {
+      mainWindow = gMain;
+      cycleRemainingPercent = gCycle;
+    }
+    if (gUsable < usableNowPercent || (gUsable === usableNowPercent && gShortPaired && !shortWindow)) {
+      usableNowPercent = gUsable;
+      shortWindow = gShortPaired;
+    }
+  }
   if (!mainWindow) return null;
 
-  const cycleRemainingPercent = clampPercent(mainWindow.remainingPercent);
-  const usableNowPercent = shortWindow
-    ? Math.min(cycleRemainingPercent, clampPercent(shortWindow.remainingPercent))
-    : cycleRemainingPercent;
+  usableNowPercent = Math.min(cycleRemainingPercent, usableNowPercent);
   const lockedByShortPercent = Math.max(0, cycleRemainingPercent - usableNowPercent);
   const { primaryEstimate, shortEstimate } = selectAccountCapacityPair(input.capacity, pluginGroupName);
 
@@ -432,12 +492,16 @@ export function computeQuotaRecoveryForecast(
   currentUsablePercent: number,
   nowMs: number,
   allMembersCalibrated: boolean,
+  includeShortUnlocks = true,
 ): QuotaRecoveryForecast {
   const events: RawRecoveryEvent[] = [];
 
   for (const m of members) {
     // 1. Short-window (5h) unlock: restores the cycle quota currently locked behind 5h throttle.
+    //    Only emitted when the pool itself is short-throttled so multi-account pools with healthy
+    //    runnable siblings stay on cycle totals without double-counting or alarming on single-account cooldowns.
     if (
+      includeShortUnlocks &&
       m.shortWindow &&
       m.shortWindow.resetsAtMs !== null &&
       m.shortWindow.resetsAtMs > nowMs &&
@@ -673,6 +737,7 @@ export function computeWeightedQuotaPool(
       usableNowPercent: null,
       cycleRemainingPercent: null,
       lockedByShortPercent: 0,
+      shortThrottled: false,
       hasWeightedCapacity: false,
       calibrationCoverage: 'none',
       measuredMemberCount: 0,
@@ -772,9 +837,23 @@ export function computeWeightedQuotaPool(
     memberDetails[0]!.sharePercent = 100;
   }
 
-  const usableNowPercent = roundPercent(usableWeighted);
-  const cycleRemainingPercent = Math.max(usableNowPercent, roundPercent(cycleWeighted));
-  const lockedByShortPercent = Math.max(0, cycleRemainingPercent - usableNowPercent);
+  // Multi-account pools only enter 5h-throttled dual-layer mode when NO active account can run
+  // right now (every account is at 0% usable while cycle quota remains behind 5h). Single-account
+  // pools have no sibling to route to, so any 5h < cycle constraint shows dual-layer immediately.
+  const anyRunnable = memberDetails.some((m) => m.usableNowPercent > 0);
+  const anyLockedByShort = memberDetails.some((m) => m.lockedByShortPercent > 0);
+  const shortThrottled =
+    memberDetails.length === 1
+      ? anyLockedByShort
+      : !anyRunnable && anyLockedByShort;
+
+  const cycleRemainingPercent = roundPercent(cycleWeighted);
+  const usableNowPercent = shortThrottled
+    ? Math.min(cycleRemainingPercent, roundPercent(usableWeighted))
+    : cycleRemainingPercent;
+  const lockedByShortPercent = shortThrottled
+    ? Math.max(0, cycleRemainingPercent - usableNowPercent)
+    : 0;
   const hasWeightedCapacity =
     memberDetails.length >= 2 &&
     (distinctWeights.size > 1 || memberDetails.some((m) => m.weightSource !== 'equal'));
@@ -801,21 +880,23 @@ export function computeWeightedQuotaPool(
   const totalRemainingTokens = allHaveTokens
     ? memberDetails.reduce((sum, m) => sum + (m.remainingTokens ?? 0), 0)
     : null;
-  const totalUsableTokens = allHaveTokens
-    ? memberDetails.reduce((sum, m) => sum + (m.usableTokens ?? 0), 0)
-    : null;
+  const totalUsableTokens = shortThrottled
+    ? (allHaveTokens ? memberDetails.reduce((sum, m) => sum + (m.usableTokens ?? 0), 0) : null)
+    : totalRemainingTokens;
 
   const recovery = computeQuotaRecoveryForecast(
     memberDetails,
     usableNowPercent,
     nowMs,
     calibrationCoverage === 'full',
+    shortThrottled,
   );
 
   return {
     usableNowPercent,
     cycleRemainingPercent,
     lockedByShortPercent,
+    shortThrottled,
     hasWeightedCapacity,
     calibrationCoverage,
     measuredMemberCount: memberDetails.length,

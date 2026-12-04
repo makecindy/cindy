@@ -46,22 +46,25 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       };
     }),
   );
+  const extractedList = accounts.map((member) => extractAccountQuotaState({ usage: member.usage }, now));
+  const anyRunnable = accounts.length >= 2 && extractedList.some((ext) => ext !== null && ext.usableNowPercent > 0);
   const members = accounts.map((member, index) => {
     const quota = pickerAccountWeeklyQuota(quotaProviderId, member, now);
     const status = modelAccountQuotaStatus(quotaProviderId, member.usage, now);
-    const extracted = extractAccountQuotaState({ usage: member.usage }, now);
+    const extracted = extractedList[index] ?? null;
     const recovery = status.pending ? t('quotaCard.resetPending')
       : status.reset ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(status.reset, now, t) })
       : t('subscriptionAccounts.quotaExhausted');
+    const preferredRemaining = extracted !== null
+      ? Math.round(anyRunnable ? extracted.cycleRemainingPercent : extracted.usableNowPercent)
+      : quota ? Math.round(100 - quota.usedPercent) : null;
     return {
       status,
       recovery: status.limited ? recovery : null,
       fiveHourLabel: status.fiveHourExhausted ? t('subscriptionAccounts.quotaFiveHourExhausted')
         : status.fiveHourRemaining !== null ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: status.fiveHourRemaining }) : null,
       identity: member.identity ?? t('providerGroup.member.accountFallback', { index: index + 1 }),
-      remaining: extracted !== null
-        ? Math.round(extracted.usableNowPercent)
-        : quota ? Math.round(100 - quota.usedPercent) : null,
+      remaining: preferredRemaining,
       cycleRemaining: extracted !== null ? Math.round(extracted.cycleRemainingPercent) : null,
       weight: resolvedWeights[index]?.weight ?? 1,
       resetsAt: quota?.resetsAt,

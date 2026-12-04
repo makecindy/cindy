@@ -62,11 +62,11 @@ export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs 
   const [before, after = ''] = t('quotaCard.remainingPercent', { percent: '' }).split('');
   const soon = expiringLeft(balance.resetSoon);
   const nextWave = balance.pool?.recovery.nextWave ?? null;
-  const locked = balance.pool?.lockedByShortPercent ?? 0;
+  const shortThrottled = balance.pool?.shortThrottled === true;
   const showRecoveryHint =
     nextWave !== null
     && nextWave.deltaPercent >= 5
-    && (left <= 30 || locked >= 5);
+    && (shortThrottled || left <= 30);
   const recoveryDuration = showRecoveryHint
     ? formatQuotaResetDuration(Math.round(nextWave.atMs / 1000), nowMs, t)
     : null;

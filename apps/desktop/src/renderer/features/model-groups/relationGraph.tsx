@@ -673,6 +673,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           resetsAtMs: w.resetsAt,
           windowMinutes: w.windowMinutes && w.windowMinutes > 0 ? w.windowMinutes : w.kind === 'session' ? 300 : 10_080,
           kind: w.kind,
+          label: w.label,
         }));
 
     /**
