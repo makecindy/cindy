@@ -59,6 +59,24 @@ import {
 } from './usageHistoryStats';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
+const PRESET_RANGES = ['all', '30d', '7d', 'today'] as const satisfies readonly UsageHistoryRange[];
+type UsageHistoryPresetRange = (typeof PRESET_RANGES)[number];
+const DEFAULT_RANGE = '30d';
+const RANGE_STORAGE_KEY = 'usageHistory.range';
+
+function isPresetRange(value: string | null): value is UsageHistoryPresetRange {
+  return PRESET_RANGES.some((preset) => preset === value);
+}
+
+function readSavedRange(): UsageHistoryPresetRange {
+  try {
+    const savedRange = localStorage.getItem(RANGE_STORAGE_KEY);
+    return isPresetRange(savedRange) ? savedRange : DEFAULT_RANGE;
+  } catch {
+    return DEFAULT_RANGE;
+  }
+}
+
 function Card({
   title,
   subtitle,
@@ -132,7 +150,9 @@ export function UsageHistorySection(): React.JSX.Element {
   }, [accountKey, history]);
   const initialDeviceSync =
     firstSyncSettled !== accountKey && (history === null || history.devicesSyncing === true);
-  const [range, setRange] = useState<UsageHistoryRange>('30d');
+  const [presetRange, setPresetRange] = useState(readSavedRange);
+  const [pickedDay, setPickedDay] = useState<string | null>(null);
+  const range: UsageHistoryRange = pickedDay ? `day:${pickedDay}` : presetRange;
   const [heatmapWeeks, setHeatmapWeeks] = useState(53);
 
   // The Today option is an exact-day range too: use the payload's main-side
@@ -177,11 +197,18 @@ export function UsageHistorySection(): React.JSX.Element {
   const empty = history !== null && isUsageHistoryEmpty(history);
 
   const handleRangeChange = (value: string): void => {
-    setRange(value as UsageHistoryRange);
+    if (!isPresetRange(value)) return;
+    setPresetRange(value);
+    setPickedDay(null);
+    try {
+      localStorage.setItem(RANGE_STORAGE_KEY, value);
+    } catch {
+      return;
+    }
   };
 
   const handleDayClick = (day: string): void => {
-    setRange(`day:${day}` as UsageHistoryRange);
+    setPickedDay(day);
   };
 
   return (
@@ -208,7 +235,7 @@ export function UsageHistorySection(): React.JSX.Element {
           value={range}
           onValueChange={handleRangeChange}
           options={[
-            ...(['all', '30d', '7d', 'today'] as const).map((option) => ({
+            ...PRESET_RANGES.map((option) => ({
               value: option,
               label: t(`usageHistory.range.${option}`),
             })),
@@ -229,7 +256,7 @@ export function UsageHistorySection(): React.JSX.Element {
               if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day <= history.todayKey) {
                 handleDayClick(day);
               } else if (!day) {
-                setRange('30d');
+                setPickedDay(null);
               }
             }}
           />

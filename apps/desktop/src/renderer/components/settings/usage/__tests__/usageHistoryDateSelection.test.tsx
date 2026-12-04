@@ -32,7 +32,10 @@ vi.mock('../UsageBreakdownTables', () => ({
     <output data-testid="models">{JSON.stringify(props)}</output>
   ),
 }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem('usageHistory.range');
+});
 const money = {
   amount: 0,
   currency: 'USD' as const,
@@ -82,7 +85,56 @@ function history(): UsageHistoryPayload {
   };
 }
 
+function emptyHistory(todayKey = '2026-08-22'): UsageHistoryPayload {
+  const payload = history();
+  return {
+    ...payload,
+    todayKey,
+    days: [],
+    modelDaily: [],
+    models: [],
+    totals: { ...payload.totals, last30DaysTokens: 0 },
+  };
+}
+
 describe('Usage history selection behavior', () => {
+  it('restores Today on reopening instead of the temporarily selected date', () => {
+    state.history = emptyHistory();
+    const view = render(<UsageHistorySection />);
+    const rangeLabel = 'usageHistory.range.ariaLabel';
+    const range = view.getByRole('combobox', { name: rangeLabel });
+
+    fireEvent.keyDown(range, { key: 'ArrowDown' });
+    fireEvent.click(view.getByRole('option', { name: 'usageHistory.range.today' }));
+    expect(range.textContent).toContain('usageHistory.range.today');
+    const date = view.getByLabelText('usageHistory.range.date');
+    expect(date).toHaveProperty('value', '2026-08-22');
+    fireEvent.change(date, { target: { value: '2026-08-21' } });
+    expect(date).toHaveProperty('value', '2026-08-21');
+    view.unmount();
+
+    state.history = emptyHistory('2026-08-23');
+    const reopened = render(<UsageHistorySection />);
+    expect(reopened.getByRole('combobox', { name: rangeLabel }).textContent).toContain(
+      'usageHistory.range.today',
+    );
+    expect(reopened.getByLabelText('usageHistory.range.date')).toHaveProperty('value', '2026-08-23');
+  });
+
+  it('returns to the selected preset after clearing a temporary date', () => {
+    state.history = emptyHistory();
+    const view = render(<UsageHistorySection />);
+    const range = view.getByRole('combobox', { name: 'usageHistory.range.ariaLabel' });
+    fireEvent.keyDown(range, { key: 'ArrowDown' });
+    fireEvent.click(view.getByRole('option', { name: 'usageHistory.range.7d' }));
+
+    const date = view.getByLabelText('usageHistory.range.date');
+    fireEvent.change(date, { target: { value: '2026-08-21' } });
+    expect(date).toHaveProperty('value', '2026-08-21');
+    fireEvent.change(date, { target: { value: '' } });
+    expect(range.textContent).toContain('usageHistory.range.7d');
+  });
+
   it('waits for the history date anchor before accepting a day, then rejects future dates', () => {
     state.history = null;
     const view = render(<UsageHistorySection />);
