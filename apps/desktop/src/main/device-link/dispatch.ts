@@ -5896,6 +5896,28 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
   }
+  if (channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+    // 独立远程桌面守护进程经跨进程异步桥接与普通可靠队列发包，无法在最终写帧前同步复核
+    // 宿主锁屏/防窥/撤权代次或禁止像素排队重放；委托模式下在抓屏前直接 fail-closed：
+    // 访客拒访，同账号控制端返回协议无像素 unavailable，绝不触发抓屏或向守护进程交接像素。
+    if (!isSameAccountController(src)) {
+      throw new DeviceLinkError(
+        'CHANNEL_NOT_ALLOWED',
+        `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`,
+      );
+    }
+    const admission = currentRemoteInvokeAdmissionFailure(src);
+    if (admission && !admission.ok) {
+      const { code, message } = admission.error;
+      const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
+      throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
+    }
+    return {
+      version: 1,
+      status: 'unavailable',
+      capturedAt: new Date().toISOString(),
+    };
+  }
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
   const payload = { channel, args };

@@ -9,6 +9,8 @@ import {
   computeAllowlistHash,
   DeviceLinkClient,
   DeviceLinkError,
+  isScopedPeer,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
@@ -627,6 +629,29 @@ export class DeviceLinkEdge {
           error: {
             code: 'CHANNEL_NOT_ALLOWED',
             message: `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${payload.channel}' not allowed remotely`,
+          },
+        });
+        return;
+      }
+      if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+        // 独立守护进程委托模式下无法在最终写帧前同步复核宿主锁屏/防窥/撤权代次，也严禁瞬态像素进入普通可靠队列；
+        // 在转发上游或抓屏前直接 fail-closed：访客拒访，同账号控制端返回协议无像素 unavailable。
+        if (isScopedPeer(src)) {
+          this.sendInvokeResult(src, env.id, {
+            ok: false,
+            error: {
+              code: 'CHANNEL_NOT_ALLOWED',
+              message: `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${payload.channel}' not allowed remotely`,
+            },
+          });
+          return;
+        }
+        this.sendInvokeResult(src, env.id, {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'unavailable',
+            capturedAt: new Date().toISOString(),
           },
         });
         return;
