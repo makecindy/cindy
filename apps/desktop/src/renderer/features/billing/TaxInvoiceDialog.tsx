@@ -5,10 +5,10 @@ import { Trans, useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { ErrorNotice } from '@/components/ui/error-notice';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
@@ -175,6 +175,12 @@ function TaxInvoiceRequestForm({
     : t('billing.orders.invoice.notAvailable');
   const providerTransactionId = order.providerTransactionId ?? t('billing.orders.invoice.notAvailable');
 
+  const reportSubmitError = (message: string) => {
+    if (!mountedRef.current) return;
+    setSubmitError(message);
+    toast.error(message);
+  };
+
   const submitPersonal = async () => {
     if (busy) return;
     const trimmedTitle = title.trim();
@@ -219,13 +225,13 @@ function TaxInvoiceRequestForm({
         return;
       }
       if (result.reason === 'INVALID_PARAMS') {
-        setSubmitError(t('billing.orders.invoice.selfService.errors.invalidParams'));
+        reportSubmitError(t('billing.orders.invoice.selfService.errors.invalidParams'));
         return;
       }
-      setSubmitError(t('billing.orders.invoice.selfService.errors.notAvailable'));
+      reportSubmitError(t('billing.orders.invoice.selfService.errors.notAvailable'));
       onRefresh();
     } catch {
-      setSubmitError(t('billing.orders.invoice.selfService.errors.submitFailed'));
+      reportSubmitError(t('billing.orders.invoice.selfService.errors.submitFailed'));
     } finally {
       if (mountedRef.current) setSubmitting(false);
     }
@@ -469,8 +475,6 @@ function TaxInvoiceRequestForm({
                   </FormField>
                 </div>
 
-                {submitError && <ErrorNotice message={submitError} />}
-
                 <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
                   {t('billing.orders.invoice.selfService.holdHint')}
                 </p>
@@ -506,10 +510,13 @@ function TaxInvoiceRequestForm({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center justify-end gap-2 px-6 pb-5 pt-4">
+          {/* The modal hides the global toast container from the accessibility tree. */}
+          <div className="sr-only" role="alert">{submitError}</div>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-6 pb-5 pt-4">
             <Button
               type="button"
               variant="secondary"
+              palette="confirmation"
               disabled={busy}
               onClick={onClose}
             >
@@ -519,6 +526,7 @@ function TaxInvoiceRequestForm({
               <Button
                 type="submit"
                 variant="primary"
+                palette="confirmation"
                 disabled={!canSubmitPersonal}
               >
                 {submitting
@@ -529,6 +537,7 @@ function TaxInvoiceRequestForm({
               <Button
                 type="submit"
                 variant="primary"
+                palette="confirmation"
                 disabled={busy}
               >
                 <Mail className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
@@ -573,6 +582,7 @@ function TaxInvoiceDetailView({
   const titleLabel = invoice.titleType === 'company'
     ? t('billing.orders.invoice.selfService.companyTab')
     : t('billing.orders.invoice.selfService.personalTab');
+  const copyNumberLabel = t('billing.orders.invoice.selfService.copyNumber');
 
   const copyInvoiceNumber = async () => {
     if (!invoice.invoiceNumber) return;
@@ -582,6 +592,12 @@ function TaxInvoiceDetailView({
     } catch {
       toast.error(t('billing.orders.invoice.selfService.toasts.numberCopyFailed'));
     }
+  };
+
+  const reportCancelError = (message: string) => {
+    if (!mountedRef.current) return;
+    setError(message);
+    toast.error(message);
   };
 
   const handleCancel = async () => {
@@ -597,14 +613,14 @@ function TaxInvoiceDetailView({
         return;
       }
       if (result.reason === 'NOT_ALLOWED') {
-        setError(t('billing.orders.invoice.selfService.errors.cancelNotAllowed'));
+        reportCancelError(t('billing.orders.invoice.selfService.errors.cancelNotAllowed'));
         onRefresh();
         return;
       }
-      setError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
+      reportCancelError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
       onRefresh();
     } catch {
-      setError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
+      reportCancelError(t('billing.orders.invoice.selfService.errors.cancelFailed'));
     } finally {
       if (mountedRef.current) setCanceling(false);
     }
@@ -668,14 +684,18 @@ function TaxInvoiceDetailView({
                   <span className="min-w-0 break-all text-right font-mono text-11 text-[var(--text-primary)]">
                     {invoice.invoiceNumber}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void copyInvoiceNumber()}
-                    aria-label={t('billing.orders.invoice.selfService.copyNumber')}
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
-                  >
-                    <Copy size={12} aria-hidden />
-                  </button>
+                  <Tip text={copyNumberLabel}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      tone="quiet"
+                      className="w-8 px-0"
+                      onClick={() => void copyInvoiceNumber()}
+                      aria-label={copyNumberLabel}
+                    >
+                      <Copy size={14} aria-hidden />
+                    </Button>
+                  </Tip>
                 </div>
               </div>
             )}
@@ -687,16 +707,16 @@ function TaxInvoiceDetailView({
               />
             )}
           </div>
-
-          {error && <ErrorNotice message={error} />}
         </div>
 
+        <div className="sr-only" role="alert">{error}</div>
         <div className="flex shrink-0 items-center justify-between gap-2 px-6 pb-5 pt-4">
           <div>
             {invoice.status === 'REQUESTED' && (
               <Button
                 type="button"
                 variant="secondary"
+                palette="confirmation"
                 disabled={canceling}
                 onClick={() => void handleCancel()}
               >
@@ -710,6 +730,7 @@ function TaxInvoiceDetailView({
             ref={closeButtonRef}
             type="button"
             variant="primary"
+            palette="confirmation"
             disabled={canceling}
             onClick={onClose}
           >

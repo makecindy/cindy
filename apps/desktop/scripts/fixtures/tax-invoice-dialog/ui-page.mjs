@@ -26,5 +26,13 @@ export default {
       assert.equal(await dialog.getByText('26120400000000000001', { exact: true }).count(), 1);
     }
     await ui.capture(ui.case);
+    if (ui.case === 'issued') {
+      // DESIGN.md §14.6: the icon's accessible name alone does not cover a
+      // visible hover hint. Exercise the real copy control in the UI fixture.
+      const copyLabel = await ui.t('billing.orders.invoice.selfService.copyNumber');
+      await dialog.getByRole('button', { name: copyLabel, exact: true }).hover();
+      await page.getByRole('tooltip', { name: copyLabel, exact: true }).waitFor();
+      await ui.capture('copy-number-tip');
+    }
   },
 };

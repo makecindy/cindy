@@ -133,6 +133,44 @@ describe('TaxInvoiceDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  // DESIGN.md §4: existing tests exercise success and email fallback. Rejecting
+  // either request should show a toast and announce the error inside the modal.
+  it.each([
+    {
+      action: '提交开票申请',
+      order: sampleOrder(),
+      error: zhCN.billing.orders.invoice.selfService.errors.submitFailed,
+    },
+    {
+      action: '撤回申请',
+      order: sampleOrder({ taxInvoice: sampleInvoice() }),
+      error: zhCN.billing.orders.invoice.selfService.errors.cancelFailed,
+    },
+  ])('announces a service failure after $action', async ({ action, order, error }) => {
+    mocks.createTaxInvoice.mockRejectedValue(new Error('offline'));
+    mocks.cancelTaxInvoice.mockRejectedValue(new Error('offline'));
+    const onClose = vi.fn();
+    render(
+      <TaxInvoiceDialog
+        order={order}
+        defaultEmail="user@example.com"
+        onClose={onClose}
+        onInvoiceChange={vi.fn()}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+
+    if (!order.taxInvoice) {
+      fireEvent.change(screen.getByLabelText('发票抬头'), { target: { value: '张三' } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: action }));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(error));
+    expect(mocks.toastError).toHaveBeenCalledWith(error);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('submits a personal invoice request with prefilled email and updates order state', async () => {
     const created = sampleInvoice();
     mocks.createTaxInvoice.mockResolvedValue({ ok: true, invoice: created });
