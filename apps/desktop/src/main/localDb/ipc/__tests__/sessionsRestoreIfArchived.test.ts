@@ -327,10 +327,13 @@ describe('local-db:sessions:restore-if-archived', () => {
   });
 
   it('restores when archived status and the full project identity still match', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'cc', sdk_session_id = 'native-history' WHERE id = 'target'").run();
     const updated = (await restore()) as { id: string; status: string };
 
     expect(updated).toMatchObject({ id: 'target', status: 'active' });
     expect(readStatus()).toBe('active');
+    expect(h.sqlite!.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'target'").get())
+      .toEqual({ sdk_session_id: 'native-history' });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'target',
       patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
