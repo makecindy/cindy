@@ -302,8 +302,12 @@ auth-server）+ origin 命中 `setLoginCaptchaOriginResolver` 注入的 auth 端
 - 所有导航和新窗口请求由 Main 的 `will-navigate` 与 `setWindowOpenHandler` 限制；禁止
   Renderer 自行放宽。
 - `shell.openExternal` 只接受经过 `URL` 解析和协议白名单验证的目标。用户可点击的普通
-  外链限 `http:`／`https:`；系统设置等自定义协议必须是静态精确白名单。
-- 禁止把未验证的命令、文件 URL 或任意自定义 scheme 交给系统 shell。
+  外链限 `http:`／`https:`；系统设置等系统协议必须是静态精确白名单。第三方自定义 URL
+  Scheme（如 `eudic://`、`obsidian://`、`anki://`、`pab://`）须经独立受控入口（`shell:open-custom-external`
+  或 MCP App `ui/open-link`）校验：硬拦截脚本／本地文件／系统命令／Cindy 内部协议、拒绝
+  内嵌凭据与超长地址，并在首次打开时由主进程原生确认框展示协议名与完整目标 URL，仅在用户
+  明确确认一次或加入协议白名单后放行。
+- 禁止把未验证的命令、文件 URL 或未经确认／白名单放行的任意自定义 scheme 交给系统 shell。
 - WebView 的 partition、preload、popup、权限请求和下载行为由 Main 决定，不信任标签属性。
 - 新增加载远程内容的 session 时，必须同时设置 `setPermissionRequestHandler` 与
   `setPermissionCheckHandler`，按最小权限默认拒绝；需要放行时必须校验真实来源与权限类型。

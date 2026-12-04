@@ -1,3 +1,5 @@
+import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
+import { openCustomExternalUrlMobile } from './openCustomExternalUrl';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
@@ -7532,6 +7534,21 @@ function renderInline(
             styles={styles}
             url={inline.url}
           />
+        );
+      }
+      if (parseCustomExternalUrl(inline.url)) {
+        const openCustomUrl = () => {
+          void openCustomExternalUrlMobile(inline.url);
+        };
+        return (
+          <SpanText
+            maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+            key={spanKey(`custom-link:${index}:${inline.url}`)}
+            onPress={openCustomUrl}
+            style={clickableInlineStyle(styles, openCustomUrl, ctx.baseStyle)}
+          >
+            {inline.text}
+          </SpanText>
         );
       }
       // onPress 与下划线取同一个值,不可能一边有一边没有。

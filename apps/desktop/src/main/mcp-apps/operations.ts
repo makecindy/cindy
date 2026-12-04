@@ -44,7 +44,7 @@ interface LocalViewDeps {
 /** Called only by the protocol's frame-verified channel, with Host-bound task and View IDs. */
 export async function handleMcpAppFrameOperation(
   host: McpAppsHost, caller: string, sessionId: string | null, viewId: string, raw: unknown,
-  openLink: (url: string) => Promise<void>,
+  openLink: (url: string, options?: { timeoutMs?: number }) => Promise<void>,
   cindy?: { parse: typeof parseMcpAppCindyLink; open: typeof openMcpAppCindyLink },
 ): Promise<unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('MCP_APP_INVALID_REQUEST');
@@ -58,10 +58,11 @@ export async function handleMcpAppFrameOperation(
     // A queued event is not a grant: its card or pending link may have expired.
     const requestedAt = performance.now();
     const authorization = await host.authorizeLink(caller, sessionId, viewId, linkId.data, url);
-    if (!isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt))
+    const elapsedMs = performance.now() - requestedAt;
+    if (!isMcpAppLinkAuthorizationCurrent(authorization, elapsedMs))
       throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
     if (target && cindy) cindy.open(target);
-    else await openLink(url);
+    else await openLink(url, { timeoutMs: Math.max(0, authorization.validForMs - elapsedMs) });
     return {};
   }
   if (!['message', 'poll', 'link-result'].includes(String(input.op))) throw new Error('MCP_APP_INVALID_REQUEST');

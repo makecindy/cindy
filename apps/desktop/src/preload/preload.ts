@@ -4604,6 +4604,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Open URL in system default browser
   openExternal: (url: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('shell:open-external', url),
+  // Open validated third-party custom URL scheme with native confirmation + allowlist
+  openCustomExternal: (
+    url: string,
+  ): Promise<{ ok: boolean; status: 'opened' | 'cancelled'; scheme?: string }> =>
+    ipcRenderer.invoke('shell:open-custom-external', url),
+  customUrlSchemes: {
+    get: (): Promise<{ allowedSchemes: string[] }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:get'),
+    add: (
+      scheme: string,
+    ): Promise<{ ok: boolean; scheme?: string; allowedSchemes: string[]; reason?: 'invalid' | 'blocked' }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:add', scheme),
+    remove: (scheme: string): Promise<{ allowedSchemes: string[] }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:remove', scheme),
+    reset: (): Promise<{ allowedSchemes: string[] }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:reset'),
+  },
   /** 打开本机 ChatGPT Desktop；main 端固定使用受限的 codex: 协议，不接收 URL。 */
   openChatGPTApp: (): Promise<{ success: boolean }> => ipcRenderer.invoke('shell:open-chatgpt-app'),
 
