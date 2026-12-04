@@ -3966,7 +3966,7 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn({ ...terminal, resultText: '![image](cindy-media://image) [Report](./report.pdf)' });
     expect(deliveries()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(16000);
-    expect(fixture.upload).toHaveBeenLastCalledWith(roomId, expect.any(String), [...images, pdf], expect.any(String), expect.any(Function));
+    expect(fixture.upload).toHaveBeenLastCalledWith(roomId, expect.any(String), [...images, pdf], expect.any(String), expect.any(Function), expect.any(Function));
     expect(deliveries()).toHaveLength(1);
     expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'Delivered' }, ...blocks, processRecord]);
     expect(replyFiles.prepare).toHaveBeenCalledOnce(); expect(replyImages).toHaveBeenCalledOnce();
@@ -4004,7 +4004,11 @@ describe('Chat Server result delivery and refresh', () => {
     await realReplyFs.writeFile(report, '%PDF-1.4 report');
     const open = vi.spyOn((await import('node:fs/promises')).default, 'open');
     try {
-      const text = 'Finished the work. See [handoff](../handoff.md).' + (mode === 'mixed' ? ' [Report](./report.pdf)' : '');
+      if (mode === 'mixed') {
+        await realReplyFs.mkdir(path.join(work, 'folder'));
+        await realReplyFs.writeFile(path.join(work, 'empty.md'), '');
+      }
+      const text = 'Finished the work. See [handoff](../handoff.md).' + (mode === 'plain' ? ' [missing](./missing.txt)' : '') + (mode === 'mixed' ? ' [Report](./report.pdf) [folder](./folder) [empty](./empty.md) [gone](./gone.md)' : '');
       if (mode === 'persisted') vi.mocked((await import('../botGroupChatService.js')).readPersistedReplyText).mockResolvedValueOnce(text);
       replyScope.snapshot = { client: { drizzle: { select: (fields: object) => ({ from: () => ({ where: () => ({ limit: async () => {
         if (mode === 'owner-changed') replyScope.snapshot = null;
@@ -4036,8 +4040,14 @@ describe('Chat Server result delivery and refresh', () => {
         expect((await files[0].readBytes!()).toString()).toBe('%PDF-1.4 report');
         return [{ type: 'media', mediaId: 'report', caption: 'report.pdf' }];
       });
+      const beforeSettlement = fixture.handle.mock.calls.length;
       await service.settleLaneTurn({ ...terminal, resultText: mode === 'persisted' ? '' : text,
         ...(mode === 'persisted' ? { resultMessageClientId: 'persisted-reply' } : {}) });
+      if (mode === 'plain') {
+        const calls = fixture.handle.mock.calls.slice(beforeSettlement);
+        expect(calls.filter(([route]) => route.endsWith('/members'))).toHaveLength(1);
+        expect(calls.filter(([, , body]) => body?.action === 'heartbeat')).toHaveLength(1);
+      }
       if (mode === 'revoked' || mode === 'owner-changed' || mode === 'expired') {
         expect(deliveries()).toHaveLength(0);
         expect(open).not.toHaveBeenCalled();
@@ -4048,6 +4058,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesOutsideWorkingDir'));
       expect(deliveries()[0][2].content[0].text).not.toContain('../handoff.md');
       if (mode === 'mixed') {
+        expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
         expect(deliveries()[0][2].content).toContainEqual({ type: 'media', mediaId: 'report', caption: 'report.pdf' });
         expect(open).toHaveBeenCalledOnce();
         expect(open.mock.calls[0][0]).toBe(await realReplyFs.realpath(report));
@@ -4917,7 +4928,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (kind === 'talk') {
         expect(replyImages).toHaveBeenCalledOnce();
         expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'image' }, imageBlock, processRecord]);
-        expect(fixture.upload).toHaveBeenCalledWith(roomId, expect.any(String), [replyImage], botId, expect.any(Function));
+        expect(fixture.upload).toHaveBeenCalledWith(roomId, expect.any(String), [replyImage], botId, expect.any(Function), expect.any(Function));
       } else expect(replyImages).not.toHaveBeenCalled();
       expect(deliveries()[0][2]).not.toHaveProperty('continueDiscussion');
     });

@@ -117,6 +117,7 @@ import {
   getRemoteAgentProxyEnvUppercase,
   handleAgentProxyMainHostDown,
   initAgentProxy,
+  getInstallerProxySetup,
   killRemoteCodexDaemon,
   reconcileCodexAgentProxyEnv,
   teardownAgentProxyOnUserDisconnect,
@@ -140,7 +141,7 @@ import { prepareRemoteAgentInstall } from './codex-install-lifecycle.js';
 import { getRemoteCodexLiveTurnChecker } from '../maker-host/remote-session-start-ensure.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
-import { watchNetworkChanges } from '../device-link/networkChanges.js';
+import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
 import { isDeviceHostKeyAlias } from '../ssh-access/deviceHostNames.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
 
@@ -166,7 +167,7 @@ async function installRemoteAgent(
     hasLiveTurn: () => getRemoteCodexLiveTurnChecker()?.(host.id) ?? true,
     stopDaemon: () => killRemoteCodexDaemon(host),
   });
-  return installRemoteAgentPackage(host, agentKind, onProgress);
+  return installRemoteAgentPackage(host, agentKind, onProgress, getInstallerProxySetup(host));
 }
 /**
  * pi-manager daemon 的空闲回收阈值(与 packages/maker-pi-manager 的
@@ -1734,7 +1735,10 @@ function startNetworkRecovery(): void {
     if (retried.length > 0) log.info('ssh network recovery', { reason, hosts: retried });
   };
   const stopWatch = watchNetworkChanges(() => retry('network'));
-  const onResume = () => retry('resume');
+  const onResume = () => {
+    nudgeNetworkWatch();
+    retry('resume');
+  };
   powerMonitor?.on?.('resume', onResume);
   stopNetworkRecovery = () => {
     stopWatch();

@@ -13,7 +13,7 @@ rowsGz, tasksToken?, tasksDelta?: { removedTaskIds: string[] } }`，`rowsGz` 为
 压缩后仍超帧预算回 `{ format, oversize: true }`。只含按天 × 模型、按天 × 任务的 token 与金额及任务展示元数据，不含消息内容或凭证；handler 无 sender 依赖、无副作用。控制端按账号缓存每台电脑最近一次读到的行，
 增量从缓存 `todayKey` 前一天起拉；被控端回的 `sinceDay` 与请求不一致时按全量替换。
 新增端到端可选能力 `background-link-v1`（`DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1`，link-open 与
-link-accept 双向声明，不改 relay）。Desktop 控制端在本机没有订阅对端任何 topic 时建链即声明
+link-accept 双向声明，不改 relay）。Desktop 控制端在本机没有订阅对端任何会话控制 topic（`session:*`，不含仅用于侧边栏列表同步的 `sessions`）时建链即声明
 （`apps/desktop/src/main/device-link/backgroundLink.ts`，所有建链与自动重开入口共用这一判据）；新被控端
 见到后不装 legacy `'*'`，不因建链订阅普通推送、点亮被控横幅或阻挡无人值守更新重启，控制端之后显式 subscribe
 照常生效；同账号后台链路上的目录失效是[单独的协商路径](orca-remote-worker.md#auto-审批的模型目录查证)。

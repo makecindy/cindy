@@ -273,4 +273,118 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     });
     expect(await screen.findByText('settings.about.autoUpdateWindowLabel')).toBeTruthy();
   });
+
+  it('displays exact running task count and resumability guidance in DeviceUpdateDialog', async () => {
+    const command = vi.fn(async () => ({
+      peerUpdate: {
+        ok: true,
+        result: {
+          version: 1,
+          state: 'available',
+          currentVersion: '0.2.0',
+          targetVersion: '0.2.1',
+          busy: true,
+          activeTaskCount: 3,
+          hasNonResumableBackgroundWork: false,
+          platform: 'darwin',
+          runtimeKind: 'desktop',
+        },
+      },
+    }));
+
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      selfHostedRelay: { command },
+    };
+
+    const { rerender } = render(
+      <DeviceUpdateDialog
+        open={false}
+        target={null}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    // Transitioning null -> target -> null exercises React hook ordering across dialog open/close.
+    rerender(
+      <DeviceUpdateDialog
+        open
+        target={{ deviceId: 'mac-busy', deviceName: 'Busy Mac', appVersion: '0.2.0', platform: 'darwin' }}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    const notice = await screen.findByTestId('update-dialog-activity-notice');
+    expect(notice.textContent).toContain('settings.devices.updateDialog.activityTasksOnly:{"count":3}');
+
+    rerender(
+      <DeviceUpdateDialog
+        open={false}
+        target={null}
+        onOpenChange={() => {}}
+      />,
+    );
+  });
+
+  it('falls back to generic busyHint when activeTaskCount is 0 and hasNonResumableBackgroundWork is false', async () => {
+    const command = vi.fn().mockResolvedValue({
+      peerUpdate: {
+        ok: true,
+        result: {
+          version: 1,
+          state: 'available',
+          currentVersion: '0.2.0',
+          targetVersion: '0.2.2',
+          busy: true,
+          activeTaskCount: 0,
+          hasNonResumableBackgroundWork: false,
+          platform: 'darwin',
+          runtimeKind: 'desktop',
+        },
+      },
+    });
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      selfHostedRelay: { command },
+    };
+
+    render(
+      <DeviceUpdateDialog
+        open
+        target={{ deviceId: 'mac-race', deviceName: 'Race Mac', appVersion: '0.2.0', platform: 'darwin' }}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    const notice = await screen.findByTestId('update-dialog-activity-notice');
+    expect(notice.textContent).toContain('settings.devices.updateDialog.busyHint');
+    expect(notice.textContent).not.toContain('activityBackgroundOnly');
+  });
+
+  it('hydrates cached cloud computers immediately on reopen without flashing loading or empty', async () => {
+    let resolveSecond!: (value: { supported: boolean; maxComputers: number; machines: CloudComputerMachine[] }) => void;
+    const secondRead = new Promise<{ supported: boolean; maxComputers: number; machines: CloudComputerMachine[] }>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const cloudComputerList = vi.fn()
+      .mockResolvedValueOnce({ supported: true, maxComputers: 2, machines: [makeMachine({ name: '新加坡云主机' })] })
+      .mockReturnValueOnce(secondRead);
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList },
+    };
+
+    const first = renderHook(() => useCloudComputers({ enabled: true }));
+    await waitFor(() => expect(first.result.current.machines[0]?.name).toBe('新加坡云主机'));
+    first.unmount();
+
+    // Reopening the modal mounts a fresh hook against the same bridge: frame 0 already has cached machines & loading=false.
+    const second = renderHook(() => useCloudComputers({ enabled: true }));
+    expect(second.result.current.loading).toBe(false);
+    expect(second.result.current.machines[0]?.name).toBe('新加坡云主机');
+
+    await act(async () => {
+      resolveSecond({ supported: true, maxComputers: 2, machines: [makeMachine({ name: '新加坡云主机 v2' })] });
+      await secondRead;
+    });
+    expect(second.result.current.machines[0]?.name).toBe('新加坡云主机 v2');
+    second.unmount();
+  });
 });
