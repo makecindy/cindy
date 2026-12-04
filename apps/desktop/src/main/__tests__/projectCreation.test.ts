@@ -173,7 +173,7 @@ it.each([false, true])('preserves the clone timeout when the cleanup lock persis
 });
 // #15627 (unit): while the retry is waiting, a directory can be replaced.
 // A failed removal followed by a rename and mkdir must leave the new files intact.
-it('leaves a replacement directory intact after a clone cleanup retry', async () => {
+it('leaves a replacement directory with a reused inode intact after a clone cleanup retry', async () => {
   const stalled = path.join(root, 'stalled');
   const d = deps();
   d.git.mockRejectedValueOnce(new GitRunError({
@@ -182,10 +182,17 @@ it('leaves a replacement directory intact after a clone cleanup retry', async ()
   const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(
     Object.assign(new Error('sharing violation'), { code: 'EBUSY' }),
   );
+  const stat = vi.spyOn(fs, 'lstat');
   vi.mocked(delay).mockImplementationOnce(async () => {
+    const original = await fs.lstat(stalled, { bigint: true });
     await rename(stalled, path.join(root, 'original'));
     await mkdir(stalled);
     await writeFile(path.join(stalled, 'keep'), 'replacement');
+    const replacement = await fs.lstat(stalled, { bigint: true });
+    replacement.dev = original.dev;
+    replacement.ino = original.ino;
+    replacement.birthtimeNs = original.birthtimeNs + 1n;
+    stat.mockResolvedValueOnce(replacement);
   });
   try {
     await expect(
@@ -195,6 +202,7 @@ it('leaves a replacement directory intact after a clone cleanup retry', async ()
     });
     expect(await readFile(path.join(stalled, 'keep'), 'utf8')).toBe('replacement');
   } finally {
+    stat.mockRestore();
     remove.mockRestore();
   }
 });

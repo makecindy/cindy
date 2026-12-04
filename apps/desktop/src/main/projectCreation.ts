@@ -139,7 +139,13 @@ export async function prepareNewProject(
         if (error.code !== 'ENOENT') throw error;
         return null;
       });
-      if (!current || !current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
+      if (
+        !current ||
+        !current.isDirectory() ||
+        current.dev !== identity.dev ||
+        current.ino !== identity.ino ||
+        current.birthtimeNs !== identity.birthtimeNs
+      ) {
         return;
       }
       if (!cloneStarted) {
@@ -153,7 +159,12 @@ export async function prepareNewProject(
         return;
       } catch (error) {
         const retryDelay = cloneCleanupRetryDelaysMs[attempt];
-        if ((error as NodeJS.ErrnoException).code !== 'EBUSY' || retryDelay === undefined) throw error;
+        // A filesystem without a creation time cannot distinguish a reused inode.
+        if (
+          (error as NodeJS.ErrnoException).code !== 'EBUSY' ||
+          retryDelay === undefined ||
+          identity.birthtimeNs <= 0n
+        ) throw error;
         await delay(retryDelay);
       }
     }
