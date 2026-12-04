@@ -1,11 +1,12 @@
 /**
- * Renderer mirror and write bridge for queued offline inbox intents (`snooze` / `complete`).
+ * Renderer mirror and write bridge for queued offline intents (`snooze` / `complete` / `archive`).
  * Main owns disk persistence per account (`main/device-link/offlineInboxIntentStore.ts`) and
  * broadcasts changes across all windows.
  */
 
 import { useSyncExternalStore } from 'react';
 import {
+  createOfflineArchiveIntent,
   createOfflineCompleteIntent,
   normalizeOfflineInboxIntents,
   offlineInboxIntentKey,
@@ -214,6 +215,15 @@ export async function queueOfflineInboxSnooze(
     return;
   }
   await upsertOfflineInboxIntent(intent);
+}
+
+/** Explicit archive while the owning computer is offline; replayed on reconnect. */
+export async function queueOfflineSessionArchive(
+  deviceId: string,
+  sessionId: string,
+  rawHostSession: OfflineInboxSessionSnapshot,
+): Promise<void> {
+  await upsertOfflineInboxIntent(createOfflineArchiveIntent(deviceId, sessionId, rawHostSession));
 }
 
 export async function queueOfflineInboxComplete(

@@ -97,6 +97,17 @@ export function isAcpAccountVerificationRequiredError(message: string, reason?: 
 }
 
 /**
+ * A plugin engine's Google account has no license for the product (Antigravity's
+ * "⚠ You do not have a valid license of this product. … (#3501)" reply). Persisted and remote rows
+ * carry only this reason and message, so clients explain the license instead of a bare sign-in prompt.
+ */
+export const ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE = 'The Google account has no valid license for this product.';
+
+export function isAcpAccountLicenseRequiredError(message: string, reason?: unknown): boolean {
+  return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
+}
+
+/**
  * A plugin engine refused to open or resume a session until its account signs in (ACP auth-required
  * on `session/new` / `session/load`). The startup path carries only this message (wrapped in
  * `LAZY_CREATE_FAILED:` and similar), no reason, so clients match the fixed text.
@@ -280,8 +291,9 @@ const ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS = [
   /\busage[\s_-]?limit[\s_-]?(?:reached|exceeded)\b/i,
   /\bhas\s+reached\s+its\s+usage\s+limit\b/i,
   // Antigravity & plugin engines: "Individual quota reached. ... Resets in 2h13m2s.",
-  // "You have exhausted your quota", "subscription/model/daily/weekly quota reached/exhausted/exceeded".
-  /\b(?:individual|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b/i,
+  // "Third-party quota reached. ... Resets in 4h7m52s.",
+  // "You have exhausted your quota", "subscription/model/daily/weekly/third-party quota reached/exhausted/exceeded".
+  /\b(?:individual|third[- ]?party|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b/i,
   /\byou\s+have\s+exhausted\s+your\s+quota\b/i,
 ];
 

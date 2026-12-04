@@ -1,5 +1,7 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
+import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -25,6 +27,11 @@ import {
 
 function unavailableModelGroupGuidance(message: string): string | null {
   return localizeUnavailableModelGroup(message, (key, options) => i18n.t(`models.${key}`, options));
+}
+
+function isRequestContextOverflow(message: string, reason: unknown): boolean {
+  return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
+    && !isRemoteCompactEncryptedContentError(message, reason);
 }
 
 /**
@@ -62,6 +69,7 @@ export function describeNonRetryableAgentError(text: string, reason?: unknown): 
   if (authGuidance) return authGuidance;
   if (/thread not found/i.test(text)) return i18n.t('session.tail.codexThreadLost');
   if (isRemoteCompactEncryptedContentError(text, reason)) return null;
+  if (isRequestContextOverflow(text, reason)) return i18n.t('session.tail.contextOverflow');
   if (/invalid_encrypted_content/i.test(text)) return i18n.t('session.tail.encryptedContentInvalid');
   return null;
 }
@@ -146,6 +154,9 @@ export function localizeAgentError(
   const subscriptionGuidance = localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
+  if (isRequestContextOverflow(message, reason)) {
+    return i18n.t('session.tail.contextOverflow');
+  }
   if (reason === 'user_model_access_denied') {
     return provider
       ? i18n.t('session.tail.modelAccessDeniedWithProvider', { provider })
@@ -157,6 +168,7 @@ export function localizeAgentError(
       : i18n.t('session.tail.usageLimitReached');
   }
   if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
+  if (isAcpAccountLicenseRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.licenseRequired');
   if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
   if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
     if (retry) {

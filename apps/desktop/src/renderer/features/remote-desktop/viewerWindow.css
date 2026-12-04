@@ -147,6 +147,9 @@
 .remote-viewer-network {
   color: var(--text-primary);
   font-size: var(--text-12);
+}
+.remote-viewer-quality {
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .remote-viewer-latency {
@@ -155,8 +158,9 @@
 }
 .remote-viewer-network-overlay {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
+  bottom: var(--space-3);
+  left: var(--space-3);
+  max-width: calc(100% - 2 * var(--space-3));
   padding: var(--space-1) var(--space-2_5);
   border-radius: var(--radius-full);
   background: var(--surface);
@@ -165,7 +169,7 @@
   z-index: 4;
 }
 @media (max-width: 900px) {
-  .remote-viewer-latency {
+  .remote-viewer-network:not(:has(.remote-viewer-quality)) .remote-viewer-latency {
     display: none;
   }
 }

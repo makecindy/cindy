@@ -170,8 +170,8 @@ test('old approved hljs and asset values are narrow, not file bypasses; retired 
   assert.deepEqual(objectPathAt(anonymous, anonymous.indexOf('"#fff"')), []);
   const css = fs.readFileSync(path.join(root,renderer,'styles/globals.css'),'utf8');
   const approvedSelectors = inspect(renderer+'styles/globals.css',css).filter(f=>f.rule==='bare-color' && f.disposition==='allowed');
-  // Composer Stop working glow palette (DESIGN §2, registered 2026-11-18), then the hljs pair.
-  assert.deepEqual(approvedSelectors.map(f=>f.value),['#32c850','#1eb9aa','#ff7828','#6446ff','#f032b4','#b428f0','#288cff','#ff3264','#ffffff','#000000','#2573ec','#c9d1d9']);
+  // Composer Stop working glow palette (DESIGN §2, registered 2026-11-18; dark-mode #000000 retired 2026-12-02), then the running-indicator hue slider / cat text (2026-12-01), then the hljs pair.
+  assert.deepEqual(approvedSelectors.map(f=>f.value),['#32c850','#1eb9aa','#ff7828','#6446ff','#f032b4','#b428f0','#288cff','#ff3264','#ffffff','hsl(0 80% 55%)','hsl(60 80% 55%)','hsl(120 80% 55%)','hsl(180 80% 55%)','hsl(240 80% 55%)','hsl(300 80% 55%)','hsl(359 80% 55%)','#92400e','#f5c27a','#2573ec','#c9d1d9']);
   for (const file of ['components/settings/AgentIslandSection.tsx', 'components/settings/WorkLouderCodexKeyboardLayout.tsx']) {
     const source = fs.readFileSync(path.join(root, renderer + file), 'utf8');
     const hits = inspect(renderer + file, source).filter(f => f.rule === 'bare-color');

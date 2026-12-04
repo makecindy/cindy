@@ -55,6 +55,47 @@ describe('island archive confirmation (unit)', () => {
     h.preview.mockRejectedValue(new Error('unavailable'));
     expect(await confirmIslandArchive('s1', null)).toBe(false);
     expect(h.confirm).toHaveBeenCalledOnce();
+    expect(h.confirm.mock.calls[0][0].detail).toContain('unknownWorktreeWarning');
+    expect(h.confirm.mock.calls[0][0].detail).not.toContain('dirtyWorktreeWarning');
+  });
+
+  it('archives cleanly for orphan REBASE_HEAD and uses honest warnings for git-operation, timed-out, and check-failed', async () => {
+    h.preview.mockResolvedValueOnce({ hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true });
+    expect(await confirmIslandArchive('s1', null)).toBe(true);
+    expect(h.confirm).not.toHaveBeenCalled();
+
+    for (const [state, expectedKey] of [
+      ['git-operation', 'gitOperationWorktreeWarning'],
+      ['timed-out', 'timedOutWorktreeWarning'],
+      ['check-failed', 'unknownWorktreeWarning'],
+    ] as const) {
+      h.confirm.mockClear();
+      h.preview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, state });
+      expect(await confirmIslandArchive('s1', null)).toBe(false);
+      expect(h.confirm).toHaveBeenCalledOnce();
+      expect(h.confirm.mock.calls[0][0].detail).toContain(expectedKey);
+      expect(h.confirm.mock.calls[0][0].detail).not.toContain('dirtyWorktreeWarning');
+    }
+  });
+
+  it('fails closed as unknown for contradictory dirty+clean, missing dirty, or unrecognized state payloads', async () => {
+    for (const payload of [
+      { hasWorktree: true, dirty: true, state: 'clean' },
+      { hasWorktree: true, state: 'clean' },
+      { hasWorktree: true, dirty: false, state: 'future-state' },
+    ]) {
+      h.confirm.mockClear();
+      h.preview.mockResolvedValueOnce(payload);
+      expect(await confirmIslandArchive('s1', null)).toBe(false);
+      expect(h.confirm).toHaveBeenCalledOnce();
+      expect(h.confirm.mock.calls[0][0].detail).toContain('unknownWorktreeWarning');
+      expect(h.confirm.mock.calls[0][0].detail).not.toContain('dirtyWorktreeWarning');
+    }
+
+    h.confirm.mockClear();
+    h.preview.mockResolvedValueOnce({ hasWorktree: true, dirty: false });
+    expect(await confirmIslandArchive('s1', null)).toBe(true);
+    expect(h.confirm).not.toHaveBeenCalled();
   });
 
   it('reads preflights from the task owner and presents the confirmation locally', async () => {

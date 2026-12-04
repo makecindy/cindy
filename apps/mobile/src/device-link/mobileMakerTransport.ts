@@ -533,7 +533,7 @@ export interface MobileMakerTransport {
   bindModelGroupSession(request: {
     sessionId: string;
     selection: { type: 'route'; id: string };
-    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
+    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string; accountId?: string };
     taskEffort?: boolean;
     taskEffortLevel?: string;
     deferSelection?: { effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
@@ -543,7 +543,7 @@ export interface MobileMakerTransport {
   /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
   getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
   /** 任务出错时向被控电脑询问同一路由内的下一个可用来源；旧电脑返回 null。 */
-  getModelGroupSwitchOffer(sessionId: string): Promise<unknown | null>;
+  getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
   /** 请被控电脑在任务里写模型组那一行说明(远程不能裸写消息)。 */
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
@@ -931,7 +931,10 @@ export interface MobileMakerTransport {
     ): Promise<InputProjection>;
     resume(sessionId: string): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
-    retryLastError(sessionId: string): Promise<InputProjection>;
+    retryLastError(
+      sessionId: string,
+      opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+    ): Promise<InputProjection>;
     clearError(sessionId: string): Promise<InputProjection>;
     /** 取消账号限额重置后的自动继续;老被控端没有该通道时会被拒(调用方只在投影带等待时显示入口)。 */
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
@@ -1325,8 +1328,11 @@ export function createMobileMakerTransport({
           if (isPluginCatalogUnsupportedError(error)) return null;
           throw error;
         }),
-    getModelGroupSwitchOffer: (sessionId) =>
-      call<unknown | null>("model-groups:switch-offer", [{ sessionId }])
+    getModelGroupSwitchOffer: (sessionId, options) =>
+      call<unknown | null>("model-groups:switch-offer", [{
+        sessionId,
+        ...(options?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      }])
         .catch((error: unknown) => {
           if (isPluginCatalogUnsupportedError(error)) return null;
           throw error;
@@ -1675,8 +1681,17 @@ export function createMobileMakerTransport({
       },
       resume: (sessionId) => call("maker:input:resume", [sessionId]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
-      retryLastError: (sessionId) =>
-        call("maker:input:retry-last-error", [sessionId]),
+      retryLastError: (sessionId, opts) => {
+        const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+        return call(
+          "maker:input:retry-last-error",
+          opts?.ownerConfirmed === true && confirmedRecoveryClientId
+            ? [sessionId, { ownerConfirmed: true, confirmedRecoveryClientId }]
+            : [sessionId],
+        );
+      },
       clearError: (sessionId) => call("maker:input:clear-error", [sessionId]),
       cancelUsageLimitWait: (sessionId) =>
         call("maker:input:cancel-usage-limit-wait", [sessionId]),

@@ -8,11 +8,14 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock';
+import { recycleJournalRoot } from '../worktree/recycleJournal';
+import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
 
 const gitExecMock = vi.fn();
 const { MockGitExecError } = vi.hoisted(() => ({
   MockGitExecError: class extends Error {
-    constructor(public readonly stderr: string) {
+    readonly stdout = '';
+    constructor(public readonly stderr: string, public readonly exitCode: number | null = null) {
       super(stderr);
     }
   },
@@ -575,6 +578,68 @@ describe('worktree restore', () => {
     }
   });
 
+  // Regression (#14454 review): when legacy snapshot apply fails after Multibox restore,
+  // retrying enters the existing-directory branch and previously dropped multibox/multiboxEnv.
+  // Real entry: restoreWorktreeForSession; unit tier with fake Git I/O.
+  it('preserves multibox and multiboxEnv when retrying legacy restore after a failed snapshot apply', async () => {
+    fsSync.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
+    let snapshotFailOnce = true;
+    let snapshotCleared = false;
+    gitExecMock.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes('refs/heads/xdt/wt1')) {
+        return { stdout: 'deadbeef\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args.includes('refs/xdt/snapshots/s1')) {
+        if (snapshotCleared) throw new Error('unknown revision');
+        return { stdout: `${SHA}\n`, stderr: '' };
+      }
+      if (args[0] === 'symbolic-ref' && args.includes('HEAD')) {
+        return { stdout: 'refs/heads/xdt/wt1\n', stderr: '' };
+      }
+      if (args.includes('multibox') && args.includes('add')) {
+        fsSync.mkdirSync(wtPath, { recursive: true });
+        return {
+          stdout: '{"method":"reflink","seconds":0.8,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":[]}\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'stash' && args[1] === 'apply') {
+        if (snapshotFailOnce) {
+          snapshotFailOnce = false;
+          throw new Error('conflict while applying snapshot');
+        }
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'update-ref' && args[1] === '-d' && args[2] === 'refs/xdt/snapshots/s1') {
+        snapshotCleared = true;
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({
+      ok: true,
+      snapshotApplied: false,
+    });
+    expect(storeDelMock).toHaveBeenCalledWith('s1');
+    expect(storeSetMock).not.toHaveBeenCalled();
+
+    // Retry once user resolves the snapshot conflict: enters the present-directory branch.
+    await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({
+      ok: true,
+      snapshotApplied: true,
+    });
+    expect(storeSetMock).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({
+        sessionId: 's1',
+        path: wtPath,
+        branch: 'xdt/wt1',
+        multibox: true,
+        multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
+      }),
+    );
+  });
+
   it('restore: recreates a deleted local branch from origin before worktree add', async () => {
     let localBranchCreated = false;
     gitExecMock.mockImplementation(async (args: string[]) => {
@@ -611,6 +676,66 @@ describe('worktree restore', () => {
     dbFailure = false;
     await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
     expect(gitExecMock).not.toHaveBeenCalled();
+  });
+
+  // Regression: one unreadable recycle journal made restore-status and every send of the task
+  // throw `invalid worktree recycle record`, so the whole task stopped working.
+  // PR #14932 (unit): a corrupt pending record plus a legacy snapshot also must not
+  // report ready through the send preflight. The healthy-journal tests miss this fallback.
+  it.each([
+    { name: 'restored, registered, directory present', raw: { version: 1, phase: 'restored' }, status: 'present', readiness: 'ready' },
+    { name: 'removing, registered, directory present', raw: { version: 1, phase: 'removing' }, status: 'gone', readiness: 'retry' },
+    { name: 'truncated JSON, registered, directory present', raw: '{"version":1,"pha', status: 'gone', readiness: 'retry' },
+    { name: 'pending with legacy snapshot ref', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref' },
+    { name: 'pending with legacy auto-stash', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash' },
+    // A failed ref, stash or consumed-ref read is unknown. Once Git responds, the next
+    // preflight must still check for the snapshot rather than reuse a cached ready.
+    { name: 'pending with snapshot ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'ref' },
+    { name: 'pending with auto-stash probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash', failedProbe: 'stash' },
+    { name: 'pending with consumed ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'consumed' },
+  ])('unreadable recycle record ($name) never throws or rewrites the journal', async ({ raw, status, readiness, legacySnapshot, failedProbe }) => {
+    fsSync.mkdirSync(wtPath, { recursive: true });
+    storeGetMock.mockReturnValue({ sessionId: 's1', name: 'wt1', path: wtPath, baseRepo, branch: 'cindy/wt1', createdAt: '2026-12-01T00:00:00.000Z' });
+    let gitUnavailable = Boolean(failedProbe);
+    if (legacySnapshot) {
+      gitExecMock.mockImplementation(async (args: string[]) => {
+        if (args[0] === 'rev-parse') {
+          const probe = args.includes('refs/xdt/snapshots/s1') ? 'ref' : 'consumed';
+          if (gitUnavailable && failedProbe === probe) throw new MockGitExecError('Git unavailable');
+          if (legacySnapshot === 'ref' && probe === 'ref') return { stdout: `${SHA}\n`, stderr: '' };
+          throw new MockGitExecError('', 1);
+        }
+        if (legacySnapshot === 'stash' && args[0] === 'stash' && args[1] === 'list') {
+          if (gitUnavailable && failedProbe === 'stash') throw new MockGitExecError('Git unavailable');
+          return { stdout: `${AUTO_STASH}\n`, stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      });
+    }
+    const journal = path.join(recycleJournalRoot(), `${worktreeResourceId(await physicalWorktreeKey(wtPath))}.json`);
+    const content = typeof raw === 'string' ? raw : JSON.stringify(raw);
+    fsSync.mkdirSync(path.dirname(journal), { recursive: true });
+    fsSync.writeFileSync(journal, content);
+    try {
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: status });
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe(readiness);
+      if (failedProbe) {
+        const unknownStatus = await mod.getWorktreeRestoreStatus('s1');
+        expect(unknownStatus).not.toHaveProperty('hasSnapshot');
+        gitUnavailable = false;
+        await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      }
+      if (legacySnapshot) {
+        await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ hasSnapshot: true });
+        expect(gitExecMock.mock.calls.map(argsOf)).not.toContainEqual(['stash', 'apply', SHA]);
+        expect(storeDelMock).not.toHaveBeenCalled();
+      }
+      expect(fsSync.readFileSync(journal, 'utf8')).toBe(content);
+      expect(storeSetMock).not.toHaveBeenCalled();
+      expect(gitExecMock.mock.calls.map(argsOf).filter((args) => args[0] === 'worktree')).toEqual([]);
+    } finally {
+      fsSync.rmSync(journal, { force: true });
+    }
   });
 
   it('only reports gone after a successful branch inventory confirms missing refs', async () => {

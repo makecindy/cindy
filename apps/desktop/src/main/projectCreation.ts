@@ -3,6 +3,7 @@ import path from 'node:path';
 import { homedir } from 'node:os';
 import {
   type ProjectDirectory,
+  type ProjectFolderAvailability,
   parseProjectRepository,
   projectCreationFolderName,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -44,6 +45,43 @@ export async function projectCreationRoot(): Promise<string> {
   );
 }
 
+function numberedFolder(name: string, suffix: number) {
+  return suffix === 1 ? name : `${name}-${suffix}`;
+}
+
+/** Probe only immediate candidates under the host-owned root. Never enumerate its contents. */
+export async function inspectProjectFolder(
+  input: unknown,
+  root: string,
+): Promise<ProjectFolderAvailability> {
+  if (typeof input !== 'string' || input.length > 4096)
+    throwIpcError('INVALID_PARAMS', 'Invalid project name');
+  const lexical = validateLocalProjectDirectory(root);
+  if (!lexical.ok) throwIpcError('INVALID_PARAMS', lexical.message);
+  const name = projectCreationFolderName(input);
+  let base = lexical.workingDir;
+  try {
+    const valid = await validateExistingLocalProjectDirectory(base);
+    if (!valid.ok) throwIpcError('INVALID_PARAMS', valid.message);
+    base = valid.workingDir;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const requestedPath = path.join(base, name);
+  let existingKind: ProjectFolderAvailability['existingKind'] = null;
+  for (let suffix = 1; suffix <= 1000; suffix++) {
+    const candidate = path.join(base, numberedFolder(name, suffix));
+    try {
+      const stat = await fs.lstat(candidate);
+      if (suffix === 1) existingKind = stat.isDirectory() ? 'directory' : 'other';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return { requestedPath, existingKind, availablePath: candidate };
+    }
+  }
+  throwIpcError('ALREADY_EXISTS', 'Could not allocate a project directory');
+}
+
 export interface PreparedNewProject {
   directory: string;
   cleanup(): Promise<void>;
@@ -76,7 +114,7 @@ export async function prepareNewProject(
     const name = projectCreationFolderName(input.name || repository?.name || 'Project');
     for (let suffix = 1; suffix <= 1000; suffix++) {
       assertCurrent();
-      directory = path.join(valid.workingDir, suffix === 1 ? name : `${name}-${suffix}`);
+      directory = path.join(valid.workingDir, numberedFolder(name, suffix));
       try {
         await fs.mkdir(directory);
         owned = true;

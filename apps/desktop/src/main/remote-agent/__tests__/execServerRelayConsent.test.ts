@@ -470,3 +470,55 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     } finally { relay.close(); }
   });
 });
+
+// 回归 #12707：现有慢推送统计要等 push 返回。unit，通过子进程 stdout 和未决 push 分别控制两个等待点。
+describe('pending exec-server reads', () => {
+  it('reports only the observed phase and elapsed time, and cancels finished or closed reads', async () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    let delivered!: () => void;
+    const pushing = new Promise<void>((resolve) => { delivered = resolve; });
+    let started!: () => void;
+    const pushStarted = new Promise<void>((resolve) => { started = resolve; });
+    const relay = new ExecServerRelay({
+      codexPath: 'codex', cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }),
+      authorize: (action) => ({ ok: !(action.kind === 'read' && action.path.endsWith('denied')), reason: 'private-reason' }), log: { warn },
+      push: async () => { started(); await pushing; },
+    });
+    const read = (id: string, file = 'private-file') => relay.handle({ t: 'ws', connId: 'c1', kind: 'message',
+      data: JSON.stringify({ id, method: 'fs/readFile', params: { path: path.join(root, file) } }) });
+    const reply = (id: string) => spawned.outputs[0].write(JSON.stringify({ id, result: 'private-content' }) + '\n');
+    try {
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      read('private-pending');
+      read('private-reply');
+      reply('private-reply');
+      await pushStarted;
+      read('private-denied-id', 'denied');
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warn.mock.calls).toEqual([
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-child-reply', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
+      ]);
+      delivered();
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(2));
+      read('completed');
+      reply('completed');
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(3));
+      warn.mockClear();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warn).not.toHaveBeenCalled();
+      read('closed');
+      relay.close();
+      warn.mockClear();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(warn).not.toHaveBeenCalled();
+      expect(spawned.lines).toHaveLength(4);
+    } finally {
+      delivered();
+      relay.close();
+      vi.useRealTimers();
+    }
+  });
+});

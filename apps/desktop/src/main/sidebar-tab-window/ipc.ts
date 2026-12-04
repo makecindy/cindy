@@ -27,6 +27,7 @@ import {
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../shared/sidebarTabWindow.js';
 import type { SidebarTabWindowsController } from './controller.js';
 
@@ -221,6 +222,11 @@ export function registerSidebarTabWindowIpc(opts: {
   ipcMain.handle(SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
     controller.markPresentationReady(event.sender);
+  });
+
+  ipcMain.handle(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL, (event) => {
+    assertTrustedAppRendererEvent(event);
+    controller.markTeardownDone(event.sender);
   });
 
   ipcMain.handle(SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL, (event, rawRequest: unknown) => {
