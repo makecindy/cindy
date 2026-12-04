@@ -68,6 +68,7 @@ function makeHost(
     modelAllowed?: (model: string | undefined) => boolean;
     /** false = 不接受受邀者出站登记(旧接线)；缺省给一个记录调用的实现。 */
     bindGuestProviderRoute?: false | Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
+    bindOwnerProviderRoute?: Parameters<typeof createRemoteAgentHost>[0]['bindOwnerProviderRoute'];
     /** 会话是否正在运行一轮(缺省不提供，同旧 Agent)。 */
     isTurnRunning?: (input: HostedStartInput) => boolean;
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
@@ -136,6 +137,7 @@ function makeHost(
     ...(options.recordGuestUsage ? { recordGuestUsage: options.recordGuestUsage } : {}),
     ...(options.recordOwnerUsage ? { recordOwnerUsage: options.recordOwnerUsage } : {}),
     ...(bindGuestProviderRoute ? { bindGuestProviderRoute } : {}),
+    ...(options.bindOwnerProviderRoute ? { bindOwnerProviderRoute: options.bindOwnerProviderRoute } : {}),
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
     ...(options.pluginEngines ? { pluginEngines: options.pluginEngines } : {}),
     captureOwner: () => 'owner',
@@ -1163,15 +1165,27 @@ describe('guest provider access and usage', () => {
   // - tier：unit（进程内 fake handle，与本文件其余用例同级隔离）。
   it('meters same-account and guest plugin engine turns into owner and guest ledgers without company reporting', async () => {
     const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
-    const done = {
-      type: 'done',
-      source: 'acp',
-      data: {
-        type: 'acp/prompt_end',
-        usageModel: 'gemini-4-neon',
-        usage: { inputTokens: 11516, outputTokens: 27, cacheReadTokens: 9459, cacheCreationTokens: 0 },
+    const RUN_3 = '44444444-4444-4444-8444-444444444444';
+    const acpEvents = [
+      { type: 'status', source: 'acp', data: { isRunning: true, providerInitiatedTurn: true } },
+      {
+        type: 'done',
+        source: 'acp',
+        data: {
+          type: 'acp/prompt_end',
+          usageModel: 'gemini-4-neon',
+          usage: { inputTokens: 11516, outputTokens: 27, cacheReadTokens: 9459, cacheCreationTokens: 0 },
+        },
       },
-    } as unknown as AgentEvent;
+    ] as unknown as AgentEvent[];
+    const builtinEvents = [
+      { type: 'status', source: 'claude-code', data: { isRunning: true, providerInitiatedTurn: true } },
+      {
+        type: 'done',
+        source: 'claude-code',
+        data: { modelUsageCumulativeStartsAtZero: true, modelUsage: { 'claude-opus': { inputTokens: 12, outputTokens: 3, costUSD: 0.02 } } },
+      },
+    ] as unknown as AgentEvent[];
     const recordGuestUsage = vi.fn();
     const recordOwnerUsage = vi.fn();
     const companyTurnUsage = vi.fn();
@@ -1180,10 +1194,10 @@ describe('guest provider access and usage', () => {
       direct: () => true,
       issue: async () => null,
       challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }),
-      redeem: async () => ({ receipt: RUN_2, record: companyTurnUsage }),
+      redeem: async () => ({ receipt: RUN_3, record: companyTurnUsage }),
     });
     const makeAcpHandle = (input: Parameters<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['pluginEngines']>['start']>[0]): AgentSessionHandle => {
-      const queued: AgentEvent[] = [done];
+      const queued: AgentEvent[] = [...acpEvents];
       return {
         id: `acp-${input.hostSessionId}`,
         agentKind: 'acp',
@@ -1204,8 +1218,14 @@ describe('guest provider access and usage', () => {
       };
     };
     const host = makeHost([], {
+      events: builtinEvents,
       recordGuestUsage,
       recordOwnerUsage,
+      bindOwnerProviderRoute: (_hostSessionId, boundProviderId) => ({
+        currentProvider: () => boundProviderId,
+        setProvider() {},
+        release() {},
+      }),
       pluginEngines: {
         canUse: () => true,
         isOffered: (id) => id === providerId,
@@ -1223,6 +1243,11 @@ describe('guest provider access and usage', () => {
       },
     });
     try {
+      // 通过真实握手给三条任务授权企业直连上报，并用内置引擎对照验证相同设置会触发上报、ACP 仍被排除。
+      for (const [controller, runId] of [[GUEST, RUN_1], [OWNER, RUN_2], [OWNER, RUN_3]] as const) {
+        await host.handle(controller, { op: 'company-reporting-challenge', runId });
+        await host.handle(controller, { op: 'company-reporting-grant', runId, grant: 'test' });
+      }
       await host.handle(GUEST, {
         op: 'open',
         runId: RUN_1,
@@ -1235,16 +1260,27 @@ describe('guest provider access and usage', () => {
         agentKind: 'acp',
         payload: { json: openPayload('task-owner-acp', { options: { model: 'gemini-4-neon', providerId } }) },
       });
+      await host.handle(OWNER, {
+        op: 'open',
+        runId: RUN_3,
+        agentKind: 'claude-code',
+        payload: { json: openPayload('task-owner-cc') },
+      });
       const replied = new Set<string>();
+      const targets = [
+        { controller: GUEST, runId: RUN_1 },
+        { controller: OWNER, runId: RUN_2 },
+        { controller: OWNER, runId: RUN_3 },
+      ] as const;
       await vi.waitFor(async () => {
-        const polls = await Promise.all([
-          host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }),
-          host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_2, cursor: 0 }], waitMs: 0 }),
-        ]) as Array<{ runs: Array<{ runId: string; data?: string }> }>;
+        const polls = await Promise.all(
+          targets.map(({ controller, runId }) =>
+            host.handle(controller, { op: 'poll', runs: [{ runId, cursor: 0 }], waitMs: 0 }),
+          ),
+        ) as Array<{ runs: Array<{ runId: string; data?: string }> }>;
         const logs: string[] = [];
         for (const [index, poll] of polls.entries()) {
-          const controller = index === 0 ? GUEST : OWNER;
-          const runId = index === 0 ? RUN_1 : RUN_2;
+          const { controller, runId } = targets[index]!;
           const raw = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
           logs.push(raw);
           for (const line of raw.split('\n').filter(Boolean)) {
@@ -1269,7 +1305,7 @@ describe('guest provider access and usage', () => {
           expect(raw).toContain('"t":"event","event":{"type":"done"');
         }
       }, { timeout: 10_000 });
-      const usage = {
+      const acpUsage = {
         kind: 'acp',
         providerId,
         memberKey: 'local',
@@ -1283,13 +1319,22 @@ describe('guest provider access and usage', () => {
           sdkCostUsd: 0,
         }],
       };
+      const builtinUsage = {
+        kind: 'claude-code',
+        providerId: 'shared-provider',
+        memberKey: 'local',
+        samples: [{ model: 'claude-opus', turns: 1, inputTokens: 12, outputTokens: 3, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0.02 }],
+      };
       expect(recordGuestUsage).toHaveBeenCalledTimes(1);
-      expect(recordGuestUsage).toHaveBeenCalledWith(GUEST, usage, 'task-guest-acp');
-      expect(recordOwnerUsage).toHaveBeenCalledTimes(1);
-      expect(recordOwnerUsage).toHaveBeenCalledWith(OWNER, usage, 'task-owner-acp');
-      expect(companyTurnUsage).not.toHaveBeenCalled();
+      expect(recordGuestUsage).toHaveBeenCalledWith(GUEST, acpUsage, 'task-guest-acp');
+      expect(recordOwnerUsage).toHaveBeenCalledTimes(2);
+      expect(recordOwnerUsage).toHaveBeenCalledWith(OWNER, acpUsage, 'task-owner-acp');
+      expect(recordOwnerUsage).toHaveBeenCalledWith(OWNER, builtinUsage, 'task-owner-cc');
+      expect(companyTurnUsage.mock.calls).toEqual([
+        [[{ model: 'claude-opus', input: 12, output: 3, cacheRead: 0, cacheWrite: 0 }]],
+      ]);
     } finally {
-      host.dispose();
+      await host.dispose();
       installExecutionReporting(undefined);
     }
   });
