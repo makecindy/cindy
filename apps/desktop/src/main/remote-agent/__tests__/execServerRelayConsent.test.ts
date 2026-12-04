@@ -34,6 +34,12 @@ vi.mock('node:child_process', async (importOriginal) => ({
   },
 }));
 
+import { AppServerClient, AppServerRequestTimeoutError } from '../../../../../../packages/maker-core/src/agents/codex/app-server/client';
+import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
+import { RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentPoller } from '../controller/poller';
+import { parseRemoteAgentRequest } from '@cindy/device-link';
+import { TunnelLinkActivity } from '../host/linkActivity';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import type { ManagedSkillOverlay } from '../controller/managedSkillOverlay';
 import { RemoteExecutor } from '../executor/executor';
@@ -206,6 +212,93 @@ describe('exec-server asynchronous output projection', () => {
 });
 
 describe('exec-server relay with confirmation on this computer', () => {
+  // Refs #15392. Unit: an out-of-workspace walk must stay gated while the hosted
+  // request receives evidence of the actual prompt. A busy child alone supplies none.
+  it.each(['short', 'allow', 'deny', 'cancel', 'long-approval', 'disconnect', 'old-controller', 'silent-child'] as const)('reports only a live local walk approval (%s)', async outcome => {
+    vi.useFakeTimers();
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const gate = new ExecutorGate(workspace, 'normal');
+    const activity = new TunnelLinkActivity();
+    let answer!: (allow: boolean) => void;
+    const executor = new RemoteExecutor({ workspace, gate, rgPath: 'unused',
+      confirm: () => new Promise(resolve => { answer = resolve; }) });
+    const replies: unknown[] = [];
+    const relay = new ExecServerRelay({ codexPath: 'codex', cwd: root, workspace,
+      authorize: action => executor.check(action),
+      confirm: (...args) => executor.confirm(...args),
+      push: async frames => { for (const frame of frames) if (frame.data) replies.push(JSON.parse(frame.data)); },
+    });
+    const runId = '00000000-0000-4000-8000-000000000001';
+    const poller = new RemoteAgentPoller(async ([raw]) => {
+      const poll = parseRemoteAgentRequest(raw);
+      if (poll.op !== 'poll') throw new Error('expected poll');
+      if (poll.runs[0].walkApproval) activity.walkApproval(poll.runs[0].walkApproval);
+      await new Promise(resolve => setTimeout(resolve, poll.waitMs));
+      return { runs: [] };
+    });
+    let respond!: (line: string) => void;
+    let requestId!: number;
+    const client = new AppServerClient({
+      logger: createConsoleLogger(),
+      createTransport: () => ({
+        onLine(handler) { respond = handler; return () => {}; },
+        onStderr: () => () => {}, onClose: () => () => {}, close: async () => {},
+        writeLine: async line => { requestId = JSON.parse(line).id; },
+      }),
+    });
+    client.start();
+    try {
+      const turn = client.request('turn/start', {}, { timeoutMs: 60_000, extendWhileProgress: {
+        idleMs: 30_000, maxMs: 300_000, lastProgressAt: () => activity.snapshot().lastActivityAt,
+        lastApprovalAt: () => activity.snapshot().lastWalkApprovalAt,
+      } }).catch((error: Error) => error);
+      const run = new RemoteAgentRunClient(runId, poller, {
+        onWs: item => relay.handle(item), onClosed() {}, onState() {}, onEvent() {},
+        onRequest: async () => ({ type: 'callback' }),
+        walkApproval: outcome === 'old-controller' ? undefined : () => relay.walkApproval(),
+      }, () => runId);
+      poller.register(run);
+      const data = JSON.stringify({ id: 81, method: 'fs/walk',
+        params: { path: outcome === 'silent-child' ? root : path.dirname(root) } });
+      const deliver = (frame: Record<string, unknown>) =>
+        run.onData(Buffer.from(JSON.stringify({ t: 'ws', connId: 'c1', ...frame }) + '\n'), false);
+      deliver({ kind: 'open', path: '/ws/exec-server' });
+      activity.connection('c1', false);
+      activity.agentMessage('c1', data);
+      deliver({ kind: 'message', data });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(typeof answer === 'function').toBe(outcome !== 'silent-child');
+      if (outcome === 'disconnect') {
+        await vi.advanceTimersByTimeAsync(40_001);
+        poller.unregister(runId);
+        activity.connection('c1', true);
+        relay.reset();
+      }
+      await vi.advanceTimersByTimeAsync(outcome === 'short' ? 4_000 : outcome === 'long-approval' ? 540_000 : 70_000);
+      if (outcome === 'old-controller' || outcome === 'silent-child' || outcome === 'disconnect') {
+        expect(await turn).toBeInstanceOf(AppServerRequestTimeoutError);
+        return;
+      }
+      expect(spawned.lines).toEqual([]);
+      if (outcome === 'cancel') await executor.close();
+      answer(outcome !== 'deny');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(relay.walkApproval()).toBeUndefined();
+      expect(spawned.lines.length).toBe(outcome === 'allow' || outcome === 'short' || outcome === 'long-approval' ? 1 : 0);
+      if (outcome === 'deny' || outcome === 'cancel') {
+        expect(replies).toMatchObject([{ id: 81, error: { code: -32001 } }]);
+      }
+      respond(JSON.stringify({ id: requestId, result: { turn: { id: 'turn' } } }));
+      expect(await turn).toEqual({ turn: { id: 'turn' } });
+    } finally {
+      poller.unregister(runId);
+      await client.close();
+      relay.close();
+      await executor.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('replies to an invalid Windows path and continues the next request', async () => {
     const { relay, replies, send, sentIds } = setup();
     try {

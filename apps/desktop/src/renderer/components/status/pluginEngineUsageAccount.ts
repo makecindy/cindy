@@ -97,7 +97,7 @@ export function pluginEngineUsageAccount(
     windows: liveWindows.map((row, index) => {
       const minutes = effectivePluginWindowMinutes(row);
       return {
-        key: `${row.label}:${minutes ?? index}`,
+        key: `${row.label}:${minutes ?? ''}:${index}`,
         title: formatPluginUsageCardWindowTitle(row, t),
         showRemaining: true,
         ...(minutes !== null ? { paceWindowMinutes: minutes } : {}),

@@ -20,6 +20,7 @@
  */
 
 import {
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -69,11 +70,14 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
+import { openGroupThreadListTab } from './lib/openTopicTab';
+import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import {
   isTabPoppedOut,
   summarizeSidebarTabWindows,
   useSidebarTabWindowsState,
 } from '@/lib/sidebarTabWindowState';
+import { getHostedTabIds } from './lib/tabHosting';
 import {
   isGlobalTabId,
   removeGlobalTab,
@@ -202,7 +206,7 @@ interface RightSidebarShellProps {
   onAllTabsClosed?: () => void;
 }
 
-export function RightSidebarShell({
+export const RightSidebarShell = memo(function RightSidebarShell({
   groupId = DEFAULT_TAB_GROUP,
   sessionId,
   workdir,
@@ -442,7 +446,7 @@ export function RightSidebarShell({
   }, [activeTabId, pinnedTabIds, sessionId]);
 
   useEffect(() => {
-    if (!bucket.hydrated || !sessionId) return;
+    if (!shellVisible || !bucket.hydrated || !sessionId) return;
     const pendingTabIds = tabs
       .map((tab) => tab.id)
       .filter((tabId) => tabId !== activeTabId && !deferredMountedTabIds.has(tabId));
@@ -477,7 +481,7 @@ export function RightSidebarShell({
       if (idleId !== null) window.cancelIdleCallback(idleId);
       if (timeoutId !== null) clearTimeout(timeoutId);
     };
-  }, [activeTabId, bucket.hydrated, deferredMountedTabIds, sessionId, tabs]);
+  }, [activeTabId, bucket.hydrated, deferredMountedTabIds, sessionId, shellVisible, tabs]);
 
   // If an unavailable tab owned the active marker, move the persisted marker
   // to a visible tab (or null), while preserving the hidden tab state.
@@ -596,6 +600,16 @@ export function RightSidebarShell({
       if (kind === 'subagents' && !subagentsEnabled) {
         log.warn('handleAdd ignored: Subagents surface is unavailable for this harness');
         return;
+      }
+      // 群聊话题列表走专用入口，确保跨弹出窗口 topicKey 去重与聚焦。
+      if (kind === 'group-thread-list') {
+        const groupIdForList = groupIdFromBotGroupSidebarSessionId(sessionId);
+        if (groupIdForList) {
+          void openGroupThreadListTab({ groupId: groupIdForList }).catch((err) => {
+            log.error('handleAdd group-thread-list failed', { sessionId, err });
+          });
+          return;
+        }
       }
       const plugin = getTabKind(kind);
       // Plugin 未注册的 kind(早期 Phase 还没接的 web-browser / terminal):
@@ -732,7 +746,9 @@ export function RightSidebarShell({
       if (targetSessionId !== sessionId) return;
       const context = revealContextRef.current;
       if (soloMode) {
-        if (context.hostedTabIds?.has(tabId)) setHostedActiveTabId(tabId);
+        if (context.hostedTabIds?.has(tabId) || getHostedTabIds().has(tabId)) {
+          setHostedActiveTabId(tabId);
+        }
         return;
       }
       // 与页签投影共用弹出归属镜像;不要依赖尚未重渲染的新页签列表。
@@ -1063,7 +1079,7 @@ export function RightSidebarShell({
       </div>
     </div>
   );
-}
+});
 
 interface PluginBodyHostProps {
   tab: TabState;
@@ -1085,7 +1101,7 @@ interface PluginBodyHostProps {
  * sessionId 为 null 时 host 也已经在上层 short-circuit 到 EmptyState,不会跑到这里;
  * 但类型上 ctx.sessionId 是 string,需断言。
  */
-function PluginBodyHost({
+const PluginBodyHost = memo(function PluginBodyHost({
   tab,
   active,
   sessionId,
@@ -1171,7 +1187,7 @@ function PluginBodyHost({
       )}
     </div>
   );
-}
+});
 
 /** Plugin 未注册的兜底。 */
 function PlaceholderBody({ tab, t }: { tab: TabState; t: ReturnType<typeof useTranslation>['t'] }) {
