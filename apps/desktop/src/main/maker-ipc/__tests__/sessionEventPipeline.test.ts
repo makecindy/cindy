@@ -7,7 +7,7 @@ import { installCompanyUsageCapture, installExecutionReporting } from '../../usa
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
-import { createTurnNotificationRegistry } from '../turnNotificationState.js';
+import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -774,7 +774,10 @@ describe('production Session event pipeline', () => {
       });
       current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
       vi.setSystemTime(10_000);
-      current.emit(event('done', { result: 'all clear' }, { sessionTurnGeneration: 1 }));
+      const quietDone = event('done', { result: 'all clear' }, { sessionTurnGeneration: 1 });
+      current.emit(quietDone);
+      expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
+      expect(isSilencedTurnEvent('task', quietDone)).toBe(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
       expect(current.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({

@@ -257,7 +257,7 @@ export function prepareSessionEvent(
     (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data)) &&
     (event.data as { silentStop?: boolean } | null)?.silentStop !== true;
   if (isFinalNonErrorDoneForSilence) {
-    attributedEvent = stampTurnCompletionPolicy(deps.turnNotificationRegistry, session.id, attributedEvent);
+    attributedEvent = stampTurnCompletionPolicy(deps.turnNotificationRegistry, session.id, attributedEvent, event);
   }
   const broadcastEvent = deps.redactEventForRenderer(attributedEvent);
   if (event.type === 'done' && broadcastEvent.data && typeof broadcastEvent.data === 'object'

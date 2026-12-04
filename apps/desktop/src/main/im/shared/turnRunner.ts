@@ -4219,7 +4219,7 @@ export function createTurnRunner(
           });
           return;
         }
-        return void finalizeTranspond(state, null);
+        return void finalizeTranspond(state, null, event);
       case 'error':
         // 只在**终止型** error 上收口。可重试 error(willRetry / isTerminal=false)turn
         // 仍在继续(与 session.ts origin 清除、scheduler-host runner 的口径一致),此时
@@ -4246,14 +4246,14 @@ export function createTurnRunner(
     }
   }
 
-  async function finalizeTranspond(state: SessionState, errMsg: string | null): Promise<void> {
+  async function finalizeTranspond(state: SessionState, errMsg: string | null, completion?: AgentEvent): Promise<void> {
     const t = state.scheduledTranspond;
     if (!t) return;
     state.scheduledTranspond = null; // 防重入(下一条 stray 不会再命中)
-    // 静默须在终态事件同步读(run 此时仍在跑)。失败照发；已开卡的不留半截卡。
     // A teammate's channel lane exists to talk in this chat: a scheduled run there always posts its
     // result (owner 2026-11-22); silence only quiets desktop notifications.
-    const silenced = !errMsg && state.botLane !== 'channel' && isSilencedTurnEvent(state.makerSession.id, { turnOrigin: t.origin });
+    const silenced = !errMsg && state.botLane !== 'channel' &&
+      isSilencedTurnEvent(state.makerSession.id, completion ?? { turnOrigin: t.origin });
     state.pendingTranspondFinals += 1;
     clearSilentStopSettleWait(t);
     clearTranspondTicker(t);

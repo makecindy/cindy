@@ -23,17 +23,21 @@ import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 
 export type TurnNotificationMode = 'notify' | 'silent';
 
+const completionSilenceByEvent = new WeakMap<Pick<AgentEvent, 'turnOrigin' | 'agentMeta'>, boolean>();
+
 export function stampTurnCompletionPolicy(
   registry: (Pick<TurnNotificationRegistry, 'isSilenced' | 'hasQuietArchivePending'> &
     Partial<Pick<TurnNotificationRegistry, 'getActiveRecord'>>) | null | undefined,
   sessionId: string,
   event: AgentEvent,
+  originalEvent: AgentEvent = event,
 ): AgentEvent {
   const record = registry?.getActiveRecord?.(sessionId);
   const sameGeneration = event.sessionTurnGeneration == null || record?.turnGeneration == null ||
     event.sessionTurnGeneration === record.turnGeneration;
   const explicit = sameGeneration ? record?.explicitOverride : undefined;
   const silent = explicit !== 'notify' && (registry?.isSilenced(sessionId, event) ?? isEventMarkedSilentCompletion(event));
+  completionSilenceByEvent.set(originalEvent, silent);
   if (!silent && explicit !== 'notify') return event;
   return {
     ...event,
@@ -353,6 +357,9 @@ export function isSilencedTurnEvent(
   sessionId: string,
   event: Pick<AgentEvent, 'turnOrigin' | 'agentMeta'> | undefined,
 ): boolean {
+  const captured = event && completionSilenceByEvent.get(event);
+  if (captured !== undefined) return captured;
+  if (event?.agentMeta?.turnInboxPolicy === 'notify') return false;
   return isEventMarkedSilentCompletion(event) || isTurnSilencedByProbe(sessionId);
 }
 
