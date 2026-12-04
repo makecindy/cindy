@@ -404,6 +404,7 @@
     "forkConfirmDescription": "系統會根據這裡的對話上下文建立一個獨立的新任務。原任務不會改變，之後兩邊的訊息互不影響。",
     "forkConfirm": "開啟新任務",
     "forkCancel": "取消",
+    "preparing": "準備中…",
     "modelSwitchPreparation": {
       "preparing": "準備中…",
       "failed": "切換失敗",
