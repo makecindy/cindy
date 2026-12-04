@@ -163,12 +163,17 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('@/components/AppText', async () => {
   const React = await import('react');
   return {
-    Text: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
-      React.createElement('span', { 'data-testid': testID }, children),
+    Text: ({ children, testID, style }: { children?: React.ReactNode; testID?: string; style?: unknown }) =>
+      React.createElement(
+        'span',
+        { 'data-testid': testID, 'data-style': style !== undefined ? JSON.stringify(style) : undefined },
+        children,
+      ),
     TextInput: React.forwardRef(
       (
         {
           onChangeText,
+          onKeyPress,
           onSubmitEditing,
           testID,
           accessibilityLabel,
@@ -178,6 +183,7 @@ vi.mock('@/components/AppText', async () => {
           secureTextEntry,
         }: {
           onChangeText?: (v: string) => void;
+          onKeyPress?: (e: { nativeEvent: { key: string } }) => void;
           onSubmitEditing?: () => void;
           testID?: string;
           accessibilityLabel?: string;
@@ -198,6 +204,7 @@ vi.mock('@/components/AppText', async () => {
           placeholder,
           onChange: (e: { target: { value: string } }) => onChangeText?.(e.target.value),
           onKeyDown: (e: { key: string }) => {
+            onKeyPress?.({ nativeEvent: { key: e.key } });
             if (e.key === 'Enter') onSubmitEditing?.();
           },
         }),
@@ -1377,5 +1384,172 @@ describe('RemoteTerminalScreen', () => {
     reflowBuf.setCols(20);
     reflowBuf.append('\r\x1b[KX');
     expect(reflowBuf.plainText()).toBe(`${'A'.repeat(20)}\nX`);
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`AnsiTerminalBuffer` 处理 Bash/readline 行编辑的 `CSI @` (ICH)、`CSI P` (DCH)
+   *   与 `CSI X` (ECH)，包括 80 列普通命令在行首/行中插入删除、宽 CJK 2 列单元格边界及行右边界裁剪，
+   *   保证手机终端显示文字与真实 shell 执行的命令一致。
+   * - Bug 依据：PR #15381 评审（#6185829917 / #discussion_r4797315543）。
+   * - 现有覆盖缺口：此前 `handleCsi` 未实现 `@`/`P`/`X`，插入被覆盖、删除完全无效。
+   * - 最小失败输入：80 列输出 `echo ABCDEFGHIJKLMNOPQRSTUVWXYZ` 后 `\r\x1b[1@X` 与 `\r\x1b[1P`。
+   * - tier：unit，真实 `AnsiTerminalBuffer`。
+   */
+  it('handles CSI @ (ICH), CSI P (DCH), and CSI X (ECH) by display cells for shell line editing and CJK glyphs', () => {
+    // 1) Exact Bash 80-col readline sequence: Ctrl+A -> insert 'X' -> delete 'X' -> insert inside args
+    const bashBuf = new AnsiTerminalBuffer({ cols: 80 });
+    bashBuf.append('echo ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    // Ctrl+A moves to col 0; typing 'X' emits CSI 1@ + 'X'
+    bashBuf.append('\r\x1b[1@X');
+    expect(bashBuf.plainText()).toBe('Xecho ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    // Deleting the leading 'X' emits CSI 1P
+    bashBuf.append('\r\x1b[1P');
+    expect(bashBuf.plainText()).toBe('echo ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    // Move right to 'A' (col 5), delete 3 chars ('ABC'), insert 2 chars ('hi')
+    bashBuf.append('\x1b[6G\x1b[3P\x1b[2@hi');
+    expect(bashBuf.plainText()).toBe('echo hiDEFGHIJKLMNOPQRSTUVWXYZ');
+    // CSI 2X erases 'DE' to spaces in place without shifting 'FG...'
+    bashBuf.append('\x1b[2X');
+    expect(bashBuf.plainText()).toBe('echo hi  FGHIJKLMNOPQRSTUVWXYZ');
+
+    // 2) Wide CJK 2-column cell integrity on ICH and DCH
+    const cjkBuf = new AnsiTerminalBuffer({ cols: 10 });
+    cjkBuf.append('中文AB');
+    // Move to col 2 ('文'), insert 1 col + 'X' -> '中X文AB'
+    cjkBuf.append('\x1b[3G\x1b[1@X');
+    expect(cjkBuf.plainText()).toBe('中X文AB');
+    // Move to col 0 ('中'), delete 2 display cols -> 'X文AB'
+    cjkBuf.append('\x1b[1G\x1b[2P');
+    expect(cjkBuf.plainText()).toBe('X文AB');
+    // Splitting a wide cell ('文' occupies cols 1..2) with CSI 1P at col 1 clears orphan continuation cleanly
+    cjkBuf.append('\x1b[2G\x1b[1P');
+    expect(cjkBuf.plainText()).toBe('X AB');
+
+    // 3) ICH clamps overflow past cols right margin without leaving dangling wide continuation
+    const marginBuf = new AnsiTerminalBuffer({ cols: 6 });
+    marginBuf.append('AB中文');
+    marginBuf.append('\r\x1b[1@Z');
+    // Shifted right by 1: Z A B 中(cols 3..4) and '文' starts at col 5 -> col 6 overflows, so col 5 clears to ' '
+    expect(marginBuf.plainText()).toBe('ZAB中 ');
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`RemoteTerminalScreen` 在 Tab 补全 / ↑ 调出历史清空草稿后按退格向 PTY 发送 DEL (`\x7f`)，
+   *   同时在本地草稿或 IME 组字非空时保留本地退格（兼顾 iOS `onKeyPress -> onChangeText` 与 Android `onChangeText -> onKeyPress`
+   *   两种事件顺序），且状态栏 `statusLabel` 使用短状态元数据排版（`caption` 12/18 regular `textTertiary`）。
+   * - Bug 依据：PR #15381 评审（#6185829917 / #discussion_r4797315550 / #discussion_r4797315535）。
+   * - 现有覆盖缺口：此前输入框未绑定 `onKeyPress`，空草稿退格不会发 DEL；也未验证状态栏短元数据排版 token。
+   * - 最小失败输入：按 Tab 清空本地草稿后按 Backspace 未触发 `op: 'write', data: '\x7f'`。
+   * - tier：unit，真实 `RemoteTerminalScreen` 组件交互。
+   */
+  it('forwards Backspace as DEL when draft is empty after Tab/Up while preserving local draft/IME backspace on iOS and Android, and renders statusLabel with caption metadata typography', async () => {
+    const writes: string[] = [];
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = (args[0] ?? {}) as { op?: string; data?: string };
+      if (req.op === 'status') {
+        return { version: 1, enabled: true, platform: 'darwin', activeSessions: 0, maxSessions: 4 };
+      }
+      if (req.op === 'open') {
+        return {
+          version: 1,
+          sessionId: 'term_bs_1',
+          generation: 'gen-bs-1',
+          shellId: 'bash',
+          shellDisplayName: 'bash',
+          pid: 1011,
+          cwd: '/Users/dev',
+          cols: 80,
+          rows: 24,
+          cursor: 0,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      if (req.op === 'write' && typeof req.data === 'string') {
+        writes.push(req.data);
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    // Verify statusLabel typography matches Mobile design guide §3 short status metadata (caption 12/18 regular textTertiary).
+    const { lightColors, typeScale, lineHeight, fontWeight } = await import('@/theme/tokens');
+    const statusEl = Array.from(container.querySelectorAll('span')).find((el) =>
+      el.textContent?.includes('remoteTerminal.statusRunningWithShell'),
+    );
+    expect(statusEl).toBeTruthy();
+    const statusStyle = JSON.parse(statusEl!.getAttribute('data-style') ?? '{}') as Record<string, unknown>;
+    expect(statusStyle).toMatchObject({
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      color: lightColors.textTertiary,
+    });
+
+    const input = container.querySelector('[data-testid="remoteTerminal.input"]') as HTMLInputElement;
+    const tabBtn = container.querySelector('[data-testid="remoteTerminal.key.tab"]') as HTMLButtonElement;
+    const upBtn = container.querySelector('[data-testid="remoteTerminal.key.up"]') as HTMLButtonElement;
+    const setInputValue = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    // 1) Type draft 'git st', press Tab -> flushes 'git st\t' and clears draft; pressing Backspace now forwards DEL (\x7f).
+    await act(async () => {
+      setInputValue('git st');
+    });
+    await act(async () => {
+      tabBtn.click();
+    });
+    expect(input.value).toBe('');
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    });
+    expect(writes).toEqual(['git st\t', '\x7f']);
+
+    // 2) Press Up arrow for history -> draft stays empty -> Backspace immediately forwards DEL (\x7f).
+    await act(async () => {
+      upBtn.click();
+    });
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    });
+    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f']);
+
+    // 3) iOS order: typing local draft/IME '中' -> Backspace fires keydown BEFORE input('') -> deletes locally, ZERO DEL sent;
+    //    pressing Backspace a second time right after (now empty) DOES forward DEL!
+    await act(async () => {
+      setInputValue('中');
+    });
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+      setInputValue('');
+    });
+    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f']);
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    });
+    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f', '\x7f']);
+
+    // 4) Android order: typing local draft 'a' -> Backspace fires input('') BEFORE keydown('Backspace') ->
+    //    suppresses the paired keydown so ZERO stray DEL leaks to PTY, while the NEXT Backspace forwards DEL!
+    await act(async () => {
+      setInputValue('a');
+    });
+    await act(async () => {
+      setInputValue('');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    });
+    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f', '\x7f']);
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    });
+    expect(writes).toEqual(['git st\t', '\x7f', '\x1b[A', '\x7f', '\x7f', '\x7f']);
   });
 });

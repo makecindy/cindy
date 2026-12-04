@@ -471,6 +471,8 @@ export class AnsiTerminalBuffer {
       const lead = line.cells[col - 1]!;
       this.totalChars += 1 - lead.ch.length;
       line.cells[col - 1] = { ch: ' ', style: { ...lead.style } };
+      this.totalChars += 1 - existing.ch.length;
+      line.cells[col] = { ch: ' ', style: { ...existing.style } };
     } else if (col + 1 < line.cells.length && line.cells[col + 1]?.continuation) {
       line.cells[col + 1] = { ch: ' ', style: { ...existing.style } };
       this.totalChars += 1;
@@ -572,6 +574,64 @@ export class AnsiTerminalBuffer {
         for (const c of line.cells) this.totalChars -= c.ch.length;
         line.cells.length = 0;
         line.wrapped = false;
+      }
+      return;
+    }
+    if (cmd === '@') {
+      // ICH — Insert Character: shift cells from cursorCol right by n display columns within the current row.
+      const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
+      const line = this.currentLine();
+      const colCap = this.cols !== null ? this.cols : this.maxLineCells;
+      if (this.cursorCol < colCap && this.cursorCol < line.cells.length) {
+        const insertCount = Math.min(n, colCap - this.cursorCol);
+        if (line.cells[this.cursorCol]?.continuation) {
+          this.clearOverlappedWideCell(line, this.cursorCol);
+        }
+        const blanks: Cell[] = Array.from({ length: insertCount }, () => ({
+          ch: ' ',
+          style: { ...DEFAULT_STYLE },
+        }));
+        line.cells.splice(this.cursorCol, 0, ...blanks);
+        this.totalChars += insertCount;
+        if (line.cells.length > colCap) {
+          if (line.cells[colCap]?.continuation) {
+            this.clearOverlappedWideCell(line, colCap);
+          }
+          const overflow = line.cells.splice(colCap);
+          for (const c of overflow) this.totalChars -= c.ch.length;
+        }
+      }
+      return;
+    }
+    if (cmd === 'P') {
+      // DCH — Delete Character: remove n display columns at cursorCol and shift remaining cells left.
+      const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
+      const line = this.currentLine();
+      if (this.cursorCol < line.cells.length) {
+        const deleteCount = Math.min(n, line.cells.length - this.cursorCol);
+        if (line.cells[this.cursorCol]?.continuation) {
+          this.clearOverlappedWideCell(line, this.cursorCol);
+        }
+        const afterEnd = this.cursorCol + deleteCount;
+        if (afterEnd < line.cells.length && line.cells[afterEnd]?.continuation) {
+          this.clearOverlappedWideCell(line, afterEnd);
+        }
+        const removed = line.cells.splice(this.cursorCol, deleteCount);
+        for (const c of removed) this.totalChars -= c.ch.length;
+      }
+      return;
+    }
+    if (cmd === 'X') {
+      // ECH — Erase Character: replace n display columns from cursorCol with spaces without moving cursor.
+      const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
+      const line = this.currentLine();
+      const colCap = this.cols !== null ? this.cols : this.maxLineCells;
+      const end = Math.min(colCap, line.cells.length, this.cursorCol + n);
+      for (let idx = this.cursorCol; idx < end; idx += 1) {
+        this.clearOverlappedWideCell(line, idx);
+        const prev = line.cells[idx]!;
+        this.totalChars += 1 - prev.ch.length;
+        line.cells[idx] = { ch: ' ', style: { ...DEFAULT_STYLE } };
       }
       return;
     }
