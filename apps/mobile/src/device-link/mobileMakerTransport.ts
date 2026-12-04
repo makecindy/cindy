@@ -1052,6 +1052,8 @@ export interface MobileOrcaEnableOptions {
   executionDeviceId?: string;
   workingDir?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
@@ -1075,6 +1077,8 @@ export interface MobileOrcaCreateWorkerInput {
   fast?: boolean | 'ultrafast';
   providerId?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   initialTask?: string;
   executionDeviceId?: string;
   workingDir?: string;

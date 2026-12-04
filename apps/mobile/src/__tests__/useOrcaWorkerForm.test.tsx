@@ -1515,10 +1515,18 @@ it('creates a Worker with the selected shared plugin even when the Lead uses ano
 // 最小失败输入：被控端返回 override='auto' 与角色 permission='auto'，Lead 为 bypassPermissions（unit）。
 it.each([true, false])('does not submit implicit Full access to a remote host (inherits Lead: %s)', async (followsLeadPermissionDefault) => {
   const applyWorkerRoles = vi.fn(async () => ({ ok: true }));
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'w-follow-default' }));
   const maker = {
     ...fakeMaker(),
+    getCapabilities: vi.fn(async (agent: string) => ({
+      hasFastMode: true,
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerModelGroup: true,
+      availableModels: agent === 'pi' ? [model('pi-model')] : [model('codex/gpt-5.5'), model('claude-opus-4-7')],
+    })),
     orca: {
       ...oldComputer(),
+      createWorker,
       getWorkerRoles: async () => ({
         roles: [
           { role: 'review', permission: 'auto' },
@@ -1564,9 +1572,17 @@ it.each([true, false])('does not submit implicit Full access to a remote host (i
   expect(latest!.form.permissionMode).toBe(expectedMode);
   if (!followsLeadPermissionDefault) {
     expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'auto' });
+    expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('followsWorkerPermissionDefault');
     return;
   }
   expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+  expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ followsWorkerPermissionDefault: true });
+
+  // 被控端团队若由 start_team 显式设为 auto，手机按「跟随默认」创建也必须按显示值走。
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  await act(async () => { await createOrcaWorker(maker, 'lead-1', latest!.submission, []); });
+  expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ followsWorkerPermissionDefault: true }));
+  expect(createWorker).toHaveBeenLastCalledWith(expect.not.objectContaining({ workerPermissionMode: expect.anything() }));
 
   // 提交记忆不覆盖角色权限；用户显式改选 auto 仍生效。
   await act(async () => { latest!.remember(latest!.submission); await flush(); });
@@ -1575,6 +1591,7 @@ it.each([true, false])('does not submit implicit Full access to a remote host (i
   act(() => { latest!.changePermission('auto'); });
   expect(latest!.form.permissionMode).toBe('auto');
   expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'auto' });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('followsWorkerPermissionDefault');
 });
 
 // 回归：Orca Worker 模型选择器透传 sourceRoutesPayload 并通过 onAttach 挂载合并供应商路由，创建时随 modelGroup 提交。tier: unit。
