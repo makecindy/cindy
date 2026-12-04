@@ -23505,14 +23505,43 @@ describe('queue snapshot persistence acknowledgement (#7846)', () => {
     }
   });
 
-  it('voids the hook when the item leaves the queue before persistence (dispatched)', async () => {
+  it('keeps the proof alive when the item starts dispatching before the write lands', async () => {
     const { h, sid } = await setup();
-    let resolveWrite: () => void = () => {};
-    h.persistQueueSnapshot.mockImplementation(() => new Promise<void>((resolve) => { resolveWrite = resolve; }));
+    const resolvers: Array<() => void> = [];
+    h.persistQueueSnapshot.mockImplementation(
+      () => new Promise<void>((resolve) => { resolvers.push(resolve); }),
+    );
     const persisted = vi.fn();
     h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
     await flush();
-    resolveWrite(); // 排队态的快照写成功 → 确认触发(此时项仍在队列里)
+    // 会话空出来 → 该项被派发、离开 pendingQueue。派发不作废「含本条的快照已落盘」
+    // 这一证明：派发本身不是证明，但这次写盘成功就是持久交接。此前在派发点删钩子，
+    // 当场派发的补投就永远拿不到证明（投递责任凭证与心跳永驻，重启重复唤醒旧报告
+    // —— Greptile P1）。
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    await flush();
+    expect(persisted).not.toHaveBeenCalled(); // 派发本身不算证明
+    resolvers[0]!(); // 含该项的那次写盘成功
+    await flush();
+    expect(persisted).toHaveBeenCalledOnce();
+  });
+
+  it('a committed route change does not void the proof for a queued item', async () => {
+    const { h, sid } = await setup();
+    const resolvers: Array<() => void> = [];
+    h.persistQueueSnapshot.mockImplementation(
+      () => new Promise<void>((resolve) => { resolvers.push(resolve); }),
+    );
+    const persisted = vi.fn();
+    h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
+    await flush();
+    // 用户换模型/凭证会重建队列项的路由：派发方式变了，但「这一项还未落盘」没变，
+    // 之后的重写仍是它的证明机会。在这里作废等于把登记方的持久记录拖成永驻。
+    h.coordinator.refreshQueuedRoute(sid, { model: 'new-model', providerId: 'new-provider' });
+    await flush();
+    resolvers[0]!();
     await flush();
     expect(persisted).toHaveBeenCalledOnce();
   });

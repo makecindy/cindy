@@ -417,6 +417,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     };
     preset?: { text: string; persistedContent: string };
     metaPath?: string;
+    /**
+     * 本条报告来自启动对账：它接管的 meta 与队列里可能同名的那份都来自磁盘，
+     * 因此「队列里已有同一条」就是已落盘的证明。仅对账路径置 true。
+     */
+    snapshotBackfilled?: boolean;
   }): Promise<void> {
     let attempts = 0;
     // 投递在途期间维持 meta 心跳(每 2s touch):对账的新鲜判定靠 mtime,滞留重试的
@@ -434,6 +439,19 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     const stopMetaTouch = () => {
       if (metaTouch) clearInterval(metaTouch);
       metaTouch = undefined;
+    };
+    // 投递责任凭证的唯一释放口：任何「报告已完成持久交接」的证明都走这里，幂等。
+    // 证明只有两条：① 含本条的队列快照落盘（onSnapshotPersisted）；② 会话不可逆
+    // 接受了这一轮（onAcceptedCommit，强于①：空闲会话当场派发的补投往往永不再写
+    // 快照，只有这条能收尾）。缺任何一条能到位的出口，凭证、心跳与诊断记录就会
+    // 永驻，下次重启重复唤醒旧报告（Greptile P1）。
+    let receiptReleased = false;
+    const releaseReceipt = (): void => {
+      if (receiptReleased) return;
+      receiptReleased = true;
+      pendingReports.delete(params.runId);
+      stopMetaTouch();
+      if (params.metaPath) void unlink(params.metaPath).catch(() => undefined);
     };
     const textPreview = params.command.length > 120 ? `${params.command.slice(0, 120)}…` : params.command;
     const setPending = (state: BackgroundCommandPendingReport['state']) => {
@@ -477,17 +495,14 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           onDiscarded: () => {
             // 用户删了队列行 / stop 清了队列:这份报告被主人明确拒收,停表、
             // 删凭证、清状态——不再重试,也不留给对账复活(那会违背主人意愿)。
-            pendingReports.delete(params.runId);
-            stopMetaTouch();
-            if (params.metaPath) void unlink(params.metaPath).catch(() => undefined);
+            releaseReceipt();
           },
           // 内存受理 ≠ 落盘:队列快照写盘成功才删 meta。写失败不触发(协调器有界
           // 重试),meta 留盘交给下次启动对账兜底。
-          onSnapshotPersisted: () => {
-            pendingReports.delete(params.runId);
-            stopMetaTouch();
-            if (params.metaPath) void unlink(params.metaPath).catch(() => undefined);
-          },
+          onSnapshotPersisted: releaseReceipt,
+          // 会话真正开始跑这一轮 = 报告已不可逆送达,比快照落盘更强。派发后条目
+          // 不再进快照的补写确认路径,没这条凭证就永远删不掉。
+          onAcceptedCommit: releaseReceipt,
         });
       } catch (error) {
         // 会话被删/归档时这里会抛;报告无处投递,记日志后放弃。meta 留盘(停表后
@@ -519,10 +534,26 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         }
         const timer = setTimeout(() => void attempt(), delay);
         timer.unref?.();
+      } else if (result && 'duplicate' in result) {
+        // 队列里已经有一份同 runId 的报告，投递责任在那一条手上：本路径不再重试，
+        // 也不能无限心跳。能不能删 meta 取决于那一条是不是已落盘：
+        // - 对账补投命中：同名的份只能来自本次启动读回的队列快照（刚启动的实例
+        //   不可能自己投过同一个 run），它就是磁盘上那一条 → 凭证可以删，否则每次
+        //   重启都会重跟一遍旧报告（Greptile P1）。
+        // - 同进程重投命中：同名的份可能只在内存里，它的落盘确认由重投那一轮自己
+        //   收尾；这里删早了崩溃就丢投，宁可双投不丢投，只停本路径的表与重试。
+        pendingReports.delete(params.runId);
+        stopMetaTouch();
+        if (params.snapshotBackfilled) {
+          if (params.metaPath) void unlink(params.metaPath).catch(() => undefined);
+        }
+        deps.logger.info?.(
+          '[background-command] report already queued; delivery responsibility transferred',
+          { runId: params.runId, sessionId: params.sessionId, fromReconcile: params.snapshotBackfilled === true },
+        );
       } else {
-        // clientId(已受理)或 duplicate(幂等去重)只说明进了内存队列(或早已
-        // 投过)。凭证与状态表交给 onSnapshotPersisted(落盘确认)收尾;retry/失败/
-        // 作废路径都不删,重启对账还靠 meta 兜底。
+        // clientId（已受理）只说明进了内存队列：凭证与状态表交给上面两条证明
+        // （落盘确认 / 不可逆接爱）收尾。retry/失败路径都不删，重启对账还靠 meta 兜底。
       }
     };
     // 返回 attempt:遗言/对账路径要 await 首次投递(退出窗口内必须落队);
@@ -672,6 +703,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       tail: '',
       preset: observationReport,
       metaPath: full,
+      // 同名的排队项（若命中 duplicate）只可能来自本次启动读回的队列快照，即磁盘
+      // 上已有这一份，凭证可以交接给那条。
+      snapshotBackfilled: true,
     });
   }
   reconcileInterruptedRuns();
@@ -1166,6 +1200,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             };
           });
           let accepted = false;
+          let transferredToQueuedRow = false;
           while (Date.now() < deadline && !accepted) {
             let result: Awaited<ReturnType<typeof deps.enqueueReport>>;
             try {
@@ -1187,6 +1222,13 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
               accepted = true;
               break;
             }
+            if (result && 'duplicate' in result) {
+              // 队列里已有同一条（本轮之前投过）：落盘确认在那一轮手上，这里继续等
+              // 只会白烧退出预算。meta 保留给下次启动对账（宁双不丢）。
+              accepted = true;
+              transferredToQueuedRow = true;
+              break;
+            }
             if (!(result && 'retry' in result && result.retry)) {
               accepted = true;
               break;
@@ -1198,7 +1240,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           }
           // 受理后在剩余预算内等落盘确认:等到才删 meta;没等到(预算尽/没受理)meta 保留
           // (心跳已停,下次启动对账接管)。
-          if (accepted) {
+          if (accepted && !transferredToQueuedRow) {
             await Promise.race([
               persistedPromise,
               new Promise((resolve) => {

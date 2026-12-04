@@ -1688,10 +1688,18 @@ export class AgentInputCoordinator {
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
   private readonly priorityInputs = new WeakSet<AgentInputQueuedMessage>();
   /**
-   * 排队方的落盘确认登记(Main-only,以队列项对象为键):回调在「含本项的队列快照
-   * 成功写盘」后触发一次,派发/移除时作废。恢复出的副本是新对象,天然不继承——
-   * 快照里的项已经落盘,不需要再确认。登记方据此决定何时可以删掉自己手里的
-   * 投递责任凭证(如后台命令完成报告的 meta):内存受理不等于落盘。
+   * 排队方的落盘确认登记（Main-only，以队列项对象为键）：回调在「含本项的队列快照
+   * 成功写盘」后触发一次。恢复出的副本是新对象，天然不继承——快照里的项已经落盘，
+   * 不需要再确认。
+   *
+   * 不变量：这是一次「持久交接证明」，不是每次尝试的旁表。除证明自身触发外不得
+   * 主动作废：派发、派发失败回队、清除错误、换凭证重试和路由重建都只改变派发方式，
+   * 不改变「这一项还没落盘」的事实，重写快照仍是它唯一的证明机会。提前作废会让
+   * 登记方永远拿不到证明（当场派发的补投尤其如此），它手里的持久记录、心跳与
+   * 诊断状态只能永驻，下次启动重复唤醒旧内容。
+   *
+   * 条目永久消失（移除、停止并清队列、会话清理、账号切换、派发失败退回未发）
+   * 不需要在这里删：WeakMap 随条目对象回收，登记方已由对应的作废回调拿到结论。
    */
   private readonly snapshotPersistedHooks = new WeakMap<
     AgentInputQueuedMessage,
@@ -2273,7 +2281,6 @@ export class AgentInputCoordinator {
     if (state.queuedRoute) {
       for (const item of restoredQueue) {
         this.queuedRemoteCompatRefusals.delete(item);
-        this.snapshotPersistedHooks.delete(item);
         rebaseQueuedItemRoute(item, state.queuedRoute);
       }
     }
@@ -4815,7 +4822,6 @@ export class AgentInputCoordinator {
     const head = state.pendingQueue[0];
     if (head) {
       this.queuedRemoteCompatRefusals.delete(head);
-      this.snapshotPersistedHooks.delete(head);
     }
     this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
@@ -4916,7 +4922,6 @@ export class AgentInputCoordinator {
     }
     if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
     this.queuedRemoteCompatRefusals.delete(item);
-    this.snapshotPersistedHooks.delete(item);
     state.pendingQueue.push(item);
     this.rememberEnqueuedClientId(state, item.clientId);
     if (state.queuePausedByRestore) {
@@ -7135,8 +7140,13 @@ export class AgentInputCoordinator {
     let head = drainHead;
     for (const item of items) {
       this.queuedRemoteCompatRefusals.delete(item);
-      this.snapshotPersistedHooks.delete(item);
       this.persistedBatchFollowers.delete(item);
+      // 派发**不**作废落盘确认钩子：「含本条的快照已落盘」是一次持久交接的证明，
+      // 与条目此刻在队列还是在派发中无关。派发失败的条目会原样回队（requeue），
+      // 之后的重写才是它唯一的证明机会；在派发点删钩子等于让「当场派发但未
+      // 可逆接受」的条目永久失去证明，补投方只能永久持有投递责任凭证（心跳与
+      // 待投递记录永驻，重启重复唤醒 —— Greptile P1）。钩子是 WeakMap 按对象身份
+      // 存的，条目对象被丢弃即回收，不在派发点清理也不构成泄漏。
     }
     state.staleLiveIdleSinceMs = null;
     state.pendingQueue = state.pendingQueue.slice(items.length);
@@ -8192,7 +8202,6 @@ export class AgentInputCoordinator {
     state.queuedRoute = { ...route };
     for (const item of state.pendingQueue) {
       this.queuedRemoteCompatRefusals.delete(item);
-      this.snapshotPersistedHooks.delete(item);
       rebaseQueuedItemRoute(item, route);
     }
     // A head may already have left pendingQueue while pre-dispatch checks run.

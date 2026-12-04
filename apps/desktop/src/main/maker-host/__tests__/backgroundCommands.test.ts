@@ -418,6 +418,66 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
   service2.dispose();
 });
 
+it('会话不可逆接受也算持久交接：空闲会话当场派发的补投不会永留凭证', async () => {
+  // 空闲会话的入队会当场派发，这条补投可能再也不写队列快照：只有「会话已不可逆
+  // 接受」这条证明能收尾。缺它就会凭证、心跳与诊断记录永驻，下次重启重复唤醒
+  // 旧报告（Greptile P1）。
+  const capture = vi.fn();
+  let last: { onSnapshotPersisted?: () => void; onAcceptedCommit?: () => void } | undefined;
+  capture.mockImplementation(async (request: typeof last) => {
+    last = request;
+    return { clientId: 'c-commit' }; // 内存受理，落盘确认永不到来
+  });
+  const service = buildService(capture);
+  const started = await service.start({
+    sessionId: 'sess-commit',
+    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    cwd: logDir,
+  });
+  if (!started.ok) throw new Error('start should succeed');
+  const metaPath = `${started.logPath}.meta.json`;
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  expect(last?.onAcceptedCommit).toBeTypeOf('function');
+  await vi.waitFor(
+    async () => expect(JSON.parse(await readFile(metaPath, 'utf8')).state).toBe('settled'),
+    { timeout: 10_000 },
+  );
+  last?.onAcceptedCommit?.();
+  await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
+  service.dispose();
+});
+
+it('对账补投命中 duplicate：磁盘上已有同一条，凭证交接后就删（重启不重复唤醒）', async () => {
+  // 旧行为：duplicate 什也么不登记、什么也不收尾 → 只要同名的队列行长期排队，
+  // meta 就永远删不掉，每次重启都重跟一遍旧报告。
+  const logPath = path.join(logDir, 'bg-dupmeta.log');
+  const metaPath = `${logPath}.meta.json`;
+  await writeFile(
+    metaPath,
+    JSON.stringify({
+      sessionId: 'sess-dupmeta',
+      command: 'dup-meta-cmd',
+      runId: 'dupmeta1',
+      logPath,
+      startedAt: Date.now() - 60_000,
+      state: 'settled',
+      report: { text: '重复唤醒定格 尾行 dup-tail', persistedContent: '重复唤醒定格' },
+    }),
+    'utf8',
+  );
+  const longAgo = new Date(Date.now() - 60_000);
+  await utimes(metaPath, longAgo, longAgo);
+  const capture = vi.fn().mockResolvedValue({ duplicate: true });
+  const service = buildService(capture, () => logDir);
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  // 责任已交给队列里那一条：不再重试，凭证删除。
+  await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
+  // real-wait: 断言 duplicate 后不再排重试是负向观察，只能真实等过一个重试周期。
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(capture).toHaveBeenCalledTimes(1);
+  service.dispose();
+});
+
 it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注（秒败不占轮次）', async () => {
   const capture = vi.fn();
   // 大宽限窗：node 启动远快于窗口，必走同步路径。
