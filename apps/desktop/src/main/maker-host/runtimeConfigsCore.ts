@@ -22,7 +22,7 @@ import { readModelDisableOverrides } from './model-disable-store.js';
 import { claudeBehaviorFlagsForSpawn } from './claude-behavior-flags.js';
 import { isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
-import { readUserToolSearchOverride } from './claude-user-tool-search.js';
+import { readUserTodoToolsOverride, readUserToolSearchOverride } from './claude-user-tool-search.js';
 import claudeSystemPrompt from './claude-system-prompt.md?raw';
 import codexSystemPrompt from './codex-system-prompt.md?raw';
 import hostSystemPrompt from './host-system-prompt.md?raw';
@@ -323,6 +323,8 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
             ? false : hasClaudeNativeLogin(),
           // 用户显式配置的 ENABLE_TOOL_SEARCH 压过来源默认值(#7524);只对本机 spawn 读。
           userToolSearch: ctx.spawnMode === 'remote' ? undefined : () => readUserToolSearchOverride(),
+          // 用户显式配置的 CLAUDE_CODE_ENABLE_TODO_TOOLS 压过默认 '1';只对本机 spawn 读。
+          userTodoTools: ctx.spawnMode === 'remote' ? undefined : () => readUserTodoToolsOverride(),
         }),
         // 工具链限核 env(agent 资源占用治理):只对本机 spawn 注入 —— 值按本机
         // 核数算,远端机器的资源不归本设置管。设置关闭时为空对象,零影响。
