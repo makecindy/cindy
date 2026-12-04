@@ -38,18 +38,24 @@
     },
     "hint": {
       "speakNow": "直言即可",
-      "muted": "已静音，复击麦标以言"
+      "muted": "已静音，复击麦标以言",
+      "tapForMore": "径启口言 · 点此览录并调设"
     },
     "actions": {
       "mute": "静音",
       "unmute": "复音",
       "interrupt": "止其言",
+      "stopTask": "止当前任务",
       "end": "止通话",
       "reconnect": "重连",
       "dismiss": "闭示",
       "showTranscript": "展通话录",
       "hideTranscript": "收通话录",
-      "openConversation": "归对谈"
+      "openConversation": "归对谈",
+      "collapse": "收为浮丸",
+      "expand": "展通话条",
+      "sendUtterance": "即遣此言",
+      "more": "详"
     },
     "notice": {
       "reconnecting": "声路忽绝，方自动重连（{{attempt}}/{{max}}）…",
@@ -66,10 +72,11 @@
       "permission": "未得麦克风之权，请于系统设置启之再试。",
       "microphone": "受话器启闭有碍，请检设备后再试。",
       "busy": "另有语音通话未毕，请先止之。",
-      "modelUnavailable": "电脑端未备可用即时语音模型，请赴电脑端伙伴设置检视。",
+      "modelUnavailable": "电脑尚未设可用语音模型，请赴「设置 → 声语」查之。",
       "hostOffline": "电脑已离网或断连，俟复连再启。",
       "invalidCompanion": "此对谈不支持伙伴语音通话。",
-      "connection": "声路已断，请击重连。"
+      "connection": "声路已断，请击重连。",
+      "invalidSession": "此差事不可用或不支持语音通话。"
     },
     "settings": {
       "title": "语音通话之设",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "实时语音 · Cindy AI",
       "cindyPro": "实时语音·上阶 · Cindy AI",
-      "cindyStandardHint": "常阶轻便 · 应答迅捷，费省",
-      "cindyProHint": "上阶精敏 · 解意尤深，资费高于常阶，按实耗计",
+      "cindyStandardHint": "常阶 · 通常约每分钟 {{price}}（应答迅捷，按实耗计费）",
+      "cindyProHint": "上阶 · 通常约每分钟 {{price}}（解意尤精，单价高于常阶，按实耗计费）",
       "byokBadge": "自备密钥（BYOK）",
       "modelSection": "实时语音模型",
       "protocolSection": "实时接口规约",
@@ -101,7 +108,19 @@
       "hostUpgrade": "「{{device}}」所行 Cindy 尚未通手执改设，请升电脑端后再试。",
       "loadFailed": "读取语音设失，请重试。",
       "saveFailed": "存录未成，请重试。",
-      "retry": "重试"
+      "retry": "重试",
+      "globalCurrentSection": "今全局语音之设",
+      "editGlobalVoice": "修全局语音之设",
+      "voiceFallbackNotice": "前所存伙伴自定音色与今全局模型不合，已复归全局音色。",
+      "companionModeSection": "伙伴对谈之法",
+      "companionVoiceSection": "伙伴音色",
+      "followGlobal": "随全局",
+      "modeRealtime": "实时语音",
+      "modeRealtimeShort": "低延双工实时对谈",
+      "modeSpeech": "语音合成",
+      "modeSpeechShort": "承本事模型配 TTS 朗读",
+      "restoreFollowGlobal": "复归随全局",
+      "companionOverrideFootnote": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于全局语音之设。"
     }
   },
   "piSubagentControl": {
@@ -412,7 +431,7 @@
       "handoffTitleEnglishSource": "交接之文——整理后遣予后续言谈之上下文摘要，原文为英文（不入言谈录，唯示于此）"
     },
     "compact": {
-      "savedTokens": "省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手压",
       "auto": "自压",
       "aria": "言谈已压"

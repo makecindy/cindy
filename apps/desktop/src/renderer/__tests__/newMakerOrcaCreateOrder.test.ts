@@ -369,10 +369,12 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     it('新建目标:锁从消费一路盖到 setGoal 结束,setGoal 成功后才清副本', () => {
       const branch = goalBranch();
       const lock = branch.indexOf('setRemoteHandoffPreparing(true)');
-      const awaitSubscribe = branch.indexOf('await window.electronAPI.deviceLink.subscribe(');
+      const awaitSubscribe = branch.indexOf('await goalSubscription.subscribe(');
       // 归属走粘滞解析:非粘滞版在 relay 瞬断窗口会返回 undefined → 跳过订阅,
       // 而 goalApiFor 仍按粘滞归属把 setGoal 发到被控端(greptile P1,不变量 #3)。
       expect(branch).toContain('const deviceId = getStickySessionDeviceId(sessionId);');
+      expect(branch).toContain('createRemoteSessionSubscription(deviceId, sessionId)');
+      expect(branch).toContain('goalSubscription?.release()');
       const awaitCollab = branch.indexOf(
         'await consumePendingRemoteCollab(pendingGoal.remoteCollab',
       );

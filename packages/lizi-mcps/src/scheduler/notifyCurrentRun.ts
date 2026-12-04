@@ -7,7 +7,11 @@
 
 import { z } from 'zod';
 
-import { resolveSchedulerRunIdCandidates, withScheduler } from './_shared.js';
+import {
+  resolveSchedulerRunIdCandidates,
+  resolveStrictSchedulerRunId,
+  withScheduler,
+} from './_shared.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
@@ -29,9 +33,33 @@ export function registerScheduleNotifyCurrentRunTool(
         .describe(
           '可选,通常不传。仅当工具无法从会话上下文识别本轮 run 时,才回退使用此显式 runId。',
         ),
+      expectedRunId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          '可选,严格模式。传入时仅允许通知与调用方宿主本轮精确匹配的该 runId,绝不回退到会话当前映射的下一轮;不匹配或已结束时直接返回 NOT_FOUND 且零副作用。',
+        ),
     },
-    handler: async ({ runId }) =>
+    handler: async ({ runId, expectedRunId }) =>
       withScheduler(deps, async (scheduler) => {
+        if (expectedRunId !== undefined) {
+          if (runId !== undefined && runId !== expectedRunId) {
+            throw new Error(
+              '[INVALID_PARAMS] expectedRunId must match runId when both are supplied',
+            );
+          }
+          const targetRunId = resolveStrictSchedulerRunId(
+            getSessionContext?.(),
+            expectedRunId,
+          );
+          if (targetRunId && scheduler.notifyRun(targetRunId)) {
+            return { notified: true, runId: targetRunId };
+          }
+          throw new Error(
+            `in-flight run not found: ${expectedRunId} — expectedRunId does not match an active host-owned run for this session`,
+          );
+        }
         const { sessionId, runIds } = resolveSchedulerRunIdCandidates(
           scheduler,
           getSessionContext?.(),

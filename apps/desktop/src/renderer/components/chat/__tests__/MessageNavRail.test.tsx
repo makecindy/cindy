@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string, values?: { name?: string }) => values?.name ? `${key} ${values.name}` : key }),
+  useTranslation: () => ({ t: (key: string, values?: { name?: string; count?: number }) => values?.name ? `${key} ${values.name}` : values?.count !== undefined ? `${key} ${values.count}` : key }),
 }));
 
 // 直接展示预览内容，省去 Radix 延时；Provider 放一个隐藏标记以断言实例数，
@@ -149,7 +149,8 @@ describe('MessageNavRail', () => {
     const root = buildScrollContainer(1000, []);
     render(<MemoryRouter><MessageNavRail sessionId={hostId} resetKey="view-1" entries={entries} scrollRef={{ current: root }}
       contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
-    const cards = await screen.findAllByRole('tooltip');
+    const allCards = await screen.findAllByRole('tooltip');
+    const cards = allCards.filter(card => !card.textContent?.includes('chat.messageNavRail.onlyMine'));
     expect(cards[0].textContent).toContain('iPhone');
     expect(cards[0].querySelector('time')?.dateTime).toBe(row.createdAt);
     expect(cards[1].textContent).toContain('Lead 任务');
@@ -167,6 +168,110 @@ describe('MessageNavRail', () => {
       else expect(frame).toBeNull();
     });
     expect(cards).toHaveLength(labels.length);
+  });
+
+  // Unit / chat-surfaces.md：原刻度点击测试未覆盖过滤开关的状态、吸附与任务切换。
+  // 最小混合输入是一条他人提问夹在本人提问之间；过滤时保持所有刻度槽位。
+  it('混合任务显示过滤入口，点击他人刻度吸附到自己的提问；任务切换和单一来源重置', async () => {
+    const onJump = vi.fn();
+    const root = buildScrollContainer(1000, [
+      { id: 'u1', top: -400 }, { id: 'u2', top: 20 }, { id: 'u3', top: 300 },
+      { id: 'u4', top: 500 }, { id: 'u5', top: 700 },
+    ]);
+    const renderRail = (entries: NavRailEntry[], resetKey: string) => (
+      <MemoryRouter><MessageNavRail entries={entries} resetKey={resetKey} scrollRef={{ current: root }}
+        contentMaxWidth={880} bottomOffset={200} onJump={onJump} /></MemoryRouter>
+    );
+    const { rerender, container } = render(renderRail(MIXED_ENTRIES, 'one'));
+    const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    const ticks = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]'));
+    const slots = () => ticks().map(t => [t.dataset.messageNavIndex, t.style.height]);
+    const before = slots();
+    fireEvent.mouseEnter(toggle);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(slots()).toEqual(before);
+    expect(ticks()[1].tabIndex).toBe(-1);
+    expect(ticks()[0].getAttribute('aria-current')).toBe('true');
+    fireEvent.click(ticks()[1]);
+    expect(onJump).toHaveBeenLastCalledWith('u1');
+    rerender(renderRail([...MIXED_ENTRIES], 'one'));
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    rerender(renderRail(MIXED_ENTRIES, 'two'));
+    await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe('false'));
+    fireEvent.click(toggle);
+    rerender(renderRail(ENTRIES, 'two'));
+    expect(screen.queryByRole('button', { name: 'chat.messageNavRail.showAll' })).toBeNull();
+    rerender(renderRail(MIXED_ENTRIES, 'two'));
+    expect(screen.getByRole('button', { name: 'chat.messageNavRail.onlyMine' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
+  // Unit / PR #15435 review：共享视觉预览不再由各个刻度的 Tooltip.Trigger 关联。
+  // 最小混合输入含两条不同回答的本人提问；原过滤测试未检查聚焦按钮的读屏描述。
+  it('过滤后本人刻度保留各自回答摘要的无障碍描述', async () => {
+    const entries = MIXED_ENTRIES.map((entry, index) => ({
+      ...entry, answerExcerpt: index === 0 ? '第一条回答' : index === 2 ? '第三条回答' : undefined,
+    }));
+    const root = buildScrollContainer(1000, []);
+    const { container } = render(<MemoryRouter><MessageNavRail entries={entries}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' }));
+    const ticks = container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]');
+    fireEvent.focus(ticks[0]);
+    expect(screen.getByRole('button', { description: '第一条回答' })).toBe(ticks[0]);
+    // 共用预览被指针移到另一条提问时，聚焦按钮仍描述自己的回答。
+    fireEvent.mouseEnter(ticks[2]);
+    expect(screen.getByRole('button', { description: '第一条回答' })).toBe(ticks[0]);
+    expect(screen.getByRole('button', { description: '第三条回答' })).toBe(ticks[2]);
+    expect(ticks[1].hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  // Unit / 未过滤应保留原有在屏范围语义：旧测试只覆盖稳定的锚点。
+  // 重渲染时移除已测得的范围起点、保留终点；在下一次测量之前不能误亮其他刻度。
+  it('未过滤时范围起点失效不提亮其余刻度', async () => {
+    const root = buildScrollContainer(1000, [
+      { id: 'u1', top: -400 }, { id: 'u2', top: 20 }, { id: 'u3', top: 300 },
+      { id: 'u4', top: 500 }, { id: 'u5', top: 750 },
+    ]);
+    const scrollRef = { current: root };
+    const rail = (entries: NavRailEntry[]) => (
+      <MemoryRouter><MessageNavRail entries={entries} scrollRef={scrollRef}
+        contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>
+    );
+    const { rerender, container } = render(rail(MIXED_ENTRIES));
+    const stroke = (index: number) => container.querySelector(`[data-message-nav-index="${index}"] span`);
+    await waitFor(() => expect(stroke(2)?.className).toContain('bg-[var(--text-primary)]'));
+    rerender(rail(MIXED_ENTRIES.filter(entry => entry.id !== 'u2')));
+    expect(stroke(1)?.className).toContain('bg-[var(--text-secondary)]');
+  });
+
+  // Unit / chat-surfaces.md：窗口占位在过滤时仍占原来的槽位；旧测试只有短对话。
+  // 最小区分输入是窗外有本人提问和窗外全为他人提问，当前窗口均有本人提问。
+  it.each([2, 0])('过滤时较早提问占位只提示 %i 条本人提问，零条不显示提示', async (ownEarlier) => {
+    const entries = Array.from({ length: 60 }, (_, i): NavRailEntry => ({
+      id: `long-${i}`, preview: `问题 ${i}`, sender: {}, isOwn: i < ownEarlier || i === 59,
+    }));
+    const root = buildScrollContainer(1000, []);
+    const { container } = render(<MemoryRouter><MessageNavRail entries={entries} scrollRef={{ current: root }}
+      contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
+    const toggle = await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' });
+    const ticks = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]'));
+    const slots = () => ticks().map(tick => [tick.dataset.messageNavIndex, tick.style.height]);
+    const before = slots();
+    const hiddenBefore = Number(ticks()[0].dataset.messageNavIndex);
+    const markerHeight = screen.getByText('⋯').parentElement?.style.height;
+    expect(hiddenBefore).toBeGreaterThan(ownEarlier);
+    expect(screen.getByText(`chat.messageNavRail.hiddenEarlier ${hiddenBefore}`)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(slots()).toEqual(before);
+    expect(screen.getByText('⋯').parentElement?.style.height).toBe(markerHeight);
+    expect(screen.queryByText(`chat.messageNavRail.hiddenEarlier ${hiddenBefore}`)).toBeNull();
+    if (ownEarlier) {
+      expect(screen.getByText(`chat.messageNavRail.hiddenEarlierOwn ${ownEarlier}`)).toBeTruthy();
+    } else {
+      expect(screen.getByText('⋯').style.opacity).toBe('0.4');
+      expect(screen.queryByText(/^chat.messageNavRail.hiddenEarlierOwn/)).toBeNull();
+    }
   });
 
   it('整条导轨只挂一个 TooltipProvider(而不是每根刻度一个)', async () => {
@@ -241,9 +346,9 @@ describe('MessageNavRail', () => {
       /></MemoryRouter>,
     );
     await waitFor(() => {
-      expect(screen.getAllByRole('button')).toHaveLength(5);
+      expect(screen.getAllByRole('button')).toHaveLength(6);
     });
-    const buttons = screen.getAllByRole('button');
+    const buttons = screen.getAllByRole('button').slice(1);
     expect(buttons[1].getAttribute('data-message-nav-automation')).toBe('true');
     expect(buttons[0].getAttribute('data-message-nav-automation')).toBeNull();
     expect(buttons[1].querySelector('span')?.className).toContain('w-[26px]');

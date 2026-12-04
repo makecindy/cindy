@@ -82,6 +82,7 @@ describe('createWorktree naming authority', () => {
     });
     randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
     gitExecMock.mockReset().mockImplementation(async (args: string[], cwd?: string) => {
+      if (args.includes('core.sparseCheckout')) return { stdout: 'false\n', stderr: '' };
       if (args[0] === 'symbolic-ref') {
         const meta = [...storeMap.values()].find((value) => value.path === cwd);
         return { stdout: `refs/heads/${meta?.branch ?? 'main'}\n`, stderr: '' };
@@ -151,6 +152,70 @@ describe('createWorktree naming authority', () => {
     fs.mkdirSync(exclude, { recursive: true });
     await expect(create('exclude-unavailable')).resolves.toMatchObject({ ok: true });
     expect(fs.statSync(exclude).isDirectory()).toBe(true);
+  });
+
+  // #14532: one failed config probe in the normal staged entry must stop creation
+  // before checkout. The integration fixture covers valid rules only (unit, fake Git).
+  it('refuses to populate a worktree whose sparse scope cannot be determined', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('core.sparseCheckout')) throw new Error('cannot read Git config');
+      return previousGit(args, ...rest);
+    });
+    await expect(create('unknown-scope')).resolves.toMatchObject({ ok: false });
+    expect(storeMap.size).toBe(0);
+    // Rollback legitimately uses read-tree HEAD with a temporary GIT_INDEX_FILE.
+    // Reject any checkout, index write to the real worktree, or worktree update.
+    expect(gitExecMock.mock.calls.some(([args, , opts]) => args[0] === 'checkout'
+      || (args[0] === 'read-tree' && (args.includes('-u') || !opts?.extraEnv?.GIT_INDEX_FILE)))).toBe(false);
+  });
+
+  // #14547: a saturated native checkout queue must keep a future Git writer from
+  // outliving handoff. The existing lease tests exercise only immediately acquired slots.
+  // Unit tier: two deferred slots, a fake Git writer and an in-memory registry.
+  it.each([
+    { rules: '', fail: false },
+    { rules: 'AGENTS.md', fail: false },
+    { rules: '', fail: true },
+  ])('hands off a queued tree only after materialization (rules=$rules, fail=$fail)', async ({ rules, fail }) => {
+    const queue = await import('../worktree/worktreeConcurrency');
+    const hold = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
+    const enqueue = queue.withCheckoutQueue;
+    const holders = [enqueue(() => hold.promise), enqueue(() => hold.promise)];
+    const observer = vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal, onWait) =>
+      enqueue(fn, signal, () => { onWait?.(); queued.resolve(); }));
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let tracked = '';
+    gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'ls-tree') return { stdout: rules, stderr: '' };
+      if (args[0] === 'checkout' && args.includes('.')) {
+        if (fail) throw new Error('checkout failed');
+        tracked = 'HEAD';
+      }
+      return previousGit(args, ...rest);
+    });
+    const creation = create('queued-editor');
+    try {
+      await Promise.race([queued.promise, creation.then(() => { throw new Error('handoff before queue wait'); })]);
+      expect(storeMap.size).toBe(0);
+      hold.resolve();
+      const result = await creation;
+      expect(result.ok).toBe(!fail);
+      if (result.ok) {
+        expect(result.meta.backgroundCheckoutPending).toBeUndefined();
+        expect(tracked).toBe('HEAD');
+        tracked = 'user edit';
+        await manager.ensureBackgroundCheckoutReady('session-1');
+        expect(tracked).toBe('user edit');
+      } else {
+        expect(storeMap.size).toBe(0);
+      }
+    } finally {
+      hold.resolve();
+      await Promise.allSettled([creation, ...holders]);
+      observer.mockRestore();
+    }
   });
 
   it('records the background checkout child and holds its lease until completion', async () => {

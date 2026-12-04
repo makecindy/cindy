@@ -55,7 +55,7 @@ describe('mobile session page async controls', () => {
     const banner = findNode((node): node is ts.JsxSelfClosingElement => ts.isJsxSelfClosingElement(node) && node.tagName.getText(page) === 'ConnectionBanner');
     const replace = vi.fn();
     const bindings = { React, isSharedTaskAccessRevoked: true, ScrollView: 'ScrollView', SharedTaskEndedState: 'Ended',
-      topOverlayHeight: 30, spacing: { lg: 16 }, router: { replace } };
+      messageListTopOverlayHeight: 30, spacing: { lg: 16 }, router: { replace } };
     const tree = evaluate(containingCondition(ended), bindings);
     expect(tree.props.children.type).toBe('Ended');
     tree.props.children.props.onReturnToTasks();

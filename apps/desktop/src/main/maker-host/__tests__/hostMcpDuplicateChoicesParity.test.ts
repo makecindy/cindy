@@ -170,6 +170,32 @@ describe('Host MCP duplicate choices match the desktop', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(unreadable);
   });
 
+  // Startup perf regression: when no actionable override ('cindy' | 'claude') is saved
+  // (empty or 'both'-only with a valid 64-hex choice ID persisted through saveMcpDuplicateChoice),
+  // resolveLocalMcpDuplicateChoices must skip scanning ~/.claude.json and ancestor project configs
+  // on both Desktop and Host. Unit tier, real temp files.
+  it('skips scanning Claude configs when no cindy/claude override choice is saved', async () => {
+    const file = ownerScopedUserDataPath('mcp-duplicate-preferences.json');
+    fs.writeFileSync(file, JSON.stringify({ choices: {} }));
+    const emptyReadsBefore = h.reads.length;
+    const emptyResult = await both();
+    expect(emptyResult.host).toEqual(emptyResult.desktop);
+    expect(emptyResult.desktop).toEqual({ skipHostServers: [], denyNativeServers: [], nativeServersToKeep: [] });
+    expect(h.reads.length).toBe(emptyReadsBefore);
+
+    const report = await listMcpDuplicates({ env: { HOME: home }, workingDir });
+    const pair = report.connections[0]!;
+    expect(pair.id).toMatch(/^[a-f0-9]{64}$/);
+    expect(await saveMcpDuplicateChoice(pair.id, 'both')).toBe(true);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).choices).toEqual({ [pair.id]: 'both' });
+
+    const bothReadsBefore = h.reads.length;
+    const bothResult = await both();
+    expect(bothResult.host).toEqual(bothResult.desktop);
+    expect(bothResult.desktop).toEqual({ skipHostServers: [], denyNativeServers: [], nativeServersToKeep: [] });
+    expect(h.reads.length).toBe(bothReadsBefore);
+  });
+
   it('read nothing outside the fixture and returns no way to write from the Host', () => {
     // Every path outside the fixture was an ancestor's project file, answered as absent.
     expect(h.outside.length).toBeGreaterThan(0);

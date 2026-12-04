@@ -214,9 +214,12 @@ const bundle = await build({
         {path:'plugin-channels',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
-      b.onResolve({filter:/^@cindy\/(device-link|voice-input-core)$/}, ({path,importer}) =>
-        importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root, path==='@cindy/device-link' ?
-          'packages/device-link/src/voiceCall.ts':'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>importer.endsWith('/MobileVoiceCallController.ts') ?
+        {path:'voice-call-link',namespace:'harmony'}:undefined);
+      b.onLoad({filter:/^voice-call-link$/,namespace:'harmony'},()=>({resolveDir:root,contents:
+        "export * from './packages/device-link/src/voiceCall'; export { remoteVoiceExitIntent } from './packages/device-link/src/voiceExitIntent';"}));
+      b.onResolve({filter:/^@cindy\/voice-input-core$/}, ({importer}) =>
+        importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
       b.onResolve({filter:/^@\/debug\/mobileDebugLog$/}, ({importer})=>
         importer.endsWith('/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^voice-diagnostic$/,namespace:'harmony'},()=>({contents:'export function mobileDebugLog() {}'}));
