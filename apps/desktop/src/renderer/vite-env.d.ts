@@ -4596,6 +4596,9 @@ interface ElectronAPI {
     account(command: import('@cindy/device-link').SharedTaskAccountCommand): Promise<unknown>;
   };
   providerShare: {
+    readReceivedNotes(owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>>;
+    setReceivedNote(owner: import('../shared/dataOwnerPush').DataOwnerPushStamp, shareId: string, note: string): Promise<void>;
+    onReceivedNotesChanged(cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void): () => void;
     exportRoster(providerId: string, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<void>;
     command<C extends import('../shared/providerShare').ProviderShareCommand>(
       command: C,

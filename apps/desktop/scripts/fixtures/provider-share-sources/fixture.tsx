@@ -50,6 +50,7 @@ const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   } };
 };
 const subscriptionControl = { connected: false, commands: [] as { action?: string; providerId: string; loginKey?: string }[], cancel: (): void => {} };
+const notes: Record<string, string> = {};
 const received = [{
   shareId: 'fixture-received', memberId: 'fixture-member', providerId: 'anthropic',
   providerLabel: 'Anthropic', hostDeviceId: 'fixture-share-host', deviceName: 'Example computer',
@@ -151,6 +152,9 @@ mountPage({
       },
       deviceLink: { listDevices: async () => ({ devices: [] }), getState: async () => ({ remoteControlEnabled: true }) },
       providerShare: {
+        readReceivedNotes: async () => ({ ...notes }),
+        setReceivedNote: async (_owner: unknown, shareId: string, note: string) => { notes[shareId] = note; },
+        onReceivedNotesChanged: subscription('receivedNotesChanged'),
         command: async () => ({ ready: true, providerIds: ctx.case === 'no-outgoing-shares' ? []
           : ctx.case === 'legacy-upgrade-shared' ? ['legacy-openai-one'] : ['openai'] }),
         onOwnedChanged: subscription('ownedChanged'),

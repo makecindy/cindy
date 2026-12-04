@@ -3,70 +3,83 @@ import { useSyncExternalStore } from 'react';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  isDataOwnerPushStampCurrent,
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import {
-  normalizeProviderShareMemberNote,
-  PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH,
-} from '../../../shared/providerShareMemberNote';
 
-const PREFIX = 'cindy.receivedShareNote.v1.';
+type Notes = ReadonlyMap<string, string>;
+const empty: Notes = new Map();
 const listeners = new Set<() => void>();
-let revision = 0;
+let snapshot: { owner: DataOwnerGeneration; notes: Notes } | undefined;
+let request = 0;
+let disconnect: (() => void) | undefined;
 
-function invalidate() {
-  revision++;
+function publish() {
   for (const listener of listeners) listener();
 }
 
-function onStorage(event: StorageEvent) {
-  if (event.key === null || event.key.startsWith(PREFIX)) invalidate();
+function stamp(owner: DataOwnerGeneration) {
+  return { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+}
+
+async function refresh() {
+  const owner = getDataOwnerGeneration();
+  const seq = ++request;
+  const api = window.electronAPI?.providerShare;
+  if (!owner.dataOwnerId || !api?.readReceivedNotes) return;
+  const result = await api.readReceivedNotes(stamp(owner));
+  if (seq !== request || !isDataOwnerGenerationCurrent(owner)) return;
+  snapshot = { owner, notes: new Map(Object.entries(result)) };
+  publish();
 }
 
 function subscribe(listener: () => void) {
-  if (!listeners.size) {
-    window.addEventListener('storage', onStorage);
-    // Another window may have saved a note while there were no subscribers.
-    revision++;
-  }
   listeners.add(listener);
+  if (listeners.size === 1) {
+    const reload = () => { void refresh().catch(() => {}); };
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      snapshot = undefined;
+      publish();
+      reload();
+    });
+    const offNotes = window.electronAPI?.providerShare?.onReceivedNotesChanged?.(owner => {
+      if (isDataOwnerPushStampCurrent(owner)) reload();
+    });
+    disconnect = () => { offOwner(); offNotes?.(); };
+    reload();
+  }
   return () => {
     listeners.delete(listener);
-    if (!listeners.size) window.removeEventListener('storage', onStorage);
+    if (!listeners.size) {
+      disconnect?.();
+      request++;
+      snapshot = undefined;
+    }
   };
 }
 
-const getRevision = () => revision;
+function getSnapshot() {
+  return snapshot && isDataOwnerGenerationCurrent(snapshot.owner) ? snapshot.notes : empty;
+}
 
-export function useReceivedShareNotesRevision() {
-  return useSyncExternalStore(subscribe, getRevision, getRevision);
+export function useReceivedShareNotes() {
+  return useSyncExternalStore(subscribe, getSnapshot, () => empty);
 }
 
 export function useReceivedShareNoteOwner() {
   return useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
 }
 
-// Separate entries let two windows rename different shares without a read-modify-write race.
-function storageKey(ownerId: string, shareId: string) {
-  return PREFIX + JSON.stringify([ownerId, shareId]);
+export async function loadReceivedShareNote(owner: DataOwnerGeneration, shareId: string) {
+  if (!snapshot || !isDataOwnerGenerationCurrent(snapshot.owner)) await refresh();
+  if (!snapshot || !isDataOwnerGenerationCurrent(owner) || !isDataOwnerGenerationCurrent(snapshot.owner))
+    throw new Error('Share notes unavailable');
+  return snapshot.notes.get(shareId) ?? '';
 }
 
-export function readReceivedShareNote(ownerId: string | null, shareId: string) {
-  if (!ownerId) return '';
-  try {
-    return window.localStorage.getItem(storageKey(ownerId, shareId)) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export function saveReceivedShareNote(owner: DataOwnerGeneration, shareId: string, value: string) {
+export async function saveReceivedShareNote(owner: DataOwnerGeneration, shareId: string, value: string) {
   if (!owner.dataOwnerId || !isDataOwnerGenerationCurrent(owner)) throw new Error('Account changed');
-  const note = normalizeProviderShareMemberNote(value);
-  if (note.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH) throw new Error('Note too long');
-  const key = storageKey(owner.dataOwnerId, shareId);
-  if (note) window.localStorage.setItem(key, note);
-  else window.localStorage.removeItem(key);
-  invalidate();
+  await window.electronAPI.providerShare.setReceivedNote(stamp(owner), shareId, value);
+  if (isDataOwnerGenerationCurrent(owner)) await refresh();
 }

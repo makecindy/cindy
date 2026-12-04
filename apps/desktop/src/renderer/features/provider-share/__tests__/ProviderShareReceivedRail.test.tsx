@@ -127,6 +127,12 @@ describe('ProviderShareReceivedRailGroup', () => {
 
 describe('ProviderShareReceivedDetail', () => {
   it('renames only the second share across settings, picker routes, reloads and accounts', async () => {
+    const notes = new Map<string, Record<string, string>>();
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: async ({ dataOwnerId }: { dataOwnerId: string }) => ({ ...notes.get(dataOwnerId) }),
+      setReceivedNote: async ({ dataOwnerId }: { dataOwnerId: string }, id: string, note: string) =>
+        notes.set(dataOwnerId, { ...notes.get(dataOwnerId), [id]: note }),
+    });
     setDataOwnerGeneration('invitee-A');
     const first = { ...share, status: 'active' as const };
     const second = { ...first, shareId: 'share-2', memberId: 'mem-2', hostDeviceId: 'host-2', deviceName: 'Private PC' };
@@ -161,7 +167,7 @@ describe('ProviderShareReceivedDetail', () => {
     };
     const edit = async (action: 'add' | 'edit', value: string) => {
       fireEvent.click(detail().getByRole('button', { name: 'providerShare.manage.memberNote.' + action }));
-      fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value } });
       fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     };

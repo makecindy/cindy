@@ -7,7 +7,7 @@ import { useCallback, useMemo } from 'react';
 
 import { providerShareAgentDeviceId } from './providerShareFormat';
 import { useProviderShareReceived } from './providerShareStore';
-import { readReceivedShareNote, useReceivedShareNoteOwner, useReceivedShareNotesRevision } from './receivedShareNotes';
+import { useReceivedShareNotes } from './receivedShareNotes';
 
 interface ShareNameSource {
   shareId: string;
@@ -37,16 +37,15 @@ export function providerShareDisplayNames(
 
 /** Private notes only affect received-share settings and the model picker. */
 export function useProviderShareDisplayNames(shares: readonly ShareNameSource[], t: TFunction) {
-  const { dataOwnerId } = useReceivedShareNoteOwner();
-  const revision = useReceivedShareNotesRevision();
+  const notes = useReceivedShareNotes();
   return useMemo(() => {
     const names = providerShareDisplayNames(shares, t);
     for (const { shareId } of shares) {
-      const note = readReceivedShareNote(dataOwnerId, shareId);
+      const note = notes.get(shareId);
       if (note) names.set(shareId, note);
     }
     return names;
-  }, [shares, t, dataOwnerId, revision]);
+  }, [shares, t, notes]);
 }
 
 /**
