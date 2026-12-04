@@ -45,6 +45,7 @@ describe('LoginBrandStage custom enterprise splash', () => {
     resetDesktopOrgSplashCacheForTest();
     handoffState.brandStageMounted = true;
     handoffState.brandLayout = 'splash';
+    handoffState.brandExiting = false;
     handoffState.startSignals.splashExitCompleted = false;
     darkState.isDark = false;
     (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI = {
@@ -86,13 +87,19 @@ describe('LoginBrandStage custom enterprise splash', () => {
     expect(screen.queryByTestId('org-splash-artwork')).toBeNull();
   });
 
-  // Regression for PR #15452: a later account cover reuses splash layout after the first
-  // exit. The brand stage must not reveal the previous owner's cached image (unit).
-  it('does not reuse the first enterprise image on a later startup cover', () => {
+  // Regression for PR #15452: the status overlay can finish before the brand fade.
+  // Verify the real brand stage retains the image and background until exit, but
+  // never reuses them on a later account cover (unit, no animation timer).
+  it('keeps the enterprise artwork during the first brand fade but not a later cover', () => {
     window.electronAPI = { authGetOrgSplashSync: () => SAMPLE_SPLASH } as typeof window.electronAPI;
     const first = render(<LoginBrandStage />);
     expect(screen.getByTestId('org-splash-artwork')).toBeTruthy();
+    handoffState.brandExiting = true;
     handoffState.startSignals.splashExitCompleted = true;
+    first.rerender(<LoginBrandStage />);
+    expect(screen.getByTestId('org-splash-artwork')).toBeTruthy();
+    expect(screen.getByTestId('login-brand-bg').style.backgroundColor).toBe('rgb(250, 249, 245)');
+    handoffState.brandExiting = false;
     first.rerender(<LoginBrandStage />);
     expect(screen.queryByTestId('org-splash-artwork')).toBeNull();
     first.unmount();
