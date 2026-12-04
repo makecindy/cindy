@@ -1016,7 +1016,8 @@ function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): stri
     const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - reopening.length - continuationPrefix.length - lazyQuoteLength - escapeLength);
     let splitAt = text.length;
     if (text.length - start > maxSourceLength) {
-      const cut = cutMarkdownPrefix(text.slice(start), (chunk) => chunk.length <= maxSourceLength, OUTBOUND_CHUNK_SIZE / 2);
+      const cut = cutMarkdownPrefix(text.slice(start), (chunk) => chunk.length <= maxSourceLength,
+        { maxLength: maxSourceLength, minimumLineLength: OUTBOUND_CHUNK_SIZE / 2 });
       splitAt = start + (cut?.chunk.length ?? maxSourceLength);
       splitAt = safeMarkdownChunkBoundary(splitAt, start, text, analysis);
     }

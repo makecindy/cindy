@@ -7,6 +7,7 @@ import type { DWClientDownStream } from "dingtalk-stream";
 
 import type { IMHost, IMMessageEvent } from "../../types.js";
 import { DingTalkIM, type DingTalkStreamClient } from "../index.js";
+import * as cardSplit from "../../feishu/cardSplit.js";
 
 class FakeClient implements DingTalkStreamClient {
   connected = false;
@@ -225,6 +226,35 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  // #14972: real final splitting must bound each capacity probe by the
+  // current message budget. Observing the unchanged fits callback avoids
+  // machine-dependent timing assertions while retaining real final payloads.
+  it("bounds shared split probes without dropping a long multiline reply", async () => {
+    const original = cardSplit.cutMarkdownPrefix;
+    let largestCandidate = 0;
+    const split = vi.spyOn(cardSplit, "cutMarkdownPrefix").mockImplementation((text, fits, mode) =>
+      original(text, (chunk) => {
+        largestCandidate = Math.max(largestCandidate, chunk.length);
+        return fits(chunk);
+      }, mode));
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = "# Result\n" + Array(600).fill("ordinary line").join("\n");
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks.join("")).toBe(text);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(largestCandidate).toBeGreaterThan(0);
+      expect(largestCandidate).toBeLessThanOrEqual(3500);
+    } finally { await im.dispose(); split.mockRestore(); }
+  });
+
   // #14972: escaping an unuploaded image must not turn its destination and
   // outside suffix into new formatting. Unit tests observe real final JSON;
   // existing paired-in-URL cases did not cover closers outside the image.
