@@ -5237,4 +5237,190 @@ describe('WolService & WolRegistryStore', () => {
     expect(wakeReply.packetsSent).toBe(1);
     expect(hA.sentPackets).toHaveLength(1);
   });
+
+  // Regression (PR #15380): when Handle B's authoritative `'official'` directory actually REMOVES
+  // `'official'` from a multi-scope record (`['official', 'relay:other']` -> `['relay:other']`,
+  // same `registrationId`), a deferred `attach_scope('official')` queued earlier by Handle A
+  // (either during `read_failed` or clean-read `renameSync EIO`) MUST NOT re-attach `'official'`
+  // as verified on recovery. Once the independent `'relay:other'` scope is also removed, the old
+  // record MUST NOT remain wakeable (0 UDP packets).
+  // Coverage gap: prior tests verified `attach_scope` not clearing `unverifiedDirectoryScopes` when
+  // `'official'` stayed on disk, but not when `'official'` was actually pruned off a surviving
+  // multi-scope record with the same `registrationId`.
+  // Minimal failing input: Part A: `['official', 'relay:other']`, Handle A queues `attach_scope`
+  // during `statSync EIO`, Handle B prunes `'official'`, A flushes, then `'relay:other'` prunes.
+  // Part B: `['relay:other']`, Handle A queues clean-read `attach_scope` during `renameSync EIO`,
+  // Handle B attaches+prunes `'official'` (same `registrationId`), A flushes, then `'relay:other'`
+  // prunes.
+  // Tier: unit.
+  it('does not re-attach a pruned official scope as verified when replaying deferred attach_scope after read_failed or renameSync EIO', async () => {
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makeOffline = (deviceId: string): WolAccountDevice => ({
+      deviceId,
+      online: false,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // --- Part A: `read_failed` (`statSync EIO`) deferred `attach_scope` + Handle B prunes `'official'` ---
+    const handleB = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-pruned-read-eio',
+        [{ mac: 'A4:83:E7:44:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(handleB.attachDirectoryScope('global:user-1', 'peer-pruned-read-eio', 'relay:other')).toBe(true);
+
+    let failStatOnA = false;
+    const hA = makeHarness({
+      devices: [selfRow, makeOffline('peer-pruned-read-eio')],
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (failStatOnA) throw Object.assign(new Error('handle A statSync EIO'), { code: 'EIO' });
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+    });
+    // Warm Handle A's cache before `statSync EIO`.
+    expect(hA.registryStore.getDevice('global:user-1', 'peer-pruned-read-eio')?.directoryScopes).toEqual([
+      'official',
+      'relay:other',
+    ]);
+
+    failStatOnA = true;
+    expect(
+      hA.registryStore.upsertDeviceProfile(
+        'global:user-1',
+        'peer-pruned-read-eio',
+        [{ mac: 'A4:83:E7:44:00:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official', preserveExistingInterfaces: true },
+      ),
+    ).toMatchObject({ outcome: 'read_failed', persisted: false });
+
+    // Handle B removes `'official'` (surviving via `'relay:other'` with same `registrationId`).
+    expect(handleB.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official')).toEqual({
+      removedIds: [],
+      prunedScopeIds: ['peer-pruned-read-eio'],
+      persisted: true,
+    });
+
+    // Handle A recovers & flushes -> MUST keep ONLY `['relay:other']` (MUST NOT re-add `'official'`).
+    failStatOnA = false;
+    expect(hA.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    const readerA = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(readerA.getDevice('global:user-1', 'peer-pruned-read-eio')?.directoryScopes).toEqual(['relay:other']);
+
+    // Once independent `'relay:other'` also removes the device, old record is gone & wake sends 0 packets.
+    expect(handleB.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:other')).toEqual({
+      removedIds: ['peer-pruned-read-eio'],
+      prunedScopeIds: ['peer-pruned-read-eio'],
+      persisted: true,
+    });
+    expect(readerA.getDevice('global:user-1', 'peer-pruned-read-eio')).toBeNull();
+    await expect(
+      hA.service.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'peer-pruned-read-eio' },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(hA.sentPackets).toHaveLength(0);
+
+    // --- Part B: clean-read `renameSync EIO` `attach_scope` + Handle B attaches & prunes `'official'` ---
+    const dirB = fs.mkdtempSync(path.join(tempDir, 'pruned-write-eio-'));
+    const handleB2 = createWolRegistryStore({ getUserDataDir: () => dirB });
+    expect(
+      handleB2.upsertDevice(
+        'global:user-1',
+        'peer-pruned-write-eio',
+        [{ mac: 'A4:83:E7:44:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'relay:other' },
+      ),
+    ).toBe(true);
+
+    let failRenameOnA2 = true;
+    const sentPackets2: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const registryA2 = createWolRegistryStore({
+      getUserDataDir: () => dirB,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameOnA2) throw Object.assign(new Error('handle A2 renameSync EIO'), { code: 'EIO' });
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const serviceA2 = createWolService({
+      getUserDataDir: () => dirB,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makeOffline('peer-pruned-write-eio')],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => {
+        throw Object.assign(new Error('not mocked'), { code: 'WOL_UNAVAILABLE' });
+      },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        sentPackets2.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: registryA2,
+    });
+
+    // Handle A2 reads cleanly and queues `attach_scope('official')` while `renameSync` fails.
+    expect(
+      registryA2.upsertDeviceProfile(
+        'global:user-1',
+        'peer-pruned-write-eio',
+        [{ mac: 'A4:83:E7:44:00:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official', preserveExistingInterfaces: true },
+      ),
+    ).toMatchObject({ outcome: 'preserved', persisted: false });
+
+    // Handle B2 attaches `'official'` and then prunes `'official'` (same `registrationId`).
+    expect(handleB2.attachDirectoryScope('global:user-1', 'peer-pruned-write-eio', 'official')).toBe(true);
+    expect(handleB2.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official')).toEqual({
+      removedIds: [],
+      prunedScopeIds: ['peer-pruned-write-eio'],
+      persisted: true,
+    });
+
+    // Handle A2 recovers & flushes -> MUST keep ONLY `['relay:other']` (MUST NOT re-add `'official'`).
+    failRenameOnA2 = false;
+    expect(registryA2.flushPendingChanges()).toEqual({ persisted: true });
+    const readerB2 = createWolRegistryStore({ getUserDataDir: () => dirB });
+    expect(readerB2.getDevice('global:user-1', 'peer-pruned-write-eio')?.directoryScopes).toEqual(['relay:other']);
+
+    // Once independent `'relay:other'` is also removed, old record is deleted & wake sends 0 packets.
+    expect(handleB2.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:other')).toEqual({
+      removedIds: ['peer-pruned-write-eio'],
+      prunedScopeIds: ['peer-pruned-write-eio'],
+      persisted: true,
+    });
+    expect(readerB2.getDevice('global:user-1', 'peer-pruned-write-eio')).toBeNull();
+    await expect(
+      serviceA2.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'peer-pruned-write-eio' },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(sentPackets2).toHaveLength(0);
+  });
 });
