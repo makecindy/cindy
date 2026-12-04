@@ -119,13 +119,24 @@ export interface ResumableTransferOwnerScope {
   current(): boolean;
 }
 
+export type TransferWorkdirAccessMode = 'read' | 'write';
+
+export interface AuthorizedTransferRoot {
+  path: string;
+  access: TransferWorkdirAccessMode;
+}
+
 export interface ResumableFileTransferHostDeps {
   captureOwner(): ResumableTransferOwnerScope;
   /**
-   * Authoritative check that `workdir` is a permitted local task working directory on this host.
-   * Must throw or return `{ ok: false }` for unregistered/unaccessible directories.
+   * Authoritative check that `workdir` is a permitted local task/project directory on this host
+   * for the requested access mode (`'read'` for downloads, `'write'` for uploads).
+   * Must throw or return `{ ok: false }` for unregistered, remote-device, or read-only-on-write directories.
    */
-  validateWorkdir(workdir: string): Promise<{ ok: true; canonicalDir?: string } | { ok: false; message?: string }>;
+  validateWorkdir(
+    workdir: string,
+    mode: TransferWorkdirAccessMode,
+  ): Promise<{ ok: true; canonicalDir?: string } | { ok: false; message?: string }>;
   /** Optional MIME type guesser by filename. */
   mimeOf?(fileName: string): string | undefined;
   /** Optional clock override for deterministic tests. */
@@ -146,14 +157,17 @@ export function isPathInsideRoot(realRoot: string, realCandidate: string): boole
 
 /**
  * Validates that a remote `workdir` request both exists as a local directory AND resolves
- * inside at least one authoritative registered local root (active/archived task workingDir,
- * projectDir, or registered local project directory). Fails closed when no roots match.
+ * inside at least one authoritative registered local root that grants the requested access
+ * mode (`'read'` or `'write'`). Fails closed when no matching root grants the required access.
  */
 export async function validateAuthorizedTransferWorkdir(
   requestedWorkdir: string,
+  mode: TransferWorkdirAccessMode,
   deps: {
     probeDirectory: (dir: string) => Promise<{ allowed: boolean; reason?: string }>;
-    listAuthorizedRoots: () => Promise<readonly string[]> | readonly string[];
+    listAuthorizedRoots: () =>
+      | Promise<readonly (string | AuthorizedTransferRoot)[]>
+      | readonly (string | AuthorizedTransferRoot)[];
   },
 ): Promise<{ ok: true; canonicalDir: string } | { ok: false; message: string }> {
   const trimmed = typeof requestedWorkdir === 'string' ? requestedWorkdir.trim() : '';
@@ -172,14 +186,18 @@ export async function validateAuthorizedTransferWorkdir(
   } catch {
     return { ok: false, message: 'FILE_TRANSFER_DENIED' };
   }
-  let rawRoots: readonly string[];
+  let rawRoots: readonly (string | AuthorizedTransferRoot)[];
   try {
     rawRoots = await deps.listAuthorizedRoots();
   } catch {
     return { ok: false, message: 'FILE_TRANSFER_DENIED' };
   }
   const seen = new Set<string>();
-  for (const rawRoot of rawRoots) {
+  for (const rawEntry of rawRoots) {
+    const rawRoot = typeof rawEntry === 'string' ? rawEntry : rawEntry?.path;
+    const access: TransferWorkdirAccessMode =
+      typeof rawEntry === 'string' ? 'write' : rawEntry?.access === 'write' ? 'write' : 'read';
+    if (mode === 'write' && access !== 'write') continue;
     if (typeof rawRoot !== 'string') continue;
     const candidate = rawRoot.trim();
     if (!candidate || !path.isAbsolute(candidate) || seen.has(candidate)) continue;
@@ -580,7 +598,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
     if (target.kind === 'inbox' || target.kind === 'clipboard') {
       return resolveSafeDestinationDir(scope.receiveRoot, undefined, true);
     }
-    const validation = await deps.validateWorkdir(target.workdir);
+    const validation = await deps.validateWorkdir(target.workdir, 'write');
     if (!validation.ok) throw new Error('FILE_TRANSFER_DENIED');
     const baseDir = validation.canonicalDir ?? target.workdir;
     return resolveSafeDestinationDir(baseDir, target.relDir, false);
@@ -627,236 +645,253 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
     }
 
     if (request.action === 'init') {
+      const requestedId = request.transferId;
+      const transferId = requestedId ?? randomUUID();
+
       if (request.direction === 'upload') {
-        return queue(`${root}:admission`, async () => {
-          check();
-          await sweepExpired(root);
-          // Validate target boundary up front before allocating any staging file.
-          await resolveTargetDir(request.target, scope);
-
-          // If caller passed an existing transferId, attempt idempotent resume verification.
-          if (request.transferId) {
-            const existing = await readMeta(root, request.transferId);
-            if (existing) {
-              if (existing.peer !== peer) throw new Error('FILE_TRANSFER_DENIED');
-              if (
-                existing.sha256 !== request.sha256 ||
-                existing.size !== request.size ||
-                existing.fileName !== request.fileName
-              ) {
-                throw new Error('FILE_TRANSFER_INVALID');
-              }
-              if (existing.expiresAt <= now()) {
-                await removeUploadArtifacts(root, existing.transferId);
-                throw new Error('FILE_TRANSFER_EXPIRED');
-              }
-              const partStat = await fs
-                .lstat(partFilePath(root, existing.transferId))
-                .catch(() => null);
-              if (existing.state !== 'completed' && partStat && !partStat.isSymbolicLink()) {
-                existing.receivedBytes = Math.min(partStat.size, existing.size);
-              }
-              existing.updatedAt = now();
-              existing.expiresAt = now() + ttlMs;
-              if (existing.state === 'paused') existing.state = 'active';
-              await writeMetaAtomic(root, existing);
-              return toUploadSnapshot(existing);
-            }
-          }
-
-          // Count active transfers and remaining bytes for disk-space protection.
-          const names = await fs.readdir(root).catch(() => [] as string[]);
-          let peerActiveCount = 0;
-          let pendingBytes = 0;
-          for (const name of names) {
-            if (!name.endsWith('.meta.json')) continue;
-            const id = name.slice(0, -'.meta.json'.length);
-            if (!isValidTransferId(id)) continue;
-            const meta = await readMeta(root, id);
-            if (!meta) continue;
-            if (meta.state === 'active' || meta.state === 'pending' || meta.state === 'paused') {
-              pendingBytes += Math.max(0, meta.size - meta.receivedBytes);
-              if (meta.peer === peer) peerActiveCount++;
-            }
-          }
-          if (peerActiveCount >= RESUMABLE_FILE_MAX_ACTIVE_PER_PEER) {
-            throw new Error('FILE_TRANSFER_STORAGE');
-          }
-          const hasSpace = await checkFreeSpace(root, pendingBytes + request.size * 2);
-          if (!hasSpace) throw new Error('FILE_TRANSFER_STORAGE');
-
-          const transferId = request.transferId ?? randomUUID();
-          const t = now();
-          const meta: StagedUploadMeta = {
-            transferId,
-            peer,
-            fileName: request.fileName,
-            size: request.size,
-            sha256: request.sha256,
-            ...(request.mimeType ? { mimeType: request.mimeType } : {}),
-            chunkSize: request.chunkSize ?? RESUMABLE_FILE_CHUNK_BYTES,
-            receivedBytes: 0,
-            target: request.target,
-            conflictPolicy: request.conflictPolicy ?? 'rename',
-            state: 'active',
-            createdAt: t,
-            updatedAt: t,
-            expiresAt: t + ttlMs,
-          };
-          await fs.writeFile(partFilePath(root, transferId), '', { flag: 'wx', mode: 0o600 });
-          await writeMetaAtomic(root, meta);
-          return toUploadSnapshot(meta);
-        });
-      }
-
-      // Download init
-      return queue(
-        request.transferId ? `${root}:${request.transferId}` : `${root}:download-init`,
-        async () => {
+        // Lock order is strictly `${root}:tx:${transferId}` -> `${root}:admission` so
+        // upload and download inits sharing a transferId are mutually exclusive without deadlocks.
+        return queue(`${root}:tx:${transferId}`, async () => {
           check();
           await sweepExpired(root);
 
-          const requestedId = request.transferId;
           if (requestedId) {
             const existingDownload = downloads.get(requestedId);
             if (existingDownload) {
               if (!existingDownload.ownerScope.current() || existingDownload.expiresAt <= now()) {
                 await closeDownloadEntry(requestedId);
-              } else if (existingDownload.peer !== peer) {
-                throw new Error('FILE_TRANSFER_DENIED');
+              } else {
+                throw new Error(
+                  existingDownload.peer !== peer ? 'FILE_TRANSFER_DENIED' : 'FILE_TRANSFER_INVALID',
+                );
               }
             }
-            const existingUpload = await readMeta(root, requestedId);
-            if (existingUpload) {
-              throw new Error(
-                existingUpload.peer !== peer ? 'FILE_TRANSFER_DENIED' : 'FILE_TRANSFER_INVALID',
-              );
-            }
           }
 
-          let absPath: string;
-          let fileName: string;
-          let mimeType: string | undefined;
-          let clipboardGrant: ClipboardFileGrant | null = null;
+          return queue(`${root}:admission`, async () => {
+            check();
+            await sweepExpired(root);
+            // Validate target boundary up front before allocating any staging file.
+            await resolveTargetDir(request.target, scope);
 
-          if (request.source.kind === 'clipboard') {
-            const grant = clipboardGrants.get(request.source.token);
-            if (!grant || grant.peer !== peer || !grant.ownerScope.current()) {
-              throw new Error('FILE_TRANSFER_DENIED');
-            }
-            if (grant.expiresAt <= now()) {
-              clipboardGrants.delete(request.source.token);
-              throw new Error('FILE_TRANSFER_EXPIRED');
-            }
-            clipboardGrant = grant;
-            absPath = grant.absPath;
-            fileName = grant.fileName;
-            mimeType = grant.mimeType;
-          } else {
-            const validation = await deps.validateWorkdir(request.source.workdir);
-            if (!validation.ok) throw new Error('FILE_TRANSFER_DENIED');
-            const baseDir = validation.canonicalDir ?? request.source.workdir;
-            absPath = await resolveSafeSourceFile(baseDir, request.source.relPath);
-            const sanitized = sanitizeTransferFileName(path.basename(absPath));
-            if (!sanitized) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
-            fileName = sanitized;
-            mimeType = deps.mimeOf?.(fileName);
-          }
-
-          const handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
-          try {
-            const stat = await handle.stat({ bigint: true });
-            if (!stat.isFile()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
-            const size = Number(stat.size);
-            if (size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
-
-            // Verify opened file identity still matches the clipboard grant (anti-swap/TOCTOU).
-            if (
-              clipboardGrant &&
-              (stat.ino !== clipboardGrant.ino ||
-                stat.dev !== clipboardGrant.dev ||
-                size !== clipboardGrant.size ||
-                Math.trunc(Number(stat.mtimeMs)) !== clipboardGrant.mtimeMs)
-            ) {
-              clipboardGrants.delete(clipboardGrant.token);
-              throw new Error('FILE_TRANSFER_SOURCE_CHANGED');
-            }
-
-            // If caller supplied an existing transferId owned by this peer, reuse it when
-            // identical or reject on mismatch — never overwrite or leak its open file handle.
+            // If caller passed an existing transferId, attempt idempotent resume verification.
             if (requestedId) {
-              const existing = downloads.get(requestedId);
+              const existing = await readMeta(root, requestedId);
               if (existing) {
-                const sameSource =
-                  existing.absPath === absPath &&
-                  existing.ino === stat.ino &&
-                  existing.dev === stat.dev &&
-                  existing.size === size &&
-                  existing.mtimeMs === Math.trunc(Number(stat.mtimeMs));
-                if (!sameSource) {
+                if (existing.peer !== peer) throw new Error('FILE_TRANSFER_DENIED');
+                if (
+                  existing.sha256 !== request.sha256 ||
+                  existing.size !== request.size ||
+                  existing.fileName !== request.fileName
+                ) {
                   throw new Error('FILE_TRANSFER_INVALID');
+                }
+                if (existing.expiresAt <= now()) {
+                  await removeUploadArtifacts(root, existing.transferId);
+                  throw new Error('FILE_TRANSFER_EXPIRED');
+                }
+                const partStat = await fs
+                  .lstat(partFilePath(root, existing.transferId))
+                  .catch(() => null);
+                if (existing.state !== 'completed' && partStat && !partStat.isSymbolicLink()) {
+                  existing.receivedBytes = Math.min(partStat.size, existing.size);
                 }
                 existing.updatedAt = now();
                 existing.expiresAt = now() + ttlMs;
-                await handle.close().catch(() => {});
-                return toDownloadSnapshot(existing);
+                if (existing.state === 'paused') existing.state = 'active';
+                await writeMetaAtomic(root, existing);
+                return toUploadSnapshot(existing);
               }
             }
 
-            // Compute full SHA-256 upfront so downloader can verify integrity before commit.
-            const hash = createHash('sha256');
-            const buf = Buffer.allocUnsafe(256 * 1024);
-            let pos = 0;
-            while (pos < size) {
-              check();
-              const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
-              if (bytesRead === 0) break;
-              hash.update(buf.subarray(0, bytesRead));
-              pos += bytesRead;
+            // Count active transfers and remaining bytes for disk-space protection.
+            const names = await fs.readdir(root).catch(() => [] as string[]);
+            let peerActiveCount = 0;
+            let pendingBytes = 0;
+            for (const name of names) {
+              if (!name.endsWith('.meta.json')) continue;
+              const id = name.slice(0, -'.meta.json'.length);
+              if (!isValidTransferId(id)) continue;
+              const meta = await readMeta(root, id);
+              if (!meta) continue;
+              if (meta.state === 'active' || meta.state === 'pending' || meta.state === 'paused') {
+                pendingBytes += Math.max(0, meta.size - meta.receivedBytes);
+                if (meta.peer === peer) peerActiveCount++;
+              }
             }
-            const afterStat = await handle.stat({ bigint: true });
-            if (
-              afterStat.ino !== stat.ino ||
-              afterStat.dev !== stat.dev ||
-              afterStat.size !== stat.size ||
-              Math.trunc(Number(afterStat.mtimeMs)) !== Math.trunc(Number(stat.mtimeMs))
-            ) {
-              throw new Error('FILE_TRANSFER_SOURCE_CHANGED');
+            if (peerActiveCount >= RESUMABLE_FILE_MAX_ACTIVE_PER_PEER) {
+              throw new Error('FILE_TRANSFER_STORAGE');
             }
+            const hasSpace = await checkFreeSpace(root, pendingBytes + request.size * 2);
+            if (!hasSpace) throw new Error('FILE_TRANSFER_STORAGE');
 
-            const transferId = requestedId ?? randomUUID();
             const t = now();
-            const entry: ActiveDownloadEntry = {
+            const meta: StagedUploadMeta = {
               transferId,
               peer,
-              ownerScope: scope,
-              absPath,
-              fileName,
-              size,
-              sha256: hash.digest('hex'),
-              ...(mimeType ? { mimeType } : {}),
+              fileName: request.fileName,
+              size: request.size,
+              sha256: request.sha256,
+              ...(request.mimeType ? { mimeType: request.mimeType } : {}),
               chunkSize: request.chunkSize ?? RESUMABLE_FILE_CHUNK_BYTES,
-              ino: stat.ino,
-              dev: stat.dev,
-              mtimeMs: Math.trunc(Number(stat.mtimeMs)),
+              receivedBytes: 0,
+              target: request.target,
+              conflictPolicy: request.conflictPolicy ?? 'rename',
               state: 'active',
               createdAt: t,
               updatedAt: t,
               expiresAt: t + ttlMs,
-              handle,
             };
-            downloads.set(transferId, entry);
-            return toDownloadSnapshot(entry);
-          } catch (error) {
-            await handle.close().catch(() => {});
-            throw error;
+            await fs.writeFile(partFilePath(root, transferId), '', { flag: 'wx', mode: 0o600 });
+            await writeMetaAtomic(root, meta);
+            return toUploadSnapshot(meta);
+          });
+        });
+      }
+
+      // Download init — serialized on the same `${root}:tx:${transferId}` key as upload init.
+      return queue(`${root}:tx:${transferId}`, async () => {
+        check();
+        await sweepExpired(root);
+
+        if (requestedId) {
+          const existingDownload = downloads.get(requestedId);
+          if (existingDownload) {
+            if (!existingDownload.ownerScope.current() || existingDownload.expiresAt <= now()) {
+              await closeDownloadEntry(requestedId);
+            } else if (existingDownload.peer !== peer) {
+              throw new Error('FILE_TRANSFER_DENIED');
+            }
           }
-        },
-      );
+          const existingUpload = await readMeta(root, requestedId);
+          if (existingUpload) {
+            throw new Error(
+              existingUpload.peer !== peer ? 'FILE_TRANSFER_DENIED' : 'FILE_TRANSFER_INVALID',
+            );
+          }
+        }
+
+        let absPath: string;
+        let fileName: string;
+        let mimeType: string | undefined;
+        let clipboardGrant: ClipboardFileGrant | null = null;
+
+        if (request.source.kind === 'clipboard') {
+          const grant = clipboardGrants.get(request.source.token);
+          if (!grant || grant.peer !== peer || !grant.ownerScope.current()) {
+            throw new Error('FILE_TRANSFER_DENIED');
+          }
+          if (grant.expiresAt <= now()) {
+            clipboardGrants.delete(request.source.token);
+            throw new Error('FILE_TRANSFER_EXPIRED');
+          }
+          clipboardGrant = grant;
+          absPath = grant.absPath;
+          fileName = grant.fileName;
+          mimeType = grant.mimeType;
+        } else {
+          const validation = await deps.validateWorkdir(request.source.workdir, 'read');
+          if (!validation.ok) throw new Error('FILE_TRANSFER_DENIED');
+          const baseDir = validation.canonicalDir ?? request.source.workdir;
+          absPath = await resolveSafeSourceFile(baseDir, request.source.relPath);
+          const sanitized = sanitizeTransferFileName(path.basename(absPath));
+          if (!sanitized) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
+          fileName = sanitized;
+          mimeType = deps.mimeOf?.(fileName);
+        }
+
+        const handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
+        try {
+          const stat = await handle.stat({ bigint: true });
+          if (!stat.isFile()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+          const size = Number(stat.size);
+          if (size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
+
+          // Verify opened file identity still matches the clipboard grant (anti-swap/TOCTOU).
+          if (
+            clipboardGrant &&
+            (stat.ino !== clipboardGrant.ino ||
+              stat.dev !== clipboardGrant.dev ||
+              size !== clipboardGrant.size ||
+              Math.trunc(Number(stat.mtimeMs)) !== clipboardGrant.mtimeMs)
+          ) {
+            clipboardGrants.delete(clipboardGrant.token);
+            throw new Error('FILE_TRANSFER_SOURCE_CHANGED');
+          }
+
+          // If caller supplied an existing transferId owned by this peer, reuse it when
+          // identical or reject on mismatch — never overwrite or leak its open file handle.
+          if (requestedId) {
+            const existing = downloads.get(requestedId);
+            if (existing) {
+              const sameSource =
+                existing.absPath === absPath &&
+                existing.ino === stat.ino &&
+                existing.dev === stat.dev &&
+                existing.size === size &&
+                existing.mtimeMs === Math.trunc(Number(stat.mtimeMs));
+              if (!sameSource) {
+                throw new Error('FILE_TRANSFER_INVALID');
+              }
+              existing.updatedAt = now();
+              existing.expiresAt = now() + ttlMs;
+              await handle.close().catch(() => {});
+              return toDownloadSnapshot(existing);
+            }
+          }
+
+          // Compute full SHA-256 upfront so downloader can verify integrity before commit.
+          const hash = createHash('sha256');
+          const buf = Buffer.allocUnsafe(256 * 1024);
+          let pos = 0;
+          while (pos < size) {
+            check();
+            const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
+            if (bytesRead === 0) break;
+            hash.update(buf.subarray(0, bytesRead));
+            pos += bytesRead;
+          }
+          const afterStat = await handle.stat({ bigint: true });
+          if (
+            afterStat.ino !== stat.ino ||
+            afterStat.dev !== stat.dev ||
+            afterStat.size !== stat.size ||
+            Math.trunc(Number(afterStat.mtimeMs)) !== Math.trunc(Number(stat.mtimeMs))
+          ) {
+            throw new Error('FILE_TRANSFER_SOURCE_CHANGED');
+          }
+
+          const t = now();
+          const entry: ActiveDownloadEntry = {
+            transferId,
+            peer,
+            ownerScope: scope,
+            absPath,
+            fileName,
+            size,
+            sha256: hash.digest('hex'),
+            ...(mimeType ? { mimeType } : {}),
+            chunkSize: request.chunkSize ?? RESUMABLE_FILE_CHUNK_BYTES,
+            ino: stat.ino,
+            dev: stat.dev,
+            mtimeMs: Math.trunc(Number(stat.mtimeMs)),
+            state: 'active',
+            createdAt: t,
+            updatedAt: t,
+            expiresAt: t + ttlMs,
+            handle,
+          };
+          downloads.set(transferId, entry);
+          return toDownloadSnapshot(entry);
+        } catch (error) {
+          await handle.close().catch(() => {});
+          throw error;
+        }
+      });
     }
 
     const transferId = request.transferId!;
-    return queue(`${root}:${transferId}`, async () => {
+    return queue(`${root}:tx:${transferId}`, async () => {
       check();
 
       // Check active downloads first.

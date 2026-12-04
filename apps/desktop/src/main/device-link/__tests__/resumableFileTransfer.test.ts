@@ -30,6 +30,7 @@ import {
   createResumableFileTransferManager,
   validateAuthorizedTransferWorkdir,
 } from '../resumableFileTransferCore.js';
+import { collectAuthorizedLocalTransferRoots } from '../resumableFileTransferRoots.js';
 
 const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 
@@ -575,13 +576,13 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
     await fs.mkdir(nestedAuthorizedDir, { recursive: true });
 
     // Even when the directory exists and `probeDirectory` allows it, an unregistered root MUST be denied.
-    const outsideCheck = await validateAuthorizedTransferWorkdir(unauthorizedDir, {
+    const outsideCheck = await validateAuthorizedTransferWorkdir(unauthorizedDir, 'write', {
       probeDirectory: async () => ({ allowed: true }),
       listAuthorizedRoots: () => [workdir],
     });
     expect(outsideCheck.ok).toBe(false);
 
-    const insideCheck = await validateAuthorizedTransferWorkdir(nestedAuthorizedDir, {
+    const insideCheck = await validateAuthorizedTransferWorkdir(nestedAuthorizedDir, 'write', {
       probeDirectory: async () => ({ allowed: true }),
       listAuthorizedRoots: () => [workdir],
     });
@@ -595,8 +596,8 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         receiveRoot,
         current: () => true,
       }),
-      validateWorkdir: (dir) =>
-        validateAuthorizedTransferWorkdir(dir, {
+      validateWorkdir: (dir, mode) =>
+        validateAuthorizedTransferWorkdir(dir, mode, {
           probeDirectory: async () => ({ allowed: true }),
           listAuthorizedRoots: () => [workdir],
         }),
@@ -639,6 +640,250 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         source: { kind: 'clipboard', token: entry!.token },
       }),
     ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    await host.dispose();
+  });
+
+  it('enforces execution-device isolation and read-only vs write access using real root collection', async () => {
+    const localProjectDir = path.join(tmpRoot, 'local-project');
+    const readOnlyAttachedDir = path.join(tmpRoot, 'attached-readonly');
+    const writableAttachedDir = path.join(tmpRoot, 'attached-writable');
+    const sshSameNameLocalDir = path.join(tmpRoot, 'ssh-same-name-local');
+    const sshAttachedDir = path.join(tmpRoot, 'ssh-attached-local');
+    const otherDeviceLocalDir = path.join(tmpRoot, 'other-device-local');
+    const selfDeviceLocalDir = path.join(tmpRoot, 'self-device-local');
+    const selfDeviceReadOnlyDir = path.join(tmpRoot, 'self-device-readonly');
+    for (const dir of [
+      localProjectDir,
+      readOnlyAttachedDir,
+      writableAttachedDir,
+      sshSameNameLocalDir,
+      sshAttachedDir,
+      otherDeviceLocalDir,
+      selfDeviceLocalDir,
+      selfDeviceReadOnlyDir,
+    ]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.writeFile(path.join(readOnlyAttachedDir, 'spec.txt'), 'readonly-spec');
+    await fs.writeFile(path.join(sshSameNameLocalDir, 'secret.txt'), 'ssh-local-collision');
+    await fs.writeFile(path.join(otherDeviceLocalDir, 'other.txt'), 'other-device-collision');
+
+    const collectedRoots = collectAuthorizedLocalTransferRoots({
+      selfDeviceId: 'dev-self-1',
+      sessionRows: [
+        // SSH session whose remote workingDir happens to match a real local directory path.
+        { workingDir: sshSameNameLocalDir, remoteHostId: 'ssh-prod', status: 'active' },
+        // Deleted local session must not authorize anything.
+        { workingDir: otherDeviceLocalDir, remoteHostId: null, status: 'deleted' },
+        // Active local session with a read-only extraDir.
+        {
+          workingDir: localProjectDir,
+          remoteHostId: null,
+          status: 'active',
+          extraDirs: JSON.stringify([selfDeviceReadOnlyDir]),
+        },
+      ],
+      projectDirectories: {
+        [`local:${localProjectDir}`]: [
+          { path: readOnlyAttachedDir, access: 'read' },
+          { path: writableAttachedDir, access: 'write' },
+        ],
+        // SSH project with same-named local dirs & writable attached dir must NEVER authorize local access.
+        [`remote:ssh-prod:${sshSameNameLocalDir}`]: [
+          { path: sshAttachedDir, access: 'write' },
+        ],
+        // Another execution device's project must NEVER authorize local access on this machine.
+        [`device:dev-other-2:${otherDeviceLocalDir}`]: [
+          { path: otherDeviceLocalDir, access: 'write' },
+        ],
+        // Current execution device's project IS authorized, preserving entry.access.
+        [`device:dev-self-1:${selfDeviceLocalDir}`]: [
+          { path: selfDeviceReadOnlyDir, access: 'read' },
+        ],
+      },
+    });
+
+    const host = createResumableFileTransferHost({
+      captureOwner: () => ({
+        ownerKey: 'cloud:acct-a:1',
+        stagingRoot,
+        receiveRoot,
+        current: () => true,
+      }),
+      validateWorkdir: (dir, mode) =>
+        validateAuthorizedTransferWorkdir(dir, mode, {
+          probeDirectory: async () => ({ allowed: true }),
+          listAuthorizedRoots: () => collectedRoots,
+        }),
+      checkFreeSpace: async () => true,
+    });
+
+    // 1) SSH same-named local directory & its attached dir rejected for BOTH download ('read') and upload ('write').
+    for (const forbiddenDir of [sshSameNameLocalDir, sshAttachedDir, otherDeviceLocalDir]) {
+      await expect(
+        host.handle('ctrl-owner', {
+          action: 'init',
+          direction: 'upload',
+          fileName: 'nope.txt',
+          size: 4,
+          sha256: sha256(Buffer.from('nope')),
+          target: { kind: 'workdir', workdir: forbiddenDir },
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_DENIED');
+    }
+    await expect(
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'download',
+        source: { kind: 'workdir', workdir: sshSameNameLocalDir, relPath: 'secret.txt' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+    await expect(
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'download',
+        source: { kind: 'workdir', workdir: otherDeviceLocalDir, relPath: 'other.txt' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    // 2) Read-only attached directory allows download ('read') but REJECTS upload ('write').
+    const roDownload = (await host.handle('ctrl-owner', {
+      action: 'init',
+      direction: 'download',
+      source: { kind: 'workdir', workdir: readOnlyAttachedDir, relPath: 'spec.txt' },
+    })) as ResumableTransferSnapshot;
+    expect(roDownload.direction).toBe('download');
+    expect(roDownload.fileName).toBe('spec.txt');
+
+    for (const roDir of [readOnlyAttachedDir, selfDeviceReadOnlyDir]) {
+      await expect(
+        host.handle('ctrl-owner', {
+          action: 'init',
+          direction: 'upload',
+          fileName: 'write-attempt.txt',
+          size: 4,
+          sha256: sha256(Buffer.from('data')),
+          target: { kind: 'workdir', workdir: roDir },
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_DENIED');
+    }
+
+    // 3) Writable attached dir and matching self-device project dir allow uploads ('write').
+    for (const writableDir of [writableAttachedDir, selfDeviceLocalDir]) {
+      const okUpload = (await host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'upload',
+        fileName: 'ok.txt',
+        size: 4,
+        sha256: sha256(Buffer.from('data')),
+        target: { kind: 'workdir', workdir: writableDir },
+      })) as ResumableTransferSnapshot;
+      expect(okUpload.direction).toBe('upload');
+    }
+
+    await host.dispose();
+  });
+
+  it('prevents cross-direction transferId collisions on download-then-upload and concurrent bidirectional init', async () => {
+    const srcPath = path.join(workdir, 'download-src.bin');
+    const srcPayload = Buffer.from('download-source-payload-bytes');
+    await fs.writeFile(srcPath, srcPayload);
+
+    const host = createResumableFileTransferHost({
+      captureOwner: () => ({
+        ownerKey: 'cloud:acct-a:1',
+        stagingRoot,
+        receiveRoot,
+        current: () => true,
+      }),
+      validateWorkdir: async (dir) => ({ ok: true, canonicalDir: dir }),
+      checkFreeSpace: async () => true,
+    });
+
+    // 1) Download init first, then upload init with the SAME transferId MUST be rejected without polluting staging.
+    const seqId = '22222222-2222-4222-8222-222222222222';
+    const dlInit = (await host.handle('ctrl-owner', {
+      action: 'init',
+      direction: 'download',
+      transferId: seqId,
+      source: { kind: 'workdir', workdir, relPath: 'download-src.bin' },
+    })) as ResumableTransferSnapshot;
+    expect(dlInit.transferId).toBe(seqId);
+
+    // Same peer trying to reuse active download transferId for upload -> FILE_TRANSFER_INVALID.
+    await expect(
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'upload',
+        transferId: seqId,
+        fileName: 'clash.bin',
+        size: 4,
+        sha256: sha256(Buffer.from('1234')),
+        target: { kind: 'inbox' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_INVALID');
+
+    // Different peer trying to reuse active download transferId for upload -> FILE_TRANSFER_DENIED.
+    await expect(
+      host.handle('ctrl-other', {
+        action: 'init',
+        direction: 'upload',
+        transferId: seqId,
+        fileName: 'clash.bin',
+        size: 4,
+        sha256: sha256(Buffer.from('1234')),
+        target: { kind: 'inbox' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    // No upload staging metadata/part was created for seqId, and the active download still completes.
+    await expect(fs.stat(path.join(stagingRoot, `${seqId}.meta.json`))).rejects.toThrow();
+    const chunk = (await host.handle('ctrl-owner', {
+      action: 'chunk',
+      transferId: seqId,
+      offset: 0,
+      length: srcPayload.length,
+    })) as { data: string; eof: boolean };
+    expect(Buffer.from(chunk.data, 'base64').equals(srcPayload)).toBe(true);
+    expect(chunk.eof).toBe(true);
+    await host.handle('ctrl-owner', { action: 'finalize', transferId: seqId });
+
+    // 2) Concurrent bidirectional init with the SAME transferId: exactly one succeeds, never dual state.
+    const raceId = '33333333-3333-4333-8333-333333333333';
+    const [uploadRes, downloadRes] = await Promise.allSettled([
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'upload',
+        transferId: raceId,
+        fileName: 'race.bin',
+        size: 4,
+        sha256: sha256(Buffer.from('race')),
+        target: { kind: 'inbox' },
+      }),
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'download',
+        transferId: raceId,
+        source: { kind: 'workdir', workdir, relPath: 'download-src.bin' },
+      }),
+    ]);
+
+    const fulfilled = [uploadRes, downloadRes].filter((r) => r.status === 'fulfilled');
+    const rejected = [uploadRes, downloadRes].filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason?.message).toBe('FILE_TRANSFER_INVALID');
+
+    const status = (await host.handle('ctrl-owner', {
+      action: 'status',
+      transferId: raceId,
+    })) as ResumableTransferSnapshot;
+    const winningDir = (fulfilled[0] as PromiseFulfilledResult<ResumableTransferSnapshot>).value.direction;
+    expect(status.direction).toBe(winningDir);
+    if (winningDir === 'download') {
+      await expect(fs.stat(path.join(stagingRoot, `${raceId}.meta.json`))).rejects.toThrow();
+    }
 
     await host.dispose();
   });

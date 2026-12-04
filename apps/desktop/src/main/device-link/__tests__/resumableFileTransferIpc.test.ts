@@ -29,6 +29,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../index.js', () => ({
+  getSelfDeviceId: () => 'dev-self',
   remoteInvoke: vi.fn(async () => ({ ok: false, error: { code: 'OFFLINE', message: 'offline' } })),
 }));
 
@@ -39,10 +40,13 @@ vi.mock('../broadcast-tap.js', () => ({
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'cloud:test:1',
+  onAppSessionInvalidated: () => () => {},
   ownerScopedUserDataPath: (...parts: string[]) => path.join(os.tmpdir(), ...parts),
 }));
 
 vi.mock('../resumableFileTransferRoots.js', () => ({
+  createLocalAuthorizedTransferWorkdirValidator: () =>
+    vi.fn(async () => ({ ok: false, message: 'FILE_TRANSFER_DENIED' })),
   validateLocalAuthorizedTransferWorkdir: vi.fn(async () => ({ ok: false, message: 'FILE_TRANSFER_DENIED' })),
 }));
 

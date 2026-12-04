@@ -310,6 +310,10 @@ export function RemoteDesktopSession({
   const link = useDeviceLink();
   const fileTransferLinkRef = useRef(link);
   fileTransferLinkRef.current = link;
+  const authUserId = auth.user?.id ?? "";
+  const fileTransferScopeKey = `${authUserId}:${deviceId}`;
+  const fileTransferScopeKeyRef = useRef(fileTransferScopeKey);
+  fileTransferScopeKeyRef.current = fileTransferScopeKey;
   const [fileTransferOpen, setFileTransferOpen] = useState(false);
   const [fileTransfers, setFileTransfers] = useState<MobileFileTransferRecord[]>([]);
   const fileTransferManagerRef = useRef<ReturnType<
@@ -319,8 +323,17 @@ export function RemoteDesktopSession({
     fileTransferManagerRef.current = createMobileResumableFileTransferManager({
       invokePeer: (peer, channel, args, opts) =>
         fileTransferLinkRef.current.invoke(peer, channel, args, opts),
+      getScopeKey: () => fileTransferScopeKeyRef.current,
     });
   }
+  const prevFileTransferScopeRef = useRef(fileTransferScopeKey);
+  useEffect(() => {
+    if (prevFileTransferScopeRef.current !== fileTransferScopeKey) {
+      prevFileTransferScopeRef.current = fileTransferScopeKey;
+      fileTransferManagerRef.current?.reset();
+      setFileTransfers([]);
+    }
+  }, [fileTransferScopeKey]);
   useEffect(() => {
     const manager = fileTransferManagerRef.current;
     if (!manager) return;
@@ -335,11 +348,13 @@ export function RemoteDesktopSession({
   }, []);
   const pickAndSendFile = useCallback(async () => {
     const manager = fileTransferManagerRef.current;
+    const startScopeKey = fileTransferScopeKeyRef.current;
     if (!manager || !deviceId) return;
     try {
       const picker = await import("expo-document-picker");
       const picked = await picker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true });
       if (picked.canceled || !picked.assets?.length) return;
+      if (fileTransferScopeKeyRef.current !== startScopeKey) return;
       for (const asset of picked.assets) {
         if (!asset.uri || !asset.name) continue;
         void manager
@@ -1105,12 +1120,14 @@ export function RemoteDesktopSession({
       remotePresentation?.writeClipboard
     ) {
       const manager = fileTransferManagerRef.current;
+      const startScopeKey = fileTransferScopeKeyRef.current;
       const supportsClipboardFiles = Boolean(caps?.clipboardFiles && manager && deviceId);
       await transferClipboardContent(action, current!.lease, request, check, {
         ...(supportsClipboardFiles
           ? {
               acceptFiles: true,
               onFiles: async (files) => {
+                if (fileTransferScopeKeyRef.current !== startScopeKey) return;
                 setFileTransferOpen(true);
                 for (const file of files) {
                   void manager!

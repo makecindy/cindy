@@ -51,6 +51,12 @@ export function registerCrossDeviceFileTransferTool(
     },
     handler: async (args, signal) => {
       const ctx = getSessionContext();
+      if (ctx.hostCaller?.kind === 'plugin') {
+        return errorPayload(
+          'UNSUPPORTED_CAPABILITY',
+          'Cross-device file transfer is restricted to active user tasks',
+        );
+      }
       if (!ctx.sessionId) {
         return errorPayload('NO_SESSION_CONTEXT', 'An active task is required');
       }

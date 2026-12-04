@@ -382,4 +382,127 @@ describe('Mobile resumableFileTransfer adapter', () => {
     expect(resumeCalls).toBeGreaterThanOrEqual(1);
     expect(bytesToHex(sha256(remoteBuf))).toBe(expectedHash);
   });
+
+  it('aborts preparing sendFile and receiveFile on reset() or account scope switch and cleans up staging files', async () => {
+    // 1) reset() during sendFile hashing aborts before registration with zero invokePeer calls.
+    let releaseRead!: () => void;
+    const readBlocked = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const invokePeer = vi.fn();
+    const sourceBytes = new Uint8Array(64);
+    sourceBytes.fill(7);
+    const mem = createMemoryStorage({ 'file:///mobile/preparing.bin': sourceBytes });
+    let closedHashHandle = false;
+    const slowStorage: MobileFileStoragePort = {
+      ...mem.storage,
+      openRead: async () => ({
+        offset: 0,
+        readBytes: async () => {
+          await readBlocked;
+          return sourceBytes;
+        },
+        writeBytesSync: () => {},
+        close: () => {
+          closedHashHandle = true;
+        },
+      }),
+    };
+    const mgr1 = createMobileResumableFileTransferManager({
+      storage: slowStorage,
+      invokePeer,
+    });
+    const sendPromise = mgr1.sendFile({
+      peerDeviceId: 'desktop-mac-1',
+      uri: 'file:///mobile/preparing.bin',
+      fileName: 'preparing.bin',
+    });
+    await vi.waitFor(() => {
+      expect(invokePeer).not.toHaveBeenCalled();
+    });
+    mgr1.reset();
+    releaseRead();
+    await expect(sendPromise).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+    expect(closedHashHandle).toBe(true);
+    expect(mgr1.list()).toEqual([]);
+    expect(invokePeer).not.toHaveBeenCalled();
+
+    // 2) reset() while createStagingFile() is pending deletes the newly created staging file and makes zero invokes.
+    let releaseStaging!: () => void;
+    const stagingBlocked = new Promise<void>((resolve) => {
+      releaseStaging = resolve;
+    });
+    let stagingRemoved = false;
+    const mem2 = createMemoryStorage();
+    const delayedStagingStorage: MobileFileStoragePort = {
+      ...mem2.storage,
+      createStagingFile: async (id) => {
+        const inner = await mem2.storage.createStagingFile(id);
+        await stagingBlocked;
+        return {
+          ...inner,
+          remove: () => {
+            stagingRemoved = true;
+            inner.remove();
+          },
+        };
+      },
+    };
+    const mgr2 = createMobileResumableFileTransferManager({
+      storage: delayedStagingStorage,
+      nextId: () => 'prep-dl-1',
+      invokePeer,
+    });
+    const recvPromise = mgr2.receiveFile({
+      peerDeviceId: 'desktop-mac-1',
+      source: { kind: 'clipboard', token: VALID_UUID },
+    });
+    mgr2.reset();
+    releaseStaging();
+    await expect(recvPromise).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+    expect(stagingRemoved).toBe(true);
+    expect(mem2.files.has('mem://staging/prep-dl-1.part')).toBe(false);
+    expect(mgr2.list()).toEqual([]);
+    expect(invokePeer).not.toHaveBeenCalled();
+
+    // 3) Account/device scope change mid-preparation (even before explicit reset) aborts and cleans up staging.
+    let scopeKey = 'acct-a:desktop-1';
+    let releaseScopeStaging!: () => void;
+    const scopeBlocked = new Promise<void>((resolve) => {
+      releaseScopeStaging = resolve;
+    });
+    let scopeStagingRemoved = false;
+    const mem3 = createMemoryStorage();
+    const scopeStorage: MobileFileStoragePort = {
+      ...mem3.storage,
+      createStagingFile: async (id) => {
+        const inner = await mem3.storage.createStagingFile(id);
+        await scopeBlocked;
+        return {
+          ...inner,
+          remove: () => {
+            scopeStagingRemoved = true;
+            inner.remove();
+          },
+        };
+      },
+    };
+    const mgr3 = createMobileResumableFileTransferManager({
+      storage: scopeStorage,
+      getScopeKey: () => scopeKey,
+      nextId: () => 'prep-scope-1',
+      invokePeer,
+    });
+    const scopeRecvPromise = mgr3.receiveFile({
+      peerDeviceId: 'desktop-1',
+      source: { kind: 'clipboard', token: VALID_UUID },
+    });
+    scopeKey = 'acct-b:desktop-1';
+    releaseScopeStaging();
+    await expect(scopeRecvPromise).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+    expect(scopeStagingRemoved).toBe(true);
+    expect(mem3.files.has('mem://staging/prep-scope-1.part')).toBe(false);
+    expect(mgr3.list()).toEqual([]);
+    expect(invokePeer).not.toHaveBeenCalled();
+  });
 });

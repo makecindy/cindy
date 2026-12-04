@@ -18,7 +18,11 @@ import {
   type DesktopFileTransferPickAndSendRequest,
   type DesktopFileTransferRecord,
 } from '../../shared/resumableFileTransfer.js';
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import {
+  activeOwnerScopeKey,
+  onAppSessionInvalidated,
+  ownerScopedUserDataPath,
+} from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -26,14 +30,14 @@ import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
 } from './broadcast-tap.js';
-import { remoteInvoke } from './index.js';
+import { getSelfDeviceId, remoteInvoke } from './index.js';
 import { mimeOf } from './mediaMime.js';
 import {
   createResumableFileTransferHost,
   createResumableFileTransferManager,
   type ResumableTransferOwnerScope,
 } from './resumableFileTransferCore.js';
-import { validateLocalAuthorizedTransferWorkdir } from './resumableFileTransferRoots.js';
+import { createLocalAuthorizedTransferWorkdirValidator } from './resumableFileTransferRoots.js';
 
 const log = createLogger('device-link:resumableFileTransfer');
 
@@ -92,7 +96,7 @@ const manager = createResumableFileTransferManager({
 
 const host = createResumableFileTransferHost({
   captureOwner: captureDesktopTransferOwner,
-  validateWorkdir: validateLocalAuthorizedTransferWorkdir,
+  validateWorkdir: createLocalAuthorizedTransferWorkdirValidator({ getSelfDeviceId }),
   mimeOf,
   isPartPathInUse: (partPath) => manager.hasActivePartPath(partPath),
 });
@@ -228,7 +232,11 @@ export function registerResumableFileTransferIpc(
   const unsubscribe = activeManager.subscribe(scheduleBroadcast);
 
   let localSweepTimer: ReturnType<typeof setInterval> | undefined;
+  let unsubscribeSessionInvalidated: (() => void) | undefined;
   if (isDefaultWiring) {
+    unsubscribeSessionInvalidated = onAppSessionInvalidated(() => {
+      void resetResumableFileTransferForAccountChange();
+    });
     void activeHost.sweepExpired().catch((err) => {
       log.debug('initial resumable transfer sweep skipped', err);
     });
@@ -364,6 +372,8 @@ export function registerResumableFileTransferIpc(
 
   return () => {
     unsubscribe();
+    unsubscribeSessionInvalidated?.();
+    unsubscribeSessionInvalidated = undefined;
     if (broadcastTimer) {
       clearTimeout(broadcastTimer);
       broadcastTimer = undefined;
