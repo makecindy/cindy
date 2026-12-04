@@ -3,7 +3,10 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
-import { receiveHostTaskActivity } from '@/widgets/foregroundTaskActivity';
+import {
+  FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS,
+  receiveHostTaskActivity,
+} from '@/widgets/foregroundTaskActivity';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
@@ -447,4 +450,40 @@ it('passes a valid waiting companion from the host report into the foreground is
   expect(malformed).not.toHaveProperty('companion');
   receiveHostTaskActivity('a', report(3, { hue: 'teal', glyph: 'L', glyphIsInitial: true, imageJpeg: 'A'.repeat(2052) }));
   expect(JSON.parse(write.mock.calls.at(-1)![1]).companion).toEqual({ hue: 'teal', glyph: 'L', glyphIsInitial: true });
+});
+
+it('coalesces rapid running-to-running foreground host updates onto one trailing ActivityKit write', async () => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  const runningReport = (device: string, revision: number, runningCount: number, title: string) => ({
+    schemaVersion: 1, revision, runningCount, waitingCount: 0, unreadCount: 0,
+    selected: { sessionId: device, title, status: 'running' },
+  });
+  const online = ['a', 'b'].map(deviceId => ({ deviceId, online: true, platform: 'darwin', remoteControlEnabled: true }));
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({ devices: online }),
+    invoke: vi.fn(async (id: string) => runningReport(id, 1, 1, `${id}-1`)),
+    subscribe: async () => {},
+    unsubscribe: async () => {},
+  });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  // Initial snapshot publishes immediately.
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(write.mock.calls[0]![1])).toMatchObject({ status: 'running', runningCount: 2, title: 'a-1' });
+  // Burst of same-status running updates inside the coalesce window must not wake WidgetKit repeatedly.
+  receiveHostTaskActivity('a', runningReport('a', 2, 2, 'a-2'));
+  receiveHostTaskActivity('b', runningReport('b', 2, 3, 'b-2'));
+  receiveHostTaskActivity('a', runningReport('a', 3, 4, 'a-3'));
+  expect(write).toHaveBeenCalledTimes(1);
+  // Once the window elapses, one trailing write delivers the latest aggregated counts.
+  await act(() => vi.advanceTimersByTime(FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS));
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(write.mock.calls[1]![1])).toMatchObject({ status: 'running', runningCount: 7, title: 'a-3' });
 });
