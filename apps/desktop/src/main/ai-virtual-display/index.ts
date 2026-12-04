@@ -42,6 +42,11 @@ export {
   type BrowserRoutingDeps,
   type ManagedBrowserIdentity,
 } from './browserRouting';
+export {
+  hasViewableX11WindowForPid,
+  parseXauthorityCookie,
+  type X11WindowProbeParams,
+} from './x11WindowProbe';
 export { MacOsAiVirtualDisplayBackend, type MacOsHelperProcess } from './macosBackend';
 export {
   LinuxAiVirtualDisplayBackend,
@@ -107,10 +112,16 @@ export function setManagedBrowserIdentityProvider(
 }
 
 export const aiVirtualDisplay = new AiVirtualDisplayService(platformBackend, {
-  routeBrowserToDisplay: (display, launchEnv) =>
-    routeManagedBrowserToVirtualDisplay(display, launchEnv, platformBackend, {
-      getManagedBrowserIdentity: () => managedBrowserIdentityProvider(),
-    }),
+  routeBrowserToDisplay: (display, launchEnv, assertAuthorized) =>
+    routeManagedBrowserToVirtualDisplay(
+      display,
+      launchEnv,
+      platformBackend,
+      {
+        getManagedBrowserIdentity: () => managedBrowserIdentityProvider(),
+      },
+      assertAuthorized,
+    ),
 });
 
 function broadcastStatusChanged(status: AiVirtualDisplayStatus): void {

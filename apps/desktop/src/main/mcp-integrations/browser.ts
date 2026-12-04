@@ -6,6 +6,8 @@ import {
   createBrowserControlRuntime,
   browserUploadDirectory,
   setBrowserControlRuntimeConfig,
+  setBrowserLaunchDisplayEnvProvider,
+  type BrowserLaunchDisplayEnv,
   type BrowserProxyRoute,
   type BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
@@ -72,46 +74,7 @@ import type { createBrowserBackendSettingsStore } from '../browser-backend-setti
 import type { createUserRecipeLoader, UserRecipesResult } from '../browser-recipes/loader.js';
 import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-recipes/writer.js';
 
-export interface BrowserLaunchDisplayEnv {
-  DISPLAY: string;
-  XAUTHORITY: string;
-}
-
-/**
- * Wraps a managed browser runtime so launching actions inherit the host's
- * active Linux Xvfb `DISPLAY` + `XAUTHORITY` pair for the duration of the call,
- * restoring `process.env` immediately afterward. `ExternalChromeBackend` already
- * serializes calls, so concurrent launches cannot interleave env state.
- */
-export function wrapRuntimeWithDisplayEnv(
-  inner: BrowserControlRuntime,
-  getLaunchDisplayEnv: () => BrowserLaunchDisplayEnv | null,
-): BrowserControlRuntime {
-  return {
-    ...inner,
-    async call(request) {
-      if (request.action === 'status' || request.action === 'stop') {
-        return inner.call(request);
-      }
-      const override = getLaunchDisplayEnv();
-      if (!override) return inner.call(request);
-      const hadDisplay = Object.prototype.hasOwnProperty.call(process.env, 'DISPLAY');
-      const prevDisplay = process.env.DISPLAY;
-      const hadXauthority = Object.prototype.hasOwnProperty.call(process.env, 'XAUTHORITY');
-      const prevXauthority = process.env.XAUTHORITY;
-      process.env.DISPLAY = override.DISPLAY;
-      process.env.XAUTHORITY = override.XAUTHORITY;
-      try {
-        return await inner.call(request);
-      } finally {
-        if (hadDisplay) process.env.DISPLAY = prevDisplay;
-        else delete process.env.DISPLAY;
-        if (hadXauthority) process.env.XAUTHORITY = prevXauthority;
-        else delete process.env.XAUTHORITY;
-      }
-    },
-  };
-}
+export type { BrowserLaunchDisplayEnv };
 
 export interface BrowserRuntimePorts {
   tempDir(): string;
@@ -121,11 +84,14 @@ export interface BrowserRuntimePorts {
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
   secretIo: { readStrict(key: string): string | null; write(key: string, value: string): boolean };
   createEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>): BrowserBackend;
-  /** Optional Linux Xvfb display + XAUTHORITY pair for managed Chrome launches. */
+  /** Optional Linux Xvfb display + XAUTHORITY pair passed per-spawn to managed Chrome only. */
   getLaunchDisplayEnv?: () => BrowserLaunchDisplayEnv | null;
 }
 /** Own browser state in the execution host, never in a disposable UI attachment. */
 export function createBrowserRuntime(ports: BrowserRuntimePorts) {
+if (ports.getLaunchDisplayEnv) {
+  setBrowserLaunchDisplayEnvProvider(ports.getLaunchDisplayEnv);
+}
 const app = { getPath: (_: 'temp') => ports.tempDir() };
 const genericOAuthSecretIo = ports.secretIo;
 const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowserBackendKind, writeBrowserUseRealProfile, resetBrowserBackendSettings } = ports.settings;
@@ -256,10 +222,7 @@ function getManagedBrowserIdentity(): {
 }
 
 function wrapManagedRuntime(inner: BrowserControlRuntime) {
-  const envAware = ports.getLaunchDisplayEnv
-    ? wrapRuntimeWithDisplayEnv(inner, ports.getLaunchDisplayEnv)
-    : inner;
-  return wrapRuntimeWithRealProfile(envAware, {
+  return wrapRuntimeWithRealProfile(inner, {
     isolatedCdpPort: managedPort,
     isEnabled: () => readBrowserBackendSettings().useRealProfile,
     getRuntimeDir: realProfileRuntimeDir,

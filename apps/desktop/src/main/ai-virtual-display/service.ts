@@ -41,11 +41,12 @@ export interface AiVirtualDisplayServiceHooks {
   /**
    * Optional Browser Use integration hook: moves the managed browser window to
    * the AI virtual display bounds without stealing main-screen focus, or checks
-   * whether the managed browser is already attached to an Xvfb display.
+   * whether the managed browser has an active window on an Xvfb display.
    */
   routeBrowserToDisplay?: (
     display: AiVirtualDisplayInfo,
     launchEnv: AiVirtualDisplayLaunchEnv | null,
+    assertAuthorized?: () => void,
   ) => Promise<AiVirtualDisplayRouteResult>;
 }
 
@@ -210,7 +211,11 @@ export class AiVirtualDisplayService {
             'Browser Use routing hook is not connected in this host.',
           );
         }
-        return this.hooks.routeBrowserToDisplay(active, this.getLaunchDisplayEnv());
+        return this.hooks.routeBrowserToDisplay(
+          active,
+          this.getLaunchDisplayEnv(),
+          context?.assertAuthorized,
+        );
       }
 
       if (!this.backend.routeWindow) {
@@ -220,6 +225,7 @@ export class AiVirtualDisplayService {
         );
       }
 
+      context?.assertAuthorized?.();
       return this.backend.routeWindow({
         pid: request.pid,
         windowId: request.windowId,

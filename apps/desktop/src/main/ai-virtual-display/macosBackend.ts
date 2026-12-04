@@ -444,9 +444,22 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         'Moving a window on macOS requires a target process pid.',
       );
     }
+    let parsedWindowId: number | undefined;
+    if (options.windowId !== undefined) {
+      const match = /^(?:cg:)?([1-9]\d{0,9})$/.exec(options.windowId.trim());
+      const numeric = match ? Number(match[1]) : Number.NaN;
+      if (!Number.isSafeInteger(numeric) || numeric <= 0 || numeric > 0xffff_ffff) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_INVALID_PARAMS',
+          'macOS windowId must be a positive numeric CGWindowID (for example "12345" or "cg:12345").',
+        );
+      }
+      parsedWindowId = numeric;
+    }
     const reply = await this.sendCommand(child, {
       op: 'move-window',
       pid: options.pid,
+      ...(parsedWindowId !== undefined ? { windowId: parsedWindowId } : {}),
       ...(options.title ? { title: options.title } : {}),
     });
     if (reply.ok !== true) {

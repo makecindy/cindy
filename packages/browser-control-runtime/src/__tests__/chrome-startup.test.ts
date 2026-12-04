@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { launchOpenClawChrome } from '../_generated/extension/src/browser/chrome.js';
+import { setBrowserLaunchDisplayEnvProvider } from '../shim/chrome-launch-env.js';
 import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browser/cdp-timeouts.js';
 import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
@@ -401,6 +402,39 @@ describe('managed Chrome startup failures', () => {
       cause: expect.objectContaining({ exitCode: input.exitCode }),
     });
     expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes Linux Xvfb DISPLAY and XAUTHORITY only to the spawned Chrome child without mutating process.env', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', '/tmp/main-session-xauth');
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority',
+    }));
+    try {
+      plans = ['ready'];
+      let unrelatedSpawnEnv: NodeJS.ProcessEnv | undefined;
+      const launching = launch(undefined, undefined, false);
+      // Simulate an unrelated child process spawned concurrently during Chrome launch.
+      unrelatedSpawnEnv = { ...process.env };
+      const running = await launching;
+      expect(running.exe.path).toBe(linuxChrome);
+
+      const chromeSpawnOptions = vi.mocked(spawn).mock.calls[0]?.[2] as {
+        env?: NodeJS.ProcessEnv;
+      };
+      expect(chromeSpawnOptions?.env?.DISPLAY).toBe(':99');
+      expect(chromeSpawnOptions?.env?.XAUTHORITY).toBe('/tmp/cindy-xvfb-99/Xauthority');
+
+      // Main process.env and concurrent unrelated spawns must never inherit the Xvfb override.
+      expect(unrelatedSpawnEnv.DISPLAY).toBe(':0');
+      expect(unrelatedSpawnEnv.XAUTHORITY).toBe('/tmp/main-session-xauth');
+      expect(process.env.DISPLAY).toBe(':0');
+      expect(process.env.XAUTHORITY).toBe('/tmp/main-session-xauth');
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
   });
 
   it.each(['global', 'profile'] as const)('keeps explicit Linux %s preference after wrapped disappearance', async (scope) => {

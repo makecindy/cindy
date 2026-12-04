@@ -15,7 +15,7 @@ spec.loader.exec_module(module)
 
 
 class AiVirtualDisplayHelperTests(unittest.TestCase):
-    def fixture(self, clients=None, dispatch_replies=None):
+    def fixture(self, clients=None, dispatch_replies=None, workspaces=None):
         primary = {
             "name": "DP-1",
             "width": 2560,
@@ -26,6 +26,7 @@ class AiVirtualDisplayHelperTests(unittest.TestCase):
             "transform": 0,
         }
         monitors = {primary["name"]: primary}
+        ws_map = dict(workspaces or {})
         calls = []
         replies = dict(dispatch_replies or {})
 
@@ -52,35 +53,61 @@ class AiVirtualDisplayHelperTests(unittest.TestCase):
             if args[:2] == ("keyword", "monitor"):
                 return "ok"
             if args[0] == "dispatch" and len(args) >= 2:
-                return replies.get(args[1], "ok")
+                reply = replies.get(args[1], "ok")
+                if reply == "ok" and args[1] == "moveworkspacetomonitor":
+                    ws_ref, mon = args[2].split(" ", 1)
+                    ws_name = ws_ref.removeprefix("name:")
+                    ws_map[ws_name] = mon
+                return reply
             return "ok"
 
         owner = module.AiVirtualDisplay(run=run)
-        return owner, monitors, calls
+        return owner, monitors, calls, ws_map
 
     def test_window_id_takes_precedence_over_pid_when_process_owns_multiple_windows(self):
         clients = [
             {"pid": 555, "address": "0x111", "title": "First"},
             {"pid": 555, "address": "0x222", "title": "Second"},
         ]
-        owner, _, calls = self.fixture(clients=clients)
+        owner, _, calls, _ = self.fixture(clients=clients)
         owner.create(1920, 1080)
         calls.clear()
 
         res = owner.move_window(pid=555, window_id="0x222")
         self.assertEqual(res, {"ok": True, "moved": True, "focusPreserved": True})
         self.assertIn(
-            ("dispatch", "movetoworkspacesilent", "name:CindyAI,address:0x222"),
+            ("dispatch", "movetoworkspacesilent", f"name:{owner.workspace_name},address:0x222"),
             calls,
         )
         self.assertNotIn(
-            ("dispatch", "movetoworkspacesilent", "name:CindyAI,address:0x111"),
+            ("dispatch", "movetoworkspacesilent", f"name:{owner.workspace_name},address:0x111"),
             calls,
+        )
+
+    def test_uses_unique_workspace_leaving_existing_cindy_ai_workspace_untouched(self):
+        clients = [{"pid": 555, "address": "0x222", "title": "Agent Browser"}]
+        owner, _, calls, ws_map = self.fixture(
+            clients=clients,
+            workspaces={"CindyAI": "DP-1"},
+        )
+        owner.create(1920, 1080)
+        calls.clear()
+
+        self.assertEqual(owner.workspace_name, owner.name)
+        self.assertNotEqual(owner.workspace_name, "CindyAI")
+
+        res = owner.move_window(pid=555)
+        self.assertEqual(res, {"ok": True, "moved": True, "focusPreserved": True})
+        # The pre-existing user workspace named "CindyAI" must remain on DP-1.
+        self.assertEqual(ws_map["CindyAI"], "DP-1")
+        self.assertEqual(ws_map[owner.workspace_name], owner.name)
+        self.assertFalse(
+            any("name:CindyAI," in str(c) or "name:CindyAI " in str(c) for c in calls)
         )
 
     def test_missing_window_id_does_not_fall_back_to_another_window_of_same_pid(self):
         clients = [{"pid": 555, "address": "0x111", "title": "First"}]
-        owner, _, calls = self.fixture(clients=clients)
+        owner, _, calls, _ = self.fixture(clients=clients)
         owner.create(1920, 1080)
         calls.clear()
 
@@ -91,7 +118,7 @@ class AiVirtualDisplayHelperTests(unittest.TestCase):
     def test_reports_route_failed_when_either_hyprland_dispatch_rejects(self):
         clients = [{"pid": 555, "address": "0x111", "title": "Browser"}]
 
-        owner1, _, _ = self.fixture(
+        owner1, _, _, _ = self.fixture(
             clients=clients,
             dispatch_replies={"movetoworkspacesilent": "Window not found"},
         )
@@ -101,7 +128,7 @@ class AiVirtualDisplayHelperTests(unittest.TestCase):
             {"ok": False, "error": "VIRTUAL_DISPLAY_ROUTE_FAILED"},
         )
 
-        owner2, _, _ = self.fixture(
+        owner2, _, _, _ = self.fixture(
             clients=clients,
             dispatch_replies={"moveworkspacetomonitor": "Monitor not found"},
         )
@@ -112,7 +139,7 @@ class AiVirtualDisplayHelperTests(unittest.TestCase):
         )
 
     def test_create_and_destroy_remove_only_owned_headless_output(self):
-        owner, monitors, _ = self.fixture()
+        owner, monitors, _, _ = self.fixture()
         created = owner.create(1920, 1080)
         self.assertTrue(created["ok"])
         self.assertIn(owner.name, monitors)

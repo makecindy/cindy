@@ -16,6 +16,7 @@ import {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getBrowserLaunchDisplayEnv } from "../../../../shim/chrome-launch-env.js";
 import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";
 import { loadJsonFile } from "../../../../shim/json-store.js";
 import { prepareOomScoreAdjustedSpawn } from "../../../../shim/process-runtime.js";
@@ -1088,17 +1089,22 @@ export async function launchOpenClawChrome(
       }
       exe = replacement;
     }
+    const launchDisplayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+    const env: NodeJS.ProcessEnv = {
+      ...omitChromeProxyEnv(process.env),
+      ...(launchDisplayEnv
+        ? { DISPLAY: launchDisplayEnv.DISPLAY, XAUTHORITY: launchDisplayEnv.XAUTHORITY }
+        : {}),
+      // Reduce accidental sharing with the user's env.
+      HOME: os.homedir(),
+    };
     const args = buildOpenClawChromeLaunchArgs({
       resolved,
       profile,
       userDataDir,
+      env,
       ...launchOptions,
     });
-    const env: NodeJS.ProcessEnv = {
-      ...omitChromeProxyEnv(process.env),
-      // Reduce accidental sharing with the user's env.
-      HOME: os.homedir(),
-    };
     if (process.platform === "linux") {
       const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
       env.XDG_CONFIG_HOME ??= chromiumStateDir;

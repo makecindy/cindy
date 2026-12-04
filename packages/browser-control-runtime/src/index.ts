@@ -35,6 +35,10 @@ export {
 // default profile between managed and real-Chrome takeover) WITHOUT recreating
 // the runtime — config reads hot-reload per request inside the dispatcher.
 export { setBrowserRuntimeConfig as setBrowserControlRuntimeConfig } from './shim/runtime-config-snapshot.js';
+export {
+  setBrowserLaunchDisplayEnvProvider,
+  type BrowserLaunchDisplayEnv,
+} from './shim/chrome-launch-env.js';
 export { refreshBrowserRuntimeConfigDir } from './shim/_local/text-utils.js';
 export { isPublicHttpResourceUrl } from './resource-url-policy.js';
 export { assertRecipeCommand } from './recipe-command.js';

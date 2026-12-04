@@ -51,7 +51,9 @@ class AiVirtualDisplay:
     def __init__(self, run=command):
         self.run = run
         self.name = "CindyAI-" + uuid.uuid4().hex[:12]
-        self.workspace_name = "CindyAI"
+        # Dedicated workspace per virtual output instance so we never collide
+        # with or move a user's pre-existing workspace named "CindyAI".
+        self.workspace_name = self.name
         self.created = False
 
     def monitors(self):

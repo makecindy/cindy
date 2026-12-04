@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -13,6 +16,7 @@ import {
   LinuxAiVirtualDisplayBackend,
   MacOsAiVirtualDisplayBackend,
   WindowsAiVirtualDisplayBackend,
+  hasViewableX11WindowForPid,
   parseProcEnviron,
   resolveManagedBrowserPid,
   routeManagedBrowserToVirtualDisplay,
@@ -20,7 +24,6 @@ import {
   type MacOsHelperProcess,
 } from '../index';
 import { createInboundDispatch } from '../../device-link/dispatch';
-import { wrapRuntimeWithDisplayEnv } from '../../mcp-integrations/browser';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -157,6 +160,74 @@ describe('MacOsAiVirtualDisplayBackend', () => {
     const probe = await backend.probe();
     expect(probe.supported).toBe(false);
     expect(probe.unsupportedCode).toBe('VIRTUAL_DISPLAY_UNAVAILABLE');
+  });
+
+  it('matches exact numeric CGWindowID for same-PID multi-window apps and rejects non-numeric windowId on macOS', async () => {
+    const displays = [
+      { id: 1, label: 'Built-in Retina Display', bounds: { x: 0, y: 0, width: 1512, height: 982 }, size: { width: 1512, height: 982 }, scaleFactor: 2 },
+    ];
+    const seenMoveCmds: Array<{ pid?: number; windowId?: number }> = [];
+    const samePidWindows = [
+      { pid: 4321, windowId: 101 },
+      { pid: 4321, windowId: 202 },
+    ];
+    let movedWindowId: number | null = null;
+    const backend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: true,
+      resourcesPath: () => path.join('resources'),
+      access: async () => undefined,
+      exec: async () => ({ stdout: '{"available":true}\n', stderr: '' }),
+      spawnHelper: () =>
+        createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line) as { op: string; width?: number; height?: number; pid?: number; windowId?: number };
+          if (cmd.op === 'create') {
+            displays.push({
+              id: 88,
+              label: 'Cindy AI Canvas',
+              bounds: { x: 1512, y: 0, width: cmd.width!, height: cmd.height! },
+              size: { width: cmd.width!, height: cmd.height! },
+              scaleFactor: 1,
+            });
+            emit({ ok: true, id: 88, x: 1512, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1 });
+          } else if (cmd.op === 'move-window') {
+            seenMoveCmds.push({ pid: cmd.pid, windowId: cmd.windowId });
+            const hit = samePidWindows.find(
+              (w) => w.pid === cmd.pid && (cmd.windowId ? w.windowId === cmd.windowId : true),
+            );
+            if (!hit) {
+              emit({ ok: false, error: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND' });
+            } else {
+              movedWindowId = hit.windowId;
+              emit({ ok: true, moved: true, focusPreserved: true });
+            }
+          }
+        }).proc,
+      getAllDisplays: () => displays,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+    });
+
+    await backend.create({ width: 1920, height: 1080, label: 'Cindy AI Canvas' }, vi.fn());
+
+    // Exact numeric CGWindowID selects window 202 rather than window 101 of the same PID.
+    const moved = await backend.routeWindow({ pid: 4321, windowId: '202' });
+    expect(moved.moved).toBe(true);
+    expect(movedWindowId).toBe(202);
+    expect(seenMoveCmds).toEqual([{ pid: 4321, windowId: 202 }]);
+
+    // Missing CGWindowID fails closed instead of falling back to window 101.
+    await expect(backend.routeWindow({ pid: 4321, windowId: 'cg:999' })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND',
+    });
+
+    // Non-numeric windowId (e.g. Hyprland hex address) is rejected before invoking the helper.
+    await expect(backend.routeWindow({ pid: 4321, windowId: '0x222' })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_INVALID_PARAMS',
+    });
+    expect(seenMoveCmds).toHaveLength(2);
+
+    await backend.destroy();
   });
 });
 
@@ -589,7 +660,23 @@ describe('AiVirtualDisplayService', () => {
     );
     expect(wrongDisplay.moved).toBe(false);
 
-    // Honest moved: true ONLY when running browser matches BOTH DISPLAY and XAUTHORITY.
+    // Env matches, but no verified viewable X11 window -> moved: false.
+    const envOnlyXvfb = await routeManagedBrowserToVirtualDisplay(
+      xvfbDisplay,
+      launchEnv,
+      {},
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: () => true,
+        readProcessEnv: async () =>
+          parseProcEnviron('DISPLAY=:99\0XAUTHORITY=/tmp/cindy-xvfb-1/Xauthority\0'),
+        verifyX11WindowOnDisplay: async () => false,
+      },
+    );
+    expect(envOnlyXvfb.moved).toBe(false);
+
+    // Honest moved: true ONLY when DISPLAY, XAUTHORITY, AND a viewable X11 window on :99 are all confirmed.
     const verifiedXvfb = await routeManagedBrowserToVirtualDisplay(
       xvfbDisplay,
       launchEnv,
@@ -600,53 +687,258 @@ describe('AiVirtualDisplayService', () => {
         verifyManagedChromePid: () => true,
         readProcessEnv: async () =>
           parseProcEnviron('DISPLAY=:99\0XAUTHORITY=/tmp/cindy-xvfb-1/Xauthority\0'),
+        verifyX11WindowOnDisplay: async () => true,
       },
     );
     expect(verifiedXvfb.moved).toBe(true);
     expect(verifiedXvfb.x11Display).toBe(':99');
   });
 
-  it('injects both DISPLAY and XAUTHORITY into managed browser launches and restores process.env', async () => {
-    const prevDisplay = process.env.DISPLAY;
-    const prevXauth = process.env.XAUTHORITY;
-    process.env.DISPLAY = ':0';
-    process.env.XAUTHORITY = '/tmp/original-xauth';
-    try {
-      let seenLaunchEnv: { DISPLAY?: string; XAUTHORITY?: string } = {};
-      let seenStatusEnv: { DISPLAY?: string; XAUTHORITY?: string } = {};
-      const wrapped = wrapRuntimeWithDisplayEnv(
+  it('fails closed when managedUserDataDir is missing and re-checks authorization after async PID lookup', async () => {
+    const routeWindowSpy = vi.fn(async () => ({
+      moved: true,
+      target: 'window' as const,
+      displayId: '42',
+      focusPreserved: true,
+    }));
+    const display = {
+      displayId: '42',
+      label: 'AI',
+      backend: 'macos-cg-virtual-display' as const,
+      geometry: { x: 1920, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+      createdAt: 1,
+    };
+
+    // Missing managedUserDataDir must fail closed and never accept an unverified port owner.
+    expect(
+      await resolveManagedBrowserPid(
         {
-          call: async (req: { action: string }) => {
-            if (req.action === 'start') {
-              seenLaunchEnv = {
-                DISPLAY: process.env.DISPLAY,
-                XAUTHORITY: process.env.XAUTHORITY,
-              };
-            } else if (req.action === 'status') {
-              seenStatusEnv = {
-                DISPLAY: process.env.DISPLAY,
-                XAUTHORITY: process.env.XAUTHORITY,
-              };
+          cdpPort: 18800,
+          cdpHttpUrl: 'http://127.0.0.1:18800',
+          useRealProfile: false,
+        },
+        {
+          findPortOwners: async () => [7777],
+          verifyManagedChromePid: () => true,
+        },
+      ),
+    ).toBeNull();
+
+    await expect(
+      routeManagedBrowserToVirtualDisplay(
+        display,
+        null,
+        { routeWindow: routeWindowSpy },
+        {
+          getManagedBrowserIdentity: () => ({
+            cdpPort: 18800,
+            cdpHttpUrl: 'http://127.0.0.1:18800',
+            useRealProfile: false,
+          }),
+          findPortOwners: async () => [7777],
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND' });
+    expect(routeWindowSpy).not.toHaveBeenCalled();
+
+    // Authorization revoked while findPortOwners is awaiting must abort before backend.routeWindow.
+    let authorized = true;
+    const lookupGate = Promise.withResolvers<number[]>();
+    const assertAuthorized = () => {
+      if (!authorized) {
+        throw new AiVirtualDisplayError('VIRTUAL_DISPLAY_PERMISSION_REQUIRED', 'Revoked mid-lookup');
+      }
+    };
+    const pending = routeManagedBrowserToVirtualDisplay(
+      display,
+      null,
+      { routeWindow: routeWindowSpy },
+      {
+        getManagedBrowserIdentity: () => ({
+          cdpPort: 18801,
+          cdpHttpUrl: 'http://127.0.0.1:18801',
+          managedUserDataDir: '/tmp/cindy-browser/browser/Cindy-real/user-data',
+          useRealProfile: true,
+        }),
+        readProfileOwnerPid: () => null,
+        findPortOwners: () => lookupGate.promise,
+        verifyManagedChromePid: () => true,
+      },
+      assertAuthorized,
+    );
+    authorized = false;
+    lookupGate.resolve([8002]);
+    await expect(pending).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(routeWindowSpy).not.toHaveBeenCalled();
+  });
+
+  it('verifies actual viewable X11 window ownership over the Xvfb Unix socket before reporting moved=true', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-x11-probe-'));
+    const cookie = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
+    const writeAuthRecord = (displayNum: string, data: Buffer): Buffer => {
+      const addr = Buffer.from('localhost', 'utf8');
+      const num = Buffer.from(displayNum, 'utf8');
+      const name = Buffer.from('MIT-MAGIC-COOKIE-1', 'utf8');
+      const out = Buffer.alloc(2 + 2 + addr.length + 2 + num.length + 2 + name.length + 2 + data.length);
+      let off = 0;
+      out.writeUInt16BE(256, off); off += 2; // FamilyLocal
+      out.writeUInt16BE(addr.length, off); off += 2; addr.copy(out, off); off += addr.length;
+      out.writeUInt16BE(num.length, off); off += 2; num.copy(out, off); off += num.length;
+      out.writeUInt16BE(name.length, off); off += 2; name.copy(out, off); off += name.length;
+      out.writeUInt16BE(data.length, off); off += 2; data.copy(out, off);
+      return out;
+    };
+    const authFile = path.join(tmpDir, 'Xauthority');
+    await fs.writeFile(authFile, writeAuthRecord('99', cookie));
+
+    let windowsOnDisplay: Array<{ id: number; mapState: number; pid: number }> = [];
+    const socketPath = path.join(tmpDir, 'X99');
+    const server = net.createServer((conn) => {
+      let buf = Buffer.alloc(0);
+      let handshakeDone = false;
+      conn.on('data', (chunk) => {
+        const piece = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        buf = Buffer.concat([buf, piece]);
+        while (true) {
+          if (!handshakeDone) {
+            if (buf.length < 12) return;
+            const nameLen = buf.readUInt16LE(6);
+            const dataLen = buf.readUInt16LE(8);
+            const pad = (n: number) => (n + 3) & ~3;
+            const total = 12 + pad(nameLen) + pad(dataLen);
+            if (buf.length < total) return;
+            const gotCookie = buf.subarray(12 + pad(nameLen), 12 + pad(nameLen) + dataLen);
+            buf = buf.subarray(total);
+            handshakeDone = true;
+            if (!gotCookie.equals(cookie)) {
+              const fail = Buffer.alloc(8);
+              fail[0] = 0;
+              conn.write(fail);
+              return;
             }
-            return { ok: true, action: req.action, status: 200 };
-          },
-          getEffectiveConfig: () => ({} as never),
-        } as never,
-        () => ({ DISPLAY: ':99', XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority' }),
+            // Minimal X11 Success Setup reply: 8-byte header + 32-byte body + 4-byte root window.
+            const body = Buffer.alloc(36);
+            body[20] = 1; // numScreens = 1
+            body[21] = 0; // numFormats = 0
+            body.writeUInt32LE(0x100, 32); // root window = 0x100
+            const head = Buffer.alloc(8);
+            head[0] = 1; // Success
+            head.writeUInt16LE(body.length / 4, 6);
+            conn.write(Buffer.concat([head, body]));
+            continue;
+          }
+          if (buf.length < 4) return;
+          const reqBytes = buf.readUInt16LE(2) * 4;
+          if (buf.length < reqBytes) return;
+          const req = buf.subarray(0, reqBytes);
+          buf = buf.subarray(reqBytes);
+          const opcode = req[0]!;
+          if (opcode === 16) {
+            // InternAtom(_NET_WM_PID) -> atom 420
+            const reply = Buffer.alloc(32);
+            reply[0] = 1;
+            reply.writeUInt32LE(420, 8);
+            conn.write(reply);
+          } else if (opcode === 15) {
+            // QueryTree
+            const parent = req.readUInt32LE(4);
+            const kids = parent === 0x100 ? windowsOnDisplay.map((w) => w.id) : [];
+            const reply = Buffer.alloc(32 + kids.length * 4);
+            reply[0] = 1;
+            reply.writeUInt32LE(kids.length, 4);
+            reply.writeUInt16LE(kids.length, 16);
+            kids.forEach((id, idx) => reply.writeUInt32LE(id, 32 + idx * 4));
+            conn.write(reply);
+          } else if (opcode === 3) {
+            // GetWindowAttributes
+            const win = req.readUInt32LE(4);
+            const entry = windowsOnDisplay.find((w) => w.id === win);
+            const reply = Buffer.alloc(44);
+            reply[0] = 1;
+            reply.writeUInt32LE(3, 4);
+            reply[26] = entry?.mapState ?? 0;
+            conn.write(reply);
+          } else if (opcode === 20) {
+            // GetProperty(_NET_WM_PID)
+            const win = req.readUInt32LE(4);
+            const entry = windowsOnDisplay.find((w) => w.id === win);
+            if (!entry) {
+              const reply = Buffer.alloc(32);
+              reply[0] = 1;
+              conn.write(reply);
+            } else {
+              const reply = Buffer.alloc(36);
+              reply[0] = 1;
+              reply[1] = 32; // format = 32
+              reply.writeUInt32LE(1, 4); // 1 extra word
+              reply.writeUInt32LE(6, 8); // CARDINAL
+              reply.writeUInt32LE(1, 16); // valueLen = 1
+              reply.writeUInt32LE(entry.pid, 32);
+              conn.write(reply);
+            }
+          }
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const xvfbDisplay = {
+        displayId: 'xvfb::99',
+        label: 'AI',
+        backend: 'linux-xvfb' as const,
+        geometry: { x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+        createdAt: 1,
+        x11Display: ':99',
+      };
+      const launchEnv = { DISPLAY: ':99', XAUTHORITY: authFile };
+      const baseRoutingDeps = {
+        getManagedBrowserIdentity: () => ({
+          cdpPort: 18801,
+          cdpHttpUrl: 'http://127.0.0.1:18801',
+          managedUserDataDir: '/tmp/cindy-browser/browser/Cindy-real/user-data',
+          useRealProfile: true,
+        }),
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: () => true,
+        readProcessEnv: async () => parseProcEnviron(`DISPLAY=:99\0XAUTHORITY=${authFile}\0`),
+        verifyX11WindowOnDisplay: (p: { display: string; xauthority: string; pid: number }) =>
+          hasViewableX11WindowForPid({ ...p, x11SocketDir: tmpDir }),
+      };
+
+      // 1. Browser process matches env, but has NO window yet -> moved: false.
+      windowsOnDisplay = [];
+      expect(
+        (await routeManagedBrowserToVirtualDisplay(xvfbDisplay, launchEnv, {}, baseRoutingDeps)).moved,
+      ).toBe(false);
+
+      // 2. Browser window is unmapped/closed (mapState = 0) -> moved: false.
+      windowsOnDisplay = [{ id: 0x201, mapState: 0, pid: 8002 }];
+      expect(
+        (await routeManagedBrowserToVirtualDisplay(xvfbDisplay, launchEnv, {}, baseRoutingDeps)).moved,
+      ).toBe(false);
+
+      // 3. Viewable window belongs to another PID -> moved: false.
+      windowsOnDisplay = [{ id: 0x202, mapState: 2, pid: 9999 }];
+      expect(
+        (await routeManagedBrowserToVirtualDisplay(xvfbDisplay, launchEnv, {}, baseRoutingDeps)).moved,
+      ).toBe(false);
+
+      // 4. Viewable window carrying _NET_WM_PID === 8002 -> moved: true.
+      windowsOnDisplay = [{ id: 0x203, mapState: 2, pid: 8002 }];
+      const confirmed = await routeManagedBrowserToVirtualDisplay(
+        xvfbDisplay,
+        launchEnv,
+        {},
+        baseRoutingDeps,
       );
-
-      await wrapped.call({ action: 'status' });
-      expect(seenStatusEnv).toEqual({ DISPLAY: ':0', XAUTHORITY: '/tmp/original-xauth' });
-
-      await wrapped.call({ action: 'start' });
-      expect(seenLaunchEnv).toEqual({ DISPLAY: ':99', XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority' });
-      expect(process.env.DISPLAY).toBe(':0');
-      expect(process.env.XAUTHORITY).toBe('/tmp/original-xauth');
+      expect(confirmed.moved).toBe(true);
+      expect(confirmed.x11Display).toBe(':99');
     } finally {
-      if (prevDisplay === undefined) delete process.env.DISPLAY;
-      else process.env.DISPLAY = prevDisplay;
-      if (prevXauth === undefined) delete process.env.XAUTHORITY;
-      else process.env.XAUTHORITY = prevXauth;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 

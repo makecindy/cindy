@@ -1,0 +1,303 @@
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+
+const X11_PROBE_TIMEOUT_MS = 2_000;
+const X11_MAX_WINDOWS_TO_INSPECT = 512;
+const X11_CARDINAL_ATOM = 6;
+const X11_MAP_STATE_VIEWABLE = 2;
+
+function pad4(len: number): number {
+  return (len + 3) & ~3;
+}
+
+/**
+ * Parse a standard binary Xauthority file and extract the MIT-MAGIC-COOKIE-1
+ * entry matching `displayNumber` (e.g. `"99"` for `:99`).
+ */
+export function parseXauthorityCookie(raw: Buffer, displayNumber: string): Buffer | null {
+  let offset = 0;
+  while (offset + 2 <= raw.length) {
+    // uint16be family
+    offset += 2;
+    if (offset + 2 > raw.length) break;
+    const addrLen = raw.readUInt16BE(offset);
+    offset += 2 + addrLen;
+    if (offset + 2 > raw.length) break;
+    const numLen = raw.readUInt16BE(offset);
+    offset += 2;
+    if (offset + numLen > raw.length) break;
+    const num = raw.subarray(offset, offset + numLen).toString('utf8');
+    offset += numLen;
+    if (offset + 2 > raw.length) break;
+    const nameLen = raw.readUInt16BE(offset);
+    offset += 2;
+    if (offset + nameLen > raw.length) break;
+    const name = raw.subarray(offset, offset + nameLen).toString('utf8');
+    offset += nameLen;
+    if (offset + 2 > raw.length) break;
+    const dataLen = raw.readUInt16BE(offset);
+    offset += 2;
+    if (offset + dataLen > raw.length) break;
+    const data = raw.subarray(offset, offset + dataLen);
+    offset += dataLen;
+
+    if (name === 'MIT-MAGIC-COOKIE-1' && (num === displayNumber || num === '')) {
+      return Buffer.from(data);
+    }
+  }
+  return null;
+}
+
+class SocketByteReader {
+  private buffer: Buffer = Buffer.alloc(0);
+  private ended = false;
+  private failure: Error | null = null;
+  private waiters: Array<{
+    count: number;
+    resolve: (buf: Buffer) => void;
+    reject: (err: Error) => void;
+  }> = [];
+
+  constructor(private readonly socket: net.Socket) {
+    socket.on('data', (chunk: Buffer) => {
+      this.buffer = this.buffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.buffer, chunk]);
+      this.flush();
+    });
+    socket.on('error', (err) => {
+      this.fail(err);
+    });
+    socket.on('close', () => {
+      this.ended = true;
+      this.fail(new Error('X11 socket closed unexpectedly'));
+    });
+  }
+
+  private fail(err: Error): void {
+    if (!this.failure) this.failure = err;
+    const pending = this.waiters.splice(0);
+    for (const waiter of pending) {
+      waiter.reject(err);
+    }
+  }
+
+  private flush(): void {
+    while (this.waiters.length > 0 && this.buffer.length >= this.waiters[0]!.count) {
+      const waiter = this.waiters.shift()!;
+      const out = this.buffer.subarray(0, waiter.count);
+      this.buffer = this.buffer.subarray(waiter.count);
+      waiter.resolve(out);
+    }
+  }
+
+  readExact(count: number): Promise<Buffer> {
+    if (count === 0) return Promise.resolve(Buffer.alloc(0));
+    if (this.buffer.length >= count) {
+      const out = this.buffer.subarray(0, count);
+      this.buffer = this.buffer.subarray(count);
+      return Promise.resolve(out);
+    }
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.ended) return Promise.reject(new Error('X11 socket closed'));
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ count, resolve, reject });
+    });
+  }
+}
+
+async function readX11Response(reader: SocketByteReader): Promise<{ ok: boolean; packet: Buffer }> {
+  while (true) {
+    const head = await reader.readExact(32);
+    const kind = head[0]!;
+    if (kind === 0) {
+      return { ok: false, packet: head };
+    }
+    if (kind === 1) {
+      const extraWords = head.readUInt32LE(4);
+      const extraBytes = extraWords * 4;
+      if (extraBytes > 4 * 1024 * 1024) {
+        throw new Error('X11 reply too large');
+      }
+      const extra = extraBytes > 0 ? await reader.readExact(extraBytes) : Buffer.alloc(0);
+      return { ok: true, packet: Buffer.concat([head, extra]) };
+    }
+    // Discard 32-byte X11 event and continue waiting for our reply/error.
+  }
+}
+
+function buildSetupPacket(cookie: Buffer): Buffer {
+  const authName = Buffer.from('MIT-MAGIC-COOKIE-1', 'ascii');
+  const namePadded = pad4(authName.length);
+  const dataPadded = pad4(cookie.length);
+  const buf = Buffer.alloc(12 + namePadded + dataPadded);
+  buf[0] = 0x6c; // 'l' little-endian
+  buf.writeUInt16LE(11, 2); // protocol major
+  buf.writeUInt16LE(0, 4); // protocol minor
+  buf.writeUInt16LE(authName.length, 6);
+  buf.writeUInt16LE(cookie.length, 8);
+  authName.copy(buf, 12);
+  cookie.copy(buf, 12 + namePadded);
+  return buf;
+}
+
+function buildInternAtomPacket(name: string): Buffer {
+  const nameBuf = Buffer.from(name, 'ascii');
+  const padded = pad4(nameBuf.length);
+  const buf = Buffer.alloc(8 + padded);
+  buf[0] = 16; // InternAtom
+  buf[1] = 1; // only-if-exists = true
+  buf.writeUInt16LE((8 + padded) / 4, 2);
+  buf.writeUInt16LE(nameBuf.length, 4);
+  nameBuf.copy(buf, 8);
+  return buf;
+}
+
+function buildWindowOnlyPacket(opcode: number, windowId: number): Buffer {
+  const buf = Buffer.alloc(8);
+  buf[0] = opcode;
+  buf.writeUInt16LE(2, 2);
+  buf.writeUInt32LE(windowId >>> 0, 4);
+  return buf;
+}
+
+function buildGetCardinalPropertyPacket(windowId: number, propertyAtom: number): Buffer {
+  const buf = Buffer.alloc(24);
+  buf[0] = 20; // GetProperty
+  buf[1] = 0; // delete = false
+  buf.writeUInt16LE(6, 2);
+  buf.writeUInt32LE(windowId >>> 0, 4);
+  buf.writeUInt32LE(propertyAtom >>> 0, 8);
+  buf.writeUInt32LE(X11_CARDINAL_ATOM, 12);
+  buf.writeUInt32LE(0, 16); // long-offset
+  buf.writeUInt32LE(1, 20); // long-length (1 CARD32)
+  return buf;
+}
+
+export interface X11WindowProbeParams {
+  display: string;
+  xauthority: string;
+  pid: number;
+  x11SocketDir?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Connects directly to the target X11 Unix socket using the provided XAUTHORITY
+ * cookie (never mutating `process.env`) and verifies that at least one currently
+ * viewable (`IsViewable`) X11 window on that display carries `_NET_WM_PID === pid`.
+ * Fails closed (`false`) on any connection, auth, or protocol error.
+ */
+export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): Promise<boolean> {
+  const match = /^:(\d+)(?:\.\d+)?$/.exec(params.display.trim());
+  if (!match || !Number.isSafeInteger(params.pid) || params.pid <= 0) {
+    return false;
+  }
+  const displayNum = match[1]!;
+  let rawAuth: Buffer;
+  try {
+    rawAuth = await fs.readFile(params.xauthority);
+  } catch {
+    return false;
+  }
+  const cookie = parseXauthorityCookie(rawAuth, displayNum);
+  if (!cookie) return false;
+
+  const socketPath = path.join(params.x11SocketDir ?? '/tmp/.X11-unix', `X${displayNum}`);
+  const timeoutMs = params.timeoutMs ?? X11_PROBE_TIMEOUT_MS;
+
+  let socket: net.Socket | null = null;
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    const probePromise = (async () => {
+      socket = net.createConnection(socketPath);
+      const reader = new SocketByteReader(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket!.once('connect', resolve);
+        socket!.once('error', reject);
+      });
+
+      socket.write(buildSetupPacket(cookie));
+      const setupHead = await reader.readExact(8);
+      if (setupHead[0] !== 1) return false; // auth failed or rejected
+      const additionalBytes = setupHead.readUInt16LE(6) * 4;
+      const setupBody = await reader.readExact(additionalBytes);
+      if (setupBody.length < 32) return false;
+      const vendorLen = setupBody.readUInt16LE(16);
+      const numScreens = setupBody[20]!;
+      const numFormats = setupBody[21]!;
+      if (numScreens < 1) return false;
+      const screen0Offset = 32 + pad4(vendorLen) + numFormats * 8;
+      if (screen0Offset + 4 > setupBody.length) return false;
+      const rootWindow = setupBody.readUInt32LE(screen0Offset);
+
+      // Intern _NET_WM_PID (only-if-exists).
+      socket.write(buildInternAtomPacket('_NET_WM_PID'));
+      const atomReply = await readX11Response(reader);
+      if (!atomReply.ok) return false;
+      const netWmPidAtom = atomReply.packet.readUInt32LE(8);
+      if (netWmPidAtom === 0) return false;
+
+      const queryChildren = async (parent: number): Promise<number[]> => {
+        socket!.write(buildWindowOnlyPacket(15, parent)); // QueryTree
+        const treeReply = await readX11Response(reader);
+        if (!treeReply.ok) return [];
+        const count = treeReply.packet.readUInt16LE(16);
+        const ids: number[] = [];
+        for (let i = 0; i < count && 32 + (i + 1) * 4 <= treeReply.packet.length; i++) {
+          ids.push(treeReply.packet.readUInt32LE(32 + i * 4));
+        }
+        return ids;
+      };
+
+      const checkWindow = async (win: number): Promise<boolean> => {
+        socket!.write(buildWindowOnlyPacket(3, win)); // GetWindowAttributes
+        const attrReply = await readX11Response(reader);
+        if (!attrReply.ok || attrReply.packet.length < 27) return false;
+        const mapState = attrReply.packet[26]!;
+        if (mapState !== X11_MAP_STATE_VIEWABLE) return false;
+
+        socket!.write(buildGetCardinalPropertyPacket(win, netWmPidAtom));
+        const propReply = await readX11Response(reader);
+        if (!propReply.ok || propReply.packet.length < 36) return false;
+        const format = propReply.packet[1]!;
+        const valueLen = propReply.packet.readUInt32LE(16);
+        if (format !== 32 || valueLen < 1) return false;
+        return propReply.packet.readUInt32LE(32) === params.pid;
+      };
+
+      // Inspect direct root children (bare Xvfb) and 1 level of reparented frames (WM).
+      const topChildren = await queryChildren(rootWindow);
+      let inspected = 0;
+      for (const win of topChildren) {
+        if (inspected >= X11_MAX_WINDOWS_TO_INSPECT) break;
+        inspected += 1;
+        if (await checkWindow(win)) return true;
+        const nested = await queryChildren(win);
+        for (const child of nested) {
+          if (inspected >= X11_MAX_WINDOWS_TO_INSPECT) break;
+          inspected += 1;
+          if (await checkWindow(child)) return true;
+        }
+      }
+      return false;
+    })();
+
+    const timeoutPromise = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+      timer.unref();
+    });
+
+    return await Promise.race([probePromise, timeoutPromise]);
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (socket) {
+      try {
+        (socket as net.Socket).destroy();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  }
+}

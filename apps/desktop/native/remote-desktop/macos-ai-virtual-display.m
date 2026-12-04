@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <dlfcn.h>
 
 // Persistent, independent extended AI virtual display helper for macOS.
 // Completely decoupled from macos-viewer-display.m (which mirrors a physical display
@@ -115,11 +116,22 @@ static BOOL createVirtualDisplay(unsigned int width, unsigned int height, NSStri
   return YES;
 }
 
+typedef AXError (*CindyAXUIElementGetWindowFn)(AXUIElementRef element, CGWindowID *windowIdOut);
+
 // Move a target app's window onto the virtual display via Accessibility WITHOUT
 // calling activate/raise so the owner's main-screen focused app keeps focus.
-static NSDictionary *moveWindowWithoutFocus(pid_t pid, NSString *titleFilter, CGPoint targetOrigin, CGSize targetSize) {
+// When targetWindowId > 0, strictly match by CGWindowID via _AXUIElementGetWindow
+// and never fall back to another window of the same PID.
+static NSDictionary *moveWindowWithoutFocus(pid_t pid, uint32_t targetWindowId, NSString *titleFilter, CGPoint targetOrigin, CGSize targetSize) {
   if (!AXIsProcessTrusted()) {
     return @{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_PERMISSION_REQUIRED"};
+  }
+  CindyAXUIElementGetWindowFn getWindowId = NULL;
+  if (targetWindowId > 0) {
+    getWindowId = (CindyAXUIElementGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+    if (!getWindowId) {
+      return @{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"};
+    }
   }
   AXUIElementRef appElement = AXUIElementCreateApplication(pid);
   if (!appElement) {
@@ -138,6 +150,14 @@ static NSDictionary *moveWindowWithoutFocus(pid_t pid, NSString *titleFilter, CG
   AXUIElementRef matched = NULL;
   for (CFIndex i = 0; i < count; i++) {
     AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
+    if (targetWindowId > 0) {
+      CGWindowID wid = 0;
+      if (getWindowId(win, &wid) == kAXErrorSuccess && wid == (CGWindowID)targetWindowId) {
+        matched = win;
+        break;
+      }
+      continue;
+    }
     if (titleFilter.length > 0) {
       CFTypeRef titleRef = NULL;
       if (AXUIElementCopyAttributeValue(win, kAXTitleAttribute, &titleRef) == kAXErrorSuccess && titleRef) {
@@ -237,11 +257,21 @@ int main(int argc, const char *argv[]) {
                 emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
                 return;
               }
+              NSNumber *windowIdNum = [command[@"windowId"] isKindOfClass:NSNumber.class] ? command[@"windowId"] : nil;
+              uint32_t targetWindowId = 0;
+              if (windowIdNum) {
+                long long parsedWid = [windowIdNum longLongValue];
+                if (parsedWid <= 0 || parsedWid > UINT32_MAX) {
+                  emit(@{@"ok": @NO, @"error": @"VIRTUAL_DISPLAY_INVALID_PARAMS"});
+                  return;
+                }
+                targetWindowId = (uint32_t)parsedWid;
+              }
               NSString *title = [command[@"title"] isKindOfClass:NSString.class] ? command[@"title"] : nil;
               CGRect bounds = CGDisplayBounds([activeDisplay displayID]);
               CGPoint origin = CGPointMake(bounds.origin.x + 24, bounds.origin.y + 24);
               CGSize size = CGSizeMake(MAX(320.0, bounds.size.width - 48), MAX(240.0, bounds.size.height - 48));
-              emit(moveWindowWithoutFocus(pid, title, origin, size));
+              emit(moveWindowWithoutFocus(pid, targetWindowId, title, origin, size));
             } else if ([op isEqualToString:@"destroy"]) {
               cleanup();
               emit(@{@"ok": @YES, @"destroyed": @YES});

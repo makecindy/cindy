@@ -1821,7 +1821,7 @@ async function pageTargetId(page: Page): Promise<string | null> {
     {
       desc: 'read the selected managed Chrome profile for silent macOS startup',
       find: `import path from "node:path";`,
-      replace: `import path from "node:path";\nimport { loadJsonFile } from "../../../../shim/json-store.js";`,
+      replace: `import path from "node:path";\nimport { getBrowserLaunchDisplayEnv } from "../../../../shim/chrome-launch-env.js";\nimport { loadJsonFile } from "../../../../shim/json-store.js";`,
     },
     {
       desc: 'reuse the bounded CDP command helper for graceful Windows Chrome shutdown',
@@ -2125,6 +2125,35 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
       }
       exe = replacement;
     }`,
+        ],
+        [
+          `    const args = buildOpenClawChromeLaunchArgs({
+      resolved,
+      profile,
+      userDataDir,
+      ...launchOptions,
+    });
+    const env: NodeJS.ProcessEnv = {
+      ...omitChromeProxyEnv(process.env),
+      // Reduce accidental sharing with the user's env.
+      HOME: os.homedir(),
+    };`,
+          `    const launchDisplayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+    const env: NodeJS.ProcessEnv = {
+      ...omitChromeProxyEnv(process.env),
+      ...(launchDisplayEnv
+        ? { DISPLAY: launchDisplayEnv.DISPLAY, XAUTHORITY: launchDisplayEnv.XAUTHORITY }
+        : {}),
+      // Reduce accidental sharing with the user's env.
+      HOME: os.homedir(),
+    };
+    const args = buildOpenClawChromeLaunchArgs({
+      resolved,
+      profile,
+      userDataDir,
+      env,
+      ...launchOptions,
+    });`,
         ],
         [
           `    const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {
