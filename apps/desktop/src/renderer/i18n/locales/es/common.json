@@ -5,6 +5,8 @@
     "refresh": "Actualizar código QR"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "Complementos de la conversación principal",
+    "companionPayloadDescription": "Al usar una conexión de modelo compatible en este equipo, permite que los complementos seleccionados lean y modifiquen el contenido de las solicitudes al modelo de la conversación principal de este amigo.",
     "save": "Guardar",
     "promptUnsupported": "Esta ubicación de ejecución de Pi no admite fragmentos de instrucciones del sistema.",
     "nativeHooksUnsupported": "Los hooks de herramientas solo admiten Claude Code y Pi locales.",
@@ -2534,6 +2536,7 @@
         "visibilityHint": "0% oculta el fondo de pantalla; 100% lo muestra sin superposición.",
         "desktopVisibilityLabel": "Transparencia del escritorio",
         "desktopVisibilityHint": "Muestra el escritorio y las ventanas detrás de Cindy. El texto y los controles se mantienen nítidos.",
+        "desktopVisibilityHintWindows": "Muestra el escritorio y las ventanas detrás de Cindy. El texto y los controles se mantienen nítidos. Si el escritorio no se ve tras activarlo, reinicie la aplicación para que el cambio surta efecto.",
         "desktopBlurLabel": "Desenfoque del escritorio",
         "desktopBlurHint": "Desenfoca el escritorio detrás de la ventana. 0 lo desactiva; un valor mayor aumenta el desenfoque. Los sistemas sin ajuste de intensidad usan su efecto predeterminado.",
         "desktopBlurSwitchHint": "Desenfoca el escritorio detrás de la ventana con el efecto del sistema de Windows. Requiere Windows 11, versión 22H2 o posterior. Tras desactivarlo, reinicie la aplicación para que el cambio surta efecto.",
@@ -7976,7 +7979,8 @@
         "deleteFailed": "Error al eliminar",
         "disconnected": "Se desconectaron todas las conexiones remotas",
         "disconnectFailed": "No se pudo desconectar la conexión remota",
-        "remoteSessionEnded": "El dispositivo remoto finalizó esta sesión"
+        "remoteSessionEnded": "El dispositivo remoto finalizó esta sesión",
+        "remotePowerControlToggleFailed": "No se pudo actualizar la configuración de suspensión y reinicio remotos"
       },
       "control": "Control",
       "standbyHint": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
@@ -8057,6 +8061,31 @@
         "activityBackgroundOnly": "No hay tareas de conversación en curso, pero hay comandos, generaciones o ejecuciones programadas en segundo plano que se detendrán al reiniciar.",
         "activityTasksOnly_many": "Hay {{count}} tareas en curso. Reiniciar para actualizar las pausará temporalmente y podrás reanudarlas con «Continuar tarea» al terminar.",
         "activityTasksAndBackground_many": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán."
+      },
+      "remotePowerControl": "Permitir suspensión y reinicio remotos",
+      "remotePowerControlHint": "Desactivado de forma predeterminada para evitar cortes de energía accidentales. Si lo activas, otros dispositivos de tu cuenta podrán solicitar que este equipo entre en suspensión o se reinicie tras confirmar. Wake-on-LAN funciona sin activar esta opción.",
+      "wol": {
+        "wakeButton": "Activar",
+        "wakeAria": "Activar {{name}} por LAN",
+        "waking": "Activando…",
+        "waitingOnline": "Esperando…",
+        "sent": "Paquete Wake-on-LAN enviado a “{{name}}”. Esperando a que vuelva a estar en línea…",
+        "alreadyOnline": "“{{name}}” ya está en línea.",
+        "proxyUpdateRequired": "Actualiza Cindy en un equipo en línea de la misma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Demasiadas solicitudes de activación. Espera un momento e inténtalo de nuevo.",
+        "noLanProxy": "No hay ningún equipo con Cindy en línea en la misma LAN capaz de activar este dispositivo.",
+        "failed": "No se pudo activar “{{name}}”.",
+        "sleepButton": "Suspender",
+        "sleepAria": "Suspender {{name}}",
+        "sleepConfirmTitle": "¿Suspender “{{name}}”?",
+        "sleepConfirmDescription": "“{{name}}” entrará en suspensión y se pausarán las conexiones remotas activas. Las tareas en ejecución podrían interrumpirse.",
+        "sleepConfirmAction": "Suspender",
+        "sleepSent": "Comando de suspensión enviado a “{{name}}”.",
+        "sleepDisabled": "La suspensión remota está desactivada en “{{name}}”.",
+        "sleepFailed": "No se pudo suspender “{{name}}”.",
+        "trustedProxy": "Proxy de activación",
+        "trustedProxyAria": "Permitir que {{name}} guarde el perfil de red Wake-on-LAN de este equipo",
+        "trustedProxyFailed": "No se pudo actualizar la autorización del proxy de activación."
       }
     },
     "imBot": {
@@ -16243,6 +16272,7 @@
       "addRemoteProject": "Agregar proyecto remoto"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias del pool de cuentas",
       "displayPricing": {
         "components": {
           "text": "Texto",
@@ -18433,6 +18463,7 @@
       "editStopTimeout": "Se agotó el tiempo de espera para detener la tarea. Vuelve a intentarlo",
       "editQueueNotEmpty": "Esta sesión tiene mensajes en cola. Envíalos o elimínalos antes de editar",
       "editNotLast": "Hay un mensaje más reciente en esta sesión. Este ya no es el último y no se puede editar",
+      "editQueuedBatchFollower": "Este mensaje se envió en el mismo turno que mensajes anteriores. Retrocede ese turno antes de volver a enviarlo.",
       "editPendingPersist": "Este mensaje todavía no se ha enviado y no se puede editar",
       "editFailed": "No se pudo editar y reenviar. Vuelve a intentarlo",
       "editCancel": "Cancelar",
@@ -18488,9 +18519,11 @@
         "summaryEmpty": "No se detectaron cambios en los archivos del proyecto después de este mensaje. Si continúas, se eliminará el chat posterior.",
         "summaryEmptyWithNote": "Se descartarán los mensajes posteriores.",
         "runningNotice": "La tarea sigue en ejecución. Al confirmar, se detendrá antes de recalcular y aplicar el retroceso.",
+        "batchRunningNotice": "La tarea está en ejecución. Detenla antes de retroceder este grupo de mensajes.",
         "runningQueueNotice": "Los mensajes en cola permanecerán pausados y no se enviarán automáticamente.",
         "summaryPrefix": "{{count}} archivos, ",
         "linesSuffix": "líneas",
+        "queuedBatchMessages": "Se retirarán juntos estos mensajes del mismo turno:",
         "errorHint": "Consejo: puedes crear una nueva sesión a partir de esta y seguir editando.",
         "cancel": "Cancelar",
         "confirm": "Confirmar retroceso",
@@ -25886,6 +25919,9 @@
       "back": "Volver al enrutamiento inteligente",
       "name": "Nombre",
       "nameHint": "Se muestra en el selector de modelos.",
+      "note": "Nota de uso",
+      "noteHint": "Explica cuándo usar esta ruta para que la IA pueda elegirla mejor.",
+      "notePlaceholder": "p. ej., arquitectura compleja, depuración difícil o tareas ligeras",
       "routeType": "Tipo de ruta",
       "routeTypeModel": "Ruta personalizada",
       "routeTypeProvider": "Proveedor combinado",

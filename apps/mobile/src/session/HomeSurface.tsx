@@ -33,7 +33,7 @@ import { ResidentHomeList, useResidentHomeList } from './ResidentHomeList';
 import { HomeNewTaskButton } from './HomeNewTaskButton';
 import { SwipeableProjectHeader } from './SwipeableProjectHeader';
 import { SwipeableSectionHeader } from './SwipeableSectionHeader';
-import { createDragOrHoldOptionsController, REORDER_DRAG_HOLD_MS } from './dragOrHoldOptions';
+import { configureReorderDragPan, createDragOrHoldOptionsController } from './dragOrHoldOptions';
 import { HomeSectionOptionsSheet, type HomeSectionOptionItem, type HomeSectionOptionsGroup } from './HomeSectionOptionsSheet';
 import { PinnedOptionsSheet } from './PinnedOptionsSheet';
 import { useRetainedHomeState, getHomeViewSession } from './homeViewSession';
@@ -5687,11 +5687,8 @@ function ProjectRow({
     // Worklets serialize captured objects recursively. Capture the two scalar
     // fields here so registering a drag never copies all project task data.
     const { key: projectKey, sessionCount } = project;
-    return Gesture.Pan()
-      // Hold 550ms lifts the project for dragging; continuing to hold still without moving opens options.
-      .activateAfterLongPress(550)
-      .activeOffsetY([-8, 8])
-      .failOffsetX([-12, 12])
+    // Hold 550ms lifts the project for dragging; continuing to hold still without moving opens options.
+    const pan = Gesture.Pan()
       .onStart((event) => {
         runOnJS(start)({
           absoluteY: event.absoluteY,
@@ -5706,6 +5703,7 @@ function ProjectRow({
       .onFinalize(() => {
         runOnJS(finish)();
       });
+    return configureReorderDragPan(pan);
   }, [displayTitle, kind, onDragEnd, onDragMove, onDragStart, project.key, project.sessionCount]);
   const header = (
     <Pressable
@@ -6063,11 +6061,8 @@ function HomeListRowInner({
     if (!pinnedSessionId || !onPinnedDragStart || !onPinnedDragMove || !onPinnedDragEnd) return null;
     const move = onPinnedDragMove;
     const finish = onPinnedDragEnd;
-    return Gesture.Pan()
-      // Match project drag-to-reorder: hold lifts for dragging; holding still opens task options.
-      .activateAfterLongPress(REORDER_DRAG_HOLD_MS)
-      .activeOffsetY([-8, 8])
-      .failOffsetX([-12, 12])
+    // Match project drag-to-reorder: hold lifts for dragging; holding still opens task options.
+    const pan = Gesture.Pan()
       .onStart((event) => {
         runOnJS(handlePinnedDragStart)(event.absoluteY);
       })
@@ -6077,6 +6072,7 @@ function HomeListRowInner({
       .onFinalize(() => {
         runOnJS(finish)();
       });
+    return configureReorderDragPan(pan);
   }, [handlePinnedDragStart, onPinnedDragEnd, onPinnedDragMove, onPinnedDragStart, pinnedSessionId]);
   const attachPinnedRowRef = useCallback((node: ViewInstance | null) => {
     if (!pinnedSessionId) return;

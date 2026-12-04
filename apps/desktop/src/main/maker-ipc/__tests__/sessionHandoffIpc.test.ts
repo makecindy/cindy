@@ -1,3 +1,4 @@
+import { createModelGroupSessionStart } from '../../model-groups/sessionStart.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from '../remoteSessionCreation.js';
 import { validateHandoffWorkingDir } from '../handoffWorkingDir.js';
 import fs from 'node:fs/promises';
@@ -81,6 +82,27 @@ function creationFixture() {
 describe('maker:session:handoff (receiving computer)', () => {
   // Unit: exercise the receiving production handler and opener together. Replay/validation
   // failures must not create twice, and source authority is checked immediately before commit.
+  // PR #14869 (unit): unlike the implicit-model case, an explicit effort can map to a
+  // different label on the selected source. The destination must persist that mapped label.
+  it('creates on the effort selected by the route and retains the requested task effort', async () => {
+    const { id, rows, deps } = creationFixture();
+    const bind = vi.fn();
+    deps.modelGroupStart = createModelGroupSessionStart({
+      resolve: async ({ context }) => ({ outcome: 'routed', groupName: 'Expert', trace: [], decisionId: 'decision',
+        modelName: 'Destination Model', sourceName: 'Source', why: 'order', quota: null,
+        route: { agentKind: 'codex', providerId: 'source', model: 'destination-model',
+          effort: context?.taskEffort && context.effort === 'xhigh' ? 'max' : 'low' } }),
+      bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key,
+      locale: () => 'en', locationName: () => '', now: () => 0, createToken: () => 'prepared',
+    });
+    const result = await createRemoteSessionOpener(deps)(id, { permissionMode: 'ask', modelGroup: 'expert', effort: 'xhigh' }, async () => {});
+    expect(result).toMatchObject({ ok: true, effort: 'max' });
+    expect(rows.get(id)).toMatchObject({ model: 'destination-model', effort: 'max' });
+    expect(bind).toHaveBeenCalledWith(id, { type: 'route', id: 'expert' }, expect.any(String), {
+      taskEffort: true, taskEffortLevel: 'xhigh',
+    });
+  });
+
   it('creates an ordinary destination task once, then uses the existing message queue', async () => {
     const { id, rows, insert, deps } = creationFixture();
     const send = vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const,

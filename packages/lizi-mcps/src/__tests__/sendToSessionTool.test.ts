@@ -1175,7 +1175,7 @@ describe('send_to_session · sessionUrl receipt', () => {
 // are strictly caller-owned, reject plugin/contextless calls, and forward mode toggles to the host.
 describe('silence_current_turn & notify_current_turn', () => {
   it('switches the active calling session turn between silent and notify and enforces caller ownership', async () => {
-    let ctx: { sessionId?: string; hostCaller?: { kind: 'plugin'; pluginId: string; callId: string } } = { sessionId: 'sess-live' };
+    let ctx: { sessionId?: string; hostCaller?: { kind: 'plugin'; pluginId: string; dataOwnerId: string; ownerGeneration: number } } = { sessionId: 'sess-live' };
     const setCurrentTurnNotification = vi.fn(({ sessionId, mode }: { sessionId: string; mode: 'silent' | 'notify' }) =>
       sessionId === 'sess-live'
         ? { ok: true as const, sessionId, mode }
@@ -1183,7 +1183,7 @@ describe('silence_current_turn & notify_current_turn', () => {
     );
     const registry = new XdtHelperToolRegistry();
     registerTurnNotificationTools(registry, {
-      getSessionContext: () => ctx,
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', ...ctx }),
       setCurrentTurnNotification,
     });
 
@@ -1208,7 +1208,7 @@ describe('silence_current_turn & notify_current_turn', () => {
     ctx = {};
     expect(parse(await registry.call('silence_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
 
-    ctx = { hostCaller: { kind: 'plugin', pluginId: 'p1', callId: 'c1' } };
+    ctx = { hostCaller: { kind: 'plugin', pluginId: 'p1', dataOwnerId: 'owner', ownerGeneration: 1 } };
     expect(parse(await registry.call('notify_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   });
 });
