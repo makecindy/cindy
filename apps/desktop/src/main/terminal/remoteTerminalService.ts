@@ -565,6 +565,7 @@ export class RemoteTerminalHostService {
       ok: true,
       status: session.exit ? 'exited' : 'running',
       exit: session.exit ? { ...session.exit } : null,
+      cursor: session.seq,
     };
   }
 

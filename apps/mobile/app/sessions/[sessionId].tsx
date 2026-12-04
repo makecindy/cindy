@@ -11936,7 +11936,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
                 },
               },
-              ...(!isScopedPeer(deviceId) ? [{
+              ...(!isScopedPeer(deviceId) && !currentSession.remoteHostId?.trim() ? [{
                 id: 'remoteTerminal',
                 label: t('remoteTerminal.title'),
                 icon: Terminal,

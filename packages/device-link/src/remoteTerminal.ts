@@ -194,6 +194,8 @@ export interface RemoteTerminalPingReply {
   ok: true;
   status: 'running' | 'exited';
   exit: RemoteTerminalExitInfo | null;
+  /** Latest monotonic output cursor on the host so controller can detect silent push gaps. */
+  cursor?: number;
 }
 
 export type RemoteTerminalPushEvent =
@@ -511,10 +513,15 @@ export function parseRemoteTerminalReadReply(raw: unknown): RemoteTerminalReadRe
 export function parseRemoteTerminalPingReply(raw: unknown): RemoteTerminalPingReply | null {
   if (!isPlainRecord(raw) || raw.ok !== true) return null;
   if (raw.status !== 'running' && raw.status !== 'exited') return null;
+  const cursor =
+    typeof raw.cursor === 'number' && Number.isSafeInteger(raw.cursor) && raw.cursor >= 0
+      ? raw.cursor
+      : undefined;
   return {
     ok: true,
     status: raw.status,
     exit: parseExitInfo(raw.exit),
+    ...(cursor !== undefined ? { cursor } : {}),
   };
 }
 

@@ -321,6 +321,24 @@ describe('AnsiTerminalBuffer & mobile key helpers', () => {
     expect(padBuf.plainText().length).toBeLessThanOrEqual(4096);
   });
 
+  it('tracks display column width for CJK and wide emoji across backspace, CSI, and erase', () => {
+    const b1 = new AnsiTerminalBuffer();
+    b1.append('A中\b\bZ');
+    expect(b1.plainText()).toBe('AZ ');
+
+    const b2 = new AnsiTerminalBuffer();
+    b2.append('A中\b\b\x1b[KZ');
+    expect(b2.plainText()).toBe('AZ');
+
+    const b3 = new AnsiTerminalBuffer();
+    b3.append('A中\b\b你');
+    expect(b3.plainText()).toBe('A你');
+
+    const b4 = new AnsiTerminalBuffer();
+    b4.append('A🚀\x1b[2DZ');
+    expect(b4.plainText()).toBe('AZ ');
+  });
+
   it('encodes sticky Ctrl modifier keys cleanly', () => {
     expect(encodeCtrlKey('c')).toBe('\x03');
     expect(encodeCtrlKey('C')).toBe('\x03');
@@ -919,5 +937,101 @@ describe('RemoteTerminalScreen', () => {
     expect(writes).toEqual(['my-sudo-pass\r']);
     expect(input.value).toBe('');
     expect(input.type).toBe('text');
+  });
+
+  it('catches up missed output when a live push has a seq gap or ping cursor advances after a silent relay blip', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+        const req = args[0] as { op: string; cursor?: number };
+        if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+        if (req.op === 'open') {
+          return {
+            version: 1,
+            sessionId: 'term_gap_1',
+            generation: 'gen-1',
+            shellId: 'zsh',
+            shellDisplayName: 'zsh',
+            pid: 1009,
+            cwd: '/Users/dev',
+            cols: 80,
+            rows: 24,
+            cursor: 0,
+            status: 'running',
+            exit: null,
+            reattached: false,
+          };
+        }
+        if (req.op === 'read') {
+          if (req.cursor === 1) {
+            return {
+              version: 1,
+              sessionId: 'term_gap_1',
+              generation: 'gen-1',
+              chunks: [
+                { seq: 2, data: '[2]' },
+                { seq: 3, data: '[3]' },
+              ],
+              cursor: 3,
+              hasMore: false,
+              resetRequired: false,
+              truncated: false,
+              droppedBytes: 0,
+              exit: null,
+            };
+          }
+          if (req.cursor === 4) {
+            return {
+              version: 1,
+              sessionId: 'term_gap_1',
+              generation: 'gen-1',
+              chunks: [{ seq: 5, data: '[5]' }],
+              cursor: 5,
+              hasMore: false,
+              resetRequired: false,
+              truncated: false,
+              droppedBytes: 0,
+              exit: null,
+            };
+          }
+        }
+        if (req.op === 'ping') {
+          return { ok: true, status: 'running', exit: null, cursor: 5 };
+        }
+        return { ok: true };
+      });
+
+      await act(async () => {
+        root.render(createElement(RemoteTerminalScreen));
+      });
+      await act(async () => {});
+
+      // Live push seq 1 arrives normally, then seq 4 arrives (gap 2..3 dropped during brief relay blip).
+      await act(async () => {
+        for (const listener of mocks.eventListeners) {
+          listener('pc-1', {
+            sessionId: 'term_gap_1',
+            generation: 'gen-1',
+            event: { type: 'data', seq: 1, chunk: '[1]' },
+          });
+          listener('pc-1', {
+            sessionId: 'term_gap_1',
+            generation: 'gen-1',
+            event: { type: 'data', seq: 4, chunk: '[4]' },
+          });
+        }
+      });
+      await act(async () => {});
+      expect(container.textContent).toContain('[1][2][3][4]');
+
+      // Subsequent silent drop (seq 5 never pushed): ping returns cursor=5 -> triggers read catch-up for [5].
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await act(async () => {});
+      expect(container.textContent).toContain('[1][2][3][4][5]');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

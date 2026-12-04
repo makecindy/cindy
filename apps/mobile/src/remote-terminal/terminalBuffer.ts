@@ -88,6 +88,32 @@ const DEFAULT_STYLE: TextStyle = {
 interface Cell {
   ch: string;
   style: TextStyle;
+  /** Trailing display column placeholder for a 2-column CJK / fullwidth / emoji glyph. */
+  continuation?: boolean;
+}
+
+function isWideCodePoint(cp: number): boolean {
+  return (
+    cp >= 0x1100 &&
+    (cp <= 0x115f ||
+      cp === 0x2329 ||
+      cp === 0x232a ||
+      (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) ||
+      (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x1f300 && cp <= 0x1faff) ||
+      (cp >= 0x20000 && cp <= 0x3fffd))
+  );
+}
+
+function charDisplayWidth(ch: string): 1 | 2 {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return 1;
+  return isWideCodePoint(cp) ? 2 : 1;
 }
 
 interface MutableLine {
@@ -303,6 +329,7 @@ export class AnsiTerminalBuffer {
     const out: TerminalLine[] = this.lines.map((line) => {
       const spans: TerminalSpan[] = [];
       for (const cell of line.cells) {
+        if (cell.continuation) continue;
         const last = spans[spans.length - 1];
         if (last && sameStyle(last, cell.style)) {
           last.text += cell.ch;
@@ -345,14 +372,32 @@ export class AnsiTerminalBuffer {
     this.cursorCol = 0;
   }
 
+  private clearOverlappedWideCell(line: MutableLine, col: number): void {
+    const existing = line.cells[col];
+    if (!existing) return;
+    if (existing.continuation && col > 0) {
+      const lead = line.cells[col - 1]!;
+      this.totalChars += 1 - lead.ch.length;
+      line.cells[col - 1] = { ch: ' ', style: { ...lead.style } };
+    } else if (col + 1 < line.cells.length && line.cells[col + 1]?.continuation) {
+      line.cells[col + 1] = { ch: ' ', style: { ...existing.style } };
+      this.totalChars += 1;
+    }
+  }
+
   private writeChar(ch: string): void {
     const line = this.currentLine();
+    const width = charDisplayWidth(ch);
     if (this.cursorCol > line.cells.length && this.cursorCol > this.maxLineCells) {
       this.cursorCol = Math.max(line.cells.length, this.maxLineCells);
     }
     while (line.cells.length < this.cursorCol) {
       line.cells.push({ ch: ' ', style: { ...DEFAULT_STYLE } });
       this.totalChars += 1;
+    }
+    this.clearOverlappedWideCell(line, this.cursorCol);
+    if (width === 2 && this.cursorCol + 1 < line.cells.length) {
+      this.clearOverlappedWideCell(line, this.cursorCol + 1);
     }
     if (this.cursorCol < line.cells.length) {
       const prevLen = line.cells[this.cursorCol]!.ch.length;
@@ -362,7 +407,17 @@ export class AnsiTerminalBuffer {
       line.cells.push({ ch, style: { ...this.style } });
       this.totalChars += ch.length;
     }
-    this.cursorCol += 1;
+    if (width === 2) {
+      const nextCol = this.cursorCol + 1;
+      if (nextCol < line.cells.length) {
+        const prevLen = line.cells[nextCol]!.ch.length;
+        line.cells[nextCol] = { ch: '', style: { ...this.style }, continuation: true };
+        this.totalChars -= prevLen;
+      } else {
+        line.cells.push({ ch: '', style: { ...this.style }, continuation: true });
+      }
+    }
+    this.cursorCol += width;
     if (line.cells.length > this.maxLineCells + 256 || this.totalChars > this.maxChars + 512) {
       this.enforceLimits();
     }
@@ -384,6 +439,9 @@ export class AnsiTerminalBuffer {
       const line = this.currentLine();
       const mode = params === '' ? 0 : Number.parseInt(params, 10);
       if (mode === 0) {
+        if (this.cursorCol < line.cells.length && line.cells[this.cursorCol]?.continuation) {
+          this.clearOverlappedWideCell(line, this.cursorCol);
+        }
         const removed = line.cells.splice(this.cursorCol);
         for (const c of removed) this.totalChars -= c.ch.length;
       } else if (mode === 2) {
@@ -478,6 +536,9 @@ export class AnsiTerminalBuffer {
       (dropCount < excessCells || removedChars < excessChars)
     ) {
       removedChars += line.cells[dropCount]!.ch.length;
+      dropCount += 1;
+    }
+    if (dropCount < line.cells.length && line.cells[dropCount]?.continuation) {
       dropCount += 1;
     }
     if (dropCount > 0) {

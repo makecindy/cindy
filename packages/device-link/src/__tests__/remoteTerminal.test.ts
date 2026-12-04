@@ -223,10 +223,13 @@ describe('remote terminal device-link protocol contract', () => {
       { seq: 4, data: 'A' },
       { seq: 5, data: 'B' },
     ]);
-    expect(parseRemoteTerminalPingReply({ ok: true, status: 'exited', exit: { code: 0, signal: null } })).toEqual({
+    expect(
+      parseRemoteTerminalPingReply({ ok: true, status: 'exited', exit: { code: 0, signal: null }, cursor: 12 }),
+    ).toEqual({
       ok: true,
       status: 'exited',
       exit: { code: 0, signal: null },
+      cursor: 12,
     });
     expect(parseRemoteTerminalPingReply({ ok: false, status: 'exited', exit: null })).toBeNull();
 

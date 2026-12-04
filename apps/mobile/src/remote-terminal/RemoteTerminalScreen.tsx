@@ -183,6 +183,7 @@ export default function RemoteTerminalScreen() {
   const autoFollowRef = useRef(true);
   autoFollowRef.current = autoFollow;
   const connectAttemptRef = useRef(0);
+  const prevLinkStatusRef = useRef(linkStatus);
 
   const flushSnapshot = useCallback(() => {
     setSnapshot(bufferRef.current.snapshot());
@@ -192,87 +193,6 @@ export default function RemoteTerminalScreen() {
     draftRef.current = next;
     setDraft(next);
   }, []);
-
-  const applyPushPayload = useCallback(
-    (payload: RemoteTerminalPushPayload) => {
-      if (!mountedRef.current) return;
-      if (!sessionIdRef.current || payload.sessionId !== sessionIdRef.current) return;
-      if (generationRef.current && payload.generation !== generationRef.current) return;
-
-      const ev = payload.event;
-      if (ev.type === 'data') {
-        if (ev.truncated) setHostTruncated(true);
-        const items = remoteTerminalPushDataChunks(ev);
-        let appended = false;
-        for (const item of items) {
-          if (item.seq <= lastSeqRef.current) continue;
-          if (item.data.length > 0) {
-            bufferRef.current.append(item.data);
-            appended = true;
-          }
-          lastSeqRef.current = Math.max(lastSeqRef.current, item.seq);
-        }
-        if (items.length === 0 && ev.seq > lastSeqRef.current) {
-          lastSeqRef.current = ev.seq;
-        }
-        if (appended) {
-          flushSnapshot();
-        }
-        return;
-      }
-      if (ev.type === 'exit') {
-        setExitInfo(ev.exit);
-        setPhase('exited');
-        return;
-      }
-      if (ev.type === 'closed') {
-        sessionIdRef.current = null;
-        generationRef.current = null;
-        replayingRef.current = false;
-        bufferedEventsRef.current = [];
-        setCloseReason(ev.reason);
-        if (ev.reason === 'disabled') {
-          setErrorKind('disabled');
-          setPhase('error');
-        } else if (ev.reason === 'revoked') {
-          setErrorKind('revoked');
-          setPhase('error');
-        } else {
-          setPhase('disconnected');
-        }
-      }
-    },
-    [flushSnapshot],
-  );
-
-  const closeCurrentSession = useCallback(
-    async (explicit = false) => {
-      const sid = sessionIdRef.current;
-      sessionIdRef.current = null;
-      generationRef.current = null;
-      lastSeqRef.current = 0;
-      replayingRef.current = false;
-      bufferedEventsRef.current = [];
-      draftRef.current = '';
-      if (mountedRef.current) {
-        setDraft('');
-        setSecureInput(false);
-        setCtrlArmed(false);
-      }
-      if (sid && deviceId && !isScopedPeer(deviceId)) {
-        try {
-          await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: sid }]);
-        } catch {
-          // Best-effort teardown; host watchdog also reclaims idle sessions.
-        }
-      }
-      if (explicit && mountedRef.current) {
-        setCloseReason('closed');
-        setPhase('disconnected');
-      }
-    },
-    [deviceId, invoke],
-  );
 
   const catchUpOutput = useCallback(
     async (sid: string, generation: string, fromCursor: number) => {
@@ -312,6 +232,139 @@ export default function RemoteTerminalScreen() {
       }
     },
     [deviceId, flushSnapshot, invoke],
+  );
+
+  const applyPushPayloadRef = useRef<(payload: RemoteTerminalPushPayload, fromDrain?: boolean) => void>(
+    () => undefined,
+  );
+
+  const catchUpAndDrain = useCallback(
+    async (sid: string, generation: string, fromCursor: number, expectedAttempt?: number) => {
+      if (replayingRef.current) return;
+      replayingRef.current = true;
+      try {
+        await catchUpOutput(sid, generation, fromCursor);
+      } finally {
+        const stillActive =
+          mountedRef.current &&
+          (expectedAttempt === undefined || connectAttemptRef.current === expectedAttempt) &&
+          sessionIdRef.current === sid &&
+          generationRef.current === generation;
+        replayingRef.current = false;
+        const queued = bufferedEventsRef.current.splice(0);
+        if (stillActive) {
+          for (const queuedEvent of queued) {
+            applyPushPayloadRef.current(queuedEvent, true);
+          }
+        }
+      }
+    },
+    [catchUpOutput],
+  );
+
+  const applyPushPayload = useCallback(
+    (payload: RemoteTerminalPushPayload, fromDrain = false) => {
+      if (!mountedRef.current) return;
+      if (!sessionIdRef.current || payload.sessionId !== sessionIdRef.current) return;
+      if (generationRef.current && payload.generation !== generationRef.current) return;
+
+      const ev = payload.event;
+      if (ev.type === 'data') {
+        const items = remoteTerminalPushDataChunks(ev);
+        const firstSeq = items[0]?.seq ?? ev.seq;
+        // Detect silent push drops after a brief relay blip: hold this frame and
+        // catch up the missing seq range from the host ring buffer before applying it.
+        if (
+          !fromDrain &&
+          !ev.truncated &&
+          lastSeqRef.current > 0 &&
+          firstSeq > lastSeqRef.current + 1 &&
+          sessionIdRef.current &&
+          generationRef.current
+        ) {
+          if (bufferedEventsRef.current.length < MAX_BUFFERED_PUSH_EVENTS) {
+            bufferedEventsRef.current.push(payload);
+          } else {
+            setHostTruncated(true);
+          }
+          void catchUpAndDrain(
+            sessionIdRef.current,
+            generationRef.current,
+            lastSeqRef.current,
+          ).catch(() => undefined);
+          return;
+        }
+        if (ev.truncated) setHostTruncated(true);
+        let appended = false;
+        for (const item of items) {
+          if (item.seq <= lastSeqRef.current) continue;
+          if (item.data.length > 0) {
+            bufferRef.current.append(item.data);
+            appended = true;
+          }
+          lastSeqRef.current = Math.max(lastSeqRef.current, item.seq);
+        }
+        if (items.length === 0 && ev.seq > lastSeqRef.current) {
+          lastSeqRef.current = ev.seq;
+        }
+        if (appended) {
+          flushSnapshot();
+        }
+        return;
+      }
+      if (ev.type === 'exit') {
+        setExitInfo(ev.exit);
+        setPhase('exited');
+        return;
+      }
+      if (ev.type === 'closed') {
+        sessionIdRef.current = null;
+        generationRef.current = null;
+        replayingRef.current = false;
+        bufferedEventsRef.current = [];
+        setCloseReason(ev.reason);
+        if (ev.reason === 'disabled') {
+          setErrorKind('disabled');
+          setPhase('error');
+        } else if (ev.reason === 'revoked') {
+          setErrorKind('revoked');
+          setPhase('error');
+        } else {
+          setPhase('disconnected');
+        }
+      }
+    },
+    [catchUpAndDrain, flushSnapshot],
+  );
+  applyPushPayloadRef.current = applyPushPayload;
+
+  const closeCurrentSession = useCallback(
+    async (explicit = false) => {
+      const sid = sessionIdRef.current;
+      sessionIdRef.current = null;
+      generationRef.current = null;
+      lastSeqRef.current = 0;
+      replayingRef.current = false;
+      bufferedEventsRef.current = [];
+      draftRef.current = '';
+      if (mountedRef.current) {
+        setDraft('');
+        setSecureInput(false);
+        setCtrlArmed(false);
+      }
+      if (sid && deviceId && !isScopedPeer(deviceId)) {
+        try {
+          await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: sid }]);
+        } catch {
+          // Best-effort teardown; host watchdog also reclaims idle sessions.
+        }
+      }
+      if (explicit && mountedRef.current) {
+        setCloseReason('closed');
+        setPhase('disconnected');
+      }
+    },
+    [deviceId, invoke],
   );
 
   const connectOrReattach = useCallback(
@@ -401,22 +454,10 @@ export default function RemoteTerminalScreen() {
         setPhase(opened.status === 'exited' ? 'exited' : 'running');
 
         if (needsCatchUp) {
-          try {
-            await catchUpOutput(opened.sessionId, opened.generation, startCursor);
-          } finally {
-            const stillActive =
-              mountedRef.current &&
-              connectAttemptRef.current === attempt &&
-              sessionIdRef.current === opened.sessionId &&
-              generationRef.current === opened.generation;
-            replayingRef.current = false;
-            const queued = bufferedEventsRef.current.splice(0);
-            if (stillActive) {
-              for (const queuedEvent of queued) {
-                applyPushPayload(queuedEvent);
-              }
-            }
-          }
+          // `replayingRef` was armed synchronously before binding sessionIdRef; reset before
+          // entering catchUpAndDrain so it owns the replay lifecycle and buffered drain.
+          replayingRef.current = false;
+          await catchUpAndDrain(opened.sessionId, opened.generation, startCursor, attempt);
         }
       } catch (err) {
         replayingRef.current = false;
@@ -426,7 +467,7 @@ export default function RemoteTerminalScreen() {
         setPhase('error');
       }
     },
-    [applyPushPayload, catchUpOutput, deviceId, flushSnapshot, initialCwd, invoke],
+    [catchUpAndDrain, deviceId, flushSnapshot, initialCwd, invoke],
   );
 
   // Initial connect and cleanup on unmount.
@@ -476,17 +517,23 @@ export default function RemoteTerminalScreen() {
     };
   }, [applyPushPayload, deviceId]);
 
-  // Auto-reattach when Device Link returns online after a disconnect.
+  // Auto-reattach or catch up missed output when Device Link returns online.
   useEffect(() => {
-    if (
-      linkStatus === 'online' &&
-      phase === 'disconnected' &&
-      closeReason === null &&
-      sessionIdRef.current
-    ) {
+    const prev = prevLinkStatusRef.current;
+    prevLinkStatusRef.current = linkStatus;
+    if (linkStatus !== 'online' || !sessionIdRef.current) return;
+    if (phase === 'disconnected' && closeReason === null) {
       void connectOrReattach(true);
+      return;
     }
-  }, [closeReason, connectOrReattach, linkStatus, phase]);
+    if (prev !== 'online' && phase === 'running' && generationRef.current && !replayingRef.current) {
+      void catchUpAndDrain(
+        sessionIdRef.current,
+        generationRef.current,
+        lastSeqRef.current,
+      ).catch(() => undefined);
+    }
+  }, [catchUpAndDrain, closeReason, connectOrReattach, linkStatus, phase]);
 
   // Keepalive heartbeat while running in foreground.
   useEffect(() => {
@@ -509,6 +556,13 @@ export default function RemoteTerminalScreen() {
             return;
           }
           const reply = parseRemoteTerminalPingReply(raw);
+          if (
+            reply?.cursor !== undefined &&
+            reply.cursor > lastSeqRef.current &&
+            !replayingRef.current
+          ) {
+            void catchUpAndDrain(sentSid, sentGen, lastSeqRef.current).catch(() => undefined);
+          }
           if (reply?.status === 'exited') {
             setExitInfo(reply.exit ?? { code: null, signal: null });
             setPhase('exited');
@@ -529,7 +583,7 @@ export default function RemoteTerminalScreen() {
       sub.remove();
       clearInterval(timer);
     };
-  }, [deviceId, invoke, phase]);
+  }, [catchUpAndDrain, deviceId, invoke, phase]);
 
   const sendData = useCallback(
     async (data: string) => {
