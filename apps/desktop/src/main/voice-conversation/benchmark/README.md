@@ -8,7 +8,7 @@ Drives the **exact production** `RealtimeVoiceSession`, `RealtimeProtocolAdapter
 
 | ID | Category | Verifies |
 |---|---|---|
-| **S0** (`--probe`) | `protocol-probe` | Pre-flight capability matrix: default `session.update` (`noise_reduction`, `speed`), fallbacks, `role: "system"` passive items, `conversation.item.delete`, and `opening_greeting` — capturing exact upstream wire errors. |
+| **S0** (`--probe`) | `protocol-probe` | Pre-flight capability matrix: default `session.update` (`noise_reduction`, `speed`) plus fallbacks, including the production retry without `speed`; compatibility keeps the raw failure detail but accepts a proxy that only rejects `speed`. Also probes `role: "system"` passive items, `conversation.item.delete`, and `opening_greeting`, capturing exact upstream wire errors. |
 | **S1** | `context-recall` | Recalls initial `mainChat` progress without falsely calling `handoff_task`. |
 | **S2** | `live-sync` | Pushes 4 passive `syncChatContext` updates (triggering 3 OpenAI `cs_*` `conversation.item.delete` prunings so only the single authoritative snapshot remains) and recalls the latest message. |
 | **S3** | `multi-hop-orchestration` | Full 6-tool tier: `list_tasks` (including natural CJK compound search `"账单告警"` → `"生产环境账单服务告警排查"`) → cross-task `get_chat_state(session_id)` → `open_task(session_id)` (both parallel 2-hop and sequential 3-hop) + concrete spoken summary. Skipped automatically on `glm-realtime` compact 4-tool tier. |

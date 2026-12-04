@@ -285,56 +285,62 @@ export async function probeRealtimeProtocolCapabilities(
     });
 
     let sessionReady = defaultRes.ok;
+    // The raw handshake is reported separately from speed support: production retries
+    // the same session.update without speed when the upstream rejects it, so a proxy
+    // that only rejects speed stays usable for the default client.
+    let clientHandshakeSupported = defaultRes.ok;
     if (!sessionReady && socket.readyState === WebSocket.OPEN && protocol === 'openai-realtime') {
-      // Probe speed-only strip vs noise_reduction-only strip independently for clean attribution.
-      const noNrRes = await sendAndWaitWire(
+      // Mirror the production retry first so the compatibility verdict reflects what
+      // the default client can actually do. Stripping noise_reduction is diagnostics
+      // only; production never does it.
+      const noSpeedRes = await sendAndWaitWire(
         socket,
         adapter,
-        stripNoiseReduction(defaultStart),
+        stripSpeed(defaultStart),
         (ev) => (ev.type === 'session.updated' ? 'ok' : ev.type === 'error' ? 'fail' : 'ignore'),
         stepTimeoutMs,
       );
       checks.push({
-        capability: 'session_update_no_noise_reduction',
-        supported: noNrRes.ok,
-        ms: noNrRes.ms,
-        ...(noNrRes.detail ? { detail: noNrRes.detail } : {}),
+        capability: 'session_update_no_speed',
+        supported: noSpeedRes.ok,
+        ms: noSpeedRes.ms,
+        ...(noSpeedRes.detail ? { detail: noSpeedRes.detail } : {}),
       });
-      sessionReady = noNrRes.ok;
+      clientHandshakeSupported = noSpeedRes.ok;
+      sessionReady = noSpeedRes.ok;
 
       if (!sessionReady && socket.readyState === WebSocket.OPEN) {
-        const noSpeedOnlyRes = await sendAndWaitWire(
+        const noNrRes = await sendAndWaitWire(
           socket,
           adapter,
-          stripSpeed(defaultStart),
+          stripNoiseReduction(defaultStart),
           (ev) => (ev.type === 'session.updated' ? 'ok' : ev.type === 'error' ? 'fail' : 'ignore'),
           stepTimeoutMs,
         );
-        if (noSpeedOnlyRes.ok) {
-          checks.push({
-            capability: 'session_update_no_speed',
-            supported: true,
-            ms: noSpeedOnlyRes.ms,
-          });
-          sessionReady = true;
-        } else if (socket.readyState === WebSocket.OPEN) {
-          const noBothRes = await sendAndWaitWire(
-            socket,
-            adapter,
-            stripSpeed(stripNoiseReduction(defaultStart)),
-            (ev) => (ev.type === 'session.updated' ? 'ok' : ev.type === 'error' ? 'fail' : 'ignore'),
-            stepTimeoutMs,
-          );
-          checks.push({
-            capability: 'session_update_no_speed',
-            supported: noBothRes.ok,
-            ms: noBothRes.ms,
-            detail: noBothRes.ok
-              ? 'required stripping both noise_reduction and speed'
-              : noBothRes.detail,
-          });
-          sessionReady = noBothRes.ok;
-        }
+        checks.push({
+          capability: 'session_update_no_noise_reduction',
+          supported: noNrRes.ok,
+          ms: noNrRes.ms,
+          ...(noNrRes.detail ? { detail: noNrRes.detail } : {}),
+        });
+        sessionReady = noNrRes.ok;
+      }
+
+      if (!sessionReady && socket.readyState === WebSocket.OPEN) {
+        const noBothRes = await sendAndWaitWire(
+          socket,
+          adapter,
+          stripSpeed(stripNoiseReduction(defaultStart)),
+          (ev) => (ev.type === 'session.updated' ? 'ok' : ev.type === 'error' ? 'fail' : 'ignore'),
+          stepTimeoutMs,
+        );
+        checks.push({
+          capability: 'session_update_no_noise_reduction_and_speed',
+          supported: noBothRes.ok,
+          ms: noBothRes.ms,
+          ...(noBothRes.detail ? { detail: noBothRes.detail } : {}),
+        });
+        sessionReady = noBothRes.ok;
       }
     }
 
@@ -430,12 +436,15 @@ export async function probeRealtimeProtocolCapabilities(
       }
     }
 
+    // The handshake counts as usable when the default session.update succeeded or when
+    // the production retry without speed succeeded. Every other capability stays strict.
     const requiredCaps: VoiceConductorProtocolCapability[] = adapter.supportsItemDeletion
-      ? ['session_update_default', 'system_message_item', 'item_delete', 'opening_greeting']
-      : ['session_update_default', 'system_message_item', 'opening_greeting'];
+      ? ['system_message_item', 'item_delete', 'opening_greeting']
+      : ['system_message_item', 'opening_greeting'];
 
     return {
-      compatibleWithDefaultClient: hasAllRequiredCapabilities(checks, requiredCaps),
+      compatibleWithDefaultClient:
+        clientHandshakeSupported && hasAllRequiredCapabilities(checks, requiredCaps),
       checks,
     };
   } catch (err) {
@@ -503,8 +512,9 @@ export function extractPcm16FromWavOrRaw(bytes: Buffer): Buffer {
  * pauses shorter than `DEFAULT_REALTIME_VAD_SILENCE_MS` (1200ms) avoid false
  * commits while pauses longer than 1200ms commit cleanly.
  *
- * Uses event-driven stop barriers instead of blind timers so loopback runs are
- * deterministic and silent/disconnected sockets cannot false-pass.
+ * Waits for a quiet window after the last observed speech_stopped so a late
+ * mid-pause split cannot masquerade as the end-of-turn stop, leak into the next
+ * pause case, or turn a real false split into a pass.
  */
 export async function runAudioVadProbe(
   target: VoiceConductorModelTarget,
@@ -524,10 +534,6 @@ export async function runAudioVadProbe(
   let speechStoppedCount = 0;
   let disconnectedReason: string | null = null;
   let configuredSilenceMs = DEFAULT_REALTIME_VAD_SILENCE_MS;
-  const waiters: Array<() => void> = [];
-  const notifyWaiters = () => {
-    for (const wake of waiters.splice(0)) wake();
-  };
 
   const session = new RealtimeVoiceSession({
     callId: 'bench-vad',
@@ -564,7 +570,6 @@ export async function runAudioVadProbe(
     interrupted: () => undefined,
     onDisconnect: (info) => {
       disconnectedReason = info.reason;
-      notifyWaiters();
       return false;
     },
     onWireEvent: (dir, ev) => {
@@ -579,33 +584,13 @@ export async function runAudioVadProbe(
       if (dir === 'receive') {
         if (ev.type === 'input_audio_buffer.speech_started') {
           speechStartedCount += 1;
-          notifyWaiters();
         } else if (ev.type === 'input_audio_buffer.speech_stopped') {
           speechStoppedCount += 1;
-          notifyWaiters();
         }
       }
     },
   });
 
-  const waitUntil = (predicate: () => boolean, timeoutMs: number): Promise<boolean> => {
-    if (predicate()) return Promise.resolve(true);
-    return new Promise((resolve) => {
-      let settled = false;
-      const done = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(ok);
-      };
-      const check = () => {
-        if (predicate()) done(true);
-        else if (!settled) waiters.push(check);
-      };
-      const timer = setTimeout(() => done(predicate()), timeoutMs);
-      waiters.push(check);
-    });
-  };
 
   const frameBytes = 640; // 20ms @ 16 kHz mono PCM16
   const streamBuffer = async (buf: Buffer) => {
@@ -623,6 +608,27 @@ export async function runAudioVadProbe(
 
   const cases: VoiceConductorAudioVadCaseResult[] = [];
   const waitTimeoutMs = fastForward ? 2_000 : 5_000;
+  // Sending the final PCM frame does not prove the upstream finished processing it.
+  // Count stops only after the stop count has been quiet for this window, so the
+  // end-of-turn stop is always the last one attributed to this case.
+  const settleQuietMs = fastForward ? 80 : 700;
+  const pollMs = fastForward ? 10 : 50;
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const waitForSettledStops = async (stoppedBefore: number): Promise<void> => {
+    const deadline = Date.now() + waitTimeoutMs;
+    let lastCount = 0;
+    let lastChangeAt = Date.now();
+    while (!disconnectedReason && Date.now() < deadline) {
+      const count = speechStoppedCount - stoppedBefore;
+      if (count !== lastCount) {
+        lastCount = count;
+        lastChangeAt = Date.now();
+      } else if (count >= 1 && Date.now() - lastChangeAt >= settleQuietMs) {
+        return;
+      }
+      await sleep(pollMs);
+    }
+  };
   try {
     await session.start();
     for (const pauseMs of pauseCasesMs) {
@@ -630,12 +636,11 @@ export async function runAudioVadProbe(
       const startedBefore = speechStartedCount;
       const stoppedBefore = speechStoppedCount;
       const expectedSplit = pauseMs >= configuredSilenceMs;
-      const expectedTotalStops = expectedSplit ? 2 : 1;
       const silenceBytes = Math.round((pauseMs / 1000) * 16_000) * 2;
       const endSilenceBytes = Math.round(((configuredSilenceMs + 350) / 1000) * 16_000) * 2;
 
       // Utterance: [speech burst 1] -> [thinking pause] -> [speech burst 2] -> [end-of-turn silence]
-      // FIFO socket ordering guarantees that once the final end-of-turn speech_stopped arrives:
+      // After the quiet window the full case is observable:
       // - No mid-pause split => exactly 1 speech_stopped total (0 mid-pause splits).
       // - Mid-pause split    => 2 speech_stopped total (1 mid-pause split + 1 end-of-turn stop).
       await streamBuffer(burst);
@@ -643,12 +648,7 @@ export async function runAudioVadProbe(
       await streamBuffer(burst);
       await streamBuffer(Buffer.alloc(endSilenceBytes));
 
-      await waitUntil(
-        () =>
-          Boolean(disconnectedReason) ||
-          speechStoppedCount - stoppedBefore >= expectedTotalStops,
-        waitTimeoutMs,
-      );
+      await waitForSettledStops(stoppedBefore);
 
       // Interrupt any auto-generated spoken reply from the end-of-turn commit.
       session.interrupt();

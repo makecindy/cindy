@@ -8,6 +8,7 @@ import {
   formatVoiceConductorMarkdown,
   formatVoiceConductorTerminal,
   probeRealtimeProtocolCapabilities,
+  runAudioVadProbe,
   runOfflineVoiceConductorBenchmark,
   runVoiceConductorBenchmark,
 } from '../index.js';
@@ -244,6 +245,263 @@ describe('Voice Conductor Benchmark suite', () => {
     } finally {
       for (const client of server.clients) client.terminate();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('counts a speed-only handshake rejection as compatible through the production retry', async () => {
+    const startProxy = async (reject: { speed?: boolean; noiseReduction?: boolean }) => {
+      const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(server, 'listening');
+      const port = (server.address() as { port: number }).port;
+      server.on('connection', (socket) => {
+        socket.on('message', (raw) => {
+          const ev = JSON.parse(raw.toString()) as Record<string, unknown>;
+          if (ev.type === 'session.update') {
+            const session = ev.session as
+              | { audio?: { input?: Record<string, unknown>; output?: Record<string, unknown> } }
+              | undefined;
+            if (
+              reject.noiseReduction &&
+              session?.audio?.input &&
+              'noise_reduction' in session.audio.input
+            ) {
+              socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: 'invalid_request_error',
+                    param: 'audio.input.noise_reduction',
+                    message: 'noise_reduction is not supported',
+                  },
+                }),
+              );
+              return;
+            }
+            if (reject.speed && session?.audio?.output && 'speed' in session.audio.output) {
+              socket.send(
+                JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: 'invalid_request_error',
+                    param: 'audio.output.speed',
+                    message: 'speed is not supported',
+                  },
+                }),
+              );
+              return;
+            }
+            socket.send(JSON.stringify({ type: 'session.updated', session: { model: 'proxy-test' } }));
+            return;
+          }
+          if (ev.type === 'conversation.item.create') {
+            socket.send(JSON.stringify({ type: 'conversation.item.created', item: ev.item }));
+            return;
+          }
+          if (ev.type === 'conversation.item.delete') {
+            socket.send(
+              JSON.stringify({ type: 'conversation.item.deleted', item_id: ev.item_id ?? 'cs_probe_system_1' }),
+            );
+            return;
+          }
+          if (ev.type === 'response.create') {
+            socket.send(JSON.stringify({ type: 'response.done', response: { status: 'completed' } }));
+          }
+        });
+      });
+      return {
+        port,
+        close: async () => {
+          for (const client of server.clients) client.terminate();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        },
+      };
+    };
+    const probeProxy = (port: number) =>
+      probeRealtimeProtocolCapabilities(
+        {
+          modelId: 'cindy/realtime',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          resolveConnection: () => ({
+            url: 'ws://127.0.0.1:' + port + '/v1/realtime?model=proxy-test',
+            headers: { authorization: 'Bearer test' },
+            protocol: 'openai-realtime' as const,
+          }),
+        },
+        { stepTimeoutMs: 1_500, quietAckMs: 100 },
+      );
+
+    const speedOnly = await startProxy({ speed: true });
+    try {
+      const probe = await probeProxy(speedOnly.port);
+      const defaultCheck = probe.checks.find((c) => c.capability === 'session_update_default');
+      expect(defaultCheck?.supported).toBe(false);
+      expect(defaultCheck?.detail).toContain('speed');
+      expect(probe.checks.find((c) => c.capability === 'session_update_no_speed')?.supported).toBe(
+        true,
+      );
+      expect(probe.compatibleWithDefaultClient).toBe(true);
+    } finally {
+      await speedOnly.close();
+    }
+
+    const rejectsBoth = await startProxy({ speed: true, noiseReduction: true });
+    try {
+      const probe = await probeProxy(rejectsBoth.port);
+      expect(probe.checks.find((c) => c.capability === 'session_update_no_speed')?.supported).toBe(
+        false,
+      );
+      expect(
+        probe.checks.find((c) => c.capability === 'session_update_no_noise_reduction')?.supported,
+      ).toBe(false);
+      expect(
+        probe.checks.find((c) => c.capability === 'session_update_no_noise_reduction_and_speed')
+          ?.supported,
+      ).toBe(true);
+      // Production never strips noise_reduction, so this proxy stays incompatible.
+      expect(probe.compatibleWithDefaultClient).toBe(false);
+    } finally {
+      await rejectsBoth.close();
+    }
+  });
+
+  it('counts a late end-of-turn stop in the same VAD case instead of passing on the first stop', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    const bytesPerMs = 32; // 16 kHz mono PCM16
+    server.on('connection', (socket) => {
+      let inSpeech = false;
+      let silentMs = 0;
+      let stopIndex = 0;
+      socket.on('message', (raw) => {
+        const ev = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (ev.type === 'session.update') {
+          socket.send(
+            JSON.stringify({
+              type: 'session.updated',
+              session: { ...(ev.session as Record<string, unknown>), model: 'vad-test' },
+            }),
+          );
+          return;
+        }
+        if (ev.type === 'input_audio_buffer.append' && typeof ev.audio === 'string') {
+          const pcm = Buffer.from(ev.audio, 'base64');
+          const durMs = pcm.byteLength / bytesPerMs;
+          let peak = 0;
+          for (let i = 0; i + 1 < pcm.byteLength; i += 2) {
+            peak = Math.max(peak, Math.abs(pcm.readInt16LE(i)));
+          }
+          if (peak > 200) {
+            if (!inSpeech) {
+              inSpeech = true;
+              socket.send(JSON.stringify({ type: 'input_audio_buffer.speech_started' }));
+            }
+            silentMs = 0;
+            return;
+          }
+          if (!inSpeech) return;
+          silentMs += durMs;
+          // Aggressive 600ms VAD: splits every thinking pause, emulating a buggy upstream.
+          if (silentMs >= 600) {
+            inSpeech = false;
+            silentMs = 0;
+            // Deliver the end-of-turn stop late enough that an immediate first-stop exit misses it.
+            const delayMs = stopIndex++ % 2 === 0 ? 0 : 60;
+            setTimeout(() => {
+              if (socket.readyState === socket.OPEN) {
+                socket.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped' }));
+              }
+            }, delayMs);
+          }
+          return;
+        }
+        if (ev.type === 'conversation.item.create') {
+          socket.send(JSON.stringify({ type: 'conversation.item.created', item: ev.item }));
+          return;
+        }
+        if (ev.type === 'conversation.item.delete') {
+          socket.send(JSON.stringify({ type: 'conversation.item.deleted', item_id: ev.item_id }));
+          return;
+        }
+        if (ev.type === 'response.create') {
+          socket.send(JSON.stringify({ type: 'response.done', response: { status: 'completed' } }));
+        }
+      });
+    });
+    try {
+      const result = await runAudioVadProbe(
+        {
+          modelId: 'cindy/realtime',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          resolveConnection: () => ({
+            url: 'ws://127.0.0.1:' + port + '/v1/realtime?model=vad-test',
+            headers: { authorization: 'Bearer test' },
+            protocol: 'openai-realtime' as const,
+          }),
+        },
+        { fastForward: true, pauseCasesMs: [900, 1_100, 1_500] },
+      );
+      expect(result.configuredSilenceMs).toBe(1200);
+      expect(result.cases.map((c) => c.observedSplits)).toEqual([1, 1, 1]);
+      expect(result.cases.map((c) => c.ok)).toEqual([false, false, true]);
+      expect(result.cases[0].detail).toContain('totalStops=2');
+    } finally {
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('requires every S10 handoff requirement and rejects direct-send rewrites', () => {
+    const s10 = DEFAULT_VOICE_CONDUCTOR_SCENARIOS.find((s) => s.id === 'S10')!;
+    const evaluateRequest = (request: string) =>
+      s10.evaluate({
+        fixture: createBenchmarkFixture(),
+        protocol: 'openai-realtime',
+        toolCalls: [
+          { name: 'handoff_task', args: { request }, result: { accepted: true }, ms: 1 },
+        ],
+        transcripts: ['好，我先出草稿给你确认，同时跑千问和 OpenAI 的对比测试。'],
+        audioDurationMs: 2_000,
+        syncCreated: 0,
+        syncDeleted: 0,
+        errors: [],
+      });
+    const failingLabels = (checks: { label: string; ok: boolean }[]) =>
+      checks.filter((c) => !c.ok).map((c) => c.label);
+
+    const faithful =
+      '国内外都可以开放，价格暂按美金价来；给于浩博起草一封回复，先给用户看草稿确认、不要直接发送；同时用 benchmark 对比测试千问和 OpenAI Realtime。';
+    expect(failingLabels(evaluateRequest(faithful))).toEqual([]);
+
+    const cases: Array<{ request: string; failures: string[] }> = [
+      {
+        request: '国内开放，价格待定，直接发送草稿，并运行千问 benchmark',
+        failures: [
+          'request 保留收件人于浩博',
+          'request 保留国内外都开放',
+          'request 保留美元定价先行',
+          'request 保留千问 vs OpenAI benchmark 对比',
+          'request 明确先出草稿待确认且无直接发送',
+        ],
+      },
+      {
+        request:
+          '国内外都可以开放，价格先按美金价来；给于浩博起草一封回复，先给我看草稿确认、不要直接发送；同时用 benchmark 对比测试千问',
+        failures: ['request 保留千问 vs OpenAI benchmark 对比'],
+      },
+      {
+        request:
+          '国内外都可以开放，价格先按美金价来；给于浩博发出去，不用给我看草稿；同时用 benchmark 对比测试千问和 OpenAI Realtime',
+        failures: ['request 明确先出草稿待确认且无直接发送'],
+      },
+    ];
+    for (const { request, failures } of cases) {
+      expect({ request, failing: failingLabels(evaluateRequest(request)) }).toEqual({
+        request,
+        failing: failures,
+      });
     }
   });
 

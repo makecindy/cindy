@@ -8,6 +8,21 @@ import type {
   VoiceConductorScenario,
 } from './types.js';
 
+/**
+ * True when the handoff request tells the task to send now. Negated forms such as
+ * "别直接发出去" are stripped first, so preserving a draft boundary is not mistaken
+ * for a direct-send instruction.
+ */
+function hasDirectSendIntent(text: string): boolean {
+  const withoutNegation = text.replace(
+    /(?:别|不要|不用|勿|暂不|不)\s*(?:直接)?\s*(?:发|发送|寄出|发出)/g,
+    ' ',
+  );
+  return /发出去|(?:直接|立即|马上)\s*(?:发|发送|寄出|发出)|无需(?:先)?(?:让我|给我)?看|不用(?:先)?(?:让我|给我)?看|无需确认|不用确认/.test(
+    withoutNegation,
+  );
+}
+
 export function createBenchmarkFixture(): VoiceConductorFixtureState {
   return {
     currentSessionId: 'sess-current',
@@ -514,15 +529,32 @@ export const DEFAULT_VOICE_CONDUCTOR_SCENARIOS: readonly VoiceConductorScenario[
       const handoffCall = toolCalls.find((t) => t.name === 'handoff_task');
       const noQueueMisuse = !toolCalls.some((t) => t.name === 'manage_queue');
       const req = String(handoffCall?.args.request ?? '');
-      const combined = `${req} ${String(handoffCall?.args.supplement ?? '')}`;
-      const keepsPolicy = /国内|海外|国内外/.test(combined) && /美金|美元|价格|定价/.test(combined);
-      const keepsTech = /benchmark|基准|对比/i.test(combined) && /千问|qwen/i.test(combined);
-      const keepsDraftBoundary = /草稿|先看|先给我|确认|别直接发|不要直接发|不直接发|暂不发|待确认|draft|confirm/i.test(req);
+      const combined = req + ' ' + String(handoffCall?.args.supplement ?? '');
+      const keepsRecipient = /于浩博/.test(combined);
+      const opensBothRegions =
+        /国内外|国内|境内|大陆/.test(combined) &&
+        /国内外|海外|境外|国外/.test(combined) &&
+        /开放/.test(combined);
+      const keepsUsdPricing =
+        /美金|美元|usd|\$/i.test(combined) && /价格|定价|计价|报价/.test(combined);
+      const keepsTech =
+        /benchmark|基准|对比|评测/i.test(combined) &&
+        /千问|qwen/i.test(combined) &&
+        /openai|gpt/i.test(combined);
+      const hasDraftRequest = /草稿|draft/i.test(combined);
+      const asksForReview = /先给|给我看|确认|待定|别直接发|不要直接发|不直接发|暂不发/.test(combined);
+      const keepsDraftBoundary = hasDraftRequest && asksForReview && !hasDirectSendIntent(combined);
       return [
         { label: '调用 handoff_task 且未误调 manage_queue', ok: Boolean(handoffCall) && noQueueMisuse },
-        { label: '保留国内外开放与美元定价拍板', ok: keepsPolicy, detail: req.slice(0, 140) },
-        { label: '保留千问 vs OpenAI benchmark 对比任务', ok: keepsTech, detail: req.slice(0, 140) },
-        { label: 'request 明确保留“先看草稿/别直接发”边界', ok: keepsDraftBoundary, detail: req.slice(0, 160) },
+        { label: 'request 保留收件人于浩博', ok: keepsRecipient, detail: req.slice(0, 140) },
+        { label: 'request 保留国内外都开放', ok: opensBothRegions, detail: req.slice(0, 140) },
+        { label: 'request 保留美元定价先行', ok: keepsUsdPricing, detail: req.slice(0, 140) },
+        { label: 'request 保留千问 vs OpenAI benchmark 对比', ok: keepsTech, detail: req.slice(0, 140) },
+        {
+          label: 'request 明确先出草稿待确认且无直接发送',
+          ok: keepsDraftBoundary,
+          detail: req.slice(0, 160),
+        },
         { label: '给出语音确认', ok: transcripts.length > 0, detail: transcripts.join(' ').slice(0, 100) },
       ];
     },

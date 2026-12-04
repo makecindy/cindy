@@ -122,6 +122,7 @@ export type VoiceConductorProtocolCapability =
   | 'session_update_default'
   | 'session_update_no_noise_reduction'
   | 'session_update_no_speed'
+  | 'session_update_no_noise_reduction_and_speed'
   | 'system_message_item'
   | 'item_delete'
   | 'opening_greeting';
