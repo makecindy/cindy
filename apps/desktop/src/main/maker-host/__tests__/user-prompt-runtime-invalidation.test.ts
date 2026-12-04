@@ -207,4 +207,21 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     await runPromise;
     await during;
   });
+
+  it('清扫落定后再快照失败集合：晚到的冷清扫失败不被漏报（评审 Greptile P2）', async () => {
+    // 冷清扫卡在标记清单读取上：主路径（无活运行时）先跑完，旧实现在此
+    // 时刻已复制 markerFailures 快照；随后释放清扫让其写入失败 —— 失败仍须
+    // 进 failedSessionIds，否则该会话被误退役、下次原生 resume 静默沿用旧指令。
+    let releaseMarkerList!: (ids: string[]) => void;
+    const markerListGate = new Promise<string[]>((resolve) => {
+      releaseMarkerList = resolve;
+    });
+    listCodexMarker.mockImplementationOnce(() => markerListGate);
+    writeCodexMarker.mockRejectedValueOnce(new Error('late marker write failed'));
+    const runPromise = invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseMarkerList(['cold-1']);
+    const result = await runPromise;
+    expect(result.failedSessionIds).toEqual(['cold-1']);
+  });
 });

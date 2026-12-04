@@ -158,11 +158,13 @@ export async function invalidateLocalUserPromptRuntimes(
       });
     }),
   );
+  // 失败集合必须在清扫落定后再快照：冷清扫未结束就复制 markerFailures，
+  // 晚到失败的冷会话不会进 failedSessionIds，退役会被误放行。
+  await markerSweep;
   const failures = new Set(markerFailures);
   outcomes.forEach((outcome, index) => {
     if (outcome.status === 'rejected') failures.add(requestedSessionIds[index]!);
   });
-  await markerSweep;
   return {
     requestedSessionIds,
     deferredSessionIds: outcomes.flatMap((outcome, index) =>
