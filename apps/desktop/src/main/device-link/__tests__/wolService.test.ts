@@ -6113,4 +6113,339 @@ describe('WolService & WolRegistryStore', () => {
     ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
     expect(sent3).toHaveLength(0);
   });
+
+  // Regression (PR #15380): three cross-handle timing boundaries:
+  // 1) First-time single RPC from empty disk MUST NOT recreate a deleted record or overwrite a
+  //    re-registered NIC after Handle B wrote & pruned that sole scope, while an independent scope's
+  //    first-time sync still succeeds.
+  // 2) Partial-directory RPC with known originating scope (`finalPersistScope === undefined`) MUST
+  //    still verify that scope's prune version so Handle B's prune protects independent NIC data.
+  // 3) Pending `attach_scope` waiting across the 64-entry prune-history cap MUST NOT be silently
+  //    dropped when unrelated scopes overflow: it lands as `unverified` (suspended until same-scope
+  //    re-confirmation, never silently lost when anchor exits, never wakes prematurely).
+  // Coverage gap: prior prune tokens lived only on live records (vanishing on last-scope delete),
+  // `upsertDeviceProfile` skipped prune checks when `directoryScope` was undefined, and `attach_scope`
+  // dropped pending mounts on overflow-token mismatch instead of marking them unverified.
+  // Minimal failing input: (1) empty disk -> A single `'official'` RPC -> B upsert+prune `'official'`
+  // (plus optional B re-register) -> A reply arrives; (2) partial `'official'` RPC -> B prunes
+  // `'official'` & updates NIC via `'relay:other'` -> A partial reply arrives; (3) 64 historical
+  // prunes -> A queues brand-new `attach_scope('relay:survivor')` under `renameSync EIO` -> B prunes
+  // 65th unrelated scope triggering overflow -> A flushes -> anchor pruned -> same-scope re-sync.
+  // Tier: unit.
+  it('retains deleted-scope prune tokens across deletion, checks partial-directory checkScope, and marks overflow-ambiguous attach_scope unverified for re-confirmation', async () => {
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makePeer = (deviceId: string, online: boolean): WolAccountDevice => ({
+      deviceId,
+      online,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // --- Part 1: Empty disk single RPC -> Handle B creates & deletes sole `'official'` scope ---
+    // (a) B leaves deleted (A must NOT recreate); (b) B re-registers new NIC (A must NOT overwrite);
+    // (c) Independent `'relay:other'` first-time RPC from empty disk MUST still succeed.
+    for (const mode of ['deleted', 'reregistered'] as const) {
+      const dir1 = fs.mkdtempSync(path.join(tempDir, `r38-p1-${mode}-`));
+      const targetId = `peer-r38-first-${mode}`;
+      const handleB1 = createWolRegistryStore({ getUserDataDir: () => dir1 });
+      let resolveOfficial!: (reply: unknown) => void;
+      let resolveRelay!: (reply: unknown) => void;
+      let rpcCall = 0;
+      let targetOnline = true;
+      const sent1: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+      const serviceA1 = createWolService({
+        getUserDataDir: () => dir1,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'proxy-mac',
+        listAccountDevices: async () => [selfRow, makePeer(targetId, targetOnline)],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: async () =>
+          await new Promise((resolve) => {
+            rpcCall += 1;
+            if (rpcCall === 1) resolveOfficial = resolve;
+            else resolveRelay = resolve;
+          }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        }),
+        sendUdpPacket: async (packet, broadcastAddress, port) => {
+          sent1.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+        },
+      });
+
+      // Handle A starts first-time `'official'` RPC from empty disk (and in `'deleted'` mode also
+      // starts an independent `'relay:other'` first-time RPC for a second device `peer-r38-indep`
+      // — even better, test the SAME device ID for `'relay:other'` after `'official'` is rejected!).
+      const officialRpc = serviceA1.syncOnlinePeers({
+        authoritative: true,
+        directoryScope: 'official',
+        devices: [selfRow, makePeer(targetId, true)],
+      });
+      await Promise.resolve();
+      const relayRpc =
+        mode === 'deleted'
+          ? serviceA1.syncOnlinePeers({
+            authoritative: true,
+            directoryScope: 'relay:other',
+            devices: [selfRow, makePeer(targetId, true)],
+          })
+          : null;
+      await Promise.resolve();
+
+      // Handle B writes `targetId` under `'official'`, then prunes its sole `'official'` scope (deleting record).
+      expect(
+        handleB1.upsertDevice(
+          'global:user-1',
+          targetId,
+          [{ mac: 'A4:83:E7:55:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          undefined,
+          { directoryScope: 'official' },
+        ),
+      ).toBe(true);
+      expect(handleB1.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official')).toEqual({
+        removedIds: [targetId],
+        prunedScopeIds: [targetId],
+        persisted: true,
+      });
+      expect(handleB1.getDevice('global:user-1', targetId)).toBeNull();
+
+      if (mode === 'reregistered') {
+        expect(
+          handleB1.upsertDevice(
+            'global:user-1',
+            targetId,
+            [{ mac: 'A4:83:E7:55:00:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            undefined,
+            { directoryScope: 'official' },
+          ),
+        ).toBe(true);
+      }
+
+      // Handle A's stale `'official'` first-time reply arrives -> MUST be rejected!
+      resolveOfficial({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:55:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+      await officialRpc;
+
+      const reader1 = createWolRegistryStore({ getUserDataDir: () => dir1 });
+      if (mode === 'deleted') {
+        expect(reader1.getDevice('global:user-1', targetId)).toBeNull();
+        targetOnline = false;
+        await expect(
+          serviceA1.handleRemoteRequest(
+            { op: 'wake', targetDeviceId: targetId },
+            'phone-1',
+            { controllerPlatform: 'ios', isMobileController: true },
+          ),
+        ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+        expect(sent1).toHaveLength(0);
+
+        // Meanwhile Handle A's independent `'relay:other'` first-time RPC MUST still succeed!
+        targetOnline = true;
+        resolveRelay({
+          version: 1,
+          interfaces: [{ mac: 'A4:83:E7:55:00:88', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          remotePowerEnabled: false,
+        });
+        await relayRpc;
+        const savedIndep = reader1.getDevice('global:user-1', targetId);
+        expect(savedIndep?.directoryScopes).toEqual(['relay:other']);
+        expect(savedIndep?.interfaces[0]?.mac).toBe('A4:83:E7:55:00:88');
+      } else {
+        // Re-registered NIC `A4:83:E7:55:00:77` MUST NOT be overwritten by stale `A4:83:E7:55:00:99`.
+        const saved = reader1.getDevice('global:user-1', targetId);
+        expect(saved?.interfaces[0]?.mac).toBe('A4:83:E7:55:00:77');
+        expect(saved?.directoryScopes).toEqual(['official']);
+      }
+    }
+
+    // --- Part 2: Partial-directory RPC with known originating scope (`finalPersistScope === undefined`) ---
+    // Handle B prunes `'official'` & updates NIC under `'relay:other'` -> Handle A's stale partial
+    // `'official'` reply MUST NOT overwrite `'relay:other'`'s NIC!
+    const dir2 = fs.mkdtempSync(path.join(tempDir, 'r38-p2-partial-'));
+    const target2 = 'peer-r38-partial';
+    const handleB2 = createWolRegistryStore({ getUserDataDir: () => dir2 });
+    expect(
+      handleB2.upsertDevice(
+        'global:user-1',
+        target2,
+        [{ mac: 'A4:83:E7:56:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(handleB2.attachDirectoryScope('global:user-1', target2, 'relay:other')).toBe(true);
+
+    let resolvePartial!: (reply: unknown) => void;
+    const serviceA2 = createWolService({
+      getUserDataDir: () => dir2,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makePeer(target2, true)],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () =>
+        await new Promise((resolve) => {
+          resolvePartial = resolve;
+        }),
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async () => {},
+    });
+
+    const partialRpc = serviceA2.syncOnlinePeers({
+      authoritative: false,
+      pruneAuthoritative: false,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer(target2, true)],
+    });
+    await Promise.resolve();
+
+    // Handle B prunes `'official'` (record kept alive by `'relay:other'`) and updates NIC to `:02`.
+    expect(handleB2.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official')).toEqual({
+      removedIds: [],
+      prunedScopeIds: [target2],
+      persisted: true,
+    });
+    expect(
+      handleB2.upsertDevice(
+        'global:user-1',
+        target2,
+        [{ mac: 'A4:83:E7:56:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'relay:other' },
+      ),
+    ).toBe(true);
+
+    // Handle A's stale partial `'official'` reply arrives with `:99` -> MUST be rejected!
+    resolvePartial({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:56:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await partialRpc;
+
+    const reader2 = createWolRegistryStore({ getUserDataDir: () => dir2 });
+    const afterPartial = reader2.getDevice('global:user-1', target2);
+    expect(afterPartial?.directoryScopes).toEqual(['relay:other']);
+    expect(afterPartial?.interfaces[0]?.mac).toBe('A4:83:E7:56:00:02');
+
+    // --- Part 3: Pending `attach_scope('relay:survivor')` crosses 64-entry prune-history cap ---
+    const dir3 = fs.mkdtempSync(path.join(tempDir, 'r38-p3-overflow-'));
+    const target3 = 'peer-r38-overflow';
+    const handleB3 = createWolRegistryStore({ getUserDataDir: () => dir3 });
+    expect(
+      handleB3.upsertDevice(
+        'global:user-1',
+        target3,
+        [{ mac: 'A4:83:E7:57:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'relay:anchor' },
+      ),
+    ).toBe(true);
+    // Fill `scopePruneTokens` to exact 64-entry cap (overflow token still empty).
+    for (let i = 1; i <= 64; i += 1) {
+      const s = `relay:hist-${String(i).padStart(2, '0')}`;
+      expect(handleB3.attachDirectoryScope('global:user-1', target3, s)).toBe(true);
+      expect(handleB3.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), s).persisted).toBe(true);
+    }
+
+    let failRename3 = true;
+    let target3Online = false;
+    const sent3: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const registryA3 = createWolRegistryStore({
+      getUserDataDir: () => dir3,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRename3) throw Object.assign(new Error('handle A3 renameSync EIO'), { code: 'EIO' });
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const serviceA3 = createWolService({
+      getUserDataDir: () => dir3,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makePeer(target3, target3Online)],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => ({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:57:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      }),
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        sent3.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: registryA3,
+    });
+
+    // Handle A3 queues brand-new `attach_scope('relay:survivor')` under `renameSync EIO` while at 64 entries.
+    expect(
+      registryA3.upsertDeviceProfile(
+        'global:user-1',
+        target3,
+        [{ mac: 'A4:83:E7:57:00:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'relay:survivor', preserveExistingInterfaces: true },
+      ),
+    ).toMatchObject({ outcome: 'preserved', persisted: false });
+
+    // Handle B3 prunes a 65th unrelated scope, crossing the 64-entry cap and changing `scopePruneOverflowToken`.
+    expect(handleB3.attachDirectoryScope('global:user-1', target3, 'relay:hist-65')).toBe(true);
+    expect(handleB3.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:hist-65').persisted).toBe(true);
+
+    // Handle A3 recovers & flushes: `'relay:survivor'` MUST NOT be silently dropped; it lands as `unverified`.
+    failRename3 = false;
+    expect(registryA3.flushPendingChanges()).toEqual({ persisted: true });
+    const reader3 = createWolRegistryStore({ getUserDataDir: () => dir3 });
+    expect(reader3.getDevice('global:user-1', target3)?.directoryScopes).toEqual(['relay:anchor', 'relay:survivor']);
+    expect(reader3.getDevice('global:user-1', target3)?.unverifiedDirectoryScopes).toEqual(['relay:survivor']);
+
+    // Even after `'relay:anchor'` exits, record is preserved (NOT deleted) yet wake stays blocked until re-confirmed.
+    expect(handleB3.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:anchor')).toEqual({
+      removedIds: [],
+      prunedScopeIds: [target3],
+      persisted: true,
+    });
+    expect(reader3.getDevice('global:user-1', target3)?.directoryScopes).toEqual(['relay:survivor']);
+    expect(reader3.getDevice('global:user-1', target3)?.unverifiedDirectoryScopes).toEqual(['relay:survivor']);
+    await expect(
+      serviceA3.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: target3 },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(sent3).toHaveLength(0);
+
+    // Fresh `'relay:survivor'` sync (without `force: true`) re-confirms & restores wakeability!
+    await serviceA3.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'relay:survivor',
+      devices: [selfRow, makePeer(target3, true)],
+    });
+    expect(reader3.getDevice('global:user-1', target3)?.unverifiedDirectoryScopes).toBeUndefined();
+    const wakeRes3 = await serviceA3.handleRemoteRequest(
+      { op: 'wake', targetDeviceId: target3 },
+      'phone-1',
+      { controllerPlatform: 'ios', isMobileController: true },
+    );
+    expect(wakeRes3).toMatchObject({ packetsSent: 1, alreadyOnline: false });
+    expect(sent3).toHaveLength(1);
+    expect(sent3[0]!.packet).toHaveLength(102);
+  });
 });

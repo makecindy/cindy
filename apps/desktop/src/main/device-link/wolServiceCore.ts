@@ -1138,7 +1138,11 @@ export function createWolService(ports: WolServicePorts) {
       if (isMobilePlatform(d.platform)) return false;
       if (!options.force && hasActiveSyncInBucket(d.deviceId, syncBucket)) return false;
       const last = peerSyncedAtByScope.get(scopedPeerKey(syncBucket, d.deviceId)) ?? 0;
-      return options.force === true || currentTs - last >= PEER_PROFILE_SYNC_COOLDOWN_MS;
+      const needsReverification = Boolean(
+        persistScope
+        && registry.getDevice(accountScope, d.deviceId)?.unverifiedDirectoryScopes?.includes(persistScope),
+      );
+      return options.force === true || needsReverification || currentTs - last >= PEER_PROFILE_SYNC_COOLDOWN_MS;
     });
     if (onlinePeers.length === 0) return;
 
