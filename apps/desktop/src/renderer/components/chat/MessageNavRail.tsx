@@ -41,6 +41,7 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -215,6 +216,7 @@ export function MessageNavRail({
   sessionId,
 }: MessageNavRailProps) {
   const { t } = useTranslation();
+  const previewDescriptionPrefix = useId();
 
   const mixed = useMemo(() => entries.some(e => e.isOwn) && entries.some(e => !e.isOwn), [entries]);
   const [onlyOwn, setOnlyOwn] = useState(false);
@@ -949,6 +951,10 @@ export function MessageNavRail({
               : interactionDistance !== null ? NAV_RAIL_TICK_OPACITY
               : isActive ? 0.9 : NAV_RAIL_TICK_OPACITY;
             const markerProgress = planNavRailTickProgress(interactionDistance);
+            // 过滤时共用视觉浮层不再由当前按钮触发。每根本人刻度的回答
+            // 摘要仍独立关联，避免鼠标移动或浮层延时影响键盘读屏。
+            const descriptionId = filtered && !dimmed && entry.answerExcerpt
+              ? `${previewDescriptionPrefix}-answer-${fullIdx}` : undefined;
             const tick = (
               <button
                 type="button"
@@ -956,6 +962,7 @@ export function MessageNavRail({
                   index: plan.startIndex + i + 1,
                   preview: preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
                 })}
+                aria-describedby={descriptionId}
                 tabIndex={dimmed ? -1 : undefined}
                 aria-hidden={dimmed || undefined}
                 aria-current={isActive ? 'true' : undefined}
@@ -1014,6 +1021,7 @@ export function MessageNavRail({
                     opacity: tickOpacity,
                   }}
                 />
+                {descriptionId && <span id={descriptionId} hidden>{entry.answerExcerpt}</span>}
               </button>
             );
             return filtered ? <Fragment key={entry.id}>{tick}</Fragment> : (

@@ -206,6 +206,26 @@ describe('MessageNavRail', () => {
     expect(screen.getByRole('button', { name: 'chat.messageNavRail.onlyMine' }).getAttribute('aria-pressed')).toBe('false');
   });
 
+  // Unit / PR #15435 review：共享视觉预览不再由各个刻度的 Tooltip.Trigger 关联。
+  // 最小混合输入含两条不同回答的本人提问；原过滤测试未检查聚焦按钮的读屏描述。
+  it('过滤后本人刻度保留各自回答摘要的无障碍描述', async () => {
+    const entries = MIXED_ENTRIES.map((entry, index) => ({
+      ...entry, answerExcerpt: index === 0 ? '第一条回答' : index === 2 ? '第三条回答' : undefined,
+    }));
+    const root = buildScrollContainer(1000, []);
+    const { container } = render(<MemoryRouter><MessageNavRail entries={entries}
+      scrollRef={{ current: root }} contentMaxWidth={880} bottomOffset={200} onJump={vi.fn()} /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'chat.messageNavRail.onlyMine' }));
+    const ticks = container.querySelectorAll<HTMLButtonElement>('[data-message-nav-index]');
+    fireEvent.focus(ticks[0]);
+    expect(screen.getByRole('button', { description: '第一条回答' })).toBe(ticks[0]);
+    // 共用预览被指针移到另一条提问时，聚焦按钮仍描述自己的回答。
+    fireEvent.mouseEnter(ticks[2]);
+    expect(screen.getByRole('button', { description: '第一条回答' })).toBe(ticks[0]);
+    expect(screen.getByRole('button', { description: '第三条回答' })).toBe(ticks[2]);
+    expect(ticks[1].hasAttribute('aria-describedby')).toBe(false);
+  });
+
   // Unit / 未过滤应保留原有在屏范围语义：旧测试只覆盖稳定的锚点。
   // 重渲染时移除已测得的范围起点、保留终点；在下一次测量之前不能误亮其他刻度。
   it('未过滤时范围起点失效不提亮其余刻度', async () => {
