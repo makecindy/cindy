@@ -29,6 +29,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../index.js', () => ({
+  getRemoteLinkCloseEpoch: () => 0,
   getSelfDeviceId: () => 'dev-self',
   remoteInvoke: vi.fn(async () => ({ ok: false, error: { code: 'OFFLINE', message: 'offline' } })),
 }));

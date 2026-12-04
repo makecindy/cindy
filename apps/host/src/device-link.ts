@@ -1629,20 +1629,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     return client.getSelfDeviceId() ?? null;
   };
+  const isHostTransferAccessCurrent = () => current() && deps.canRegister();
   const hostResumableTransfer = createResumableFileTransferHost({
     captureOwner: () => ({
       ownerKey: activeOwnerScopeKey(),
       stagingRoot: ownerScopedUserDataPath('resumable-transfers'),
       receiveRoot: path.join(deps.profileDir, 'received-files'),
-      current,
+      current: isHostTransferAccessCurrent,
     }),
     validateWorkdir: createLocalAuthorizedTransferWorkdirValidator({
       getSelfDeviceId: getEffectiveSelfDeviceId,
     }),
   });
   dispatch.setResumableFileTransferRemoteHandler({
-    handle: (raw, controllerDeviceId, assertAccessCurrent) =>
-      hostResumableTransfer.handle(controllerDeviceId, raw, assertAccessCurrent),
+    handle: (raw, controllerDeviceId, assertAccessCurrent) => {
+      const assertHostAccessCurrent = () => {
+        if (!isHostTransferAccessCurrent()) {
+          throw new Error('FILE_TRANSFER_DENIED');
+        }
+        assertAccessCurrent();
+      };
+      assertHostAccessCurrent();
+      return hostResumableTransfer.handle(controllerDeviceId, raw, assertHostAccessCurrent);
+    },
     revokePeer: (controllerDeviceId) => hostResumableTransfer.revokePeer(controllerDeviceId),
   });
   dispatch.setPeerAppUpdateRemoteHandler({

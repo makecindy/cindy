@@ -30,7 +30,7 @@ import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
 } from './broadcast-tap.js';
-import { getSelfDeviceId, remoteInvoke } from './index.js';
+import { getRemoteLinkCloseEpoch, getSelfDeviceId, remoteInvoke } from './index.js';
 import { mimeOf } from './mediaMime.js';
 import {
   createResumableFileTransferHost,
@@ -83,8 +83,15 @@ function captureDesktopTransferOwner(): ResumableTransferOwnerScope {
 
 const manager = createResumableFileTransferManager({
   captureOwner: captureDesktopTransferOwner,
-  invokePeer: async (peerDeviceId, request: ResumableFileTransferRequest) => {
-    const res = await remoteInvoke(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [request]);
+  getCloseEpoch: getRemoteLinkCloseEpoch,
+  invokePeer: async (
+    peerDeviceId,
+    request: ResumableFileTransferRequest,
+    options?: { preSend?: () => void },
+  ) => {
+    const res = await remoteInvoke(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [request], {
+      preSend: options?.preSend,
+    });
     if (!res.ok) {
       const msg = res.error?.message || res.error?.code || 'FILE_TRANSFER_UNAVAILABLE';
       throw new Error(msg);

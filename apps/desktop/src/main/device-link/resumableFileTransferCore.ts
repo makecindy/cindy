@@ -788,6 +788,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
             }
             const hasSpace = await checkFreeSpace(root, pendingBytes + request.size * 2);
             if (!hasSpace) throw new Error('FILE_TRANSFER_STORAGE');
+            check();
 
             const t = now();
             const meta: StagedUploadMeta = {
@@ -926,6 +927,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           }
 
           const t = now();
+          check();
           const entry: ActiveDownloadEntry = {
             transferId,
             peer,
@@ -1009,6 +1011,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           const buf = Buffer.allocUnsafe(toRead);
           let totalRead = 0;
           while (totalRead < toRead) {
+            check();
             const { bytesRead } = await download.handle.read(
               buf,
               totalRead,
@@ -1018,6 +1021,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
             if (bytesRead === 0) break;
             totalRead += bytesRead;
           }
+          check();
           const slice = buf.subarray(0, totalRead);
           download.updatedAt = now();
           download.expiresAt = now() + ttlMs;
@@ -1149,6 +1153,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
         } finally {
           await handle.close().catch(() => {});
         }
+        check();
         await writeMetaAtomic(root, meta);
         return {
           transferId,
@@ -1323,7 +1328,18 @@ export interface ManagedTransferRecord {
 
 export interface ResumableFileTransferManagerDeps {
   captureOwner(): ResumableTransferOwnerScope;
-  invokePeer(peerDeviceId: string, request: ResumableFileTransferRequest): Promise<unknown>;
+  invokePeer(
+    peerDeviceId: string,
+    request: ResumableFileTransferRequest,
+    options?: { preSend?: () => void },
+  ): Promise<unknown>;
+  /**
+   * Optional per-peer explicit-close epoch (e.g. Desktop `getRemoteLinkCloseEpoch`).
+   * Bound per transfer run and rechecked before every send so closing a peer link during
+   * local chunk I/O never reopens it, while ordinary network drops keep the same epoch
+   * and resume automatically.
+   */
+  getCloseEpoch?(peerDeviceId: string): number;
   mimeOf?(fileName: string): string | undefined;
   now?: () => number;
 }
@@ -1432,6 +1448,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     pruneStaleOwners(true);
     const scope = deps.captureOwner();
     if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+    const initialCloseEpoch = deps.getCloseEpoch?.(params.peerDeviceId);
 
     const lstat = await fs.lstat(params.localFilePath);
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
@@ -1466,13 +1483,26 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     const run = async (
       remoteId: string | undefined,
       activeControl: ReturnType<typeof createResumableTransferControl>,
+      runCloseEpoch: number | undefined,
     ): Promise<ManagedTransferRecord> => {
-      if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+      const assertRunLinkCurrent = () => {
+        if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+        if (
+          runCloseEpoch !== undefined &&
+          deps.getCloseEpoch &&
+          deps.getCloseEpoch(params.peerDeviceId) !== runCloseEpoch
+        ) {
+          throw new Error('FILE_TRANSFER_CANCELLED');
+        }
+      };
+      assertRunLinkCurrent();
       const handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
       try {
-        const invoke: ResumableInvoke = <T = unknown>(req: ResumableFileTransferRequest) => {
-          if (!scope.current()) return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
-          return deps.invokePeer(params.peerDeviceId, req) as Promise<T>;
+        const invoke: ResumableInvoke = async <T = unknown>(req: ResumableFileTransferRequest) => {
+          assertRunLinkCurrent();
+          return (await deps.invokePeer(params.peerDeviceId, req, {
+            preSend: assertRunLinkCurrent,
+          })) as T;
         };
         const result = await runResumableUpload({
           fileName,
@@ -1487,7 +1517,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           control: activeControl,
           invoke,
           readChunk: async (offset, length) => {
-            if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+            assertRunLinkCurrent();
             const buf = Buffer.allocUnsafe(length);
             let totalRead = 0;
             while (totalRead < length) {
@@ -1500,6 +1530,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
               if (bytesRead === 0) break;
               totalRead += bytesRead;
             }
+            assertRunLinkCurrent();
             const slice = buf.subarray(0, totalRead);
             return {
               data: slice.toString('base64'),
@@ -1562,19 +1593,20 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
         return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
       }
       const nextControl = createResumableTransferControl();
+      const nextCloseEpoch = deps.getCloseEpoch?.(params.peerDeviceId);
       item.control = nextControl;
       item.record.state = 'active';
       item.record.errorCode = undefined;
       item.record.errorMessage = undefined;
       item.record.updatedAt = now();
       emit();
-      const nextPromise = run(item.record.remoteTransferId, nextControl);
+      const nextPromise = run(item.record.remoteTransferId, nextControl, nextCloseEpoch);
       item.promise = nextPromise;
       return nextPromise;
     };
     transfers.set(id, item);
     emit();
-    const promise = run(params.existingTransferId, control);
+    const promise = run(params.existingTransferId, control, initialCloseEpoch);
     item.promise = promise;
     return promise;
   }
@@ -1590,6 +1622,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     pruneStaleOwners(true);
     const scope = deps.captureOwner();
     if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+    const initialCloseEpoch = deps.getCloseEpoch?.(params.peerDeviceId);
     const destDir = await resolveSafeDestinationDir(
       params.localDestDir ?? scope.receiveRoot,
       undefined,
@@ -1641,8 +1674,19 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     const run = async (
       remoteId: string | undefined,
       activeControl: ReturnType<typeof createResumableTransferControl>,
+      runCloseEpoch: number | undefined,
     ): Promise<ManagedTransferRecord> => {
-      if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+      const assertRunLinkCurrent = () => {
+        if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+        if (
+          runCloseEpoch !== undefined &&
+          deps.getCloseEpoch &&
+          deps.getCloseEpoch(params.peerDeviceId) !== runCloseEpoch
+        ) {
+          throw new Error('FILE_TRANSFER_CANCELLED');
+        }
+      };
+      assertRunLinkCurrent();
       const existingStat = await fs.lstat(localPartPath).catch(() => null);
       let initialOffset = 0;
       if (existingStat && !existingStat.isSymbolicLink() && existingStat.isFile()) {
@@ -1650,9 +1694,11 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
       } else {
         await fs.writeFile(localPartPath, '', { flag: 'wx', mode: 0o600 });
       }
-      const invoke: ResumableInvoke = <T = unknown>(req: ResumableFileTransferRequest) => {
-        if (!scope.current()) return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
-        return deps.invokePeer(params.peerDeviceId, req) as Promise<T>;
+      const invoke: ResumableInvoke = async <T = unknown>(req: ResumableFileTransferRequest) => {
+        assertRunLinkCurrent();
+        return (await deps.invokePeer(params.peerDeviceId, req, {
+          preSend: assertRunLinkCurrent,
+        })) as T;
       };
       try {
         const result = await runResumableDownload({
@@ -1664,7 +1710,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           control: activeControl,
           invoke,
           writeChunk: async (offset, dataBase64, chunkSha256, meta) => {
-            if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+            assertRunLinkCurrent();
             if (!item.record.fileName) {
               item.record.fileName = meta.fileName;
               item.record.size = meta.size;
@@ -1689,6 +1735,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
             } finally {
               await handle.close().catch(() => {});
             }
+            assertRunLinkCurrent();
           },
           commitDownload: async (meta) => {
             if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
@@ -1748,18 +1795,19 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
         return Promise.reject(new Error('FILE_TRANSFER_DENIED'));
       }
       const nextControl = createResumableTransferControl();
+      const nextCloseEpoch = deps.getCloseEpoch?.(params.peerDeviceId);
       item.control = nextControl;
       item.record.state = 'active';
       item.record.errorCode = undefined;
       item.record.errorMessage = undefined;
       item.record.updatedAt = now();
       emit();
-      const nextPromise = run(item.record.remoteTransferId, nextControl);
+      const nextPromise = run(item.record.remoteTransferId, nextControl, nextCloseEpoch);
       item.promise = nextPromise;
       return nextPromise;
     };
 
-    const promise = run(undefined, control);
+    const promise = run(undefined, control, initialCloseEpoch);
     item.promise = promise;
     return promise;
   }

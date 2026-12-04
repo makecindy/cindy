@@ -5395,3 +5395,219 @@ test('host resumable file transfer authorizes local device workdirs bidirectiona
     /FILE_TRANSFER_DENIED|REMOTE_DISABLED|unauthorized|not authorized/i,
   );
 });
+
+/*
+ * Test value (engineering-conventions §3.2)
+ * - Basis: PR #15382 review — when Host loses registration eligibility (`canRegister()` flips false while
+ *   the daemon edge is still online), Host's resumable file transfer handler must reject device-ID-independent
+ *   paths too: default inbox, `local:` workdirs, and in-flight existing uploads/downloads (`chunk`, `resume`, `finalize`).
+ * - Production entry: createHostDeviceLink + setDaemonEdgeStatus + setDelegatedToDaemon + dispatchDaemonBusinessInvoke.
+ * - Coverage gap: previous regression only tested `device:<selfId>:<dir>` init rejection when `canRegister()` became false,
+ *   leaving inbox, `local:` workdirs, and existing transfer follow-up actions uncovered.
+ * - Minimal failing input: flipping `canRegister()` to false while daemon remains online previously allowed inbox init,
+ *   `local:` workdir init, and existing upload/download `chunk`/`resume`/`finalize` to proceed.
+ * - Tier: integration (real createHostDeviceLink, in-memory SQLite DB, temp profile/workdir, no external network).
+ */
+test('host resumable file transfer rejects inbox, local: workdir, and existing transfers immediately when canRegister() becomes false while daemon stays online', async t => {
+  const prevDb = getCurrentDbClientSnapshot();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-canregister-transfer-'));
+  const profile = path.join(root, 'profile');
+  const localWorkdir = path.join(root, 'local-project');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(localWorkdir, { recursive: true });
+
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'canregister-transfer-owner' });
+
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      working_dir TEXT,
+      project_dir TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      extra_dirs TEXT,
+      writable_dirs TEXT
+    );
+    CREATE TABLE orca_workers (
+      session_id TEXT PRIMARY KEY,
+      execution_device_id TEXT
+    );
+  `);
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'canregister-transfer-owner');
+
+  const projectDirsPath = ownerScopedUserDataPath('project-directories.json');
+  fs.mkdirSync(path.dirname(projectDirsPath), { recursive: true });
+  fs.writeFileSync(
+    projectDirsPath,
+    JSON.stringify({
+      directories: {
+        [`local:${localWorkdir}`]: [],
+      },
+    }),
+    'utf8',
+  );
+
+  const seedPayload = Buffer.from('0123456789abcdef'.repeat(4), 'utf8');
+  const seedSha = createHash('sha256').update(seedPayload).digest('hex');
+  fs.writeFileSync(path.join(localWorkdir, 'seed.txt'), seedPayload);
+
+  let canRegisterFlag = true;
+  const host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => 'ws://127.0.0.1:1',
+    getToken: async () => 'synthetic-host',
+    canRegister: () => canRegisterFlag,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+
+  t.after(async () => {
+    await host.stop();
+    if (prevDb?.client) setCurrentDbClient(prevDb.client, prevDb.ownerKey);
+    else clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  host.setDaemonEdgeStatus({ connected: true, issue: null, selfDeviceId: 'daemon-host-dev-2' });
+  host.setDelegatedToDaemon(
+    true,
+    () => {},
+    {
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    },
+  );
+  await host.setEnabled(true);
+  host.handleDaemonInboundLinkAccepted({
+    srcDeviceId: 'controller-desktop',
+    connectionEpoch: 1,
+    linkGeneration: 1,
+    controllerName: 'Desktop',
+    capabilities: [],
+  });
+
+  const callTransfer = (req) =>
+    host.dispatchDaemonBusinessInvoke('controller-desktop', RESUMABLE_FILE_TRANSFER_CHANNEL, [req]);
+
+  // Seed an active upload into the default inbox (device-ID-independent) and an active download from `local:` workdir.
+  const partA = seedPayload.subarray(0, 32);
+  const partB = seedPayload.subarray(32);
+  const inboxUpload = await callTransfer({
+    action: 'init',
+    direction: 'upload',
+    fileName: 'inbox-partial.txt',
+    size: seedPayload.length,
+    sha256: seedSha,
+    target: { kind: 'inbox' },
+    conflictPolicy: 'rename',
+  });
+  await callTransfer({
+    action: 'chunk',
+    transferId: inboxUpload.transferId,
+    offset: 0,
+    data: partA.toString('base64'),
+    chunkSha256: createHash('sha256').update(partA).digest('hex'),
+  });
+
+  const localDownload = await callTransfer({
+    action: 'init',
+    direction: 'download',
+    source: { kind: 'workdir', workdir: localWorkdir, relPath: 'seed.txt' },
+  });
+  const firstDlChunk = await callTransfer({
+    action: 'chunk',
+    transferId: localDownload.transferId,
+    offset: 0,
+    length: 32,
+  });
+  assert.equal(Buffer.from(firstDlChunk.data, 'base64').toString('utf8'), partA.toString('utf8'));
+
+  // Host loses registration eligibility (e.g. auth refresh sets remoteIdentityReady = false) while daemon stays online.
+  canRegisterFlag = false;
+
+  // 1. Default inbox new upload must be rejected.
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'upload',
+      fileName: 'inbox-denied.txt',
+      size: seedPayload.length,
+      sha256: seedSha,
+      target: { kind: 'inbox' },
+    }),
+    /FILE_TRANSFER_DENIED/,
+  );
+
+  // 2. `local:` workdir new upload & download must be rejected.
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'upload',
+      fileName: 'local-denied.txt',
+      size: seedPayload.length,
+      sha256: seedSha,
+      target: { kind: 'workdir', workdir: localWorkdir },
+    }),
+    /FILE_TRANSFER_DENIED/,
+  );
+  await assert.rejects(
+    callTransfer({
+      action: 'init',
+      direction: 'download',
+      source: { kind: 'workdir', workdir: localWorkdir, relPath: 'seed.txt' },
+    }),
+    /FILE_TRANSFER_DENIED/,
+  );
+
+  // 3. Existing in-flight upload (chunk / resume / finalize) must be rejected.
+  await assert.rejects(
+    callTransfer({
+      action: 'chunk',
+      transferId: inboxUpload.transferId,
+      offset: 32,
+      data: partB.toString('base64'),
+      chunkSha256: createHash('sha256').update(partB).digest('hex'),
+    }),
+    /FILE_TRANSFER_DENIED/,
+  );
+  await assert.rejects(
+    callTransfer({ action: 'resume', transferId: inboxUpload.transferId }),
+    /FILE_TRANSFER_DENIED/,
+  );
+  await assert.rejects(
+    callTransfer({ action: 'finalize', transferId: inboxUpload.transferId }),
+    /FILE_TRANSFER_DENIED/,
+  );
+
+  // 4. Existing in-flight download (chunk / resume / finalize) must be rejected.
+  await assert.rejects(
+    callTransfer({
+      action: 'chunk',
+      transferId: localDownload.transferId,
+      offset: 32,
+      length: 32,
+    }),
+    /FILE_TRANSFER_DENIED/,
+  );
+  await assert.rejects(
+    callTransfer({ action: 'resume', transferId: localDownload.transferId }),
+    /FILE_TRANSFER_DENIED/,
+  );
+  await assert.rejects(
+    callTransfer({ action: 'finalize', transferId: localDownload.transferId }),
+    /FILE_TRANSFER_DENIED/,
+  );
+});

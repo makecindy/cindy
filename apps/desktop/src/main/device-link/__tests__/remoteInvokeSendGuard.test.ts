@@ -1,14 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DeviceLinkError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { DeviceLinkError, FILE_PEER_CHANNEL, RESUMABLE_FILE_TRANSFER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type ResumableFileTransferRequest } from '@cindy/device-link';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
+import { createResumableFileTransferHost, createResumableFileTransferManager } from '../resumableFileTransferCore';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -452,6 +455,244 @@ it.each(['embedded', 'daemon'] as const)(
     expect(reopen).not.toHaveBeenCalled();
   },
 );
+
+// Test value (engineering-conventions §3.2)
+// - Basis: PR #15382 review — an in-flight Desktop upload or download paused in local chunk I/O must not
+//   send further chunks, resume, or reopen the peer link after explicit closeRemoteLink, while an ordinary
+//   network drop (unchanged close epoch) must still resume automatically.
+// - Coverage gap: prior remoteInvoke tests only checked single-RPC close epochs, not multi-chunk transfer
+//   runs whose next RPC starts after local fs.read / fs.write completes post-closeRemoteLink.
+// - Minimal failing input: pausing upload handle.read or download handle.write, calling closeRemoteLink,
+//   and releasing I/O previously caused the next chunk RPC to snapshot the post-close epoch and call openRemoteLink.
+// - Tier: integration (real transfer manager + real transfer host + real production remoteInvoke/closeRemoteLink, temp files).
+it('stops in-flight Desktop upload and download after closeRemoteLink during local chunk I/O without reopening, while preserving ordinary network-drop resume', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-close-epoch-transfer-'));
+  const remoteWorkdir = path.join(root, 'remote-workdir');
+  const remoteStaging = path.join(root, 'remote-staging');
+  const remoteReceive = path.join(root, 'remote-receive');
+  const localStaging = path.join(root, 'local-staging');
+  const localReceive = path.join(root, 'local-receive');
+  const localSrcPath = path.join(root, 'upload-source.bin');
+  const remoteSrcPath = path.join(remoteWorkdir, 'download-source.bin');
+  await Promise.all([
+    fs.mkdir(remoteWorkdir, { recursive: true }),
+    fs.mkdir(remoteStaging, { recursive: true }),
+    fs.mkdir(remoteReceive, { recursive: true }),
+    fs.mkdir(localStaging, { recursive: true }),
+    fs.mkdir(localReceive, { recursive: true }),
+  ]);
+  const chunkSize = 16 * 1024;
+  // 2 chunks for upload (pause on chunk 2 read), 6 chunks for download (batch 1 = 4 chunks, pause on chunk 1 write so batch 2 would follow).
+  const uploadBytes = Buffer.alloc(chunkSize * 2, 0x61);
+  const downloadBytes = Buffer.alloc(chunkSize * 6, 0x62);
+  await fs.writeFile(localSrcPath, uploadBytes);
+  await fs.writeFile(remoteSrcPath, downloadBytes);
+
+  const remoteHost = createResumableFileTransferHost({
+    captureOwner: () => ({
+      ownerKey: 'owner',
+      stagingRoot: remoteStaging,
+      receiveRoot: remoteReceive,
+      current: () => true,
+    }),
+    validateWorkdir: async (dir) => ({ ok: true, canonicalDir: dir }),
+  });
+
+  const makeHarness = () => {
+    const epochs = new Map<string, number>();
+    let linkReady = true;
+    const sentActions: string[] = [];
+    let dropNextChunkOnce = false;
+    const reopen = vi.fn(async () => {
+      linkReady = true;
+    });
+    const clientInvoke = vi.fn(
+      async (
+        _peer: string,
+        payload: { channel: string; args: unknown[] },
+        _timeout: unknown,
+        options?: { preSend?: () => void },
+      ) => {
+        options?.preSend?.();
+        const req = payload.args[0] as ResumableFileTransferRequest;
+        sentActions.push(req.action);
+        if (dropNextChunkOnce && req.action === 'chunk') {
+          dropNextChunkOnce = false;
+          linkReady = false;
+          throw new DeviceLinkError('LINK_NOT_OPEN', 'transient network drop');
+        }
+        const result = await remoteHost.handle('desktop-controller', req);
+        return { ok: true, result };
+      },
+    );
+    const { remoteInvoke, closeRemoteLink } = loadAdapters({
+      openLinkCloseEpochs: epochs,
+      openRemoteLink: reopen,
+      client: {
+        isLinkReady: () => linkReady,
+        needsLinkRecovery: () => !linkReady,
+        invoke: clientInvoke,
+        closeLink: vi.fn(() => {
+          linkReady = false;
+        }),
+      },
+    });
+    const manager = createResumableFileTransferManager({
+      captureOwner: () => ({
+        ownerKey: 'owner',
+        stagingRoot: localStaging,
+        receiveRoot: localReceive,
+        current: () => true,
+      }),
+      getCloseEpoch: (id) => epochs.get(id) ?? 0,
+      invokePeer: async (peerDeviceId, request, options) => {
+        const res = await remoteInvoke(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [request], {
+          preSend: options?.preSend,
+        });
+        if (!res.ok) {
+          throw new Error(res.error?.message || res.error?.code || 'FILE_TRANSFER_UNAVAILABLE');
+        }
+        return res.result;
+      },
+    });
+    return {
+      manager,
+      closeRemoteLink,
+      reopen,
+      sentActions,
+      triggerTransientChunkDrop: () => {
+        dropNextChunkOnce = true;
+      },
+    };
+  };
+
+  try {
+    // 1. Upload paused in local chunk read -> closeRemoteLink -> release read -> no next chunk, resume, or reopen.
+    {
+      const h = makeHarness();
+      let enteredRead!: () => void;
+      const readPaused = new Promise<void>((r) => {
+        enteredRead = r;
+      });
+      let releaseRead!: () => void;
+      const readGate = new Promise<void>((r) => {
+        releaseRead = r;
+      });
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]) === localSrcPath) {
+          const realRead = handle.read.bind(handle);
+          handle.read = (async (buf, offset, length, position) => {
+            if (position === chunkSize) {
+              enteredRead();
+              await readGate;
+            }
+            return realRead(buf as Buffer, offset as number, length as number, position as number);
+          }) as typeof handle.read;
+        }
+        return handle;
+      });
+      try {
+        const uploadPromise = h.manager.sendFile({
+          peerDeviceId: 'host',
+          localFilePath: localSrcPath,
+          target: { kind: 'workdir', workdir: remoteWorkdir },
+          chunkSize,
+        });
+        await readPaused;
+        const actionsBeforeClose = h.sentActions.length;
+        expect(h.sentActions).toEqual(['init', 'chunk']);
+        h.closeRemoteLink('host');
+        releaseRead();
+        await expect(uploadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(h.sentActions.length).toBe(actionsBeforeClose);
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+
+    // 2. Download paused in local chunk write -> closeRemoteLink -> release write -> no next batch chunk, resume, finalize, or reopen.
+    {
+      const h = makeHarness();
+      let enteredWrite!: () => void;
+      const writePaused = new Promise<void>((r) => {
+        enteredWrite = r;
+      });
+      let releaseWrite!: () => void;
+      const writeGate = new Promise<void>((r) => {
+        releaseWrite = r;
+      });
+      let pausedOnce = false;
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]).endsWith('.part') && String(args[0]).startsWith(localStaging)) {
+          const realWrite = handle.write.bind(handle);
+          handle.write = (async (buf, offset, length, position) => {
+            if (!pausedOnce && position === 0) {
+              pausedOnce = true;
+              enteredWrite();
+              await writeGate;
+            }
+            return realWrite(buf as Buffer, offset as number, length as number, position as number);
+          }) as typeof handle.write;
+        }
+        return handle;
+      });
+      try {
+        const downloadPromise = h.manager.receiveFile({
+          peerDeviceId: 'host',
+          source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+          localDestDir: localReceive,
+          chunkSize,
+        });
+        await writePaused;
+        const actionsBeforeClose = h.sentActions.length;
+        // Batch 1 issued init + 4 pipelined chunks; batch 2 (chunks 5-6) and finalize must never be sent.
+        expect(actionsBeforeClose).toBe(5);
+        h.closeRemoteLink('host');
+        releaseWrite();
+        await expect(downloadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(h.sentActions.length).toBe(actionsBeforeClose);
+        expect(h.sentActions).not.toContain('resume');
+        expect(h.sentActions).not.toContain('finalize');
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+
+    // 3. Ordinary network drop (without closeRemoteLink) keeps the same close epoch and resumes automatically.
+    {
+      const h = makeHarness();
+      h.triggerTransientChunkDrop();
+      const uploaded = await h.manager.sendFile({
+        peerDeviceId: 'host',
+        localFilePath: localSrcPath,
+        target: { kind: 'workdir', workdir: remoteWorkdir },
+        chunkSize,
+      });
+      expect(uploaded.state).toBe('completed');
+      expect(h.reopen).toHaveBeenCalled();
+
+      h.triggerTransientChunkDrop();
+      const downloaded = await h.manager.receiveFile({
+        peerDeviceId: 'host',
+        source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+        localDestDir: localReceive,
+        chunkSize,
+      });
+      expect(downloaded.state).toBe('completed');
+      expect(downloaded.savedPath).toBeTruthy();
+      expect(await fs.readFile(downloaded.savedPath!)).toEqual(downloadBytes);
+    }
+  } finally {
+    await remoteHost.dispose();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 // The direct connection keeps this invoke and calls it later from timers (idle close),
 // where `void invoke(...).catch(() => {})` only absorbs rejections. A synchronous throw
