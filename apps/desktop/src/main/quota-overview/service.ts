@@ -226,7 +226,8 @@ export class QuotaOverviewService {
   /** Last reading of every remote account, so an offline computer keeps showing it. */
   private remoteSeen: TimedCache<Map<string, RemoteSeen>> | null = null;
   /** Device directory that read went through, kept for the panel's devices page. */
-  private deviceDirectory: TimedCache<readonly DeviceLinkDeviceView[]> | null = null;
+  /** Shown until `expiresAtMs`: the directory's own display budget, capped at the local maximum age. */
+  private deviceDirectory: (TimedCache<readonly DeviceLinkDeviceView[]> & { expiresAtMs: number }) | null = null;
   private readonly remoteInFlight = new OwnedInFlight<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }>();
   private readonly resets = new Map<string, TimedCache<MenubarResetCredits | null>>();
   private readonly pluginUsage = new Map<string, TimedCache<GhostHarnessUsage | null>>();
@@ -783,7 +784,7 @@ export class QuotaOverviewService {
       builtAtMs: Date.now(),
       ownerId: getActiveAppSession().dataOwnerId,
       devices: !gate && this.deviceDirectory?.ownerId === getActiveAppSession().dataOwnerId
-        && Date.now() - this.deviceDirectory.readAtMs <= DEVICE_DIRECTORY_MAX_AGE_MS ? this.deviceDirectory.value : null,
+        && Date.now() < this.deviceDirectory.expiresAtMs ? this.deviceDirectory.value : null,
     };
     this.lastBuild = build;
     for (const listener of [...this.listeners]) {
@@ -873,9 +874,13 @@ export class QuotaOverviewService {
         nowMs,
         listDevices: async () => {
           requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
+          const requestedAtMs = Date.now();
           const directory = await handleListDevices(deviceDirectoryDeps());
           if (getActiveAppSession().dataOwnerId === ownerId) {
-            this.deviceDirectory = { ownerId, value: directory.devices, readAtMs: Date.now() };
+            // A cached or retained directory carries what is left of its source window (0 once it has
+            // ended); re-reading it must not restart the clock. Old endpoints send no budget.
+            const budgetMs = Math.min(directory.displayBudget?.remainingMs ?? DEVICE_DIRECTORY_MAX_AGE_MS, DEVICE_DIRECTORY_MAX_AGE_MS);
+            this.deviceDirectory = { ownerId, value: directory.devices, readAtMs: Date.now(), expiresAtMs: requestedAtMs + budgetMs };
           }
           return directory;
         },

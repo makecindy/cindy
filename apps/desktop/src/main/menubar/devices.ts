@@ -39,12 +39,12 @@ export function buildMenubarDevices(input: MenubarDeviceInput): MenubarDevice[] 
     || (!isProviderSharePeer(device.deviceId) && !isSharedTaskPeer(device.deviceId)));
   if (!listed.length && !controlling.size) return [];
   const rows = listed.map((device): MenubarDevice => {
-    const kind = kindOf(device.platform, device.deviceInfo?.modelLabel);
+    const kind = kindOf(device);
     return {
       id: device.deviceId,
       name: controlling.get(device.deviceId) ?? device.name,
       kind,
-      system: kind === 'tablet' ? 'iPadOS' : device.platform === 'ios' ? 'iOS' : SYSTEMS[device.platform ?? ''] ?? '',
+      system: device.platform === 'ios' ? (kind === 'tablet' ? 'iPadOS' : 'iOS') : SYSTEMS[device.platform ?? ''] ?? '',
       // A controller is reachable by definition, whatever an older directory snapshot says.
       online: device.isSelf || device.online || controlling.has(device.deviceId),
       busy: device.busy,
@@ -82,9 +82,15 @@ function compareRows(a: MenubarDevice, b: MenubarDevice): number {
     || a.id.localeCompare(b.id);
 }
 
-function kindOf(platform: string | null, model: string | undefined): MenubarDevice['kind'] {
-  if (isMobilePlatform(platform)) return /ipad|tablet|\btab\b/i.test(model ?? '') ? 'tablet' : 'phone';
-  return /book|laptop|notebook|thinkpad|surface laptop/i.test(model ?? '') ? 'laptop' : 'computer';
+/**
+ * Phones and tablets report only their platform and the system device name ("iPad" on iOS 16+, or the
+ * owner's own name for it), never a model, so the names are the tablet signal; desktops add a model.
+ * An unrecognised mobile device stays a phone.
+ */
+function kindOf(device: DeviceLinkDeviceView): MenubarDevice['kind'] {
+  const hints = [device.deviceInfo?.modelLabel, device.selfName, device.name].filter(Boolean).join('\n');
+  if (isMobilePlatform(device.platform)) return /ipad|tablet|\btab\b/i.test(hints) ? 'tablet' : 'phone';
+  return /book|laptop|notebook|thinkpad|surface laptop/i.test(device.deviceInfo?.modelLabel ?? '') ? 'laptop' : 'computer';
 }
 
 function parseTime(value: string | null): number | null {

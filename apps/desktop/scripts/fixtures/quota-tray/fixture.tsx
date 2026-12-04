@@ -35,6 +35,7 @@ mountPage({
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;
     let unread = true;
+    let devicesListed = true;
     // crowded: nine sources at the widest panel, a balance and a used-up account on credits among
     // them (a Windows screenshot, 2026-11-22: "100" wrapped over its "%" and "¥90.20" ran into
     // the next column).
@@ -152,7 +153,7 @@ mountPage({
       }
       // The header's device button and its page: this computer under remote control, two more
       // online, two offline (folded away until opened).
-      view.devices = [
+      view.devices = !devicesListed ? [] : [
         { id: 'self', name: 'Studio MacBook Pro', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: true, controlling: false, lastSeenAtMs: null },
         { id: 'air', name: 'MacBook Air', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: false, controlling: true, lastSeenAtMs: null },
         { id: 'phone', name: 'iPhone', kind: 'phone', system: 'iOS', online: true, busy: false, isSelf: false, controlling: false, lastSeenAtMs: null },
@@ -179,14 +180,17 @@ mountPage({
         const hide = () => callback(true);
         const show = () => callback(false);
         const toggleUnread = () => { unread = !unread; listener?.(build()); };
+        const toggleDevices = () => { devicesListed = !devicesListed; listener?.(build()); };
         window.addEventListener('fixture-tray-hide', hide);
         window.addEventListener('fixture-tray-show', show);
         window.addEventListener('fixture-toggle-unread', toggleUnread);
+        window.addEventListener('fixture-toggle-devices', toggleDevices);
         callback(false);
         return () => {
           window.removeEventListener('fixture-tray-hide', hide);
           window.removeEventListener('fixture-tray-show', show);
           window.removeEventListener('fixture-toggle-unread', toggleUnread);
+          window.removeEventListener('fixture-toggle-devices', toggleDevices);
         };
       },
       subscribe: callback => { listener = callback; return () => { listener = undefined; }; },

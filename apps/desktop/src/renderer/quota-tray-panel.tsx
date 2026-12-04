@@ -47,6 +47,11 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
   const isDetail = page.startsWith('detail:') && !!view.details[page.slice(7)];
   const devices = view.devices ?? [];
   const currentPage = view.gate || (page === 'devices' && !devices.length) ? 'main' : page.startsWith('detail:') && !isDetail ? 'main' : page;
+  // A page that fell back stays left, as in the Swift panel: the list or detail returning later must
+  // not pull the card off the main page by itself.
+  useLayoutEffect(() => {
+    if (currentPage !== page) setPage(currentPage);
+  }, [currentPage, page]);
   const go = (next: string) => {
     if (next === currentPage) return;
     setLeaving(matchMedia('(prefers-reduced-motion: reduce)').matches ? null : currentPage);

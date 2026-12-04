@@ -726,12 +726,16 @@ it('lists the account devices from the directory the overview already reads', as
     deviceId, name, platform: 'darwin', appVersion: null, lastSeenAt: null, online: true, busy: false,
     remoteControlEnabled: true, controlEnabled: true, isSelf: false, ...extra,
   });
-  mocks.listDevices.mockResolvedValue({ devices: [
+  // Phones and tablets report no model (mobile hello has no deviceInfo); only names tell a tablet.
+  const devices = [
     device('pc', 'Office PC', { platform: 'win32', online: false, lastSeenAt: new Date(Date.now() - 3_600_000).toISOString() }),
     device(providerShareHostPeer('share-one', 'host'), 'Friend’s Mac'),
     device('phone', 'Dash’s iPhone', { platform: 'ios', deviceInfo: { modelLabel: 'iPhone 17' } }),
+    device('ipad', 'Kitchen', { platform: 'ios', selfName: 'iPad' }),
+    device('tab', 'Galaxy Tab S9', { platform: 'android' }),
     device('self', 'Studio', { isSelf: true }),
-  ] });
+  ];
+  mocks.listDevices.mockResolvedValue({ devices });
   mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
     await deps.readRemoteSubscriptions?.();
     return emptyMenubarInputs(Date.now(), 'Fixture');
@@ -743,20 +747,30 @@ it('lists the account devices from the directory the overview already reads', as
   expect(published.at(-1)?.devices).toEqual([
     expect.objectContaining({ id: 'self', name: 'Studio', isSelf: true, system: 'macOS' }),
     expect.objectContaining({ id: 'phone', name: 'Dash’s iPhone', kind: 'phone', system: 'iOS', online: true }),
+    expect.objectContaining({ id: 'tab', name: 'Galaxy Tab S9', kind: 'tablet', system: 'Android' }),
+    expect.objectContaining({ id: 'ipad', name: 'Kitchen', kind: 'tablet', system: 'iPadOS' }),
     expect.objectContaining({ id: 'pc', name: 'Office PC', system: 'Windows', online: false, lastSeenAtMs: Date.now() - 3_600_000 }),
   ]);
   panel.handle({ type: 'settings', patch: { privacy: true } });
   await vi.advanceTimersByTimeAsync(0);
-  expect(published.at(-1)?.devices?.map(row => row.name)).toEqual([
-    'menubar.ui.deviceThisComputer', 'menubar.ui.devicePhone', 'menubar.ui.deviceComputer',
-  ]);
-  expect(JSON.stringify(published.at(-1))).not.toMatch(/Studio|iPhone|Office PC/);
+  expect(published.at(-1)?.devices?.map(row => row.kind)).toEqual(['computer', 'phone', 'tablet', 'tablet', 'computer']);
+  expect(JSON.stringify(published.at(-1))).not.toMatch(/Studio|iPhone|Office PC|Kitchen|Galaxy/);
   expect(mocks.listDevices).toHaveBeenCalledTimes(1);
+  // Review (2026-12-05): a cached directory whose source window had already ended (budget 0) was
+  // stamped as freshly read and shown for another 20 minutes.
+  mocks.listDevices.mockResolvedValue({ devices, stale: true, displayBudget: { remainingMs: 0 } });
+  await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
+  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(1);
+  expect(published.at(-1)?.devices).toEqual([]);
+  mocks.listDevices.mockResolvedValue({ devices });
+  await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
+  expect(published.at(-1)?.devices).toHaveLength(5);
   // Review (2026-12-05): reads failing for good (this computer offline) kept republishing the last
   // directory, so the chip went on counting devices as online. Past two closed-panel reads it goes.
+  const calls = mocks.listDevices.mock.calls.length;
   mocks.listDevices.mockRejectedValue(new Error('offline'));
   await vi.advanceTimersByTimeAsync(31 * 60_000);
-  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(1);
+  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(calls);
   expect(published.at(-1)?.devices).toEqual([]);
   panel.stop();
 });

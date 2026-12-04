@@ -287,4 +287,14 @@ async function checkDevices(page, ui) {
   await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
   await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
   if (!await button.isVisible()) throw new Error('Overview did not return from the devices page');
+  // #15685 review: the list emptying sends the open page back to the overview, and the list
+  // returning later must not reopen it on its own (Swift panel parity).
+  await button.click();
+  await page.locator('.devices').waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-toggle-devices')));
+  await button.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-toggle-devices')));
+  await button.waitFor();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  if (await page.locator('.devices').count()) throw new Error('The devices page reopened when the list came back');
 }
