@@ -26,6 +26,7 @@ import {
   type IdleCleanupDeps,
 } from '../idleWorktreeCleanup';
 import * as worktreeStore from '../worktreeStore';
+import type { WorktreeMeta } from '../types';
 
 let root: string;
 let seq = 0;
@@ -81,6 +82,56 @@ function porcelainEntry(wtPath: string, branch?: string, head = 'deadbeef'): str
 }
 
 describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
+  // #15530 review: once the physical directory is removed, its registered alias
+  // cannot be resolved. The registry must forget only successfully removed trees.
+  it.each(['removed', 'refused', 'rebound'] as const)('cleans aliased registry records only after successful removal: %s', async (outcome) => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const target = path.join(managedRoot, 'target');
+    const unrelated = path.join(managedRoot, 'unrelated');
+    fs.mkdirSync(target);
+    fs.mkdirSync(unrelated);
+    const alias = path.join(root, `registry-alias-${++seq}`, '.cindy-worktrees', 'target');
+    const meta = (sessionId: string, p: string): WorktreeMeta => ({
+      sessionId, path: p, baseRepo: repo, name: sessionId, branch: 'cindy/target',
+      sourceBranch: 'main', createdAt: '2026-12-01T00:00:00.000Z',
+    });
+    let records = { aliased: meta('aliased', alias), physical: meta('physical', target), other: meta('other', unrelated) };
+    worktreeStore._setStoreForTests({
+      get: () => structuredClone(records),
+      set: (_key, value) => { records = value as typeof records; },
+    });
+    const porcelain = [porcelainEntry(repo, 'main'), porcelainEntry(alias, 'cindy/target')].join('');
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        // Registry cleanup must not precede the actual Git removal.
+        expect(worktreeStore.get('aliased')?.path).toBe(alias);
+        if (outcome === 'refused') throw new Error('Git refused removal');
+        fs.rmdirSync(target);
+        if (outcome === 'rebound') records.aliased = meta('aliased', unrelated);
+      }
+      return { stdout: '', stderr: '' };
+    };
+    const result = await cleanupIdleWorktrees({ baseRepo: repo, paths: [target] }, {
+      gitExec: exec,
+      realpath: async (p) => {
+        if (p !== alias) return p;
+        if (fs.existsSync(target)) return target;
+        throw new Error('alias leaf no longer exists');
+      },
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+      estimateDiskBytes: async () => null,
+      withLock: async (_p, fn) => fn(),
+    });
+    expect(result.removedCount).toBe(outcome === 'refused' ? 0 : 1);
+    expect(worktreeStore.get('aliased')?.path ?? null).toBe(outcome === 'removed' ? null : outcome === 'refused' ? alias : unrelated);
+    expect(worktreeStore.get('physical')?.path ?? null).toBe(outcome === 'refused' ? target : null);
+    expect(worktreeStore.get('other')?.path).toBe(unrelated);
+  });
+
   // #15530: scan returns physical paths while Git may retain a repository alias.
   // Existing tests use identical registered/requested paths; exercise public cleanup
   // with differing paths, including a target that becomes dirty after scanning (unit tier).

@@ -712,11 +712,24 @@ async function cleanupWorktrees(
     if (!requestedPaths.has(key)) requestedPaths.set(key, physicalPath);
   }
 
-  const cleanStaleStoreRecords = async (targetKey: string) => {
+  const findMatchingStoreRecords = async (targetKey: string) => {
+    const matching: ReturnType<typeof store.getAll> = [];
     try {
       for (const meta of store.getAll()) {
         const metaKey = normalizePathKey(await safeRealpath(meta.path, realpathFn));
-        if (metaKey === targetKey) {
+        if (metaKey === targetKey) matching.push(meta);
+      }
+    } catch {
+      // Registry synchronization is best-effort, independent of Git removal.
+    }
+    return matching;
+  };
+
+  const cleanStaleStoreRecords = async (matching: ReturnType<typeof store.getAll>) => {
+    try {
+      for (const meta of matching) {
+        const current = store.get(meta.sessionId);
+        if (current?.path === meta.path && current.generation === meta.generation) {
           await store.del(meta.sessionId);
         }
       }
@@ -813,6 +826,10 @@ async function cleanupWorktrees(
             }
           }
 
+          // Resolve registry aliases while the leaf still exists. Only clear them after
+          // Git succeeds; once removed, realpath can no longer identify those records.
+          const matchingStoreRecords = await findMatchingStoreRecords(targetKey);
+
           // Verify directory is still a real non-symlink directory & clean right before deletion (tightens TOCTOU).
           try {
             const st = await fs.lstat(fresh.path, { bigint: true });
@@ -854,7 +871,7 @@ async function cleanupWorktrees(
           }
 
           invalidateWorktreeSizeCache(fresh.path);
-          await cleanStaleStoreRecords(targetKey);
+          await cleanStaleStoreRecords(matchingStoreRecords);
 
           // Optionally delete associated merged managed branch with safe `-d`.
           let branchDeleted = false;
