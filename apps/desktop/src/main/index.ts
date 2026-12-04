@@ -36,14 +36,19 @@ if (instanceConfig) {
 }
 import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
 import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
+import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
 import { prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
 
 if (process.platform === 'linux' && app.isPackaged) {
-  const installation = recognizeLinuxUserInstallation(app.getPath('exe'), os.homedir(), process.getuid?.() ?? -1);
-  if (installation) app.setDesktopName(linuxUserDesktopName(installation.prefix));
+  const exePath = app.getPath('exe');
+  const installation = recognizeLinuxUserInstallation(exePath, os.homedir(), process.getuid?.() ?? -1);
+  const desktopName = installation
+    ? linuxUserDesktopName(installation.prefix)
+    : recognizeLinuxDebDesktopName(exePath);
+  if (desktopName) app.setDesktopName(desktopName);
 }
 
 // Backend selection must precede ready and the dynamic bootstrap/auth imports.
