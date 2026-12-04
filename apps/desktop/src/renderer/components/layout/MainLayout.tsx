@@ -196,7 +196,7 @@ import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileFor
 import { createPassiveRevealMarker } from '@/layout/passiveRevealMarker';
 import { createUserRevealMarker } from '@/layout/userRevealMarker';
 import { rightSidebarExpansionReady, rightSidebarRetractOnUnready } from '@/layout/rightSidebarReadiness';
-import { isTaskSessionRoute, isTasklessPageRoute, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
+import { isTaskSessionRoute, isTasklessPageRoute, keepsRevealMarkerOnEmptySession, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
 import { islandEntryRouteState, requestIslandEntryAlertDisposal } from '@/features/bots/islandEntryAlert';
@@ -1275,7 +1275,9 @@ export function MainLayout() {
     if (!rightSidebarSessionId) {
       // 离开聊天视图（设置页接管等）时那次导航已经没有落点：标记必须在这里作废，
       // 否则它会被以后某次普通切到目标任务当成用户开栏，把窗口拉宽。
-      userReveal.cancel();
+      // 但切任务的任务路由加载空档里上一个任务已卸载、下一个还没 declare，这里会短暂
+      // 为 null；URL 已经落在任务路由上时手势仍有落点，不能作废。
+      if (!keepsRevealMarkerOnEmptySession(location.pathname)) userReveal.cancel();
       return;
     }
     // 这个 effect 只在落地任务真的变了时跑（同任务重声明不改值）。还等着别的任务说明
@@ -1290,7 +1292,7 @@ export function MainLayout() {
         : {};
     applyDeclaredRightSidebarState(rightSidebarSessionId, declared);
     setRightTabsRestored(true);
-  }, [applyDeclaredRightSidebarState, rightSidebarSessionId, rsbDetached, rsbWindow.loaded, userReveal]);
+  }, [applyDeclaredRightSidebarState, location.pathname, rightSidebarSessionId, rsbDetached, rsbWindow.loaded, userReveal]);
 
   // 监听"右侧栏可见性"信号 —— Phase 5 RsbWebviewBackend 触发(rsbBrowserBridge
   // .handleTabOpRequest):open/focus → 'open',close 最后一个 tab → 'close'。

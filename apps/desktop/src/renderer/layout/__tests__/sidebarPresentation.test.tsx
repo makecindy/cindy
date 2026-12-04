@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   isTaskSessionRoute,
   isTasklessPageRoute,
+  keepsRevealMarkerOnEmptySession,
   passiveRevealOnBackgroundOpen,
   rewritesRevealSource,
   useSidebarPresentation,
@@ -336,6 +337,9 @@ it('reads the startup route from the URL, not from the sidebar declaration', () 
   // 「存档里右栏开着」也要按任务上下文占窗口宽度，不能当成落地跳过展开。
   expect(isTaskSessionRoute('/bots/bot-a/session/session-a')).toBe(true);
   expect(isTaskSessionRoute('/bots/remote/dev-a/bot-a/session/session-a')).toBe(true);
+  // 远程伙伴的首页对话没有 /session/:id 后缀，在线时同样渲染带右栏的 CCAgentSessionView。
+  expect(isTaskSessionRoute('/bots/remote/dev-a/bot-a')).toBe(true);
+  expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a')).toBe(false);
   expect(isTasklessPageRoute('/bots/bot-a/session/session-a')).toBe(false);
   expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a/session/session-a')).toBe(false);
   // 伙伴列表与伙伴历史仍是页面/跳转，不是任务会话。
@@ -356,6 +360,19 @@ it('reads the startup route from the URL, not from the sidebar declaration', () 
   expect(isTasklessPageRoute('/cc-agent/session-a')).toBe(false);
   for (const pathname of ['/settings', '/bots/roster', '/plugins', '/cc-agent/new']) {
     expect(isTasklessPageRoute(pathname)).toBe(true);
+  }
+});
+
+// Codex P1: 切任务的任务路由加载空档里 sessionId 会短暂为 null，URL 却已在任务路由上；
+// 那时作废用户开栏手势会让落地当成普通切任务、窗口不跟着变宽。
+it('keeps the reveal marker while a task route is still loading', () => {
+  for (const pathname of ['/cc-agent/session-b', '/bots/bot-a/session/session-b',
+    '/bots/remote/dev-a/bot-a', '/bots/remote/dev-a/bot-a/session/session-b']) {
+    expect(keepsRevealMarkerOnEmptySession(pathname)).toBe(true);
+  }
+  // 确定停在无侧栏页面才把标记作废：那次导航已经没有落点。
+  for (const pathname of ['/settings', '/plugins', '/bots/roster', '/cc-agent/new']) {
+    expect(keepsRevealMarkerOnEmptySession(pathname)).toBe(false);
   }
 });
 

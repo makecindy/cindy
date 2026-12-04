@@ -39,7 +39,6 @@ export function passiveRevealOnBackgroundOpen(opts: {
 
 /** `/cc-agent` 下的静态段：不是任务会话，没有可恢复的右栏记忆。 */
 const NON_SESSION_SEGMENTS = new Set(['new', 'new-dialogue', 'scheduled', 'files', 'orca', 'boot']);
-
 /**
  * 内容区当前是否落在任务路由上（`/cc-agent/:sessionId`）。只看 URL：子视图声明
  * 「右栏在场」要等它自己的 effect，冷启动首帧读不到，不能用作「启动落在哪个路由」
@@ -47,9 +46,24 @@ const NON_SESSION_SEGMENTS = new Set(['new', 'new-dialogue', 'scheduled', 'files
  */
 export function isTaskSessionRoute(pathname: string): boolean {
   if (BOT_SESSION_ROUTE.test(pathname)) return true;
+  // 远程伙伴的首页对话 `/bots/remote/:deviceId/:botId` 在线时直接渲染带右栏的
+  // CCAgentSessionView（RemoteBotSessionView），没有 /session/:id 后缀也是任务会话。
+  if (REMOTE_BOT_HOME_ROUTE.test(pathname)) return true;
   const [, root, segment, nested] = pathname.split('/');
   if (root !== 'cc-agent' || !segment || nested !== undefined) return false;
   return !NON_SESSION_SEGMENTS.has(segment);
+}
+
+/**
+ * 会话 id 暂时为空时，跨任务的用户开栏手势还要不要留着。
+ *
+ * 切任务的任务路由加载空档里，上一个任务已经卸载、下一个还没 declare，
+ * `rightSidebarSessionId` 会短暂为 null，但 URL 已经落在任务路由上——用户那次开栏
+ * 仍有落点，作废后落地会被当成普通切任务，窗口不跟着变宽。只有确定停在无侧栏
+ * 页面（设置页接管等）时那次导航才算没有落点。
+ */
+export function keepsRevealMarkerOnEmptySession(pathname: string): boolean {
+  return !isTasklessPageRoute(pathname);
 }
 
 /**
@@ -59,6 +73,9 @@ export function isTaskSessionRoute(pathname: string): boolean {
  * `/bots/:botId`、`/bots/:botId/history/:id` 等不是。
  */
 const BOT_SESSION_ROUTE = /^\/bots\/(?:[^/]+\/session\/[^/]+|remote\/[^/]+\/[^/]+\/session\/[^/]+)$/;
+
+/** 远程伙伴首页对话：`/bots/remote/:deviceId/:botId`，在线时就是带右栏的任务会话。 */
+const REMOTE_BOT_HOME_ROUTE = /^\/bots\/remote\/[^/]+\/[^/]+$/;
 
 /**
  * 启动时先停在这些路径只是重定向：`/` 交给 MainEntryRedirect，`/cc-agent` 交给
