@@ -4,7 +4,7 @@ import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryW
 import { renderHistoryView } from '../historyViewRender.js';
 import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINES_MAX_BYTES, projectHistoryWorkLines } from '../historyWorkLines.js';
 
-import { pickLiveWorkPreview, projectLiveWorkPreview, projectWorkTimeline } from '../workActivityProjection.js';
+import { buildWorkRhythm, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkTimeline, workBeatForStep, WORK_RHYTHM_MAX_BEATS } from '../workActivityProjection.js';
 
 let n = 0;
 function row(role: string, content: unknown, extra: Partial<HistoryMessageSource> = {}): HistoryMessageSource {
@@ -208,6 +208,38 @@ describe('projectHistoryWorkLines', () => {
       false,
     );
     expect(distinctLegacy.map((line) => line.key)).toEqual([legacyA.clientId, legacyB.clientId]);
+  });
+});
+
+// P4-2 rhythm bar: the tick heights and error marks a fold header draws for its steps. The same
+// classification serves expanded projections and Host-projected running lines.
+describe('work rhythm bar', () => {
+  it('grades thinking, looking, acting and editing, and marks failed Host steps', () => {
+    const thought = row('thinking', 'plan the change');
+    const read = tool('Read', { file_path: '/repo/a.ts' });
+    const build = tool('Bash', { command: 'pnpm build' });
+    const edit = tool('Edit', { file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' });
+    const rows = [read, result(read, 'x'), build, result(build, 'Error: exit code 2'), edit, result(edit, 'ok')];
+    const lineBeats = [...projectHistoryWorkLines([thought], false), ...projectHistoryWorkLines(rows, false)].map(workBeatForStep);
+    expect(lineBeats).toEqual([
+      { level: 1, error: false },
+      { level: 2, error: false },
+      { level: 3, error: true },
+      { level: 4, error: false },
+    ]);
+  });
+
+  it('caps the strip at 40 ticks per fold and keeps a merged tick red when any merged step failed', () => {
+    const ok = { level: 2 as const, error: false };
+    const groups = [Array.from({ length: 60 }, (_, index) => index === 7 ? { level: 3 as const, error: true } : ok), [ok, ok]];
+    const rhythm = buildWorkRhythm(groups);
+    expect(rhythm.flat()).toHaveLength(WORK_RHYTHM_MAX_BEATS);
+    expect(rhythm.map((cluster) => cluster.length)).toEqual([38, 2]);
+    expect(rhythm[0].filter((beat) => beat.error)).toEqual([{ level: 3, error: true }]);
+    // At or under the cap every step keeps its own tick; empty groups draw nothing.
+    expect(buildWorkRhythm([[ok], [], [ok, ok]]).map((cluster) => cluster.length)).toEqual([1, 2]);
+    // More groups than ticks: neighbouring steps share ticks in one cluster.
+    expect(buildWorkRhythm(Array.from({ length: 50 }, () => [ok]))).toEqual([Array.from({ length: 40 }, () => ok)]);
   });
 });
 

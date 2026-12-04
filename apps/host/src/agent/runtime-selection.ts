@@ -134,6 +134,7 @@ import { closeRejectedRuntimeAndRestoreControlStores } from '../../../desktop/sr
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getPluginEngineHandoffWindow } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
@@ -456,7 +457,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // live admission and engine display name as Desktop (register.ts).
     canSwitchCompletedAutomationSession: undefined,
     resolveBuiltinPermissionMode: undefined,
-    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
+    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
     admitRemotePluginEngineTarget: undefined,
     describePluginEngine,
     resolveHandoffWindow: async ({ sessionId, agent, model, providerId, agentDeviceId }) => {

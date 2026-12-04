@@ -31,11 +31,14 @@ const port = await new Promise((resolve, reject) => {
     probe.close(() => resolve(free));
   });
 });
-const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, CINDY_HOST_PORT: String(port),
+const appDataDir = path.join(profile, 'app-data');
+const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, CINDY_HOST_APP_DATA_DIR: appDataDir,
+  CINDY_HOST_KEYRING_APPLICATION: 'cindy-ipc-route-isolated-keyring', CINDY_HOST_PORT: String(port),
   XDT_DEVICE_ID_OVERRIDE: 'cindy-ipc-route-isolated-test' };
 env.HOME = path.join(profile, 'home');
 env.USERPROFILE = env.HOME;
 await fs.mkdir(env.HOME);
+await fs.mkdir(appDataDir);
 for (const key of ['CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
 const children = new Set();
 

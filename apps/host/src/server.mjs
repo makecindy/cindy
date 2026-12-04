@@ -329,8 +329,23 @@ export function createHostServer(input) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
-          const routed = await deps.ipcRoute.handle({ channel, caller, headers: request.headers, body });
-          send(response, routed.status, routed.body);
+          const controller = new AbortController();
+          const onAborted = () => controller.abort();
+          const onClose = () => { if (!response.writableEnded) controller.abort(); };
+          request.once('aborted', onAborted);
+          response.once('close', onClose);
+          // Re-check after wiring listeners in case the client disconnected while
+          // readJson() was settling (do not inspect request.destroyed, which Node
+          // sets true after normal POST body completion).
+          if (request.aborted || response.destroyed || response.closed) controller.abort();
+          let routed;
+          try {
+            routed = await deps.ipcRoute.handle({ channel, caller, headers: request.headers, body, signal: controller.signal });
+          } finally {
+            request.off('aborted', onAborted);
+            response.off('close', onClose);
+          }
+          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
           return;
         }
         const trustedNativeClient = isLoopbackRequest(request) && !request.headers.origin
