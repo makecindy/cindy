@@ -361,6 +361,36 @@ function isInsideDir(base: string, target: string): boolean {
  * 任一级被换成 junction/symlink 都会让下层路径解析到别处,所以整条链都要在
  * 首次尝试前锚定、每次重试前复验(见 withWin32TransientRetry 的 anchorPaths)。
  */
+/**
+ * win32 上记下目录链每一级的物理身份（不存在记为缺席），返回的函数复验它们未变：
+ * 某级被换成同名新目录、缺席目录被别人建出、或存在的目录消失都返回 false。
+ * 非 ENOENT/ENOTDIR 的读取失败 fail-closed。非 win32 不退避，恒为 true。
+ */
+async function captureWin32DirChainSnapshot(dirs: readonly string[]): Promise<() => Promise<boolean>> {
+  if (process.platform !== 'win32' || dirs.length === 0) return async () => true;
+  const readIdentity = async (dir: string): Promise<string | null | undefined> => {
+    try {
+      const st = await fs.promises.lstat(dir, { bigint: true });
+      return `${st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'o'}:${st.dev}:${st.ino}`;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? null : undefined;
+    }
+  };
+  const snapshot = new Map<string, string | null>();
+  for (const dir of dirs) {
+    const identity = await readIdentity(dir);
+    if (identity === undefined) return async () => false;
+    snapshot.set(dir, identity);
+  }
+  return async () => {
+    for (const [dir, expected] of snapshot) {
+      if ((await readIdentity(dir)) !== expected) return false;
+    }
+    return true;
+  };
+}
+
 function toRetryAnchorChain(root: string, ...absPaths: string[]): string[] {
   const rootKey = foldCase(path.resolve(root));
   const chain = new Set<string>();
@@ -1262,6 +1292,11 @@ export class LibraryVault {
   ): Promise<LibraryFailure | null> {
     this.usageChanged = true;
     if (!this.usageDirtyOnDisk) {
+      // 脏标记在 win32 上可能退避等待：等待期间业务目标的某级目录被移走、同路径重建普通目录时
+      // 路径字符串与 realpath 都不变，boundaries 复验识别不了；先记下目录链物理身份，等待后再比。
+      const isTargetChainCurrent = await captureWin32DirChainSnapshot(
+        toRetryAnchorChain(this.root, ...boundaries.map((boundary) => boundary.target)),
+      );
       const persisted = await this.persistUsageUnlocked('dirty', true, { assertCurrent });
       if (persisted === 'aborted') {
         return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，写入已中止');
@@ -1278,6 +1313,9 @@ export class LibraryVault {
         return fail('LIBRARY_UNAVAILABLE', '无法保存 Library 用量恢复状态，暂不允许写入');
       }
       this.usageDirtyOnDisk = true;
+      if (!(await isTargetChainCurrent())) {
+        return fail('LIBRARY_UNAVAILABLE', 'Library 目录已变更，写入已中止');
+      }
       for (const boundary of boundaries) {
         if (!(await this.isTargetBoundaryCurrent(boundary))) {
           return fail('LIBRARY_UNAVAILABLE', 'Library 目录已变更，写入已中止');
