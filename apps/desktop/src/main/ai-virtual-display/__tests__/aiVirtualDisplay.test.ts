@@ -4,10 +4,13 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { AgentNetSessionLinks, routeSessionPeers } from '@cindy/agent-net';
 import {
   AI_VIRTUAL_DISPLAY_CHANNEL,
+  DL_SUBSCRIBE_CHANNEL,
   DeviceLinkClient,
   PROTOCOL_VERSION,
+  RoutedDeviceLinkClient,
   isSharedTaskPeer,
   providerShareGuestPeer,
   sharedTaskGuestPeer,
@@ -2509,6 +2512,10 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     storeHolder: ReturnType<typeof createDeviceLinkSettingsStore>,
     accessHolder: ReturnType<typeof createRemoteControlAccess>,
     handleRemoteHolder: ReturnType<typeof createAiVirtualDisplayRemoteHandler>,
+    overrides?: {
+      hasRemoteBotSessionLookup?: () => boolean;
+      assertRemoteBotInvocationAllowed?: (...args: unknown[]) => Promise<void>;
+    },
   ) {
     const fake = createFakePeerLinksClient();
     const dispatch = createInboundDispatch({
@@ -2521,10 +2528,10 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
       syncRemoteControlAccessGeneration: accessHolder.syncRemoteControlAccessGeneration,
       dispatchLocalInvoke: vi.fn(async () => undefined),
-      assertRemoteBotInvocationAllowed: vi.fn(),
+      assertRemoteBotInvocationAllowed: overrides?.assertRemoteBotInvocationAllowed ?? vi.fn(),
       projectRemoteSessionResult: async (_ch, value) => value,
       projectRemoteBotPush: async (_ch, p) => p,
-      hasRemoteBotSessionLookup: () => false,
+      hasRemoteBotSessionLookup: overrides?.hasRemoteBotSessionLookup ?? (() => false),
       setRemoteBotSessionLookup: vi.fn(),
       captureSharedTaskPeer: () => null,
       captureSharedTaskPush: () => () => true,
@@ -2553,6 +2560,8 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         setListener: vi.fn(),
         isInstalled: () => false,
         installBroadcastTap: vi.fn(),
+        captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: 'test', ownerStamp: null }),
+        isDataOwnerBroadcastScopeCurrent: () => true,
       } as never,
       RECOVERY_CHECKPOINT_MARKER: '\n\n[CINDY_RECOVERY_CHECKPOINT v1]',
       sanitizeBotAuthorizationMetaForRemote: (v) => v,
@@ -3276,7 +3285,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
 
       const relay = new InMemoryRelay();
       const quietLogger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
-      const hostClient = new DeviceLinkClient({
+      const hostRawClient = new RoutedDeviceLinkClient({
         getWsUrl: () => 'ws://memory.invalid/device-link',
         getToken: async () => 't',
         getHello: () => ({
@@ -3290,6 +3299,13 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         logger: quietLogger,
         timing: { reconnectBaseMs: 5, reconnectMaxMs: 20, pingIntervalMs: 60_000, requestTimeoutMs: 2_000 },
       });
+      const hostSessionLinks = new AgentNetSessionLinks({
+        session: () => null,
+        connectionEpoch: () => hostRawClient.getConnectionEpoch(),
+        selfDeviceId: () => 'host',
+        log: quietLogger,
+      });
+      const hostClient = routeSessionPeers(hostRawClient, hostSessionLinks, quietLogger);
       const ctrlClient = new DeviceLinkClient({
         getWsUrl: () => 'ws://memory.invalid/device-link',
         getToken: async () => 't',
@@ -3371,7 +3387,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         await ctrlClient.openLink('host', linkOpenPayload);
 
         // Drop host->ctrl invoke-result on the wire so the reply stays unacknowledged in
-        // hostClient's real reliable-transport pending queue.
+        // hostRawClient's real reliable-transport pending queue behind routeSessionPeers.
         relay.dropHostInvokeResults = true;
         const preRevokeInvoke = ctrlClient.invoke(
           'host',
@@ -3379,6 +3395,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           150,
         );
         await expect(preRevokeInvoke).rejects.toThrow();
+        expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBeGreaterThan(0);
 
         // Ordinary disconnect on controller + host offline notice.
         dispatch.handleControllerOffline('ctrl');
@@ -3390,11 +3407,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           ids.filter((id) => id !== 'ctrl'),
         );
 
-        // Reconnect ctrl with delivery restored and re-open link.
+        // Reconnect ctrl with delivery restored and re-open link through routeSessionPeers.
         relay.deliveredToCtrl.length = 0;
         relay.dropHostInvokeResults = false;
         await vi.waitFor(() => expect(ctrlClient.getStatus()).toBe('online'));
         await ctrlClient.openLink('host', linkOpenPayload);
+        expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBe(0);
 
         // Allow any reliable recovery replay pass to flush: must contain ZERO pre-revocation invoke-result frames.
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -3687,6 +3705,411 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
           'maker:event',
           expect.objectContaining({ sessionId: 'sess-post-restore' }),
         );
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Reliable-transport retirement when invoke or subscribe observes restore BEFORE link-open
+   * through production routeSessionPeers + RoutedDeviceLinkClient wiring (tier: unit).
+   * - 生产入口与可观察结果：经真实 routeSessionPeers(RoutedDeviceLinkClient, AgentNetSessionLinks) +
+   *   wireInboundDispatch，先由 invoke 或 subscribe 观测到跨进程撤销→恢复时，当场清退底层未确认可靠帧，
+   *   不提前写新版本漏清可靠层；随后 link-open 零重放旧结果且新请求正常完成。
+   * - Bug／规则依据：PR #15378 review 6188138806 #1/#2。
+   * - 现有覆盖缺口：此前仅覆盖 link-open 首个到达恢复，未覆盖 invoke/subscribe 先于 link-open 观测到恢复。
+   * - 最小失败输入：丢弃撤权前 invoke-result 使 hostRawClient 可靠发送队列深度 > 0，普通断线并跨进程撤销→恢复，
+   *   在 link-open 前先发一条 restored invoke 或 subscribe，再重开 link-open。
+   */
+  it.each(['invoke', 'subscribe'] as const)(
+    'retires stale reliable pending frames through routeSessionPeers when %s observes restore before link-open',
+    async (firstArrival) => {
+      const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), `ai-vd-first-${firstArrival}-`));
+      try {
+        const storeHolder = createDeviceLinkSettingsStore({
+          getUserDataDir: () => sharedDir,
+          withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        });
+        const storeExternal = createDeviceLinkSettingsStore({
+          getUserDataDir: () => sharedDir,
+          withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        });
+        await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+        const accessHolder = createRemoteControlAccess({
+          readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        });
+        const h = createHarness();
+        const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+          service: h.service,
+          readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+          remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+          deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+          isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+          noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+        });
+
+        class InMemoryRelay {
+          readonly sockets = new Map<string, RelaySocket>();
+          dropHostInvokeResults = false;
+          readonly deliveredToCtrl: Envelope[] = [];
+
+          connect(id: string): WsLike {
+            const socket = new RelaySocket(this, id);
+            this.sockets.set(id, socket);
+            setImmediate(() => {
+              if (this.sockets.get(id) === socket && socket.readyState === 1) socket.emit('open');
+            });
+            return socket;
+          }
+
+          deliver(from: string, raw: string): void {
+            const msg = JSON.parse(raw) as Envelope & { kind: string; dst?: string };
+            if (msg.kind === 'hello') {
+              const ack = JSON.stringify({
+                v: PROTOCOL_VERSION,
+                kind: 'hello-ack',
+                payload: {
+                  serverProtocolVersion: PROTOCOL_VERSION,
+                  deviceId: from,
+                  userId: 'same-owner',
+                },
+              });
+              this.sockets.get(from)?.emit('message', { toString: () => ack });
+              return;
+            }
+            if (msg.kind === 'ping') {
+              const pong = JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' });
+              this.sockets.get(from)?.emit('message', { toString: () => pong });
+              return;
+            }
+            if (!msg.dst) return;
+            const forwarded: Envelope = { ...msg, src: from };
+            if (from === 'host' && msg.dst === 'ctrl') {
+              if (this.dropHostInvokeResults && forwarded.kind === 'invoke-result') return;
+              this.deliveredToCtrl.push(forwarded);
+            }
+            const target = this.sockets.get(msg.dst);
+            if (target && target.readyState === 1) {
+              const encoded = JSON.stringify(forwarded);
+              setImmediate(() => {
+                if (this.sockets.get(msg.dst!) === target && target.readyState === 1) {
+                  target.emit('message', { toString: () => encoded });
+                }
+              });
+            }
+          }
+        }
+
+        class RelaySocket extends EventEmitter implements WsLike {
+          readonly bufferedAmount = 0;
+          readyState = 1;
+          constructor(
+            private readonly relay: InMemoryRelay,
+            private readonly id: string,
+          ) {
+            super();
+          }
+          send(data: string): void {
+            if (this.readyState !== 1) throw new Error('socket closed');
+            this.relay.deliver(this.id, data);
+          }
+          close(): void {
+            if (this.readyState === 3) return;
+            this.readyState = 3;
+            if (this.relay.sockets.get(this.id) === this) this.relay.sockets.delete(this.id);
+            this.emit('close', 1006, 'disconnect');
+          }
+        }
+
+        const relay = new InMemoryRelay();
+        const quietLogger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+        const hostRawClient = new RoutedDeviceLinkClient({
+          getWsUrl: () => 'ws://memory.invalid/device-link',
+          getToken: async () => 't',
+          getHello: () => ({
+            deviceName: 'host',
+            platform: 'linux',
+            appVersion: '1.0.0',
+            remoteControlEnabled: true,
+            busy: false,
+          }),
+          createWebSocket: () => relay.connect('host'),
+          logger: quietLogger,
+          timing: { reconnectBaseMs: 5, reconnectMaxMs: 20, pingIntervalMs: 60_000, requestTimeoutMs: 2_000 },
+        });
+        const hostSessionLinks = new AgentNetSessionLinks({
+          session: () => null,
+          connectionEpoch: () => hostRawClient.getConnectionEpoch(),
+          selfDeviceId: () => 'host',
+          log: quietLogger,
+        });
+        const hostClient = routeSessionPeers(hostRawClient, hostSessionLinks, quietLogger);
+        const ctrlClient = new DeviceLinkClient({
+          getWsUrl: () => 'ws://memory.invalid/device-link',
+          getToken: async () => 't',
+          getHello: () => ({
+            deviceName: 'ctrl',
+            platform: 'darwin',
+            appVersion: '1.0.0',
+            remoteControlEnabled: true,
+            busy: false,
+          }),
+          createWebSocket: () => relay.connect('ctrl'),
+          logger: quietLogger,
+          timing: { reconnectBaseMs: 5, reconnectMaxMs: 20, pingIntervalMs: 60_000, requestTimeoutMs: 2_000 },
+        });
+
+        const dispatch = createInboundDispatch({
+          app: { getVersion: () => '1.0.0' },
+          executeTaskTags: vi.fn(async () => ({ ok: true, tags: [] })) as never,
+          TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
+          requestAiVirtualDisplay: handleRemoteHolder,
+          readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+          noteControllerAccessAllowed: accessHolder.noteControllerAccessAllowed,
+          noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+          syncRemoteControlAccessGeneration: accessHolder.syncRemoteControlAccessGeneration,
+          dispatchLocalInvoke: vi.fn(async () => undefined),
+          assertRemoteBotInvocationAllowed: vi.fn(),
+          projectRemoteSessionResult: async (_ch, value) => value,
+          projectRemoteBotPush: async (_ch, p) => p,
+          hasRemoteBotSessionLookup: () => false,
+          setRemoteBotSessionLookup: vi.fn(),
+          captureSharedTaskPeer: () => null,
+          captureSharedTaskPush: () => () => true,
+          assertSharedTaskInvoke: () => {
+            throw new Error('denied');
+          },
+          sharedTaskMetadataTopic: () => null,
+          sharedTaskAccessFailure: () => ({
+            ok: false,
+            error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] denied' },
+          }),
+          MAX_SHARED_TASK_TOPICS: 4,
+          refreshSharedTaskPeer: vi.fn(async () => undefined),
+          releaseSharedTaskWatchesOnWorkdirChange: vi.fn(),
+          admitSharedTaskFsWatchTopics: vi.fn(async () => ({
+            topics: [],
+            verified: new Set<string>(),
+            isFresh: () => true,
+          })),
+          setBroadcastTapListener: vi.fn(),
+          broadcastTap: {
+            register: vi.fn(),
+            unregister: vi.fn(),
+            tapBroadcast: vi.fn(),
+            emit: vi.fn(),
+            setListener: vi.fn(),
+            isInstalled: () => false,
+            installBroadcastTap: vi.fn(),
+          } as never,
+          RECOVERY_CHECKPOINT_MARKER: '\n\n[CINDY_RECOVERY_CHECKPOINT v1]',
+          sanitizeBotAuthorizationMetaForRemote: (v) => v,
+          projectInteractionDismissedForRemote: (v) => v,
+          projectInteractionRequestForRemote: (v) => v,
+          remoteWorkingDirRejectionToIpcError: () => ({ code: 'PERMISSION_DENIED', message: 'denied' }),
+        });
+
+        const linkOpenPayload = {
+          controllerName: 'ctrl',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+        };
+        const retireSpy = vi.spyOn(hostRawClient, 'retireInboundPendingFrames');
+        const unwire = dispatch.wireInboundDispatch(hostClient);
+        hostClient.start();
+        ctrlClient.start();
+        try {
+          await vi.waitFor(() => {
+            expect(hostClient.getStatus()).toBe('online');
+            expect(ctrlClient.getStatus()).toBe('online');
+          });
+          await ctrlClient.openLink('host', linkOpenPayload);
+
+          // Drop the pre-revocation invoke-result so it remains pending in hostRawClient.
+          relay.dropHostInvokeResults = true;
+          await expect(
+            ctrlClient.invoke('host', { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] }, 150),
+          ).rejects.toThrow();
+          expect(hostRawClient.getReliableSendQueueDepth('ctrl')).toBeGreaterThan(0);
+
+          // Ordinary disconnect + external revoke->restore.
+          dispatch.handleControllerOffline('ctrl');
+          relay.sockets.get('ctrl')?.close();
+          await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'ctrl']);
+          await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+            ids.filter((id) => id !== 'ctrl'),
+          );
+
+          // Reconnect transport, then deliver a restored invoke OR subscribe BEFORE link-open.
+          relay.deliveredToCtrl.length = 0;
+          retireSpy.mockClear();
+          relay.dropHostInvokeResults = false;
+          await vi.waitFor(() => expect(ctrlClient.getStatus()).toBe('online'));
+
+          const firstFrameId = `restored-first-${firstArrival}`;
+          const firstPayload =
+            firstArrival === 'invoke'
+              ? { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] }
+              : { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'], controllerName: 'ctrl' }] };
+          relay.deliver(
+            'ctrl',
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'invoke',
+              dst: 'host',
+              id: firstFrameId,
+              payload: firstPayload,
+            }),
+          );
+
+          // First restored admission MUST both retire the old reliable pending frame through
+          // routeSessionPeers AND reply ok:true to the new request before any link-open arrives.
+          await vi.waitFor(() => {
+            expect(retireSpy).toHaveBeenCalledWith('ctrl');
+            expect(retireSpy.mock.results[0]?.value).toBeGreaterThanOrEqual(1);
+            expect(
+              relay.deliveredToCtrl.some((env) => {
+                if (env.kind !== 'invoke-result' || env.id !== firstFrameId) return false;
+                const wirePayload = env.payload as { ok?: boolean; data?: string } | undefined;
+                if (wirePayload?.ok === true) return true;
+                if (typeof wirePayload?.data === 'string') {
+                  try {
+                    return (JSON.parse(wirePayload.data) as { ok?: boolean }).ok === true;
+                  } catch {
+                    return false;
+                  }
+                }
+                return false;
+              }),
+            ).toBe(true);
+          });
+
+          // Subsequent link-open must replay ZERO pre-revocation invoke-result frames.
+          relay.deliveredToCtrl.length = 0;
+          await ctrlClient.openLink('host', linkOpenPayload);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(
+            relay.deliveredToCtrl.filter((env) => env.kind === 'invoke-result' && env.id !== firstFrameId),
+          ).toEqual([]);
+
+          const freshReply = await ctrlClient.invoke('host', {
+            channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+            args: [{ op: 'status' }],
+          });
+          expect(freshReply).toMatchObject({ ok: true, result: { ok: true, op: 'status' } });
+        } finally {
+          unwire();
+          hostClient.stop();
+          ctrlClient.stop();
+        }
+      } finally {
+        await fs.rm(sharedDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  /**
+   * Async Bot-authorization cached-reply re-check regression (tier: unit).
+   * - 生产入口与可观察结果：经真实 wireInboundDispatch 命中去重缓存进入 sendAuthorizedInvokeResultSafe
+   *   异步 Bot 鉴权，鉴权挂起期间跨进程撤销→恢复，鉴权返回后准入清理旧离线保留状态、推进 epoch 并返回 null，
+   *   调用方必须复验 epoch 并丢弃旧缓存回复，不得发出任何旧结果。
+   * - Bug／规则依据：PR #15378 review 6188138806 #2。
+   * - 现有覆盖缺口：此前仅覆盖 outbox 后台重试异步 Bot 鉴权，未覆盖去重缓存回复的 sendAuthorizedInvokeResultSafe。
+   * - 最小失败输入：完成一次 invoke 写入去重缓存后普通断线，重放同 requestId 在 Bot 鉴权 await 期间外部撤销→恢复，放行鉴权。
+   */
+  it('drops cached reply in sendAuthorizedInvokeResultSafe when post-auth admission retires stale retained state and returns null', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-cached-bot-auth-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      let gateAuth = false;
+      let releaseAuth!: () => void;
+      let authEntered!: () => void;
+      const authEnteredPromise = new Promise<void>((resolve) => {
+        authEntered = resolve;
+      });
+      const { client, dispatch, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        handleRemoteHolder,
+        {
+          hasRemoteBotSessionLookup: () => true,
+          assertRemoteBotInvocationAllowed: async () => {
+            if (!gateAuth) return;
+            authEntered();
+            await new Promise<void>((resolve) => {
+              releaseAuth = resolve;
+            });
+          },
+        },
+      );
+
+      try {
+        // 1. Complete a pre-revocation invoke so its ok:true reply is stored in completedRemoteInvokeResults.
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-cache', id: 'open-1', payload: {} });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-cache',
+          id: 'req-cached',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await vi.waitFor(() => expect(client.sendInvokeResult).toHaveBeenCalledTimes(1));
+
+        // 2. Ordinary disconnect so only retained offline state + dedup cache remain (no active link).
+        dispatch.handleControllerOffline('peer-cache');
+        const epochBefore = dispatch.remoteInvokeEpoch('peer-cache');
+        client.sendInvokeResult.mockClear();
+
+        // 3. Replay req-cached -> hits completedRemoteInvokeResults -> suspends in sendAuthorizedInvokeResultSafe.
+        gateAuth = true;
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-cache',
+          id: 'req-cached',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await authEnteredPromise;
+
+        // 4. External revoke->restore while Bot auth is awaiting; release auth so admission sees stale retained state
+        //    (clears cache, advances remoteInvokeLinkEpoch, and returns null).
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-cache']);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-cache'),
+        );
+        releaseAuth();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(dispatch.remoteInvokeEpoch('peer-cache')).not.toBe(epochBefore);
+        expect(client.sendInvokeResult).not.toHaveBeenCalled();
       } finally {
         unwire();
       }
