@@ -6,7 +6,8 @@
  *   - **刷新在途时用户重新登录**:旧 refresh_token 的作废结论不得删掉新写入的凭证;
  *   - 拒绝判定只认结构化 OAuth error 码,error_description 里的同名字样不触发登出;
  *   - 网络/5xx 等临时失败保留登录态;
- *   - 强制刷新冷却窗口,防 403 实为权限问题时每请求刷一次。
+ *   - 强制刷新冷却窗口,防 403 实为权限问题时每请求刷一次;
+ *   - 常规到期刷新(getGrokAccessToken)被 invalid_grant 作废时与强制路径共用同一失效出口。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,12 +66,14 @@ vi.mock('../outbound-fetch.desktop.js', () => ({
 import {
   CallbackListener,
   runGrokOAuthLogin,
+  getGrokAccessToken,
   getGrokOAuthCredentialGeneration,
   logoutGrok,
   recoverGrokAuthAfterRejection,
   resetGrokOAuthMemoryCache,
   peekGrokAccessToken,
 } from '../grok-oauth-login.desktop.js';
+import { invalidateXaiBridgeAuth, setXaiAuthInvalidatedHandler } from '../xai-auth-invalidation-host.js';
 
 const SECRET_ID = 'xai';
 /** 上游拒掉的那把 access_token —— 收口必须绑定到它。 */
@@ -385,6 +388,125 @@ describe('recoverGrokAuthAfterRejection', () => {
     await expect(recoverGrokAuthAfterRejection(REJECTED_TOKEN)).resolves.toBe('superseded');
     expect(readStored()?.access_token).toBe('rejected-access-token');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果:getGrokAccessToken(订阅桥、用量、模型与媒体发现每次取 token 的入口)
+ *   与 invalidateXaiBridgeAuth(上游拒绝后的强制收口);观察 token endpoint 请求次数、本机凭证
+ *   是否清除,以及 bootstrap 经 setXaiAuthInvalidatedHandler 注入的 UI 通知。
+ * - Bug／规则依据:巡检指纹 5c1148d40b566075(单机约 3 小时 116 次 `xai token 刷新失败`,
+ *   全部 rejected);决策 dec-xai-expired-refresh-rejected 1A;RFC 6749 §5.2。
+ * - 现有覆盖缺口:上方用例只走 recoverGrokAuthAfterRejection,常规到期刷新拿到 invalid_grant 后
+ *   丢弃结论、保留凭证并每次重刷的分支没有覆盖;UI 通知只在 mock 了凭证服务的测试里出现过。
+ * - 最小失败输入:已过期凭证 + token endpoint 400 {error:'invalid_grant'},连续或并发调用。
+ * - tier:unit(内存凭证库 + 注入 fetch,不联网)。
+ */
+describe('getGrokAccessToken 常规到期刷新被服务端作废', () => {
+  const EXPIRED_TOKEN = 'expired-access-token';
+  const seedExpired = (overrides: Record<string, unknown> = {}) =>
+    seedCredentials({ access_token: EXPIRED_TOKEN, expires_at: Date.now() - 1_000, ...overrides });
+  const settle = (promise: Promise<string>) =>
+    promise.then((token) => `resolved:${token}`, () => 'rejected');
+  const loggedOut = vi.fn();
+
+  beforeEach(() => {
+    loggedOut.mockClear();
+    setXaiAuthInvalidatedHandler(loggedOut);
+  });
+  afterEach(() => setXaiAuthInvalidatedHandler(() => {}));
+
+  it('只发一次刷新请求,清凭证、保留重新连接展示并通知 UI,之后不再重刷', async () => {
+    seedExpired();
+    const fetchMock = vi.fn(async () => tokenResponse(400, { error: 'invalid_grant' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const results: string[] = [];
+    for (let i = 0; i < 5; i += 1) results.push(await settle(getGrokAccessToken()));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(results).toEqual(Array(5).fill('rejected'));
+    expect(readStored()).toBeNull();
+    expect(retainPresentation).toHaveBeenCalledWith('xai');
+    expect(loggedOut).toHaveBeenCalledTimes(1);
+    expect(loggedOut).toHaveBeenCalledWith('xai');
+  });
+
+  it('并发取 token 时排队的调用不再拿同一枚作废的 refresh_token 重发', async () => {
+    seedExpired();
+    const fetchMock = vi.fn(async () => tokenResponse(400, { error: 'invalid_grant' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const results = await Promise.all([1, 2, 3].map(() => settle(getGrokAccessToken())));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(results).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(loggedOut).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['429 限流(即使响应体带 invalid_grant)', () => tokenResponse(429, { error: 'invalid_grant' })],
+    ['503', () => tokenResponse(503, { error: 'invalid_grant' })],
+    ['非 JSON 的 400', () => tokenResponse(400, '<html>invalid_grant</html>')],
+    ['网络异常', () => { throw new Error('network down'); }],
+  ])('%s 不是作废证据,保留登录态', async (_label, respond) => {
+    seedExpired();
+    vi.stubGlobal('fetch', vi.fn(async () => respond()));
+
+    await expect(getGrokAccessToken()).resolves.toBe(EXPIRED_TOKEN);
+    expect(readStored()?.access_token).toBe(EXPIRED_TOKEN);
+    expect(retainPresentation).not.toHaveBeenCalled();
+    expect(loggedOut).not.toHaveBeenCalled();
+  });
+
+  it('刷新在途时用户重新登录 —— 旧 invalid_grant 不删新凭证,本次改用新凭证', async () => {
+    seedExpired();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      store.set(SECRET_ID, JSON.stringify({
+        access_token: 'relogin-access-token',
+        refresh_token: 'refresh-token-from-relogin',
+        expires_at: Date.now() + 3600_000,
+      }));
+      resetGrokOAuthMemoryCache();
+      return tokenResponse(400, { error: 'invalid_grant' });
+    }));
+
+    await expect(getGrokAccessToken()).resolves.toBe('relogin-access-token');
+    expect(readStored()?.refresh_token).toBe('refresh-token-from-relogin');
+    expect(loggedOut).not.toHaveBeenCalled();
+  });
+
+  it('额外 Grok 账号走同一出口,只清它自己', async () => {
+    seedCredentials();
+    store.set('xai-second', JSON.stringify({
+      access_token: 'second-expired', refresh_token: 'second-refresh', expires_at: Date.now() - 1_000,
+    }));
+    const fetchMock = vi.fn(async () => tokenResponse(400, { error: 'invalid_grant' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await settle(getGrokAccessToken('xai-second'))).toBe('rejected');
+    expect(await settle(getGrokAccessToken('xai-second'))).toBe('rejected');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(store.has('xai-second')).toBe(false);
+    expect(peekGrokAccessToken()).toBe(REJECTED_TOKEN);
+    expect(loggedOut).toHaveBeenCalledTimes(1);
+    expect(loggedOut).toHaveBeenCalledWith('xai-second');
+  });
+
+  it('上游拒绝后的强制收口经同一出口只通知一次 UI', async () => {
+    seedCredentials();
+    vi.stubGlobal('fetch', vi.fn(async () => tokenResponse(400, { error: 'invalid_grant' })));
+
+    await expect(invalidateXaiBridgeAuth({
+      status: 403,
+      body: '{"code":"unauthenticated:bad-credentials"}',
+      failedAccessToken: REJECTED_TOKEN,
+    })).resolves.toBe('logged_out');
+    expect(readStored()).toBeNull();
+    expect(loggedOut).toHaveBeenCalledTimes(1);
+    expect(loggedOut).toHaveBeenCalledWith('xai');
   });
 });
 
