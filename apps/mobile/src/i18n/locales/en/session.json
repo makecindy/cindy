@@ -32,7 +32,8 @@
       "failed": "Could not update PR links"
     },
     "urlPlaceholder": "GitHub PR or GitLab MR URL",
-    "moveUp": "Move up"
+    "moveUp": "Move up",
+    "strip": "PRs linked to this task"
   },
   "paneResize": {
     "label": "Column width",

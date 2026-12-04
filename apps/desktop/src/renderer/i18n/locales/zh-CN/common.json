@@ -1626,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
-    "verdict": {
-      "none": "余量都用完了",
-      "unread": "还没读到余量",
-      "empty": "还没有带余量的账号",
-      "low": "{{n}} 个账号快见底",
-      "usedOne": "{{name}} 用完了",
-      "usedMany": "{{n}} 个账号用完了",
-      "fineOne": "{{name}} 余量充足",
-      "fineBoth": "两个账号余量都充足",
-      "fineAll": "{{n}} 个账号余量都充足",
-      "count": "{{n}} 个账号"
+    "routing": {
+      "scopeMerged": "供应商",
+      "scopeRoutes": "智能路由",
+      "left": "{{name}} 还剩 {{n}}%。",
+      "unread": "{{name}} 还没读到余量。",
+      "expiring_other": "{{count}} 份配额快过期，还没用完",
+      "expiringShort": "快过期",
+      "expiringBadge_other": "{{count}} 份快过期",
+      "accounts_other": "{{count}} 个账号",
+      "sources_other": "{{count}} 个来源",
+      "models_other": "{{count}} 个模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "读不到",
+      "a11y": "{{name}}，剩余 {{n}}%，{{detail}}"
     },
-    "pool": {
-      "lowAll": "都快见底",
-      "low": "{{n}} 个快见底",
-      "usedAll": "都用完了",
+    "alert": {
+      "none": "余量都用完了",
       "used": "{{n}} 个已用完",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 用完了"
     },
     "cell": {
       "payg": "按量",
@@ -1900,6 +1901,9 @@
       "reorderHint": "拖动，或用操作菜单调整顺序",
       "moveUp": "上移",
       "moveDown": "下移",
+      "routingScope": "余量范围",
+      "routingManage": "管理智能路由",
+      "routingOpenLayer": "查看 {{name}} 的组成",
       "needsInput_other": "{{n}} 个任务等你确认",
       "unreadCount_other": "{{n}} 个未读",
       "moreRunning": "+{{n}} 个运行中",
@@ -14756,6 +14760,7 @@
         "busy": "语音正被其他通话、朗读、试听或听写占用，请结束后重试。",
         "connection": "语音连接中断，未发送的文字已保留。",
         "microphone": "麦克风已停止，请检查权限和设备连接后继续。",
+        "quota": "配额或余额不足，请检查供应商账户或切换其他模型。",
         "send": "这条消息未被接收，文字已保留。",
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
         "speechTimeout": "语音响应超时"
@@ -19534,7 +19539,8 @@
         "compactResumeFirst": "请先发送一条消息恢复任务，再压缩上下文。",
         "compactNothing": "暂无可压缩内容",
         "sessionBranches": "任务分支",
-        "copySessionLink": "复制任务链接"
+        "copySessionLink": "复制任务链接",
+        "mutedByProject": "跟随项目"
       },
       "sessionBranches": {
         "title": "任务分支",
@@ -25911,7 +25917,13 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "消息免打扰",
+    "muteNotificationsHint": "此项目下的任务默认静默：正常完成不发通知、不亮未读绿点，也不进入收件箱「待处理」；出错或需要你确认时仍会照常提醒。",
+    "mutedToast": "已开启项目消息免打扰",
+    "unmutedToast": "已关闭项目消息免打扰",
+    "muteFailed": "无法更新项目免打扰状态，请重试。",
+    "alreadyMutedByProject": "所属项目已开启消息免打扰，请在项目设置中关闭。"
   },
   "taskManagement": {
     "scope": "仅应用于当前账号在这台电脑上的任务。",

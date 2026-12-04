@@ -1672,24 +1672,35 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Tudo esgotado",
-      "unread": "Cota ainda não consultada",
-      "empty": "Ainda não há fontes com cota",
-      "low": "{{n}} contas estão acabando",
-      "usedOne": "{{name}} se esgotou",
-      "usedMany": "{{n}} contas se esgotaram",
-      "fineOne": "{{name}} tem folga",
-      "fineBoth": "As duas contas têm folga",
-      "fineAll": "As {{n}} contas têm folga",
-      "count": "{{n}} contas"
+    "routing": {
+      "scopeMerged": "Provedores",
+      "scopeRoutes": "Roteamento inteligente",
+      "left": "{{name}} ainda tem {{n}}%.",
+      "unread": "{{name}} ainda sem dados.",
+      "expiring_one": "{{count}} cota prestes a reiniciar sem ser usada",
+      "expiring_many": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiring_other": "{{count}} cotas prestes a reiniciar sem serem usadas",
+      "expiringShort": "Expirando",
+      "expiringBadge_one": "{{count}} expirando",
+      "expiringBadge_many": "{{count}} expirando",
+      "expiringBadge_other": "{{count}} expirando",
+      "accounts_one": "{{count}} conta",
+      "accounts_many": "{{count}} contas",
+      "accounts_other": "{{count}} contas",
+      "sources_one": "{{count}} fonte",
+      "sources_many": "{{count}} fontes",
+      "sources_other": "{{count}} fontes",
+      "models_one": "{{count}} modelo",
+      "models_many": "{{count}} modelos",
+      "models_other": "{{count}} modelos",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Sem dados",
+      "a11y": "{{name}}, {{n}}% restantes, {{detail}}"
     },
-    "pool": {
-      "lowAll": "Todas estão acabando",
-      "low": "{{n}} estão acabando",
-      "usedAll": "Todas esgotadas",
+    "alert": {
+      "none": "Tudo esgotado",
       "used": "{{n}} esgotadas",
-      "nextReset": "primeira renovação"
+      "usedOne": "{{name}} se esgotou"
     },
     "cell": {
       "payg": "API",
@@ -1970,6 +1981,9 @@
       "wideCaptionTokens_other": "Últimos {{n}} dias · Uso de tokens",
       "wideCaptionTokens_many": "Últimos {{n}} dias · Uso de tokens",
       "listModels_many": "Modelos · {{n}} dias",
+      "routingScope": "Visão de cota",
+      "routingManage": "Gerenciar roteamento inteligente",
+      "routingOpenLayer": "Ver a composição de {{name}}",
       "needsInput_one": "{{n}} tarefa precisa da sua resposta",
       "needsInput_other": "{{n}} tarefas precisam da sua resposta",
       "needsInput_many": "{{n}} tarefas precisam da sua resposta",
@@ -14951,6 +14965,7 @@
         "busy": "A voz está em uso por outra chamada, leitura, prévia ou ditado. Encerre e tente novamente.",
         "connection": "Conexão de voz interrompida. Seu texto não enviado foi mantido abaixo.",
         "microphone": "O microfone parou. Verifique a permissão e a conexão e retome.",
+        "quota": "Cota ou saldo esgotado. Verifique sua conta no provedor ou troque para outro modelo.",
         "send": "Esta mensagem não foi aceita. Seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto permanece na conversa.",
         "speechTimeout": "Tempo esgotado para a resposta de fala"
@@ -19839,7 +19854,8 @@
         "compactResumeFirst": "Envie uma mensagem para retomar esta tarefa antes de compactar o contexto.",
         "compactNothing": "Nada para compactar ainda",
         "sessionBranches": "Branches da sessão",
-        "copySessionLink": "Copiar link da sessão"
+        "copySessionLink": "Copiar link da sessão",
+        "mutedByProject": "Do projeto"
       },
       "sessionBranches": {
         "title": "Branches da sessão",
@@ -26328,7 +26344,13 @@
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Digite um nome para criar uma pasta ou escolha uma existente.",
     "chooseExistingFolder": "Escolher pasta existente",
-    "changeMainDirectory": "Alterar"
+    "changeMainDirectory": "Alterar",
+    "muteNotifications": "Silenciar notificações",
+    "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por padrão: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam alertando normalmente.",
+    "mutedToast": "Notificações silenciadas para este projeto",
+    "unmutedToast": "Notificações permitidas para este projeto",
+    "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
+    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto."
   },
   "taskManagement": {
     "scope": "Apenas para esta conta neste computador.",

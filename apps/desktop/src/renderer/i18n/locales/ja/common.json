@@ -1626,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "、"
     },
-    "verdict": {
-      "none": "すべて使い切りました",
-      "unread": "残りをまだ取得できていません",
-      "empty": "残りを表示できるアカウントがまだありません",
-      "low": "{{n}} 件のアカウントがまもなく上限",
-      "usedOne": "{{name}} は使い切りました",
-      "usedMany": "{{n}} 件のアカウントを使い切りました",
-      "fineOne": "{{name}} は余裕があります",
-      "fineBoth": "どちらのアカウントも余裕があります",
-      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
-      "count": "{{n}} アカウント"
+    "routing": {
+      "scopeMerged": "プロバイダー",
+      "scopeRoutes": "スマートルーティング",
+      "left": "{{name}} は残り {{n}}% です。",
+      "unread": "{{name}} はまだ取得できていません。",
+      "expiring_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringShort": "まもなく失効",
+      "expiringBadge_other": "{{count}} 件まもなく失効",
+      "accounts_other": "アカウント {{count}} 件",
+      "sources_other": "ソース {{count}} 件",
+      "models_other": "モデル {{count}} 件",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "未取得",
+      "a11y": "{{name}}、残り {{n}}%、{{detail}}"
     },
-    "pool": {
-      "lowAll": "すべてまもなく上限",
-      "low": "{{n}} 件がまもなく上限",
-      "usedAll": "すべて使い切り",
+    "alert": {
+      "none": "すべて使い切りました",
       "used": "{{n}} 件使い切り",
-      "nextReset": "最初のリセット"
+      "usedOne": "{{name}} は使い切りました"
     },
     "cell": {
       "payg": "従量",
@@ -1900,6 +1901,9 @@
       "reorderHint": "ドラッグするか、アクションメニューで並べ替えます",
       "moveUp": "上へ移動",
       "moveDown": "下へ移動",
+      "routingScope": "表示範囲",
+      "routingManage": "スマートルーティングを管理",
+      "routingOpenLayer": "{{name}} の内訳を表示",
       "needsInput_other": "{{n}} 件のタスクが確認待ち",
       "unreadCount_other": "未読 {{n}} 件",
       "moreRunning": "ほか {{n}} 件実行中",
@@ -14756,6 +14760,7 @@
         "busy": "音声は別の通話、読み上げ、試聴、または音声入力で使用中です。終了してからもう一度お試しください。",
         "connection": "音声接続が途切れました。未送信のテキストは保持されています。",
         "microphone": "マイクが停止しました。権限と接続を確認して再開してください。",
+        "quota": "クォータまたは残高が不足しています。プロバイダーのアカウントを確認するか、別のモデルに切り替えてください。",
         "send": "メッセージは受け付けられませんでした。テキストは保持されています。",
         "speech": "読み上げに失敗しました。返答のテキストは会話に残っています。",
         "speechTimeout": "音声の応答がタイムアウトしました"
@@ -19534,7 +19539,8 @@
         "compactResumeFirst": "先にメッセージを送信してタスクを再開してから、コンテキストを圧縮してください。",
         "compactNothing": "圧縮できる内容がまだありません",
         "sessionBranches": "セッション分岐",
-        "copySessionLink": "セッションリンクをコピー"
+        "copySessionLink": "セッションリンクをコピー",
+        "mutedByProject": "プロジェクト設定"
       },
       "sessionBranches": {
         "title": "セッション分岐",
@@ -25916,7 +25922,13 @@
     "sourceShort_local": "ローカルフォルダ",
     "sourceHint_local": "名前を入力して作成するか、既存のフォルダを選択します。",
     "chooseExistingFolder": "既存フォルダを選択",
-    "changeMainDirectory": "変更"
+    "changeMainDirectory": "変更",
+    "muteNotifications": "通知をミュート",
+    "muteNotificationsHint": "このプロジェクトのタスクは既定でサイレントになります。通常完了時は通知・未読ドットを出さず、受信箱の「未処理」にも入りません。エラーや確認が必要な場合は通常どおり通知します。",
+    "mutedToast": "このプロジェクトの通知をミュートしました",
+    "unmutedToast": "このプロジェクトの通知を許可しました",
+    "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
+    "alreadyMutedByProject": "このプロジェクトはすでにミュートされています。プロジェクト設定から解除してください。"
   },
   "taskManagement": {
     "scope": "このコンピューターの現在のアカウントにのみ適用されます。",

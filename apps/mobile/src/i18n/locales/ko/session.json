@@ -32,7 +32,8 @@
       "failed": "PR 링크를 업데이트할 수 없습니다"
     },
     "urlPlaceholder": "GitHub PR 또는 GitLab MR 링크",
-    "moveUp": "위로 이동"
+    "moveUp": "위로 이동",
+    "strip": "이 작업에 연결된 PR"
   },
   "paneResize": {
     "label": "열 너비",

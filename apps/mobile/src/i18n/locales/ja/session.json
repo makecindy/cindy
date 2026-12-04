@@ -32,7 +32,8 @@
       "failed": "PR リンクを更新できません"
     },
     "urlPlaceholder": "GitHub PR または GitLab MR のリンク",
-    "moveUp": "上へ移動"
+    "moveUp": "上へ移動",
+    "strip": "このタスクに関連付けられた PR"
   },
   "paneResize": {
     "label": "列の幅",
