@@ -86,6 +86,7 @@ import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 import { DocSearchBar } from './DocSearchBar';
 import { setActiveFileBodyHandle } from './lib/activeFileBodyHandle';
 import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
+import { notifyWorkdirFileSaved } from './lib/workdirGitEvents';
 import { isVideoPath } from './lib/videoExt';
 import { basename, formatBytes, formatMtime, toOsAbsolutePath } from './lib/fileMeta';
 import { OpenInSystemActions } from './OpenInSystemActions';
@@ -522,6 +523,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         truncated: false,
         resolvedPath: initialResolvedPathRef.current,
       });
+      // 写盘成功后广播一次：侧栏「已更改」列表据此刷出刚保存的文件
+      // （评审 #10979 P2：此前只有窗口重新获焦才会重读）。
+      notifyWorkdirFileSaved(workdir);
       if (!opts?.silent) {
         toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
       }

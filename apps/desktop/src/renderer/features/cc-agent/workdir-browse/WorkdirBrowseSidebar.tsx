@@ -364,6 +364,13 @@ export function WorkdirBrowseSidebar({
     projectFiles.refresh();
   }, [tree, gitChanges.refresh, projectFiles]);
 
+  // 打开「已更改」时重读一次 git 状态：应用内刚保存的文件不该等窗口重新获焦才出现
+  //（评审 #10979 P2）。
+  const handleToggleChangedOnly = useCallback(() => {
+    if (!showChanges) gitChanges.refresh();
+    setShowChanges((value) => !value);
+  }, [showChanges, gitChanges.refresh]);
+
   // FileTreeView 的 imperative ref —— useRevealFileInTree 通过它调 scrollToPath。
   const fileTreeRef = useRef<FileTreeViewHandle>(null);
   const revealFileInTree = useRevealFileInTree(tree, fileTreeRef);
@@ -780,7 +787,7 @@ export function WorkdirBrowseSidebar({
             value={filterQuery}
             onChange={setFilterQuery}
             changedOnly={showChanges}
-            onToggleChangedOnly={() => setShowChanges((value) => !value)}
+            onToggleChangedOnly={handleToggleChangedOnly}
           />
           {showChanges ? (
             <ChangedFilesList
@@ -793,6 +800,7 @@ export function WorkdirBrowseSidebar({
               loading={gitChanges.loading}
               error={gitChanges.error}
               onSelectFile={handleSelectFile}
+              onRefresh={gitChanges.refresh}
               onGitStateChanged={() => {
                 gitChanges.refresh();
                 void tree.refresh();

@@ -436,6 +436,32 @@ describe('ChangedFilesList', () => {
     expect(pull).toHaveBeenCalledWith({ sessionId: 'session-1' });
   });
 
+  it('pushes from the panel when the branch is ahead without a new commit', async () => {
+    // Tier: unit — 评审 #10979 P2：提交后自动推送失败、或当时没勾自动推送时，
+    // 面板要有独立推送入口，不能要求用户再造一次提交。
+    const { data, onGitStateChanged, rerenderWith } = renderList();
+    expect(
+      screen.queryByRole('button', { name: 'rightSidebar.fileBrowser.pushNow' }),
+    ).toBeNull();
+
+    rerenderWith({
+      ...data,
+      scope: {
+        ...data.scope,
+        aheadBehind: { ahead: 1, behind: 0, upstream: 'origin/main', stale: false },
+      },
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'rightSidebar.fileBrowser.pushNow' }),
+      );
+    });
+    expect(commit).not.toHaveBeenCalled();
+    expect(push).toHaveBeenCalledWith({ sessionId: 'session-1' });
+    expect(onGitStateChanged).toHaveBeenCalledTimes(1);
+  });
+
   it('does not mark the newest commit as unpushed when the branch is in sync', async () => {
     // Tier: unit — a stale history upstreamOid must not override the fresh ahead=0 status.
     history.mockResolvedValueOnce({

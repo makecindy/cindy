@@ -79,6 +79,7 @@ export function ChangedFilesList({
     message: string;
   } | null>(null);
   const [pulling, setPulling] = useState(false);
+  const [pushing, setPushing] = useState(false);
   const [history, setHistory] = useState<ReviewHistoryData | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(true);
@@ -166,6 +167,12 @@ export function ChangedFilesList({
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [loadHistory]);
+
+  // 每次切到「已更改」都重读一次状态：应用内刚保存的文件不该等窗口重新获焦才出现
+  // （评审 #10979 P2）。
+  useEffect(() => {
+    onRefresh?.();
+  }, [onRefresh]);
 
   const applyStage = async (
     action: 'stage' | 'unstage',
@@ -283,33 +290,21 @@ export function ChangedFilesList({
     }
   };
 
-  const commitChanges = async () => {
-    const message = commitMessage.trim();
-    if (!sessionId || !canWrite || changes.size === 0 || committing || !message) return;
-    if (commitBlocked) return;
-    setCommitting(true);
+  /**
+   * 推送当前分支：提交后的自动推送与面板里的独立推送按钮共用这一段。
+   * 返回 true 表示推送成功；落后远端、用户取消强制推送或推失败时返回 false。
+   */
+  const pushToRemote = async (): Promise<boolean> => {
+    if (!sessionId || !canWrite || pushing) return false;
+    setPushing(true);
     setOperationError(null);
-    let committed = false;
     try {
-      const result = await window.electronAPI.gitReview.commit({
-        sessionId,
-        message,
-        includeUnstaged,
-      });
-      committed = true;
-      commitMessageDirtyRef.current = false;
-      onGitStateChanged();
-      void loadHistory();
-      toast.success(
-        t('rightSidebar.fileBrowser.commitSuccess', { oid: result.commitOid.slice(0, 8) }),
-      );
-      if (!autoPush) return;
-      if (result.data.scope.aheadBehind.behind > 0) {
+      if (behind > 0) {
         setOperationError({
           title: t('rightSidebar.review.push.failedTitle'),
           message: t('rightSidebar.fileBrowser.pullBeforePush'),
         });
-        return;
+        return false;
       }
 
       let pushResult = await window.electronAPI.gitReview.push({ sessionId });
@@ -323,7 +318,7 @@ export function ChangedFilesList({
           confirmText: t('rightSidebar.review.push.forceConfirm'),
           cancelText: t('rightSidebar.review.push.forceCancel'),
         });
-        if (!confirmed) return;
+        if (!confirmed) return false;
         pushResult = await window.electronAPI.gitReview.push({
           sessionId,
           confirmForce: {
@@ -338,15 +333,40 @@ export function ChangedFilesList({
       toast.success(t('rightSidebar.review.push.successToast'));
       onGitStateChanged();
       void loadHistory();
+      return true;
     } catch (err) {
-      const message = extractIpcError(err)?.message ?? String(err);
-      if (committed) {
-        setOperationError({
-          title: t('rightSidebar.review.push.failedTitle'),
-          message,
-        });
-      }
-      else toast.error(message);
+      setOperationError({
+        title: t('rightSidebar.review.push.failedTitle'),
+        message: extractIpcError(err)?.message ?? String(err),
+      });
+      return false;
+    } finally {
+      setPushing(false);
+    }
+  };
+
+  const commitChanges = async () => {
+    const message = commitMessage.trim();
+    if (!sessionId || !canWrite || changes.size === 0 || committing || !message) return;
+    if (commitBlocked) return;
+    setCommitting(true);
+    setOperationError(null);
+    try {
+      const result = await window.electronAPI.gitReview.commit({
+        sessionId,
+        message,
+        includeUnstaged,
+      });
+      commitMessageDirtyRef.current = false;
+      onGitStateChanged();
+      void loadHistory();
+      toast.success(
+        t('rightSidebar.fileBrowser.commitSuccess', { oid: result.commitOid.slice(0, 8) }),
+      );
+      if (!autoPush) return;
+      await pushToRemote();
+    } catch (err) {
+      toast.error(extractIpcError(err)?.message ?? String(err));
     } finally {
       setCommitting(false);
     }
@@ -718,29 +738,46 @@ export function ChangedFilesList({
             />
             <span>{t('rightSidebar.fileBrowser.autoPush')}</span>
           </label>
-          {branchWebUrl ? (
-            <button
-              type="button"
-              className="-my-1 ml-auto flex min-w-0 items-center gap-1 rounded-full px-1 py-1 text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
-              title={t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
-              onClick={() => void window.electronAPI.openExternal(branchWebUrl)}
-            >
-              <GitBranch size={11} className="shrink-0" />
-              <span className="truncate">
-                {t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
+          <div className="ml-auto flex min-w-0 items-center gap-1.5">
+            {branchWebUrl ? (
+              <button
+                type="button"
+                className="-my-1 flex min-w-0 items-center gap-1 rounded-full px-1 py-1 text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+                title={t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
+                onClick={() => void window.electronAPI.openExternal(branchWebUrl)}
+              >
+                <GitBranch size={11} className="shrink-0" />
+                <span className="truncate">
+                  {t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
+                </span>
+              </button>
+            ) : (
+              <span
+                className="flex min-w-0 items-center gap-1 text-[var(--text-tertiary)]"
+                title={t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
+              >
+                <GitBranch size={11} className="shrink-0" />
+                <span className="truncate">
+                  {t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
+                </span>
               </span>
-            </button>
-          ) : (
-            <span
-              className="ml-auto flex min-w-0 items-center gap-1 text-[var(--text-tertiary)]"
-              title={t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
-            >
-              <GitBranch size={11} className="shrink-0" />
-              <span className="truncate">
-                {t('rightSidebar.fileBrowser.pushBranch', { branch: pushBranch })}
-              </span>
-            </span>
-          )}
+            )}
+            {/* 独立推送：提交后自动推送失败、或提交时没勾自动推送，都不该要求用户再提交一次。 */}
+            {ahead > 0 && (
+              <Button
+                variant="secondary"
+                size="xs"
+                compact
+                type="button"
+                className="shrink-0"
+                loading={pushing}
+                disabled={!canWrite || pushing || committing || generatingMessage || behind > 0}
+                onClick={() => void pushToRemote()}
+              >
+                {t('rightSidebar.fileBrowser.pushNow')}
+              </Button>
+            )}
+          </div>
         </div>
         <div className="mt-1.5 flex items-center gap-1.5">
           <Button

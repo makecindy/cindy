@@ -9,6 +9,10 @@ import {
   type WorkdirGitDirectoryChange,
   type WorkdirGitFileChange,
 } from '../lib/workdirGitStatus';
+import {
+  WORKDIR_FILE_SAVED_EVENT,
+  type WorkdirFileSavedDetail,
+} from '../lib/workdirGitEvents';
 
 const log = createLogger('workdir.gitStatus');
 const REFRESH_DEBOUNCE_MS = 300;
@@ -45,6 +49,11 @@ const stores = new Map<string, WorkdirGitStore>();
 
 function storeKey(sessionId: string, workdir: string, deviceId: string | null): string {
   return `${deviceId ?? 'local'}:${sessionId}:${workdir}`;
+}
+
+/** 比较 workdir 时忽略结尾斜杠：保存方与侧栏各自拿到的路径写法不一定相同。 */
+function trimTrailingSlash(workdir: string): string {
+  return workdir.replace(/[\\/]+$/, '');
 }
 
 function getStore(sessionId: string, workdir: string, deviceId: string | null): WorkdirGitStore {
@@ -151,9 +160,18 @@ export function useWorkdirGitChanges(
     if (!store) return;
     void load(store);
     const onFocus = () => scheduleLoad(store);
+    // 应用内保存文件后合并刷新：从干净目录打开文件浏览器、改完存盘，
+    // 「已更改」列表要出现在刚写的文件（评审 #10979 P2）。
+    const onFileSaved = (event: Event) => {
+      const workdir = (event as CustomEvent<WorkdirFileSavedDetail | undefined>).detail?.workdir;
+      if (workdir && trimTrailingSlash(workdir) !== trimTrailingSlash(store.workdir)) return;
+      scheduleLoad(store);
+    };
     window.addEventListener('focus', onFocus);
+    window.addEventListener(WORKDIR_FILE_SAVED_EVENT, onFileSaved);
     return () => {
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener(WORKDIR_FILE_SAVED_EVENT, onFileSaved);
       if (store.refreshTimer !== null) {
         window.clearTimeout(store.refreshTimer);
         store.refreshTimer = null;
