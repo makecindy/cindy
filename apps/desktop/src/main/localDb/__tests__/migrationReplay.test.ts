@@ -305,6 +305,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
         CREATE TABLE schedules (id TEXT PRIMARY KEY);
         CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, sdk_session_id TEXT, orca_role TEXT);
+        CREATE TABLE session_goals (session_id TEXT PRIMARY KEY);
         CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
         CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT);
         INSERT INTO sessions VALUES ('live', 'side-chat', 'active', 'native-live', 'lead'),
@@ -333,7 +334,8 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0169_pending-session-model-choice.sql',
         '0170_subagent_transcript_entries.sql',
         '0171_session_title_source.sql',
-        '0172_schedule_resident_lifecycle.sql',
+        '0172_goal_network_recovery_budget.sql',
+        '0173_schedule_resident_lifecycle.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -345,9 +347,9 @@ describeMigrationReplay('existing side-chat teams', () => {
       expect(columnNames(db, 'schedule_leases')).toEqual(
         expect.arrayContaining(['schedule_id', 'device_id', 'generation', 'status', 'heartbeat_at']),
       );
-      // SQL 占位幂等：原样重放 0172 不抛（CREATE TABLE IF NOT EXISTS）。
+      // SQL 占位幂等：原样重放 0173 不抛（CREATE TABLE IF NOT EXISTS）。
       db.exec(
-        readFileSync(path.join(desktopRoot(), 'drizzle', '0172_schedule_resident_lifecycle.sql'), 'utf8'),
+        readFileSync(path.join(desktopRoot(), 'drizzle', '0173_schedule_resident_lifecycle.sql'), 'utf8'),
       );
       const reopened = createBetterSqliteDatabase(db.name);
       try {
@@ -1271,12 +1273,15 @@ describeMigrationReplay('migration replay', () => {
         VALUES ('a', 'active', 1${alreadyPresent ? ', NULL' : ''}), ('b', 'archived', 2${alreadyPresent ? ', 500' : ''});
         CREATE TABLE schedules (id TEXT PRIMARY KEY${alreadyPresent ? ', schedule_revision INTEGER NOT NULL DEFAULT 0' : ''});
         INSERT INTO schedules VALUES ('scheduled'${alreadyPresent ? ', 5' : ''});
+        CREATE TABLE session_goals (session_id TEXT PRIMARY KEY);
         CREATE TABLE daily_model_usage (input_tokens INTEGER, cost_amount REAL${alreadyPresent ? ', acp_missing_price INTEGER' : ''});
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
       expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
+      expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
+      expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
       expect(db.prepare('SELECT schedule_revision FROM schedules').pluck().get()).toBe(alreadyPresent ? 5 : 0);
       expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
         input_tokens: 12, cost_amount: 0.75, acp_missing_price: alreadyPresent ? 1 : null,

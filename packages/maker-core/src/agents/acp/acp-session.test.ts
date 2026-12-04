@@ -5857,6 +5857,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: state !== 'HTTP unsupported' } } });
       const connect = vi.fn(async () => agent.transport);
       const dispose = vi.fn();
+      const closeInstance = vi.fn();
       const engine = new AcpAgent({
         auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
         runtimeConfig: {}, logger: silentLogger, binaryPath: '', clientInfo: { name: 'cindy', version: 'test' },
@@ -5864,7 +5865,11 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         preparePiExtraSpawnConfig: async () => {
           if (state === 'bridge throws') throw new Error('bridge down');
           const names = state === 'missing descriptor' ? ['cindy_orca'] : ['cindy_orca', 'orca_worker_bridge'];
-          return { disposeSessionCtx: dispose, mcpBridge: { token: 'fixture', servers: names.map(name => ({ name, url: 'http://127.0.0.1:1/mcp/' + name })) } };
+          return {
+            disposeSessionCtx: dispose,
+            closeSessionInstance: closeInstance,
+            mcpBridge: { token: 'fixture', servers: names.map(name => ({ name, url: 'http://127.0.0.1:1/mcp/' + name })) },
+          };
         },
       });
       const opts = { workingDir: '/repo', model: '', providerId: 'acp-plugin:example:example' };
@@ -5881,6 +5886,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         const err = await engine.startSession({ ...opts, vendorOptions: { orcaRole: 'worker' } }).catch(error => error);
         expect(err.cause.message).toContain('orca_worker_bridge');
         expect(agent.closedByClient).toBe(true);
+        expect(closeInstance).toHaveBeenCalledOnce();
         expect(dispose).toHaveBeenCalledOnce();
         expect(agent.methods()).not.toContain('session/new');
       }

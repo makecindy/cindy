@@ -185,8 +185,12 @@ vi.mock('../windowsInstallationVersion', async (importOriginal) => ({
   syncWindowsVersionAfterUpdate,
 }));
 
+const guardTrustedAppRendererIpcOnEvent = vi.fn((..._args: unknown[]) => true);
+
 vi.mock('../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
+  guardTrustedAppRendererIpcOnEvent: (...args: unknown[]) =>
+    guardTrustedAppRendererIpcOnEvent(...args),
 }));
 
 
@@ -2319,6 +2323,12 @@ describe('startup update relaunch safety', () => {
       expect(service.getUpdateStatus()).toBe('ready');
       const relaunch = ipcListeners.get('update-relaunch');
       expect(relaunch).toBeTypeOf('function');
+      // 回归：非可信或销毁期触发 update-relaunch 必须静默拦截、不抛 uncaughtException、不进入 executeRelaunch。
+      guardTrustedAppRendererIpcOnEvent.mockReturnValueOnce(false);
+      logInfo.mockClear();
+      expect(() => relaunch?.({}, 'dark')).not.toThrow();
+      expect(logInfo).not.toHaveBeenCalled();
+
       logInfo.mockClear();
       relaunch?.({}, 'dark');
       expect(logInfo.mock.calls.map((call) => String(call[0]))).toEqual(

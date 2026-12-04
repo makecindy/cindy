@@ -24,7 +24,7 @@
  *     变化时自动切到对应桶，已加载桶立即出列表，未加载桶走一次 ensure。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { AgentKind, Session, WorkspaceKind } from '@/lib/ccAgent.types';
 import type { PLUGIN_ENGINE_AGENT_KIND } from '../../shared/pluginEngines';
@@ -245,6 +245,164 @@ function sessionUpdatedAtSortKey(value: unknown): string {
  * each status's existing allowance and let sessionsStore own updates / migration.
  * Concurrent subscribers share the same two bucket requests and subscriptions.
  */
+/**
+ * Targeted per-session selector over `sessionsStore`. Because `sessionsStore`
+ * preserves referential identity of unchanged Session rows across refreshes,
+ * consumers only re-render when THIS session's row actually changes (not when
+ * background tasks update titles, spend, or timestamps).
+ */
+export function useCCSessionById(
+  sessionId: string | undefined,
+  filter: ListStatusFilter = 'active',
+): Session | null {
+  useEffect(() => {
+    if (sessionsStore.getByFilter(filter) === null) {
+      void sessionsStore.ensureByFilter(filter).catch(() => undefined);
+    }
+  }, [filter]);
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      sessionsStore.subscribe((change) => {
+        if (change === 'reset') {
+          void sessionsStore.ensureByFilter(filter).catch(() => undefined);
+        }
+        onStoreChange();
+      }),
+    [filter],
+  );
+
+  const getSnapshot = useCallback((): Session | null => {
+    if (!sessionId) return null;
+    const list = sessionsStore.getByFilter(filter);
+    if (!list) return null;
+    return list.find((s) => s.id === sessionId) ?? null;
+  }, [filter, sessionId]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Action-only handle for sessionsStore without subscribing to full list updates. */
+export function useCCSessionActions(filter: ListStatusFilter = 'active') {
+  const patchOwner = getDataOwnerGeneration();
+  const refreshSessions = useCallback(() => sessionsStore.forceRefresh(filter), [filter]);
+  const patchLocal = useCallback(
+    (id: string, patch: Partial<Session>) => {
+      if (!isDataOwnerGenerationCurrent(patchOwner) || getStickySessionDeviceId(id)) return;
+      sessionsStore.patchLocal(id, patch);
+    },
+    [patchOwner],
+  );
+  return useMemo(() => ({ refreshSessions, patchLocal }), [refreshSessions, patchLocal]);
+}
+
+/**
+ * Lightweight summary subscription for callers (such as NewMakerDraftRoute) that
+ * only need `createSession` + boolean `hasSessions` / load status, avoiding full-page
+ * re-renders on every background session patch or 120ms provisional title sync.
+ */
+export function useCCSessionsSummary(options?: UseCCSessionsOptions): {
+  hasSessions: boolean;
+  isLoading: boolean;
+  error: Error | null;
+  createSession: UseCCSessionsReturn['createSession'];
+} {
+  const filter: ListStatusFilter = options?.includeArchived ?? 'active';
+  const [isLoading, setIsLoading] = useState<boolean>(() => sessionsStore.getByFilter(filter) === null);
+  const [error, setError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const cached = sessionsStore.getByFilter(filter);
+    if (cached !== null) {
+      setIsLoading(false);
+      setError(null);
+      return;
+    }
+    setIsLoading(true);
+    sessionsStore
+      .ensureByFilter(filter)
+      .then(() => {
+        if (!active) return;
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err : new Error(String(err)));
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filter]);
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      let subscribed = true;
+      const unsubscribe = sessionsStore.subscribe((change) => {
+        if (change === 'reset') {
+          setIsLoading(true);
+          setError(null);
+          void sessionsStore
+            .ensureByFilter(filter)
+            .then(() => {
+              if (!subscribed) return;
+              setError(null);
+            })
+            .catch((err) => {
+              if (!subscribed) return;
+              setError(err instanceof Error ? err : new Error(String(err)));
+            })
+            .finally(() => {
+              if (subscribed) setIsLoading(false);
+            });
+        } else if (sessionsStore.getByFilter(filter) !== null) {
+          setIsLoading(false);
+          setError(null);
+        }
+        onStoreChange();
+      });
+      return () => {
+        subscribed = false;
+        unsubscribe();
+      };
+    },
+    [filter],
+  );
+
+  const getHasSessions = useCallback((): boolean => {
+    const list = sessionsStore.getByFilter(filter);
+    return Array.isArray(list) && list.length > 0;
+  }, [filter]);
+
+  const hasSessions = useSyncExternalStore(subscribe, getHasSessions, getHasSessions);
+
+  const createSession = useCallback<UseCCSessionsReturn['createSession']>(
+    async (opts = {}, onCreateError) => {
+      const worktreeOwner = opts?.localPluginWorktree ? getDataOwnerGeneration() : null;
+      try {
+        const newSession = await sessionService.create({
+          permissionMode: getDraftPermissionPreference(getDraft()),
+          fastMode: false,
+          ...opts,
+        });
+        if (worktreeOwner && !isDataOwnerGenerationCurrent(worktreeOwner)) return null;
+        sessionsStore.prependCreated(newSession);
+        return newSession;
+      } catch (err) {
+        setError(err instanceof Error ? err : new Error(String(err)));
+        onCreateError?.(err);
+        return null;
+      }
+    },
+    [],
+  );
+
+  return { hasSessions, isLoading, error, createSession };
+}
+
 export function useCCSessionsAllStatuses(): Session[] {
   const active = useCCSessions({ includeArchived: 'active' });
   const archived = useCCSessions({ includeArchived: 'archived' });

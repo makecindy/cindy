@@ -2,10 +2,18 @@
  * Require the renderer's word key and an exact removal: other classes, text,
  * styles and batched layout changes must still invalidate row geometry.
  */
+function stripWordFadeStyleProps(raw: string | null): string {
+  if (!raw) return '';
+  return raw.replace(/--wf-[a-z-]+:\s*[^;]+;?/gi, '').replace(/\s+/g, '');
+}
+
 function isCompletedFade(record: MutationRecord): boolean {
   if (record.type !== 'attributes' || !(record.target instanceof HTMLElement)
     || !record.target.hasAttribute('data-wf-key')) return false;
   const element = record.target;
+  if (record.attributeName === 'style') {
+    return stripWordFadeStyleProps(record.oldValue) === stripWordFadeStyleProps(element.getAttribute('style'));
+  }
   if (record.attributeName === 'data-stream-marker') {
     return element.tagName === 'LI' && record.oldValue !== null && !element.hasAttribute('data-stream-marker');
   }
