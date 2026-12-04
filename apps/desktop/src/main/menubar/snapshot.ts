@@ -27,6 +27,13 @@ import {
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
 import {
+  capacityAmountInCurrency,
+  capacityGroupPoolKey,
+  formatCapacityMoney,
+  formatCapacityTokens,
+  type SubscriptionCapacityEstimate,
+} from '@cindy/maker-shared/subscription-capacity';
+import {
   type MenubarColor,
   type MenubarDetail,
   type MenubarDetailAction,
@@ -36,6 +43,7 @@ import {
   type MenubarLevel,
   type MenubarManageRow,
   type MenubarModelUsage,
+  type MenubarPlanCapacity,
   type MenubarQuotaVerdict,
   type MenubarSettings,
   type MenubarSourceCell,
@@ -50,7 +58,7 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -114,6 +122,8 @@ export interface MenubarSubscriptionInput {
   device?: MenubarRemoteDevice | null;
   /** Codex rate-limit resets the user can redeem. */
   resetCredits?: MenubarResetCredits | null;
+  /** Local API-equivalent weekly/pool capacity estimates for this local account. */
+  capacity?: readonly SubscriptionCapacityEstimate[];
   /** Set when the other computer cannot be reached now: the reading is from this time. */
   lastSeenAtMs?: number | null;
 }
@@ -296,13 +306,14 @@ const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
   grok: ['fill', 'fill2', 'fill3'],
   kimi: ['fill', 'fill2', 'fill3'],
   'opencode-go': ['fill', 'fill2', 'fill3'],
+  'bailian-personal': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
   plugin: ['fill', 'fill2', 'fill3'],
   shared: ['fill', 'fill2', 'fill3'],
@@ -770,6 +781,11 @@ class Builder {
     return this.visible.filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription');
   }
 
+  private actionableSubscriptions(): MenubarSubscriptionInput[] {
+    // This console account is independently authorized, not bound to the model key.
+    return this.visibleSubscriptions().filter(source => source.family !== 'bailian-personal');
+  }
+
   private remaining(source: MenubarSubscriptionInput): number | null {
     return this.state(source).remaining;
   }
@@ -789,7 +805,7 @@ class Builder {
   /** The subscription with the most room left, else a balance with money on it. */
   private recommended(): MenubarSourceInput | null {
     // An offline computer's account cannot be used from here until it is back.
-    const subscriptions = this.visibleSubscriptions()
+    const subscriptions = this.actionableSubscriptions()
       .filter((source) => (this.usableRemaining(source) ?? 0) > 0)
       .sort(
         (a, b) =>
@@ -799,13 +815,13 @@ class Builder {
     if (subscriptions[0]) return subscriptions[0];
     const wallet = this.visible.find((source) => source.kind === 'balance' && source.available > 0);
     if (wallet) return wallet;
-    return this.visibleSubscriptions().find((source) => !source.lastSeenAtMs && (this.primaryBalance(source)?.amount ?? 0) > 0) ?? null;
+    return this.actionableSubscriptions().find((source) => !source.lastSeenAtMs && (this.primaryBalance(source)?.amount ?? 0) > 0) ?? null;
   }
 
   /** The subscription closest to empty that still has room. */
   private tightest(): MenubarSubscriptionInput | null {
     return (
-      this.visibleSubscriptions()
+      this.actionableSubscriptions()
         .filter((source) => (this.usableRemaining(source) ?? 0) > 0)
         .sort((a, b) => (this.remaining(a) ?? 0) - (this.remaining(b) ?? 0))[0] ?? null
     );
@@ -819,7 +835,7 @@ class Builder {
    */
   private restores(usableOnly = false): { atMs: number; sources: MenubarSubscriptionInput[] }[] {
     const events: { atMs: number; source: MenubarSubscriptionInput }[] = [];
-    for (const source of this.visibleSubscriptions()) {
+    for (const source of this.actionableSubscriptions()) {
       const { limit, remaining } = this.state(source);
       const atMs = limit?.window.resetsAtMs ?? null;
       if (remaining === null || remaining > QUOTA_WARN_REMAINING_PERCENT || atMs === null) continue;
@@ -845,15 +861,15 @@ class Builder {
     // "Used up" is only true when something was actually measured empty.
     const measured =
       this.visible.some((source) => source.kind === 'balance')
-      || this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
+      || this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
     if (measured) return 'none';
-    return this.visibleSubscriptions().length > 0 ? 'unread' : 'empty';
+    return this.actionableSubscriptions().length > 0 ? 'unread' : 'empty';
   }
 
   private headline(usableOnly = false): { primary: string; secondary: string | null; alert: boolean } {
     const recommended = this.recommended();
     const groups = this.restores(usableOnly);
-    const soon = this.visibleSubscriptions()
+    const soon = this.actionableSubscriptions()
       .filter((source) => !source.lastSeenAtMs)
       .map((source) => ({ source, eta: this.state(source).limit?.etaMs ?? null }))
       .filter((entry): entry is { source: MenubarSubscriptionInput; eta: number } => entry.eta !== null && entry.eta < SOON_MS)
@@ -871,6 +887,10 @@ class Builder {
       items.length ? this.t('headline.sentence', { text: items.join(this.t('headline.joiner')) }) : null;
     if (!recommended) {
       const state = this.unusable();
+      if (state === 'empty') {
+        const display = this.visibleSubscriptions().find(source => source.family === 'bailian-personal');
+        if (display) return { primary: display.brand, secondary: null, alert: false };
+      }
       if (state !== 'none') {
         return state === 'unread'
           ? { primary: this.t('headline.unread'), secondary: null, alert: false }
@@ -904,7 +924,8 @@ class Builder {
    * what the rows beneath show in color; the all-clear stays quiet.
    */
   private quotaVerdict(cells: MenubarSourceCell[]): MenubarQuotaVerdict {
-    const measured = cells.filter((cell) => cell.fill !== null);
+    const displayIds = new Set(this.visibleSubscriptions().filter(source => source.family === 'bailian-personal').map(source => source.id));
+    const measured = cells.filter((cell) => cell.fill !== null && !displayIds.has(cell.id));
     const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
     // A reading from a computer that cannot be reached stays listed but says nothing about now.
     const reachable = measured.filter((cell) => !cell.stale);
@@ -915,12 +936,13 @@ class Builder {
     if (!recommended && !onCredits) {
       const state = this.unusable();
       if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
+      if (state === 'empty' && displayIds.size) return { text: this.headline().primary, level: 'normal', detail: null, count: null };
       if (state === 'empty') return { text: this.t('verdict.empty'), level: 'normal', detail: this.t('headline.emptyHint'), count: null };
       // The headline's second line already says which reset comes first; here it names only a
       // reset that brings quota back to this computer.
       return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };
     }
-    const subscriptionsMeasured = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    const subscriptionsMeasured = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
     if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits) {
       return {
         text: this.t('headline.subscriptionsUsed'),
@@ -1033,7 +1055,7 @@ class Builder {
   }
 
   private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean): MenubarSourceCell {
-    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true };
+    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && source.family === 'bailian-personal') };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
       return {
@@ -1314,12 +1336,16 @@ class Builder {
     const handle = this.handle(source);
     const resets = source.resetCredits?.count ?? 0;
     // An account on another computer runs there; this computer cannot start a task on it directly.
-    let actionLabel = source.device || source.shared
+    let actionLabel = source.family === 'bailian-personal'
+      ? this.t('action.manage')
+      : source.device || source.shared
       ? this.t('action.openApp')
       : this.t('action.newTask', {
           name: source.pooled ? (providerName ?? source.brand) : (custom ?? handle ?? source.brand),
         });
-    let action: MenubarDetailAction = source.device || source.shared
+    let action: MenubarDetailAction = source.family === 'bailian-personal'
+      ? { kind: 'open-settings' }
+      : source.device || source.shared
       ? { kind: 'open-app' }
       : { kind: 'new-task', providerId: source.providerId };
     if (!limit) {
@@ -1433,6 +1459,7 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
+    for (const fact of this.ungroupedCapacityFacts(source)) facts.push(fact);
     facts.push(...this.subscriptionExtraFacts(source, resets), ...this.accountFacts(source));
     return {
       id: source.id,
@@ -1602,6 +1629,8 @@ class Builder {
           });
         }
       }
+      const groupCapacity = this.groupCapacityEstimate(source, group.name);
+      if (groupCapacity) facts.push(this.capacityFact(groupCapacity));
       facts.push(...extraFacts);
       const built: MenubarDetailGroup = {
         id: group.id,
@@ -1705,6 +1734,183 @@ class Builder {
     return this.t(`harness.${harness}`);
   }
 
+  private displayCurrency(): 'USD' | 'CNY' {
+    return this.input.usage.scopes.local.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD');
+  }
+
+  private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
+    if (source.device || source.shared || !source.capacity?.length) return [];
+    if (source.capacity.length >= 2) {
+      return source.capacity.map((estimate) => this.capacityFact(estimate, estimate.poolLabel));
+    }
+    const primary = source.capacity.find((item) => item.poolKey === 'weekly') ?? source.capacity[0];
+    return primary ? [this.capacityFact(primary)] : [];
+  }
+
+  private groupCapacityEstimate(source: MenubarSubscriptionInput, groupName: string): SubscriptionCapacityEstimate | null {
+    if (source.device || source.shared || !source.capacity?.length) return null;
+    const expectedKey = capacityGroupPoolKey(groupName);
+    const lowerName = groupName.trim().toLowerCase();
+    return (
+      source.capacity.find((item) => item.poolKey === expectedKey) ??
+      source.capacity.find((item) => item.poolLabel?.trim().toLowerCase() === lowerName) ??
+      null
+    );
+  }
+
+  private capacityFactLabelKey(windowMinutes: number): string {
+    if (windowMinutes >= 28 * 1440) return 'fact.monthlyCapacity';
+    if (windowMinutes >= 6 * 1440 && windowMinutes <= 8 * 1440) return 'fact.weeklyCapacity';
+    return 'fact.windowCapacity';
+  }
+
+  private capacityFact(estimate: SubscriptionCapacityEstimate, poolPrefix?: string): MenubarFact {
+    const baseLabel = this.t(this.capacityFactLabelKey(estimate.windowMinutes));
+    const label = poolPrefix?.trim() ? `${poolPrefix.trim()} · ${baseLabel}` : baseLabel;
+    const currency = this.displayCurrency();
+    if (estimate.status === 'ready' && estimate.fullUsd !== null) {
+      const fullText = formatCapacityMoney(estimate.fullUsd, currency, this.input.locale);
+      const remainingText =
+        estimate.remainingUsd !== null
+          ? formatCapacityMoney(estimate.remainingUsd, currency, this.input.locale)
+          : null;
+      const tokensText =
+        estimate.fullTokens !== null ? formatCapacityTokens(estimate.fullTokens) : null;
+      const sub =
+        remainingText && tokensText
+          ? this.t('fact.capacitySub', { remaining: remainingText, tokens: tokensText })
+          : tokensText
+            ? this.t('fact.capacityTokensOnly', { tokens: tokensText })
+            : remainingText
+              ? this.t('fact.capacityLeftOnly', { remaining: remainingText })
+              : this.t('fact.capacityLocalOnly');
+      const detail =
+        estimate.cacheReadRatio !== null
+          ? this.t('fact.capacityDetailCache', {
+              samples: estimate.sampleCount,
+              delta: Math.round(estimate.observedDeltaPercent),
+              cache: Math.round(estimate.cacheReadRatio * 100),
+            })
+          : this.t('fact.capacityDetail', {
+              samples: estimate.sampleCount,
+              delta: Math.round(estimate.observedDeltaPercent),
+            });
+      return { label, value: fullText, sub, detail };
+    }
+    const current = Math.round(estimate.observedDeltaPercent);
+    return {
+      label,
+      value: this.t('fact.estimating'),
+      sub:
+        current > 0
+          ? this.t('fact.capacityWarmingProgress', { current, target: estimate.requiredDeltaPercent })
+          : this.t('fact.capacityWarmingEmpty'),
+      detail: this.t('fact.capacityWarmingDetail', { target: estimate.requiredDeltaPercent }),
+    };
+  }
+
+  private planCapacities(): MenubarPlanCapacity[] {
+    const currency = this.displayCurrency();
+    const localSubs = this.visible.filter(
+      (source): source is MenubarSubscriptionInput =>
+        source.kind === 'subscription' && !source.device && !source.shared && !!source.capacity?.length,
+    );
+    const titleFor = (source: MenubarSubscriptionInput): string =>
+      this.customLabel(source) ?? this.customProviderName(source) ?? source.brand;
+    const titleCounts = new Map<string, number>();
+    for (const source of localSubs) {
+      const title = titleFor(source);
+      titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+    }
+    const rows: Array<{ row: MenubarPlanCapacity; observedDelta: number }> = [];
+    for (const source of localSubs) {
+      const multi = source.capacity!.length >= 2;
+      const baseTitle = titleFor(source);
+      const duplicateTitle = (titleCounts.get(baseTitle) ?? 0) > 1;
+      const accountHandle = duplicateTitle ? this.handle(source) : null;
+      const color = FAMILY_COLORS[source.family][0] ?? 'fill';
+      for (const est of source.capacity!) {
+        const name = multi && est.poolLabel ? `${baseTitle} · ${est.poolLabel}` : baseTitle;
+        const subtitleParts = [
+          source.plan?.trim() || null,
+          accountHandle,
+          !multi && !source.plan?.trim() ? (est.poolLabel?.trim() || null) : null,
+        ].filter((part): part is string => Boolean(part));
+        const subtitle = subtitleParts.join(' · ');
+        const remainingPct = est.remainingPercent ?? this.remaining(source) ?? 0;
+        const remainingFraction = clamp(remainingPct / 100, 0, 1);
+        if (est.status === 'ready' && est.fullUsd !== null) {
+          const fullValue = capacityAmountInCurrency(est.fullUsd, currency);
+          const remainingValue =
+            est.remainingUsd !== null
+              ? capacityAmountInCurrency(est.remainingUsd, currency)
+              : fullValue * remainingFraction;
+          const remainingText = formatCapacityMoney(
+            est.remainingUsd ?? est.fullUsd * remainingFraction,
+            currency,
+            this.input.locale,
+          );
+          const tokensText = est.fullTokens !== null ? formatCapacityTokens(est.fullTokens) : null;
+          const meta = tokensText
+            ? this.t('plans.meta', {
+                remaining: remainingText,
+                tokens: tokensText,
+                percent: Math.round(remainingPct),
+              })
+            : this.t('plans.metaNoTokens', {
+                remaining: remainingText,
+                percent: Math.round(remainingPct),
+              });
+          rows.push({
+            observedDelta: est.observedDeltaPercent,
+            row: {
+              id: `${source.id}:${est.poolKey}`,
+              sourceId: source.id,
+              name,
+              subtitle,
+              logoSvg: source.logoSvg,
+              color,
+              ready: true,
+              fullValue,
+              remainingValue,
+              valueLabel: formatCapacityMoney(est.fullUsd, currency, this.input.locale),
+              meta,
+              remainingFraction,
+            },
+          });
+        } else {
+          const current = Math.round(est.observedDeltaPercent);
+          rows.push({
+            observedDelta: est.observedDeltaPercent,
+            row: {
+              id: `${source.id}:${est.poolKey}`,
+              sourceId: source.id,
+              name,
+              subtitle,
+              logoSvg: source.logoSvg,
+              color,
+              ready: false,
+              fullValue: 0,
+              remainingValue: 0,
+              valueLabel: this.t('fact.estimating'),
+              meta:
+                current > 0
+                  ? this.t('fact.capacityWarmingProgress', { current, target: est.requiredDeltaPercent })
+                  : this.t('fact.capacityWarmingEmpty'),
+              remainingFraction,
+            },
+          });
+        }
+      }
+    }
+    rows.sort((a, b) => {
+      if (a.row.ready !== b.row.ready) return a.row.ready ? -1 : 1;
+      if (a.row.ready && b.row.ready) return b.row.fullValue - a.row.fullValue;
+      return b.observedDelta - a.observedDelta;
+    });
+    return rows.map((entry) => entry.row);
+  }
+
   // ── Usage ─────────────────────────────────────────────────────────────────
 
   private usage(): MenubarUsage {
@@ -1729,7 +1935,12 @@ class Builder {
         monthLine: summary.join(' · '),
       };
     }
-    return { days: this.input.usage.days, scopes };
+    const plans = this.planCapacities();
+    return {
+      days: this.input.usage.days,
+      scopes,
+      ...(plans.length > 0 ? { plans } : {}),
+    };
   }
 
   private usageNote(scope: MenubarUsageScope, devices: MenubarUsageDeviceInput[]): string {
@@ -1797,7 +2008,7 @@ class Builder {
 
   private statusTexts(): Record<MenubarStatusTextMode, string | null> {
     const tightest = this.tightest();
-    const hasSubscriptions = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    const hasSubscriptions = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
     const scope = this.input.usage.scopes[this.input.settings.scope];
     const today = scope.daily[scope.daily.length - 1];
     const running = this.input.tasks.filter((task) => task.running);
@@ -1849,7 +2060,7 @@ class Builder {
         if (source.available > 0 && (days === null || days > 1)) return false;
         continue;
       }
-      if (source.kind !== 'subscription') continue;
+      if (source.kind !== 'subscription' || source.family === 'bailian-personal') continue;
       const remaining = this.usableRemaining(source);
       if (remaining === null) {
         if (!source.lastSeenAtMs) {

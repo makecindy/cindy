@@ -38,7 +38,7 @@ import {
   resolvePromptRecommendationPrediction,
 } from '@/lib/promptRecommendationStore';
 
-const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, stop: vi.fn().mockResolvedValue(undefined),
+const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as undefined | ((id: string) => Promise<void | boolean>), selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as undefined | ((effort: string) => Promise<boolean> | void), selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
@@ -130,7 +130,7 @@ vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHi
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
   h.editor = editor;
-  return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: '', start: vi.fn(), stop: h.stop, cancel: h.cancel };
+  return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: h.voiceDraftText, start: vi.fn(), stop: h.stop, cancel: h.cancel };
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], loading: false, unsupported: false }) }));
@@ -169,7 +169,7 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -265,6 +265,10 @@ it('shows opt-in composer actions only for established local drafts', async () =
   const view = render(scene({}));
   expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
   await screen.findByRole('button', { name: 'Quick action' });
+  // A local task whose Agent executes on a remote computer still owns its local draft editor.
+  await act(async () => { view.rerender(scene({ agentDeviceId: 'another-agent-computer' })); });
+  expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
+  await screen.findByRole('button', { name: 'Quick action' });
   for (const excluded of [
     { sessionId: undefined, draftKey: 'transient-draft' },
     { draftKey: 'queued-edit' },
@@ -272,7 +276,6 @@ it('shows opt-in composer actions only for established local drafts', async () =
     { deviceLinkDeviceId: 'another-computer' },
     { deviceLinkDeviceId: sharedTaskHostPeer('shared', 'host') },
     { remoteHostId: 'ssh' },
-    { agentDeviceId: 'another-agent-computer' },
   ]) {
     await act(async () => { view.rerender(scene(excluded)); });
     expect(screen.queryByRole('button', { name: 'AI Polish' })).toBeNull();
@@ -1469,6 +1472,8 @@ it('keeps save/cancel when editing a queued companion message', async () => {
 describe.each([
   { followUp: 'queue', sendShortcut: 'enter', plain: 'queue', modifier: 'steer' },
   { followUp: 'steer', sendShortcut: 'enter', plain: 'steer', modifier: 'queue' },
+  { followUp: 'queue', sendShortcut: 'smart', plain: 'queue', modifier: 'queue' },
+  { followUp: 'steer', sendShortcut: 'smart', plain: 'steer', modifier: 'steer' },
   { followUp: 'queue', sendShortcut: 'modifier-enter', plain: null, modifier: 'queue' },
   { followUp: 'steer', sendShortcut: 'modifier-enter', plain: null, modifier: 'steer' },
 ] as const)('running follow-up delivery: $followUp default, $sendShortcut send key', ({ followUp, sendShortcut, plain, modifier }) => {
@@ -1477,7 +1482,7 @@ describe.each([
     _resetComposerFollowUpPreferenceForTests();
     _resetComposerSendShortcutPreferenceForTests();
     if (followUp === 'steer') localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
-    if (sendShortcut === 'modifier-enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'modifier-enter');
+    if (sendShortcut !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, sendShortcut);
     const onSend = vi.fn().mockResolvedValue(true);
     render(<ChatInput {...companionProps()} sessionId="follow-up-delivery" isStreaming onSend={onSend} onQueueSteer={vi.fn()} />);
     await act(async () => { h.editor!.commands.setContent('<p>Next step</p>'); });
@@ -1555,17 +1560,18 @@ it.each([
 // - 生产入口与可观察结果：真实 ChatInput 的发送按钮 tooltip 显示当前发送键和换行键。
 // - Bug／规则依据：issue #14105；DESIGN.md §11.4 要求快捷键提示准确说明实际行为。
 // - 现有覆盖缺口：设置页测试只验证设置说明，ChatInput 测试此前没有检查主发送按钮提示。
-// - 最小失败输入：Windows idle composer 有可发送草稿，分别使用两种发送键偏好并悬停发送按钮。
+// - 最小失败输入：Windows idle composer 有可发送草稿，分别使用三种发送键偏好并悬停发送按钮。
 // - tier：unit/jsdom。
 it.each([
   { preference: 'enter', hint: 'settings.composer.sendShortcut.hint' },
+  { preference: 'smart', hint: 'settings.composer.sendShortcut.hintSmart Ctrl+Enter' },
   { preference: 'modifier-enter', hint: 'settings.composer.sendShortcut.hintModifierEnter Ctrl+Enter' },
 ] as const)('shows the current send and newline shortcuts for $preference mode', async ({ preference, hint }) => {
   localStorage.clear();
   _resetComposerSendShortcutPreferenceForTests();
   h.platform = 'win32';
   h.t = (key, options) => options?.shortcut ? `${key} ${options.shortcut}` : key;
-  if (preference === 'modifier-enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, preference);
+  if (preference !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, preference);
   vi.useFakeTimers();
   render(<ChatInput {...companionProps()} sessionId={`send-shortcut-hint-${preference}`} onSend={vi.fn()} />);
   await act(async () => { h.editor!.commands.setContent('<p>Draft</p>'); });
@@ -1576,6 +1582,133 @@ it.each([
   });
   expect(screen.getByRole('tooltip').textContent).toContain(hint);
 });
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式下单行 Enter 直接发送，多行草稿 Enter 不发送而 Cmd+Enter 发送。
+// - Bug／规则依据：智能发送模式必须在真实编辑器文档与键盘事件路径上按单行/多行切换发送键。
+// - 现有覆盖缺口：单测仅覆盖纯函数 resolver，此前未通过真实 ChatInput 验证多行草稿在 smart 模式下阻止 plain Enter 发送。
+// - 最小失败输入：smart 模式下分别置入单段与双段内容后派发 Enter / Cmd+Enter。
+// - tier：unit/jsdom。
+it('smart send mode sends single-line drafts on Enter and requires modifier+Enter for multiline drafts', async () => {
+  localStorage.clear();
+  _resetComposerSendShortcutPreferenceForTests();
+  localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<ChatInput {...companionProps()} sessionId="smart-send-multiline" onSend={onSend} />);
+
+  await act(async () => { h.editor!.commands.setContent('<p>Single line</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter' }); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+
+  await act(async () => { h.editor!.commands.setContent('<p>Line 1</p><p>Line 2</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter' }); });
+  expect(onSend).toHaveBeenCalledTimes(1);
+
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在任务运行中且为 smart 模式时，单行草稿悬停提示显示 Enter，切为多行后只显示平台组合键（Ctrl+Enter / ⌘+Enter）。
+// - Bug／规则依据：PR #15190 review（zqchris）指出此前运行中发送提示未按草稿多行状态切换，多行时仍显示 `Enter / 组合键` 与实际按键不一致。
+// - 现有覆盖缺口：此前仅测试 idle tooltip 与键盘发送，未覆盖运行中单行→多行切换时发送按钮提示的实时更新。
+// - 最小失败输入：smart 模式下分别在 win32 / darwin 渲染运行中 ChatInput，依次置入单段与双段草稿并悬停发送按钮。
+// - tier：unit/jsdom。
+it.each([
+  { platform: 'win32', modifierLabel: 'Ctrl+Enter' },
+  { platform: 'darwin', modifierLabel: '⌘+Enter' },
+] as const)(
+  'updates the running send tooltip from Enter to $modifierLabel when switching from single-line to multiline in smart mode ($platform)',
+  async ({ platform, modifierLabel }) => {
+    localStorage.clear();
+    _resetComposerFollowUpPreferenceForTests();
+    _resetComposerSendShortcutPreferenceForTests();
+    h.platform = platform;
+    localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+    vi.useFakeTimers();
+    render(
+      <ChatInput
+        {...companionProps()}
+        sessionId={`smart-running-tip-${platform}`}
+        isStreaming
+        onSend={vi.fn()}
+      />,
+    );
+
+    await act(async () => { h.editor!.commands.setContent('<p>Single line</p>'); });
+    const send = screen.getByRole('button', { name: 'newChat.sendButton.queue' });
+    await act(async () => {
+      fireEvent.pointerMove(send, { pointerType: 'mouse' });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole('tooltip').textContent).toBe('newChat.sendButton.queue · Enter');
+
+    await act(async () => { h.editor!.commands.setContent('<p>Line 1</p><p>Line 2</p>'); });
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      `newChat.sendButton.queue · ${modifierLabel}`,
+    );
+  },
+);
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式 + 语音 listening + 多行 partial 语音草稿下，
+//   编辑器内普通 Enter 不应结束录音并发送，平台组合键（⌘+Enter / Ctrl+Enter）才触发结束并发送，且发送按钮悬停提示与按键一致。
+// - Bug／规则依据：PR #15190 review（MagicLizi P1）指出编辑器 handleKeyDown 漏计语音草稿导致普通 Enter 直接发送多行语音，
+//   与窗口捕获监听和悬停提示口径分裂（DESIGN.md §11.4 / issue #14105）。
+// - 现有覆盖缺口：此前仅测试纯编辑器文档多行，未覆盖语音 partial 多行草稿场景。
+// - 最小失败输入：smart 模式 + listening + `voiceDraftText = 'Line 1\nLine 2'` + 空编辑器文档，分别在编辑器派发 Enter 与 ⌘/Ctrl+Enter。
+// - tier：unit/jsdom。
+it.each([
+  { platform: 'darwin', modifierKey: { metaKey: true }, modifierLabel: '⌘+Enter' },
+  { platform: 'win32', modifierKey: { ctrlKey: true }, modifierLabel: 'Ctrl+Enter' },
+] as const)(
+  'keeps plain Enter from sending multiline voice drafts in smart mode and requires $modifierLabel ($platform)',
+  async ({ platform, modifierKey, modifierLabel }) => {
+    localStorage.clear();
+    _resetComposerFollowUpPreferenceForTests();
+    _resetComposerSendShortcutPreferenceForTests();
+    h.platform = platform;
+    h.listening = true;
+    h.voiceDraftText = 'Voice line 1\nVoice line 2';
+    localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+    vi.useFakeTimers();
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(
+      <ChatInput
+        {...companionProps()}
+        sessionId={`smart-voice-multiline-${platform}`}
+        onSend={onSend}
+      />,
+    );
+
+    const editable = view.container.querySelector('[contenteditable]') as HTMLElement;
+    expect(editable).toBeTruthy();
+
+    const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+    await act(async () => {
+      fireEvent.pointerMove(send, { pointerType: 'mouse' });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      `newChat.chatInput.voiceInput.finishAndSend · ${modifierLabel}`,
+    );
+
+    await act(async () => {
+      fireEvent.keyDown(editable, { key: 'Enter', code: 'Enter' });
+      // 同时覆盖 Tiptap 编辑器 handleKeyDown 路径（例如语音锁定切换瞬间或编辑器仍接收按键时）
+      const editorPlainEnter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+      Object.defineProperty(editorPlainEnter, 'target', { value: editable });
+      h.editor!.view.props.handleKeyDown?.(h.editor!.view, editorPlainEnter);
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(editable, { key: 'Enter', code: 'Enter', ...modifierKey });
+    });
+    expect(h.stop).toHaveBeenCalledTimes(1);
+  },
+);
 
 it('sends idle messages normally under the steer default', async () => {
   localStorage.clear();

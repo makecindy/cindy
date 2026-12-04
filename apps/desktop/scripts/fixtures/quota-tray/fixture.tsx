@@ -65,6 +65,62 @@ mountPage({
         ],
         credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
       });
+      if (ctx.case === 'capacity-plans') {
+        sources.splice(0, sources.length,
+          {
+            kind: 'subscription', id: 'claude-max', providerId: 'anthropic', family: 'claude',
+            logoSvg: familyLogo('claude'), brand: 'Claude', account: 'dash@example.com', plan: 'Max 20×',
+            windows: [
+              { kind: 'session', usedPercent: 18, resetsAtMs: now + 3 * 3600000, windowMinutes: 300 },
+              { kind: 'week', usedPercent: 32, resetsAtMs: now + 4 * 86400000, windowMinutes: 10080 },
+            ],
+            credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+            capacity: [{
+              poolKey: 'weekly', windowMinutes: 10080, status: 'ready',
+              fullUsd: 240, fullTokens: 48_000_000, remainingUsd: 163.2, remainingTokens: 32_640_000,
+              remainingPercent: 68, currentWindowUsd: 76.8, currentWindowTokens: 15_360_000,
+              cacheReadRatio: 0.84, sampleCount: 6, observedDeltaPercent: 32, requiredDeltaPercent: 10, updatedAtMs: now,
+            }],
+          },
+          {
+            kind: 'subscription', id: 'antigravity', providerId: 'acp-plugin:agy:agy', family: 'plugin',
+            logoSvg: familyLogo('plugin'), brand: 'Antigravity', account: null, plan: 'Google AI Pro',
+            windows: [
+              { kind: 'custom', label: 'Gemini Models · 5h', usedPercent: 8, resetsAtMs: now + 3 * 3600000, windowMinutes: 300 },
+              { kind: 'custom', label: 'Gemini Models · weekly', usedPercent: 15, resetsAtMs: now + 5 * 86400000, windowMinutes: 10080 },
+              { kind: 'custom', label: 'Claude and GPT Models · 5h', usedPercent: 30, resetsAtMs: now + 2 * 3600000, windowMinutes: 300 },
+              { kind: 'custom', label: 'Claude and GPT Models · weekly', usedPercent: 45, resetsAtMs: now + 5 * 86400000, windowMinutes: 10080 },
+            ],
+            credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+            capacity: [
+              {
+                poolKey: 'pool:gemini', poolLabel: 'Gemini', windowMinutes: 10080, status: 'ready',
+                fullUsd: 140, fullTokens: 64_000_000, remainingUsd: 119, remainingTokens: 54_400_000,
+                remainingPercent: 85, currentWindowUsd: 21, currentWindowTokens: 9_600_000,
+                cacheReadRatio: 0.78, sampleCount: 4, observedDeltaPercent: 15, requiredDeltaPercent: 10, updatedAtMs: now,
+              },
+              {
+                poolKey: 'pool:claude-gpt', poolLabel: 'Claude & GPT', windowMinutes: 10080, status: 'ready',
+                fullUsd: 88, fullTokens: 17_600_000, remainingUsd: 48.4, remainingTokens: 9_680_000,
+                remainingPercent: 55, currentWindowUsd: 39.6, currentWindowTokens: 7_920_000,
+                cacheReadRatio: 0.81, sampleCount: 5, observedDeltaPercent: 25, requiredDeltaPercent: 10, updatedAtMs: now,
+              },
+            ],
+          },
+          {
+            kind: 'subscription', id: 'codex-plus', providerId: 'openai', family: 'codex',
+            logoSvg: familyLogo('codex'), brand: 'Codex', account: 'dash@example.com', plan: 'Plus',
+            windows: [{ kind: 'week', usedPercent: 6, resetsAtMs: now + 6 * 86400000, windowMinutes: 10080 }],
+            credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+            capacity: [{
+              poolKey: 'weekly', windowMinutes: 10080, status: 'warming',
+              fullUsd: null, fullTokens: null, remainingUsd: null, remainingTokens: null,
+              remainingPercent: 94, currentWindowUsd: 5.5, currentWindowTokens: 1_100_000,
+              cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 6, requiredDeltaPercent: 10, updatedAtMs: now,
+            }],
+          },
+        );
+      }
       const view = buildMenubarView({
         nowMs: now, locale: ctx.locale, moneySymbol: '¥', settings, sources, tasks: [],
         usage: { days, scopes: { all: scope, local: scope } }, updatedAtMs: now,

@@ -52,6 +52,7 @@ import {
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import {
   recordProviderAccountActivity,
+  recordSubscriptionCapacityTurn,
   triggerClaudeSubscriptionUsageRefresh,
   triggerCodexAccountUsageRefresh,
   triggerXaiSubscriptionUsageRefresh,
@@ -407,6 +408,24 @@ export function recordSessionClaudeTurnUsage(
               cacheCreateTokensDelta: m.deltas.cacheCreateTokens,
             }),
           );
+          if (
+            !session.remoteHostId &&
+            !session.agentDeviceId &&
+            m.source !== 'gateway' &&
+            (isSubscriptionValueRow || (billingRoute === 'provider-api' && sessionProviderForBilling && sessionProviderForBilling !== 'xd'))
+          ) {
+            const directBridge = isSubscriptionValueRow && !turnContext.isUserProviderRoute && isSubscriptionDirectRoute(m.model);
+            recordSubscriptionCapacityTurn({
+              sessionId: session.id,
+              agentKind: 'claude-code',
+              providerId: directBridge ? null : (sessionProviderForBilling ?? 'anthropic'),
+              model: m.model,
+              billingRoute: isSubscriptionValueRow ? 'subscription' : 'provider-api',
+              money: m.money,
+              tokens: m.deltas,
+              atMs: recordedAt,
+            });
+          }
         }
         // 无真实费用、但产生订阅价值或 provider 参考估值的轮次不走
         // recordTurnSpend。等模型行落库后重广播今日 spend 快照,通知已打开的首页

@@ -157,7 +157,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
       </button>
     </>}
   </>;
-  const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view}/> :
+  const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view} onOpenDetail={sourceId => go(`detail:${sourceId}`)}/> :
     which.startsWith('detail:') ? <Detail view={view} id={which.slice(7)}/> : mainPage;
   return <div className="panel" data-visible={!hidden} style={style}>
     <header ref={header}>

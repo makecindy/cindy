@@ -1138,10 +1138,9 @@ export const motionDuration = {
   spinnerCycle: 1000,
   /** 首页账号头像连接中彩虹彗星完整一圈（对齐桌面 `.composer-send-beam-spin` 3.4s，exceptions/motion.md 登记例外） */
   homeAvatarBeamCycle: 3400,
-  /** 工具活动组细环、标题微光、当前步骤光晕的完整周期（含静止段）。 */
+  /** 工具活动组细环、当前步骤文字扫光的完整周期（含静止段）。 */
   workGroupOrbit: 1100,
-  workGroupTitleSweep: 2600,
-  workStepHalo: 2400,
+  workStepSweep: 2400,
   /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
   streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
@@ -1169,6 +1168,18 @@ export const motionEasing = {
  */
 export const listDisclosureMotion = {
   duration: 225,
+} as const;
+
+/**
+ * 移动端抽屉与直接操纵手势的临界阻尼物理弹簧（零过冲，符合 DESIGN.md §14.4）。
+ * 用于承接手势松手时的真实初速度（velocity handoff），消除固定时长 timing 导致的
+ * 速度断层感，同时保持克制无回弹。
+ */
+export const mobileDrawerSpring = {
+  mass: 1,
+  stiffness: 320,
+  damping: 36,
+  overshootClamping: true,
 } as const;
 
 /** Shared size for floating iOS navigation/menu controls (points). */

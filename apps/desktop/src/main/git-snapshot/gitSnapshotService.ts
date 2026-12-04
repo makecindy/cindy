@@ -22,6 +22,7 @@ import {
   buildSnapshotFilePlan,
   checkSnapshotCaptureDeadline,
   resolveSnapshotGitPath,
+  SnapshotCaptureBudgetExceededError,
   type SnapshotIncludedFile,
   type SnapshotFileFilterOptions,
   type SnapshotSkippedFile,
@@ -545,6 +546,67 @@ export async function createShadowSavepoint(
   const commitPathspecs = uniquePathspecs(plan.includedFiles.flatMap(commitPathspecsFor));
   const renameOldPaths = renameOldPathsToRemove(plan.includedFiles);
 
+  const readCommitMeta = () =>
+    Promise.all([
+      getCurrentBranch(repoPath).catch(() => undefined),
+      getHead(repoPath).catch(() => undefined),
+      readSavepointTip(repoPath, input.sessionId),
+    ]);
+
+  // Fast path for clean worktrees: when nothing needs to be staged or removed,
+  // a temporary index seeded from HEAD writes the exact same tree as HEAD^{tree}.
+  // Skipping mkdtemp + read-tree HEAD + write-tree saves 2 full-index git spawns
+  // on every clean turn-start (and unchanged after-edit).
+  if (stagePathspecs.length === 0 && missingPaths.length === 0 && renameOldPaths.length === 0) {
+    checkSnapshotCaptureDeadline(deadlineAtMs);
+    const [headTree, baselineTree] = await Promise.all([
+      resolveTreeOf(repoPath, 'HEAD', deadlineAtMs),
+      input.skipIfTreeEquals
+        ? resolveTreeOf(repoPath, input.skipIfTreeEquals, deadlineAtMs)
+        : Promise.resolve(null),
+    ]);
+    if (headTree) {
+      const unchanged = !!input.skipIfTreeEquals && !!baselineTree && baselineTree === headTree;
+      if (unchanged && !input.recordUnchanged) {
+        log.debug('[createShadowSavepoint] tree unchanged, skip', {
+          sessionId: input.sessionId,
+          baseline: input.skipIfTreeEquals!.slice(0, 8),
+        });
+        return {
+          commit: null,
+          tree: headTree,
+          includedFiles: plan.includedFiles.map((file) => file.path),
+          skippedFiles,
+          skippedFingerprints,
+        };
+      }
+      if (unchanged || typeof input.label !== 'function') {
+        operationCheckpoint();
+        const label = unchanged ? '保存改动' : (input.label as string);
+        const [branch, baseHead, parent] = await readCommitMeta();
+        const message = buildCindyCommitMessage(label, {
+          ...input.meta,
+          sessionId: input.sessionId,
+          ...(branch ? { branch } : {}),
+          ...(baseHead ? { baseHead } : {}),
+        });
+        const commit = await commitTreeToSavepointRef(repoPath, {
+          sessionId: input.sessionId,
+          tree: headTree,
+          parent,
+          message,
+        });
+        return {
+          commit,
+          tree: headTree,
+          includedFiles: plan.includedFiles.map((file) => file.path),
+          skippedFiles,
+          skippedFingerprints,
+        };
+      }
+    }
+  }
+
   return withTemporaryIndex(repoPath, async (extraEnv) => {
     if (stagePathspecs.length > 0) {
       await withPathspecFile(stagePathspecs, (pathspecFile) =>
@@ -564,7 +626,7 @@ export async function createShadowSavepoint(
 
     let unchanged = false;
     if (input.skipIfTreeEquals) {
-      const baselineTree = await resolveTreeOf(repoPath, input.skipIfTreeEquals);
+      const baselineTree = await resolveTreeOf(repoPath, input.skipIfTreeEquals, deadlineAtMs);
       unchanged = !!baselineTree && baselineTree === tree;
       if (unchanged && !input.recordUnchanged) {
         log.debug('[createShadowSavepoint] tree unchanged, skip', {
@@ -582,40 +644,43 @@ export async function createShadowSavepoint(
     }
 
     operationCheckpoint();
-    const label = unchanged ? '保存改动' :
-      typeof input.label === 'function'
-        ? await operationWait(input.label(
-            // Diff against the turn baseline, not HEAD: the worktree stays
-            // dirty across turns now, so a HEAD-based diff would describe the
-            // cumulative session delta instead of this turn's changes.
-            await collectStagedDiff(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
-          ))
-        : input.label;
-    const [branch, baseHead, parent] = await Promise.all([
-      getCurrentBranch(repoPath).catch(() => undefined),
-      getHead(repoPath).catch(() => undefined),
-      readSavepointTip(repoPath, input.sessionId),
-    ]);
-    const message = buildCindyCommitMessage(label, {
-      ...input.meta,
-      sessionId: input.sessionId,
-      ...(branch ? { branch } : {}),
-      ...(baseHead ? { baseHead } : {}),
-    });
+    // Only start read-only commit metadata after skip/checkpoint checks and settle in finally
+    // so early exits or throws never leave git subprocesses outliving the repo write lock.
+    const commitMetaPromise = readCommitMeta();
+    try {
+      const label = unchanged ? '保存改动' :
+        typeof input.label === 'function'
+          ? await operationWait(input.label(
+              // Diff against the turn baseline, not HEAD: the worktree stays
+              // dirty across turns now, so a HEAD-based diff would describe the
+              // cumulative session delta instead of this turn's changes.
+              await collectStagedDiff(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
+            ))
+          : input.label;
+      const [branch, baseHead, parent] = await commitMetaPromise;
+      const message = buildCindyCommitMessage(label, {
+        ...input.meta,
+        sessionId: input.sessionId,
+        ...(branch ? { branch } : {}),
+        ...(baseHead ? { baseHead } : {}),
+      });
 
-    const commit = await commitTreeToSavepointRef(repoPath, {
-      sessionId: input.sessionId,
-      tree,
-      parent,
-      message,
-    });
-    return {
-      commit,
-      tree,
-      includedFiles: plan.includedFiles.map((file) => file.path),
-      skippedFiles,
-      skippedFingerprints,
-    };
+      const commit = await commitTreeToSavepointRef(repoPath, {
+        sessionId: input.sessionId,
+        tree,
+        parent,
+        message,
+      });
+      return {
+        commit,
+        tree,
+        includedFiles: plan.includedFiles.map((file) => file.path),
+        skippedFiles,
+        skippedFingerprints,
+      };
+    } finally {
+      await commitMetaPromise.catch(() => {});
+    }
   }, deadlineAtMs);
 }
 
@@ -869,11 +934,18 @@ async function writeEmptyTree(repoPath: string): Promise<string | null> {
   }
 }
 
-async function resolveTreeOf(repoPath: string, commitish: string): Promise<string | null> {
+async function resolveTreeOf(
+  repoPath: string,
+  commitish: string,
+  deadlineAtMs?: number,
+): Promise<string | null> {
   try {
-    const { stdout } = await gitExec(['rev-parse', `${commitish}^{tree}`], repoPath);
+    const { stdout } = await gitExec(['rev-parse', `${commitish}^{tree}`], repoPath, {
+      deadlineAtMs,
+    });
     return stdout.trim() || null;
-  } catch {
+  } catch (err) {
+    if (err instanceof SnapshotCaptureBudgetExceededError) throw err;
     return null;
   }
 }

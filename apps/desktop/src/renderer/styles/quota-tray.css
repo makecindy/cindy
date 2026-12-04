@@ -168,8 +168,23 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .rings > div > small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rings b { font-size: 34px; }
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; text-align: left; margin: 16px 0; }
-.facts > div { padding: 10px; }
+.facts > div, .facts > button.fact-card { padding: 10px; text-align: left; border-radius: var(--tile-radius); align-self: start; }
 .facts strong, .facts small { display: block; overflow-wrap: anywhere; }
+.fact-card:hover { background: var(--tile); }
+.fact-header { display: flex; align-items: center; justify-content: space-between; gap: 4px; color: var(--ink3); }
+.fact-card[aria-expanded=true] .fact-header { color: var(--ink2); }
+.fact-detail { display: block; margin-top: 6px; padding-top: 6px; border-top: .5px solid var(--line); font-size: 11px; color: var(--ink2); line-height: 1.4; }
+.plan-list { display: flex; flex-direction: column; gap: 4px; }
+.plan-row { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 7px 8px; text-align: left; }
+.plan-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.plan-name { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-value { margin-left: auto; flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.plan-value[data-ready=false] { color: var(--ink3); font-weight: 500; }
+.plan-bar { position: relative; display: block; width: 100%; height: 4px; border-radius: 9999px; background: var(--ink5); overflow: hidden; }
+.plan-bar-full, .plan-bar-rem { position: absolute; inset: 0 auto 0 0; border-radius: 9999px; }
+.plan-bar-full { opacity: .28; }
+.plan-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .legend { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .legend i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; }
 .range { display: flex; gap: 4px; }

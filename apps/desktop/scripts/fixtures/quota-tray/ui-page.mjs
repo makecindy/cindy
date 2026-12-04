@@ -9,12 +9,14 @@ export default {
     default: { about: 'Eight unread tasks, default clipping, settings, provider details and usage navigation' },
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
+    'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
     if (ui.case === 'usage-money') return checkUsageMoney(page, ui);
     if (ui.case === 'crowded') return checkCrowdedRow(page, ui);
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
+    if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -227,4 +229,27 @@ function crowdedRowIssues(settled) {
     }
   }
   return settled ? issues.length === 0 : issues;
+}
+
+async function checkCapacityPlans(page, ui) {
+  await page.locator('.source').first().click();
+  await page.locator('.rings').waitFor();
+  const capacityFact = page.locator('.fact-card').first();
+  await capacityFact.waitFor();
+  await capacityFact.click();
+  await page.locator('.fact-detail').first().waitFor();
+  await ui.capture('detail-capacity');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  const plansTab = page.getByRole('button', { name: await ui.t('menubar.ui.listPlans'), exact: true });
+  await plansTab.click();
+  const rows = page.locator('.plan-row');
+  if (await rows.count() !== 4) throw new Error(`Expected 4 plan capacity rows, got ${await rows.count()}`);
+  await ui.capture('usage-plans');
+  await rows.first().click();
+  await page.locator('.rings').waitFor();
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.locator('.source').nth(1).click();
+  await page.locator('.detail-segments').waitFor();
+  await ui.capture('detail-antigravity');
 }
