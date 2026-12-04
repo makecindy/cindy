@@ -2159,6 +2159,32 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   };
   const long = 'x'.repeat(3000);
 
+  it.each([4, 5])('delivers all %i default reads and a snapshot inline in a batch', async count => {
+    const body = (target: string) => 'h'.repeat(2400) + target + 't'.repeat(2400);
+    const h = await scripted(request => {
+      const text = body(String(request.targetId));
+      if (isPageText(request)) return pageText('https://example.test/', 'complete', text);
+      if (request.action === 'snapshot') return { data: { snapshot: text } };
+      return { data: {} };
+    });
+    try {
+      const reads = Array.from({ length: count }, (_, index) => ({ action: 'read', targetId: 'tab-' + index }));
+      const prior = (await h.invoke(reads[0]!)).body.pages[0].fullResult;
+      const batch = (await h.invoke({ action: 'batch', steps: reads })).body;
+      expect(batch.completed).toBe(count);
+      for (const [index, step] of reads.entries()) {
+        const page = batch.steps[index].pages[0];
+        expect(page).not.toHaveProperty('fullResult');
+        expect(page.text).toBe(body(step.targetId));
+      }
+      const snapshot = { action: 'snapshot', targetId: 'snapshot-tab' };
+      const mixed = (await h.invoke({ action: 'batch', steps: [...reads, snapshot] })).body;
+      expect(mixed.steps[count]).not.toHaveProperty('fullResult');
+      expect(mixed.steps[count].data.snapshot).toBe(body(snapshot.targetId));
+      expect(JSON.parse((await h.invoke(prior.read)).body.text).text).toBe(body(reads[0]!.targetId));
+    } finally { await h.cleanup(); }
+  });
+
   it('previews only default reads of an existing target and does not cache restricted pages', async () => {
     const text = 'h'.repeat(2400) + 'omitted' + 't'.repeat(2400);
     const url = 'https://example.test/open';

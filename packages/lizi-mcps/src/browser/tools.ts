@@ -945,7 +945,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     // `checkOnly` stops right before anything is dispatched: a batch uses it to ask every step the very
     // question the real call would ask, so the two can never disagree about what is a bad step.
     // `readFollows` is set by a batch for a step that has more steps after it.
-    handler: async function handle(args, onTarget?: (targetId: string) => void, checkOnly = false, readFollows = false): Promise<BrowserToolResult> {
+    handler: async function handle(args, onTarget?: (targetId: string) => void, checkOnly = false, batchStep?: { readFollows: boolean }): Promise<BrowserToolResult> {
       try {
         if (args.target === 'user-browser' || args.target === 'external' || args.target === 'rsb-webview') {
           const { target: _browserName, ...rest } = args;
@@ -1006,7 +1006,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             }
             const inherits = current !== undefined && step.targetId === undefined && step.request?.targetId === undefined
               && stepUsesCurrentTab(step);
-            const ran = await handle(inherits ? { ...step, targetId: current } : step, (targetId) => { current = targetId; }, false, index < steps.length - 1);
+            const ran = await handle(inherits ? { ...step, targetId: current } : step, (targetId) => { current = targetId; }, false, { readFollows: index < steps.length - 1 });
             const text = ran.content.find((block): block is { type: 'text'; text: string } => block.type === 'text')?.text;
             let parsed: unknown = text ?? null;
             try { if (text !== undefined) parsed = JSON.parse(text); } catch { /* Keep the raw text. */ }
@@ -1620,7 +1620,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               first?.ok && typeof first.text === 'string' && first.text.length > 4096) {
             const source = { profile: args.profile, targetId: args.targetId };
             const restricted = await deps.pageReadsRestricted?.(source).catch(() => true);
-            if (!restricted && scopeIsCurrent()) out[0] = { ...first, ...results.previewRead(first, source) };
+            if (!restricted && scopeIsCurrent() && !batchStep) out[0] = { ...first, ...results.previewRead(first, source) };
           }
           const failed = out.filter((page) => !page.ok).length;
           const ok = failed < out.length;
@@ -1688,7 +1688,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         }
         // Every backend: whatever reads the page next in this same call (the snapshot asked for below, or the
         // next step of a batch) must not find a page that has not shown anything yet.
-        if ((args.action === 'open' || args.action === 'navigate') && result.ok && (args.afterSnapshot || readFollows)) {
+        if ((args.action === 'open' || args.action === 'navigate') && result.ok && (args.afterSnapshot || batchStep?.readFollows)) {
           await waitForPageContent(runtime, args.profile, readTargetId(result) ?? args.targetId, args.action === 'open');
         }
         if (args.action === 'snapshot' && result.ok) {
@@ -1738,7 +1738,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         const targetId = readTargetId(result) ?? args.request?.targetId ?? args.targetId;
         if (targetId && result.ok && args.action !== 'close' && args.request?.kind !== 'close') onTarget?.(targetId);
         const targetKey = targetId && JSON.stringify([args.profile ?? '', targetId]);
-        let retainResult = scopeIsCurrent();
+        let retainResult = scopeIsCurrent() && !batchStep;
         try {
           if (args.action === 'stop') { experiences.clear(); discovered.clear(); results.clear(); }
           const restricted = deps.pageReadsRestricted && await deps.pageReadsRestricted({ profile: args.profile, targetId }).catch(() => true);
