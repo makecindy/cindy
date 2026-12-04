@@ -32,6 +32,7 @@ type MediaAttempt = {
   iceTransportPolicy: DesktopIceTransportPolicy;
   offerIceRoute?: DesktopIceRouteOverride;
   canRetire: boolean;
+  canRelaxPolicy: boolean;
 };
 
 type RegionPlan = {
@@ -98,45 +99,51 @@ export class RemoteDesktopViewerMedia {
     // Unsupported runtimes report failure before requesting ICE configuration.
     if (!attempt) return message.reason === "unsupported";
     if (attempt.id !== message.attemptId) return false;
-    const plan = this.plan;
+    const plan = this.plan?.lease === attempt.lease ? this.plan : null;
     if (
       message.retry !== false &&
       (message.reason === "connect-timeout" ||
         message.reason === "transport") &&
       attempt.answered &&
       !attempt.streaming &&
-      plan?.lease === attempt.lease &&
-      !plan.retiring
+      !plan?.retiring
     ) {
-      const nextPlan: RegionPlan | null =
+      const switchingRegion =
+        plan !== null &&
         plan.region !== undefined &&
         plan.region === attempt.region &&
-        plan.backup
-          ? { lease: plan.lease, route: plan.route, region: plan.backup }
-          : attempt.route === "auto" &&
-              attempt.iceTransportPolicy === "relay" &&
-              !plan.relayFallback
-            ? {
-                lease: plan.lease,
-                route: "auto",
-                ...(plan.region === undefined ? {} : { region: plan.region }),
-                relayFallback: true,
-              }
-            : null;
+        Boolean(plan.backup);
+      const nextPlan: RegionPlan | null = switchingRegion
+        ? { lease: plan!.lease, route: plan!.route, region: plan!.backup }
+        : attempt.route === "auto" &&
+            !plan?.relayFallback &&
+            (attempt.iceTransportPolicy === "relay" || attempt.canRelaxPolicy)
+          ? {
+              lease: attempt.lease,
+              route: "auto",
+              ...(plan?.region === undefined ? {} : { region: plan.region }),
+              relayFallback: true,
+            }
+          : null;
       if (nextPlan) {
-        if (!attempt.canRetire) {
+        const needsRetire =
+          attempt.canRetire &&
+          (switchingRegion || attempt.iceTransportPolicy === "relay");
+        if (!needsRetire) {
           this.plan = nextPlan;
         } else {
+          const retiringPlan =
+            plan ?? (this.plan = { lease: attempt.lease, route: attempt.route });
           const check = () => {
             if (
-              this.plan !== plan ||
-              this.deps.current()?.lease.lease !== plan.lease
+              this.plan !== retiringPlan ||
+              this.deps.current()?.lease.lease !== retiringPlan.lease
             )
               throw new Error("DESKTOP_VIDEO_STOPPED");
           };
           // The viewer has already closed its PC. The host can still be gathering
           // primary candidates; never hand out backup credentials before its ACK.
-          plan.retiring = this.deps
+          retiringPlan.retiring = this.deps
             .request<unknown>(
               {
                 op: "ice",
@@ -149,7 +156,7 @@ export class RemoteDesktopViewerMedia {
               check,
             )
             .then((value) => {
-              if (this.plan !== plan) return;
+              if (this.plan !== retiringPlan) return;
               const reply = parseDesktopIceReply(value);
               if (
                 reply.attemptId === attempt.id &&
@@ -161,7 +168,7 @@ export class RemoteDesktopViewerMedia {
             })
             .catch(() => {})
             .finally(() => {
-              plan.retiring = undefined;
+              retiringPlan.retiring = undefined;
             });
         }
       }
@@ -198,6 +205,7 @@ export class RemoteDesktopViewerMedia {
         iceTransportPolicy: "all",
         canRetire:
           current.caps.iceRegion === true && current.caps.trickleIce === true,
+        canRelaxPolicy: current.caps.iceTransportPolicy === true,
       };
       if (
         this.plan &&
@@ -253,7 +261,7 @@ export class RemoteDesktopViewerMedia {
           negotiated &&
           config.kind === "grouped" &&
           desktopVideoIceIsFresh(config) &&
-          !this.plan
+          (!this.plan || this.plan.region === undefined)
         ) {
           const [primary, backup] = config.groups;
           if (primary)
@@ -262,6 +270,7 @@ export class RemoteDesktopViewerMedia {
               route: activeRoute,
               region: primary.region,
               backup: backup?.region,
+              ...(this.plan?.relayFallback ? { relayFallback: true } : {}),
             };
         }
         const region = negotiated ? this.plan?.region : undefined;
@@ -318,9 +327,19 @@ export class RemoteDesktopViewerMedia {
         current.caps.trickleIce === true
           ? this.plan?.region
           : undefined;
+      const relayFallback =
+        route === "auto" &&
+        this.plan?.lease === lease &&
+        this.plan.route === "auto" &&
+        this.plan.relayFallback === true;
       const iceRoute =
         current.caps.iceTransportPolicy === true
-          ? (attempt.offerIceRoute ?? (route === "direct" ? "direct" : undefined))
+          ? (attempt.offerIceRoute ??
+            (route === "direct"
+              ? "direct"
+              : relayFallback
+                ? "all"
+                : undefined))
           : undefined;
       this.deps.onOfferStart?.(current.lease);
       try {

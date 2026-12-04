@@ -490,3 +490,70 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
   await media.handle({ type: "offer", epoch: "lease", attemptId: "r3", sdp: "offer" });
   expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
 });
+
+// Unit (§3.2): when the viewer's ICE fetch fails or times out past the bridge deadline while
+// the host enforces server relay, auto fallback must still send offer.iceRoute='all' on retry.
+it("falls back to iceRoute=all when the viewer ICE fetch fails or times out while the host may enforce relay", async () => {
+  const transport = vi.fn(
+    async (_request: Record<string, unknown>, _check?: unknown) => ({ sdp: "answer" }),
+  );
+  const state = {
+    lease: {
+      lease: "lease",
+      controlling: true,
+      display: { id: "screen", name: "Screen", width: 800, height: 600 },
+    },
+    caps: {
+      version: 1 as const,
+      enabled: true,
+      platform: "darwin" as const,
+      canControl: true,
+      displays: [],
+      trickleIce: true,
+      iceRegion: true,
+      iceTransportPolicy: true,
+    },
+    settings: { fps: 30 as const, quality: "auto" as const, audio: false },
+    route: "auto" as const,
+  };
+  const send = vi.fn();
+  const loadIce = vi.fn(() =>
+    resolveDesktopVideoIceConfig(async () => {
+      throw new Error("ICE_TIMEOUT");
+    }),
+  );
+  const media = new RemoteDesktopViewerMedia({
+    request: transport as unknown as DesktopViewerRequest,
+    send,
+    loadIce,
+    current: () => state,
+  });
+
+  // Case 1: viewer loadIce fails -> falls back to STUN; host may have fetched relay.
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "s1" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "s1", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  media.fallback({ attemptId: "s1", reason: "connect-timeout" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "s2" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "s2", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRoute: "all" }),
+    expect.any(Function),
+  );
+
+  // Case 2: viewer loadIce hangs past the bridge deadline so offer fires before loadIce settles.
+  media.reset();
+  loadIce.mockImplementation(() => new Promise(() => {}));
+  void media.handle({ type: "iceConfig", epoch: "lease", attemptId: "h1" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "h1", sdp: "offer" });
+  expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
+
+  media.fallback({ attemptId: "h1", reason: "transport" });
+  void media.handle({ type: "iceConfig", epoch: "lease", attemptId: "h2" });
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "h2", sdp: "offer" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRoute: "all" }),
+    expect.any(Function),
+  );
+});

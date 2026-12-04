@@ -2066,6 +2066,7 @@ export function RemoteDesktopSession({
     focused,
     pause,
     videoPreferencesLoaded,
+    connectionRouteLoaded,
     lockOnExitLoaded,
     idleTimeoutLoaded,
   ]);

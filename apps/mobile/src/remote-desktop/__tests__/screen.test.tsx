@@ -2226,6 +2226,42 @@ describe("remote desktop controls", () => {
     expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
   });
 
+  // Unit (§3.2): when the route preference is the last AsyncStorage read to settle after
+  // viewer readiness, RemoteDesktopScreen must immediately start connecting without waiting
+  // for an unrelated timer.
+  it("starts connecting immediately when connectionRoute finishes loading last", async () => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    let resolveRoute!: (value: string | null) => void;
+    const originalGetItem = storage.getItem;
+    const getItemSpy = vi
+      .spyOn(storage, "getItem")
+      .mockImplementation((key: string) =>
+        key === "cindy.mobile.remote-desktop.route.v1.computer"
+          ? new Promise<string | null>((resolve) => {
+              resolveRoute = resolve;
+            })
+          : originalGetItem(key),
+      );
+    try {
+      fixture.invoke.mockClear();
+      act(() => root.render(<RemoteDesktopScreen />));
+      await act(async () => {
+        fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });
+      });
+      // Viewer is ready and all other preferences settled, but route preference is still pending.
+      expect(requests().filter((r) => r.op === "capabilities")).toHaveLength(0);
+      await act(async () => {
+        resolveRoute("direct");
+      });
+      // Resolving the route preference immediately retries connect() without advancing timers.
+      expect(requests().filter((r) => r.op === "capabilities")).toHaveLength(1);
+      expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    } finally {
+      getItemSpy.mockRestore();
+    }
+  });
+
   describe("control requests over the media channel", () => {
     const withChannel = (enabled: boolean, signalingContinuity = false) => {
       const original = fixture.invoke.getMockImplementation()!;
