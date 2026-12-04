@@ -827,21 +827,35 @@ describe('WorkGroupBlock — Host-projected running lines', () => {
   });
   const placeholder = thinking({ ...mkThinking('placeholder', ''), thinkingRedacted: true });
 
-  it('renders Host lines, and a line opens the group', () => {
+  it.each([false, true])('opens Host details from a preview row (under a summary: %s)', (underSummary) => {
     const remote = deferred([
       { kind: 'tool', key: 'c1', toolName: 'exec', status: 'done',
         descriptor: { kind: 'command', toolName: 'exec', command: 'pnpm test', intent: { action: 'test' } } },
       { kind: 'thinking', key: 'c2', text: 'Checking the failing case' },
     ]);
-    const { container } = render(createElement(WorkGroupBlock, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    const group = {
       blockId: 'work:remote', isStreaming: true, childItems: [placeholder], deferred: remote,
+    };
+    const { container } = render(createElement(WorkGroupBlock, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      ...underSummary ? { blockId: 'work:summary-remote', isStreaming: true, summary: true, openTail: 1,
+        childItems: [rendered('previous', 'Previous phase'), { kind: 'group', key: group.blockId, ...group }] } : group,
     }));
     expect(remote.setVisible).toHaveBeenLastCalledWith(false, true);
     expect(container.querySelector('[data-live-work-preview]')).not.toBeNull();
     expect(screen.getByTestId('direct-tool').getAttribute('data-descriptor')).toBe('command');
     expect(screen.getByText('Checking the failing case')).toBeTruthy();
+    expect(screen.queryByText('Previous phase')).toBeNull();
     fireEvent.click(screen.getByTestId('direct-tool'));
     expect(remote.setVisible).toHaveBeenLastCalledWith(true, true);
+    if (underSummary) {
+      expect(screen.getByText('Previous phase')).toBeTruthy();
+      const summaryHeader = container.querySelector<HTMLButtonElement>('[data-work-summary] button');
+      expect(summaryHeader?.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(summaryHeader!);
+      expect(remote.setVisible).toHaveBeenLastCalledWith(false, true);
+      fireEvent.click(screen.getByText('Checking the failing case'));
+      expect(remote.setVisible).toHaveBeenLastCalledWith(true, true);
+    }
   });
 
   it('keeps the Host lines on screen after expanding until detail rows arrive', () => {

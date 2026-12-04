@@ -85,7 +85,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 })
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: cardHarness.read, useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
-vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: () => [viewportHarness.expanded, vi.fn()] }));
+vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: vi.fn(() => [viewportHarness.expanded, vi.fn()]) }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
@@ -102,6 +102,7 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
@@ -352,6 +353,46 @@ describe('running work group expansion', () => {
       expect(toggles(renderClient(<MessageRenderer items={items} isSessionStreaming />))).toBe(3);
     } finally {
       viewportHarness.expanded = false;
+    }
+  });
+
+  it('opens the current Host details when pressing a preview under a collapsed summary', async () => {
+    const [{ createRoot }, memory] = await Promise.all([
+      import('react-dom/client'),
+      vi.importActual<typeof import('@/session/expandedBlockMemory')>('@/session/expandedBlockMemory'),
+    ]);
+    const setVisible = vi.fn();
+    const [summary] = buildMobileMessageRenderItems([
+      msg('prior', 'thinking', { text: 'Earlier thought' }),
+      msg('phase', 'assistant', 'Moving on'),
+      msg('current', 'thinking', { text: 'Full current thought' }),
+    ], { isSessionStreaming: true });
+    if (summary?.type !== 'work_group' || !summary.openTail) throw new Error('Expected a running work summary');
+    const items = [{ ...summary, children: summary.children.map((child, index) =>
+      child.type === 'work_group' && index === summary.children.length - 1 ? { ...child, deferred: {
+        owner: {}, key: child.key, expanded: false, loading: false, failed: false,
+        lines: [{ kind: 'thinking' as const, key: 'current-preview', text: 'Short Host preview' }],
+        setVisible, toggle: vi.fn(), retry: vi.fn(),
+      } } : child) }];
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const expansion = vi.mocked(useFoldableExpandedState);
+    expansion.mockImplementation(memory.useFoldableExpandedState);
+    try {
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      act(() => root.render(<MessageRenderer items={items} isSessionStreaming />));
+      expect(host.querySelectorAll('[data-testid="message.workGroupToggle"]')).toHaveLength(1);
+      expect(setVisible).toHaveBeenLastCalledWith(false, true);
+      const preview = host.querySelector('[data-testid="message.workFoldTail"] [data-testid="message.workLine"]');
+      expect(preview?.textContent).toContain('Short Host preview');
+      act(() => preview!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(setVisible).toHaveBeenLastCalledWith(true, true);
+      expect(host.textContent).toContain('Full current thought');
+      expect(host.querySelector('[data-testid="message.workFoldTail"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      expansion.mockReset();
+      memory.__test_internals.reset();
     }
   });
 });

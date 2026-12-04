@@ -154,7 +154,7 @@ export interface WorkGroupBlockProps {
    * Running group shown under a summary that already says the turn is working and for how
    * long: only its live steps are drawn, without a second “Working” header.
    */
-  headless?: boolean;
+  onExpandSummary?: () => void;
 }
 
 /** The two rail segments span the entire row, including opened tool details. */
@@ -366,14 +366,14 @@ function ExpandedWorkGroupChild({
   timeline,
   compact,
   pluginUi,
-  headless,
+  onExpandSummary,
 }: {
   child: WorkGroupChild;
   toolActivities?: ProjectedToolActivity[];
   timeline?: ReadonlyMap<string, WorkTimelineNode>;
   compact?: boolean;
   pluginUi: WorkGroupBlockProps['pluginUi'];
-  headless?: boolean;
+  onExpandSummary?: () => void;
 }) {
   if (child.kind === 'tools') {
     return (
@@ -398,7 +398,7 @@ function ExpandedWorkGroupChild({
         startedAtMs={child.startedAtMs}
         childItems={child.childItems}
         deferred={child.deferred}
-        headless={headless}
+        onExpandSummary={onExpandSummary}
       />
     );
   }
@@ -614,7 +614,7 @@ function ActivityWorkGroupBlock({
   summary = false,
   openTail = 0,
   expandRequestKey,
-  headless = false,
+  onExpandSummary,
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
   const { expanded: rememberedExpanded, setExpanded } = useExpandedBlockMemory(blockId);
@@ -628,7 +628,7 @@ function ActivityWorkGroupBlock({
   }, [reveal, expandRequestKey, collapseKey, setExpanded]);
   // A headless group is the current phase under a working summary: its own detail toggle is
   // gone, so it always shows the live steps (the summary toggle opens the whole process).
-  const liveHeadless = headless && isStreaming && !compact;
+  const liveHeadless = onExpandSummary !== undefined && isStreaming && !compact;
   const expanded = liveHeadless
     ? false
     : reveal || (deferred?.setVisible
@@ -715,6 +715,18 @@ function ActivityWorkGroupBlock({
     }
     setExpanded((v) => !v);
   }, [deferred, setExpanded]);
+  const onActivatePreview = useCallback(() => {
+    if (!liveHeadless) {
+      onToggle();
+      return;
+    }
+    if (deferred && !deferred.setVisible) {
+      if (!deferred.expanded) deferred.toggle();
+    } else {
+      setExpanded(true);
+    }
+    onExpandSummary();
+  }, [deferred, liveHeadless, onExpandSummary, onToggle, setExpanded]);
 
   if (childItems.length === 0 && !deferred) return null;
 
@@ -726,9 +738,9 @@ function ActivityWorkGroupBlock({
       {workLines
         ? workLines.map((line) =>
             line.kind === 'tool' ? (
-              <ToolLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onToggle} pluginUi={pluginUi} />
+              <ToolLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onActivatePreview} pluginUi={pluginUi} />
             ) : (
-              <ThinkingLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onToggle} />
+              <ThinkingLineRow key={line.key} line={line} node={timeline.get(line.key)} onActivate={onActivatePreview} />
             ),
           )
         : liveActivities.map((activity) =>
@@ -871,7 +883,7 @@ function ActivityWorkGroupBlock({
                   pluginUi={pluginUi}
                   child={child}
                   compact={compact}
-                  headless={isStreaming && !effectiveExpanded}
+                  onExpandSummary={isStreaming && !effectiveExpanded ? onToggle : undefined}
                 />
               </Fragment>
             ))}

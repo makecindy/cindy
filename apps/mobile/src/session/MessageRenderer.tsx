@@ -5688,7 +5688,7 @@ function TeammateProcessActivities({ id, items, actions, streaming, last }: {
 function WorkGroupCard({
   item,
   actions,
-  headless = false,
+  onExpandSummary,
 }: {
   item: MobileWorkGroupItem;
   actions: MessageActions & { firstUserMessageClientId?: string };
@@ -5696,7 +5696,7 @@ function WorkGroupCard({
    * Running group under a summary that already reads “Working <elapsed>”: only its live steps
    * are drawn, without a second header.
    */
-  headless?: boolean;
+  onExpandSummary?: () => void;
 }) {
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
@@ -5709,10 +5709,9 @@ function WorkGroupCard({
   const isStreaming = item.isStreaming === true;
   const companionWorkingLabel = useContext(CompanionChatContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
-  const liveHeadless = headless && isStreaming;
-  const expanded = liveHeadless
-    ? false
-    : item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
+  const liveHeadless = onExpandSummary !== undefined && isStreaming;
+  const detailExpanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
+  const expanded = !liveHeadless && detailExpanded;
   // Outer summary of a turn's process: rhythm bar in the header, and an unanswered turn keeps
   // its current narration and group (`openTail`) below the closed header.
   const summary = item.key.startsWith('work-summary-');
@@ -5776,6 +5775,14 @@ function WorkGroupCard({
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
+  const onActivatePreview = useCallback(() => {
+    if (!liveHeadless) {
+      onToggle();
+      return;
+    }
+    if (!detailExpanded) onToggle();
+    onExpandSummary();
+  }, [detailExpanded, liveHeadless, onExpandSummary, onToggle]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   // The Host projects running lines for this view; folded groups render them as they are,
   // without building the hidden activity tree or reading any work details.
@@ -5794,7 +5801,7 @@ function WorkGroupCard({
         }
         const line = step.kind === 'thinking' && 'content' in step
           ? { kind: 'thinking' as const, key: step.key, text: step.content } : step;
-        return <WorkLineRow key={step.key} line={line} node={node} onPress={onToggle} />;
+        return <WorkLineRow key={step.key} line={line} node={node} onPress={onActivatePreview} />;
       })}
     </View>
   ) : null;
@@ -5810,7 +5817,7 @@ function WorkGroupCard({
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
-        ? <WorkGroupCard key={child.key} item={child} actions={childActions} headless={isStreaming} />
+        ? <WorkGroupCard key={child.key} item={child} actions={childActions} onExpandSummary={isStreaming ? onToggle : undefined} />
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
