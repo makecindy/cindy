@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "開啟百煉用量頁",
+      "title": "百煉帳號餘量",
+      "connect": "連接百煉",
+      "disconnect": "中斷百煉連線",
+      "cliMissing": "請先安裝百煉官方 CLI（bl），再連接。",
+      "note": "顯示已登入的百煉帳號餘量，不驗證模型 Key 歸屬。退出應用程式後需重新授權。",
+      "error": {
+        "no-credentials": "請先連接百煉帳號以查看餘量。",
+        "auth": "百煉官方 CLI 授權失敗，請重新連接百煉帳號。",
+        "rate-limited": "百煉限制了餘量查詢頻率，請稍後重試。",
+        "network": "Cindy 無法連接百煉餘量服務，請檢查網路。",
+        "server": "百煉暫時無法回傳餘量，請稍後重試。",
+        "invalid-response": "百煉 CLI 回傳了無法讀取的餘量資料。",
+        "throttled": "剛剛查詢過百煉餘量，請稍後重試。",
+        "unknown": "Cindy 無法讀取百煉帳號餘量，請重試。",
+        "updating": "百煉連線狀態已變更，請重新整理餘量。"
+      }
+    },
     "kimi": {
       "refresh": "重新整理配額",
       "usage": "查看 Kimi Code 用量",
@@ -1136,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "需要關注的任務：{{count}}"
+  },
+  "deviceTerminal": {
+    "title": "終端",
+    "openFailed": "無法開啟終端",
+    "ended": "SSH 連線已結束",
+    "disconnected": "連線已中斷（退出碼 {{code}}）",
+    "reconnect": "重新連線",
+    "retry": "重試",
+    "errors": {
+      "SSH_NOT_READY": "這台裝置的 SSH 尚未就緒",
+      "SSH_NOT_FOUND": "這台電腦上找不到 ssh 指令",
+      "SPAWN_FAILED": "終端無法啟動"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "鎖定畫面控制",
@@ -10302,6 +10334,42 @@
         "projectLoading": "正在讀取專案開關…",
         "projectReadFailed": "專案開關讀取失敗，請重試。"
       },
+      "reviews": {
+        "tab": "評價",
+        "edit": "修改評價",
+        "noText": "目前沒有文字評論",
+        "moderationPending": "審核中 · 僅自己可見",
+        "moderationRejected": "未通過審核 · 僅自己可見",
+        "noPublicReviews": "目前沒有公開評價",
+        "title": "評分與評價",
+        "view": "查看評價",
+        "mine": "我的評價",
+        "all": "全部評價",
+        "reviewPlugin": "評價 {{name}}",
+        "rating": "評分",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "評價文字（選填）",
+        "submit": "提交評價",
+        "update": "更新評價",
+        "cancel": "取消",
+        "action": "評價",
+        "distribution": "評分分布",
+        "open": "評價插件",
+        "collapse": "收起評價",
+        "choosePlugin": "選擇要評價的插件",
+        "loading": "正在讀取評價…",
+        "loadFailed": "無法讀取或儲存評價。",
+        "notInstalled": "安裝此插件後即可評價。",
+        "more": "載入更多",
+        "count": "{{count}} 人評分",
+        "score": "{{value}} · {{count}} 人評分",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名使用者",
+        "noReviews": "尚無評價",
+        "publicName": "將以 {{name}} 公開",
+        "signIn": "登入後即可評價此插件。"
+      },
       "usage": {
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
         "downloadsValue": "{{value}} 次下載",
@@ -19401,7 +19469,7 @@
             "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
           },
           "moon": {
-            "title": "可以安心休息了",
+            "title": "享受片刻寧靜",
             "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
           },
           "sprout": {

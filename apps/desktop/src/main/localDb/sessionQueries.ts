@@ -4,7 +4,8 @@ import { normalizeTaskTags } from '@cindy/maker-shared';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient';
 import { imBindings, sessions } from './schema';
-import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource';
+import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
+import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
 import { sessionToCamel, type SessionRowWithCount } from './mapper';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
@@ -19,8 +20,7 @@ const OUTER_SESSION_CLEARED_AT_SQL = sql`${sql.identifier('sessions')}.${sql.ide
 /** Main task list: exact teammate lanes join ordinary sources; private chat lanes keep their own entry. */
 export function ordinaryTaskListFilter(): SQL | undefined {
   return and(
-    or(inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
-      and(eq(sessions.source, 'side-chat'), eq(sessions.sideChatPromoted, true)),
+    or(ordinaryTaskSourceFilter(),
       and(eq(sessions.source, 'bot'), sql`EXISTS (
         SELECT 1 FROM bot_session_links task_link
         JOIN bot_profiles task_bot ON task_bot.id = task_link.bot_id
@@ -115,54 +115,7 @@ export const PLUGIN_SESSION_SOURCE_SQL = sql<string | null>`CASE WHEN sessions.s
   FROM plugin_task_requests r WHERE r.id = sessions.id AND r.operation = 'createPage'
 ) END`.as('plugin_session_json');
 
-/**
- * 补齐无法仅从 sessions.source / companion.role==='channel' 辨认的外部 IM 任务来源：
- *   - 优先读取持久化列 sessions.im_channel（数据库瘦身清空 messages 后仍保留）；
- *   - source='plugin'：若持久化列为空或仅占位 'im'，补读首条用户消息的 relay.platform，
- *     否则回退持久化列或建任务时绑定的 imProject；
- *   - source='desktop'：保留 desktop 来源的官方 Slack 等 hook 渠道，持久化列为空时兜底读
- *     首条用户消息的 hookSource.im / imSource.im。
- * 普通桌面任务被 IM 临时接管时，持久化列为空且首条用户消息不带 hookSource / imSource，不会误判。
- */
-export const IM_SESSION_CHANNEL_SQL = sql<string | null>`(
-  CASE
-    WHEN sessions.source = 'plugin' THEN COALESCE(
-      NULLIF(NULLIF(trim(sessions.im_channel), ''), 'im'),
-      (
-        SELECT CASE
-          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
-            THEN NULLIF(trim(json_extract(m.agent_meta, '$.sourcePlugin.relay.platform')), '')
-        END
-        FROM messages m
-        WHERE m.session_id = ${OUTER_SESSION_ID_SQL} AND m.role = 'user'
-        ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
-      ),
-      NULLIF(trim(sessions.im_channel), ''),
-      (
-        SELECT CASE
-          WHEN json_valid(r.payload) AND json_extract(r.payload, '$.imProject') IS NOT NULL THEN 'im'
-        END
-        FROM plugin_task_requests r
-        WHERE r.id = ${OUTER_SESSION_ID_SQL} AND r.operation = 'create'
-      )
-    )
-    WHEN sessions.source = 'desktop' THEN COALESCE(
-      NULLIF(trim(sessions.im_channel), ''),
-      (
-        SELECT CASE
-          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.hookSource.im') = 'text'
-            THEN NULLIF(trim(json_extract(m.agent_meta, '$.hookSource.im')), '')
-          WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.imSource.im') = 'text'
-            THEN NULLIF(trim(json_extract(m.agent_meta, '$.imSource.im')), '')
-        END
-        FROM messages m
-        WHERE m.session_id = ${OUTER_SESSION_ID_SQL} AND m.role = 'user'
-        ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
-      )
-    )
-    ELSE NULLIF(trim(sessions.im_channel), '')
-  END
-)`.as('resolved_im_channel');
+export const IM_SESSION_CHANNEL_SQL = sql<string | null>`${sql.raw(SESSION_LIST_IM_CHANNEL_SQL)}`.as('resolved_im_channel');
 
 function sessionReadSelection(includePluginSession: boolean) {
   return {

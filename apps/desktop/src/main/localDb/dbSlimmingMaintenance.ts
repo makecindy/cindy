@@ -20,6 +20,7 @@ import {
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
 } from './maintenanceStore';
+import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from './sharedTaskClosureSql';
 
 const TEMP_SPACE_MARGIN_BYTES = 64 * 1024 * 1024;
@@ -700,74 +701,15 @@ function compactWorkingCopy(
               )`,
         );
       }
-      if (sessionColumns.has('im_channel') && sessionColumns.has('source')) {
-        const messageColumns = new Set(
-          (
-            activeDb.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>
-          ).map((column) => column.name),
+      // Only archived desktop and plugin tasks survive slimming with message-derived IM provenance.
+      if (sessionColumns.has('im_channel')) {
+        activeDb.exec(
+          `UPDATE sessions
+              SET im_channel = ${SESSION_LIST_IM_CHANNEL_SQL}
+            WHERE id IN (SELECT id FROM temp.db_slimming_targets WHERE status = 'archived')
+              AND source IN ('desktop', 'plugin')
+              AND (im_channel IS NULL OR im_channel = 'im')`,
         );
-        if (
-          messageColumns.has('session_id')
-          && messageColumns.has('role')
-          && messageColumns.has('agent_meta')
-          && messageColumns.has('created_at')
-        ) {
-          activeDb.exec(
-            `UPDATE sessions
-                SET im_channel = COALESCE(
-                  (
-                    SELECT CASE
-                      WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.hookSource.im') = 'text'
-                        THEN NULLIF(trim(json_extract(m.agent_meta, '$.hookSource.im')), '')
-                      WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.imSource.im') = 'text'
-                        THEN NULLIF(trim(json_extract(m.agent_meta, '$.imSource.im')), '')
-                    END
-                    FROM messages m
-                    WHERE m.session_id = sessions.id AND m.role = 'user'
-                    ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
-                  ),
-                  im_channel
-                )
-              WHERE id IN (SELECT id FROM temp.db_slimming_targets)
-                AND source = 'desktop'
-                AND (im_channel IS NULL OR trim(im_channel) = '')`,
-          );
-          activeDb.exec(
-            `UPDATE sessions
-                SET im_channel = COALESCE(
-                  (
-                    SELECT CASE
-                      WHEN json_valid(m.agent_meta) AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
-                        THEN NULLIF(trim(json_extract(m.agent_meta, '$.sourcePlugin.relay.platform')), '')
-                    END
-                    FROM messages m
-                    WHERE m.session_id = sessions.id AND m.role = 'user'
-                    ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
-                  ),
-                  im_channel
-                )
-              WHERE id IN (SELECT id FROM temp.db_slimming_targets)
-                AND source = 'plugin'
-                AND (im_channel IS NULL OR trim(im_channel) = '' OR trim(im_channel) = 'im')`,
-          );
-        }
-        if (tableExists(activeDb, 'plugin_task_requests')) {
-          activeDb.exec(
-            `UPDATE sessions
-                SET im_channel = 'im'
-              WHERE id IN (SELECT id FROM temp.db_slimming_targets)
-                AND source = 'plugin'
-                AND (im_channel IS NULL OR trim(im_channel) = '')
-                AND EXISTS (
-                  SELECT 1
-                  FROM plugin_task_requests r
-                  WHERE r.id = sessions.id
-                    AND r.operation = 'create'
-                    AND json_valid(r.payload)
-                    AND json_extract(r.payload, '$.imProject') IS NOT NULL
-                )`,
-          );
-        }
       }
       activeDb.exec(
         `DELETE FROM messages
