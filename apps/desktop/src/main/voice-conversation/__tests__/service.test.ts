@@ -821,3 +821,51 @@ it.each(['startPreview', 'start', 'startPlayback'] as const)(
     expect(hasVoiceConversationLease()).toBe(false);
   },
 );
+
+it('triggers opening greeting at most once per conversation call and respects setting, mute, speech, and playback-only bounds', async () => {
+  let defaultOpeningGreetingOverride: boolean | undefined;
+  const recorded: string[] = [];
+  const { deps, provider } = fixture();
+  const service = new VoiceConversationService({
+    ...deps,
+    getSettings: () => ({ defaultOpeningGreetingOverride }),
+    createDialogue: vi.fn(() => ({
+      start: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
+      openingGreetingText: () => 'Dash，我在，可以开始了。',
+      recordOpeningGreeting: (text: string) => {
+        recorded.push(text);
+        return true;
+      },
+    })) as never,
+  });
+  active.push(service);
+
+  // Speech conversation call: plays once, records in dialogue, idempotent on second call.
+  await service.start(1, selection);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({
+    played: true,
+    text: 'Dash，我在，可以开始了。',
+  });
+  expect(recorded).toEqual(['Dash，我在，可以开始了。']);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+
+  // Disabled global setting suppresses opening greeting.
+  defaultOpeningGreetingOverride = false;
+  await service.start(1, selection);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+
+  // User already started speaking -> suppresses opening greeting.
+  defaultOpeningGreetingOverride = undefined;
+  await service.start(1, selection);
+  provider.onSegment.mock.calls.at(-1)![0]({ id: 'seg-1', text: 'hi', final: false });
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+
+  // Explicit message playback-only lease never plays a call opening greeting.
+  await service.startPlayback(1, selection);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+});

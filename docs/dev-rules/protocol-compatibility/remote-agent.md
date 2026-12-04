@@ -2,6 +2,25 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
 
+## 远端供应商重启优雅通知与无通知回退（2026-12-02）
+
+远端供应商电脑优雅退出／重启时，宿主 `dropAllControllers(client, 'shutdown')` 在 `abortAll('app-quit')` 之前收集
+当前仍有活跃会话或运行中远程 Agent 的点对点控制端（上限 64 个），复用意图既有的点对点 `link-close(reason: 'shutdown')`
+（Device-Link 与 Agent-Net 均只沿已有活动会话发送，不广播、不建新连接；无活跃控制端时零发包、零关闭开销）。
+
+控制端新增内存有界跟踪器 `PeerRestartNoticeTracker`（2 分钟 TTL、256 条 LRU，账号切换／断链即重置；将作用域分享对端
+`providerShareHostPeer(shareId, deviceId)` 同时映射到 `share:<shareId>`；对端重新上线或建链时立即清除「正在重启等待」态并唤醒等待方，
+同时保留重启后授权恢复资格 `wasRecentlyRestarted` 直到首次有效 `poll`／`caps` 成功或 TTL 到期才清除，
+遇到 `revoked`／`toggle-off`／`user` 等终态关闭则立刻全清且不唤醒）。
+
+会话投影的可选 `AutoResumeInfo` 追加可选布尔字段 `providerRestarting?: true`：有明确重启通知时桌面端在低调状态条
+与输入栏展示“供应商正在重启，等待恢复并自动重试（attempt/total）”，不阻塞任务、不弹出“无法在原电脑上恢复任务”切机弹窗。
+不新增 wire 帧、IPC channel、错误码或中继接口；自建中转无需改动；旧版桌面与手机查看端忽略 `providerRestarting`
+并沿用原有重连文案，新控制端连接旧宿主机时自动走无通知回退路径。
+回归见 `peerRestartNotice.test.ts`、`providerShareDispatch.test.ts`、`poll.test.ts`、`sharedTaskRecovery.test.ts`、
+`provider-group/directory.test.ts`、`provider-group/service.test.ts`、`remoteStartupRestartRecovery.test.ts`、
+`autoResumePresentation.test.ts`、`SystemCard.i18n.test.tsx` 与 Host `device-link.test.mjs`。
+
 ## 模型切换准备状态与逐条来源（2026-11-27）
 
 既有 `agentSwitchIntent` 推送与 `maker:get-session-agent-switch-intent` 响应追加可选
@@ -34,6 +53,26 @@ Desktop 与 Node Host 的共同发送事务仅在本次实际路由与待切换�
 
 插件提供的引擎（2026-11-20）：`open.agentKind` 新增取值 `acp`，运行端以 `caps.pluginEngines` 声明支持，只对同账号
 控制端开放；字段、旧端降级与拒绝条件见[插件任务执行引擎](plugin-harnesses.md)「自己的其他电脑使用插件引擎」。
+
+## 插件引擎启动期的 MCP 握手预备与就绪门禁（2026-12-03，#13143）
+
+agy 只给 MCP 预加载 5 秒，任一服务超时就整批丢弃却仍报启动成功；中继拥塞（单次往返 7–19 秒）时会话里一个工具都没有。
+运行端在启动插件引擎前经既有反向 HTTP 发 `POST /cindy/mcp-prewarm`（空 JSON 正文），任务所在电脑在本机对
+`cindy_exec` 和本任务由 Cindy 本机桥托管的 MCP 依次做 `server/discover`、`initialize`、`notifications/initialized`、首页 `tools/list`，
+回 `{ servers: { <名>: { clientName, anyClientExcept?, sessionId?, protocolVersion, supportedVersions, initialize, tools?, discover? } } }`。
+`clientName` 与引擎一致（Antigravity 为 `antigravity-client`，决定目录精简）；`discover` 只记没成功的原样答复（JSON-RPC 错误或 4xx）。
+运行端在引擎答复启动前，按结果在本机答复同一服务、同一会话的这些握手与 `GET`（405），名字或会话对不上、分页目录、
+成功的 discover 照常转发；`DELETE` 预备会话在本机应答，会话随运行结束由任务所在电脑回收。工具调用与之后的目录刷新照常转发。
+外部 HTTP MCP 的握手与关闭原样转发给服务，由引擎协商版本并管理会话。外部 MCP 仍可能受引擎的预加载时限影响。
+预备只在插件引擎启动完成前受理；最多等 120 秒、失败再试一次，仍失败或旧任务所在电脑回 404 时逐条转发，行为与之前相同。
+旧运行端不发这个请求。
+
+两端都按启动期间到达的握手判定就绪：`cindy_exec` 必须成功 `initialize`（从未尝试也算未就绪），尝试过的其它服务必须就绪，
+传输失败（超时、取消、5xx、408/429）计失败，JSON-RPC 错误与其它 4xx 只算 discover 探测落空。任务所在电脑把自己预备好的服务
+记作就绪（引擎对它们的握手到不了这里，由运行端按真实请求判定）。旧运行端则按到达的请求拦截，放行时复核回包交付期间的取消。
+未就绪沿用
+`[REMOTE_EXEC_MCP_UNREADY]`：关闭引擎、重开一次、仍失败明确报错。不新增 channel 或 relay 字段，自建中转只透传既有反向 HTTP，
+无需同步修改。回归见 `roundtrip.test.ts` 的 plugin engine 用例（握手代答与会话延续、零握手、其它 MCP 超时、旧运行端零握手）。
 
 ## 跨设备发送前的账号检查
 
@@ -613,14 +652,22 @@ Codex 原生图片恢复（#6412）在既有 `maker:remote-agent:v1` 上追加�
   「闲置收回(分钟)」(`RemoteAgentLimits.idleMinutes`，0～1440，默认 30，0 = 不收回)，对全部控制端统一生效。仍用
   `maker:remote-agent:v1`，不改 relay、服务器、数据库或协议版本；新增的都是可选字段：
   - **B 收回**：巡检(每 5 秒)看到任务不忙且闲置满这个时长，就结束它的 Agent 进程。「忙」= 有等 A 回包的反向请求、
-    执行中的调用、Claude Code 待生效的回退(`commitRewindFiles` 成功后到下一个 `done`；Codex / Pi 返回时已完成回退)、还没启动好，或 Agent 状态里有在跑 / 在准备的
-    回合、后台任务、待唤醒续跑(中转任务看组内电脑报来的同一组字段)；巡检时忙就把闲置起点移到此刻。活动 = 打开、
+    执行中的调用、宿主独占操作(`hasPendingHostOperation`)、活跃后台工作(`hasActiveBackgroundWork`)、自动压缩中的回复(`isCompactingDeliveredReply`)、
+    Claude Code 待生效的回退(`commitRewindFiles` 成功后到下一个 `done`；Codex / Pi 返回时已完成回退)、还没启动好，或 Agent 状态里有在跑 / 在准备的
+    回合、后台任务、待唤醒续跑(中转任务看组内电脑报来的同一组字段)；巡检时忙就把闲置起点移到此刻；不可续接引擎(`canResumeAfterClose() === false`)不收回。活动 = 打开、
     `call` / `reply` / `push`、写进事件流的非 `state` 行；只被 `poll` 不算(闲着的任务 A 也一直在拉)。
+  - **本机温和提前回收护栏(2026-12-02)**：当 `idleMinutes > 0` 时(`idleMinutes === 0` 全部停用)，B 另对本机实际驻留进程(不含中转 run)施加两道本地护栏，
+    共用既有 `ended` + `idleReclaimed: true` 无感收回通道，**不改协议版本、caps、配置 schema 或自建中转**，且绝不提前收回未答异步提问卡(`ask_user_question` + `delivery: 'async'`)或经 `hasLiveBackgroundWork` 探测仍在忙/探测失败的进程；
+    为准确区分异步提问卡回答与普通 `send`/`steer`，`RemoteAgentWireSendOptions.cindy` 追加可选布尔标记 `asyncQuestionAnswer?: true`（透传既有 `ASYNC_QUESTION_ANSWER` Symbol，仅在该次回答实际被底层句柄接受后才递减未答卡计数，普通输入与被拒 `steer` 不递减；旧运行端忽略未知字段，旧控制端缺省时新运行端保守保留提前回收保护至固定 `idleMinutes` 到期，供应商组与自建中转原样透传）：
+    1) **空闲驻留 LRU 上限**：本机空闲驻留数超默认高水位（`> 16 GiB` 宿主机 16→12，`<= 16 GiB` 宿主机 12→8）时按 `activeAt` 从最冷开始温和回落（最小空闲 10 分钟，单次巡检最多 4 个）；
+    2) **低可用内存危险水位**：跨平台采样可用内存与压力状态（Windows `os.freemem()`、macOS 异步 `/usr/bin/vm_stat` 按 `File-backed pages` 修正 `Pages inactive` 并提取 `Pages occupied by compressor`，叠加 `/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level`、Linux 异步 `/proc/meminfo` `MemAvailable`，采样失败 fail-safe 返回 `null`），
+    任一危险信号触发进入压力态（可用内存 `< min(10%, 4 GiB)`、或 OS 压力 `warn`/`critical`、或压缩器物理占用 `>= 25%`），全部恢复至安全水位（可用内存 `>= min(16%, 6 GiB)`、`normal` 且压缩器 `<= 15%`）后才退出迟滞，仅回收空闲满 5 分钟的冷进程（每批最多 2 个，在异步探测与进程关闭全部完成前保留批次占位，关闭完成后起算 15 秒冷却）。
   - **收尾**：`closed` 行写 `reason: 'ended'` 并带可选 `idleReclaimed: true`，保留 3 分钟以覆盖 A 的 2 分钟断链重试
     （普通收尾保留 1 分钟）；Agent 进程与名额仍在收回时立即释放。旧 A 不认识这个字段，按 `ended` 静默收起，
     Maker 把事件流结束当成句柄已死、自动关闭任务，下次发送照常重建并带原生会话 id 接回(本机后台命令随句柄结束)；
     新 A 不关句柄，与连接池让出名额同一状态(released)，本机部分保留，下次要 B 干活时连回。中转时组所在电脑把这个字段
     原样转给受邀者(`relayClosed`)，`ended` 本来就在正常收尾的原因里，不触发换电脑。
+  - **本机目录遍历审批**：控制端在既有 poll 任务项可选携带 `walkApproval: { connId, requestId }`，仅在本机正在询问该次 `fs/walk` 时发送。执行端匹配本任务、连接与仍未回复的遍历编号，为当前 turn/start 续期 30 秒，可跨过普通链路进展的 5 分钟总上限。用户决定或断链后停止续期，过期回到原有期限。组内中转只转发当前尝试的连接编号，来源连续三个长轮询周期未更新即失效。旧控制端省略、旧接收端忽略此字段。自建中转沿用原有不透明调用转发，无需改变服务端协议。
   - **A 报 hold**：`poll` 的每个任务项和 `push` 请求可选 `hold: true`，表示 A 这边还有 B 看不到的工作(当前只有 Codex 经执行环境在 A 上起的、
     仍在运行的进程，`ExecServerRelay.busy()`)。本机进程的启动回包随 `push` 立即报 hold，不必等下一批 poll；组所在电脑逐跳接着报。
     B 收到后在控制端的 3 分钟存活窗口内按忙处理，后续 poll 未带 hold 就解除，

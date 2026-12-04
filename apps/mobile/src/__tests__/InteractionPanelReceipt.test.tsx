@@ -8,6 +8,7 @@ import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
+import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
 import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft } from '@/session/interactionDraftStore';
 import { forwardNavigationLock } from '@/utils/navigationLock';
@@ -30,7 +31,7 @@ const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
-const evidence = vi.hoisted(() => ({ openURL: vi.fn() }));
+const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
 // As in LegendList, setters are inert outside a list item. The composer card
 // needs ordinary React state to upgrade a reference after its remote stat.
 vi.mock('@legendapp/list/react-native', async () => {
@@ -62,15 +63,18 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, style }: {
-    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string; style?: unknown;
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel }, children);
+  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
+  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+    'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   // Text keeps its onTextLayout so a test can report how many lines a label took.
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
   return { View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+    Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
     Dimensions: { get: () => window, addEventListener: () => ({ remove() {} }) },
@@ -88,12 +92,16 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('lucide-react-native', async () => {
   const { createElement } = await import('react');
-  return { ArrowUpRight: () => null, Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
+  return { Sparkles: () => createElement('svg', { 'data-icon': 'sparkles' }), ArrowUpRight: () => null, Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
     Maximize2: () => null, Minimize2: () => null, Minus: () => null, Mic: ({ color }: { color: string }) => createElement('span', { 'data-mic-color': color }), Square: ({ color }: { color: string }) => createElement('span', { 'data-stop-color': color }), Pencil: () => null, Plus: () => null };
 });
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended'
+      ? i18n.t(key, { ...options, lng: 'en' }) : key,
+    i18n: { language: 'en' },
+  }),
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -308,7 +316,9 @@ it.each(['stop', 'live'] as const)('retains text and permits manual correction a
   expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.textInput"]')!.value).toBe('保留文字');
   expect(host.querySelector('[data-testid="interaction.ask.voiceError"]')!.textContent).toBe('识别失败');
   await type('interaction.ask.textInput', '修改后的回答');
+  evidence.keyboardDismiss.mockClear();
   await click('interaction.ask.submitButton');
+  expect(evidence.keyboardDismiss).toHaveBeenCalledOnce();
   expect(resolveInteraction).toHaveBeenCalledOnce();
   expect(JSON.stringify(resolveInteraction.mock.calls[0])).toContain('修改后的回答');
 });
@@ -849,6 +859,68 @@ it('keeps multiple selections and the free answer when moving back, remounting, 
   expect(readAskUserDraft(requestId)).toBeNull();
 });
 
+// P3-3: pending labels and voice aliases are presentation only. Existing receipt tests
+// used different plain labels, so an alias collision or display-only draft passed. Tier: unit.
+it('reads recommended options without markers and keeps original labels through touch, voice and submission', async () => {
+  const single = ' Blue（推荐） ';
+  const first = 'Fast (Recommended)';
+  const second = '[Recommended] Fast';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [
+      { id: 'one', question: 'Color?', options: [{ label: single }] },
+      { id: 'two', question: 'Modes?', multiSelect: true, options: [{ label: first }, { label: second }] },
+    ],
+  } }]);
+  mobileVoiceCallStore.setTargetAndSnapshot(
+    { deviceId: 'd1', sessionId: 's1', deviceName: 'Desktop', botId: 'bot', botName: 'Bot' },
+    { ...mobileVoiceCallStore.getState().snapshot, phase: 'listening' },
+  );
+  try {
+    resolveInteraction.mockResolvedValue({ accepted: true });
+    await act(async () => root.render(<Harness />));
+    const option = host.querySelector('[data-testid="interaction.ask.option.1"]')!;
+    expect(option.textContent).toBe('BlueRecommended');
+    expect(option.getAttribute('aria-label')).toBe('Select answer Blue (Recommended)');
+    expect(option.querySelector('[aria-hidden="true"][data-important-for-accessibility="no-hide-descendants"]')?.textContent).toBe('Recommended');
+    expect(option.querySelector('[data-icon="sparkles"]')).toBeTruthy();
+    const say = (text: string) => act(async () => { mobileVoiceCallStore.getQuestionTarget('d1', 's1')!.receive(text); });
+    await say('Blue');
+    await click('interaction.ask.option.1');
+    expect(readAskUserDraft(requestId)?.selectedLabels).toEqual([first]);
+    await say('Fast');
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    await say(second);
+    expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({ answers: { one: single, two: JSON.stringify([first, second]) } });
+  } finally {
+    await act(async () => mobileVoiceCallStore.reset());
+  }
+});
+
+// P3-3: an expired question can contain both model options and literal user text
+// with the same annotation. Exercise the real history card and its follow-up receipt. Tier: unit.
+it('marks only offered answers in history and sends the original follow-up option', async () => {
+  const raw = ' Apply（推薦） ';
+  const custom = '  Release Notes (Recommended)  ';
+  const followUp = { id: 'again', question: 'Apply again?', options: [{ label: raw }] };
+  const classification = classifyAskUserCard({
+    status: 'answered',
+    questions: [{ id: 'saved', question: 'Saved?', multiSelect: true, options: [{ label: raw }] }, followUp],
+    answers: { saved: JSON.stringify([raw, custom]) },
+  });
+  const onFollowUp = vi.fn(async () => true);
+  await act(async () => root.render(<AskUserHistoryCard requestId={requestId} classification={classification} onFollowUp={onFollowUp} />));
+  const saved = host.querySelector('[data-testid="message.askUserCard.item.0"]')!;
+  expect(saved.querySelector('[aria-label="Apply (Recommended)"]')?.textContent).toBe('ApplyRecommended');
+  expect(saved.textContent).toContain(custom);
+  expect(saved.querySelectorAll('[data-icon="sparkles"]')).toHaveLength(1);
+  await click('message.askUserCard.followUpToggle');
+  const choice = host.querySelector<HTMLButtonElement>('button[aria-label="Apply (Recommended)"]')!;
+  expect(choice.textContent).toBe('ApplyRecommended');
+  await act(async () => choice.click());
+  await click('message.askUserCard.followUpSubmit');
+  expect(onFollowUp).toHaveBeenCalledWith({ requestId, questions: [followUp], answers: { again: raw } });
+});
+
 it('replaces a model-authored "Other" option with the single host custom input', async () => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
     kind: 'ask_user_question', requestId, questions: [
@@ -903,7 +975,9 @@ it.each([true, false])('preserves edited plan and feedback through rejected rece
   }
   const action = approve ? 'interaction.plan.approveButton' : 'interaction.plan.submitFeedbackButton';
   resolveInteraction.mockResolvedValueOnce({ accepted: false });
+  evidence.keyboardDismiss.mockClear();
   await click(action);
+  if (!approve) expect(evidence.keyboardDismiss).toHaveBeenCalledOnce();
   expect(readPlanReviewDraft(requestId)?.planText).toBe('# Revised plan\nRead only.');
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
   await click(action);

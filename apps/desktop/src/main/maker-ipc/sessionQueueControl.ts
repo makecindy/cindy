@@ -60,10 +60,13 @@ export interface SessionQueueControlDeps {
    */
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
   /** 把停点移到这条消息上（至多一个，已有的停点被清掉）。实现可以异步：宿主以异步持久化闸门收口。 */
-  holdQueuedMessage(sessionId: string, clientId: string): void | Promise<void>;
+  holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   /** 清掉目标队列上的停点；队列没有停点时无操作。 */
-  releaseQueueHold(sessionId: string): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
 }
+
+/** 停点真正落到队列前的最后一道权限断言；实现必须在排队等待结束后再跑一遍（与 stop 的 assertAuthority 同口径）。 */
+export type SessionQueueHoldGate = { assertAuthorized?: () => void | Promise<void> };
 
 export type SessionQueueAuthorization = (
   item: AgentInputQueuedMessage,
@@ -261,7 +264,11 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
         };
       }
       await params.beforeMutation?.();
-      await deps.holdQueuedMessage(params.sessionId, params.queuedMessageId);
+      // 守卫要传进宿主持久化闸门：入口断言只能拦住还没排队的调用，等压缩/发送
+      // 命令让完后权限可能已被撤销，落停点前必须再断言一次。
+      await deps.holdQueuedMessage(params.sessionId, params.queuedMessageId, {
+        assertAuthorized: params.beforeMutation,
+      });
       // coordinator 对「刚好开始投递」的那一帧是静默拒绝的，回读确认，别让调用方
       // 以为挂上了停点、实际队列还在往前跑。
       const latest = await deps.getSnapshot(params.sessionId);
@@ -284,7 +291,8 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       const snapshot = await deps.getSnapshot(params.sessionId);
       if ('errorCode' in snapshot) return snapshot;
       await params.beforeMutation?.();
-      await deps.releaseQueueHold(params.sessionId);
+      // 与 hold 同口径：等待期间权限可能被撤销，落停点前在闸门内重断言。
+      await deps.releaseQueueHold(params.sessionId, { assertAuthorized: params.beforeMutation });
       return { ok: true, released: true };
     },
   };

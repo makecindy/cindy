@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -22,14 +22,13 @@ import {
   getInflightSilencedSessionIdsSnapshot,
   subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
-import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
-import { forgetInboxDisposition, markInboxDisposition, recordInboxKeyboard, recordInboxPointer, settleInboxDisposition, subscribeInboxDispositions, takeInboxClear, type InboxClearOrigin } from './inboxClearCelebration';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
+import { clearInboxWorkingRows, publishInboxWorkingRows } from './inboxWorkingRegistry';
 import { freezeInboxLayout, snapshotInboxLayout, type FrozenInboxLayout } from './taskInboxPlacement';
 import { EnvironmentHealthStrip } from './EnvironmentHealthStrip';
 import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environmentHealth';
@@ -127,14 +126,9 @@ export function TaskInbox({
     const input = actionInputs.current;
     const id = session.id;
     const key = sessionRowKey(session);
-    // Only the user's own Done / archive counts toward the clear celebration.
-    const isDisposition = action === 'complete' || action === 'archive' || action === 'archive-now';
-    const attempt = isDisposition ? markInboxDisposition(key) : null;
     if (action === 'complete') setCompleting(previous => new Set(previous).add(key));
-    let succeeded = false;
     try {
       const result = await input.onAction(id, action, session);
-      succeeded = result === 'handled' || result === 'marked-read';
       if (result === 'marked-read') {
         if (actionInputs.current.viewedId === input.viewedId) {
           setSettlement(previous => ({
@@ -146,7 +140,6 @@ export function TaskInbox({
       }
       return result;
     } finally {
-      if (attempt) settleInboxDisposition(key, attempt, succeeded);
       if (action === 'complete') {
         setCompleting(previous => {
           const next = new Set(previous);
@@ -161,17 +154,19 @@ export function TaskInbox({
   );
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const sortedSessions = useMemo(() => sortSessionsForMainList(sessions, 'recency'), [sessions]);
-  const groups = useMemo(() => {
+  const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(SECTIONS.map((key) => [key, []]));
+    const workingByRow = new Map<string, boolean>();
     // Within a section rows follow time alone, newest activity first: unread or waiting decides the
     // section, never the order inside it (2026-11-25 user decision).
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
+      const rowKey = sessionRowKey(session);
       const section = taskInboxSection(
         session,
         {
           ...taskInboxSignalsFromRank(
-            settledWhileOpen.has(sessionRowKey(session))
+            settledWhileOpen.has(rowKey)
               ? sessionNaturalPriorityRank(session, inboxContext)
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
@@ -182,6 +177,7 @@ export function TaskInbox({
         },
         now,
       );
+      workingByRow.set(rowKey, section === 'working');
       // An idle teammate task stays with the teammate, outside the inbox.
       if (section) result.get(section)!.push(session);
     }
@@ -191,66 +187,29 @@ export function TaskInbox({
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
-    return result;
+    return { groups: result, workingByRow };
   }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
-  // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
-  // cancelled at the archive confirmation or blocked remotely must not celebrate.
-  const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
-  const lastPendingKeys = useRef(pendingKeys);
-  const departedPendingKeys = useRef<string[]>([]);
-  const pendingHeaderRef = useRef<HTMLButtonElement>(null);
-  const [celebration, setCelebration] = useState<{ nonce: number; origin: InboxClearOrigin } | null>(null);
-  const [dispositionRevision, setDispositionRevision] = useState(0);
-  const [clearedMood, setClearedMood] = useState(randomClearedMood);
+  const pendingCount = groups.get('inbox')!.length;
+  const lastPendingCount = useRef(pendingCount);
+  const workingRegistryOwnerRef = useRef<object>({});
   useEffect(() => {
-    // Input modality comes from the actual press/keystroke, including an archive confirmation dialog.
-    const onPointerDown = (event: PointerEvent) => recordInboxPointer(event.clientX, event.clientY);
-    const onKeyDown = () => recordInboxKeyboard();
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
+    publishInboxWorkingRows(workingRegistryOwnerRef.current, workingByRow);
+  }, [workingByRow]);
+  useEffect(() => {
+    const owner = workingRegistryOwnerRef.current;
+    return () => clearInboxWorkingRows(owner);
   }, []);
-  useEffect(() => {
-    return subscribeInboxDispositions(() => setDispositionRevision(value => value + 1));
-  }, []);
-  useEffect(() => {
-    if (contentFiltered) {
-      lastPendingKeys.current = pendingKeys;
-      departedPendingKeys.current = [];
-      return;
+  const entryPlayed = useRef(false);
+  const [clearedMood, setClearedMood] = useState(() => randomClearedMood());
+  useLayoutEffect(() => {
+    if (pendingCount > 0 && lastPendingCount.current === 0) {
+      // Pre-roll the next cleared mood while the empty state is unmounted so clearing
+      // optimistically never swaps moods mid-transition once the write settles.
+      entryPlayed.current = false;
+      setClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    for (const key of lastPendingKeys.current) {
-      if (!pendingKeys.includes(key) && !departedPendingKeys.current.includes(key)) departedPendingKeys.current.push(key);
-    }
-    if (pendingKeys.length > 0) {
-      for (const key of pendingKeys) {
-        if (!lastPendingKeys.current.includes(key)) {
-          forgetInboxDisposition(key);
-          departedPendingKeys.current = departedPendingKeys.current.filter(departed => departed !== key);
-        }
-      }
-      lastPendingKeys.current = pendingKeys;
-      return;
-    }
-    lastPendingKeys.current = [];
-    // Keep all departures in this clearing cycle, including earlier partial moves. An unrelated
-    // background move among them makes the whole cycle ineligible for a celebration.
-    const clear = takeInboxClear(departedPendingKeys.current);
-    if (clear.status === 'waiting') return;
-    departedPendingKeys.current = [];
-    if (clear.status !== 'success') return;
-    let origin = clear.origin;
-    if (!origin) {
-      const rect = pendingHeaderRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    }
-    setClearedMood(randomClearedMood());
-    setCelebration(previous => ({ nonce: (previous?.nonce ?? 0) + 1, origin }));
-  }, [pendingKeys, contentFiltered, dispositionRevision]);
+    lastPendingCount.current = pendingCount;
+  }, [pendingCount]);
   const rootRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
@@ -326,7 +285,6 @@ export function TaskInbox({
         return (
           <section key={section} data-task-inbox-section={section}>
             <button
-              ref={section === 'inbox' ? pendingHeaderRef : undefined}
               type="button"
               aria-expanded={!closed}
               className="flex h-8 w-full items-center gap-1.5 rounded-full px-2 text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
@@ -348,13 +306,14 @@ export function TaskInbox({
                 contentFiltered ? (
                   <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
                 ) : (
-                  <TaskInboxClearedState moodId={clearedMood} />
+                  <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />
                 )
               )}
               {visible.map((session) => (
                 <div key={sessionRowKey(session)} className="w-full">
                   <div className="min-w-0 flex-1">
                     <InboxSessionRow {...rows} session={session}
+                      hideInboxActions={rows.hideInboxActions || section === 'working'}
                       remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
                       onSessionAction={handleAction} />
                     {section === 'snoozed' && (
@@ -388,9 +347,6 @@ export function TaskInbox({
           </section>
         );
       })}
-      {celebration && (
-        <ConfettiBurst key={celebration.nonce} origin={celebration.origin} onDone={() => setCelebration(null)} />
-      )}
     </div>
   );
   return <SessionAttentionUrgencyProvider urgentSessionIds={localUrgentSessionIds}>{content}</SessionAttentionUrgencyProvider>;

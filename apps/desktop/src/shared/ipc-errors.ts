@@ -57,6 +57,8 @@ export const COMPANION_IMPORT_ERROR_CODES = [
   'SOURCE_DATABASE_DRIVER_UNAVAILABLE',
   'SOURCE_DATABASE_TOO_LARGE',
   'SOURCE_DATABASE_INVALID',
+  'SOURCE_EXPORT_CONTAINS_SECRETS',
+  'SOURCE_EXPORT_INVALID',
   'SOURCE_FILE_TOO_LARGE',
   'SOURCE_HANDOVER_COMMAND_FAILED',
   'SOURCE_HANDOVER_NOT_CONFIRMED',
@@ -96,6 +98,7 @@ export type IpcErrorCode =
   | (typeof COMPANION_IMPORT_ERROR_CODES)[number]
   // 通用错误
   | 'INVALID_PARAMS'
+  | 'PLUGIN_NOT_INSTALLED'
   | 'NOT_FOUND'
   | 'INTERNAL'
   | 'ALREADY_EXISTS'
@@ -376,7 +379,8 @@ export type IpcErrorCode =
   | 'PRIVACY_CONSENT_REQUIRED' // 未明示同意《隐私政策》
   | 'LOG_UPLOAD_EMPTY' // 采集后没有任何可上报的记录
   | 'LOG_UPLOAD_FAILED' // 上传失败(离线 / 被拒 / 超时)
-  | 'LOG_UPLOAD_BUSY'; // 已有一次上报在进行中
+  | 'LOG_UPLOAD_BUSY' // 已有一次上报在进行中
+  | 'LOG_UPLOAD_PREVIEW_EXPIRED'; // 预览快照已过期或账号已变更，需要重新预览确认
 
 export interface IpcError {
   code: IpcErrorCode;
@@ -400,6 +404,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   ...CONTRIBUTION_ERROR_CODES,
   ...PLUGIN_AUTHOR_IPC_ERROR_CODES,
   'INVALID_PARAMS',
+  'PLUGIN_NOT_INSTALLED',
   'NOT_FOUND',
   'INTERNAL',
   'ALREADY_EXISTS',
@@ -633,6 +638,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'LOG_UPLOAD_EMPTY',
   'LOG_UPLOAD_FAILED',
   'LOG_UPLOAD_BUSY',
+  'LOG_UPLOAD_PREVIEW_EXPIRED',
 ]);
 
 export function isIpcErrorCode(code: unknown): code is IpcErrorCode {

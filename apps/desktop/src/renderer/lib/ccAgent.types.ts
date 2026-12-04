@@ -189,9 +189,12 @@ export interface CcMeta {
    * user bubble was sent as a normal next-turn message or as same-turn 插话.
    */
   delivery?: 'turn' | 'steer';
+  /** Main-owned ID of the first message sent in this native queued turn (including on the first row). */
+  queuedBatchHeadClientId?: string;
   /** Host-owned authorization evidence; IPC callers cannot mint or replace it. */
   autoReviewUserText?: string
-    | { text: string; acceptedAt: number }
+    | { text: string; acceptedAt: number; replyClientId?: string }
+    | { kind: 'pending' }
     | { kind: 'scheduled-continuation' }
     | AgentRequestReceipt;
 
@@ -250,8 +253,6 @@ export interface CcMeta {
   explicitDelivery?: boolean;
   /** UI-only call transcript. Never replay as model messages or memory. */
   voiceCall?: import("@cindy/maker-core").VoiceCallRecord;
-  /** 宿主派发回执（Lead→Worker 派单被接受）。仅渲染用，不是模型消息。 */
-
   /** 历史 per-turn USD；新数据以 turnCost 为区域金额事实。 */
   turnCostUsd?: number;
   turnCost?: RegionalMoney;
@@ -303,7 +304,7 @@ export interface CcMeta {
    * "用量已恢复,继续目标")。同 goalCompletion,renderer 据此渲成 system card 分隔条,
    * 不进 prompt。
    */
-  goalNotice?: 'usage-resumed' | 'capacity-resumed';
+  goalNotice?: 'usage-resumed' | 'capacity-resumed' | 'network-resumed';
 
   /** Context rebuilt in-place. Older hosts may omit the coverage marker. */
   contextRebuild?: ContextRebuildMeta;
@@ -416,8 +417,8 @@ export interface Session {
   fastMode: boolean | 'ultrafast';
   /** Host-only temporary route; absent on older Desktop/device-link peers. */
   runtimeGeneration?: number;
-  runtimeBaseline?: SessionRuntimeProfileProjection;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeBaseline?: SessionRuntimeProfileProjection | null;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host projection of the most recent committed route change; absent on older hosts or unchanged tasks. */
   runtimeLastRouteChange?: {

@@ -1,4 +1,3 @@
-import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import { requestUtilityTextWithinTimeout } from '../utility-model/utilityTextTimeout.js';
 import { createLogger } from '../logger.js';
 import {
@@ -188,6 +187,10 @@ async function judgeOneText(params: {
     // 动态取 maker：静态 import 会把整棵 maker-host 模块图拉进任何间接引用
     // 本模块的测试里（它们的 orcaTeamStore mock 不全），collect 阶段就会失败。
     const { getMaker } = await import('../maker-host/index.js');
+    // requestUtilityText 同理：oneShotCandidates 静态拉 createDesktopProviderService
+    // -> authManager -> localProfileDataMigration -> original-fs（Electron 专有），
+    // host 侧纯 node --test 收集阶段就炸。真调用只在 judge 实际跑时发生。
+    const { requestUtilityText } = await import('../utility-model/oneShotCandidates.js');
     const result = await requestUtilityTextWithinTimeout(
       (signal) =>
         requestUtilityText(

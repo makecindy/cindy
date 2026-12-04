@@ -42,7 +42,7 @@ function makeQueue(kind: string) {
     entry('second', '把桌面版的交互对齐，保留图片、附件和引用。'),
   ];
   if (kind === 'empty' || kind === 'delivered') return [];
-  if (kind === 'single') return q.slice(0, 1);
+  if (kind === 'single' || kind === 'cleanup-failure') return q.slice(0, 1);
   if (kind === 'remote-account') return [{ ...q[0], waitingForRemoteAccount: true }];
   if (kind === 'many')
     return Array.from({ length: 6 }, (_, i) =>
@@ -202,6 +202,15 @@ function Fixture({ kind }: { kind: string }) {
             {t('newChat.pendingQueue.stopping')}
           </div>
         )}
+        {kind === 'cleanup-failure' && (
+          <ErrorBanner
+            error="Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL"
+            agentKind="codex"
+            queuedSendRecovery
+            retryText="先核对手机版的消息排队逻辑。"
+            onRetry={noop}
+          />
+        )}
         {kind === 'error' && (
           <ErrorBanner
             error="Request failed: connection reset"
@@ -268,6 +277,13 @@ void mountPage({
   route: '/sessions/queue-gallery',
   host: {
     maker: {
+      codexRuntimeRouteGet: async () => ({ authInjection: 'env-key' }),
+      onCodexRuntimeRouteChanged: subscription('codexRuntimeRouteChanged'),
+      auth: {
+        getState: async () => ({ authenticated: false }),
+        onStateChanged: subscription('authStateChanged'),
+        onLoginProgress: subscription('loginProgress'),
+      },
       onDesktopCommandTriggered: subscription('desktop-command'),
       onSessionCredentialSwitchApplied: subscription('credential-applied'),
       onSessionCredentialSwitchFailed: subscription('credential-failed'),

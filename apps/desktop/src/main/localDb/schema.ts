@@ -129,6 +129,12 @@ export const sessions = sqliteTable(
   {
     id: text('id').primaryKey(),
     title: text('title').notNull().default('New Maker'),
+    /**
+     * 标题来源：'default' = 草稿占位，'auto' = 首轮自动起名或 mode='auto' 自动改名，
+     * 'user' = 用户显式改名（侧边栏重命名、远程改名、批量改名或显式 set_current_session_title）。
+     * NULL 表示迁移前的历史行。宿主在 mode='auto' 自动改名时以本列与标签联合守门。
+     */
+    titleSource: text('title_source', { enum: ['default', 'auto', 'user'] }),
     workingDir: text('working_dir'),
     /** Explicit project membership; null retains the legacy cwd-based grouping. */
     projectDir: text('project_dir'),
@@ -1693,6 +1699,10 @@ export const sessionGoals = sqliteTable(
     noProgressStreak: integer('no_progress_streak').notNull().default(0),
     /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
     usageResetAt: integer('usage_reset_at'),
+    /** 断网恢复预算的首次失败时刻(unix ms)；仅在断网等待期间非 null，跨重启保留。 */
+    networkFirstFailedAt: integer('network_first_failed_at'),
+    /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零，跨重启保留。 */
+    networkOnlineAttempts: integer('network_online_attempts').notNull().default(0),
     lastReason: text('last_reason'),
     /** 'acp' = 插件引擎任务的目标(2026-11-25；列无 CHECK 约束，只放宽 TS 枚举，无需迁移)。 */
     agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),

@@ -44,6 +44,7 @@ function mapWireTheme(theme: LocalThemeWire): Theme {
     ...(theme.packageSha256 ? {
       packageSha256: theme.packageSha256,
       ...(theme.appearance ? { appearance: theme.appearance } : {}),
+      ...(theme.decorations ? { decorations: theme.decorations } : {}),
     } : {}),
     ...(icon || logo
       ? { brand: { ...(icon ? { icon } : {}), ...(logo ? { logo } : {}) } }
@@ -54,7 +55,7 @@ function mapWireTheme(theme: LocalThemeWire): Theme {
 function signatureOf(themes: Theme[]): string {
   return JSON.stringify(
     themes.map((t) => [t.id, t.type, t.name, t.family, t.colors, t.brand,
-      ...(t.packageSha256 ? [t.packageSha256, t.appearance] : [])]),
+      ...(t.packageSha256 ? [t.packageSha256, t.appearance, t.decorations] : [])]),
   );
 }
 

@@ -1043,20 +1043,35 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             id: "effort",
             title: menuTitle,
             displayInline: true,
-            subactions: quickEffort.efforts.map((effort) => ({
-              id: effort,
-              title: level(effort),
-              ...(effort === quickEffort.recommendedEffort
-                ? { subtitle: t("models.modelGroups.picker.routeDefault") }
-                : {}),
-              state: effort === quickEffort.effort ? "on" as const : "off" as const,
-              keepPresented: true,
-            })),
+            subactions: [
+              ...(quickEffort.customOption
+                ? [{
+                    id: "__custom__",
+                    title: quickEffort.customOption.label,
+                    state: !quickEffort.effort ? "on" as const : "off" as const,
+                    keepPresented: true,
+                  }]
+                : []),
+              ...quickEffort.efforts.map((effort) => ({
+                id: effort,
+                title: level(effort),
+                ...(effort === quickEffort.recommendedEffort
+                  ? { subtitle: t("models.modelGroups.picker.routeDefault") }
+                  : {}),
+                state: effort === quickEffort.effort ? "on" as const : "off" as const,
+                keepPresented: true,
+              })),
+            ],
           }]}
           disabled={p.busy}
           onAction={(id) => {
+            if (p.busy) return;
+            if (id === "__custom__") {
+              quickEffort.customOption?.onSelect();
+              return;
+            }
             const next = quickEffort.efforts.find((item) => item === id);
-            if (!p.busy && next) quickEffort.onChange(next);
+            if (next) quickEffort.onChange(next);
           }}
           testID={`${p.testID}.modelGroup.${row.id}.quickMenu`}
         >

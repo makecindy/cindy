@@ -174,7 +174,9 @@
       "autoBalance": "其他来源配额偏紧或已有任务，优先用它分担",
       "autoBalanceQuota": "综合余量与负载优先选它（还剩 {{left}}% 配额）",
       "lessBusy": "其他来源正在运行任务，先用空闲的它",
-      "paygFallback": "订阅与共享暂不可用，改用按量付费来源兜底"
+      "paygFallback": "订阅与共享暂不可用，改用按量付费来源兜底",
+      "secondaryFallback": "主力来源暂不可用或较紧，改用备用来源",
+      "tierFallback": "主力与备用来源暂不可用，改用兜底来源"
     },
     "picker": {
       "switched": "「{{name}}」把这个任务换成了 {{model}}",
@@ -186,8 +188,9 @@
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "自动",
       "routeDefault": "路由默认",
-      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
-      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
+      "taskEffortHint": "仅当前任务",
+      "draftEffortHint": "仅本次任务",
+      "customEffort": "自定义"
     },
     "anotherDevice": "另一台电脑",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 个来源）",

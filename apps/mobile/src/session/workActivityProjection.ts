@@ -1,6 +1,6 @@
 /** Mobile adapter for the shared desktop/mobile work activity projection. */
 import {
-  projectRecentWorkActivities,
+  projectLiveWorkPreview,
   projectWorkActivities,
   type ProjectableWorkChild,
   type ProjectedThinkingActivity,
@@ -51,13 +51,17 @@ function activityMessage(
 ): MobileWorkActivityMessage {
   const sourceContent = readRecord(normalized.source.content);
   return {
-    clientId: normalized.source.clientId || normalized.source.id || normalized.key,
+    clientId: mobileWorkActivityKey(normalized),
     content: normalized.body,
     toolName: readString(sourceContent?.toolName) ?? readString(sourceContent?.name) ?? normalized.label,
     toolInput: sourceContent?.input,
     thinkingRedacted,
     normalized,
   };
+}
+
+export function mobileWorkActivityKey(message: NormalizedRemoteMessage): string {
+  return message.source.clientId || message.source.id || message.key;
 }
 
 function readString(value: unknown): string | undefined {
@@ -89,12 +93,13 @@ function projectableChild(
   return { kind: child.type, key: child.key };
 }
 
-export function projectRecentMobileWorkActivities(
+/** Folded running preview shared with Desktop and Host lines: the latest three activities,
+ * with an older call that is still running pinned to the first row. */
+export function projectLiveMobileWorkActivities(
   children: readonly MobileWorkChildItem[],
   isStreaming: boolean,
-  limit: number,
 ): MobileProjectedWorkActivity[] {
-  return projectRecentWorkActivities(children.map(projectableChild), isStreaming, limit);
+  return projectLiveWorkPreview(children.map(projectableChild), isStreaming).activities;
 }
 
 export function projectMobileWorkActivities(

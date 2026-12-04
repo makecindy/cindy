@@ -127,6 +127,18 @@ describe('splitStreamingMarkdownChunks', () => {
     }
   });
 
+  it('保留有缩进歧义的围栏之后跨段引用的整篇上下文', () => {
+    for (const fencedBlock of [
+      '- ```\n  code\n  ```',
+      '1. ~~~\n   code\n   ~~~',
+      '  ```text\n  code\n```',
+    ]) {
+      const markdown = ['[link][ref]', '# Heading', fencedBlock, '[ref]: https://example.com'].join('\n\n');
+
+      expect(splitStreamingMarkdownChunks(markdown)).toEqual([{ start: 0, content: markdown }]);
+    }
+  });
+
   it('块级 HTML 出现时保留整篇解析上下文；多个标题照常分片', () => {
     // 标题 id 由渲染后统一分配（见下方「流式标题 id」），多标题长文不必整篇重解析。
     expect(splitStreamingMarkdownChunks('# Same\n\nbody\n\n# same').length).toBeGreaterThan(1);
@@ -324,6 +336,25 @@ describe('流式标题 id（MarkdownRenderer）', () => {
       expect(finalIds.length, markdown).toBeGreaterThan(0);
       expect(renderedIds(markdown, true), markdown).toEqual(finalIds);
     }
+  });
+
+  it('含 HTML/JSX/XML/注释与引用定义行的围栏代码块不会迫使整篇退回单块解析，围栏外仍保持单块', () => {
+    const fencedMarkdown = [
+      '# Section 1',
+      '```tsx\n<div className="box">\n  <Badge />\n</div>\n```',
+      '```html\n<!-- comment at column 0 -->\n[ref]: https://example.com\n```',
+      '# Section 2',
+      'tail paragraph',
+    ].join('\n\n');
+    const chunks = splitStreamingMarkdownChunks(fencedMarkdown);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.map((c) => c.content).join('')).toBe(fencedMarkdown);
+
+    // 围栏外的真实 HTML 块或引用链接定义（含行首内联反引号串之后）仍需整篇上下文。
+    const outsideHtml = '# Section 1\n\n<div class="raw">hello</div>\n\n# Section 2';
+    expect(splitStreamingMarkdownChunks(outsideHtml)).toHaveLength(1);
+    const outsideRefAfterInlineCode = '[link][ref]\n\n```inline```\n\n[ref]: https://example.com';
+    expect(splitStreamingMarkdownChunks(outsideRefAfterInlineCode)).toHaveLength(1);
   });
 
   it('流式中途出现的同名标题拿到递增后缀，已显示标题的元素与 id 保持不变', () => {

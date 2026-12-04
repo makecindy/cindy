@@ -16,6 +16,7 @@ import {
   withRehydrateCloseSuppressed,
 } from '../maker-host/rehydrateCloseSuppression.js';
 import { redactEventForRenderer } from '../maker-ipc/rendererEventRedaction.js';
+import { discardLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast.js';
 
 const sourcePath = resolve(__dirname, '..', 'maker-ipc', 'register.ts');
 const source = readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
@@ -41,6 +42,7 @@ describe('maker:event hot path ordering', () => {
     const appliedContextWindowBudgets = new Map<string, number | null>([['departing-task', 300_000]]);
     const pendingSessionContextWindowBudgetReconciles = new Set<string>(['departing-task']);
     const deps = {
+      discardLocalDeltaBroadcastForSession,
       pendingCredentialSwitchHolder: null, deferredCodexRestartHolder: null,
       gatewayCodexRestartHolder: { onSessionSettled: vi.fn() },
       agentInputCoordinatorHolder: null,
@@ -425,19 +427,6 @@ describe('maker:event hot path ordering', () => {
 
   // fires git snapshots only from post-broadcast product-terminal done events: covered by the executable sessionEventPipeline tests.
 
-  it('uses status turn-start snapshots only as a fallback when no baseline is pending', () => {
-    const wireSessionSource = readEventModule('sessionEventPreparation');
-    const turnStartIndex = wireSessionSource.indexOf(
-      'gitSnapshotCoordinator?.onTurnStart(session.id);',
-    );
-    const pendingCheckIndex = wireSessionSource.indexOf(
-      'gitSnapshotCoordinator?.hasPendingTurnStart(session.id)',
-    );
-
-    expect(turnStartIndex).toBeGreaterThanOrEqual(0);
-    expect(pendingCheckIndex).toBeGreaterThanOrEqual(0);
-    expect(pendingCheckIndex).toBeLessThan(turnStartIndex);
-  });
   // clears pending git snapshot baselines only after terminal error broadcast: covered by the executable sessionEventPipeline tests.
 
   // writes one durable Assistant boundary for both success and terminal error: covered by the executable sessionEventPipeline tests.

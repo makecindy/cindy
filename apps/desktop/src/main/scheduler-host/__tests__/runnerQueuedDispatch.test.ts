@@ -38,6 +38,7 @@ import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 import type { FireContext, Logger, Notifier, Schedule, ScheduleRun, Scheduler } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
+import { withQuietRunArchive } from '../quietRunArchive.js';
 import {
   resolveScheduledModelSelection,
   ScheduledModelSelectionBusyError,
@@ -3131,7 +3132,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     vi.mocked(maker.getSession).mockReturnValueOnce(undefined);
     await queue.accept();
     expect(transaction).toHaveBeenCalledWith(SESSION_ID, 'new-model', 'byom-b',
-      { model: 'old-model', providerId: 'byom-a' }, { refreshPiConfiguration: true, source: 'agent' });
+      { model: 'old-model', providerId: 'byom-a' },
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
   });
@@ -4333,23 +4335,40 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  it.each([true, false])('skips an ordinary accepted Stop (fresh=%s)', async (fresh) => {
+  it.each([true, false])('skips a Stop before vendor dispatch and only discards a fresh unused task (fresh=%s)', async (fresh) => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: false });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
-    const fire = runner.fire(
+    const archiveIfUntouched = vi.fn(async () => {});
+    const deleteUnusedIfUntouched = vi.fn(async () => {});
+    const wrapped = withQuietRunArchive(runner, {
+      targetStatus: async () => 'archived',
+      isRunSilenced: () => false,
+      archiveIfUntouched,
+      deleteUnusedIfUntouched,
+      warn: vi.fn(),
+    });
+    const ctx = createFireContext();
+    const fire = wrapped.fire(
       heartbeatSchedule({
         targetSessionId: fresh ? undefined : SESSION_ID,
         workingDir: '/work',
         // 新建会话的任务没接默认模型解析;显式给模型,本用例只关心 Stop 收口。
         ...(fresh ? { model: 'claude-opus-5-5' } : {}),
       }),
-      createFireContext(),
+      ctx,
     );
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
+    if (fresh) {
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(archiveIfUntouched).not.toHaveBeenCalled();
+    } else {
+      expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+    }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();
   });
@@ -4744,6 +4763,35 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     expect(ends).toEqual([true, false]);
     // turn 在 vendor dispatch 之前就被掐掉
     expect(harness.session.abort).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-04 线上回归：每轮新建的独立会话与空闲绑定会话刚走入 coordinator 异步 drain 时
+  // 若误调 onQueueWaitStart 让出槽位，并发打满瞬间会被其它任务抢走槽位并在几十毫秒后因
+  // slot unavailable 被取消顺延，留下 0 消息孤儿会话进收件箱「待处理」。
+  it.each([
+    { label: '新建独立每轮会话', schedule: () => heartbeatSchedule({ targetSessionId: undefined, persistentSession: false, workingDir: '/work', model: 'claude-opus-4-6' }) },
+    { label: '空闲绑定心跳会话', schedule: () => heartbeatSchedule() },
+  ] as const)('$label 走 coordinator 立即派发时不释放执行槽，并发打满也不会误顺延', async ({ schedule }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+    const ctx = createFireContext();
+    const onQueueWaitStart = vi.fn();
+    const endQueueWait = vi.fn(() => false); // 模拟并发槽已满，若错放槽位将无法抢回
+    (ctx as { onQueueWaitStart?: () => void }).onQueueWaitStart = onQueueWaitStart;
+    (ctx as { endQueueWait?: (r: boolean) => boolean }).endQueueWait = endQueueWait;
+
+    const firePromise = runner.fire(schedule(), ctx);
+    await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+
+    await queue.accept();
+    harness.emit({ type: 'text', data: { text: 'ok', isFinal: true }, source: 'claude-code' });
+    harness.emit({ type: 'done', data: {}, source: 'claude-code' });
+
+    await expect(firePromise).resolves.toMatchObject({ resultText: 'ok' });
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+    expect(endQueueWait).not.toHaveBeenCalled();
   });
 
   it('排队超时后迟到的 onAccepted 被补杀,不产生未跟踪的执行', async () => {
@@ -5526,6 +5574,103 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
       sessionId: SESSION_ID,
       deferred: true,
       deferReason: 'already-queued',
+    });
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+    expect(queue.enqueueCalls).toHaveLength(0);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：MakerScheduleRunner.fire 在绑定目标会话正在运行 turn、或 pr-status watch / 显式模型选择撞忙时，
+  //   在执行 preRunHook 之前直接返回 deferred(session-running / user-active / queue-restore-pending)，executePreRunHook 0 次调用。
+  // - Bug／规则依据：修复 prFollowWatch 忙态顺延每 60s 重复执行 pr-heartbeat-gate.mjs 全量快照打爆 GitHub GraphQL 配额；
+  //   docs/dev-rules/server-channel-review.md。
+  // - 现有覆盖缺口：既有测试仅覆盖 already-queued 在 preRunHook 之前短路，未覆盖目标会话 running turn 与 pr-status/显式模型撞忙路径。
+  // - 最小失败输入与 tier：unit，isSessionInTurn=true / pr-status trigger + busy queue / explicit model + busy queue，断言 deferred=true 且 preRunHook 0 次调用。
+  it.each([
+    {
+      label: 'bound session in active turn (timed cron)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'bound session with recent human turn (user-active)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: true,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'user-active',
+    },
+    {
+      label: 'pr-status watch hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'explicit model override hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: { modelAgentKind: 'claude-code' as const, model: 'claude-opus-4-6' },
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'pr-status watch while queue snapshot restore is still pending',
+      inTurn: false,
+      busy: true,
+      restored: false,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'queue-restore-pending',
+    },
+  ])('skips preRunHook and defers before running gate: $label', async ({
+    inTurn,
+    busy,
+    restored,
+    recentUser,
+    scheduleOverrides,
+    ctxOverrides,
+    expectedReason,
+  }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy });
+    queue.deps.ensureQueueRestored = vi.fn(async () => restored);
+    if (recentUser) queue.deps.getLastUserActionAt = () => Date.now();
+    mocks.isSessionInTurn.mockReturnValue(inTurn);
+    const f = createRunnerHarness(harness.session, queue.deps);
+
+    const result = await f.runner.fire(
+      heartbeatSchedule({
+        preRunHook: { command: 'node pr-heartbeat-gate.mjs https://github.com/o/r/pull/1' },
+        ...scheduleOverrides,
+      }),
+      { ...createFireContext(), ...ctxOverrides },
+    );
+
+    expect(result).toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: expectedReason,
     });
     expect(mocks.executePreRunHook).not.toHaveBeenCalled();
     expect(queue.enqueueCalls).toHaveLength(0);

@@ -5,7 +5,7 @@ import { resolveGhostUserHookModel, withGhostUserHookModel } from '../cindy-brai
 import type { createRuntimePluginHost } from '../cindy-brain/runtimePluginHostCore.js';
 import { isAnthropicWireModel } from '../maker-host/claude-gateway-config.js';
 import { hasClaudeNativeLogin as defaultHasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
-import { readRuntimePluginSettings, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { readRuntimePluginSettings, readTaskRuntimePluginSettings, type writeRuntimePluginSettings as WriteRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -146,7 +146,7 @@ export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
       throwIpcError('NOT_FOUND', 'Task not found');
     }
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
-    if (value === undefined) return readRuntimePluginSettings(sessionId) ?? {};
+    if (value === undefined) return readTaskRuntimePluginSettings(sessionId) ?? {};
     await assertReviewSettingsUnlocked(sessionId);
     const settings = parseRuntimePluginSettings(value);
     if (!settings) throwIpcError('INVALID_PARAMS', 'Invalid runtime plugin settings');
@@ -156,8 +156,8 @@ export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
     await writeRuntimePluginSettings(sessionId, settings);
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed');
-    broadcastSessionPatched(sessionId, { runtimePluginsSelected: !!readRuntimePluginSettings(sessionId) });
-    return readRuntimePluginSettings(sessionId) ?? {};
+    broadcastSessionPatched(sessionId, { runtimePluginsSelected: !!readTaskRuntimePluginSettings(sessionId) });
+    return readTaskRuntimePluginSettings(sessionId) ?? {};
   };
 }
 

@@ -7,14 +7,23 @@
  * kept. Nothing here is persisted; "shown once" is Main's decision.
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import type { SetupMigrationPreviewSummary, SetupMigrationSource } from '../../../shared/setupMigration';
 
 export interface FirstRunGuideContext {
   /** Opened from Settings: every step is offered, whatever was detected. */
   manual: boolean;
-  /** Another computer of this account holds something worth copying here. */
+  /** Another computer of this account holds something worth copying here right now. */
   migration: boolean;
   /** Data of an earlier app version was brought over during this sign-in. */
   legacyMigrated: boolean;
+  /** Other desktops exist on this account (even if currently offline or remote-control-off). */
+  hasOtherDesktops?: boolean;
+  /** Summary of the first ready source computer probed during sign-in detection. */
+  recommendedSource?: SetupMigrationPreviewSummary | null;
+  /** Other desktops discovered during sign-in detection (including unavailable ones). */
+  otherDesktops?: SetupMigrationSource[];
+  /** Optional starting step (used when resuming after a preference-apply page reload). */
+  initialStep?: FirstRunGuideStepId;
 }
 
 export interface FirstRunGuideState extends FirstRunGuideContext {
@@ -23,6 +32,8 @@ export interface FirstRunGuideState extends FirstRunGuideContext {
   parked: boolean;
   /** Bumps on every open so the guide restarts from a clean state. */
   session: number;
+  /** Buddy names imported while this guide session was active. */
+  importedCompanions: readonly string[];
 }
 
 let state: FirstRunGuideState = {
@@ -32,6 +43,7 @@ let state: FirstRunGuideState = {
   manual: false,
   migration: false,
   legacyMigrated: false,
+  importedCompanions: [],
 };
 // One handoff belongs to one guide opening. Dialogs claim it before authorizing;
 // their actual completion, not a credential push, decides when to return.
@@ -46,12 +58,19 @@ function emit(next: FirstRunGuideState): void {
 
 export function openFirstRunGuide(context: FirstRunGuideContext): void {
   connectionWait = null;
-  emit({ ...context, open: true, parked: false, session: state.session + 1 });
+  emit({ ...context, open: true, parked: false, session: state.session + 1, importedCompanions: [] });
 }
 
 export function closeFirstRunGuide(): void {
   connectionWait = null;
-  if (state.open) emit({ ...state, open: false, parked: false });
+  if (state.open) emit({ ...state, open: false, parked: false, importedCompanions: [] });
+}
+
+export function notifyFirstRunGuideCompanionImported(name: string): void {
+  if (!state.open) return;
+  const trimmed = name.trim();
+  if (!trimmed || state.importedCompanions.includes(trimmed)) return;
+  emit({ ...state, importedCompanions: [...state.importedCompanions, trimmed] });
 }
 
 export function parkFirstRunGuide(): void {
@@ -134,11 +153,11 @@ export function firstRunGuideSteps(
   context: FirstRunGuideContext,
   facts: FirstRunGuideFacts,
 ): FirstRunGuideStepId[] {
-  const returning = context.migration || context.legacyMigrated;
+  const returning = context.migration || context.legacyMigrated || Boolean(context.hasOtherDesktops);
   const steps: FirstRunGuideStepId[] = [];
   if (context.legacyMigrated) steps.push('legacy');
   if (context.manual || !returning) steps.push('intro');
-  if (facts.cloud && (context.manual || context.migration)) steps.push('migration');
+  if (facts.cloud && (context.manual || context.migration || context.hasOtherDesktops)) steps.push('migration');
   // A new user always sees how models work here (official service and their own plans); a
   // returning user who already has a model does not.
   if (context.manual || !returning || !facts.hadModel) steps.push('models');

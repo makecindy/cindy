@@ -1,4 +1,5 @@
 import { formatCompactionDuration, formatSessionDuration, formatShellDuration } from '@/lib/sessionDurationFormat';
+import { formatCompactTokens } from '@/lib/usageFormat';
 import { IMPORT_SOURCE_NAMES, ImportSourceMark } from '@/components/icons/ImportSourceMark';
 import { isImportSourceId } from '../../../shared/sessionImport';
 import { InputHandoffRecordRow, readInputHandoffRecordData } from '@/features/input-handoff/InputHandoffRecordRow';
@@ -81,6 +82,8 @@ interface SystemCardProps {
    *  不能用 useParams(Codex review #548)。 */
   sessionId?: string;
   workingDir?: string;
+  /** 历史语音通话卡的对方说话人无障碍标签：普通任务为 Cindy，伙伴会话默认回退「伙伴」。 */
+  voiceCallAssistantLabel?: string;
 }
 
 const cardClass = cn(
@@ -775,18 +778,23 @@ function StatusCard({ data }: { data?: Record<string, unknown> }) {
 function CompactBoundaryCard({ data }: { data?: Record<string, unknown> }) {
   const { t } = useTranslation();
   const trigger = (data?.trigger as 'manual' | 'auto') ?? 'auto';
-  const preTokens = typeof data?.preTokens === 'number' ? data.preTokens : 0;
-  const postTokens = typeof data?.postTokens === 'number' ? data.postTokens : 0;
+  const tokenCount = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  const preTokens = tokenCount(data?.preTokens);
+  const postTokens = tokenCount(data?.postTokens);
   const durationMs = typeof data?.durationMs === 'number' ? data.durationMs : 0;
-  const saved = preTokens > postTokens ? preTokens - postTokens : 0;
 
-  const fmtTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
-
-  // Build a single line of stats — only show pieces that have real data so
-  // the chip doesn't read "saved 0 tokens · 0 ms" when SDK omits the optional
-  // post_tokens / duration_ms fields.
+  // Build a single line of stats — only show pieces that have real data. The
+  // context before and after appear together only when both are known and it
+  // shrank: Codex reports zeros, and an engine that compacted on its own may
+  // know only the size before (a missing size after is not "everything saved").
   const stats: string[] = [];
-  if (saved > 0) stats.push(t('chat.systemCard.compact.savedTokens', { tokens: fmtTokens(saved) }));
+  if (preTokens !== undefined && postTokens !== undefined && preTokens > postTokens) {
+    stats.push(t('chat.systemCard.compact.tokensBeforeAfter', {
+      before: formatCompactTokens(preTokens),
+      after: formatCompactTokens(postTokens),
+    }));
+  }
   if (durationMs > 0) {
     stats.push(formatCompactionDuration(durationMs, t));
   }
@@ -892,7 +900,11 @@ function GoalResumedCard({ data }: { data?: { kind?: string } }) {
   //     假恢复通知, 紧接着又是一次容量失败(review #844 codex P1)。
   // 存档里的 kind 仍是 'capacity-resumed'(已落库的卡片按这个值渲染), 只有文案改。
   const label =
-    data?.kind === 'capacity-resumed' ? t('goal.capacityRetryNotice') : t('goal.usageResumeNotice');
+    data?.kind === 'capacity-resumed'
+      ? t('goal.capacityRetryNotice')
+      : data?.kind === 'network-resumed'
+        ? t('goal.networkResumeNotice')
+        : t('goal.usageResumeNotice');
   return (
     <div
       className="flex w-full items-center gap-3 py-2 select-none"
@@ -982,11 +994,12 @@ function AutoResumeActionRow({
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  // 用量上限重置后的自动继续不是重连：不展示「第几次重试 / 累计重连」。
+  // 用量上限重置或断网恢复后的自动继续不是重连：不展示「第几次重试 / 累计重连」。
   const usageLimitReset = info.usageLimitReset === true;
+  const networkRecovery = info.networkRecovery === true;
   const hasProgress =
-    !usageLimitReset && info.attempt !== undefined && info.maxAttempts !== undefined;
-  const showSessionTotal = !usageLimitReset && info.sessionTotal !== undefined;
+    !usageLimitReset && !networkRecovery && info.attempt !== undefined && info.maxAttempts !== undefined;
+  const showSessionTotal = !usageLimitReset && !networkRecovery && info.sessionTotal !== undefined;
   // **转圈的判据是"此刻真的有 turn 在跑",不是"是不是 ephemeral 行"。**
   //
   // 一次中断的进行中状态跨两种载体:退避那 3–20 秒是 ephemeral 行(state='live'),续跑
@@ -1018,13 +1031,26 @@ function AutoResumeActionRow({
     ? t('chat.geminiRateLimit.retried')
     : usageLimitReset
     ? t('chat.systemCard.autoResume.labelUsageReset')
+    : networkRecovery
+    ? t('chat.systemCard.autoResume.labelNetworkRecovered')
     : live
     ? hasProgress
-      ? t(info.reconnectStalled ? 'chat.systemCard.autoResumePending.continuingWithProgress' : 'chat.systemCard.autoResumePending.labelWithProgress', {
-          attempt: info.attempt,
-          total: info.maxAttempts,
-        })
-      : t('chat.systemCard.autoResumePending.label')
+      ? t(
+          info.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestartingWithProgress'
+            : info.reconnectStalled
+            ? 'chat.systemCard.autoResumePending.continuingWithProgress'
+            : 'chat.systemCard.autoResumePending.labelWithProgress',
+          {
+            attempt: info.attempt,
+            total: info.maxAttempts,
+          },
+        )
+      : t(
+          info.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestarting'
+            : 'chat.systemCard.autoResumePending.label',
+        )
     : outcome === 'succeeded'
       ? t('chat.systemCard.autoResume.label')
       : outcome === 'failed'
@@ -1388,7 +1414,8 @@ function SessionImportCard({ data }: { data?: Record<string, unknown> }) {
   const source = typeof data?.source === 'string' && isImportSourceId(data.source) ? data.source : null;
   const sourceLabel = source ? IMPORT_SOURCE_NAMES[source] : typeof data?.sourceLabel === 'string' ? data.sourceLabel : '';
   if (data?.phase === 'end') {
-    const harness = typeof data.harness === 'string' ? IMPORT_HARNESS_LABEL[data.harness] : undefined;
+    const customHarness = typeof data.harnessLabel === 'string' && data.harnessLabel.trim() ? data.harnessLabel.trim() : undefined;
+    const harness = customHarness ?? (typeof data.harness === 'string' ? IMPORT_HARNESS_LABEL[data.harness] : undefined);
     const label = data.mode === 'handoff' && harness
       ? t('settings.sessionImport.marker.endHandoff', { source: sourceLabel, harness })
       : t('settings.sessionImport.marker.end', { source: sourceLabel });
@@ -1542,6 +1569,7 @@ export function SystemCard({
   sessionId,
   workingDir,
   autoResumeInFlight,
+  voiceCallAssistantLabel,
 }: SystemCardProps) {
   if (
     cardType === 'cindy-make-doctor' ||
@@ -1593,7 +1621,9 @@ export function SystemCard({
       return <ReviewCard data={data} workingDir={workingDir} />;
     case 'voice-call': {
       const record = readVoiceCallRecord(data?.record);
-      return record ? <VoiceCallCard record={record} /> : null;
+      return record ? (
+        <VoiceCallCard record={record} assistantLabel={voiceCallAssistantLabel} />
+      ) : null;
     }
     case 'voice-call-task':
       return typeof data?.text === 'string' ? <VoiceCallTaskEntry text={data.text} /> : null;
