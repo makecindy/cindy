@@ -53,6 +53,11 @@ async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: u
     }
 }
 
+async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: &AtomicBool) {
+    encoder.lock().await.request_keyframe();
+    capture_keyframe.store(true, Ordering::SeqCst);
+}
+
 struct ActiveSession {
     lease: String,
     attempt_id: Option<String>,
@@ -244,8 +249,7 @@ impl MediaHost {
                                 }
                             }
                             if needs_idr {
-                                keyframe_ref.store(true, Ordering::SeqCst);
-                                encoder_ref.lock().await.request_keyframe();
+                                request_video_keyframe(&encoder_ref, &keyframe_ref).await;
                                 send_h264_child_cmd(&h264_stdin_ref, b'k').await;
                                 let _ = events_tx.send(HostEvent::KeyframeNeeded {
                                     lease: lease_ref.clone(),
@@ -314,6 +318,7 @@ impl MediaHost {
             let stopped_ref = Arc::clone(&stopped);
             let pc_weak = Arc::downgrade(&pc);
             let encoder_ref = Arc::clone(&encoder);
+            let keyframe_ref = Arc::clone(&keyframe_needed);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
             let disconnect_task = Arc::clone(&disconnect_task);
             pc.on_peer_connection_state_change(Box::new(move |state| {
@@ -322,6 +327,7 @@ impl MediaHost {
                 let stopped_ref = Arc::clone(&stopped_ref);
                 let pc_weak = pc_weak.clone();
                 let encoder_ref = Arc::clone(&encoder_ref);
+                let keyframe_ref = Arc::clone(&keyframe_ref);
                 let h264_stdin_ref = Arc::clone(&h264_stdin_ref);
                 let disconnect_task = Arc::clone(&disconnect_task);
                 Box::pin(async move {
@@ -347,7 +353,7 @@ impl MediaHost {
                         }
                         // Force an immediate keyframe as soon as DTLS/SRTP becomes active so
                         // viewers render their first frame in <100ms without waiting for PLI.
-                        encoder_ref.lock().await.request_keyframe();
+                        request_video_keyframe(&encoder_ref, &keyframe_ref).await;
                         send_h264_child_cmd(&h264_stdin_ref, b'k').await;
                         let _ = events_tx.send(HostEvent::KeyframeNeeded {
                             lease: lease_ref.clone(),
@@ -405,6 +411,7 @@ impl MediaHost {
             let pending_reqs = Arc::clone(&pending_channel_requests);
             let latest_cursor_ref = Arc::clone(&latest_cursor);
             let encoder_ref = Arc::clone(&encoder);
+            let keyframe_ref = Arc::clone(&keyframe_needed);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
             let tasks_dc = Arc::clone(&tasks);
             pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
@@ -415,6 +422,7 @@ impl MediaHost {
                 let pending_reqs = Arc::clone(&pending_reqs);
                 let latest_cursor_ref = Arc::clone(&latest_cursor_ref);
                 let encoder_ref = Arc::clone(&encoder_ref);
+                let keyframe_ref = Arc::clone(&keyframe_ref);
                 let h264_stdin_ref = Arc::clone(&h264_stdin_ref);
                 let tasks_dc = Arc::clone(&tasks_dc);
                 Box::pin(async move {
@@ -433,8 +441,6 @@ impl MediaHost {
                         let challenge_open = Arc::clone(&challenge_slot);
                         let stopped_open = Arc::clone(&stopped_ref);
                         let cursor_open = Arc::clone(&latest_cursor_ref);
-                        let encoder_open = Arc::clone(&encoder_ref);
-                        let h264_stdin_open = Arc::clone(&h264_stdin_ref);
                         let events_open = events_tx.clone();
                         let lease_open = lease_ref.clone();
                         let tasks_open = Arc::clone(&tasks_dc);
@@ -443,13 +449,14 @@ impl MediaHost {
                             let challenge_open = Arc::clone(&challenge_open);
                             let stopped_open = Arc::clone(&stopped_open);
                             let cursor_open = Arc::clone(&cursor_open);
-                            let encoder_open = Arc::clone(&encoder_open);
-                            let h264_stdin_open = Arc::clone(&h264_stdin_open);
+                            let encoder_open = Arc::clone(&encoder_ref);
+                            let keyframe_open = Arc::clone(&keyframe_ref);
+                            let h264_stdin_open = Arc::clone(&h264_stdin_ref);
                             let events_open = events_open.clone();
                             let lease_open = lease_open.clone();
                             let tasks_open = Arc::clone(&tasks_open);
                             Box::pin(async move {
-                                encoder_open.lock().await.request_keyframe();
+                                request_video_keyframe(&encoder_open, &keyframe_open).await;
                                 send_h264_child_cmd(&h264_stdin_open, b'k').await;
                                 let _ = events_open.send(HostEvent::KeyframeNeeded {
                                     lease: lease_open,
@@ -1128,8 +1135,7 @@ impl MediaHost {
         } else {
             // Resume upstream capture AND force an immediate IDR keyframe for instant paint.
             send_h264_child_cmd(&session.h264_stdin, b'r').await;
-            session.keyframe_needed.store(true, Ordering::SeqCst);
-            session.encoder.lock().await.request_keyframe();
+            request_video_keyframe(&session.encoder, &session.keyframe_needed).await;
             let _ = self.events_tx.send(HostEvent::KeyframeNeeded {
                 lease: lease.to_string(),
             });
@@ -1322,10 +1328,24 @@ mod tests {
             "requested but unsupported audio must be answered as a=inactive, got: {audio_section}"
         );
 
+        let capture_keyframe = Arc::clone(&host.active.as_ref().unwrap().keyframe_needed);
+        capture_keyframe.store(false, Ordering::SeqCst);
         viewer_pc
             .set_remote_description(RTCSessionDescription::answer(answer_sdp).unwrap())
             .await
             .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(event) = events_rx.recv().await {
+                if matches!(event, HostEvent::KeyframeNeeded { .. }) {
+                    return;
+                }
+            }
+            panic!("media events closed before the first keyframe request");
+        })
+        .await
+        .expect("the ready connection requests a keyframe");
+        assert!(capture_keyframe.load(Ordering::SeqCst));
 
         tokio::time::timeout(Duration::from_secs(8), dc_open_rx)
             .await
