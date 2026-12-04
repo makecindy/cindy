@@ -58,6 +58,8 @@ interface ChatAccountSession {
   peekHistory(human: string): ChatHistory | undefined;
   noteRateLimit(error: unknown): number | undefined;
   rateLimitRemainingMs(): number;
+  notifyPosted(roomId: string, message: ChatMessage): void;
+  subscribePosted(listener: (roomId: string, message: ChatMessage) => void): () => void;
 }
 let accountSession: ChatAccountSession | undefined;
 // The newest 「群里的 Cindy」 values belong to one signed-in account; a switch or sign-out drops them.
@@ -109,11 +111,21 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   };
   const histories = new Map<string, Promise<ChatHistory>>();
   const resolvedHistories = new Map<string, ChatHistory>();
+  const postedListeners = new Set<(roomId: string, message: ChatMessage) => void>();
   const userId = auth.user?.id ?? '';
   const peekHistory = (human: string) => resolvedHistories.get(human);
+  const notifyPosted = (roomId: string, message: ChatMessage) => {
+    if (!current()) return;
+    for (const listener of [...postedListeners]) listener(roomId, message);
+  };
+  const subscribePosted = (listener: (roomId: string, message: ChatMessage) => void) => {
+    postedListeners.add(listener);
+    return () => { postedListeners.delete(listener); };
+  };
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
     interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
+    notifyPosted, subscribePosted,
     history(human) {
       let opened = histories.get(human);
       if (!opened) {
@@ -210,6 +222,8 @@ export function useChatClient() {
       knownSelfId: () => session.identity.known?.id,
       rateLimitRemainingMs: session.rateLimitRemainingMs,
       noteRateLimit: session.noteRateLimit,
+      notifyPosted: (roomId: string, message: ChatMessage) => { if (current()) session.notifyPosted(roomId, message); },
+      subscribePosted: session.subscribePosted,
       token: async () => { check(); await client.me(); const token = await deps.current.getAccessToken(); check(); return token; }, enabled: !!auth.user };
   }, [owner, !!auth.user]);
 }
@@ -678,7 +692,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       page.current = { identity, ...saved };
       if (opening.current.identity === identity && opening.current.shownMs < 0) { opening.current.shownMs = Date.now() - opening.current.at; opening.current.source = 'disk'; }
       setState(old => ({ identity, value: { kind: 'ready', group: view(saved.page, saved.self, saved.actors) },
-        online: old.identity === identity && old.online, verified: false, loadingOlder: false }));
+        online: old.identity === identity ? old.online : true, verified: false, loadingOlder: false }));
     });
     return () => { cancelled = true; };
   }, [api, identity, enabled, groupId, threadRootId]);
@@ -701,6 +715,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const skipMetadata = !needsNotificationRefresh && run.reasons.every(reason => reason === 'push-message') && page.current?.identity === identity;
     freshRead.current = false;
     const started = Date.now();
+    let stopTrackingPosts: (() => void) | undefined;
     try {
       await api.client.syncListState(run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason)));
       if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
@@ -714,7 +729,15 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       const knownActors = (verified || skipMetadata) && actorsRead.current.identity === identity && actorsRead.current.ok
         ? (verified?.actors ?? previousEntry?.actors ?? null) : null;
       const loadSeq = readingUpdateSeqRef.current;
-      const preserveNewerPush = (candidate: ChatPage): ChatPage => {
+      // A POST receipt confirms a message, not a complete change cursor. Protect
+      // only messages projected during this read without skipping any WS changes.
+      const postedDuringRead = new Map<string, string | undefined>();
+      stopTrackingPosts = api.subscribePosted((roomId, message) => {
+        if (roomId === groupId && !run.isStale() && valid() && generation === accessGeneration.current) {
+          postedDuringRead.set(message.id, page.current?.page.historyRevision);
+        }
+      });
+      const preserveNewerMessages = (candidate: ChatPage): ChatPage => {
         const liveSnap = api.client.peekSnapshot(groupId);
         const current = page.current?.identity === identity ? page.current.page : null;
         const sameRevision = (rev: string | undefined) => !candidate.historyRevision || !rev || rev === candidate.historyRevision;
@@ -727,17 +750,27 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         const liveNewer = liveSnap && sameRevision(liveSnap.cacheGeneration)
           && BigInt(liveSnap.cursor) > BigInt(candidate.snapshot.cursor) ? liveSnap : null;
         const messageUpdates = mergeMessageUpdates(candidate.messageUpdates, newerBuffered);
-        if (!currentNewer && !liveNewer) {
+        const currentPosts = current && postedDuringRead.size
+          ? current.messages.filter(message => postedDuringRead.has(message.id)
+            && postedDuringRead.get(message.id) === candidate.historyRevision)
+          : [];
+        const received = currentPosts.length ? new Set([
+          ...candidate.messages.map(message => message.id),
+          ...(messageUpdates ?? []).filter(message => message.deleted).map(message => message.id),
+        ]) : null;
+        // Keep a server copy (including an edit or deletion) over a compact receipt.
+        const missingPosts = currentPosts.filter(message => !received?.has(message.id));
+        if (!currentNewer && !liveNewer && !missingPosts.length) {
           return messageUpdates === candidate.messageUpdates ? candidate : { ...candidate, messageUpdates };
         }
         const newestSnapshot = liveNewer && (!currentNewer || BigInt(liveNewer.cursor) >= BigInt(currentNewer.snapshot.cursor))
-          ? liveNewer : currentNewer!.snapshot;
+          ? liveNewer : currentNewer?.snapshot ?? candidate.snapshot;
         return {
           ...candidate,
           snapshot: newestSnapshot,
           messages: mergeTimelineMessages(
             candidate.messages,
-            [...(currentNewer?.messages ?? []), ...(liveNewer?.messages ?? [])],
+            [...missingPosts, ...(currentNewer?.messages ?? []), ...(liveNewer?.messages ?? [])],
             threadRootId,
             candidate.before,
           ),
@@ -749,7 +782,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         const selfId = previousEntry?.self ?? api.knownSelfId();
         if (!selfId) return;
         const actorsList = previousEntry?.actors ?? [];
-        const mergedPartial = preserveNewerPush(partial);
+        const mergedPartial = preserveNewerMessages(partial);
         page.current = { identity, page: mergedPartial, self: selfId, actors: actorsList };
         setState(old => ({ identity, value: { kind: 'ready', group: view(mergedPartial, selfId, actorsList) }, online: true, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
       };
@@ -771,7 +804,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }
       // A push deferred during this read still needs a metadata fetch after cooldown.
       const deferredDuringLoad = deferredMetadataVersion.current !== metadataVersionAtLoad;
-      const next = preserveNewerPush(deferredDuringLoad ? { ...loadedNext, metadataIncomplete: true } : loadedNext);
+      const next = preserveNewerMessages(deferredDuringLoad ? { ...loadedNext, metadataIncomplete: true } : loadedNext);
       const complete = !next.metadataIncomplete;
       freshRead.current = complete;
       const reused = !!verified && next.messages === verified.page.messages;
@@ -807,12 +840,22 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
       if (chatAccessLost(error)) loseAccess();
       else {
+        const rawCode = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : undefined);
+        const code = typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(rawCode) ? rawCode : 'CHAT_READ_FAILED';
+        const status = typeof (error as { status?: unknown })?.status === 'number' ? (error as { status: number }).status : undefined;
+        mobileDebugLog('warn', 'recovery', 'chat-group-sync-failed', {
+          code,
+          ...(status !== undefined ? { status } : {}),
+          reasons: run.reasons,
+          elapsedMs: Date.now() - started,
+          thread: !!threadRootId,
+        });
         setState(old => ({ identity, value: old.identity === identity && old.value.kind === 'ready' ? old.value : { kind: 'error', message: error instanceof Error && error.message === 'CHAT_ENDPOINT_UNAVAILABLE' ? error.message : 'CHAT_READ_FAILED' }, online: false, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
         if (recoveryControl.current?.identity === identity) {
           recoveryControl.current.schedule(api.noteRateLimit(error));
         }
       }
-    }
+    } finally { stopTrackingPosts?.(); }
   }, identity);
   const reload = useCallback(() => { api.client.invalidateHistory(groupId, true); void request({ reason: 'changed' }); }, [api, groupId, request]);
   useFocusEffect(useCallback(() => {
@@ -1070,9 +1113,46 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     notificationRef.current.triggeredKey = notificationKey;
     reload();
   }, [enabled, api.enabled, groupId, focused, notificationKey, reload]);
-  const receipts = pending.filter(row => row.chat?.messageId).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
-  const previousReceipts = useRef('');
-  useEffect(() => { if (receipts || previousReceipts.current) reload(); previousReceipts.current = receipts; }, [receipts, reload]);
+  useEffect(() => {
+    if (!enabled || !api.enabled || !groupId) return;
+    return api.subscribePosted((roomId, message) => {
+      if (roomId !== groupId || !valid()) return;
+      const matches = threadRootId
+        ? message.threadRootId === threadRootId || message.id === threadRootId
+        : !message.threadRootId;
+      if (!matches) return;
+      const currentEntry = page.current?.identity === identity ? page.current : null;
+      if (!currentEntry) return;
+      const merged = mergeTimelineMessages(currentEntry.page.messages, [message], threadRootId, currentEntry.page.before);
+      const nextPage: ChatPage = { ...currentEntry.page, messages: merged };
+      page.current = { ...currentEntry, page: nextPage };
+      setState(old => ({
+        identity,
+        value: { kind: 'ready', group: view(nextPage, currentEntry.self, currentEntry.actors) },
+        online: true,
+        verified: old.identity === identity && old.verified,
+        verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined,
+        loadingOlder: false,
+      }));
+    });
+  }, [api, enabled, groupId, identity, threadRootId, valid, view]);
+  const unresolvedReceipts = pending.filter(row => {
+    if (!row.chat?.messageId) return false;
+    const currentEntry = page.current?.identity === identity ? page.current : null;
+    if (!currentEntry) return true;
+    if (!currentEntry.page.messages.some(message => message.id === row.chat!.messageId)) return true;
+    if (row.chat.shareToMain?.state === 'sent') {
+      return !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[row.chat.messageId]?.bySelf;
+    }
+    return false;
+  }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
+  const previousUnresolvedReceipts = useRef('');
+  useEffect(() => {
+    if (unresolvedReceipts && unresolvedReceipts !== previousUnresolvedReceipts.current) {
+      void request({ reason: 'changed' });
+    }
+    previousUnresolvedReceipts.current = unresolvedReceipts;
+  }, [unresolvedReceipts, request]);
   const pendingAction = useCallback(async (clientId: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
     const row = pending.find(row => row.item.clientId === clientId);
     if (!row || !valid()) return;

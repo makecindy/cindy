@@ -38,18 +38,24 @@
     },
     "hint": {
       "speakNow": "Parlez à tout moment",
-      "muted": "Micro coupé — appuyez sur le micro pour parler"
+      "muted": "Micro coupé — appuyez sur le micro pour parler",
+      "tapForMore": "Parlez librement · Touchez pour l'historique et les réglages"
     },
     "actions": {
       "mute": "Couper le micro",
       "unmute": "Réactiver le micro",
       "interrupt": "Interrompre",
+      "stopTask": "Arrêter la tâche en cours",
       "end": "Raccrocher",
       "reconnect": "Reconnecter",
       "dismiss": "Fermer",
       "showTranscript": "Afficher la transcription",
       "hideTranscript": "Masquer la transcription",
-      "openConversation": "Ouvrir la conversation"
+      "openConversation": "Ouvrir la conversation",
+      "collapse": "Réduire la barre d’appel",
+      "expand": "Développer la barre d’appel",
+      "sendUtterance": "Envoyer maintenant",
+      "more": "Plus"
     },
     "notice": {
       "reconnecting": "Connexion vocale perdue — reconnexion ({{attempt}}/{{max}})…",
@@ -66,10 +72,11 @@
       "permission": "L’autorisation du microphone est requise. Activez-la dans les réglages système puis réessayez.",
       "microphone": "Impossible de démarrer le microphone. Vérifiez votre périphérique audio et réessayez.",
       "busy": "Un autre appel vocal est déjà en cours. Terminez-le d’abord.",
-      "modelUnavailable": "Aucun modèle vocal temps réel n’est disponible sur votre ordinateur. Vérifiez les réglages vocaux sur le bureau.",
+      "modelUnavailable": "Aucun modèle vocal configuré sur votre ordinateur. Vérifiez Réglages → Voix.",
       "hostOffline": "Votre ordinateur est hors ligne ou déconnecté. Reconnectez-vous puis réessayez.",
       "invalidCompanion": "Les appels vocaux ne sont pas disponibles dans cette conversation.",
-      "connection": "Connexion vocale interrompue. Appuyez sur Reconnecter pour réessayer."
+      "connection": "Connexion vocale interrompue. Appuyez sur Reconnecter pour réessayer.",
+      "invalidSession": "Cette tâche est indisponible ou ne prend pas en charge l’appel vocal."
     },
     "settings": {
       "title": "Paramètres d’appel vocal",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Voix en temps réel · Cindy AI",
       "cindyPro": "Voix en temps réel Pro · Cindy AI",
-      "cindyStandardHint": "Niveau standard · réponse rapide et coût réduit",
-      "cindyProHint": "Niveau Pro · meilleure compréhension à un tarif plus élevé facturé selon l’usage",
+      "cindyStandardHint": "Niveau standard · env. {{price}}/min (réponse rapide, facturé à l’usage)",
+      "cindyProHint": "Niveau Pro · env. {{price}}/min (meilleure compréhension, tarif plus élevé à l’usage)",
       "byokBadge": "Clé API personnelle (BYOK)",
       "modelSection": "Modèle vocal en temps réel",
       "protocolSection": "Protocole d’API en temps réel",
@@ -101,7 +108,19 @@
       "hostUpgrade": "Cindy sur « {{device}} » ne prend pas encore en charge les paramètres vocaux à distance. Mettez l’app de bureau à jour.",
       "loadFailed": "Impossible de charger les paramètres vocaux. Réessayez.",
       "saveFailed": "Impossible d’enregistrer. Réessayez.",
-      "retry": "Réessayer"
+      "retry": "Réessayer",
+      "globalCurrentSection": "Réglages vocaux globaux actuels",
+      "editGlobalVoice": "Modifier les réglages globaux",
+      "voiceFallbackNotice": "La voix personnalisée enregistrée est incompatible avec le modèle global actuel et utilise la voix globale.",
+      "companionModeSection": "Mode de conversation de l’ami",
+      "companionVoiceSection": "Voix de l’ami",
+      "followGlobal": "Suivre le global",
+      "modeRealtime": "Voix temps réel",
+      "modeRealtimeShort": "Audio bidirectionnel faible latence",
+      "modeSpeech": "Synthèse vocale",
+      "modeSpeechShort": "Modèle de chat de la tâche + TTS",
+      "restoreFollowGlobal": "Revenir aux réglages globaux",
+      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux."
     }
   },
   "piSubagentControl": {
@@ -421,7 +440,7 @@
       "handoffTitleEnglishSource": "Transfert : le résumé du contexte envoyé à la suite de cette conversation (ne fait pas partie de la transcription de la conversation ; affiché uniquement ici)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} jetons économisés",
+      "tokensBeforeAfter": "{{before}} → {{after}} jetons",
       "manual": "Compactage manuel",
       "auto": "Compactage automatique",
       "aria": "Conversation compactée"

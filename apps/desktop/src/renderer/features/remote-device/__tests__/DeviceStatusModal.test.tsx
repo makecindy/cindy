@@ -8,7 +8,7 @@
  * tier: unit
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,9 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 vi.mock('@/hooks/useDeviceLinkSettings', () => ({
   useDeviceLinkSettings: () => mockSettingsRef.current!,
+}));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => mockSettingsRef.current?.devices ?? [],
 }));
 vi.mock('@/features/remote-connection-v2/usePeerLinks', () => ({
   usePeerLinks: () => PEER_LINKS,
@@ -97,10 +100,13 @@ vi.mock('../deviceSeenRegistry', () => ({
   useNewDeviceArrival: () => ({ pendingNewDevices: [], acknowledgeAll: vi.fn() }),
 }));
 
+import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
 import type { MyDevicesCloudSlot } from '@/components/settings/MyDevicesPanel';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
+import { __resetControlledBannerForTests } from '../ControlledBanner';
+import { DeviceConnectionIndicator } from '../DeviceConnectionIndicator';
 import { DeviceManagementCards } from '../DeviceManagementCards';
 import { DeviceStatusModal } from '../DeviceStatusModal';
 import {
@@ -454,5 +460,107 @@ describe('DeviceStatusModal self-device settings navigation', () => {
 
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.remoteControl.v2.recent.title' })).toBeNull();
+  });
+
+  it('uses calm viewing cues when a peer is only viewing and breathing cues only when it is executing here', () => {
+    const s = makeSettings([
+      makeDevice('self', 'This Mac', { isSelf: true }),
+      makeDevice('mac-viewing', 'Viewer Mac', { online: true, busy: false }),
+      makeDevice('mac-executing', 'Runner Mac', { online: true, busy: false }),
+    ]);
+    s.controlledBy = [
+      { deviceId: 'mac-viewing', name: 'Viewer Mac', activity: 'viewing' },
+      { deviceId: 'mac-executing', name: 'Runner Mac', activity: 'executing' },
+    ];
+
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" />
+      </MemoryRouter>,
+    );
+
+    const viewerCard = document.querySelector<HTMLElement>('[data-device-id="mac-viewing"]')!;
+    const runnerCard = document.querySelector<HTMLElement>('[data-device-id="mac-executing"]')!;
+    expect(viewerCard.textContent).toContain('remoteDevice.statusModal.card.viewingThisMac');
+    expect(viewerCard.querySelector('.session-status-breathing')).toBeNull();
+    expect(runnerCard.textContent).toContain('remoteDevice.statusModal.card.executingThisMac');
+    expect(runnerCard.querySelector('.session-status-breathing')).not.toBeNull();
+  });
+
+  it('uses static orange dot for viewing, breathing orange dot for executing, green dot for idle, no tinted pill background, and ignores scoped SharedTask guests', async () => {
+    __resetControlledBannerForTests();
+    const guestPeer = sharedTaskGuestPeer('task-1', 'member-1', 'guest-dev');
+    let pushControlled!: (payload: {
+      controllers: { deviceId: string; name: string; activity?: 'viewing' | 'executing' }[];
+    }) => void;
+    mockSettingsRef.current = makeSettings([
+      makeDevice('self', 'This Mac', { isSelf: true }),
+      makeDevice('mac-viewer', 'Viewer Mac', { online: true }),
+    ]);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          getState: vi.fn(async () => ({
+            remoteControlEnabled: true,
+            keepAwake: false,
+            linkStatus: 'online' as const,
+            connectionIssue: null,
+            standby: false,
+            controlledBy: [
+              { deviceId: guestPeer, name: 'Guest', activity: 'executing' as const },
+              { deviceId: 'mac-viewer', name: 'Viewer Mac', activity: 'viewing' as const },
+            ],
+            revokedControllers: [],
+            disabledControlDeviceIds: [],
+            unresponsiveDeviceIds: [],
+          })),
+          onControlledState: vi.fn((cb: typeof pushControlled) => {
+            pushControlled = cb;
+            return vi.fn();
+          }),
+        },
+      },
+    });
+
+    render(<DeviceConnectionIndicator variant="sidebar" />);
+    const pill = await screen.findByTestId('device-connection-indicator-sidebar');
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Scoped guest is excluded (count stays 1); viewing peer uses static orange dot without background tint or breathing.
+    const dot = pill.querySelector<HTMLElement>('span[aria-hidden]')!;
+    expect(pill.textContent).toBe('1');
+    expect(pill.style.backgroundColor).toBe('');
+    expect(dot.style.backgroundColor).toBe('var(--status-bar-accent)');
+    expect(pill.getAttribute('aria-label')).toContain('remoteDevice.indicator.tooltipViewingOne');
+    expect(pill.querySelector('.session-status-breathing')).toBeNull();
+
+    // Once the same-account peer executes a task here, the orange dot breathes (still no tinted background).
+    act(() => {
+      pushControlled({
+        controllers: [
+          { deviceId: guestPeer, name: 'Guest', activity: 'executing' },
+          { deviceId: 'mac-viewer', name: 'Viewer Mac', activity: 'executing' },
+        ],
+      });
+    });
+    expect(pill.textContent).toBe('1');
+    expect(pill.style.backgroundColor).toBe('');
+    expect(dot.style.backgroundColor).toBe('var(--status-bar-accent)');
+    expect(pill.getAttribute('aria-label')).toContain('remoteDevice.indicator.tooltipExecutingOne');
+    expect(pill.querySelector('.session-status-breathing')).not.toBeNull();
+
+    // When nobody is viewing or executing (only scoped guest), dot returns to calm green.
+    act(() => {
+      pushControlled({
+        controllers: [{ deviceId: guestPeer, name: 'Guest', activity: 'executing' }],
+      });
+    });
+    expect(pill.textContent).toBe('1');
+    expect(dot.style.backgroundColor).toBe('var(--remote-status-ready)');
+    expect(pill.querySelector('.session-status-breathing')).toBeNull();
+    __resetControlledBannerForTests();
   });
 });

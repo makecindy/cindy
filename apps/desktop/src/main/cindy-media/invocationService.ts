@@ -24,6 +24,8 @@ import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { createGeminiImageChannel } from '../cindy-brain/geminiImageClient.js';
+import { decodeImageResponse } from '../cindy-brain/imageChannelRegistry.js';
 import {
   fetchMediaInvocationGuide,
   getMediaGuide,
@@ -1063,13 +1065,26 @@ async function submitProviderInvocation(
 ): Promise<Record<string, unknown>> {
   const providerId = invocation.guide.binding.providerId;
   const shared = resolveSharedImageSource(providerId);
-  const providerModel = shared && invocation.capability === 'image.generate'
+  const providerModel: Pick<ProviderMediaRuntimeModel, 'id' | 'imageProtocol' | 'sourceAgent' | 'sourceAgents'> | null =
+    shared && invocation.capability === 'image.generate'
     ? ({ id: invocation.modelId, imageProtocol: 'openai' } as const)
     : resolveProviderMediaModel(providerId, invocation.modelId, invocation.capability);
   if (!providerModel) {
     return failure('MODEL_NOT_AVAILABLE', '该第三方媒体模型或执行来源已不可用，本次生成未发出');
   }
-  const input = await providerImageRequest(invocation, body, providerModel);
+  const binding = invocation.guide.binding;
+  const imageBinding = binding.executor === 'provider-image' && 'sourceAgent' in binding ? binding : undefined;
+  const sourceAgent = imageBinding?.sourceAgent;
+  const connection = sourceAgent
+    ? await resolveProviderHttpConnection(providerId, invocation.modelId, invocation.capability, sourceAgent)
+    : null;
+  assertAuthScope(scope, invocation.owner);
+  if (imageBinding && (connection?.imageProtocol !== 'gemini' ||
+      connection.revision !== imageBinding.connectionRevision ||
+      !(providerModel.sourceAgents ?? [providerModel.sourceAgent]).includes(imageBinding.sourceAgent))) {
+    return failure('CONNECTION_CHANGED', '图像连接已改变，请重新 prepare，本次生成未发出', false, { outcomeKnown: true });
+  }
+  const input = await providerImageRequest(invocation, body, connection ? { ...providerModel, imageProtocol: 'gemini' } : providerModel);
   assertAuthScope(scope, invocation.owner);
   const claimed = await transitionMediaInvocation(
     {
@@ -1089,9 +1104,39 @@ async function submitProviderInvocation(
     );
   }
   assertAuthScope(scope, invocation.owner);
+  let dispatchBlocked: MediaInvocationError | undefined;
   try {
     const signal = AbortSignal.timeout(invocation.guide.request.timeoutMs);
-    const result = shared ? await generateSharedImage(async command => {
+    const channel = connection && createGeminiImageChannel({
+      getApiKey: () => connection.headers['x-goog-api-key'] ?? null,
+      fetchImplementation: (async (url, init) => {
+        const headers = new Headers(connection.headers);
+        for (const [name, value] of new Headers(init?.headers)) headers.set(name, value);
+        const response = await outboundFetch(url as string, { ...init, headers, redirect: 'error' }, () => {
+          try {
+            assertAuthScope(scope, invocation.owner);
+            connection.assertCurrent();
+            const current = resolveProviderMediaModel(providerId, invocation.modelId, invocation.capability);
+            if (!current || !(current.sourceAgents ?? [current.sourceAgent]).includes(sourceAgent)) {
+              throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用，本次生成未发出');
+            }
+          } catch (error) {
+            dispatchBlocked = error instanceof MediaInvocationError ? error
+              : new MediaInvocationError('CONNECTION_CHANGED', '图像连接已改变，本次生成未发出');
+            throw dispatchBlocked;
+          }
+        });
+        const bytes = await readBoundedResponse(response, invocation.guide.request.maxResponseBytes);
+        return new Response(bytes.length ? new Uint8Array(bytes) : null, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }) as typeof fetch,
+    });
+    const imageRequest = { model: providerModel.id, ...input, signal };
+    const result = channel ? decodeImageResponse(await (
+      invocation.capability === 'image.edit' ? channel.editImage(imageRequest) : channel.generateImage(imageRequest)
+    )) : shared ? await generateSharedImage(async command => {
       const assertCurrent = () => {
         assertAuthScope(scope, invocation.owner);
         const current = resolveSharedImageSource(providerId);
@@ -1185,10 +1230,11 @@ async function submitProviderInvocation(
         id: invocation.id,
         owner: invocation.owner,
         from: 'submitting',
-        to: 'unknown',
+        to: dispatchBlocked ? 'failed' : 'unknown',
       },
       db,
     ).catch(() => false);
+    if (dispatchBlocked) return failure(dispatchBlocked.code, dispatchBlocked.message, false, { outcomeKnown: true });
     log.warn('provider media submission failed after claim', {
       providerId,
       modelId: providerModel.id,
@@ -1336,7 +1382,10 @@ async function prepareInvocation(
       selectedGuide = { modelId: resolvedModelId, guide: resolved.value };
       binding = { providerId: model.providerId, executor: 'provider-http', connectionRevision: connection.revision, sourceAgent: agent, guideSource: resolved.source };
       // Public adapter Guides keep their existing executor; local Guides describe HTTP directly.
-      if (resolved.source === 'official' && resolved.protocol === 'openai') {
+      if (resolved.source === 'official' && resolved.protocol === 'gemini' && connection.imageProtocol === 'gemini') {
+        binding = { providerId: model.providerId, executor: 'provider-image', connectionRevision: connection.revision,
+          sourceAgent: agent, guideSource: 'official' };
+      } else if (resolved.source === 'official' && resolved.protocol === 'openai') {
         if (providerModel.imageProtocol !== 'openai') return failure('GUIDE_NOT_AVAILABLE',
           '公开 Guide 依赖的图片通道不适用于所选连接；请根据接口资料补齐本地 HTTP Guide，再重新 prepare', false,
           { outcomeKnown: true, allowedActions: GUIDE_FALLBACK_ACTIONS });

@@ -13,7 +13,11 @@
  *
  * 列表按电脑缓存在内存里：打开模型选择器时读一次并请那台的插件重新上报模型，不轮询。
  */
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  isAntigravityEngine,
+  normalizeAntigravityProviderName,
+} from '@cindy/maker-shared/branding';
 import {
   isSharedTaskPeer,
   parseAgentDeviceFavoriteSource,
@@ -63,7 +67,9 @@ export interface MobilePluginEngine {
   reportsUsage?: true;
   /** 任务的 providerId：`acp-plugin:<key>`。 */
   providerId: string;
+  ghostId?: string;
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   /** 插件图标(data URL)；缺省 = 通用引擎标识。 */
   iconDataUrl?: string;
@@ -226,8 +232,10 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
     const modes = permissionModes.length ? permissionModes : fallbackModes;
     const requestedDefault = text(item.defaultPermissionMode, 64);
     const ghostId = typeof item.ghostId === 'string' ? item.ghostId : undefined;
-    const iconDataUrl = isAntigravityEngine({ ghostId, providerId, name })
-      ? ANTIGRAVITY_MARK_DATA_URL
+    const isAntigravity = isAntigravityEngine({ ghostId, providerId, name, harnessBrand: item.harnessBrand });
+    const displayName = isAntigravity ? normalizeAntigravityProviderName(name) : name;
+    const iconDataUrl = isAntigravity
+      ? GOOGLE_GEMINI_MARK_DATA_URL
       : typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
       ? item.iconDataUrl
       : undefined;
@@ -248,7 +256,9 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
       ...(item.reportsUsage === true ? { reportsUsage: true as const } : {}),
       providerId,
-      name,
+      ...(ghostId ? { ghostId } : {}),
+      name: displayName,
+      ...(isAntigravity ? { harnessBrand: 'antigravity' as const } : {}),
       ...(description ? { description } : {}),
       ...(iconDataUrl ? { iconDataUrl } : {}),
       availability: { state, ...(message ? { message } : {}) },

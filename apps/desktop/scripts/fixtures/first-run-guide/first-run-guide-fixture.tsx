@@ -24,18 +24,19 @@ const data = ctx.data as {
 };
 
 const MB = 1024 * 1024;
-const candidates = (data.tasks ?? []).flatMap((group) =>
+const NOW = Date.parse('2026-11-11T12:00:00.000Z');
+const candidates = (data.tasks ?? []).flatMap((group, groupIndex) =>
   Array.from({ length: group.count }, (_, index) => ({
     key: `${group.source}:fixture-${index}`,
     source: group.source,
     id: `fixture-${index}`,
-    title: `Fixture task ${index + 1}`,
-    cwd: null,
-    groupKey: 'dialogue',
-    groupName: '',
-    groupPath: null,
-    dialogue: true,
-    updatedAt: 0,
+    title: `${group.source} task ${index + 1}`,
+    cwd: `/workspace/project-${(index % 3) + 1}`,
+    groupKey: `/workspace/project-${(index % 3) + 1}`,
+    groupName: `project-${(index % 3) + 1}`,
+    groupPath: `/workspace/project-${(index % 3) + 1}`,
+    dialogue: false,
+    updatedAt: NOW - (index * 3 + groupIndex) * 3600_000,
     archived: false,
     sizeBytes: Math.round((group.mb * MB) / group.count),
     missingDir: false,
@@ -102,6 +103,8 @@ mountPage({
           scannedAt: 0,
         }),
         start: async () => ({ requestId: 'fixture-job', status: 'running', items: [], startedAt: 0, finishedAt: null }),
+        status: async () => null,
+        onProgress: () => () => undefined,
         cancel: forbid('localDb.sessionImport.cancel'),
       },
     },
@@ -122,6 +125,13 @@ mountPage({
           : null,
       }),
       apply: forbid('setupMigration.apply'),
+      firstRunGuide: async () => ({
+        show: true,
+        migration: false,
+        legacyMigrated: false,
+        hasOtherDesktops: true,
+        otherDesktops: data.context?.otherDesktops ?? [],
+      }),
     },
     billing: {
       getBalance: async () => data.balance ?? {

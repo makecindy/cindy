@@ -51,3 +51,14 @@ function HomeRosterContent({ children, enabled }: { children: ReactNode; enabled
   return <RosterContext.Provider value={{ roster, groups }}>{children}</RosterContext.Provider>;
 }
 export const useHomeRoster = () => useContext(RosterContext);
+
+/** Registers a lightweight reader against the root HomeRosterStoreProvider without mounting a fallback store. */
+export function useHomeRosterReader(active: boolean) {
+  const setReader = useContext(ReadersContext);
+  const owner = useId();
+  useLayoutEffect(() => {
+    setReader?.(owner, active);
+    return () => setReader?.(owner, false);
+  }, [setReader, owner, active]);
+  return useContext(RosterContext);
+}

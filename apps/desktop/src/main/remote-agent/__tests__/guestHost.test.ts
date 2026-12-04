@@ -447,6 +447,57 @@ describe('guest shadow workspace', () => {
     } finally { host.dispose(); }
   });
 
+  // Unit (provider-sharing-direct-execution / decoded open sessionId):
+  // Open wire requests carry sessionId inside request.payload rather than top level,
+  // so runHost must invoke prepareDelegatedOpen with the decoded sessionId before
+  // sessionAllowed, tolerate prepare errors for already-authorized direct tasks,
+  // and skip relayed opens. Minimal failing input: open with payload.json.sessionId.
+  it('passes decoded open sessionId to prepareDelegatedOpen before sessionAllowed and skips relayed opens', async () => {
+    const started: Started[] = [];
+    const leases = new Set(['direct-task']);
+    const events: string[] = [];
+    const prepareDelegatedOpen = vi.fn(async (controller: string, sessionId: string) => {
+      events.push(`prepare:${controller}:${sessionId}`);
+      if (sessionId === 'direct-task') throw new Error('HTTP_404');
+      if (sessionId === 'standby-task-2') leases.add(sessionId);
+    });
+    const sessionAllowed = vi.fn((controller: string, sessionId: string) => {
+      events.push(`allow:${controller}:${sessionId}`);
+      return leases.has(sessionId);
+    });
+    const host = makeHost(started, {
+      directGuestExecution: {
+        ownerScope: () => 'fake-owner',
+        prepareDelegatedOpen,
+        sessionAllowed,
+        sessionDelegated: () => true,
+        allocate: async () => null, status: () => {}, release: async () => {},
+        switch: async () => ({}), usage: async () => {}, delegate: async () => true, forget: () => true,
+      },
+    });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('direct-task') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await host.handle(GUEST, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('standby-task-2') } });
+      await waitForStarted(host, GUEST, RUN_2);
+      await host.handle(GUEST, {
+        op: 'open', runId: '55555555-5555-4555-8555-555555555555', agentKind: 'claude-code',
+        payload: { json: { ...openPayload('relayed-task'), relay: 'a'.repeat(32) } },
+      });
+      await waitForStarted(host, GUEST, '55555555-5555-4555-8555-555555555555');
+
+      expect(prepareDelegatedOpen.mock.calls).toEqual([
+        [GUEST, 'direct-task'],
+        [GUEST, 'standby-task-2'],
+      ]);
+      expect(events.indexOf(`prepare:${GUEST}:direct-task`)).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf(`prepare:${GUEST}:direct-task`)).toBeLessThan(events.indexOf(`allow:${GUEST}:direct-task`));
+      expect(events.indexOf(`prepare:${GUEST}:standby-task-2`)).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf(`prepare:${GUEST}:standby-task-2`)).toBeLessThan(events.indexOf(`allow:${GUEST}:standby-task-2`));
+      expect(started).toHaveLength(3);
+    } finally { await host.dispose(); }
+  });
+
   it('writes only allowlisted, sanitized files for a guest', async () => {
     const started: Started[] = [];
     const host = makeHost(started);
@@ -1020,7 +1071,7 @@ describe('guest provider access and usage', () => {
     const doneGate = new Promise<void>(resolve => { releaseDone = resolve; });
     const tunnel = vi.spyOn(runTunnel, 'createRunTunnel').mockResolvedValue({
       url: 'http://127.0.0.1:1', token: 'invalid-fixture', sendWs() {}, closeWs() {},
-      linkActivity: () => new TunnelLinkActivity().snapshot(), async close() {},
+      linkActivity: () => new TunnelLinkActivity().snapshot(), mcpHandshakes: () => ({}), async close() {},
     });
     const host = makeHost([], {
       events: async function* () {
@@ -1243,7 +1294,7 @@ describe('#6479 bounded resume projection', () => {
         return {
           url: 'http://127.0.0.1:1', token: '6479-invalid-fixture-token',
           sendWs() { throw new Error('Unexpected network path in #6479 regression'); },
-          closeWs() {}, linkActivity: () => activity.snapshot(), async close() {},
+          closeWs() {}, linkActivity: () => activity.snapshot(), mcpHandshakes: () => ({}), async close() {},
         };
       });
       const source = (platform === 'win32' ? path.win32 : path.posix).join(workingDir, 'note.md');

@@ -21,6 +21,7 @@ import {
  *     不是偏好记忆;静默还原会让旧目录无感知地带进新会话)
  */
 
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -171,6 +172,11 @@ export interface NewMakerDraft {
    * 旧系统默认缓存，加载时必须按当前系统默认重新合成，不能把默认永久固化。
    */
   worktreePreferenceCustomized: boolean;
+  /**
+   * 按项目仓库路径独立记忆的新建 worktree 开关（P1-2）。
+   * 仅由用户显式切换某项目的开关写入，防止在一个项目开启后波及所有其它项目。
+   */
+  worktreeEnabledByProject?: Record<string, boolean>;
   /**
    * New Maker 的 Fast Mode 记忆,按模型分开。
    * 缺省 false;实际是否可用还要由 UI 结合 capabilities 判定。
@@ -341,6 +347,57 @@ export function getDraftPermissionPreference(
   return draft.newChatDefaultPermissionMode ?? draft.permissionMode ?? 'auto';
 }
 
+const MAX_PROJECT_WORKTREE_PREFS = 200;
+
+/** Canonicalize a repository / project path key for per-project worktree preference lookup. */
+export function normalizeWorktreeProjectKey(repoOrCwd: string | null | undefined): string | null {
+  if (typeof repoOrCwd !== 'string') return null;
+  const trimmed = repoOrCwd.trim();
+  if (!trimmed) return null;
+  const normalizedSlashes = trimmed.replace(/\\/g, '/');
+  const stripped = normalizedSlashes.replace(/\/+$/, '');
+  const canonical = stripped || normalizedSlashes;
+  return /^[A-Za-z]:/.test(canonical) ? canonical.toLowerCase() : canonical;
+}
+
+function sanitizeWorktreeEnabledByProject(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  const out: Record<string, boolean> = {};
+  let count = 0;
+  for (const [k, v] of entries) {
+    if (typeof v !== 'boolean') continue;
+    const key = normalizeWorktreeProjectKey(k);
+    if (!key) continue;
+    out[key] = v;
+    count += 1;
+    if (count >= MAX_PROJECT_WORKTREE_PREFS) break;
+  }
+  return out;
+}
+
+/** Resolve effective saved worktree switch for a project (per-project override > device fallback). */
+export function resolveProjectWorktreeEnabled(
+  draft: Pick<NewMakerDraft, 'worktreeEnabled' | 'worktreeEnabledByProject'>,
+  repoOrCwd: string | null | undefined,
+): boolean {
+  const key = normalizeWorktreeProjectKey(repoOrCwd);
+  if (key && draft.worktreeEnabledByProject && key in draft.worktreeEnabledByProject) {
+    return draft.worktreeEnabledByProject[key] === true;
+  }
+  return draft.worktreeEnabled === true;
+}
+
+function sameProjectWorktreePrefs(
+  a: Record<string, boolean> | undefined,
+  b: Record<string, boolean> | undefined,
+): boolean {
+  const aEntries = Object.entries(a ?? {});
+  const bMap = b ?? {};
+  if (aEntries.length !== Object.keys(bMap).length) return false;
+  return aEntries.every(([k, v]) => bMap[k] === v);
+}
+
 function makeDefault(): NewMakerDraft {
   return {
     vendor: 'cc',
@@ -354,6 +411,7 @@ function makeDefault(): NewMakerDraft {
     collab: defaultCollab(),
     worktreeEnabled: DEFAULT_WORKTREE_ENABLED,
     worktreePreferenceCustomized: false,
+    worktreeEnabledByProject: {},
     fastModeByModel: {},
     effortByModel: {},
     extraDirs: [],
@@ -463,8 +521,10 @@ function sanitize(raw: unknown): NewMakerDraft {
   const workerConfig: CollabWorkerConfig | undefined = (() => {
     const wc = collabRaw?.workerConfig;
     if (!wc || typeof wc !== 'object') return undefined;
-    // 按另一台电脑(远程供应商)目录选的配置不跨重启保留，见 CollabWorkerConfig.agentDeviceId。
-    if (typeof wc.agentDeviceId === 'string') return undefined;
+    // 按另一台电脑(远程供应商或跨机执行设备)目录选的配置不跨重启保留，见 CollabWorkerConfig.agentDeviceId。
+    if (typeof wc.agentDeviceId === 'string' || (collabWorker === 'acp' && typeof wc.executionDeviceId === 'string' && wc.executionDeviceId)) {
+      return undefined;
+    }
     const modelGroup = sanitizeModelGroupSelection({ type: 'route', id: wc.modelGroup })?.id;
     // 恢复后不会连接原来的被控端，也不会恢复 Worker 的执行设备。
     if (modelGroup && (r.deviceLinkDeviceId || wc.executionDeviceId)) return undefined;
@@ -484,6 +544,8 @@ function sanitize(raw: unknown): NewMakerDraft {
         typeof wc.providerId === 'string' && wc.providerId.trim()
           ? wc.providerId.trim()
           : undefined,
+      // 持久化保留显式本机位置；能通过上文过滤的本机 ACP 草稿同样钉在本机，避免重启后继承远端 Lead 位置。
+      ...(wc.agentDeviceId === null || collabWorker === 'acp' ? { agentDeviceId: null } : {}),
       ...(wc.followsWorkerPermissionDefault === true
         ? { followsWorkerPermissionDefault: true as const }
         : { workerPermissionMode: wc.workerPermissionMode === 'bypassPermissions' ? 'bypassPermissions' as const : 'auto' as const }),
@@ -601,6 +663,7 @@ function sanitize(raw: unknown): NewMakerDraft {
   const worktreeEnabled = worktreePreferenceCustomized
     ? r.worktreeEnabled === true
     : DEFAULT_WORKTREE_ENABLED;
+  const worktreeEnabledByProject = sanitizeWorktreeEnabledByProject(r.worktreeEnabledByProject);
   const sanitizedLastByVendor: Record<MakerVendor, VendorPrefs> = {
     cc: sanitizeVendorPrefs(lastByVendorRaw.cc, 'cc'),
     pi: sanitizeVendorPrefs(lastByVendorRaw.pi, 'pi'),
@@ -648,6 +711,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     // 仍被忽略丢弃——本字段是新契约,不做旧值迁移(不猜测用户意图)。
     worktreeEnabled,
     worktreePreferenceCustomized,
+    worktreeEnabledByProject,
     fastModeByModel,
     effortByModel,
     extraDirs,
@@ -757,6 +821,7 @@ function parseStoredDraftRecord(raw: string | null): StoredDraftRecord | undefin
 interface StoredWorktreePreference {
   worktreeEnabled: boolean;
   worktreePreferenceCustomized: boolean;
+  worktreeEnabledByProject: Record<string, boolean>;
 }
 
 type StoredDefaultTuplePreference = Pick<
@@ -805,6 +870,7 @@ function parseStoredWorktreePreference(
     || (
       !('worktreeEnabled' in parsed)
       && !('worktreePreferenceCustomized' in parsed)
+      && !('worktreeEnabledByProject' in parsed)
     )
   ) {
     return undefined;
@@ -813,6 +879,7 @@ function parseStoredWorktreePreference(
   return {
     worktreeEnabled: sanitized.worktreeEnabled,
     worktreePreferenceCustomized: sanitized.worktreePreferenceCustomized,
+    worktreeEnabledByProject: sanitized.worktreeEnabledByProject ?? {},
   };
 }
 
@@ -927,6 +994,10 @@ function scheduleWrite(
       storedWorktreePreference.worktreeEnabled !== currentDraft.worktreeEnabled
       || storedWorktreePreference.worktreePreferenceCustomized
         !== currentDraft.worktreePreferenceCustomized
+      || !sameProjectWorktreePrefs(
+        storedWorktreePreference.worktreeEnabledByProject,
+        currentDraft.worktreeEnabledByProject,
+      )
     )
   ) {
     currentDraft = { ...currentDraft, ...storedWorktreePreference };
@@ -978,6 +1049,7 @@ const removeStorageListener = (() => {
           ? {
               worktreeEnabled: DEFAULT_WORKTREE_ENABLED,
               worktreePreferenceCustomized: false,
+              worktreeEnabledByProject: {},
             }
           : parseStoredWorktreePreference(event.newValue)
       );
@@ -995,6 +1067,10 @@ const removeStorageListener = (() => {
         nextWorktreePreference.worktreeEnabled !== currentDraft.worktreeEnabled
         || nextWorktreePreference.worktreePreferenceCustomized
           !== currentDraft.worktreePreferenceCustomized
+        || !sameProjectWorktreePrefs(
+          nextWorktreePreference.worktreeEnabledByProject,
+          currentDraft.worktreeEnabledByProject,
+        )
       );
     const defaultTupleChanged =
       nextDefaultTuplePreference !== undefined
@@ -1108,6 +1184,52 @@ export function setWorktreePreference(enabled: boolean): void {
   emit();
 }
 
+/**
+ * 按项目仓库路径更新 worktree 新建副本开关（P1-2）。
+ * 不修改其它项目的记忆，也不覆盖全局默认字段。
+ */
+export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean): void {
+  const key = normalizeWorktreeProjectKey(repoOrCwd);
+  if (!key) {
+    setWorktreePreference(enabled);
+    return;
+  }
+  const flag = enabled === true;
+  const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
+  const storedMap = stored ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject) : {};
+  const mergedMap: Record<string, boolean> = {
+    ...(stored ? storedMap : (currentDraft.worktreeEnabledByProject ?? {})),
+    [key]: flag,
+  };
+  // Cap map size by dropping oldest inserted keys first.
+  const keys = Object.keys(mergedMap);
+  if (keys.length > MAX_PROJECT_WORKTREE_PREFS) {
+    for (const oldKey of keys.slice(0, keys.length - MAX_PROJECT_WORKTREE_PREFS)) {
+      if (oldKey !== key) delete mergedMap[oldKey];
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const base = stored ?? { ...currentDraft, vendor: persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) };
+    try {
+      window.localStorage.setItem(
+        storageKey(),
+        JSON.stringify({
+          ...base,
+          worktreeEnabledByProject: mergedMap,
+        }),
+      );
+      preferenceSyncFallback = null;
+    } catch {
+      preferenceSyncFallback = 'worktree-only';
+    }
+  }
+  currentDraft = {
+    ...currentDraft,
+    worktreeEnabledByProject: mergedMap,
+  };
+  emit();
+}
+
 /** Only explicit settings changes update the default; preserve independent picker choices. */
 export function setNewChatDefaultPermissionMode(mode: PermissionMode | null): void {
   if (mode !== null && mode !== 'auto' && mode !== 'bypassPermissions') return;
@@ -1156,6 +1278,20 @@ export function setDraftPermissionMode(mode: PermissionMode): void {
   emit();
 }
 
+/**
+ * 省略 agentDeviceId 且非独立运行设备的旧宿主 ACP 协同依赖主进程继承宿主位置；
+ * 一旦 Lead 实际运行或路由到另一台电脑/分享，该配置不再成立（独立运行设备不继承 Lead 位置）。
+ */
+export function isOmittedHostAcpCollabIncompatibleWithLead(
+  collab: CollabDraft,
+  leadAgentDeviceId: string | null | undefined,
+): boolean {
+  return collab.worker === 'acp'
+    && !collab.workerConfig?.executionDeviceId
+    && collab.workerConfig?.agentDeviceId === undefined
+    && leadAgentDeviceId != null;
+}
+
 export function patchDraft(patch: Partial<NewMakerDraft>): void {
   rebaseStoredDefaultTuplePreference();
   const normalizedPatch: Partial<NewMakerDraft> = { ...patch };
@@ -1164,6 +1300,7 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   delete normalizedPatch.newChatDefaultPermissionMode;
   delete normalizedPatch.worktreeEnabled;
   delete normalizedPatch.worktreePreferenceCustomized;
+  delete normalizedPatch.worktreeEnabledByProject;
   if ('workingDir' in normalizedPatch) {
     normalizedPatch.workingDir = normalizeDraftWorkingDir(normalizedPatch.workingDir);
   }
@@ -1235,7 +1372,13 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   // 工作区 picker、所选设备失效后的自动回落),挂在这里全部自动覆盖,新增第五条也不用
   // 再对齐一格(与 NewMakerDraftRoute.applyDraftTarget 的「按什么变了而不是走了哪条
   // 路径」同一思路)。
-  if (next.collab.worker === 'acp' && (next.remoteHostId || next.deviceLinkDeviceId)) {
+  if (
+    next.collab.worker === 'acp'
+    && (next.remoteHostId
+      || isSharedTaskPeer(next.deviceLinkDeviceId ?? '')
+      || currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId
+      || isOmittedHostAcpCollabIncompatibleWithLead(next.collab, next.agentDeviceId))
+  ) {
     next.collab = defaultCollab();
   } else if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {
     next.collab = { ...next.collab, workerConfig: undefined };

@@ -83,6 +83,8 @@ export class GitExecError extends Error {
 }
 
 export interface GitExecOpts {
+  /** Keep automatic Git maintenance from running as part of managed checkout. */
+  disableAutoMaintenance?: boolean;
   /** False for read-only probes: propagate ownership errors without changing global trust. Default true. */
   repairSafeDirectory?: boolean;
   /** 额外的环境变量, 会与 process.env 合并(后者优先级低)。常见: { LC_ALL: 'C' } */
@@ -861,7 +863,10 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
-  const execute = () => execFileOnce(args, cwd, opts);
+  const command = opts?.disableAutoMaintenance
+    ? ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]
+    : args;
+  const execute = () => execFileOnce(command, cwd, opts);
   try {
     return await execute();
   } catch (err) {
