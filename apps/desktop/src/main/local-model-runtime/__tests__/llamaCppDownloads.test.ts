@@ -19,6 +19,7 @@ import {
   downloadLlamaCppAsset,
   pickLlamaCppRelease,
   selectGgufShards,
+  selectModelSidecars,
   resolveHfRepository,
 } from '../llamaCppDownloads.js';
 import { validLlamaCppFile, validLlamaCppRepo } from '../../../shared/llamaCpp.js';
@@ -360,5 +361,55 @@ describe('managed llama.cpp downloads', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：resolveHfRepository + selectModelSidecars 负责把 mmproj 视觉编码器与 mtp 投机解码头归类到 sidecars（不污染可选主模型列表）并为 Qwen4 匹配对应精度。
+  // - Bug／规则依据：ggml-org/Qwen4-35B-A3B-GGUF 自带 mmproj 与 mtp，下载主模型时自动配套拉取可开箱支持视觉与 MTP 加速。
+  // - 现有覆盖缺口：原测试未覆盖 sidecars 分离及不同量化下的 MTP 精度选择。
+  // - 最小失败输入：包含 Q4/Q8 主模型、mmproj-BF16 及 mtp-Q4/Q8 的 HF 仓库列表。
+  // - tier：unit（纯函数 + stub fetch）。
+  it('separates mmproj and mtp sidecars from selectable files and pairs them by quantization for Qwen4', async () => {
+    const sha = 'c'.repeat(64);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            sha: 'd'.repeat(40),
+            siblings: [
+              { rfilename: 'Qwen4-35B-A3B-Q4_K_M.gguf', lfs: { size: 100, sha256: sha } },
+              { rfilename: 'Qwen4-35B-A3B-Q8_0.gguf', lfs: { size: 200, sha256: sha } },
+              { rfilename: 'mmproj-Qwen4-35B-A3B-BF16.gguf', lfs: { size: 30, sha256: sha } },
+              { rfilename: 'mtp-Qwen4-35B-A3B-Q4_K_M.gguf', lfs: { size: 10, sha256: sha } },
+              { rfilename: 'mtp-Qwen4-35B-A3B-Q8_0.gguf', lfs: { size: 20, sha256: sha } },
+            ],
+          }),
+        ),
+      ),
+    );
+    const repo = await resolveHfRepository('ggml-org/Qwen4-35B-A3B-GGUF', new AbortController().signal);
+    expect(repo.files.map((f) => f.name)).toEqual([
+      'Qwen4-35B-A3B-Q4_K_M.gguf',
+      'Qwen4-35B-A3B-Q8_0.gguf',
+    ]);
+    expect(repo.sidecars?.map((f) => f.name)).toEqual([
+      'mmproj-Qwen4-35B-A3B-BF16.gguf',
+      'mtp-Qwen4-35B-A3B-Q4_K_M.gguf',
+      'mtp-Qwen4-35B-A3B-Q8_0.gguf',
+    ]);
+    expect(
+      selectModelSidecars('ggml-org/Qwen4-35B-A3B-GGUF', 'Qwen4-35B-A3B-Q4_K_M.gguf', repo.sidecars!),
+    ).toMatchObject({
+      mmproj: { name: 'mmproj-Qwen4-35B-A3B-BF16.gguf' },
+      mtp: { name: 'mtp-Qwen4-35B-A3B-Q4_K_M.gguf' },
+    });
+    expect(
+      selectModelSidecars('ggml-org/Qwen4-35B-A3B-GGUF', 'Qwen4-35B-A3B-Q8_0.gguf', repo.sidecars!),
+    ).toMatchObject({
+      mmproj: { name: 'mmproj-Qwen4-35B-A3B-BF16.gguf' },
+      mtp: { name: 'mtp-Qwen4-35B-A3B-Q8_0.gguf' },
+    });
+    expect(selectModelSidecars('other/model', 'other.gguf', repo.sidecars!)).toEqual({});
   });
 });

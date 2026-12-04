@@ -210,4 +210,68 @@ describe('installOfficialSidecar', () => {
     ).rejects.toThrow('aborted');
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：installOfficialSidecar 在本机已是最新版本时直接跳过下载，在升级到新版本后原子替换并清理旧版本目录。
+  // - Bug／规则依据：为支持托管 Ollama 升级到 0.40.21+（Qwen4 依赖），重跑安装须幂等且不堆积历史版本。
+  // - 现有覆盖缺口：原测试只覆盖首次安装与失败清理，未覆盖同版跳过与跨版本升级清理。
+  // - 最小失败输入：先装 0.38.0 再重装同版本（不触发 download），随后升级至 0.40.21 并确认 v0.38.0 目录被删除。
+  // - tier：unit（临时目录 + mock download/extract）。
+  it('skips redundant download when already current and removes the previous version on upgrade', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ollama-install-upgrade-'));
+    const download = vi.fn(async (_asset, destPath: string) => {
+      await mkdir(path.dirname(destPath), { recursive: true });
+      await writeFile(destPath, 'archive');
+    });
+    const extract = vi.fn(async (_archive: string, destDir: string) => {
+      await mkdir(destDir, { recursive: true });
+      const bin = path.join(destDir, 'ollama');
+      await writeFile(bin, '#!/bin/sh\n');
+      return bin;
+    });
+    const release = (version: string) => ({
+      version,
+      url: `https://github.com/ollama/ollama/releases/download/v${version}/ollama-darwin.tgz`,
+      sha256: 'ab'.repeat(32),
+      sizeBytes: 7,
+      assetName: 'ollama-darwin.tgz',
+    });
+
+    const first = await installOfficialSidecar(dir, {
+      platform: 'darwin',
+      resolve: async () => release('0.38.0'),
+      download,
+      extract,
+    });
+    expect(first.alreadyCurrent).toBeUndefined();
+    expect(download).toHaveBeenCalledTimes(1);
+
+    const same = await installOfficialSidecar(dir, {
+      platform: 'darwin',
+      resolve: async () => release('0.38.0'),
+      download,
+      extract,
+    });
+    expect(same.alreadyCurrent).toBe(true);
+    expect(download).toHaveBeenCalledTimes(1);
+
+    let sawOldDirDuringBeforeSwap = false;
+    const upgraded = await installOfficialSidecar(dir, {
+      platform: 'darwin',
+      resolve: async () => release('0.40.21'),
+      download,
+      extract,
+      onBeforeSwap: async () => {
+        // Old sidecar must be stopped before current.json swaps and v0.38.0 is deleted.
+        await expect(access(path.join(dir, 'ollama-runtime', 'v0.38.0'))).resolves.toBeUndefined();
+        sawOldDirDuringBeforeSwap = true;
+      },
+    });
+    expect(sawOldDirDuringBeforeSwap).toBe(true);
+    expect(upgraded.version).toBe('0.40.21');
+    expect(upgraded.alreadyCurrent).toBeUndefined();
+    expect(download).toHaveBeenCalledTimes(2);
+    await expect(access(path.join(dir, 'ollama-runtime', 'v0.38.0'))).rejects.toThrow();
+    await expect(access(path.join(dir, 'ollama-runtime', 'v0.40.21', 'ollama'))).resolves.toBeUndefined();
+  });
 });

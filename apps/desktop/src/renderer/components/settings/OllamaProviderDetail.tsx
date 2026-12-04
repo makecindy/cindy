@@ -5,20 +5,25 @@ import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
+import type { DownloadProgress } from '../../../shared/downloadProgress';
 import type {
   CuratedOllamaModel,
   LocalInstalledModel,
   LocalModelPullProgress,
   LocalRecommendReason,
+  LocalRuntimeInstallProgress,
   LocalRuntimeStatus,
 } from '../../../shared/localModelRuntime';
 import {
   canonicalOllamaModelRef,
   classifyOllamaPullError,
   filterCuratedOllamaModels,
+  installDownloadProgress,
   isHfMlxPullName,
+  MIN_RECOMMENDED_OLLAMA_VERSION,
   normalizeOllamaPullName,
   ollamaModelRefsEqual,
+  ollamaVersionGte,
   pullDownloadProgress,
 } from '../../../shared/localModelRuntime';
 import { DownloadMeter } from '@/components/ui/download-meter';
@@ -64,12 +69,19 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   const [libraryName, setLibraryName] = useState('');
   const [busy, setBusy] = useState(false);
   const [pulls, setPulls] = useState<Record<string, LocalModelPullProgress>>({});
+  const [runtimeUpdate, setRuntimeUpdate] = useState<{
+    progress: LocalRuntimeInstallProgress;
+    download: DownloadProgress | null;
+  } | null>(null);
 
   const refreshGeneration = useRef(0);
   const progressRevision = useRef(0);
   const statusRevision = useRef(0);
+  const mountedRef = useRef(true);
+  const statusKindRef = useRef<LocalRuntimeStatus['kind'] | 'loading'>('loading');
   const updatedPulls = useRef(new Map<string, number>());
   const pendingPulls = useRef(new Set<string>());
+  statusKindRef.current = status?.kind ?? 'loading';
 
   const replaceListedPulls = useCallback(
     (items: readonly LocalModelPullProgress[], since: number) => {
@@ -127,6 +139,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   }, [onChanged, replaceListedPulls]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void refresh().catch(() => undefined);
     const offCatalog = window.electronAPI.maker.onProvidersChanged(() => {
       void refresh().catch(() => undefined);
@@ -138,11 +151,28 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     const offPull = window.electronAPI.maker.onLocalModelPullProgress((next) => {
       upsertPull(next as LocalModelPullProgress);
     });
+    const offInstall = window.electronAPI.maker.onLocalModelInstallProgress?.((next) => {
+      const install = next as LocalRuntimeInstallProgress;
+      setRuntimeUpdate((current) => {
+        if (!current) {
+          // Hydrate an in-flight managed runtime upgrade after remounting, without
+          // duplicating LocalOllamaInstall's meter during first-time absent installs.
+          if (statusKindRef.current === 'absent' || install.done) return null;
+          return { progress: install, download: installDownloadProgress(install) };
+        }
+        if (install.done && (install.phase === 'cancelled' || install.phase === 'success')) {
+          return null;
+        }
+        return { progress: install, download: installDownloadProgress(install, current.download) };
+      });
+    });
     return () => {
+      mountedRef.current = false;
       refreshGeneration.current += 1;
       offCatalog();
       offStatus();
       offPull();
+      offInstall?.();
     };
   }, [refresh, upsertPull]);
 
@@ -156,6 +186,49 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       toast.error(t('settings.providers.local.connectFailed'));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleUpdateRuntime = async () => {
+    if (busy) return;
+    setBusy(true);
+    const initial: LocalRuntimeInstallProgress = { phase: 'resolving', done: false };
+    setRuntimeUpdate({ progress: initial, download: installDownloadProgress(initial) });
+    try {
+      const result = await window.electronAPI.maker.localModelInstall({ consent: true });
+      if (!mountedRef.current) return;
+      if (result.stopped === 'cancel') {
+        setRuntimeUpdate(null);
+        return;
+      }
+      if (result.status?.kind === 'ready') {
+        setStatus(result.status);
+        setRuntimeUpdate(null);
+        await refresh();
+        if (mountedRef.current) onChanged();
+        return;
+      }
+      setRuntimeUpdate((current) =>
+        current
+          ? {
+              ...current,
+              progress: {
+                phase: 'error',
+                done: true,
+                error: result.status?.message ?? result.status?.kind,
+              },
+            }
+          : null,
+      );
+      toast.error(t('settings.providers.local.installFailed'));
+    } catch {
+      if (!mountedRef.current) return;
+      setRuntimeUpdate((current) =>
+        current ? { ...current, progress: { phase: 'error', done: true } } : null,
+      );
+      toast.error(t('settings.providers.local.installFailed'));
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -231,6 +304,19 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
 
   const statusKind = status?.kind ?? 'absent';
   const canDownload = statusKind === 'ready' || statusKind === 'pulling';
+  const canUpdateManagedOllama = offersManagedOllamaInstall(
+    window.electronAPI.platform,
+    status?.canInstallRuntime,
+  );
+  const outdatedOllamaVersion = Boolean(
+    status?.version && !ollamaVersionGte(status.version, MIN_RECOMMENDED_OLLAMA_VERSION),
+  );
+  const updatingRuntime = Boolean(
+    runtimeUpdate &&
+      runtimeUpdate.progress.phase !== 'error' &&
+      runtimeUpdate.progress.phase !== 'cancelled' &&
+      !runtimeUpdate.progress.done,
+  );
   const searching = query.trim().length > 0;
   const browserItems = useMemo(() => {
     const extras = Object.values(pulls)
@@ -356,6 +442,54 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         </Button>
       )}
 
+      {outdatedOllamaVersion && status?.version && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-12">
+          <span style={{ color: 'var(--text-secondary)' }}>
+            {t('settings.providers.local.updateRecommendedHint', {
+              version: status.version,
+              need: MIN_RECOMMENDED_OLLAMA_VERSION,
+            })}
+          </span>
+          {canUpdateManagedOllama && (
+            <Button
+              variant="secondary"
+              size="md"
+              compact
+              type="button"
+              disabled={busy || updatingRuntime || statusKind === 'pulling'}
+              onClick={() => void handleUpdateRuntime()}
+            >
+              {t('settings.providers.llamacpp.updateRuntime')}
+            </Button>
+          )}
+        </div>
+      )}
+      {runtimeUpdate && (
+        <div className="flex flex-col gap-2">
+          <DownloadMeter
+            label="Ollama"
+            progress={installDownloadProgress(runtimeUpdate.progress, runtimeUpdate.download)}
+            error={
+              runtimeUpdate.progress.phase === 'error'
+                ? t('settings.providers.local.installPhase.error')
+                : null
+            }
+          />
+          {updatingRuntime && (
+            <Button
+              variant="secondary"
+              size="md"
+              compact
+              type="button"
+              className="w-fit"
+              onClick={() => void window.electronAPI.maker.localModelInstallAbort()}
+            >
+              {t('settings.providers.local.installCancel')}
+            </Button>
+          )}
+        </div>
+      )}
+
       <LocalModelBrowser
         id="ollama-model-search"
         query={query}
@@ -410,6 +544,27 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
           progress={<PullMeter pull={customPull} />}
         />
       ))}
+      {status?.appInstalled &&
+        (statusKind === 'ready' || statusKind === 'stopped') &&
+        (Boolean(status.version) || canUpdateManagedOllama) && (
+          <details className="text-12" style={{ color: 'var(--text-secondary)' }}>
+          <summary className="cursor-pointer">
+            {t('settings.providers.llamacpp.manageRuntime')}
+          </summary>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {status.version && <span>Ollama {status.version}</span>}
+            {canUpdateManagedOllama && (
+              <Button
+                variant="secondary"
+                disabled={busy || updatingRuntime}
+                onClick={() => void handleUpdateRuntime()}
+              >
+                {t('settings.providers.llamacpp.updateRuntime')}
+              </Button>
+            )}
+          </div>
+        </details>
+      )}
     </div>
   );
 }

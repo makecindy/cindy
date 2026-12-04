@@ -3998,9 +3998,12 @@
         "installDescription": "Cindy akan memasang llama.cpp. Unduh model, lalu layanan dimulai otomatis ketika digunakan.",
         "manualConnect": "Hubungkan layanan yang sudah ada",
         "manageRuntime": "Kelola layanan",
+        "updateRuntime": "Perbarui runtime",
         "restartHint": "Setelah mengunduh model atau mengubah konteks, gunakan “Kelola layanan” untuk memulai ulang agar perubahan berlaku. Memulai ulang akan menghentikan pembuatan yang sedang berjalan.",
         "applyModels": "Gunakan model terunduh",
-        "startOnUse": "Dimulai ketika diperlukan"
+        "startOnUse": "Dimulai ketika diperlukan",
+        "updateRecommendedHint": "Versi llama.cpp {{version}} yang terpasang sudah lama. Perbarui ke {{need}} atau lebih baru untuk model rekomendasi terbaru.",
+        "upToDate": "llama.cpp {{version}} sudah versi terbaru."
       },
       "catalogRecovery": {
         "pending": "Pengaturan model belum siap. Tunggu sebentar, lalu muat ulang model.",
@@ -4937,6 +4940,7 @@
         "installConsent": "Cindy akan mengunduh runtime Ollama resmi (sekitar {{size}}) ke folder data Cindy di perangkat ini lalu menjalankannya. Tidak ada yang ditulis ke folder aplikasi sistem. Ollama adalah perangkat lunak pihak ketiga yang gratis dan open-source.",
         "installCancel": "Batalkan pemasangan",
         "installFailed": "Gagal memasang Ollama",
+        "updateRecommendedHint": "Ollama {{version}} lebih lama dari syarat model rekomendasi terbaru ({{need}}+). Perbarui Ollama sebelum mengunduh.",
         "installPhase": {
           "error": "Pemasangan gagal"
         },

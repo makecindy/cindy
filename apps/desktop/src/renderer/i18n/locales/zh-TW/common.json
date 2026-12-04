@@ -3951,9 +3951,12 @@
         "installDescription": "Cindy 會安裝 llama.cpp。下載模型後，使用時自動啟動服務。",
         "manualConnect": "連線已有服務",
         "manageRuntime": "管理服務",
+        "updateRuntime": "更新執行環境",
         "restartHint": "下載模型或修改上下文後，在「管理服務」中重新啟動以套用變更。重新啟動會中斷正在進行的生成。",
         "applyModels": "使用已下載模型",
-        "startOnUse": "按需啟動"
+        "startOnUse": "按需啟動",
+        "updateRecommendedHint": "目前 llama.cpp {{version}} 版本較舊，建議升級至 {{need}} 及以上以支援最新推薦模型。",
+        "upToDate": "llama.cpp {{version}} 已是最新版本。"
       },
       "catalogRecovery": {
         "pending": "模型設定尚未就緒，請稍後重新載入模型。",
@@ -4888,6 +4891,7 @@
         "installConsent": "Cindy 會下載官方 Ollama 執行環境（約 {{size}}）到本機 Cindy 資料目錄並啟動，不會寫入系統應用程式資料夾。Ollama 是免費開源的第三方軟體。",
         "installCancel": "取消安裝",
         "installFailed": "Ollama 安裝失敗",
+        "updateRecommendedHint": "目前 Ollama 版本（{{version}}）低於部分推薦模型需求（{{need}}+），建議更新後再下載。",
         "installPhase": {
           "error": "安裝失敗"
         },

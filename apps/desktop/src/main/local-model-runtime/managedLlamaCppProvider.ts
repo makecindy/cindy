@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   LLAMACPP_DEFAULT_CONTEXT,
   llamaCppContextSize,
+  llamaCppModelProfile,
   supportsLlamaCppMillionContext,
   LLAMACPP_MANAGED_ORIGIN,
   MANAGED_LLAMACPP_PROVIDER_ID,
@@ -45,7 +46,23 @@ export function buildManagedLlamaCppProvider(
       wireProtocol: 'openai-chat',
       models: models.map((model) => {
         const saved = previous?.models.find((m) => m.id === model.id);
+        const profile = llamaCppModelProfile(model);
+        const reasoningDefaults =
+          saved?.reasoning === undefined && profile?.reasoning
+            ? {
+                reasoning: true,
+                reasoningEfforts: [...profile.reasoning.efforts],
+                reasoningDefaultEffort: profile.reasoning.defaultEffort,
+                ...(agent === 'pi' ? { thinkingToggle: profile.reasoning.thinkingToggle } : {}),
+              }
+            : {};
+        const visionDefaults =
+          saved?.supportsImageInput === undefined && model.mmproj
+            ? { supportsImageInput: true }
+            : {};
         return {
+          ...reasoningDefaults,
+          ...visionDefaults,
           ...saved,
           id: model.id,
           name:

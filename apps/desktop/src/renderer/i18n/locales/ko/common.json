@@ -3951,9 +3951,12 @@
         "installDescription": "Cindy가 llama.cpp를 설치합니다. 모델을 다운로드하면 사용 시 서비스가 자동으로 시작됩니다.",
         "manualConnect": "기존 서비스 연결",
         "manageRuntime": "서비스 관리",
+        "updateRuntime": "런타임 업데이트",
         "restartHint": "모델을 다운로드하거나 컨텍스트를 변경한 후에는 ‘서비스 관리’에서 다시 시작해야 변경 사항이 적용됩니다. 다시 시작하면 진행 중인 생성이 중단됩니다.",
         "applyModels": "다운로드한 모델 사용",
-        "startOnUse": "사용 시 시작"
+        "startOnUse": "사용 시 시작",
+        "updateRecommendedHint": "설치된 llama.cpp {{version}} 버전이 오래되었습니다. 최신 추천 모델을 사용하려면 {{need}} 이상으로 업데이트하세요.",
+        "upToDate": "llama.cpp {{version}} 버전이 이미 최신입니다."
       },
       "catalogRecovery": {
         "pending": "모델 설정이 아직 준비되지 않았습니다. 잠시 후 모델을 다시 불러오세요.",
@@ -4888,6 +4891,7 @@
         "installConsent": "Cindy가 공식 Ollama 런타임(약 {{size}})을 Cindy 데이터 폴더에 받아 실행합니다. 시스템 앱 폴더에는 넣지 않습니다. Ollama는 무료 오픈소스 서드파티입니다.",
         "installCancel": "설치 취소",
         "installFailed": "Ollama 설치에 실패했습니다",
+        "updateRecommendedHint": "현재 Ollama({{version}})가 최신 추천 모델 요구 버전({{need}}+)보다 낮습니다. 다운로드 전에 업데이트하세요.",
         "installPhase": {
           "error": "설치 실패"
         },

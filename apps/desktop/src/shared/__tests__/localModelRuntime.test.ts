@@ -7,6 +7,7 @@ import {
   curatedOllamaDisplayName,
   detectOllamaPackaging,
   filterCuratedOllamaModels,
+  isCuratedQwen4Tag,
   isHfMlxPullName,
   isLocalRuntimeBetaProviderId,
   isOllamaModelName,
@@ -41,6 +42,11 @@ describe('localModelRuntime', () => {
     expect(detectOllamaPackaging('laguna-s-2.1:q4_K_M')).toBe('q4');
     expect(detectOllamaPackaging('qwen3.8-flash-next:125b-a6b-q4_K_M')).toBe('q4');
     expect(detectOllamaPackaging('qwen3.8-flash-next:125b-a6b-nvfp4')).toBe('nvfp4');
+    expect(detectOllamaPackaging('qwen4:35b-a3b-nvfp4')).toBe('nvfp4');
+    expect(detectOllamaPackaging('qwen4:35b-a3b-q4_K_M')).toBe('q4');
+    expect(isCuratedQwen4Tag('qwen4:35b-a3b-nvfp4')).toBe(true);
+    expect(isCuratedQwen4Tag('qwen4')).toBe(true);
+    expect(isCuratedQwen4Tag('qwen3.8:27b')).toBe(false);
     expect(detectOllamaPackaging('laguna-s-2.1:q8_0')).toBeNull();
     expect(detectOllamaPackaging('unknown:nvfp40')).toBeNull();
     expect(detectOllamaPackaging('unknown:q40')).toBeNull();
@@ -119,28 +125,39 @@ describe('localModelRuntime', () => {
     expect(classifyOllamaPullError(message)).toBe(expected);
   });
 
-  it('picks mlx then mxfp8 by unified memory', () => {
+  it('picks Qwen3.8 27B at 36 GB, Qwen4 35B A3B at 48–128 GB, and keeps 27B MXFP8 as secondary', () => {
     expect(
       recommendForHost({ platform: 'darwin', arch: 'arm64', totalmemBytes: 36 * 1024 ** 3 }).primary
         ?.libraryName,
     ).toBe('qwen3.8:27b-mlx');
-    expect(
-      recommendForHost({ platform: 'darwin', arch: 'arm64', totalmemBytes: 128 * 1024 ** 3 })
-        .primary?.libraryName,
-    ).toBe('qwen3.8:27b-mxfp8');
+    const host128 = recommendForHost({
+      platform: 'darwin',
+      arch: 'arm64',
+      totalmemBytes: 128 * 1024 ** 3,
+    });
+    expect(host128.primary?.libraryName).toBe('qwen4:35b-a3b-nvfp4');
+    expect(host128.secondary?.libraryName).toBe('qwen3.8:27b-mxfp8');
   });
 
   it('keeps recommendations separate from searchable candidates', () => {
     const host = { platform: 'darwin' as const, arch: 'arm64', totalmemBytes: 128 * 1024 ** 3 };
     const catalog = resolveCuratedOllamaCatalog(host);
-    expect(pickFeaturedOllamaModels(host).map((model) => model.id)).toEqual(['qwen38-27b']);
-    expect(catalog).toHaveLength(8);
+    expect(pickFeaturedOllamaModels(host).map((model) => model.id)).toEqual([
+      'qwen4-35b-a3b',
+      'qwen38-27b',
+    ]);
+    expect(catalog).toHaveLength(7);
+    expect(filterCuratedOllamaModels(catalog, '通义').map((model) => model.id)).toContain(
+      'qwen4-35b-a3b',
+    );
     expect(filterCuratedOllamaModels(catalog, '通义').map((model) => model.id)).toContain(
       'qwen38-27b',
     );
     expect(filterCuratedOllamaModels(catalog, '宝石').map((model) => model.id)).toEqual([
       'gemma4-12b',
     ]);
+    expect(catalog.some((model) => model.id === 'qwen36-35b')).toBe(false);
+    expect(catalog.some((model) => model.id === 'nemotron35-30b')).toBe(false);
     expect(catalog.some((model) => model.id === 'ornith15-35b')).toBe(false);
     expect(catalog.some((model) => model.id === 'gpt-oss-20b')).toBe(false);
   });
@@ -183,8 +200,18 @@ describe('localModelRuntime', () => {
     });
     expect(windows.find((model) => model.id === 'qwen35-9b')).toMatchObject({
       libraryName: 'qwen3.5:9b-q4_K_M',
-      sizeBytes: 6594474236,
+      sizeBytes: 6550825373,
       appleSiliconOnly: false,
+    });
+    expect(apple.find((model) => model.id === 'qwen4-35b-a3b')).toMatchObject({
+      libraryName: 'qwen4:35b-a3b-nvfp4',
+      appleSiliconOnly: true,
+      minUnifiedMemoryGb: 48,
+    });
+    expect(windows.find((model) => model.id === 'qwen4-35b-a3b')).toMatchObject({
+      libraryName: 'qwen4:35b-a3b-q4_K_M',
+      appleSiliconOnly: false,
+      minUnifiedMemoryGb: 48,
     });
     expect(windows.find((model) => model.id === 'qwen38-flash-next')).toMatchObject({
       libraryName: 'qwen3.8-flash-next:125b-a6b-q4_K_M',
@@ -206,15 +233,18 @@ describe('localModelRuntime', () => {
     });
     expect(pickFeaturedOllamaModels(host).map((model) => model.id)).toEqual([
       'qwen38-flash-next',
-      'qwen38-27b',
+      'qwen4-35b-a3b',
     ]);
     expect(recommendForHost(host).reason).toBe('high-memory');
     expect(
       pickFeaturedOllamaModels({ ...host, totalmemBytes: 191 * 1024 ** 3 }).map((m) => m.id),
+    ).toEqual(['qwen4-35b-a3b', 'qwen38-27b']);
+    expect(
+      pickFeaturedOllamaModels({ ...host, totalmemBytes: 47 * 1024 ** 3 }).map((m) => m.id),
     ).toEqual(['qwen38-27b']);
     expect(
       pickFeaturedOllamaModels({ ...host, totalmemBytes: 192 * 1024 ** 3 }).map((m) => m.id),
-    ).toEqual(['qwen38-flash-next', 'qwen38-27b']);
+    ).toEqual(['qwen38-flash-next', 'qwen4-35b-a3b']);
   });
 
   it('rejects invalid platform metadata and preserves bundled fallback', () => {
@@ -223,7 +253,7 @@ describe('localModelRuntime', () => {
       ...catalogSpec,
       models: [{ ...catalogSpec.models[0], variants: [{ libraryName: '../bad', sizeBytes: -1 }] }],
     };
-    expect(recommendForHost(host, remote).primary?.id).toBe('qwen38-27b');
+    expect(recommendForHost(host, remote).primary?.id).toBe('qwen4-35b-a3b');
   });
 
   it('uses remotely added models and exact packaging without a bundled name entry', () => {
@@ -265,6 +295,20 @@ describe('localModelRuntime', () => {
         arch: 'arm64',
         totalmemBytes: 128 * 1024 ** 3,
       }),
+    ).toMatchObject({
+      reason: 'apple-mlx',
+      primary: { libraryName: 'qwen4:35b-a3b-nvfp4' },
+      secondary: { libraryName: 'qwen3.8:27b-mxfp8' },
+    });
+    expect(
+      recommendForHost(
+        {
+          platform: 'darwin',
+          arch: 'arm64',
+          totalmemBytes: 128 * 1024 ** 3,
+        },
+        { ...catalogSpec, featuredIds: ['qwen38-27b'] },
+      ),
     ).toMatchObject({ reason: 'apple-mxfp8', primary: { libraryName: 'qwen3.8:27b-mxfp8' } });
     expect(
       recommendForHost({
@@ -279,7 +323,7 @@ describe('localModelRuntime', () => {
         arch: 'x64',
         totalmemBytes: 64 * 1024 ** 3,
       }),
-    ).toMatchObject({ reason: 'generic-27b', primary: { libraryName: 'qwen3.8:27b' } });
+    ).toMatchObject({ reason: 'generic-27b', primary: { libraryName: 'qwen4:35b-a3b-q4_K_M' } });
     expect(
       recommendForHost({
         platform: 'linux',
@@ -327,8 +371,8 @@ describe('localModelRuntime', () => {
         models: [],
       },
     );
-    expect(catalog[0]?.name).toBe('Qwen3.8 27B');
-    expect(catalog[0]?.libraryName).toBe('qwen3.8:27b-mxfp8');
+    expect(catalog[0]?.name).toBe('Qwen4 35B A3B');
+    expect(catalog[0]?.libraryName).toBe('qwen4:35b-a3b-nvfp4');
   });
 
   it('requires the managed Ollama fingerprint, not just the id', () => {

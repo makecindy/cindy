@@ -286,4 +286,47 @@ describe('managed llama.cpp provider', () => {
     provider.runtimes.pi!.baseUrl = 'https://example.test/v1';
     expect(isManagedLlamaCppProvider(provider)).toBe(false);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：buildManagedLlamaCppProvider 决定下载 Qwen4-35B-A3B GGUF 后写入三引擎的窗口上限与思考档位能力。
+  // - Bug／规则依据：Qwen4 GGUF 具备 262K 默认 / 1M 上限与 low/high/xhigh 思考档位，同时不得覆盖用户已手工关闭思考的配置。
+  // - 现有覆盖缺口：原测试仅覆盖 Flash-Next 的窗口升级，未覆盖 Qwen4 思考能力投影。
+  // - 最小失败输入：ggml-org/Qwen4-35B-A3B-GGUF 首次建表及用户改写 reasoning: false 后再次同步。
+  // - tier：unit（纯函数）。
+  it('projects Qwen4 native 1M budget and reasoning efforts while preserving explicit user overrides', () => {
+    const models = [
+      {
+        id: 'qwen4',
+        repo: 'ggml-org/Qwen4-35B-A3B-GGUF',
+        file: 'Qwen4-35B-A3B-Q4_K_M.gguf',
+        size: 1,
+        mmproj: 'mmproj-Qwen4-35B-A3B-BF16.gguf',
+        mtp: 'mtp-Qwen4-35B-A3B-Q4_K_M.gguf',
+      },
+    ];
+    const provider = buildManagedLlamaCppProvider(models);
+    expect(provider.runtimes.pi!.models[0]).toMatchObject({
+      contextWindow: 262144,
+      contextWindowMax: 1_000_000,
+      supportsImageInput: true,
+      reasoning: true,
+      reasoningEfforts: ['low', 'high', 'xhigh'],
+      reasoningDefaultEffort: 'high',
+      thinkingToggle: true,
+    });
+    expect(provider.runtimes.codex!.models[0]).toMatchObject({
+      contextWindow: 262144,
+      contextWindowMax: 1_000_000,
+      supportsImageInput: true,
+      reasoning: true,
+      reasoningEfforts: ['low', 'high', 'xhigh'],
+      reasoningDefaultEffort: 'high',
+    });
+    expect(provider.runtimes.codex!.models[0]).not.toHaveProperty('thinkingToggle');
+    provider.runtimes.pi!.models[0]!.reasoning = false;
+    provider.runtimes.pi!.models[0]!.supportsImageInput = false;
+    const preserved = buildManagedLlamaCppProvider(models, provider);
+    expect(preserved.runtimes.pi!.models[0]!.reasoning).toBe(false);
+    expect(preserved.runtimes.pi!.models[0]!.supportsImageInput).toBe(false);
+  });
 });

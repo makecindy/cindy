@@ -6,6 +6,8 @@ import { Select } from '@/components/ui/select';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  isOutdatedLlamaCppVersion,
+  MIN_RECOMMENDED_LLAMACPP_VERSION,
   validLlamaCppRepo,
   type LlamaCppDownloadInput,
   type LlamaCppFile,
@@ -165,6 +167,19 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
       ? currentDownload
       : undefined;
   const installing = busy === 'install' || operation?.kind === 'install';
+  const outdatedLlamaCppVersion = Boolean(
+    state?.installed && !installing && isOutdatedLlamaCppVersion(state.version),
+  );
+  const updateRuntime = () => {
+    const previousVersion = state?.version;
+    void run('install', async () => {
+      await api.llamaCppInstall({ force: true });
+      const latest = await api.llamaCppStatus();
+      if (alive.current && previousVersion && latest.version === previousVersion) {
+        toast.info(t('settings.providers.llamacpp.upToDate', { version: latest.version }));
+      }
+    });
+  };
   return (
     <div
       className="flex flex-col gap-6 border-t px-5 py-5"
@@ -201,6 +216,28 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
           onInstall={() => void run('install', () => api.llamaCppInstall())}
           onCancel={cancel}
         />
+      )}
+      {outdatedLlamaCppVersion && state?.version && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-12">
+          <span style={{ color: 'var(--text-secondary)' }}>
+            {t('settings.providers.llamacpp.updateRecommendedHint', {
+              version: state.version,
+              need: MIN_RECOMMENDED_LLAMACPP_VERSION,
+            })}
+          </span>
+          {state.supported && state.canConfigure !== false && (
+            <Button
+              variant="secondary"
+              size="md"
+              compact
+              type="button"
+              disabled={locked}
+              onClick={updateRuntime}
+            >
+              {t('settings.providers.llamacpp.updateRuntime')}
+            </Button>
+          )}
+        </div>
       )}
       <LlamaCppCandidates
         catalog={catalog}
@@ -290,30 +327,41 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
           {t('settings.providers.llamacpp.restartHint')}
         </p>
       )}
-      {state?.running && state.canManageRuntime === true && (
-        <details className="text-12" style={{ color: 'var(--text-secondary)' }}>
-          <summary className="cursor-pointer">
-            {t('settings.providers.llamacpp.manageRuntime')}
-          </summary>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span>{state.version}</span>
-            <Button
-              variant="secondary"
-              disabled={locked}
-              onClick={() => void run('start', () => api.llamaCppStart())}
-            >
-              {t('settings.providers.llamacpp.restart')}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={locked}
-              onClick={() => void run('stop', () => api.llamaCppStop())}
-            >
-              {t('settings.providers.llamacpp.stop')}
-            </Button>
-          </div>
-        </details>
-      )}
+      {state?.installed &&
+        ((state.running && state.canManageRuntime === true) ||
+          (!state.running && state.canConfigure !== false)) && (
+          <details className="text-12" style={{ color: 'var(--text-secondary)' }}>
+            <summary className="cursor-pointer">
+              {t('settings.providers.llamacpp.manageRuntime')}
+            </summary>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {state.version && <span>{state.version}</span>}
+              {state.supported && state.canConfigure !== false && (
+                <Button variant="secondary" disabled={locked} onClick={updateRuntime}>
+                  {t('settings.providers.llamacpp.updateRuntime')}
+                </Button>
+              )}
+              {state.running && state.canManageRuntime === true && (
+                <>
+                  <Button
+                    variant="secondary"
+                    disabled={locked}
+                    onClick={() => void run('start', () => api.llamaCppStart())}
+                  >
+                    {t('settings.providers.llamacpp.restart')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    disabled={locked}
+                    onClick={() => void run('stop', () => api.llamaCppStop())}
+                  >
+                    {t('settings.providers.llamacpp.stop')}
+                  </Button>
+                </>
+              )}
+            </div>
+          </details>
+        )}
     </div>
   );
 }

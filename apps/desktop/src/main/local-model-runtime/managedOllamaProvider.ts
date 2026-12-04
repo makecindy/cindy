@@ -113,11 +113,17 @@ function localModelDisplayName(name: string, savedName?: string, nameExplicit?: 
 export function toPlainRuntimeModel(
   name: string,
   contextLength?: number,
+  capabilities?: readonly string[],
 ): ProviderRuntimeModelConfig {
+  const caps = new Set((capabilities ?? []).map((value) => value.toLowerCase()));
+  const supportsVision = caps.has('vision');
+  const supportsThinking = caps.has('thinking');
   return {
     id: name,
     name: localModelDisplayName(name),
-    reasoning: false,
+    reasoning: supportsThinking,
+    ...(supportsThinking ? { thinkingToggle: true } : {}),
+    ...(supportsVision ? { supportsImageInput: true } : {}),
     ...(contextLength && contextLength > 0 ? { contextWindow: contextLength } : {}),
   };
 }
@@ -133,6 +139,21 @@ export function toQwenRuntimeModel(
     reasoning: true,
     reasoningEfforts: ['xhigh'],
     reasoningDefaultEffort: 'xhigh',
+    thinkingToggle: true,
+  };
+}
+
+export function toQwen4RuntimeModel(
+  name: string,
+  contextLength?: number,
+): ProviderRuntimeModelConfig {
+  const contextWindow = contextLength && contextLength > 0 ? contextLength : 262_144;
+  return {
+    ...toPlainRuntimeModel(name, contextWindow),
+    supportsImageInput: true,
+    reasoning: true,
+    reasoningEfforts: ['low', 'high', 'xhigh'],
+    reasoningDefaultEffort: 'high',
     thinkingToggle: true,
   };
 }

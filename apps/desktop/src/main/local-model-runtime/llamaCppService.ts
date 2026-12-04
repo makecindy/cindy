@@ -23,6 +23,7 @@ import {
   LLAMACPP_MANAGED_PORT,
   validLlamaCppRepo,
   validLlamaCppFile,
+  validLlamaCppSidecarFile,
   type LlamaCppDownloadInput,
   type LlamaCppModel,
   type LlamaCppSnapshot,
@@ -35,12 +36,14 @@ import {
   resolveHfRepository,
   resolveLlamaCppRelease,
   selectGgufShards,
+  selectModelSidecars,
 } from './llamaCppDownloads.js';
 import { windowsTarBin } from './ollamaInstall.js';
 import {
   createDownloadProgressReporter,
   type DownloadProgressReporter,
 } from '../downloader/index.js';
+import { replaceFile } from '../utils/replaceFile.js';
 import { readModelContextLimits } from '../maker-host/model-context-limit-store.js';
 import { assertManagedLlamaCppProvider } from './managedLlamaCppProvider.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
@@ -130,6 +133,8 @@ export function createLlamaCppService(
           record?.id === dir.name &&
           validLlamaCppRepo(record.repo) &&
           validLlamaCppFile(record.file) &&
+          (record.mmproj === undefined || validLlamaCppSidecarFile(record.mmproj, 'mmproj')) &&
+          (record.mtp === undefined || validLlamaCppSidecarFile(record.mtp, 'mtp')) &&
           Number.isSafeInteger(record.size) &&
           record.size > 0 &&
           managedModelId(record.repo, record.file) === dir.name
@@ -302,13 +307,18 @@ export function createLlamaCppService(
       } else previous.kill('SIGTERM');
     });
   }
-  async function install(): Promise<void> {
+  async function install(opts?: { force?: boolean }): Promise<void> {
     return exclusive('install', async (signal) => {
-      if (await installed()) return;
+      const existing = await installed();
+      if (existing && !opts?.force) return;
       const asset = await resolveLlamaCppRelease(signal);
+      if (existing && existing.version === asset.version) return;
       await mkdir(root, { recursive: true });
       const staging = await mkdtemp(path.join(root, 'install-'));
       let unpublished: string | undefined;
+      const previousDir = existing
+        ? path.join(root, path.relative(root, existing.binary).split(path.sep)[0] ?? '')
+        : undefined;
       try {
         const archive = path.join(staging, asset.name);
         operation!.total = asset.size;
@@ -348,13 +358,28 @@ export function createLlamaCppService(
             binary: path.relative(root, path.join(destination, relative)),
           }),
         );
-        // installed() already rejected this manifest under the configuration
-        // lock. Discard only that unusable pointer before publishing, so Windows
-        // never has to rename over an existing file. A failed repair stays
-        // uninstalled; there is no healthy installation to back up or restore.
-        await rm(manifest, { force: true });
-        await rename(path.join(staging, 'current.json'), manifest);
+        signal.throwIfAborted();
+        if (existing && child) await stopAndWait();
+        signal.throwIfAborted();
+        if (existing) {
+          // Atomically swap current.json without deleting a healthy manifest first.
+          await replaceFile(path.join(staging, 'current.json'), manifest);
+        } else {
+          // installed() already rejected this manifest under the configuration
+          // lock. Discard only that unusable pointer before publishing, so Windows
+          // never has to rename over an existing file.
+          await rm(manifest, { force: true });
+          await rename(path.join(staging, 'current.json'), manifest);
+        }
         unpublished = undefined;
+        if (
+          previousDir &&
+          previousDir !== root &&
+          previousDir !== destination &&
+          previousDir.startsWith(`${root}${path.sep}`)
+        ) {
+          await rm(previousDir, { recursive: true, force: true }).catch(() => {});
+        }
       } finally {
         try {
           if (unpublished) await rm(unpublished, { recursive: true, force: true });
@@ -369,20 +394,26 @@ export function createLlamaCppService(
       operation!.model = input;
       const repository = await resolveHfRepository(input.repo, signal);
       const shards = selectGgufShards(repository.files, input.file);
+      const sidecars = selectModelSidecars(input.repo, shards[0]!.name, repository.sidecars ?? []);
+      const filesToDownload = [
+        ...shards,
+        ...(sidecars.mmproj ? [sidecars.mmproj] : []),
+        ...(sidecars.mtp ? [sidecars.mtp] : []),
+      ];
       const id = managedModelId(input.repo, shards[0]!.name);
       if ((await models()).some((m) => m.id === id)) return;
       await mkdir(root, { recursive: true });
       await mkdir(modelsRoot, { recursive: true });
       const staging = await mkdtemp(path.join(root, 'model-download-'));
       try {
-        const total = shards.reduce((sum, f) => sum + f.size, 0);
+        const total = filesToDownload.reduce((sum, f) => sum + f.size, 0);
         const disk = await statfs(root);
         if (disk.bavail * disk.bsize < total + 512 * 1024 * 1024) throw new Error('DISK_SPACE');
         operation!.total = total;
         const reporter = progress!;
-        reporter.reset('downloading', total);
+        reporter.reset(operation!.paused ? 'paused' : 'downloading', total);
         let completed = 0;
-        for (const shard of shards) {
+        for (const shard of filesToDownload) {
           for (;;) {
             if (operation!.paused && !signal.aborted)
               await new Promise<void>((resolve) => {
@@ -390,6 +421,7 @@ export function createLlamaCppService(
               });
             wakeDownload = undefined;
             signal.throwIfAborted();
+            if (!operation!.paused) reporter.setPhase('downloading');
             const attempt = new AbortController();
             transfer = attempt;
             try {
@@ -428,7 +460,14 @@ export function createLlamaCppService(
           completed += shard.size;
         }
         signal.throwIfAborted();
-        const model: LlamaCppModel = { id, repo: input.repo, file: shards[0]!.name, size: total };
+        const model: LlamaCppModel = {
+          id,
+          repo: input.repo,
+          file: shards[0]!.name,
+          size: total,
+          ...(sidecars.mmproj ? { mmproj: sidecars.mmproj.name } : {}),
+          ...(sidecars.mtp ? { mtp: sidecars.mtp.name } : {}),
+        };
         await writeFile(path.join(staging, 'model.json'), JSON.stringify(model));
         try {
           await rename(staging, path.join(modelsRoot, id));
@@ -456,7 +495,7 @@ export function createLlamaCppService(
       'version = 1',
       '[*]',
       `ctx-size = ${LLAMACPP_DEFAULT_CONTEXT}`,
-      ...installedModels.flatMap((model) => llamaCppModelPreset(model, limits)),
+      ...installedModels.flatMap((model) => llamaCppModelPreset(model, limits, modelsRoot)),
       '',
     ].join('\n');
   }

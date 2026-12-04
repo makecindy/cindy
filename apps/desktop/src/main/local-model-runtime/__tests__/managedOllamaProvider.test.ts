@@ -23,6 +23,7 @@ import {
   upsertManagedOllamaModel,
   upsertManagedOllamaModels,
   toPlainRuntimeModel,
+  toQwen4RuntimeModel,
 } from '../managedOllamaProvider.js';
 
 function providerWith(id: string) {
@@ -244,5 +245,40 @@ describe('local model display names', () => {
     ['custom-model:8b', 'custom-model:8b'],
   ])('formats %s without changing its execution ID', (id, name) => {
     expect(toPlainRuntimeModel(id)).toMatchObject({ id, name });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：toQwen4RuntimeModel 与 toPlainRuntimeModel 决定 Ollama 导入模型在三引擎里的视觉输入与思考开关能力。
+  // - Bug／规则依据：此前非 Qwen3.8 27B 的 Ollama 模型一律硬编码 reasoning: false 且丢失 vision，导致 Qwen4/Gemma4/Flash-Next 无法使用原生能力。
+  // - 现有覆盖缺口：原测试只检查名称格式化，未覆盖 capabilities 透传与 Qwen4 档位配置。
+  // - 最小失败输入：传入 ['completion', 'vision', 'thinking'] 与 qwen4:35b-a3b-nvfp4。
+  // - tier：unit（纯函数）。
+  it('maps Qwen4 curated defaults and Ollama /api/show vision + thinking capabilities', () => {
+    expect(toQwen4RuntimeModel('qwen4:35b-a3b-nvfp4', 1_048_576)).toMatchObject({
+      id: 'qwen4:35b-a3b-nvfp4',
+      name: 'Qwen4 35B A3B',
+      contextWindow: 1_048_576,
+      supportsImageInput: true,
+      reasoning: true,
+      reasoningEfforts: ['low', 'high', 'xhigh'],
+      reasoningDefaultEffort: 'high',
+      thinkingToggle: true,
+    });
+    expect(
+      toPlainRuntimeModel('gemma4:12b-mlx', 131_072, ['completion', 'vision', 'thinking']),
+    ).toMatchObject({
+      id: 'gemma4:12b-mlx',
+      name: 'Gemma 4 12B',
+      contextWindow: 131_072,
+      supportsImageInput: true,
+      reasoning: true,
+      thinkingToggle: true,
+    });
+    expect(toPlainRuntimeModel('plain:7b', 32_768, ['completion'])).toEqual({
+      id: 'plain:7b',
+      name: 'plain:7b',
+      reasoning: false,
+      contextWindow: 32_768,
+    });
   });
 });

@@ -1,5 +1,14 @@
 [
   {
+    "en": "Native multimodal MoE with 1M context (35B total, 3B active); top independent benchmark pick below 192 GB. Local speed and peak memory still need testing.",
+    "es": "MoE multimodal nativo con contexto de 1M (35B totales, 3B activos); opción principal según pruebas independientes por debajo de 192 GB. Falta probar la velocidad local y el pico de memoria.",
+    "fr": "MoE multimodal natif avec contexte de 1M (35B au total, 3B actifs) ; premier choix d’après des évaluations indépendantes sous 192 Go. La vitesse locale et le pic de mémoire restent à tester.",
+    "de": "Natives multimodales MoE mit 1M Kontext (35B gesamt, 3B aktiv); beste Empfehlung nach unabhängigen Benchmarks unter 192 GB. Lokale Geschwindigkeit und maximaler Speicherbedarf müssen noch getestet werden.",
+    "pt-PT": "MoE multimodal nativo com contexto de 1M (35B no total, 3B ativos); principal recomendação em testes independentes abaixo de 192 GB. A velocidade local e o pico de memória ainda precisam de testes.",
+    "pt-BR": "MoE multimodal nativo com contexto de 1M (35B no total, 3B ativos); principal recomendação em testes independentes abaixo de 192 GB. A velocidade local e o pico de memória ainda precisam de testes.",
+    "id": "MoE multimodal native dengan konteks 1M (total 35B, aktif 3B); pilihan utama berdasarkan benchmark independen di bawah 192 GB. Kecepatan lokal dan puncak memori masih perlu diuji."
+  },
+  {
     "en": "Capability pick based on independent benchmarks; local quantization can affect results.",
     "es": "Recomendado por su capacidad según pruebas independientes; la cuantización local puede afectar a los resultados.",
     "fr": "Choix axé sur les capacités d’après des évaluations indépendantes ; la quantification locale peut modifier les résultats.",

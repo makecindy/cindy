@@ -9,7 +9,13 @@ import {
 } from '../downloader/index.js';
 import { createLogger } from '../logger.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
-import { validLlamaCppFile, validLlamaCppRepo, type LlamaCppFile } from '../../shared/llamaCpp.js';
+import {
+  llamaCppModelProfile,
+  validLlamaCppFile,
+  validLlamaCppRepo,
+  validLlamaCppSidecarFile,
+  type LlamaCppFile,
+} from '../../shared/llamaCpp.js';
 
 const RELEASES = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
 const GITHUB_HOSTS = new Set([
@@ -195,12 +201,13 @@ export async function downloadLlamaCppAsset(
   }
 }
 
-interface HfFile extends LlamaCppFile {
+export interface HfFile extends LlamaCppFile {
   sha256: string;
 }
 export interface HfRepository {
   revision: string;
   files: HfFile[];
+  sidecars?: HfFile[];
 }
 export async function resolveHfRepository(
   repo: string,
@@ -238,17 +245,62 @@ export async function resolveHfRepository(
   };
   if (!/^[a-f0-9]{40}$/.test(data.sha ?? '') || !Array.isArray(data.siblings))
     throw new Error('MODEL_NOT_FOUND');
-  const files = data.siblings
-    .filter(
-      (f) =>
-        validLlamaCppFile(f.rfilename) &&
-        f.lfs &&
-        /^[a-f0-9]{64}$/.test(f.lfs.sha256) &&
-        Number.isSafeInteger(f.lfs.size) &&
-        f.lfs.size > 0,
+  const toHfFile = (f: { rfilename: string; lfs?: { size: number; sha256: string } }) =>
+    f.lfs &&
+    /^[a-f0-9]{64}$/.test(f.lfs.sha256) &&
+    Number.isSafeInteger(f.lfs.size) &&
+    f.lfs.size > 0
+      ? { name: f.rfilename, size: f.lfs.size, sha256: f.lfs.sha256 }
+      : null;
+  const files = data.siblings.flatMap((f) => {
+    if (!validLlamaCppFile(f.rfilename)) return [];
+    const parsed = toHfFile(f);
+    return parsed ? [parsed] : [];
+  });
+  const sidecars = data.siblings.flatMap((f) => {
+    if (
+      !validLlamaCppSidecarFile(f.rfilename, 'mmproj') &&
+      !validLlamaCppSidecarFile(f.rfilename, 'mtp')
     )
-    .map((f) => ({ name: f.rfilename, size: f.lfs!.size, sha256: f.lfs!.sha256 }));
-  return { revision: data.sha!, files };
+      return [];
+    const parsed = toHfFile(f);
+    return parsed ? [parsed] : [];
+  });
+  return { revision: data.sha!, files, ...(sidecars.length > 0 ? { sidecars } : {}) };
+}
+
+/** Pick verified companion vision projector (mmproj) and MTP drafter for curated repos. */
+export function selectModelSidecars(
+  repo: string,
+  modelFile: string,
+  sidecars: readonly HfFile[],
+): { mmproj?: HfFile; mtp?: HfFile } {
+  const auto = llamaCppModelProfile({ repo })?.autoSidecars;
+  if (!auto || sidecars.length === 0) return {};
+  let mmproj: HfFile | undefined;
+  if (auto.mmproj) {
+    const candidates = sidecars.filter((f) => validLlamaCppSidecarFile(f.name, 'mmproj'));
+    mmproj =
+      candidates.find((f) => /bf16/i.test(f.name)) ??
+      candidates.find((f) => /f16/i.test(f.name)) ??
+      candidates.find((f) => /q8_0/i.test(f.name)) ??
+      candidates[0];
+  }
+  let mtp: HfFile | undefined;
+  if (auto.mtp) {
+    const candidates = sidecars.filter((f) => validLlamaCppSidecarFile(f.name, 'mtp'));
+    const upper = modelFile.toUpperCase();
+    const preferredPattern = upper.includes('BF16')
+      ? /bf16/i
+      : upper.includes('Q8') || upper.includes('Q6')
+        ? /q8_0/i
+        : /q4_k_m/i;
+    mtp =
+      candidates.find((f) => preferredPattern.test(f.name)) ??
+      candidates.find((f) => /q4_k_m/i.test(f.name)) ??
+      candidates[0];
+  }
+  return { ...(mmproj ? { mmproj } : {}), ...(mtp ? { mtp } : {}) };
 }
 
 export function selectGgufShards(files: HfFile[], name: string): HfFile[] {
