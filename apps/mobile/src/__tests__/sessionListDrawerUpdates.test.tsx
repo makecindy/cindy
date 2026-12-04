@@ -176,6 +176,7 @@ vi.mock("react-native-reanimated", async () => {
     cancelAnimation: native.cancel,
     runOnJS: (fn: unknown) => fn,
     withRepeat: (value: number) => value,
+    withSpring: (value: number, config: { duration?: number; velocity?: number; overshootClamping?: boolean; stiffness?: number }, done?: (finished: boolean) => void) => { native.timings.push({ to: value, config: { duration: config?.duration ?? 0, ...(config as Record<string, unknown>) }, done }); return value; },
     withTiming: (value: number, config: { duration: number }, done?: (finished: boolean) => void) => { native.timings.push({ to: value, config, done }); return value; },
   };
 });
@@ -635,7 +636,8 @@ describe('shared Home drawer host', () => {
     await act(async () => root.render(<Probe open />));
     expect(native.timings).toHaveLength(count);
     expect(motion!.progress.value).toBe(phase === 'running' ? 0.85 : 1);
-    expect(native.timings[0]!.config.duration).toBeCloseTo(motionDuration.enter * 0.2);
+    expect((native.timings[0]!.config as { velocity?: number }).velocity).toBeCloseTo(1200 / 320);
+    expect((native.timings[0]!.config as { overshootClamping?: boolean }).overshootClamping).toBe(true);
   });
   it.each([false, true, null])('uses the release position and respects reduced motion (%s)', async (preference) => {
     native.reduceMotion = preference as boolean;
@@ -656,7 +658,10 @@ describe('shared Home drawer host', () => {
     expect(onCancel).not.toHaveBeenCalled();
     expect(motion!.progress.value).toBe(1);
     expect(native.timings).toHaveLength(preference === false ? 1 : 0);
-    if (preference === false) expect(native.timings[0]!.config.duration).toBeCloseTo(50);
+    if (preference === false) {
+      expect((native.timings[0]!.config as { velocity?: number }).velocity).toBe(0);
+      expect((native.timings[0]!.config as { overshootClamping?: boolean }).overshootClamping).toBe(true);
+    }
   });
   it('takes over an unfinished rebound on horizontal activation and still closes a full left swipe', async () => {
     native.reduceMotion = false;

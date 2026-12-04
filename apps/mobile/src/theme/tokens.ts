@@ -1090,6 +1090,18 @@ export const listDisclosureMotion = {
   duration: 225,
 } as const;
 
+/**
+ * 移动端抽屉与直接操纵手势的临界阻尼物理弹簧（零过冲，符合 DESIGN.md §14.4）。
+ * 用于承接手势松手时的真实初速度（velocity handoff），消除固定时长 timing 导致的
+ * 速度断层感，同时保持克制无回弹。
+ */
+export const mobileDrawerSpring = {
+  mass: 1,
+  stiffness: 320,
+  damping: 36,
+  overshootClamping: true,
+} as const;
+
 /** Shared size for floating iOS navigation/menu controls (points). */
 export const navigationChrome = {
   target: 44,
