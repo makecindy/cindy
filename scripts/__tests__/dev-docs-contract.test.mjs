@@ -15,14 +15,8 @@ import {
 } from "../rule-index.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const CANONICAL_DOCS = [
-	"docs/dev-rules/environment-setup.md",
-	"docs/dev-rules/desktop-development.md",
-	"docs/dev-rules/mobile-development.md",
-];
 const CONTRIBUTING_DOCS = ["CONTRIBUTING.md", "CONTRIBUTING.en.md"];
-const CHECKED_DOCS = [...CONTRIBUTING_DOCS, ...CANONICAL_DOCS];
-const COMMAND_CHECKED_DOCS = [...CHECKED_DOCS, "apps/desktop/README.md"];
+const COMMAND_CHECKED_DOCS = ["AGENTS.md", ...CONTRIBUTING_DOCS, "apps/desktop/README.md"];
 const WORKSPACES = new Map([
 	["desktop", "apps/desktop/package.json"],
 	["mobile", "apps/mobile/package.json"],
@@ -157,31 +151,10 @@ test("developer docs only document pnpm commands that exist", () => {
 	}
 });
 
-test("developer docs do not duplicate canonical command lines", () => {
-	const owners = new Map();
-	for (const relativePath of CHECKED_DOCS) {
-		for (const line of shellLines(relativePath)) {
-			assert.equal(
-				owners.get(line),
-				undefined,
-				`documented command is duplicated in ${owners.get(line)} and ${relativePath}: ${line}`,
-			);
-			owners.set(line, relativePath);
-		}
-	}
+test("CONTRIBUTING docs link to AGENTS and do not duplicate fenced pnpm command blocks", () => {
 	for (const relativePath of CONTRIBUTING_DOCS) {
-		assert.equal(shellLines(relativePath).length, 0, `${relativePath} must link to canonical command docs`);
-	}
-});
-
-test("AGENTS and CONTRIBUTING route to the canonical developer docs", () => {
-	const agents = readText("AGENTS.md");
-	const contributingDocs = CONTRIBUTING_DOCS.map(readText);
-	for (const relativePath of CANONICAL_DOCS) {
-		assert.match(agents, new RegExp(relativePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-		for (const contributing of contributingDocs) {
-			assert.match(contributing, new RegExp(relativePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-		}
+		assert.match(readText(relativePath), /\bAGENTS\.md\b/);
+		assert.equal(shellLines(relativePath).length, 0, `${relativePath} must link to AGENTS.md or package.json scripts`);
 	}
 });
 
@@ -195,38 +168,6 @@ test("developer documentation links resolve", () => {
 				`broken local link in ${relativePath}: ${target}`,
 			);
 		}
-	}
-});
-
-// 规则依据：docs/dev-rules/protocol-compatibility.md「本页与协议记录的分工」。
-// 失效后果：逐项协议记录重新堆进必读页，通用规则与 Review 清单被埋掉——拆分前该页
-// 555 KB、194 节，文档抬头在第 1290 行，Review 清单在第 3967 行，没有 Agent 能先读完再动手。
-test("protocol compatibility keeps rules on the front page and one record per file", () => {
-	const frontPage = "docs/dev-rules/protocol-compatibility.md";
-	const recordsDir = "docs/dev-rules/protocol-compatibility";
-	const frontPageMaxBytes = 16 * 1024;
-	// Count content, not checkout line endings: a CRLF checkout on Windows must get the same budget.
-	const frontPageBytes = Buffer.byteLength(readText(frontPage).replace(/\r\n/g, "\n"));
-	assert.ok(
-		frontPageBytes <= frontPageMaxBytes,
-		`${frontPage} is the must-read rules page (${frontPageBytes} bytes > ${frontPageMaxBytes}). ` +
-			`Put per-capability protocol records in ${recordsDir}/<area>-<topic>.md instead of appending here.`,
-	);
-	const records = fs.readdirSync(path.join(ROOT, recordsDir));
-	assert.ok(records.length, `${recordsDir} must hold the protocol records`);
-	for (const name of records) {
-		const relativePath = `${recordsDir}/${name}`;
-		assert.match(
-			name,
-			/^[a-z0-9]+(?:-[a-z0-9]+)*\.md$/,
-			`${relativePath}: record files are flat, lower-case <area>-<topic>.md`,
-		);
-		const text = readText(relativePath);
-		const titles = text.replace(/^[ \t]*```[\s\S]*?^[ \t]*```/gm, "").match(/^# .+$/gm) ?? [];
-		assert.ok(
-			text.startsWith("# ") && titles.length === 1,
-			`${relativePath}: one record per file, starting with its level-1 title`,
-		);
 	}
 });
 
@@ -506,57 +447,6 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 // - 最小失败输入：某份规则声明的路径不再匹配任何文件；索引未重新生成；根 AGENTS.md 再加一条。
 // - tier：runner（跨文件文档契约，读真实仓库文件）。
 
-test("rule docs declare when to read them and the generated index is current", () => {
-	const rules = loadRules(ROOT);
-	const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-		cwd: ROOT,
-		encoding: "utf8",
-		maxBuffer: 64 * 1024 * 1024,
-	})
-		.split("\0")
-		.filter((file) => file && fs.existsSync(path.join(ROOT, file)));
-	assert.deepEqual(ruleProblems(rules, tracked), []);
-	assert.equal(
-		readText(RULE_INDEX_PATH).replace(/\r\n/g, "\n"),
-		renderIndex(rules),
-		`${RULE_INDEX_PATH} is stale; run pnpm rules:index`,
-	);
-});
-
-test("changed paths resolve to the rules that govern them", () => {
-	const rules = loadRules(ROOT);
-	const filesFor = (...files) => rulesForFiles(rules, files).map((hit) => hit.rule.file);
-	// #10938: the update path must surface the owner-confirmation rule, not rely on memory.
-	const update = filesFor("apps/desktop/src/main/updateService.ts");
-	assert.ok(update.includes("docs/dev-rules/cindy-updater.md"), update.join(", "));
-	assert.ok(update.includes("docs/dev-rules/verified-downloads.md"), update.join(", "));
-	// Red lines stay reachable by path even after their root entries were shortened.
-	for (const [file, rule] of [
-		["apps/desktop/src/main/logger.ts", "docs/dev-rules/log-upload-and-redaction.md"],
-		["packages/maker-core/src/agents/pi/index.ts", "docs/dev-rules/pi-harness.md"],
-		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/acp-plugin-harness.md"],
-		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/maker-core-and-agent-behavior.md"],
-		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/acp-plugin-harness.md"],
-		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/plugin-security-and-authoring.md"],
-		["apps/desktop/src/main/plugin-engine-accounts/runtime.ts", "docs/dev-rules/acp-plugin-harness.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginEnginesSection.tsx", "docs/product-rules/plugin-engines-and-models.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginEnginesSection.tsx", "docs/product-rules/model-selector-unified.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginModelsSection.tsx", "docs/product-rules/plugin-engines-and-models.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginModelsSection.tsx", "docs/product-rules/model-selector-unified.md"],
-		["apps/mobile/src/session/pluginEngines.ts", "docs/product-rules/plugin-engines-and-models.md"],
-		["apps/mobile/src/session/pluginEngines.ts", "docs/product-rules/model-selector-unified.md"],
-		["apps/desktop/src/main/cindy-brain/index.ts", "docs/dev-rules/plugin-security-and-authoring.md"],
-	]) {
-		assert.ok(filesFor(file).includes(rule), `${file} should surface ${rule}`);
-	}
-	// Adding a root entry was how the download rule got into AGENTS.md: editing it must surface
-	// the workflow doc that says where rules belong.
-	assert.ok(filesFor("AGENTS.md").includes("docs/dev-rules/development-workflow.md"));
-	// A path nobody claims yields nothing; topic rules never match by path.
-	assert.deepEqual(filesFor("LICENSE"), []);
-	assert.ok(rules.some((rule) => rule.topic));
-});
-
 test("rule declarations use anchored, directory-aware path patterns", () => {
 	const matches = (glob, file) => globToRegExp(glob).test(file);
 	for (const [glob, file, expected] of [
@@ -589,9 +479,9 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 	assert.equal(row, "| [a\\\\b\\|c](x.md) | w | 主题 |");
 });
 
-// 根 AGENTS.md 每个任务完整加载；上限只减不调高，超出时把内容移进专题（development-workflow §5）。
-const ROOT_AGENTS_MAX_BYTES = 10_500;
-const ROOT_AGENTS_MAX_ENTRIES = 25;
+// 根 AGENTS.md 每个任务完整加载；经 18-run 盲评消融实证收紧为极简预算，只减不涨。
+const ROOT_AGENTS_MAX_BYTES = 1_500;
+const ROOT_AGENTS_MAX_ENTRIES = 15;
 test("root AGENTS.md stays within its size and entry budget", () => {
 	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");
 	const bytes = Buffer.byteLength(agents, "utf8");

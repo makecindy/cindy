@@ -54,6 +54,8 @@ export const STRICT_RULES = [
   'noIpcErrorCodeCast',
   'noManualIpcErrorRegex',
   'noSvgDirectAnimation',
+  'noOptionalChainingOnSecurityHooks',
+  'noUnsafeInodeIsInteger',
 ];
 
 export const RATCHET_RULES = [
@@ -62,6 +64,8 @@ export const RATCHET_RULES = [
   'prodNonBigintInode',
   'noNewSendSync',
   'noMainSyncSqliteOutsideLocalDb',
+  'noUnsafeInodeNumberCast',
+  'requireMotionReduceOnLoopAnim',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -97,8 +101,32 @@ const SVG_ICON_TAGS = new Set([
   'RotateCcw',
   'Sparkles',
 ]);
-const COMPOSITOR_ANIM_CLASS_RE = /\banimate-(?:spin|pulse|bounce|ping)\b/;
+const COMPOSITOR_ANIM_CLASS_RE = /\banimate-(?:spinner|spin|pulse|bounce|ping)\b/;
+const MOTION_REDUCE_GUARD_RE = /\bmotion-(?:reduce|safe):/;
+const SECURITY_HOOK_METHOD_NAMES = new Set([
+  'setWindowOpenHandler',
+  'setPermissionRequestHandler',
+  'onHeadersReceived',
+]);
+const SECURITY_NAV_EVENTS = new Set(['will-navigate', 'will-redirect']);
 const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSync', 'fstatSync']);
+
+function hasOptionalChainInExpression(ts, expr) {
+  let cur = expr;
+  while (cur) {
+    if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur) || ts.isCallExpression(cur)) {
+      if (cur.questionDotToken) return true;
+      cur = cur.expression;
+      continue;
+    }
+    if (ts.isParenthesizedExpression(cur)) {
+      cur = cur.expression;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
 
 function toPosix(p) {
   return p.replace(/\\/g, '/');
@@ -428,6 +456,60 @@ export function scanFileSource(relPath, code) {
       if (statName && !hasBigintTrueOption(ts, node)) {
         nonBigintStatLines.push(lineOf(sf, node));
       }
+
+      // Optional chaining on Electron security hooks (post-ablation guard: silently skips security hooks)
+      if (inDesktopMain && ts.isPropertyAccessExpression(node.expression)) {
+        const methodName = node.expression.name.text;
+        const isDirectSecHook = SECURITY_HOOK_METHOD_NAMES.has(methodName);
+        const firstArg = node.arguments[0];
+        const isNavSecHook =
+          (methodName === 'on' || methodName === 'once') &&
+          firstArg &&
+          ts.isStringLiteral(firstArg) &&
+          SECURITY_NAV_EVENTS.has(firstArg.text);
+        if ((isDirectSecHook || isNavSecHook) && (Boolean(node.questionDotToken) || hasOptionalChainInExpression(ts, node.expression))) {
+          add(
+            'noOptionalChainingOnSecurityHooks',
+            lineOf(sf, node),
+            `do not use optional chaining (?.) when registering Electron security hook ${isNavSecHook ? `${methodName}('${firstArg.text}')` : methodName}`,
+          );
+        }
+      }
+
+      // Unsafe Number(x.ino) narrowing (post-ablation guard: 64-bit NTFS/APFS inodes exceed MAX_SAFE_INTEGER)
+      if (
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'Number' &&
+        node.arguments.length === 1 &&
+        ts.isPropertyAccessExpression(node.arguments[0]) &&
+        node.arguments[0].name.text === 'ino'
+      ) {
+        add(
+          'noUnsafeInodeNumberCast',
+          lineOf(sf, node),
+          'do not narrow 64-bit .ino via Number(...); preserve bigint or format with .toString()',
+        );
+      }
+
+      // Number.isInteger(ino) instead of Number.isSafeInteger(ino) (post-ablation guard)
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'Number' &&
+        node.expression.name.text === 'isInteger' &&
+        node.arguments.length === 1
+      ) {
+        const arg0 = node.arguments[0];
+        const isInoIdent = ts.isIdentifier(arg0) && /(?:^|_)ino(?:de)?$/i.test(arg0.text);
+        const isInoProp = ts.isPropertyAccessExpression(arg0) && arg0.name.text === 'ino';
+        if (isInoIdent || isInoProp) {
+          add(
+            'noUnsafeInodeIsInteger',
+            lineOf(sf, node),
+            'use Number.isSafeInteger() instead of Number.isInteger() when validating numeric inodes',
+          );
+        }
+      }
     }
 
     // 3. new BrowserWindow(...)
@@ -444,15 +526,22 @@ export function scanFileSource(relPath, code) {
       add('noIpcErrorCodeCast', lineOf(sf, node), 'extend IpcErrorCode union instead of casting `as IpcErrorCode`');
     }
 
-    // 5. SVG / Lucide icon direct animation class
+    // 5. SVG / Lucide icon direct animation class & reduced-motion guard on loop animations
     if (inDesktopRenderer && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
       const tagName = node.tagName.getText(sf);
-      if (SVG_ICON_TAGS.has(tagName)) {
-        for (const attr of node.attributes.properties) {
-          if (ts.isJsxAttribute(attr) && attr.name.getText(sf) === 'className' && attr.initializer) {
-            const text = attr.initializer.getText(sf);
-            if (COMPOSITOR_ANIM_CLASS_RE.test(text)) {
+      for (const attr of node.attributes.properties) {
+        if (ts.isJsxAttribute(attr) && attr.name.getText(sf) === 'className' && attr.initializer) {
+          const text = attr.initializer.getText(sf);
+          if (COMPOSITOR_ANIM_CLASS_RE.test(text)) {
+            if (SVG_ICON_TAGS.has(tagName)) {
               add('noSvgDirectAnimation', lineOf(sf, attr), `do not animate SVG/icon <${tagName}> directly; wrap in an HTML <span>`);
+            }
+            if (!MOTION_REDUCE_GUARD_RE.test(text)) {
+              add(
+                'requireMotionReduceOnLoopAnim',
+                lineOf(sf, attr),
+                `infinite animation class on <${tagName}> must include motion-reduce:animate-none or motion-safe: (or reuse <Spinner />)`,
+              );
             }
           }
         }
@@ -499,7 +588,7 @@ function walkSourceFiles(rootDir) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

@@ -198,6 +198,28 @@
       "apps/desktop/src/main/session-import/titleRepair.ts": 4,
       "apps/desktop/src/main/skillhub/usageIndexer.ts": 3,
       "apps/desktop/src/main/skillhub/usageStore.ts": 12
+    },
+    "noUnsafeInodeNumberCast": {
+      "apps/desktop/src/main/device-link/crossProcessLock.ts": 1,
+      "apps/desktop/src/main/maker-host/auth-adapters.ts": 2,
+      "apps/desktop/src/main/worktree/resourceSafety.ts": 1,
+      "apps/host/src/agent/codex-invalidation.ts": 1
+    },
+    "requireMotionReduceOnLoopAnim": {
+      "apps/desktop/src/renderer/components/new-chat/AtMentionPanel.tsx": 1,
+      "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx": 1,
+      "apps/desktop/src/renderer/components/settings/ProviderRow.tsx": 1,
+      "apps/desktop/src/renderer/components/settings/SessionImportSection.tsx": 1,
+      "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx": 1,
+      "apps/desktop/src/renderer/features/cc-agent/RemoteSessionBanner.tsx": 1,
+      "apps/desktop/src/renderer/features/cc-agent/sidebar/MachineSwitcherMenu.tsx": 1,
+      "apps/desktop/src/renderer/features/cc-agent/workdir-browse/FileBodyView.tsx": 1,
+      "apps/desktop/src/renderer/features/issue-tracker/IssueTrackerFeatureLayout.tsx": 1,
+      "apps/desktop/src/renderer/features/plugin/GhostLibrarySection.tsx": 1,
+      "apps/desktop/src/renderer/features/scheduler/components/RunHistoryCard.tsx": 1,
+      "apps/desktop/src/renderer/features/scheduler/components/ScheduleFormDialog.tsx": 1,
+      "apps/desktop/src/renderer/features/scheduler/components/ScheduleStatusChip.tsx": 1,
+      "apps/desktop/src/renderer/features/skillhub/SkillhubHomeView.tsx": 5
     }
   }
 }

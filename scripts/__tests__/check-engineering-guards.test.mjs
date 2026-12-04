@@ -143,9 +143,54 @@ test('noSvgDirectAnimation blocks animate-spin on Loader2/svg and allows HTML wr
 
   const good = scanFileSource(
     'apps/desktop/src/renderer/Spin.tsx',
-    `export const C = () => <span className="inline-flex animate-spin"><Loader2 size={14} /></span>;`,
+    `export const C = () => <span className="inline-flex animate-spin motion-reduce:animate-none"><Loader2 size={14} /></span>;`,
   );
   assert.equal(good.filter((h) => h.rule === 'noSvgDirectAnimation').length, 0);
+  assert.equal(good.filter((h) => h.rule === 'requireMotionReduceOnLoopAnim').length, 0);
+});
+
+test('noOptionalChainingOnSecurityHooks blocks ?. on Electron webContents/session security hooks', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/win.ts',
+    `win.webContents?.setWindowOpenHandler(() => ({ action: 'deny' }));\nwin.webContents?.on('will-navigate', (e) => e.preventDefault());\nwin.webContents.on?.('will-redirect', (e) => e.preventDefault());`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noOptionalChainingOnSecurityHooks').length, 3);
+
+  const ok = scanFileSource(
+    'apps/desktop/src/main/win.ts',
+    `win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));\nwin.webContents.on('will-navigate', (e) => e.preventDefault());\nwin.webContents?.on('did-finish-load', () => {});`,
+  );
+  assert.equal(ok.filter((h) => h.rule === 'noOptionalChainingOnSecurityHooks').length, 0);
+});
+
+test('noUnsafeInodeIsInteger and noUnsafeInodeNumberCast protect 64-bit inode precision', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/fsUtil.ts',
+    `export function f(st: { ino: bigint }, ino: number) { if (Number.isInteger(ino)) return Number(st.ino); return Number.isInteger(st.ino); }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noUnsafeInodeIsInteger').length, 2);
+  assert.equal(bad.filter((h) => h.rule === 'noUnsafeInodeNumberCast').length, 1);
+
+  const ok = scanFileSource(
+    'apps/desktop/src/main/fsUtil.ts',
+    `export function f(st: { ino: bigint }, ino: number) { if (Number.isSafeInteger(ino)) return st.ino.toString(); return ''; }`,
+  );
+  assert.equal(ok.filter((h) => h.rule === 'noUnsafeInodeIsInteger').length, 0);
+  assert.equal(ok.filter((h) => h.rule === 'noUnsafeInodeNumberCast').length, 0);
+});
+
+test('requireMotionReduceOnLoopAnim requires motion-reduce or motion-safe on infinite animations', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/renderer/Badge.tsx',
+    `export const B = () => <span className="inline-flex animate-spinner"><span className="animate-pulse" /></span>;`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'requireMotionReduceOnLoopAnim').length, 2);
+
+  const ok = scanFileSource(
+    'apps/desktop/src/renderer/Badge.tsx',
+    `export const B = () => <><span className="inline-flex animate-spinner motion-reduce:animate-none" /><span className="motion-safe:animate-pulse" /></>;`,
+  );
+  assert.equal(ok.filter((h) => h.rule === 'requireMotionReduceOnLoopAnim').length, 0);
 });
 
 test('ratcheted rules flag dynamic import, bare console.log, non-bigint inode, sendSync, and sync SQLite', () => {
