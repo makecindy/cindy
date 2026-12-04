@@ -534,7 +534,7 @@ import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
-import { resumeDeletedPiSubagentCleanup, setWorktreePathInDb } from './localDb/ipc/sessions';
+import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
 import {
   didMigrateLegacyDataForUser,
   registerLegacyMigrationIpc,
@@ -794,6 +794,7 @@ import {
   waitForSharedTaskRelay,
   releaseDeviceLinkOwnershipBeforeLogout,
   handleDeviceLinkSystemResume,
+  onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
@@ -1008,6 +1009,16 @@ import {
   suspendUsageLimitWaits,
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
+  restoreNetworkRecoveryWaits,
+  suspendNetworkRecoveryWaits,
+  flushNetworkRecoveryWaits,
+  reconcileScheduledNetworkRecoveryWaits,
+  snapshotPendingAutoResumesForQuit,
+  notifyNetworkRecoveryConnectivityChange,
+  notifyNetworkRecoveryRemoteDeviceOnline,
+  runStartupInterruptedAutoResumeForActiveOwner,
+  cancelStartupInterruptedAutoResume,
+  getStartupInterruptedAutoResumeSummary,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
   collectAgentInputQueueScanTexts,
@@ -1479,6 +1490,7 @@ import { attachProjectAutomationEventListeners, registerProjectAutomationIpc } f
 import {
   startGoalController,
   getGoalController,
+  notifyGoalConnectivityRecovered,
   resetGoalController,
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
@@ -1894,6 +1906,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   const automationGitBaselineHooks = createAutomationUserTurnGitBaselineHooks();
   try {
     await restoreUsageLimitWaits();
+    await restoreNetworkRecoveryWaits();
     if (getGoalTeardownGeneration() !== goalGenBefore) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
@@ -1933,6 +1946,8 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       scheduler.on('changed', event => {
         void reconcileScheduledUsageLimitWaits(event.scheduleId).catch(error =>
           console.warn('[usage-limit] schedule reconciliation failed', error));
+        void reconcileScheduledNetworkRecoveryWaits(event.scheduleId).catch(error =>
+          console.warn('[network-recovery] schedule reconciliation failed', error));
       });
       attachSchedulerEventListeners(scheduler, getScheduleStorage());
       attachProjectAutomationEventListeners(getProjectAutomationLoader());
@@ -2000,6 +2015,12 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   } catch (err) {
     console.error('[bootstrap-electron] startLearnHost failed (non-fatal):', err);
   }
+  if (getGoalTeardownGeneration() !== goalGenBefore) return;
+  // Unattended restart recovery: auto-continue tasks interrupted by app exit/crash
+  // (staggered when online, or parked in durable network-recovery waits when offline).
+  void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
+    console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
+  });
 }
 
 const _scheduleIpcRegistered = new WeakSet<object>();
@@ -2658,8 +2679,11 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 路径同构,这里关掉 teardown 路径的对偶窗口)。
     // 不 reject _pending — 让在途请求继续等下次 setSchedulerReady,30s 超时兜底。
     suspendUsageLimitWaits();
+    cancelStartupInterruptedAutoResume();
+    suspendNetworkRecoveryWaits();
     resetSchedulerReady();
     await flushUsageLimitWaits();
+    await flushNetworkRecoveryWaits();
     agentIslandService = getAgentIslandService();
     agentIslandService?.resetRuntimeState();
     // ② 再停旧 scheduler。scheduler 持有旧 user 的 storage drizzle 引用,必须在
@@ -11158,6 +11182,15 @@ app.on('ready', async () => {
   registerLegacyMigrationIpc();
   setToolProcessMediaRemoteReader(materializeSshRemoteMedia);
   setHistoryToolNameReader(getHistoryToolName);
+  setStartupAutoResumeSummaryReader(
+    // Host client mode has no startup auto-resume runner of its own; run() lives in the
+    // Desktop main process only, while the Host still exposes the manual interrupted-task
+    // candidates. Report 'disabled' so the renderer keeps that batch recovery dialog
+    // instead of silently dropping both automatic and manual recovery.
+    hostClientMode
+      ? async () => ({ mode: 'disabled', count: 0 })
+      : getStartupInterruptedAutoResumeSummary,
+  );
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
@@ -11974,7 +12007,22 @@ app.on('ready', async () => {
     syncPluginMarketForActiveOwner(30_000, 'resume');
     // device-link:睡醒立即重连 relay,不干等退避计时器 + 心跳判死(最坏合计 ~75s)。
     handleDeviceLinkSystemResume();
+    notifyNetworkRecoveryConnectivityChange('system-resume');
+    notifyGoalConnectivityRecovered();
   });
+  const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
+    if (signal.kind === 'network-changed') {
+      notifyNetworkRecoveryConnectivityChange('network-change');
+      notifyGoalConnectivityRecovered();
+    } else if (signal.kind === 'relay-online') {
+      notifyNetworkRecoveryConnectivityChange('device-link-connected');
+      notifyGoalConnectivityRecovered();
+    } else if (signal.kind === 'peer-online') {
+      notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
+      notifyGoalConnectivityRecovered();
+    }
+  });
+  onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
   powerMonitor.on('unlock-screen', handleProviderModelScreenUnlock);
   powerMonitor.on('lock-screen', authCredentialRecovery.onScreenLock);
   powerMonitor.on('unlock-screen', authCredentialRecovery.onScreenUnlock);
@@ -12052,6 +12100,9 @@ onQuit(
   'session-active-turn-freeze',
   () => {
     suspendUsageLimitWaits();
+    cancelStartupInterruptedAutoResume();
+    snapshotPendingAutoResumesForQuit();
+    suspendNetworkRecoveryWaits();
     disposeRemoteStartupRecoveriesForOwnerBoundary();
     freezeSessionActiveTurnMarkers();
     // Fence scheduler completion before process reapers / Maker close emit
@@ -12064,6 +12115,7 @@ onQuit(
   'sync',
 );
 onQuit('usage-limit-waits-flush', flushUsageLimitWaits, 'async');
+onQuit('network-recovery-waits-flush', flushNetworkRecoveryWaits, 'async');
 onQuit(
   'reap-claude-children',
   () => {

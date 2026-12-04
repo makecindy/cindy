@@ -400,9 +400,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
     // Host sessions are not stamped with a reconciled send_to_session route, so no hint is projected.
     sendToSessionHint: undefined,
-    // The usage-limit resume arrives with the third batch (release table).
+    // The usage-limit and desktop network-outage recovery waits arrive with the third batch (release table).
     onUsageLimitedTurnError: undefined,
+    onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
+    // Queue-head scheduler recovery claims only exist alongside those waits, so the Host has
+    // no pending run to register here yet; bound with the same release-table batch.
+    onSchedulerQueueHeadRetryClaim: undefined,
     onUserAction: (id) => {
       ctx.turnNotificationRegistry?.onUserAction(id);
     },
