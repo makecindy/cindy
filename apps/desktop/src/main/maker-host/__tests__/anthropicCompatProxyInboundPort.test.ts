@@ -63,6 +63,27 @@ describe('proxy startup and launch endpoint', () => {
   const handle = () => ({ url: 'http://127.0.0.1:12345', dispose: vi.fn(async () => {}) });
   type Handle = Awaited<ReturnType<typeof createAnthropicCompatProxy>>;
 
+  // Unit: a budgeted proxy must not listen before protected Workers have been
+  // restored. Existing lifecycle cases cover the unconfigured startup timing.
+  it('restores protected Workers before creating a listener', async () => {
+    let finishRestore!: () => void;
+    const restore = new Promise<void>((resolve) => { finishRestore = resolve; });
+    const create = vi.mocked(createAnthropicCompatProxy);
+    create.mockClear();
+    const proxy = createAnthropicCompatProxyHost({
+      ...ports(),
+      restorePiWorkerBudget: () => restore,
+    });
+    const start = proxy.ensureAnthropicCompatProxyReady();
+    await Promise.resolve();
+    expect(create).not.toHaveBeenCalled();
+    expect(proxy.isAnthropicCompatProxyHandleReady()).toBe(false);
+    finishRestore();
+    await start;
+    expect(create).toHaveBeenCalledOnce();
+    await proxy.disposeAnthropicCompatProxy();
+  });
+
   it('waits for one in-flight creation before materializing either launch endpoint', async () => {
     let complete!: (value: Handle) => void;
     const create = vi.mocked(createAnthropicCompatProxy);

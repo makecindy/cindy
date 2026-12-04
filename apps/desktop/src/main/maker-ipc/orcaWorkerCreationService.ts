@@ -5,6 +5,7 @@ import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
+import { piWorkerBudgetBindings } from '../maker-host/piWorkerBudgetBindings.js';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
@@ -1218,6 +1219,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     // 同上：给 finishWorkerCreation 用的已确认 Lead。
     const workerLead: OrcaLeadSessionSnapshot = lead;
+    // 预算只能落在显式的本机 Pi 路线上：其它执行位置拿不到这条发送器。
+    if (piWorkerBudgetBindings.hasGrant(workingParams.leadSessionId) &&
+        (workingParams.agent !== 'pi' || lead.remoteHostId || workingParams.executionDeviceId !== undefined || workingParams.modelGroup)) {
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Budgeted Worker requires an explicit local Pi route' };
+    }
     if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
       || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
       || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)
@@ -1830,6 +1836,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       renewalTimer.unref?.();
 
       let createdWorktreeSessionId: string | undefined;
+      let budgetWorkerSessionId: string | undefined;
       let ownedWorktree: WorkerOwnedWorktree | undefined;
       let creationSucceeded = false;
       try {
@@ -1889,6 +1896,18 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
             await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
           }
           await assertCurrent?.();
+          if (piWorkerBudgetBindings.hasGrant(workingParams.leadSessionId)) {
+            if (!await piWorkerBudgetBindings.bind(workingParams.leadSessionId, workerSessionId, {
+              agent: workingParams.agent ?? 'pi',
+              model: resolved.model,
+              providerId: resolved.providerId,
+              remote: Boolean(workerLead.remoteHostId || workerAgentDeviceId),
+            })) {
+              return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Worker route has no bounded model sender' };
+            }
+            budgetWorkerSessionId = workerSessionId;
+            await assertCurrent?.();
+          }
           const bootstrapped = await deps.bootstrapSession(workerOpts);
           workerSession = bootstrapped.session;
           if (callerExplicitModelGroupEffort && groupRoute) {
@@ -1968,6 +1987,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       } finally {
         // Keep the reservation alive until checkout and safe compensation have settled.
         try {
+          if (budgetWorkerSessionId && !creationSucceeded) piWorkerBudgetBindings.disable(budgetWorkerSessionId);
           if (createdWorktreeSessionId && !creationSucceeded) {
             await deps.discardWorkerWorktree!(createdWorktreeSessionId);
           }

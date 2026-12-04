@@ -32,8 +32,28 @@ import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { readSilentEncryptedRetrySettings } from './silent-encrypted-retry-store.js';
 import { createAnthropicCompatProxyHost } from './anthropicCompatProxyHostCore.js';
+import { piWorkerBudgetBindings } from './piWorkerBudgetBindings.js';
+import { createPiWorkerBudgetCheckpoint } from './piWorkerBudgetCheckpoint.js';
+import { startRouterPilotBudget } from './router-pilot-budget.js';
+import { app } from 'electron';
+import { join } from 'node:path';
+
+let routerPilotBudget: ReturnType<typeof startRouterPilotBudget> = null;
+
+let restoredWorkerBudget: Promise<void> | undefined;
+function restorePiWorkerBudget(): Promise<void> {
+  return restoredWorkerBudget ??= piWorkerBudgetBindings.restore(
+    createPiWorkerBudgetCheckpoint(join(app.getPath('userData'), 'pi-worker-budget-checkpoint')),
+  ).catch((error: unknown) => {
+    restoredWorkerBudget = undefined;
+    throw error;
+  });
+}
 
 const desktopProxy = createAnthropicCompatProxyHost({
+  resolvePiWorkerBudget: piWorkerBudgetBindings.resolve,
+  restorePiWorkerBudget,
+  observeOpenCodeGoSpend: (sessionId, receipt) => routerPilotBudget?.noteReceipt(sessionId, receipt),
   createAttachmentRecovery: (...args) => createAttachmentRecovery(...args),
   createRequestSizeController: (...args) => createRequestSizeController(...args),
   outboundFetch: (...args) => outboundFetch(...args),
@@ -51,6 +71,12 @@ const desktopProxy = createAnthropicCompatProxyHost({
   resolveDesktopOutboundProxy: (...args) => resolveDesktopOutboundProxy(...args),
   claudeUpstreamEndpoint: (...args) => claudeUpstreamEndpoint(...args),
   readSilentEncryptedRetrySettings: (...args) => readSilentEncryptedRetrySettings(...args),
+});
+
+// 隔离开发版专用的预算入口；非 router-pilot 沙箱返回 null，行为保持不变。
+routerPilotBudget = startRouterPilotBudget({
+  bindings: piWorkerBudgetBindings,
+  resolveProxyEndpoint: () => desktopProxy.resolveClaudeAgentEndpoint(),
 });
 
 export function setClaudeProxyGatewayKeyReader(fn: () => string | null): void {
