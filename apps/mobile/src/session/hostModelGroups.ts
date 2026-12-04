@@ -221,6 +221,7 @@ export function hostModelGroupHint(
     t('models.modelGroups.sourceCount', { count: group.sources }),
     group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
     effortLabel,
+    group.note ? group.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 }
 

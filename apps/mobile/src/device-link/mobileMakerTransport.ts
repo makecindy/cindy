@@ -115,6 +115,8 @@ export interface SendOptions {
 }
 
 export interface CreateSessionOptions {
+  /** New hosts may persist ordinary dialogues without waiting for Agent startup. */
+  deferRuntimeStart?: boolean;
   /**
    * 'acp' = 插件引擎(Desktop docs/plans/acp-plugin-bridge.md)：必须同时带 `acp-plugin:` providerId，
    * 且不带远程字段；只用于从 listPluginEngines 读到的引擎(旧电脑没有该 channel，手机不会发出)。
@@ -145,6 +147,8 @@ export interface CreateSessionOptions {
 
 export interface CreateSessionResult {
   sessionId: string;
+  /** Authoritative task from deferred creation; older hosts omit it. */
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
@@ -821,7 +825,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     clientId: string,
     /** requireLatestUser:编辑最后一条消息专用,被控端权威核对目标仍是最新用户消息。 */
-    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean },
+    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean; confirmedBatchClientIds?: readonly string[] },
   ): Promise<RemoteSession>;
   deleteMessage(
     sessionId: string,

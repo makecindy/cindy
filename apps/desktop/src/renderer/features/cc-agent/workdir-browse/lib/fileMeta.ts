@@ -3,11 +3,22 @@
  */
 import { isWindowsPathLike } from '@/../shared/workingDir';
 
+const BYTE_UNITS = [
+  { unit: 'KB', digits: 1 },
+  { unit: 'MB', digits: 1 },
+  { unit: 'GB', digits: 2 },
+] as const;
+
+/** 档位按取整后的展示值选:1048575 B 应显示 "1.0 MB",不是 "1024.0 KB"。 */
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  let value = n / 1024;
+  for (let index = 0; ; index += 1) {
+    const { unit, digits } = BYTE_UNITS[index];
+    const text = value.toFixed(digits);
+    if (Number(text) < 1024 || index === BYTE_UNITS.length - 1) return `${text} ${unit}`;
+    value /= 1024;
+  }
 }
 
 export function formatMtime(ms: number): string {
