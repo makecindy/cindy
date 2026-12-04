@@ -404,6 +404,7 @@
     "forkConfirmDescription": "Será criada uma sessão separada com o contexto deste ponto. A sessão original permanece inalterada e as mensagens futuras de uma sessão não afetarão a outra.",
     "forkConfirm": "Iniciar nova sessão",
     "forkCancel": "Cancelar",
+    "preparing": "A preparar…",
     "modelSwitchPreparation": {
       "preparing": "A preparar…",
       "failed": "Falha ao mudar",
