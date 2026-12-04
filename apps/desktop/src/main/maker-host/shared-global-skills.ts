@@ -1368,6 +1368,8 @@ export async function prepareSharedProjectSkillLinks(
   return { ...result, warningsToReport };
 }
 
+const DEFAULT_MAX_TRACKED_CODEX_RELOAD_DIRS = 256;
+
 export interface ProjectSkillLinksPrepHandoffToken {
   readonly key: string;
 }
@@ -1388,17 +1390,79 @@ interface DirCodexReloadState {
  * 1. Hands off a short-lived skip-scan token per `(agentKind, workingDir)` so
  *    `onBeforeStart` avoids repeating the directory stat/scan that
  *    `prepareStartOptions` just completed.
- * 2. Tracks per-`workingDir` Codex `skills/list` reload state with a versioned
- *    shared barrier (`markCodexReloadNeeded` / `ensureCodexSkillsReloaded`), so
- *    concurrent startups on the same `workingDir` cannot steal each other's
- *    `changed: true` flag or enter `startSession` before an in-flight
- *    `forceReload: true` finishes.
+ * 2. Tracks per-`workingDir` Codex `skills/list` reload state with a bounded,
+ *    versioned shared barrier (`markCodexReloadNeeded` /
+ *    `trackCodexSkillsReload` / `ensureCodexSkillsReloaded`), so concurrent
+ *    startups on the same `workingDir` cannot steal each other's `changed: true`
+ *    flag or enter `startSession` before an in-flight `forceReload: true`
+ *    finishes, Bot hydration refreshes are acknowledged without a duplicate
+ *    reload, and idle entries from non-Codex directories stay bounded.
  */
-export function createProjectSkillLinksPrepHandoff() {
+export function createProjectSkillLinksPrepHandoff(options?: {
+  maxTrackedReloadDirs?: number;
+}) {
+  const maxTrackedReloadDirs = Math.max(
+    1,
+    options?.maxTrackedReloadDirs ?? DEFAULT_MAX_TRACKED_CODEX_RELOAD_DIRS,
+  );
   const pendingScans = new Map<string, ProjectSkillLinksPrepHandoffToken[]>();
   const codexReloads = new Map<string, DirCodexReloadState>();
   const scanKeyOf = (agentKind: string, workingDir: string): string =>
     `${agentKind}\0${normalizeForCompare(workingDir)}`;
+
+  const pruneIdleReloadState = (dirKey: string, state: DirCodexReloadState): void => {
+    if (
+      !state.inFlight
+      && state.reloadedVersion >= state.dirtyVersion
+      && codexReloads.get(dirKey) === state
+    ) {
+      codexReloads.delete(dirKey);
+    }
+  };
+
+  const evictOverflowReloadStates = (): void => {
+    if (codexReloads.size <= maxTrackedReloadDirs) return;
+    for (const [key, state] of codexReloads) {
+      if (codexReloads.size <= maxTrackedReloadDirs) break;
+      if (state.inFlight) continue;
+      codexReloads.delete(key);
+    }
+  };
+
+  const trackCodexSkillsReload = async <T>(
+    workingDir: string,
+    reload: () => Promise<T>,
+  ): Promise<T> => {
+    const dirKey = normalizeForCompare(workingDir);
+    const state = codexReloads.get(dirKey);
+    if (!state) return reload();
+    const targetVersion = state.dirtyVersion;
+    let finished = false;
+    let ownInFlight: Promise<void> | null = null;
+    const run = (async () => {
+      try {
+        const result = await reload();
+        if (state.reloadedVersion < targetVersion) {
+          state.reloadedVersion = targetVersion;
+        }
+        return result;
+      } finally {
+        finished = true;
+        if (ownInFlight && state.inFlight?.promise === ownInFlight) {
+          state.inFlight = null;
+        }
+        pruneIdleReloadState(dirKey, state);
+      }
+    })();
+    if (!finished && !state.inFlight) {
+      ownInFlight = run.then(() => undefined);
+      // Avoid an unhandled rejection on the shadow waiter promise when no sibling
+      // startup awaits `state.inFlight.promise`; direct callers still observe `run`.
+      void ownInFlight.catch(() => undefined);
+      state.inFlight = { targetVersion, promise: ownInFlight };
+    }
+    return run;
+  };
 
   return {
     offerPreparedScan(agentKind: string, workingDir: string): ProjectSkillLinksPrepHandoffToken {
@@ -1426,13 +1490,22 @@ export function createProjectSkillLinksPrepHandoff() {
     },
     markCodexReloadNeeded(workingDir: string): void {
       const dirKey = normalizeForCompare(workingDir);
-      const state = codexReloads.get(dirKey);
-      if (state) {
-        state.dirtyVersion += 1;
+      const existing = codexReloads.get(dirKey);
+      if (existing) {
+        existing.dirtyVersion += 1;
+        // Refresh insertion order so recently touched directories are evicted last.
+        codexReloads.delete(dirKey);
+        codexReloads.set(dirKey, existing);
       } else {
         codexReloads.set(dirKey, { dirtyVersion: 1, reloadedVersion: 0, inFlight: null });
+        evictOverflowReloadStates();
       }
     },
+    needsCodexReload(workingDir: string): boolean {
+      const state = codexReloads.get(normalizeForCompare(workingDir));
+      return !!state && state.reloadedVersion < state.dirtyVersion;
+    },
+    trackCodexSkillsReload,
     async ensureCodexSkillsReloaded(
       workingDir: string,
       reload: () => Promise<void>,
@@ -1441,33 +1514,14 @@ export function createProjectSkillLinksPrepHandoff() {
       while (true) {
         const state = codexReloads.get(dirKey);
         if (!state || state.reloadedVersion >= state.dirtyVersion) {
-          if (state && !state.inFlight) codexReloads.delete(dirKey);
+          if (state) pruneIdleReloadState(dirKey, state);
           return;
         }
         if (state.inFlight) {
           await state.inFlight.promise;
           continue;
         }
-        const targetVersion = state.dirtyVersion;
-        const promise = (async () => {
-          await reload();
-          if (state.reloadedVersion < targetVersion) {
-            state.reloadedVersion = targetVersion;
-          }
-        })().finally(() => {
-          if (state.inFlight?.promise === promise) {
-            state.inFlight = null;
-          }
-          if (
-            !state.inFlight
-            && state.reloadedVersion >= state.dirtyVersion
-            && codexReloads.get(dirKey) === state
-          ) {
-            codexReloads.delete(dirKey);
-          }
-        });
-        state.inFlight = { targetVersion, promise };
-        await promise;
+        await trackCodexSkillsReload(workingDir, reload);
       }
     },
   };

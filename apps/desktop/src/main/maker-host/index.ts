@@ -2557,11 +2557,20 @@ export function getMaker(): Maker {
       listSkills: async ({ agentKind: engineKind, workingDir, remoteHostId }) => {
         if (!_maker) throw new Error('Maker is not ready while hydrating Bot runtime');
         const agentKind = companionToolAgentKind(engineKind);
-        const result = await _maker.listAgentSkills(agentKind, {
+        const forceReload = agentKind === 'codex' && (
+          skillLinksChanged
+          || (!remoteHostId && !!workingDir && projectSkillLinksPrepHandoff.needsCodexReload(workingDir))
+        );
+        const fetchSkills = () => _maker!.listAgentSkills(agentKind, {
           workingDir,
           remoteHostId,
-          forceReload: agentKind === 'codex' && skillLinksChanged,
+          forceReload,
         });
+        // Acknowledge a local Codex forceReload done during Bot hydration so the
+        // immediately following onBeforeStart barrier does not issue a second scan.
+        const result = forceReload && !remoteHostId && workingDir
+          ? await projectSkillLinksPrepHandoff.trackCodexSkillsReload(workingDir, fetchSkills)
+          : await fetchSkills();
         return markCindyOfficialSkills(result.skills, remoteHostId);
       },
       listMcpServers: (input) => listBotRuntimeMcpServers({

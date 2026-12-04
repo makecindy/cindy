@@ -1314,4 +1314,96 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     await handoff.ensureCodexSkillsReloaded(projectDir, flakyReload);
     expect(flakyReload).toHaveBeenCalledTimes(2);
   });
+
+  // PR #15457 Codex P2 (1): Bot hydration's forceReload=true must satisfy the onBeforeStart
+  // barrier (and share its in-flight wait with concurrent startups) without issuing a second
+  // skills/list(forceReload: true), while still retrying on failure or concurrent re-dirty.
+  // Unit tier (in-memory Promise gates).
+  it('acknowledges a Bot hydration forceReload without duplicating it in onBeforeStart', async () => {
+    const handoff = createProjectSkillLinksPrepHandoff();
+    const projectDir = path.resolve(path.sep, 'projects', 'bot-demo');
+
+    handoff.markCodexReloadNeeded(projectDir);
+    expect(handoff.needsCodexReload(projectDir)).toBe(true);
+
+    let releaseHydration!: () => void;
+    const hydrationGate = new Promise<void>((resolve) => { releaseHydration = resolve; });
+    const hydrationPromise = handoff.trackCodexSkillsReload(projectDir, async () => {
+      await hydrationGate;
+      return ['skill-a'];
+    });
+
+    // A concurrent Codex startup entering onBeforeStart shares the in-flight hydration reload.
+    const onBeforeStartReload = vi.fn(async () => undefined);
+    let siblingFinished = false;
+    const siblingBarrier = handoff.ensureCodexSkillsReloaded(projectDir, onBeforeStartReload)
+      .then(() => { siblingFinished = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(siblingFinished).toBe(false);
+    expect(onBeforeStartReload).not.toHaveBeenCalled();
+
+    releaseHydration();
+    await expect(hydrationPromise).resolves.toEqual(['skill-a']);
+    await siblingBarrier;
+    expect(siblingFinished).toBe(true);
+    expect(handoff.needsCodexReload(projectDir)).toBe(false);
+
+    // Subsequent onBeforeStart for the same startup skips duplicate forceReload.
+    await handoff.ensureCodexSkillsReloaded(projectDir, onBeforeStartReload);
+    expect(onBeforeStartReload).not.toHaveBeenCalled();
+
+    // A failed hydration reload leaves the directory dirty and does not leak unhandledRejection.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      handoff.markCodexReloadNeeded(projectDir);
+      await expect(
+        handoff.trackCodexSkillsReload(projectDir, async () => {
+          throw new Error('hydration reload failed');
+        }),
+      ).rejects.toThrow('hydration reload failed');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(handoff.needsCodexReload(projectDir)).toBe(true);
+      await handoff.ensureCodexSkillsReloaded(projectDir, onBeforeStartReload);
+      expect(onBeforeStartReload).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  // PR #15457 Codex P2 (2): dirty reload markers from non-Codex projects must be bounded
+  // with LRU eviction while never evicting an entry with an in-flight reload. Unit tier.
+  it('bounds retained Codex reload entries while preserving in-flight reloads', async () => {
+    const handoff = createProjectSkillLinksPrepHandoff({ maxTrackedReloadDirs: 2 });
+    const dirA = path.resolve(path.sep, 'projects', 'dir-a');
+    const dirB = path.resolve(path.sep, 'projects', 'dir-b');
+    const dirC = path.resolve(path.sep, 'projects', 'dir-c');
+    const dirD = path.resolve(path.sep, 'projects', 'dir-d');
+
+    handoff.markCodexReloadNeeded(dirA);
+    handoff.markCodexReloadNeeded(dirB);
+    // Refresh dirA recency so dirB becomes the oldest idle entry.
+    handoff.markCodexReloadNeeded(dirA);
+    handoff.markCodexReloadNeeded(dirC);
+
+    expect(handoff.needsCodexReload(dirB)).toBe(false);
+    expect(handoff.needsCodexReload(dirA)).toBe(true);
+    expect(handoff.needsCodexReload(dirC)).toBe(true);
+
+    // Start an in-flight reload on the oldest entry (dirA); adding dirD must evict idle dirC instead.
+    let releaseReload!: () => void;
+    const reloadGate = new Promise<void>((resolve) => { releaseReload = resolve; });
+    const inFlight = handoff.ensureCodexSkillsReloaded(dirA, async () => { await reloadGate; });
+    handoff.markCodexReloadNeeded(dirD);
+
+    expect(handoff.needsCodexReload(dirA)).toBe(true);
+    expect(handoff.needsCodexReload(dirC)).toBe(false);
+    expect(handoff.needsCodexReload(dirD)).toBe(true);
+
+    releaseReload();
+    await inFlight;
+    expect(handoff.needsCodexReload(dirA)).toBe(false);
+  });
 });
