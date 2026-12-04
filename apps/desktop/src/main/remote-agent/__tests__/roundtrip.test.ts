@@ -2989,6 +2989,7 @@ describe('a plugin engine of another computer', () => {
   // - 0.1.159 回归（2026-12-04 Windows 供应端日志）：agy-acp 报「18 个里 17 个预热完成，其余直连」，cindy_exec
   //   已就绪，另一个 MCP 两秒内就答复了错误，门禁仍拒绝整个任务，被分享人每次远程任务都失败。服务很快答复错误
   //   只是它自己坏了，引擎跳过它，不拖垮整批预加载；最小输入：/mcp/cindy 的 initialize 回 500 或 JSON-RPC 错误。
+  //   取消对照：/mcp/cindy 已收到 initialize，引擎先放弃，反向请求收到取消，启动仍应被拒绝。
   // - tier：unit（进程内 fake ACP host + 真实 loopback 隧道与往返，MCP 回包由注入的 fetchMcp 给出）。
   it.each([
     ['never connects cindy_exec during startup', 'none', false],
@@ -3005,6 +3006,7 @@ describe('a plugin engine of another computer', () => {
     }).then(response => response.arrayBuffer().then(() => response.status));
     let starts = 0;
     let closedHandles = 0;
+    let abandonedHandshake: { client: AbortController; onCancelled: () => void } | undefined;
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -3018,13 +3020,16 @@ describe('a plugin engine of another computer', () => {
             expect(await post(url, token, 'cindy', 1, 'server/discover')).toBe(504);
           } else if (mode === 'other-abandoned') {
             await connectStartupTools(input.tunnel);
-            // agy's preload deadline passes while the handshake is still on its way.
+            const client = new AbortController();
+            const cancelled = Promise.withResolvers<void>();
+            abandonedHandshake = { client, onCancelled: cancelled.resolve };
             await expect(fetch(`${url}/mcp/cindy`, {
               method: 'POST',
               headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
               body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
-              signal: AbortSignal.timeout(100),
-            })).rejects.toThrow();
+              signal: client.signal,
+            })).rejects.toMatchObject({ name: 'AbortError' });
+            await cancelled.promise;
           } else if (mode === 'other-500' || mode === 'other-rpc-error') {
             await connectStartupTools(input.tunnel);
             // agy-acp's warm-up tries first, then agy connects to the same server directly.
@@ -3062,8 +3067,16 @@ describe('a plugin engine of another computer', () => {
         if (mode === 'other-fails') return new Response('upstream timed out', { status: 504 });
         if (mode === 'other-500') return new Response('MCP server failed to start', { status: 500 });
         if (mode === 'other-abandoned') {
+          const signal = init?.signal;
+          if (!abandonedHandshake || !signal) throw new Error('Expected a cancellable startup handshake');
+          const { client, onCancelled } = abandonedHandshake;
           return new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            signal.addEventListener('abort', () => {
+              reject(signal.reason);
+              onCancelled();
+            }, { once: true });
+            // The reverse route has received the handshake, so the tunnel is already tracking it.
+            client.abort();
           });
         }
         const { id } = JSON.parse(String(init?.body ? Buffer.from(init.body as Uint8Array) : '{}')) as { id: number };
