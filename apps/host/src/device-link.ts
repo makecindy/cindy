@@ -43,6 +43,7 @@ import type { TaskTagRequest } from '@cindy/maker-shared';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import { createResumableFileTransferHost } from '../../desktop/src/main/device-link/resumableFileTransferCore.js';
+import { validateLocalAuthorizedTransferWorkdir } from '../../desktop/src/main/device-link/resumableFileTransferRoots.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -1488,15 +1489,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const hostResumableTransfer = createResumableFileTransferHost({
     captureOwner: () => ({
+      ownerKey: activeOwnerScopeKey(),
       stagingRoot: ownerScopedUserDataPath('resumable-transfers'),
       receiveRoot: path.join(deps.profileDir, 'received-files'),
       current,
     }),
-    validateWorkdir: async (workdir) => {
-      const check = await checkRemoteWorkingDir(workdir);
-      if (!check.allowed) return { ok: false, message: check.reason };
-      return { ok: true, canonicalDir: workdir };
-    },
+    validateWorkdir: validateLocalAuthorizedTransferWorkdir,
   });
   dispatch.setResumableFileTransferRemoteHandler({
     handle: (raw, controllerDeviceId, assertAccessCurrent) =>

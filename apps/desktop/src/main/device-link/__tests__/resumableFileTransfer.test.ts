@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RESUMABLE_FILE_TRANSFER_CHANNEL,
   providerShareGuestPeer,
@@ -28,6 +28,7 @@ import { createInboundDispatch } from '../dispatch.js';
 import {
   createResumableFileTransferHost,
   createResumableFileTransferManager,
+  validateAuthorizedTransferWorkdir,
 } from '../resumableFileTransferCore.js';
 
 const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
@@ -564,6 +565,81 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
     expect(snapshots.at(-1)).toBe(0);
 
     unsub();
+    await host.dispose();
+  });
+
+  it('rejects existing directories outside authorized roots and rejects clipboard tokens whose underlying file changed', async () => {
+    const unauthorizedDir = path.join(tmpRoot, 'outside-existing-dir');
+    const nestedAuthorizedDir = path.join(workdir, 'sub-project');
+    await fs.mkdir(unauthorizedDir, { recursive: true });
+    await fs.mkdir(nestedAuthorizedDir, { recursive: true });
+
+    // Even when the directory exists and `probeDirectory` allows it, an unregistered root MUST be denied.
+    const outsideCheck = await validateAuthorizedTransferWorkdir(unauthorizedDir, {
+      probeDirectory: async () => ({ allowed: true }),
+      listAuthorizedRoots: () => [workdir],
+    });
+    expect(outsideCheck.ok).toBe(false);
+
+    const insideCheck = await validateAuthorizedTransferWorkdir(nestedAuthorizedDir, {
+      probeDirectory: async () => ({ allowed: true }),
+      listAuthorizedRoots: () => [workdir],
+    });
+    expect(insideCheck.ok).toBe(true);
+
+    // Clipboard token redemption MUST reject when the file at the granted path was modified/swapped.
+    const host = createResumableFileTransferHost({
+      captureOwner: () => ({
+        ownerKey: 'cloud:acct-a:1',
+        stagingRoot,
+        receiveRoot,
+        current: () => true,
+      }),
+      validateWorkdir: (dir) =>
+        validateAuthorizedTransferWorkdir(dir, {
+          probeDirectory: async () => ({ allowed: true }),
+          listAuthorizedRoots: () => [workdir],
+        }),
+      checkFreeSpace: async () => true,
+    });
+
+    // Existing dir outside authorized roots is rejected on remote upload init too.
+    await expect(
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'upload',
+        fileName: 'evil.txt',
+        size: 4,
+        sha256: sha256(Buffer.from('evil')),
+        target: { kind: 'workdir', workdir: unauthorizedDir },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    const clipPath = path.join(workdir, 'copied.txt');
+    await fs.writeFile(clipPath, 'original-content');
+    const [entry] = await host.registerClipboardFiles('ctrl-owner', 'lease-9', [clipPath]);
+    expect(entry).toBeDefined();
+
+    // Mutate the file after clipboard registration (different size/content).
+    await fs.writeFile(clipPath, 'swapped-secret-content-longer');
+
+    await expect(
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'download',
+        source: { kind: 'clipboard', token: entry!.token },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_SOURCE_CHANGED');
+
+    // Token is invalidated after detecting file identity mismatch.
+    await expect(
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'download',
+        source: { kind: 'clipboard', token: entry!.token },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
     await host.dispose();
   });
 });

@@ -28,17 +28,36 @@ import {
 } from './broadcast-tap.js';
 import { remoteInvoke } from './index.js';
 import { mimeOf } from './mediaMime.js';
-import { checkRemoteWorkingDir } from './remote-workdir-guard.js';
 import {
   createResumableFileTransferHost,
   createResumableFileTransferManager,
   type ResumableTransferOwnerScope,
 } from './resumableFileTransferCore.js';
+import { validateLocalAuthorizedTransferWorkdir } from './resumableFileTransferRoots.js';
 
 const log = createLogger('device-link:resumableFileTransfer');
 
 const SWEEP_INTERVAL_MS = 30 * 60_000;
 const PROGRESS_BROADCAST_INTERVAL_MS = 150;
+
+export type FileTransferIpcSenderScope =
+  | { kind: 'main' }
+  | { kind: 'viewer'; deviceId: string }
+  | { kind: 'denied' };
+
+export interface RegisterResumableFileTransferIpcOptions {
+  /** Authorizes calling WebContents and binds remote viewer windows to their single target deviceId. */
+  resolveSenderScope: (sender: WebContents) => FileTransferIpcSenderScope;
+  /** Test seam overrides (production always uses Electron's ipcMain/dialog and module singletons). */
+  isTrustedEvent?: (event: IpcMainInvokeEvent) => boolean;
+  showOpenDialog?: (
+    sender: WebContents,
+  ) => Promise<{ canceled: boolean; filePaths: string[] }>;
+  ipc?: Pick<typeof ipcMain, 'handle' | 'removeHandler'>;
+  transferManager?: typeof manager;
+  transferHost?: typeof host;
+  progressThrottleMs?: number;
+}
 
 function captureDesktopTransferOwner(): ResumableTransferOwnerScope {
   const owner = captureDataOwnerBroadcastScope();
@@ -73,11 +92,7 @@ const manager = createResumableFileTransferManager({
 
 const host = createResumableFileTransferHost({
   captureOwner: captureDesktopTransferOwner,
-  validateWorkdir: async (workdir) => {
-    const check = await checkRemoteWorkingDir(workdir);
-    if (!check.allowed) return { ok: false, message: check.reason };
-    return { ok: true, canonicalDir: workdir };
-  },
+  validateWorkdir: validateLocalAuthorizedTransferWorkdir,
   mimeOf,
   isPartPathInUse: (partPath) => manager.hasActivePartPath(partPath),
 });
@@ -120,28 +135,45 @@ function recordsStructuralKey(records: readonly DesktopFileTransferRecord[]): st
     .join('|');
 }
 
-function assertTrustedTransferSender(event: IpcMainInvokeEvent): void {
-  if (!isTrustedTopLevelCindyRendererEvent(event)) {
-    throwIpcError('PERMISSION_DENIED', 'Untrusted renderer sender');
+export function registerResumableFileTransferIpc(
+  options: RegisterResumableFileTransferIpcOptions,
+): () => void {
+  const isDefaultWiring = !options.ipc;
+  if (isDefaultWiring) {
+    if (ipcRegistered) return () => {};
+    ipcRegistered = true;
   }
-}
 
-export function registerResumableFileTransferIpc(): () => void {
-  if (ipcRegistered) return () => {};
-  ipcRegistered = true;
+  const ipc = options.ipc ?? ipcMain;
+  const activeManager = options.transferManager ?? manager;
+  const activeHost = options.transferHost ?? host;
+  const isTrustedEvent = options.isTrustedEvent ?? isTrustedTopLevelCindyRendererEvent;
+  const throttleMs = options.progressThrottleMs ?? PROGRESS_BROADCAST_INTERVAL_MS;
+  const pickFiles =
+    options.showOpenDialog ??
+    (async (sender: WebContents) => {
+      const win = BrowserWindow.fromWebContents(sender) ?? undefined;
+      return dialog.showOpenDialog(win ?? (undefined as never), {
+        properties: ['openFile', 'multiSelections'],
+      });
+    });
 
-  const subscribedContents = new Set<WebContents>();
+  // Track subscribed live WebContents alongside their device scope (`null` = main window).
+  const subscribedContents = new Map<WebContents, string | null>();
   let pendingRecords: DesktopFileTransferRecord[] | null = null;
   let broadcastTimer: ReturnType<typeof setTimeout> | undefined;
   let lastBroadcastAt = 0;
   let lastStructuralKey = '';
 
-  const subscribeSender = (wc: WebContents): void => {
-    if (wc.isDestroyed() || subscribedContents.has(wc)) return;
-    subscribedContents.add(wc);
-    wc.once('destroyed', () => {
-      subscribedContents.delete(wc);
-    });
+  const subscribeSender = (wc: WebContents, deviceScope: string | null): void => {
+    if (wc.isDestroyed()) return;
+    const existed = subscribedContents.has(wc);
+    subscribedContents.set(wc, deviceScope);
+    if (!existed) {
+      wc.once('destroyed', () => {
+        subscribedContents.delete(wc);
+      });
+    }
   };
 
   const flushBroadcast = (records: DesktopFileTransferRecord[]): void => {
@@ -152,13 +184,23 @@ export function registerResumableFileTransferIpc(): () => void {
     pendingRecords = null;
     lastBroadcastAt = Date.now();
     lastStructuralKey = recordsStructuralKey(records);
-    for (const wc of [...subscribedContents]) {
+    for (const [wc, deviceScope] of [...subscribedContents]) {
       if (wc.isDestroyed()) {
         subscribedContents.delete(wc);
         continue;
       }
+      const currentScope = options.resolveSenderScope(wc);
+      if (currentScope.kind === 'denied') {
+        subscribedContents.delete(wc);
+        continue;
+      }
+      const effectiveDevice =
+        currentScope.kind === 'viewer' ? currentScope.deviceId : deviceScope;
+      const scopedRecords = effectiveDevice
+        ? records.filter((item) => item.peerDeviceId === effectiveDevice)
+        : records;
       try {
-        wc.send(RESUMABLE_FILE_TRANSFER_IPC.CHANGED, records);
+        wc.send(RESUMABLE_FILE_TRANSFER_IPC.CHANGED, scopedRecords);
       } catch {
         subscribedContents.delete(wc);
       }
@@ -169,7 +211,7 @@ export function registerResumableFileTransferIpc(): () => void {
     if (subscribedContents.size === 0) return;
     const structuralKey = recordsStructuralKey(records);
     const elapsed = Date.now() - lastBroadcastAt;
-    if (structuralKey !== lastStructuralKey || elapsed >= PROGRESS_BROADCAST_INTERVAL_MS) {
+    if (structuralKey !== lastStructuralKey || elapsed >= throttleMs) {
       flushBroadcast(records);
       return;
     }
@@ -178,20 +220,24 @@ export function registerResumableFileTransferIpc(): () => void {
       broadcastTimer = setTimeout(() => {
         broadcastTimer = undefined;
         if (pendingRecords) flushBroadcast(pendingRecords);
-      }, PROGRESS_BROADCAST_INTERVAL_MS - elapsed);
-      broadcastTimer.unref();
+      }, throttleMs - elapsed);
+      broadcastTimer.unref?.();
     }
   };
 
-  const unsubscribe = manager.subscribe(scheduleBroadcast);
+  const unsubscribe = activeManager.subscribe(scheduleBroadcast);
 
-  void host.sweepExpired().catch((err) => {
-    log.debug('initial resumable transfer sweep skipped', err);
-  });
-  sweepTimer = setInterval(() => {
-    void host.sweepExpired().catch(() => {});
-  }, SWEEP_INTERVAL_MS);
-  sweepTimer.unref();
+  let localSweepTimer: ReturnType<typeof setInterval> | undefined;
+  if (isDefaultWiring) {
+    void activeHost.sweepExpired().catch((err) => {
+      log.debug('initial resumable transfer sweep skipped', err);
+    });
+    sweepTimer = setInterval(() => {
+      void activeHost.sweepExpired().catch(() => {});
+    }, SWEEP_INTERVAL_MS);
+    sweepTimer.unref();
+    localSweepTimer = sweepTimer;
+  }
 
   const validatePeerId = (value: unknown): string => {
     if (typeof value !== 'string' || !value.trim() || value.length > 256) {
@@ -200,27 +246,58 @@ export function registerResumableFileTransferIpc(): () => void {
     return value.trim();
   };
 
-  ipcMain.handle(RESUMABLE_FILE_TRANSFER_IPC.LIST, (event, peerDeviceId?: unknown) => {
-    assertTrustedTransferSender(event);
-    subscribeSender(event.sender);
-    const all = manager.list();
-    if (typeof peerDeviceId === 'string' && peerDeviceId.trim()) {
-      return all.filter((item) => item.peerDeviceId === peerDeviceId.trim());
+  const authorizeEvent = (event: IpcMainInvokeEvent): Exclude<FileTransferIpcSenderScope, { kind: 'denied' }> => {
+    if (!isTrustedEvent(event)) {
+      throwIpcError('PERMISSION_DENIED', 'Untrusted renderer sender');
     }
-    return all;
+    const scope = options.resolveSenderScope(event.sender);
+    if (scope.kind === 'denied') {
+      throwIpcError('PERMISSION_DENIED', 'Unauthorized file transfer window');
+    }
+    return scope;
+  };
+
+  const assertTransferOwnership = (
+    scope: Exclude<FileTransferIpcSenderScope, { kind: 'denied' }>,
+    id: string,
+  ): void => {
+    if (scope.kind !== 'viewer') return;
+    const rec = activeManager.get(id);
+    if (!rec || rec.peerDeviceId !== scope.deviceId) {
+      throwIpcError('PERMISSION_DENIED', 'Transfer does not belong to this viewer device');
+    }
+  };
+
+  ipc.handle(RESUMABLE_FILE_TRANSFER_IPC.LIST, (event, peerDeviceId?: unknown) => {
+    const scope = authorizeEvent(event);
+    const requestedPeer =
+      typeof peerDeviceId === 'string' && peerDeviceId.trim() ? peerDeviceId.trim() : null;
+    if (scope.kind === 'viewer') {
+      if (requestedPeer && requestedPeer !== scope.deviceId) {
+        throwIpcError('PERMISSION_DENIED', 'Viewer window cannot inspect another device');
+      }
+      subscribeSender(event.sender, scope.deviceId);
+      return activeManager.list().filter((item) => item.peerDeviceId === scope.deviceId);
+    }
+    subscribeSender(event.sender, null);
+    const all = activeManager.list();
+    return requestedPeer ? all.filter((item) => item.peerDeviceId === requestedPeer) : all;
   });
 
-  ipcMain.handle(
+  ipc.handle(
     RESUMABLE_FILE_TRANSFER_IPC.PICK_AND_SEND,
     async (event, req: DesktopFileTransferPickAndSendRequest) => {
-      assertTrustedTransferSender(event);
-      subscribeSender(event.sender);
+      const scope = authorizeEvent(event);
       if (!req || typeof req !== 'object') {
         throwIpcError('INVALID_PARAMS', 'Invalid transfer request');
       }
       const peerDeviceId = validatePeerId(req.peerDeviceId);
+      if (scope.kind === 'viewer' && peerDeviceId !== scope.deviceId) {
+        throwIpcError('PERMISSION_DENIED', 'Viewer window cannot send to another device');
+      }
+      subscribeSender(event.sender, scope.kind === 'viewer' ? scope.deviceId : null);
       // Renderer picker may only send into the peer's managed receive/clipboard directories;
-      // arbitrary local paths or remote workdir targets are never accepted from renderer IPC.
+      // source files come strictly from Main's native OS open-file dialog.
       const target: ResumableTransferTarget =
         req.target?.kind === 'clipboard' ? { kind: 'clipboard' } : { kind: 'inbox' };
       const conflictPolicy: FileConflictPolicy | undefined =
@@ -229,14 +306,18 @@ export function registerResumableFileTransferIpc(): () => void {
         req.conflictPolicy === 'reject'
           ? req.conflictPolicy
           : undefined;
-      const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
-      const picked = await dialog.showOpenDialog(win ?? (undefined as never), {
-        properties: ['openFile', 'multiSelections'],
-      });
+      const picked = await pickFiles(event.sender);
       if (picked.canceled || !picked.filePaths.length) return [];
+
+      // Re-verify sender authorization after async native dialog returns.
+      const postPickScope = authorizeEvent(event);
+      if (postPickScope.kind === 'viewer' && peerDeviceId !== postPickScope.deviceId) {
+        throwIpcError('PERMISSION_DENIED', 'Viewer target changed during file picker');
+      }
+
       const started: DesktopFileTransferRecord[] = [];
       for (const localFilePath of picked.filePaths) {
-        const promise = manager.sendFile({
+        const promise = activeManager.sendFile({
           peerDeviceId,
           localFilePath,
           target,
@@ -248,34 +329,37 @@ export function registerResumableFileTransferIpc(): () => void {
           });
         });
       }
-      for (const item of manager.list()) {
+      for (const item of activeManager.list()) {
         if (item.peerDeviceId === peerDeviceId) started.push(item);
       }
       return started;
     },
   );
 
-  ipcMain.handle(RESUMABLE_FILE_TRANSFER_IPC.PAUSE, (event, id: unknown) => {
-    assertTrustedTransferSender(event);
+  ipc.handle(RESUMABLE_FILE_TRANSFER_IPC.PAUSE, (event, id: unknown) => {
+    const scope = authorizeEvent(event);
     if (typeof id !== 'string' || !id) throwIpcError('INVALID_PARAMS', 'Invalid transfer id');
-    return manager.pause(id);
+    assertTransferOwnership(scope, id);
+    return activeManager.pause(id);
   });
 
-  ipcMain.handle(RESUMABLE_FILE_TRANSFER_IPC.RESUME, (event, id: unknown) => {
-    assertTrustedTransferSender(event);
+  ipc.handle(RESUMABLE_FILE_TRANSFER_IPC.RESUME, (event, id: unknown) => {
+    const scope = authorizeEvent(event);
     if (typeof id !== 'string' || !id) throwIpcError('INVALID_PARAMS', 'Invalid transfer id');
-    return manager.resume(id);
+    assertTransferOwnership(scope, id);
+    return activeManager.resume(id);
   });
 
-  ipcMain.handle(RESUMABLE_FILE_TRANSFER_IPC.CANCEL, (event, id: unknown) => {
-    assertTrustedTransferSender(event);
+  ipc.handle(RESUMABLE_FILE_TRANSFER_IPC.CANCEL, (event, id: unknown) => {
+    const scope = authorizeEvent(event);
     if (typeof id !== 'string' || !id) throwIpcError('INVALID_PARAMS', 'Invalid transfer id');
-    return manager.cancel(id);
+    assertTransferOwnership(scope, id);
+    return activeManager.cancel(id);
   });
 
-  ipcMain.handle(RESUMABLE_FILE_TRANSFER_IPC.CLEAR_FINISHED, (event) => {
-    assertTrustedTransferSender(event);
-    manager.clearFinished();
+  ipc.handle(RESUMABLE_FILE_TRANSFER_IPC.CLEAR_FINISHED, (event) => {
+    const scope = authorizeEvent(event);
+    activeManager.clearFinished(scope.kind === 'viewer' ? scope.deviceId : undefined);
   });
 
   return () => {
@@ -286,10 +370,27 @@ export function registerResumableFileTransferIpc(): () => void {
     }
     pendingRecords = null;
     subscribedContents.clear();
-    if (sweepTimer) {
-      clearInterval(sweepTimer);
-      sweepTimer = undefined;
+    if (localSweepTimer) {
+      clearInterval(localSweepTimer);
+      if (sweepTimer === localSweepTimer) sweepTimer = undefined;
     }
-    void host.dispose().catch(() => {});
+    if (isDefaultWiring) {
+      ipcRegistered = false;
+      void activeHost.dispose().catch(() => {});
+    }
+    for (const ch of [
+      RESUMABLE_FILE_TRANSFER_IPC.LIST,
+      RESUMABLE_FILE_TRANSFER_IPC.PICK_AND_SEND,
+      RESUMABLE_FILE_TRANSFER_IPC.PAUSE,
+      RESUMABLE_FILE_TRANSFER_IPC.RESUME,
+      RESUMABLE_FILE_TRANSFER_IPC.CANCEL,
+      RESUMABLE_FILE_TRANSFER_IPC.CLEAR_FINISHED,
+    ]) {
+      try {
+        ipc.removeHandler(ch);
+      } catch {
+        /* already removed */
+      }
+    }
   };
 }

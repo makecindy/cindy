@@ -286,4 +286,100 @@ describe('Mobile resumableFileTransfer adapter', () => {
       expect(cancelledIds).toEqual([VALID_UUID]);
     });
   });
+
+  it('resumes a failed Mobile upload from persisted remote offset using unwrapped invokePeer contract', async () => {
+    const sourceBytes = new Uint8Array(32 * 1024);
+    for (let i = 0; i < sourceBytes.length; i++) sourceBytes[i] = (i * 19 + 5) & 0xff;
+    const expectedHash = bytesToHex(sha256(sourceBytes));
+    const mem = createMemoryStorage({ 'file:///mobile/resume.bin': sourceBytes });
+
+    let remoteBuf = new Uint8Array(0);
+    let failSecondChunk = true;
+    let resumeCalls = 0;
+    let fakeNow = 200_000;
+
+    const manager = createMobileResumableFileTransferManager({
+      storage: mem.storage,
+      now: () => (fakeNow += 100),
+      nextId: () => 'up-resume-1',
+      invokePeer: async (_peer, _channel, args) => {
+        const req = args[0] as ResumableFileTransferRequest;
+        if (req.action === 'init' && req.direction === 'upload') {
+          return {
+            transferId: VALID_UUID,
+            direction: 'upload',
+            fileName: req.fileName,
+            size: req.size,
+            sha256: req.sha256,
+            chunkSize: 16 * 1024,
+            receivedBytes: remoteBuf.length,
+            state: 'active',
+            createdAt: fakeNow,
+            updatedAt: fakeNow,
+            expiresAt: fakeNow + 60_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'resume') {
+          resumeCalls++;
+          return {
+            transferId: VALID_UUID,
+            direction: 'upload',
+            fileName: 'resume.bin',
+            size: sourceBytes.length,
+            sha256: expectedHash,
+            chunkSize: 16 * 1024,
+            receivedBytes: remoteBuf.length,
+            state: 'active',
+            createdAt: fakeNow,
+            updatedAt: fakeNow,
+            expiresAt: fakeNow + 60_000,
+          } satisfies ResumableTransferSnapshot;
+        }
+        if (req.action === 'chunk' && req.data) {
+          if (failSecondChunk && req.offset === 16 * 1024) {
+            // Non-retryable storage error causes transfer to enter `failed` after chunk 1 landed.
+            throw new Error('FILE_TRANSFER_STORAGE');
+          }
+          const chunk = base64ToUint8Array(req.data);
+          const merged = new Uint8Array(remoteBuf.length + chunk.length);
+          merged.set(remoteBuf, 0);
+          merged.set(chunk, remoteBuf.length);
+          remoteBuf = merged;
+          return { transferId: VALID_UUID, receivedBytes: remoteBuf.length, state: 'active' };
+        }
+        if (req.action === 'finalize') {
+          expect(bytesToHex(sha256(remoteBuf))).toBe(expectedHash);
+          return {
+            transferId: VALID_UUID,
+            state: 'completed',
+            fileName: 'resume.bin',
+            size: remoteBuf.length,
+            sha256: expectedHash,
+          };
+        }
+        return {};
+      },
+    });
+
+    await expect(
+      manager.sendFile({
+        peerDeviceId: 'desktop-mac-1',
+        uri: 'file:///mobile/resume.bin',
+        fileName: 'resume.bin',
+        chunkSize: 16 * 1024,
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_STORAGE');
+
+    expect(remoteBuf.length).toBe(16 * 1024);
+    expect(manager.list()[0]?.state).toBe('failed');
+
+    // Clear failure and resume via manager.resume() from persisted remote offset.
+    failSecondChunk = false;
+    expect(manager.resume('up-resume-1')).toBe(true);
+    await vi.waitFor(() => {
+      expect(manager.list()[0]?.state).toBe('completed');
+    });
+    expect(resumeCalls).toBeGreaterThanOrEqual(1);
+    expect(bytesToHex(sha256(remoteBuf))).toBe(expectedHash);
+  });
 });

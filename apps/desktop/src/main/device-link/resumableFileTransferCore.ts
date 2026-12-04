@@ -144,6 +144,59 @@ export function isPathInsideRoot(realRoot: string, realCandidate: string): boole
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+/**
+ * Validates that a remote `workdir` request both exists as a local directory AND resolves
+ * inside at least one authoritative registered local root (active/archived task workingDir,
+ * projectDir, or registered local project directory). Fails closed when no roots match.
+ */
+export async function validateAuthorizedTransferWorkdir(
+  requestedWorkdir: string,
+  deps: {
+    probeDirectory: (dir: string) => Promise<{ allowed: boolean; reason?: string }>;
+    listAuthorizedRoots: () => Promise<readonly string[]> | readonly string[];
+  },
+): Promise<{ ok: true; canonicalDir: string } | { ok: false; message: string }> {
+  const trimmed = typeof requestedWorkdir === 'string' ? requestedWorkdir.trim() : '';
+  if (!trimmed || !path.isAbsolute(trimmed)) {
+    return { ok: false, message: 'FILE_TRANSFER_DENIED' };
+  }
+  const probe = await deps.probeDirectory(trimmed);
+  if (!probe.allowed) {
+    return { ok: false, message: probe.reason ?? 'FILE_TRANSFER_DENIED' };
+  }
+  let realRequested: string;
+  try {
+    const stat = await fs.stat(trimmed);
+    if (!stat.isDirectory()) return { ok: false, message: 'FILE_TRANSFER_DENIED' };
+    realRequested = await fs.realpath(trimmed);
+  } catch {
+    return { ok: false, message: 'FILE_TRANSFER_DENIED' };
+  }
+  let rawRoots: readonly string[];
+  try {
+    rawRoots = await deps.listAuthorizedRoots();
+  } catch {
+    return { ok: false, message: 'FILE_TRANSFER_DENIED' };
+  }
+  const seen = new Set<string>();
+  for (const rawRoot of rawRoots) {
+    if (typeof rawRoot !== 'string') continue;
+    const candidate = rawRoot.trim();
+    if (!candidate || !path.isAbsolute(candidate) || seen.has(candidate)) continue;
+    seen.add(candidate);
+    let realRoot: string;
+    try {
+      realRoot = await fs.realpath(candidate);
+    } catch {
+      continue;
+    }
+    if (isPathInsideRoot(realRoot, realRequested)) {
+      return { ok: true, canonicalDir: realRequested };
+    }
+  }
+  return { ok: false, message: 'FILE_TRANSFER_DENIED' };
+}
+
 /** Compute streaming SHA-256 of a local regular file without following symlinks. */
 export async function computeFileSha256(absPath: string): Promise<{ sha256: string; size: number }> {
   const hash = createHash('sha256');
@@ -684,6 +737,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           let absPath: string;
           let fileName: string;
           let mimeType: string | undefined;
+          let clipboardGrant: ClipboardFileGrant | null = null;
 
           if (request.source.kind === 'clipboard') {
             const grant = clipboardGrants.get(request.source.token);
@@ -694,6 +748,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
               clipboardGrants.delete(request.source.token);
               throw new Error('FILE_TRANSFER_EXPIRED');
             }
+            clipboardGrant = grant;
             absPath = grant.absPath;
             fileName = grant.fileName;
             mimeType = grant.mimeType;
@@ -714,6 +769,18 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
             if (!stat.isFile()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
             const size = Number(stat.size);
             if (size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
+
+            // Verify opened file identity still matches the clipboard grant (anti-swap/TOCTOU).
+            if (
+              clipboardGrant &&
+              (stat.ino !== clipboardGrant.ino ||
+                stat.dev !== clipboardGrant.dev ||
+                size !== clipboardGrant.size ||
+                Math.trunc(Number(stat.mtimeMs)) !== clipboardGrant.mtimeMs)
+            ) {
+              clipboardGrants.delete(clipboardGrant.token);
+              throw new Error('FILE_TRANSFER_SOURCE_CHANGED');
+            }
 
             // If caller supplied an existing transferId owned by this peer, reuse it when
             // identical or reject on mismatch — never overwrite or leak its open file handle.
@@ -1649,9 +1716,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     return true;
   }
 
-  function clearFinished(): void {
+  function clearFinished(peerDeviceId?: string): void {
     pruneStaleOwners(false);
     for (const [id, item] of [...transfers]) {
+      if (peerDeviceId && item.record.peerDeviceId !== peerDeviceId) continue;
       if (
         item.record.state === 'completed' ||
         item.record.state === 'failed' ||

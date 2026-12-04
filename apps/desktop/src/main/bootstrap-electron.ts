@@ -11914,7 +11914,20 @@ app.on('ready', async () => {
     registerFiles: registerClipboardTransferFiles,
     revokeLease: revokeClipboardTransferLease,
   });
-  const stopResumableFileTransfer = registerResumableFileTransferIpc();
+  const stopResumableFileTransfer = registerResumableFileTransferIpc({
+    resolveSenderScope: (sender) => {
+      const viewer = remoteDesktopViewerWindows.resolveFileTransferSender(sender);
+      if (viewer.kind === 'viewer') return { kind: 'viewer', deviceId: viewer.deviceId };
+      if (viewer.kind === 'viewer-unbound') return { kind: 'denied' };
+      const isAppWindow = isResourceUsageOpenSender({
+        sender,
+        mainWindow: mainWindowRef,
+        senderWindow: BrowserWindow.fromWebContents(sender),
+        isSecondaryAppWindow,
+      });
+      return isAppWindow ? { kind: 'main' } : { kind: 'denied' };
+    },
+  });
   app.once('will-quit', () => {
     setRemoteDesktopClipboardFileTransferPort(null);
     stopResumableFileTransfer();

@@ -190,6 +190,23 @@ export class RemoteDesktopViewerWindows {
     this.locale = locale;
     for (const e of this.entries) e.controller.setLocale(locale);
   }
+  /**
+   * Resolves whether `sender` belongs to a remote desktop viewer window and, if active,
+   * returns the single remote `deviceId` bound to that window so file-transfer IPC cannot
+   * cross device boundaries from a viewer window.
+   */
+  resolveFileTransferSender(
+    sender: WebContents,
+  ): { kind: 'viewer'; deviceId: string } | { kind: 'viewer-unbound' } | { kind: 'other' } {
+    const entry = [...this.entries].find(
+      (e) => e.window && !e.window.isDestroyed() && e.window.webContents === sender,
+    );
+    if (!entry) return { kind: 'other' };
+    if (!entry.connection.active || !entry.connection.target?.deviceId) {
+      return { kind: 'viewer-unbound' };
+    }
+    return { kind: 'viewer', deviceId: entry.connection.target.deviceId };
+  }
   reset(): void {
     this.pluginViews?.endAll();
     this.embedded.endAll();
