@@ -2408,7 +2408,14 @@ export class AgentInputCoordinator {
     // paused even while the old vendor turn still reports itself as running.
     // Preserve an explicit pre-restart user pause (Stop / Rewind) as non-restore
     // pause so startup auto-resume or subsequent turn completions never unlock it.
-    if (savedQueuePausedByUser && !state.queuePaused && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)) {
+    // A process exit can preempt the steer timeout handler and its pause write.
+    // Preserve the same explicit-resume boundary even when startup drains queues.
+    const unconfirmedReport = restoredQueue.find(item => item.orcaReportDelivery?.steerUnconfirmed);
+    if (unconfirmedReport) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+      state.uncertainDeliveryClientId = unconfirmedReport.clientId;
+    } else if (savedQueuePausedByUser && !state.queuePaused && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)) {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
     } else if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
@@ -3833,11 +3840,7 @@ export class AgentInputCoordinator {
         // 并暂停队列,不让 turn 结束后的自动 drain 把它再派发一遍。用户确认模型
         // 已回应就删行,没回应就点「继续发送」。队列行入口 prepend 幂等,无副作用。
         else if (isSteerDeliveryUncertainError(err)) {
-          this.prependQueueHeadIfMissing(latest, item);
-          latest.queuePaused = true;
-          // 不确定投递的保护性暂停必须由用户显式处置,不许新输入静默放行。
-          latest.queuePausedByRestore = false;
-          latest.uncertainDeliveryClientId = item.clientId;
+          this.retainUnconfirmedSteer(latest, item);
         }
       } else if (
         isSteerDeliveryUncertainError(err) &&
@@ -3851,11 +3854,7 @@ export class AgentInputCoordinator {
         // 第四轮)。只有本请求仍是该 clientId 的最新身份时才物化；同 generation
         // 内的后续请求一旦取代它，迟到结果不得复活旧消息或暂停新队列。
         // generation 守卫:clearSession 是用户显式重置,不把消息塞回已清空的会话。
-        this.prependQueueHeadIfMissing(latest, item);
-        latest.queuePaused = true;
-        // 同上:不确定投递的保护性暂停,不许新输入静默放行。
-        latest.queuePausedByRestore = false;
-        latest.uncertainDeliveryClientId = item.clientId;
+        this.retainUnconfirmedSteer(latest, item);
         log.warn('steer delivery uncertain after stop/close; materialized into paused queue', {
           sessionId,
           clientId: item.clientId,
@@ -6498,6 +6497,11 @@ export class AgentInputCoordinator {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
         const sanitized = snapshotItem(item);
+        // A crash can preempt the ACK handler. Mark the durable in-flight copy
+        // only, so the original steer carries no duplicate warning.
+        if (sanitized.orcaReportDelivery && state.steeringQueueClientIds.includes(item.clientId)) {
+          sanitized.orcaReportDelivery = { ...sanitized.orcaReportDelivery, steerUnconfirmed: true };
+        }
         // A retry copy keeps replaying its accepted row's attachments after restart.
         const acceptedReplay = this.acceptedHistoryReplays.has(item) ? { acceptedReplay: true as const } : {};
         return this.queuedRemoteCompatRefusals.has(item)
@@ -8843,6 +8847,14 @@ export class AgentInputCoordinator {
     });
     this.emit(sessionId);
     this.scheduleSessionRunningRetry(sessionId, `send:${reason}`);
+  }
+
+  private retainUnconfirmedSteer(state: SessionInputState, item: AgentInputQueuedMessage): void {
+    if (item.orcaReportDelivery) item.orcaReportDelivery.steerUnconfirmed = true;
+    this.prependQueueHeadIfMissing(state, item);
+    state.queuePaused = true;
+    state.queuePausedByRestore = false;
+    state.uncertainDeliveryClientId = item.clientId;
   }
 
   private prependQueueHeadIfMissing(state: SessionInputState, item: AgentInputQueuedMessage): void {

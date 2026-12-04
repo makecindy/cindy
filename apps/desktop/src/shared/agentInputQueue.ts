@@ -356,6 +356,8 @@ export interface AgentInputQueuedMessage {
   orcaReportDelivery?: {
     workerId: string;
     recoveryBlocked?: true;
+    /** The host retained this report across an unacknowledged same-turn send. */
+    steerUnconfirmed?: true;
     /** Host-coalesced reports retain every delivery and relationship identity. */
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
@@ -1360,9 +1362,15 @@ export function buildMakerUserMessage(
     });
   }
   const first = blocks[0];
-  return blocks.length === 1 && first?.type === 'text'
+  const message: AgentInputMakerMessage = blocks.length === 1 && first?.type === 'text'
     ? { type: 'user', content: first.text as string }
     : { type: 'user', content: blocks };
+  if (queued.origin?.kind === 'orca' && queued.orcaReportDelivery?.steerUnconfirmed) {
+    const queuedAt = new Date(queued.hostAcceptedAtMs ?? NaN);
+    const timestamp = Number.isFinite(queuedAt.getTime()) ? ` Originally queued at ${queuedAt.toISOString()}.` : '';
+    return appendNoteToMakerUserMessage(message, `[Possible duplicate.${timestamp} Prior delivery was not acknowledged.]`);
+  }
+  return message;
 }
 
 /**
