@@ -679,13 +679,22 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                       label={quickEffort.hint
                         ? `${t("models.options.reasoningEffort")} (${quickEffort.hint})`
                         : t("models.options.reasoningEffort")}
-                      selection={quickEffort.effort || quickEffort.efforts[0]!}
+                      selection={quickEffort.effort || (quickEffort.customOption ? "__custom__" : quickEffort.efforts[0]!)}
                       onSelectionChange={(effort: string) => {
+                        if (effort === "__custom__") {
+                          quickEffort.customOption?.onSelect();
+                          return;
+                        }
                         if (quickEffort.efforts.includes(effort)) quickEffort.onChange(effort);
                       }}
                       modifiers={[pickerStyle("inline")]}
                       testID={`${p.testID}.modelGroup.${row.id}.quick.effort`}
                     >
+                      {quickEffort.customOption ? (
+                        <Text key="__custom__" modifiers={[tag("__custom__")]}>
+                          {quickEffort.customOption.label}
+                        </Text>
+                      ) : null}
                       {quickEffort.efforts.map((effort) => (
                         <Text key={effort} modifiers={[tag(effort)]}>
                           {effort === quickEffort.recommendedEffort

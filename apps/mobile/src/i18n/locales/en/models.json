@@ -188,8 +188,9 @@
       "detached": "Detached from smart routing. Keeping the current model.",
       "autoTab": "Auto",
       "routeDefault": "Route default",
-      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
-      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
+      "taskEffortHint": "This task only",
+      "draftEffortHint": "This task only",
+      "customEffort": "Custom"
     },
     "anotherDevice": "Another computer",
     "sourceRouteTitle_one": "{{name}} · Smart Route ({{count}} source)",

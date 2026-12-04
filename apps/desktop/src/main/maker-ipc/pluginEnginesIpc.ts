@@ -14,6 +14,11 @@ import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES } from '@cindy/maker-core';
 import {
+  isAntigravityEngine,
+  pluginEngineDefaultProviderName,
+  pluginEngineProviderIconDataUrl,
+} from '@cindy/maker-shared/branding';
+import {
   getPluginHarnessRegistry,
   requestPluginHarnessRefresh,
   readPluginHarnessUsage,
@@ -161,13 +166,29 @@ export function pluginEngineSettingsOf(harness: Pick<PluginHarness, 'key'>): Plu
   return settingsAccess?.read(harness.key) ?? {};
 }
 
+function defaultProviderNameOf(harness: PluginHarness): string {
+  return pluginEngineDefaultProviderName({
+    ghostId: harness.ghostId,
+    providerId: pluginEngineProviderId(harness.key),
+    name: harness.name,
+  });
+}
+
 /**
  * One provider of an engine: the engine itself, or a provider taken out of it (`key` =
  * `<engine>~<suffix>`, `declared` = the name Cindy gives it). Models, modes and availability come
  * from the engine; the name, hiding, turning off and model switches from that provider's own settings.
  */
-function toView(harness: PluginHarness, key = harness.key, declared = harness.name): PluginEngineView {
+function toView(harness: PluginHarness, key = harness.key, declared = defaultProviderNameOf(harness)): PluginEngineView {
   const settings = pluginEngineSettingsOf({ key });
+  const providerId = pluginEngineProviderId(key);
+  const branding = {
+    ghostId: harness.ghostId,
+    providerId,
+    name: harness.name,
+    iconDataUrl: harness.iconDataUrl,
+  };
+  const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
   const listed = engineModels(harness).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
@@ -176,14 +197,16 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
   });
   const off = settings.disabledModels?.length ? new Set(settings.disabledModels) : null;
   const disabledModels = off ? listed.filter((model) => off.has(model.id)) : [];
+  const customName = settings.name && settings.name !== declared ? settings.name : undefined;
   return {
     key,
-    providerId: pluginEngineProviderId(key),
+    providerId,
     ghostId: harness.ghostId,
     harnessId: harness.harnessId,
-    name: settings.name ?? declared,
+    name: customName ?? declared,
+    ...(isAntigravityEngine(branding) ? { harnessBrand: 'antigravity' as const } : {}),
     ...(harness.description ? { description: harness.description } : {}),
-    ...(harness.iconDataUrl ? { iconDataUrl: harness.iconDataUrl } : {}),
+    ...(iconDataUrl ? { iconDataUrl } : {}),
     // Turned off by the user: reported like an engine its plugin cannot run, which every reader
     // (older phones and computers included) already keeps out of new tasks.
     availability: settings.suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
@@ -198,7 +221,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
     ...(off ? { defaultModelAllowed: false } : {}),
     ...(settings.hidden ? { hidden: true as const } : {}),
     ...(settings.suspended ? { suspended: true as const } : {}),
-    ...(settings.name ? { declaredName: declared } : {}),
+    ...(customName ? { declaredName: declared } : {}),
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
@@ -212,8 +235,9 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
  */
 function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
   if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
+  const baseName = defaultProviderNameOf(harness);
   return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => ({
-    ...toView(harness, `${harness.key}~${suffix}`, identity ? `${harness.name} · ${identity}` : `${harness.name} ${index + 2}`),
+    ...toView(harness, `${harness.key}~${suffix}`, identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`),
     accountProviderOf: harness.key,
     remoteUse: { supported: false, enabled: false, shareSupported: false },
   }));
@@ -228,6 +252,11 @@ function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
   if (view.availability.state === 'unavailable') return view;
   const reportedModelDetails = getReportedPluginEngineModelDetails(view.providerId);
   return reportedModelDetails.length ? { ...view, reportedModelDetails } : view;
+}
+
+/** Local views enriched with live ACP reported model details (never sent over remote catalogues). */
+export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
+  return listPluginEngineViews().map(withReportedModelDetails);
 }
 
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);
@@ -396,7 +425,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       return remotePluginEngineViews(listPluginEngineViews(), !omitIcons);
     }
     opts.assertTrusted(event);
-    return listPluginEngineViews().map(withReportedModelDetails);
+    return listPluginEngineViewsWithDetails();
   });
   // Picker opened: ask engine plugins to republish their models (cooldown per plugin in the registry).
   opts.handle(PLUGIN_ENGINES_INVOKE.REFRESH, (event, targetGhostId) => {
@@ -477,8 +506,8 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }
-    // The plugin's own name is the default, not a display name to remember.
-    if (harness && engineKey === key && patch.name === harness.name) patch.name = null;
+    // The default provider name is the default, not a custom display name to remember.
+    if (harness && engineKey === key && patch.name === defaultProviderNameOf(harness)) patch.name = null;
     try {
       await access.update(key, patch);
     } catch {

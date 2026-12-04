@@ -961,6 +961,11 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
+    "title": "次の自動化には Node.js が必要です",
+    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",
@@ -970,6 +975,7 @@
     "hint": "クリックでウィンドウや要素を選択、ドラッグで範囲を選択 · スクロールで範囲を切り替え · Space でウィンドウ全体を選択 · C で色をコピー · Esc で終了",
     "hintWithLast": "クリックでウィンドウや要素を選択、ドラッグで範囲を選択 · スクロールで範囲を切り替え · Space でウィンドウ全体を選択 · R で前回の範囲 · C で色をコピー · Esc で終了",
     "copy": "コピー",
+    "composerEntry": "スクリーンショットを撮る…",
     "cancel": "スクリーンショットを終了",
     "captureFailed": "画面をキャプチャできませんでした",
     "permission": {
@@ -1008,6 +1014,7 @@
     },
     "ai": {
       "ask": "{{appName}} に聞く",
+      "attach": "入力欄に追加",
       "translate": "翻訳",
       "explain": "説明",
       "extract": "テキストを抽出"
@@ -1581,6 +1588,25 @@
       "sentence": "{{text}}。",
       "joiner": "、"
     },
+    "verdict": {
+      "none": "すべて使い切りました",
+      "unread": "残りをまだ取得できていません",
+      "empty": "残りを表示できるアカウントがまだありません",
+      "low": "{{n}} 件のアカウントがまもなく上限",
+      "usedOne": "{{name}} は使い切りました",
+      "usedMany": "{{n}} 件のアカウントを使い切りました",
+      "fineOne": "{{name}} は余裕があります",
+      "fineBoth": "どちらのアカウントも余裕があります",
+      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
+      "count": "{{n}} アカウント"
+    },
+    "pool": {
+      "lowAll": "すべてまもなく上限",
+      "low": "{{n}} 件がまもなく上限",
+      "usedAll": "すべて使い切り",
+      "used": "{{n}} 件使い切り",
+      "nextReset": "最初のリセット"
+    },
     "cell": {
       "payg": "従量",
       "plan": "プラン",
@@ -1720,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "プラグインエンジン"
     },
     "usage": {
       "recordedSpend": "記録済みの支出 {{amount}}",
@@ -1730,7 +1757,8 @@
       "deviceSynced": "{{name}}（{{date}} まで同期）",
       "deviceNotSynced": "{{name}}（未同期）",
       "deviceJoiner": " + ",
-      "allDevices": "すべてのデバイス = {{list}}。"
+      "allDevices": "すべてのデバイス = {{list}}。",
+      "spendLine": "支出 {{spent}} · サブスク換算 {{value}}"
     },
     "manage": {
       "balance": "残高 · 自動では回復しない",
@@ -1791,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "プラグインエンジン"
       },
       "dailyAverage": "1 日平均",
       "paid": "支払額",
@@ -1822,7 +1851,11 @@
       "showSource": "{{name}} をメニューに表示",
       "reorderHint": "ドラッグするか、アクションメニューで並べ替えます",
       "moveUp": "上へ移動",
-      "moveDown": "下へ移動"
+      "moveDown": "下へ移動",
+      "needsInput_other": "{{n}} 件のタスクが確認待ち",
+      "unreadCount_other": "未読 {{n}} 件",
+      "moreRunning": "ほか {{n}} 件実行中",
+      "runningCount_other": "{{n}} 件実行中"
     }
   },
   "settings": {
@@ -1857,7 +1890,7 @@
       "usage": "使用履歴",
       "personalization": "パーソナライズ",
       "apiKeys": "ツールキー",
-      "voiceInput": "音声入力",
+      "voiceInput": "音声",
       "shortcuts": "キーボードショートカット",
       "agentIsland": "Dynamic Island",
       "import": "セッションインポート",
@@ -1900,7 +1933,7 @@
       "linkOpen": "リンクを開く",
       "streamFade": "返信のアニメーション",
       "compatMode": "ヒント",
-      "voiceInput": "音声入力",
+      "voiceInput": "音声",
       "import": "セッションインポート",
       "providers": "プロバイダー",
       "remote": "リモートマシン",
@@ -3138,8 +3171,8 @@
       "hideKey": "キーを非表示"
     },
     "voiceInput": {
-      "title": "音声入力",
-      "description": "認識言語、マイク、ショートカット、音声の整え方、音声入力中のミュートを設定します。",
+      "title": "音声",
+      "description": "グローバル音声会話、共通認識機能（マイク、言語、声紋、辞書）、音声入力の設定を行います。",
       "saveFailed": "音声入力設定の保存に失敗しました：{{message}}",
       "sections": {
         "serviceSource": "サービスソース",
@@ -3148,7 +3181,11 @@
         "preferences": "設定",
         "usageData": "使用量",
         "speakerFilter": "声紋フィルター",
-        "offlineAsr": "オフライン認識"
+        "offlineAsr": "オフライン認識",
+        "conversation": "音声会話",
+        "shared": "共通の認識とオーディオ",
+        "dictionary": "個人音声辞書",
+        "dictation": "音声入力"
       },
       "serviceSource": {
         "label": "音声サービス",
@@ -3303,7 +3340,7 @@
       },
       "interactionSound": {
         "label": "操作音",
-        "hint": "音声入力の開始時と終了時に短い音で知らせます。",
+        "hint": "音声入力の開始・終了時や、音声通話の開始・切断・再接続時に短い音で知らせます。",
         "ariaLabel": "操作音を切り替え"
       },
       "fastActivation": {
@@ -3332,7 +3369,7 @@
         },
         "dictionary": {
           "label": "カスタム辞書",
-          "hint": "人名、製品名、専門用語、誤認識されやすい語を入れると、整形時に優先して参照します。",
+          "hint": "人名、製品名、専門用語、誤認識しやすい語句を登録すると、音声会話と音声入力の整形で優先されます。",
           "ariaLabel": "カスタム辞書",
           "autoLearning": {
             "label": "自動学習",
@@ -3565,6 +3602,41 @@
             "unavailable": "現在、認識モデルを取得できません。しばらくしてからもう一度お試しください。"
           }
         }
+      },
+      "conversation": {
+        "caption": "すべての通常タスクの音声モードとメッセージ読み上げに適用されます。仲間はデフォルトで継承し、会話方式や音色のみ個別変更できます。",
+        "mode": {
+          "label": "デフォルトの会話方式",
+          "hint": "リアルタイム音声は低遅延の双方向通話、音声合成はタスクのチャットモデルと TTS 読み上げを使用します。",
+          "realtime": "リアルタイム音声",
+          "speech": "音声合成"
+        },
+        "realtimeModel": {
+          "label": "リアルタイム音声モデル",
+          "hint": "双方向リアルタイム音声会話に使用します。"
+        },
+        "speechModel": {
+          "label": "音声合成モデル",
+          "hint": "音声合成会話とメッセージ読み上げに使用します。"
+        },
+        "voice": {
+          "label": "デフォルト音色",
+          "hint": "メニューから直接音色を試聴できます。"
+        },
+        "sentencePlayback": {
+          "label": "文ごとに読み上げ"
+        },
+        "openingGreeting": {
+          "label": "開始時のあいさつ",
+          "hint": "開始の合図音の直後に AI が短くあいさつし、話し始められることを伝えます。"
+        },
+        "byok": {
+          "label": "モデルプロバイダーを管理（BYOK）"
+        },
+        "secondarySpeechTitle": "予備：音声合成とメッセージ読み上げ設定",
+        "secondarySpeechHint": "メッセージ読み上げと、音声合成に個別設定された仲間で使用されます。",
+        "secondaryRealtimeTitle": "予備：リアルタイム音声モデルと音色",
+        "secondaryRealtimeHint": "リアルタイム音声に個別設定された仲間で使用されます。"
       }
     },
     "sessionImport": {
@@ -4419,6 +4491,7 @@
           "engines": "エンジン対応",
           "enginesHint": "互換モードでは Cindy がローカルでリクエストを変換します。初期状態ではオフですが、必要に応じて有効にできます。",
           "engineUnsupported": "非対応",
+          "searchModelUnavailable": "このモデルには Chat Completions の web_search_options が必要です。Cindy のチャットエンジンはこのパラメーターを送信できません。",
           "engineNotConfigured": "未設定",
           "engineNoFast": "Fast なし",
           "vision": {
@@ -4664,7 +4737,22 @@
         },
         "retryPlugin": "再試行",
         "officialModelPlugins": "公式モデルプラグイン",
-        "moreLocal": "その他のローカルサーバー"
+        "moreLocal": "その他のローカルサーバー",
+        "googleGeminiSubscription": {
+          "subtitle": "公式 Antigravity プラグインで Google Gemini サブスクリプションに接続します（API key 不要）。",
+          "preparing": "Antigravity プラグインを準備しています…",
+          "enabling": "Antigravity プラグインを有効にしています…",
+          "installing": "Antigravity プラグインをインストールしています…",
+          "awaitingConsent": "確認ダイアログで Antigravity プラグインのインストールを許可してください。",
+          "cancelledNote": "Google Gemini サブスクリプションに接続するには Antigravity プラグインをインストールします。",
+          "installAction": "Antigravity プラグインをインストール",
+          "detecting": "Google Gemini の実行環境を確認しています…",
+          "connectedHeading": "接続済みの Google アカウント",
+          "signInWithGoogle": "Google アカウントでログイン",
+          "addAnotherAccount": "別の Google アカウントでログイン",
+          "signingInHint": "開いたブラウザーウィンドウで Google ログインを完了してください。",
+          "cliSetupHint": "下でローカルの Antigravity CLI をインストールすると、自動で Google ログインへ進みます。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7755,7 +7843,9 @@
         "updateAria": "「{{name}}」の更新を確認・管理",
         "offlineReason": "デバイスがオフラインです",
         "controlOffReason": "「これを操作」がオフです",
-        "notReadyReason": "現在の状態では利用できません"
+        "notReadyReason": "現在の状態では利用できません",
+        "menuAria": "「{{name}}」のその他の操作",
+        "deleteOnlineReason": "デバイスがオフラインになると削除できます"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -10046,6 +10136,7 @@
         "deleteDone": "作品データをごみ箱へ移動しました",
         "deleteFailed": "削除に失敗しました",
         "pickFailed": "選択された場所は使用できません",
+        "noFileIdentity": "このディスクはファイル ID を提供していないため、ここではライブラリを確実に読み書きできません。ローカルドライブ上の場所（NTFS / APFS）を選んでください。",
         "installLocationLabel": "ライブラリの保存場所",
         "installLocationDefault": "既定(Cindy 管理の場所)",
         "installLocationPickedPrefix": "選択済み:",
@@ -10241,7 +10332,27 @@
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
         "downloadsValue": "{{value}} ダウンロード",
         "usesValue": "{{value}} 利用",
-        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。"
+        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。",
+        "author": {
+          "title": "アクティブなデバイス",
+          "average": "過去 7 日間の 1 日平均",
+          "caption": "日付は UTC 基準です。同じデバイスが複数の項目に含まれる場合があります。合計ではデバイスごとに 1 日 1 回数えます。",
+          "kind": "項目",
+          "below_minimum": "5 未満",
+          "suppressed": "非表示",
+          "unavailable": "データなし",
+          "kinds": {
+            "total": "合計",
+            "tool": "ツール呼び出し",
+            "execution": "実行",
+            "main-view": "プラグインページ",
+            "panel": "サイドパネル",
+            "task-view": "タスクページ",
+            "card-action": "カード操作",
+            "control-point": "制御ポイント",
+            "engine-turn": "エンジンのターン"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "新しい処理結果があります",
@@ -14353,11 +14464,15 @@
         "add": "リアルタイム音声モデルを追加",
         "off": "音声合成を使用",
         "proTitle": "リアルタイム音声 Pro",
-        "proCostHint": "Pro プランは音声理解と指示追従に優れていますが、標準プランより単価が高く、実際の使用量に応じて課金されます。",
+        "standardCostHint": "標準プランは応答が速く低コストで、目安は {{price}}/分程度です（実際のトークン使用量に応じて課金され、発話量や通話時間により変動します）。",
+        "proCostHint": "Pro プランは音声理解と指示追従に優れ、目安は {{price}}/分程度です（実際のトークン使用量に応じて標準より高い単価で課金され、発話量や通話時間により変動します）。",
+        "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
+        "proOptionHint": "目安 {{price}}/分 · Pro プラン、理解力重視・従量課金",
         "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
         "manageByok": "独自 API キー"
       },
       "openConversation": "会話を開く",
+      "dragFloatingBar": "ドラッグして移動、ダブルクリックで位置をリセット",
       "inCallWith": "{{name}} と通話中",
       "showDetails": "通話記録を表示",
       "hideDetails": "通話記録を閉じる",
@@ -14377,6 +14492,9 @@
       },
       "settingsTitle": "音声",
       "openSettings": "音声設定",
+      "expand": "展開",
+      "collapse": "閉じる",
+      "tapForMoreHint": "クリックして通話記録と設定を表示",
       "startConversation": "音声会話を開始",
       "settingsHint": "音声合成で通話する場合、通話とメッセージの読み上げには以下のモデルと声を使います。",
       "previewNeedsChat": "仲間との会話を開始すると試聴できます。",
@@ -14473,6 +14591,20 @@
       "callHistoryTitle": "音声通話",
       "you": "あなた",
       "companion": "仲間",
+      "companionOverride": {
+        "globalSummaryTitle": "現在のグローバル音声設定",
+        "globalUnconfigured": "利用可能な音声モデルが未設定です",
+        "openGlobalSettings": "グローバル音声設定を開く",
+        "modeLabel": "会話方式",
+        "modeHint": "デフォルトではグローバル設定に従います。この仲間のみ個別に変更できます。",
+        "followGlobalMode": "グローバルに従う（{{mode}}）",
+        "voiceLabel": "仲間の音色",
+        "followGlobalVoice": "グローバルに従う（{{voice}}）",
+        "voiceFallbackNotice": "保存済みのカスタム音色は現在のグローバルモデルと互換性がないため、グローバル音色にフォールバックしました。",
+        "modeModelUnavailable": "この会話方式のモデルが未設定です。グローバル音声設定で追加してください。",
+        "resetToGlobal": "グローバル設定に戻す",
+        "footerHint": "ここでは会話方式と音色の上書きのみ保存されます。モデル、話速、文ごとの読み上げは「設定 → 音声」で管理します。"
+      },
       "callInProgress": "通話中",
       "callSendFailed": "送信できませんでした。発言は保持されています。",
       "handoff": {
@@ -14485,7 +14617,15 @@
       "taskFromCall": "通話から引き継いだ作業",
       "viewTaskProgress": "進捗を確認",
       "liveDraft": "文字起こし中",
-      "questionDraft": "確認待ち"
+      "questionDraft": "確認待ち",
+      "refreshModels": "音声モデルを更新",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "新しい返信",
@@ -17009,6 +17149,7 @@
     "prevMessageJump": "前の質問へ移動：{{preview}}",
     "sessionLoading": "セッションを読み込み中",
     "askUserQuestion": {
+      "recommended": "推奨",
       "unanswered": "未回答",
       "withdrawn": "回答は不要になりました",
       "withdrawnDraft": "この質問への回答は不要になりました。\n{{reason}}\n下書きは保存されています。補足として送信できます。",
@@ -17779,7 +17920,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} トークンを節約",
+        "tokensBeforeAfter": "{{before}} → {{after}} トークン",
         "manual": "手動圧縮",
         "auto": "自動圧縮",
         "aria": "会話を圧縮しました"
@@ -17954,6 +18095,7 @@
       "botSentNamed": "仲間「{{name}}」から送信",
       "groupThreadSent": "「{{name}}」がグループチャット「{{group}}」のスレッドから送信",
       "groupRequestSent": "グループ「{{group}}」から · {{name}}",
+      "groupViewChat": "グループチャットを表示",
       "orcaFromLead": "Lead からのメッセージ",
       "orcaFromWorker": "Worker からのメッセージ",
       "orcaFromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
@@ -24057,6 +24199,12 @@
     "presetReference": "資料"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Slack へのファイル送信を許可",
+    "slackAccess": "{{team}} でのファイル送信を許可します。",
+    "slackDm": "指定したダイレクトメッセージ",
+    "slackChannel": "指定したチャンネル",
+    "slackSendThread": "許可すると、{{team}} の{{target}}のスレッドに {{file}} を添付して返信します。",
+    "slackSend": "許可すると、{{file}} を {{team}} の {{target}} に送信します。",
     "title": "プラグインのログインを認証",
     "description": "このデバイスで {{host}} を開き、このタスクを実行するプラグインを認証します。認証情報は認証を開始したデバイスに保存されます。"
   },
@@ -25129,8 +25277,11 @@
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "自動",
       "routeDefault": "ルート既定",
-      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
-      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
+      "taskEffortHint": "このタスクのみ",
+      "draftEffortHint": "このタスクのみ",
+      "routeSettings": "ルーティング設定",
+      "customEffort": "カスタム",
+      "restoreCustomEffort": "カスタムに戻す"
     },
     "why": {
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
@@ -25195,10 +25346,13 @@
       "moreStrategies": "その他",
       "retiredStrategies": "提供終了",
       "effort": "推論強度",
-      "effortUnset": "指定しない",
-      "effortHint": "選ばれたモデルがこのレベルに対応していない場合は、そのモデルの既定で実行します。",
+      "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
+      "invalidKey": "API キーが無効です",
+      "temporarilyUnavailable": "一時的に利用できません",
+      "billingRecovery": "残高不足です。接続テストに成功すると再開します",
+      "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",
