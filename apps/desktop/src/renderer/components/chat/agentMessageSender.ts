@@ -9,7 +9,6 @@
  *   the sender's directory is not known yet, relative paths stay unresolved.
  */
 import { useMemo, useSyncExternalStore } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 
@@ -109,7 +108,6 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
   fileContext: ChatSessionFileContextValue;
 } {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const navigationMode = useSessionNavigationMode();
   const viewerDeviceId = useOptionalAuthDeviceId();
   const host = useChatSessionFile();
@@ -127,7 +125,7 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
   );
   const senderWorkingDir = useSenderWorkingDir(fileTarget, hostDeviceId, worker);
   const { openTarget } = useSessionLinkTarget(
-    target?.deviceId ? buildSessionDeepLink(target.sessionId, { deviceId: target.deviceId }) : '',
+    target ? buildSessionDeepLink(target.sessionId, { deviceId: target.deviceId }) : '',
   );
   const fileContext = useMemo(
     () => agentSenderFileContext(host, fileTarget, senderWorkingDir, viewerDeviceId),
@@ -147,15 +145,11 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
     } else {
       open = {
         label: t('chat.userMessage.agentSender.openTask'),
-        onOpen: target.deviceId
-          ? () => {
-              void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
-            }
-          : () => {
-              // The sender runs on the same device as this task: a remote task's sender is remote too.
-              if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, target.sessionId);
-              navigate(`/cc-agent/${encodeURIComponent(target.sessionId)}`);
-            },
+        navigatesToTask: true,
+        onOpen: () => {
+          if (!target.deviceId && hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, target.sessionId);
+          void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
+        },
       };
     }
   }

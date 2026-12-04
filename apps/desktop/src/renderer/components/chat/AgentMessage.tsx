@@ -31,6 +31,7 @@ export function agentSenderName(sender: MessageSender, t: TFunction): string {
 export interface AgentMessageOpenAction {
   label: string;
   onOpen: () => void;
+  navigatesToTask?: boolean;
 }
 
 /**
@@ -115,7 +116,7 @@ export function AgentMessage({
       data-agent-sender={sender.kind}
       className="flex w-full min-w-0 flex-col items-start gap-1"
     >
-      <div className="flex min-h-6 max-w-full items-center gap-0.5 text-13 leading-5 text-[var(--text-secondary)]">
+      <div className="flex min-h-6 max-w-full items-center gap-0.5 text-13 leading-[1.54] text-[var(--text-secondary)]">
         {foldable ? (
           <Tip text={toggleLabel}>
             <button
@@ -165,6 +166,7 @@ export function AgentMessage({
               aria-label={open.label}
               onClick={open.onOpen}
               data-agent-sender-open=""
+              data-split-pane-route-action={open.navigatesToTask ? '' : undefined}
               className={cn(
                 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)]',
                 CHAT_COLOR_TRANSITION_CLASS,

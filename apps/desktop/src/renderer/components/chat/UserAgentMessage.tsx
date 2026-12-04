@@ -30,6 +30,7 @@ export function UserAgentMessage({
 }) {
   const display = useMemo(() => messageSenderDisplay(sender, text), [sender, text]);
   const { open, fileContext } = useAgentSenderContext(sender, hostSessionId);
+  const reportFileContext = useMemo(() => ({ ...fileContext, disableFileSidebar: true }), [fileContext]);
   return (
     <AgentMessage
       sender={sender}
@@ -38,7 +39,7 @@ export function UserAgentMessage({
       actions={actions}
       footer={footer}
       renderBody={(body) => (
-        <ChatSessionFileProvider value={fileContext}>
+        <ChatSessionFileProvider value={reportFileContext}>
           <MarkdownRenderer
             content={body}
             workingDir={fileContext.workingDir}

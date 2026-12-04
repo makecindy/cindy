@@ -3,14 +3,15 @@
  * 测试价值
  * - 生产入口与可观察结果：`UserMessage`（Desktop 唯一的 user 行入口）。宿主盖章的 Orca 行画成回复侧发送方一行 +
  *   细竖线 + Markdown 正文；长正文按实际高度折叠、短正文无展开控件；自动回传显示图标、正文去掉宿主说明行但复制仍是全文；
- *   异常终止为语义红；发送方是当前 Lead 的 Worker 时在协同面板选中，否则打开发送任务。
+ *   异常终止为语义红；发送方是当前 Lead 的 Worker 时在协同面板选中，否则打开发送任务；文件操作不借用接收方侧栏。
  * - 规则依据：docs/product-rules/message-source.md「协同任务里 Agent 发来的消息（2026-12-04）」。
  * - 现有覆盖缺口：messageLinkActions.test.tsx 只验证合批正文完整，不覆盖折叠、自动回传、跳转与未盖章信封。
  * - 最小失败输入：未盖章的 `{"orcaSource":"worker"}` 信封（必须保持旧卡片，不显示发送方一行）；
- *   `[Auto-bridged: worker 异常终止]` 开头的盖章行（必须显示 failed、正文去掉前缀、复制保留前缀）。
+ *   `[Auto-bridged: worker 异常终止]` 开头的盖章行（必须显示 failed、正文去掉前缀、复制保留前缀）；
+ *   非当前分屏点击同设备发送方须先上报导航意图；目录在独立 worktree 解析后不能定位到接收方侧栏。
  * - tier：unit（jsdom，单独运行约 3s）。
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
@@ -36,20 +37,29 @@ vi.mock('@/features/cc-agent/hooks/workerProjectionStore', async (original) => {
 
 import { Tooltip } from '@/components/ui/tooltip';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { SessionNavigationModeProvider, type SessionNavigationIntentReporter } from '@/features/cc-agent/embeddedSessionNavigation';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import type { Session } from '@/lib/ccAgent.types';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { UserMessage } from '../UserMessage';
 import { agentSenderFileContext, findSenderWorker } from '../agentMessageSender';
-import type { ChatSessionFileContextValue } from '../ChatSessionFileContext';
+import { ChatSessionFileProvider, type ChatSessionFileContextValue } from '../ChatSessionFileContext';
 
 function Location() {
   return <output data-testid="location">{useLocation().pathname}</output>;
 }
 
-function renderRow(content: string, origin?: Record<string, unknown>) {
+function renderRow(content: string, origin?: Record<string, unknown>, onSessionNavigate?: SessionNavigationIntentReporter) {
   return render(
     <MemoryRouter initialEntries={['/cc-agent/lead-1']}>
-      <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content={content} workingDir="/workspace"
-        sessionId="lead-1" messageClientId="m-1" automationOrigin={toMessageAutomationOrigin(origin)} />
+      <SessionNavigationModeProvider mode={onSessionNavigate ? 'split-pane' : 'route-owner'} onSessionNavigate={onSessionNavigate}
+        sidebarTargetSessionId="lead-1">
+        <ChatSessionFileProvider value={{ sessionId: 'lead-1', workingDir: '/workspace', origin: { kind: 'local' }, localConfirmed: true }}>
+          <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content={content} workingDir="/workspace"
+            sessionId="lead-1" messageClientId="m-1" automationOrigin={toMessageAutomationOrigin(origin)} />
+        </ChatSessionFileProvider>
+      </SessionNavigationModeProvider>
       <Location />
     </MemoryRouter>,
     { wrapper: Tooltip.Provider },
@@ -63,7 +73,11 @@ beforeEach(() => {
   mocks.workers = [];
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: mocks.writeText } });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('agent messages in a collaboration', () => {
   it('keeps a hand-typed envelope without a host stamp as before', () => {
@@ -125,18 +139,70 @@ describe('agent messages in a collaboration', () => {
     await waitFor(() => expect(mocks.writeText).toHaveBeenCalledWith(stored));
   });
 
-  it("selects the Lead's Worker in the collaboration panel and opens any other sender's task", () => {
+  it("selects the Lead's Worker or opens another sender's task from the source split pane", async () => {
     mocks.workers = [{ workerId: 'w', sessionId: 'worker-1', role: 'frontend' }];
     renderRow(report('done'), { kind: 'orca', senderLabel: 'frontend', senderSessionId: 'worker-1' });
-    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' }));
+    const workerOpen = screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' });
+    expect(workerOpen.hasAttribute('data-split-pane-route-action')).toBe(false);
+    fireEvent.click(workerOpen);
     expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1' });
     cleanup();
 
+    vi.stubGlobal('electronAPI', { localDb: { sessions: { get: vi.fn().mockResolvedValue({ id: 'lead-9', orcaRole: 'lead' }) } } });
+    const reportNavigation = vi.fn(() => expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-1'));
     renderRow(JSON.stringify({ orcaSource: 'lead', content: 'please do' }),
-      { kind: 'orca', senderLabel: 'Lead', senderSessionId: 'lead-9' });
+      { kind: 'orca', senderLabel: 'Lead', senderSessionId: 'lead-9' }, reportNavigation);
     expect(document.querySelector('[data-agent-message]')?.getAttribute('data-agent-sender')).toBe('lead');
-    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' }));
-    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-9');
+    const taskOpen = screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' });
+    expect(taskOpen.hasAttribute('data-split-pane-route-action')).toBe(true);
+    fireEvent.click(taskOpen);
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-9'));
+    expect(reportNavigation).toHaveBeenCalledWith('lead-9', 'lead-9');
+  });
+
+  it.each([
+    ['authored link', '[source directory](./src/)', 'source directory'],
+    ['bare path', 'See src/assets.bundle', 'src/assets.bundle'],
+    ['inline code', 'See `./src/`', './src/'],
+  ])('reveals a sender directory referenced by %s without navigating the receiver sidebar', async (kind, body, label) => {
+    const workingDir = '/worker-' + kind.replaceAll(' ', '-');
+    const absPath = workingDir + (kind === 'bare path' ? '/src/assets.bundle' : '/src');
+    vi.spyOn(sessionsStore, 'findById').mockReturnValue({ workingDir } as Session);
+    const result = { status: 'unique', candidates: [absPath], kind: 'directory' };
+    const resolvePathBatch = vi.fn(({ hrefs }: { hrefs: string[] }) => Promise.resolve(Object.fromEntries(hrefs.map(
+      (href) => [href, result],
+    ))));
+    const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
+    vi.stubGlobal('electronAPI', { resolvePathBatch, showItemInFolder });
+    await act(async () => {
+      renderRow(report(body), { kind: 'orca', senderLabel: 'qa', senderSessionId: 'worker-2' });
+    });
+    const role = kind === 'inline code' ? 'button' : 'link';
+    const directory = await waitFor(() => {
+      const element = screen.getByRole(role, { name: label });
+      if (kind === 'authored link') expect(element.getAttribute('href')).toBe('./src');
+      return element;
+    });
+    fireEvent.click(directory);
+    await waitFor(() => expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: absPath }));
+    expect(resolvePathBatch).toHaveBeenCalledWith(expect.objectContaining({ workingDir }));
+  });
+
+  it('leaves a verified remote directory as text rather than opening the receiver sidebar', async () => {
+    const workingDir = '/remote-worker';
+    const sessionId = 'remote-worker-1';
+    const deviceId = 'remote-device-1';
+    vi.spyOn(remoteProjectsStore, 'getDeviceSessions').mockReturnValue(
+      [{ id: sessionId, workingDir } as Session],
+    );
+    const chatStat = vi.fn().mockResolvedValue({ verdict: 'directory' });
+    vi.stubGlobal('electronAPI', { fileBrowser: { chatStat } });
+    await act(async () => {
+      renderRow(report('[remote source](src/)'), { kind: 'orca', senderSessionId: deviceId + '::' + sessionId });
+    });
+    expect(chatStat).toHaveBeenCalledWith(expect.objectContaining({ origin: { kind: 'device', deviceId }, absPath: workingDir + '/src' }));
+    expect(screen.getByText('remote source')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'remote source' })).toBeNull();
   });
 });
 
