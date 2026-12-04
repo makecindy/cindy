@@ -30,28 +30,21 @@ export interface HistoryDiskIO {
 }
 type Entry = { file: string; bytes: number; accessed: number };
 
-/** Fast 128-bit content digest + length for deduplicating repeated identical disk writes. */
-function contentDigest(text: string, bytes: number): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b1;
-  let h3 = 0x85ebca77;
-  let h4 = 0xc2b2ae3d;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
-    h3 = Math.imul((h3 << 5) - h3 + code, 0x27d4eb2f) >>> 0;
-    h4 = Math.imul(h4 ^ ((code << 7) | (code >>> 9)), 0x165667b1) >>> 0;
-  }
-  return `${bytes}:${text.length}:${h1.toString(16)}:${h2.toString(16)}:${h3.toString(16)}:${h4.toString(16)}`;
-}
-
 export class HistoryDiskStore {
   private entries: Record<string, Entry> | null = null;
-  private writtenDigests = new Map<string, string>();
+  private writtenDigests = new Map<string, Promise<string | null>>();
+  private pendingWrites = new Map<string, Promise<boolean>>();
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
-  constructor(private io: HistoryDiskIO, private budget = HISTORY_DISK_BUDGET_BYTES) {}
+  constructor(
+    private io: HistoryDiskIO,
+    private digest: (text: string) => Promise<string>,
+    private budget = HISTORY_DISK_BUDGET_BYTES,
+  ) {}
+  private async tryDigest(text: string): Promise<string | null> {
+    try { return await this.digest(text); }
+    catch { return null; } // A missing digest disables dedup, not cache reads or writes.
+  }
   private run<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.tail.then(operation);
     // A failed remove/index write may leave orphaned files. Reconcile against disk before
@@ -95,7 +88,9 @@ export class HistoryDiskStore {
         this.writtenDigests.delete(key);
         await this.persist();
       } else {
-        this.writtenDigests.set(key, contentDigest(text, entry.bytes));
+        // A body file is immutable. Only a subsequent write needs its digest;
+        // do not delay cached history or hash the same file on every read.
+        if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
         entry.accessed = Date.now();
         // With no eviction quota an access time has no durable meaning. Avoid
         // rewriting the full index on every conversation hydration.
@@ -107,20 +102,41 @@ export class HistoryDiskStore {
   write(key: string, text: string, current: () => boolean): Promise<boolean> {
     if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(false);
     const epoch = this.epoch;
+    const authorized = () => epoch === this.epoch && current();
     // UTF-8 bytes, rather than JS UTF-16 code units, own the disk budget.
     const bytes = new TextEncoder().encode(text).byteLength;
-    const digest = contentDigest(text, bytes);
+    if (bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return Promise.resolve(false);
+    // Hash outside the shared disk queue while keeping same-key writes in order.
+    const previousWrite = this.pendingWrites.get(key);
+    const result = (async () => {
+      await previousWrite;
+      if (!authorized()) return false;
+      const digest = await this.tryDigest(text);
+      if (!authorized()) return false;
+      const cachedDigest = digest !== null ? this.writtenDigests.get(key) : undefined;
+      const previousDigest = await cachedDigest;
+      if (!authorized()) return false;
+      return this.commitWrite(key, text, bytes, digest, cachedDigest, previousDigest, authorized);
+    })().catch(() => false).finally(() => {
+      if (this.pendingWrites.get(key) === result) this.pendingWrites.delete(key);
+    });
+    this.pendingWrites.set(key, result);
+    return result;
+  }
+  private commitWrite(key: string, text: string, bytes: number, digest: string | null,
+    cachedDigest: Promise<string | null> | undefined, previousDigest: string | null | undefined,
+    authorized: () => boolean): Promise<boolean> {
     return this.run(async () => {
       await this.init();
-      if (epoch !== this.epoch || !current() || bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return false;
+      if (!authorized()) return false;
       const existing = this.entries![key];
-      if (existing && this.writtenDigests.get(key) === digest) {
+      if (existing?.bytes === bytes && digest !== null && digest === previousDigest && this.writtenDigests.get(key) === cachedDigest) {
         existing.accessed = Date.now();
         return true;
       }
       const file = `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.json`;
       await this.io.write(file, text);
-      if (epoch !== this.epoch || !current()) { await this.io.remove(file); return false; }
+      if (!authorized()) { await this.io.remove(file); return false; }
       const previous = { ...this.entries! };
       const old = this.entries![key];
       this.entries![key] = { file, bytes, accessed: Date.now() };
@@ -136,15 +152,16 @@ export class HistoryDiskStore {
       }
       try { await this.persist(); }
       catch (error) { this.entries = previous; await this.io.remove(file); throw error; }
-      this.writtenDigests.set(key, digest);
+      this.writtenDigests.set(key, Promise.resolve(digest));
       for (const evicted of evictedKeys) this.writtenDigests.delete(evicted);
       for (const name of discarded) await this.io.remove(name);
-      return epoch === this.epoch && current();
-    }).catch(() => false);
+      return authorized();
+    });
   }
   clear(matches: (key: string) => boolean = () => true): Promise<void> {
     // Revoke queued work immediately, including reads already waiting on native IO.
     this.epoch++;
+    this.pendingWrites.clear();
     return this.run(async () => {
       await this.init();
       for (const [key, entry] of Object.entries(this.entries!)) {

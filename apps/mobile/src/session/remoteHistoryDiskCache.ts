@@ -8,7 +8,10 @@ let store: Promise<HistoryDiskStore> | null = null;
 let epoch = 0;
 const keyEpochs = new Map<string, number>();
 const disk = () => store ??= import('./historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => new HistoryDiskStore(createHistoryDiskIO()));
+  .then(({ createHistoryDiskIO }) => new HistoryDiskStore(createHistoryDiskIO(), async text => {
+    const { CryptoDigestAlgorithm, digestStringAsync } = await import('expo-crypto');
+    return digestStringAsync(CryptoDigestAlgorithm.SHA256, text);
+  }));
 export function historyDiskAuthority(deviceId: string, sessionId: string) {
   const owner = getMobileAuthOwner();
   const realm = getActiveMobileSessionRealm();
