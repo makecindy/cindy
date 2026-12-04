@@ -423,6 +423,40 @@ describe("realtime voice AI harness helpers", () => {
     expect(cleaned).not.toContain("https://");
   });
 
+  it("unwraps short code fences and preserves unclosed fences for speech", () => {
+    expect(sanitizeVoiceCallResultForSpeech("前```ts\nconst a = 1;\n```后")).toBe("前const a = 1;后");
+    expect(sanitizeVoiceCallResultForSpeech("前```ts\n未闭合")).toBe("前```ts\n未闭合");
+  });
+
+  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在长空白行下
+  // 保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为大量制表符组成的非表格行；
+  // 现有报告用例只覆盖正常表格分隔行；tier unit。
+  it("removes GFM table separators without quadratic whitespace matching", () => {
+    const markdown = [
+      "前",
+      "  --- | ---  ",
+      "| --- |",
+      "| --- | ---: |",
+      "| GPT | $0.15 |",
+      "| --- | extra |",
+      "后",
+    ].join("\n");
+    expect(sanitizeVoiceCallResultForSpeech(markdown)).toBe(
+      "前\n| GPT | $0.15 |\n| --- | extra |\n后",
+    );
+
+    const adversarial = "前" + "\t".repeat(100_000) + "后";
+    expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
+  });
+
+  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在大量反引号
+  // 输入下保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为无换行的长围栏前缀；
+  // 现有长报告用例只覆盖闭合围栏；tier unit。
+  it("scans adversarial unclosed fences without polynomial backtracking", () => {
+    const adversarial = "```" + "`".repeat(100_000);
+    expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
+  });
+
   it("summarizes in-flight tool_use and intermediate assistant milestones while ignoring meta tools", () => {
     // Meta discovery tools alone produce no milestone.
     expect(
@@ -787,5 +821,44 @@ describe("realtime voice AI harness helpers", () => {
     expect(buildVoiceOpeningGreeting({ companionName: "Cindy", identity: "" })).toBe(
       "I'm here—go ahead.",
     );
+  });
+
+  it("retains up to 10 handoff prior turns, strips table/code noise for speech, and documents queue disambiguation & long-report headline rules", () => {
+    const turns = Array.from({ length: 12 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      text: `第 ${idx + 1} 轮讨论要点`,
+    }));
+    const handoffMsg = formatVoiceCallHandoffMessage({
+      original: "按前面拍板的推进",
+      recentTurns: turns,
+    });
+    expect(handoffMsg).not.toContain("第 2 轮讨论要点");
+    expect(handoffMsg).toContain("第 3 轮讨论要点");
+    expect(handoffMsg).toContain("第 12 轮讨论要点");
+
+    const rawReport = [
+      "## 汇总",
+      "| 模型 | 价格 |",
+      "| --- | ---: |",
+      "| GPT | $0.15 |",
+      "```json",
+      "x".repeat(360),
+      "```",
+      "查看 [报告](https://example.com/report)",
+    ].join("\n");
+    const sanitized = sanitizeVoiceCallResultForSpeech(rawReport);
+    expect(sanitized).not.toContain("| --- |");
+    expect(sanitized).toContain("[code block omitted for speech]");
+    expect(sanitized).not.toContain("https://example.com/report");
+    expect(sanitized).toContain("查看 报告");
+
+    const zhRules = nativeVoiceCallInstructions({
+      companionName: "Cindy",
+      locale: "zh-CN",
+      identity: "你是 Cindy。",
+    });
+    expect(zhRules).toContain("严禁用它提交新的插话指令");
+    expect(zhRules).toContain("先报总览、按需展开");
+    expect(zhRules).toContain("先起草给用户确认");
   });
 });

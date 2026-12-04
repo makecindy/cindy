@@ -260,6 +260,33 @@ export function invalidateOfflineScheduleIndexFailureFor(deviceId: string): void
   }
 }
 
+export const SCHEDULE_INDEX_EVENT_COALESCE_MS = 1_500;
+const eventInvalidatedScheduleDevices = new Set<string>();
+const lastDeviceScheduleIndexLoadAt = new Map<string, number>();
+const pendingDeviceScheduleIndexCoalesce = new Map<string, {
+  timer: ReturnType<typeof setTimeout>;
+  promise: Promise<Map<string, RemoteSessionScheduleInfo>>;
+  invoke: RemoteInvoke;
+  canStart?: () => boolean;
+  cancel: () => void;
+}>();
+
+function cancelPendingDeviceScheduleCoalesce(deviceId?: string): void {
+  if (deviceId !== undefined) {
+    const pending = pendingDeviceScheduleIndexCoalesce.get(deviceId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingDeviceScheduleIndexCoalesce.delete(deviceId);
+    pending.cancel();
+    return;
+  }
+  for (const pending of pendingDeviceScheduleIndexCoalesce.values()) {
+    clearTimeout(pending.timer);
+    pending.cancel();
+  }
+  pendingDeviceScheduleIndexCoalesce.clear();
+}
+
 /**
  * Apply one authoritative schedule event to the shared cache. A run event names the task it binds
  * to, so the binding record stays usable and just learns that task; a schedule definition change
@@ -273,7 +300,10 @@ export function noteScheduleEventInIndexCache(
   const known = scheduleBoundSessionsByDevice.get(deviceId);
   const wasCurrent = known !== undefined
     && known.invalidationVersion === getScheduleIndexInvalidationVersion(deviceId);
-  if (change.invalidate) invalidateScheduleIndexForDevice(deviceId);
+  if (change.invalidate) {
+    invalidateScheduleIndexForDevice(deviceId);
+    eventInvalidatedScheduleDevices.add(deviceId);
+  }
   if (!known) return;
   if (!wasCurrent || change.scheduleListChanged) {
     scheduleBoundSessionsByDevice.delete(deviceId);
@@ -303,6 +333,7 @@ export function deviceHasFailedScheduleInIndexCache(deviceId: string, scheduleId
 
 export function invalidateScheduleIndexForDevice(deviceId: string): void {
   if (!deviceId) return;
+  eventInvalidatedScheduleDevices.delete(deviceId);
   const entry = scheduleIndexThrottleEntries.get(deviceId);
   if (entry?.pending) entry.invalidated = true;
   else scheduleIndexThrottleEntries.delete(deviceId);
@@ -328,6 +359,9 @@ export function clearSessionScheduleIndexCache(): void {
   scheduleIndexThrottleEntries.clear();
   scheduleIndexInvalidationVersions.clear();
   scheduleBoundSessionsByDevice.clear();
+  eventInvalidatedScheduleDevices.clear();
+  lastDeviceScheduleIndexLoadAt.clear();
+  cancelPendingDeviceScheduleCoalesce();
 }
 
 /**
@@ -352,6 +386,53 @@ export function loadDeviceSessionScheduleIndex(
   invoke: RemoteInvoke,
   canStart?: () => boolean,
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
+  const pendingCoalesce = pendingDeviceScheduleIndexCoalesce.get(deviceId);
+  if (pendingCoalesce) {
+    pendingCoalesce.invoke = invoke;
+    pendingCoalesce.canStart = canStart;
+    return pendingCoalesce.promise;
+  }
+  const lastLoadAt = lastDeviceScheduleIndexLoadAt.get(deviceId);
+  const elapsed = lastLoadAt !== undefined ? Date.now() - lastLoadAt : Number.POSITIVE_INFINITY;
+  // Bursts of live maker:schedule:event pushes invalidate the 30s TTL cache on every event;
+  // coalesce rapid back-to-back Home refreshes per device while keeping the first refresh and
+  // link-recovery refreshes immediate.
+  if (
+    eventInvalidatedScheduleDevices.has(deviceId)
+    && elapsed >= 0
+    && elapsed < SCHEDULE_INDEX_EVENT_COALESCE_MS
+    && !scheduleIndexThrottleEntries.get(deviceId)?.pending
+  ) {
+    let entry!: NonNullable<ReturnType<typeof pendingDeviceScheduleIndexCoalesce.get>>;
+    const promise = new Promise<Map<string, RemoteSessionScheduleInfo>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (pendingDeviceScheduleIndexCoalesce.get(deviceId) === entry) {
+          pendingDeviceScheduleIndexCoalesce.delete(deviceId);
+        }
+        eventInvalidatedScheduleDevices.delete(deviceId);
+        lastDeviceScheduleIndexLoadAt.set(deviceId, Date.now());
+        loadSharedSessionScheduleIndex(
+          deviceId,
+          createMobileMakerTransport({ deviceId, invoke: entry.invoke }),
+          entry.canStart,
+        ).then(resolve, reject);
+      }, SCHEDULE_INDEX_EVENT_COALESCE_MS - elapsed);
+      entry = {
+        timer,
+        promise: undefined as unknown as Promise<Map<string, RemoteSessionScheduleInfo>>,
+        invoke,
+        canStart,
+        cancel: () => reject(new Error('Schedule index cache cleared')),
+      };
+    });
+    entry.promise = promise;
+    // Prevent unhandled rejections if the cache is cleared while no caller awaits yet.
+    void promise.catch(() => undefined);
+    pendingDeviceScheduleIndexCoalesce.set(deviceId, entry);
+    return promise;
+  }
+  eventInvalidatedScheduleDevices.delete(deviceId);
+  lastDeviceScheduleIndexLoadAt.set(deviceId, Date.now());
   return loadSharedSessionScheduleIndex(deviceId, createMobileMakerTransport({ deviceId, invoke }), canStart);
 }
 

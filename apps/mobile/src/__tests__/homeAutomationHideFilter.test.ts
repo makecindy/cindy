@@ -63,4 +63,31 @@ describe('Mobile homeContentFilters hideAutomations', () => {
     const kept = items.map((item) => filter!(item)).filter((item): item is RemoteSessionListItem => item !== null);
     expect(kept.map((item) => item.session.id)).toEqual(['ordinary', 'bot-chat', 'partial-no-title']);
   });
+
+  // Unit: hideIm filters built-in IM, official X/Slack, IM plugin, and companion IM lanes while keeping
+  // desktop tasks, plain plugin tasks, and internal companion groups visible.
+  it('hides IM tasks across all 4 origins when hideIm is enabled', () => {
+    const filter = createHomeContentFilter({
+      projects: 'all',
+      vendor: 'all',
+      lastActivity: 'all',
+      teammates: 'all',
+      hideIm: true,
+    }, Date.parse('2026-11-26T12:00:00.000Z'));
+
+    expect(filter).not.toBeNull();
+    const items = [
+      makeItem('ordinary', { source: 'desktop' }),
+      makeItem('wechat', { source: 'wechat' }),
+      makeItem('official-x', { source: 'x' }),
+      makeItem('official-slack', { source: 'desktop', imChannel: 'slack' }),
+      makeItem('plugin-wechat', { source: 'plugin', imChannel: 'wechat' }),
+      makeItem('plugin-plain', { source: 'plugin' }),
+      makeItem('bot-channel', { source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'feishu' } }),
+      makeItem('bot-group', { source: 'bot', companion: { id: 'b1', role: 'group' } }),
+    ];
+
+    const kept = items.map((item) => filter!(item)).filter((item): item is RemoteSessionListItem => item !== null);
+    expect(kept.map((item) => item.session.id)).toEqual(['ordinary', 'plugin-plain', 'bot-group']);
+  });
 });

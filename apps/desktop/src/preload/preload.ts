@@ -47,6 +47,11 @@ import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../share
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
 import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
 import {
+  parseWindowNavigationGestureEvent,
+  WINDOW_NAVIGATION_GESTURE_CHANNEL,
+  type WindowNavigationGestureEvent,
+} from '../shared/navigationGestures';
+import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
   type LoginItemState,
@@ -717,6 +722,7 @@ const fanOutWindowMaximizedChange = createIpcFanOut('window-maximized-change');
 // 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 —— backgroundThrottling
 // 关闭时 Renderer 的 document.visibilityState 会一直停在 visible,见 main 侧注释。
 const fanOutWindowHiddenChange = createIpcFanOut('window-hidden-change');
+const fanOutWindowNavigationGesture = createIpcFanOut(WINDOW_NAVIGATION_GESTURE_CHANNEL);
 const fanOutApplicationMenuCommand = createIpcFanOut('app-menu:command');
 // 首登轻量数据迁移(mToc)弹窗阶段推送(confirm / running / done / failed)
 const fanOutLegacyMigrationState = createIpcFanOut('legacy-migration:state');
@@ -3648,6 +3654,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(BILLING_INVOKE.REVEAL_PURCHASED_GIFT_CARD, payload),
     sendPurchasedGiftCardEmail: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL, payload),
+    createTaxInvoice: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CREATE_TAX_INVOICE, payload),
+    cancelTaxInvoice: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CANCEL_TAX_INVOICE, payload),
   } satisfies BillingRendererApi,
 
   // ── Workdir File Browser (vscode-style file tree + content viewer) ──
@@ -5626,6 +5636,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门订阅它来决定要不要冻结常驻动画;
   // 关掉 backgroundThrottling 的窗口里 document.visibilityState 不可信,只能靠这条。
   onWindowHiddenChange: fanOutWindowHiddenChange,
+
+  // 跨平台前进/后退导航手势与鼠标侧键事件（macOS swipe、Win/Linux app-command、滚动生命周期）。
+  onWindowNavigationGesture: (
+    callback: (event: WindowNavigationGestureEvent) => void,
+  ): (() => void) =>
+    fanOutWindowNavigationGesture((payload) => {
+      const parsed = parseWindowNavigationGestureEvent(payload);
+      if (parsed) callback(parsed);
+    }),
 
   // ── Release notes (per-version, fetched from CDN by main) ──
   // Platform is resolved in main via getPlatformKey() to keep the CDN path

@@ -1,3 +1,4 @@
+import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -3077,6 +3078,8 @@ export interface SessionChatState {
   lastStopWasIm?: boolean;
   /** The last turn ran in a hidden Bot group lane; the group chat owns its alerts. */
   lastStopWasGroupLane?: boolean;
+  incompleteGroupInput?: string;
+  lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   /**
    * 后台 subagent「唤醒桥接」标记(claude-code 专用)。
    *
@@ -5192,11 +5195,18 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   // 作废 in-flight 的翻页 / 跳转补齐。
   bumpMessagesEpoch(sessionId);
   const retained = kept.reverse();
+  const inputIndex = state.messages.findLastIndex(row => row.role === 'user');
+  const inputId = state.messages[inputIndex]?.clientId;
+  const groupInput = isBotGroupInTaskClientId(inputId);
+  const retainedRows = groupInput ? new Set(retained) : undefined;
+  const omittedOutput = retainedRows && state.messages.slice(inputIndex + 1).some(row =>
+    row.role !== 'thinking' && !retainedRows.has(row));
   setState(
     sessionId,
     (s) => (s === state ? {
       ...s,
       messages: retained,
+      incompleteGroupInput: omittedOutput ? inputId : s.incompleteGroupInput,
       hasMoreMessages: true,
       oldestMessageId: null,
       isLoadingMore: false,
@@ -7527,6 +7537,21 @@ export function handleStreamEvent(
             ).messages
           : cleanedMessages;
 
+      // Only a whole, plain-text task result is covered by reading its group copy.
+      const accepted = incomingMeta?.replyToClientId;
+      const answer = doneMessages.at(-1);
+      let groupReply: SessionChatState['lastGroupTaskReply'];
+      if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
+        && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.botTaskResults?.length && !answer.botLearning?.length) {
+        const input = doneMessages.findLastIndex(row => row.role === 'user');
+        if (doneMessages[input]?.clientId === accepted
+          && doneMessages.slice(input + 1, -1).every(row => row.role === 'thinking')) {
+          groupReply = { clientId: accepted, content: answer.content, answerId: answer.clientId };
+        }
+      }
+
       // F1-a Option C: tool-result-image 孤儿 flush(turn 末残留 pendingFullText)已收口
       // main(messagePersistBroadcaster.flushOrphanToolResults),落库后经 onCreated append
       // 到 renderer。renderer done 不再自建 orphan、不再持有 toolUseId/pendingFullText 任何
@@ -7535,6 +7560,7 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
         recoverableError: null,
@@ -8569,6 +8595,7 @@ function handleStatusUpdate(
     ...state,
     // 真实 turn 的起/止都把 side-task 标记复位(它只描述「最近一次 stop」)。
     lastStopWasSideTask: false,
+    lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
@@ -21075,6 +21102,13 @@ export const makerChatStore = {
   wasLastStopQuietCompletion: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
     return state?.lastStopWasPrivateReply === true || state?.lastStopWasIm === true;
+  },
+  getLastGroupTaskReply: (sessionId: string) => {
+    const state = sessions.get(sessionId);
+    const source = state?.lastGroupTaskReply;
+    const latest = state?.messages.at(-1);
+    return source && latest?.clientId === source.answerId && latest.content === source.content
+      && !latest.files?.length && !latest.images?.length ? source : undefined;
   },
   wasLastStopGroupLane: (sessionId: string): boolean =>
     sessions.get(sessionId)?.lastStopWasGroupLane === true,
