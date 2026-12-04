@@ -577,42 +577,52 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		"DESKTOP_VITEST_UNIT_INCLUDE in scripts/ci-desktop-related.mjs drifted from apps/desktop/vitest.config.ts",
 	);
 
-	// 2. Scan real cross-app relative references across apps/desktop, apps/mobile, apps/host.
+	// 2. Scan real cross-app relative references AND runtime transitive import closures
+	// across apps/desktop, apps/mobile, apps/host, apps/remote-daemon, and packages/*.
 	const JS_TS_RE = /\.[cm]?[jt]sx?$/;
 	const isInspectableFile = (file) =>
 		(JS_TS_RE.test(file) && !file.endsWith(".d.ts")) ||
 		/(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/.test(file);
+	const desktopRawFiles = readAllFiles(path.join(ROOT, "apps/desktop")).map((file) => `apps/desktop/${file}`);
+	const mobileRawFiles = readAllFiles(path.join(ROOT, "apps/mobile")).map((file) => `apps/mobile/${file}`);
+	const desktopKnown = new Set(desktopRawFiles);
+	const mobileKnown = new Set(mobileRawFiles);
 	const collectAppFiles = (appDir) =>
-		readAllFiles(path.join(ROOT, appDir))
-			.map((file) => `${appDir}/${file}`)
-			.filter(isInspectableFile);
+		(appDir === "apps/desktop"
+			? desktopRawFiles
+			: appDir === "apps/mobile"
+				? mobileRawFiles
+				: readAllFiles(path.join(ROOT, appDir)).map((file) => `${appDir}/${file}`)
+		).filter(isInspectableFile);
 
-	const extractCrossAppTargets = (sourceFile, sourceText, targetPrefix) => {
+	const extractCrossAppTargets = (sourceFile, sourceText, targetPrefix, { includeExplicitRepoPaths = true } = {}) => {
 		const targets = new Set();
 		const dir = path.posix.dirname(sourceFile);
-		// Match quoted relative specifiers or explicit repo-root app paths in code statements
-		// (imports, requires, URL(), path.join/resolve, tsconfig includes).
+		// Match quoted relative specifiers (including trailing-slash URL directories like
+		// `new URL('../../../../apps/desktop/.../', import.meta.url)`) and explicit repo-root paths.
 		for (const line of sourceText.split(/\r?\n/)) {
 			const trimmed = line.trim();
 			if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
 				continue;
 			}
 			for (const match of line.matchAll(/['"]((?:\.\.\/)+[^'"\r\n]+)['"]/g)) {
-				const raw = match[1].replace(/[?#].*$/, "");
+				const raw = match[1].replace(/[?#].*$/, "").replace(/\/+$/, "");
 				const resolved = path.posix.normalize(path.posix.join(dir, raw));
 				if (resolved.startsWith(targetPrefix)) {
 					targets.add(resolved);
 				}
 			}
-			const escaped = targetPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-			for (const match of line.matchAll(new RegExp(`['"](${escaped}[^'"\\r\\n]+)['"]`, "g"))) {
-				const raw = match[1].replace(/[?#].*$/, "");
-				// Trailing-slash prefix constants (e.g. UI_PATH_PREFIXES in cindyMakeContribution.ts)
-				// are path matchers, not cross-app file imports or reads.
-				if (raw.endsWith("/")) continue;
-				const resolved = path.posix.normalize(raw);
-				if (resolved.startsWith(targetPrefix)) {
-					targets.add(resolved);
+			if (includeExplicitRepoPaths) {
+				const escaped = targetPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+				for (const match of line.matchAll(new RegExp(`['"](${escaped}[^'"\\r\\n]+)['"]`, "g"))) {
+					const raw = match[1].replace(/[?#].*$/, "");
+					// Trailing-slash prefix constants (e.g. UI_PATH_PREFIXES in cindyMakeContribution.ts)
+					// are path matchers, not cross-app file imports or reads.
+					if (raw.endsWith("/")) continue;
+					const resolved = path.posix.normalize(raw);
+					if (resolved.startsWith(targetPrefix)) {
+						targets.add(resolved);
+					}
 				}
 			}
 		}
@@ -620,13 +630,14 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	};
 
 	const normalizeTargetForClassification = (target) => {
-		const abs = path.join(ROOT, ...target.split("/"));
+		const clean = target.replace(/\/+$/, "");
+		const abs = path.join(ROOT, ...clean.split("/"));
 		if (fs.existsSync(abs)) {
-			if (fs.statSync(abs).isDirectory()) return `${target}/index.ts`;
-			return target;
+			if (fs.statSync(abs).isDirectory()) return `${clean}/index.ts`;
+			return clean;
 		}
 		// Resolve TypeScript ESM `.js` specifiers and extensionless module specifiers to real files.
-		const stem = target.replace(/\.(?:[cm]?js|jsx)$/, "");
+		const stem = clean.replace(/\.(?:[cm]?js|jsx)$/, "");
 		for (const ext of [".ts", ".tsx", ".mts", ".js", ".mjs", ".json"]) {
 			if (fs.existsSync(path.join(ROOT, ...`${stem}${ext}`.split("/")))) {
 				return `${stem}${ext}`;
@@ -635,7 +646,68 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		return `${stem}.ts`;
 	};
 
+	const extractRuntimeImportSpecs = (source) => {
+		const cleaned = source.replace(
+			/^\s*(?:import|export)\s+type\b[\s\S]*?(?:from\s+['"][^'"]+['"]|;)/gm,
+			"",
+		);
+		const specs = new Set();
+		for (const match of cleaned.matchAll(
+			/(?:^|[^\w$])(?:from\s+|(?:import|export)\s+|(?:import|require)\s*\(\s*)['"]([^'"\r\n]+)['"]/gm,
+		)) {
+			const spec = match[1].replace(/[?#].*$/, "");
+			if (spec) specs.add(spec);
+		}
+		return [...specs];
+	};
+
+	const resolveModuleInSet = (importer, spec, knownSet, aliasTarget) => {
+		let base = null;
+		if (aliasTarget && spec.startsWith("@/")) {
+			base = `${aliasTarget}${spec.slice(2)}`;
+		} else if (spec.startsWith("./") || spec.startsWith("../")) {
+			base = path.posix.normalize(path.posix.join(path.posix.dirname(importer), spec));
+		}
+		if (!base) return null;
+		if (knownSet.has(base)) return base;
+		const stripped = base.replace(/\.(?:[cm]?js|jsx)$/, "");
+		for (const ext of [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"]) {
+			if (knownSet.has(`${stripped}${ext}`)) return `${stripped}${ext}`;
+			if (knownSet.has(`${base}${ext}`)) return `${base}${ext}`;
+			if (knownSet.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
+		}
+		return null;
+	};
+
+	const traceRuntimeClosure = (entrySeeds, knownSet, aliasTarget) => {
+		const visited = new Set();
+		const queue = [];
+		for (const seed of entrySeeds) {
+			if (knownSet.has(seed) && JS_TS_RE.test(seed) && !visited.has(seed)) {
+				visited.add(seed);
+				queue.push(seed);
+			}
+		}
+		while (queue.length > 0) {
+			const current = queue.pop();
+			const src = readText(current);
+			for (const spec of extractRuntimeImportSpecs(src)) {
+				const next = resolveModuleInSet(current, spec, knownSet, aliasTarget);
+				if (next && !visited.has(next)) {
+					visited.add(next);
+					if (JS_TS_RE.test(next)) queue.push(next);
+				}
+			}
+		}
+		return [...visited].sort();
+	};
+
 	const uncovered = [];
+	const desktopImportedMobileSeeds = new Set();
+	const mobileImportedDesktopSeeds = new Set();
+	const hostImportedMobileSeeds = new Set();
+	const hostImportedRendererSeeds = new Set();
+	const remoteDaemonImportedDesktopSeeds = new Set();
 
 	// Single pass over apps/desktop: check both Desktop -> Mobile references and
 	// Desktop main -> renderer non-test imports (transitively consumed by Host).
@@ -652,6 +724,11 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 					uncovered.push(`desktop file ${file} references ${target} (probe ${probe}) without triggering desktop`);
 				}
 			}
+			for (const spec of extractRuntimeImportSpecs(text)) {
+				if (!spec.includes("mobile")) continue;
+				const resolved = resolveModuleInSet(file, spec, mobileKnown, "apps/mobile/src/");
+				if (resolved) desktopImportedMobileSeeds.add(resolved);
+			}
 		}
 		if (isMainNonTest && text.includes("renderer/")) {
 			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
@@ -662,6 +739,11 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 					uncovered.push(`desktop main file ${file} references ${target} (probe ${probe}) without triggering host`);
 				}
 			}
+		}
+	}
+	for (const dep of traceRuntimeClosure(desktopImportedMobileSeeds, mobileKnown, "apps/mobile/src/")) {
+		if (classifyCiChanges([dep]).desktop_unit_mode === "none") {
+			uncovered.push(`desktop transitive mobile runtime dep ${dep} does not trigger desktop`);
 		}
 	}
 
@@ -675,6 +757,11 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 					uncovered.push(`mobile file ${file} references ${target} (probe ${probe}) without triggering mobile`);
 				}
 			}
+			for (const spec of extractRuntimeImportSpecs(text)) {
+				if (!spec.includes("desktop")) continue;
+				const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
+				if (resolved) mobileImportedDesktopSeeds.add(resolved);
+			}
 		}
 		if (text.includes("host")) {
 			for (const target of extractCrossAppTargets(file, text, "apps/host/")) {
@@ -685,33 +772,110 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 			}
 		}
 	}
-
-	// Host -> Desktop renderer direct references.
-	for (const file of collectAppFiles("apps/host")) {
-		const text = readText(file);
-		if (!text.includes("renderer")) continue;
-		for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
-			const probe = normalizeTargetForClassification(target);
-			if (!classifyCiChanges([probe]).host) {
-				uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
-			}
+	for (const dep of traceRuntimeClosure(mobileImportedDesktopSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
+		if (!classifyCiChanges([dep]).mobile_unit) {
+			uncovered.push(`mobile transitive desktop runtime dep ${dep} does not trigger mobile`);
 		}
 	}
 
-	// Remote Daemon -> Desktop direct references.
+	// Host -> Desktop renderer AND Host -> Mobile (direct + runtime transitive closures).
+	for (const file of collectAppFiles("apps/host")) {
+		const text = readText(file);
+		if (text.includes("renderer")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).host) {
+					uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
+				}
+			}
+			for (const spec of extractRuntimeImportSpecs(text)) {
+				if (!spec.includes("renderer")) continue;
+				const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
+				if (resolved) hostImportedRendererSeeds.add(resolved);
+			}
+		}
+		if (text.includes("mobile")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/mobile/")) {
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).host) {
+					uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
+				}
+			}
+			for (const spec of extractRuntimeImportSpecs(text)) {
+				if (!spec.includes("mobile")) continue;
+				const resolved = resolveModuleInSet(file, spec, mobileKnown, "apps/mobile/src/");
+				if (resolved) hostImportedMobileSeeds.add(resolved);
+			}
+		}
+	}
+	for (const dep of traceRuntimeClosure(hostImportedRendererSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
+		if (dep.startsWith("apps/desktop/src/renderer/") && !classifyCiChanges([dep]).host) {
+			uncovered.push(`host transitive renderer runtime dep ${dep} does not trigger host`);
+		}
+	}
+	for (const dep of traceRuntimeClosure(hostImportedMobileSeeds, mobileKnown, "apps/mobile/src/")) {
+		if (!classifyCiChanges([dep]).host) {
+			uncovered.push(`host transitive mobile runtime dep ${dep} does not trigger host`);
+		}
+	}
+
+	const triggersPackageWorkspace = (probe, workspaceCwd) => {
+		const c = classifyCiChanges([probe]);
+		return (
+			c.packages_unit &&
+			(c.packages_workspaces === "" ||
+				c.packages_workspaces.split(",").includes(workspaceCwd))
+		);
+	};
+
+	// Remote Daemon -> Desktop (direct + runtime transitive closure).
 	if (fs.existsSync(path.join(ROOT, "apps/remote-daemon"))) {
 		for (const file of collectAppFiles("apps/remote-daemon")) {
 			const text = readText(file);
 			if (!text.includes("desktop")) continue;
 			for (const target of extractCrossAppTargets(file, text, "apps/desktop/")) {
 				const probe = normalizeTargetForClassification(target);
-				const c = classifyCiChanges([probe]);
-				const runsRemoteDaemon =
-					c.packages_unit &&
-					(c.packages_workspaces === "" ||
-						c.packages_workspaces.split(",").includes("apps/remote-daemon"));
-				if (!runsRemoteDaemon) {
+				if (!triggersPackageWorkspace(probe, "apps/remote-daemon")) {
 					uncovered.push(`remote-daemon file ${file} references ${target} (probe ${probe}) without triggering apps/remote-daemon`);
+				}
+			}
+			for (const spec of extractRuntimeImportSpecs(text)) {
+				if (!spec.includes("desktop")) continue;
+				const resolved = resolveModuleInSet(file, spec, desktopKnown, "apps/desktop/src/renderer/");
+				if (resolved) remoteDaemonImportedDesktopSeeds.add(resolved);
+			}
+		}
+		for (const dep of traceRuntimeClosure(remoteDaemonImportedDesktopSeeds, desktopKnown, "apps/desktop/src/renderer/")) {
+			if (!triggersPackageWorkspace(dep, "apps/remote-daemon")) {
+				uncovered.push(`remote-daemon transitive desktop runtime dep ${dep} does not trigger apps/remote-daemon`);
+			}
+		}
+	}
+
+	// packages/* unit-tier relative references to apps/desktop or apps/mobile (skipping
+	// manual integration/e2e suites and root eslint configs).
+	const packageFiles = readAllFiles(path.join(ROOT, "packages"))
+		.map((file) => `packages/${file}`)
+		.filter((file) => JS_TS_RE.test(file) && !file.endsWith(".d.ts"))
+		.filter((file) => !/\.(?:integration|e2e|git-integration)\.test\./.test(file))
+		.filter((file) => !file.endsWith("/eslint.config.mjs"));
+	for (const file of packageFiles) {
+		const ownerPkg = file.split("/").slice(0, 2).join("/");
+		const text = readText(file);
+		if (!text.includes("apps/desktop") && !text.includes("apps/mobile")) continue;
+		// Only inspect actual relative filesystem/module references (`../...`) plus
+		// packages/design-tokens (which reads real Desktop token outputs via repo-root paths).
+		const includeExplicitRepoPaths = ownerPkg === "packages/design-tokens";
+		for (const prefix of ["apps/desktop/", "apps/mobile/"]) {
+			for (const target of extractCrossAppTargets(file, text, prefix, { includeExplicitRepoPaths })) {
+				// Ignore synthetic test path fixtures that do not exist on disk.
+				const abs = path.join(ROOT, ...target.split("/"));
+				if (!fs.existsSync(abs) && !fs.existsSync(`${abs}.ts`) && !fs.existsSync(`${abs}.tsx`)) {
+					continue;
+				}
+				const probe = normalizeTargetForClassification(target);
+				if (!triggersPackageWorkspace(probe, ownerPkg)) {
+					uncovered.push(`package file ${file} references ${target} (probe ${probe}) without triggering ${ownerPkg}`);
 				}
 			}
 		}

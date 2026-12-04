@@ -30,6 +30,9 @@ const MAX_TARGETED_DESKTOP_CHANGED_FILES = 25;
 export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/plugins/**",
 	"apps/mobile/src/device-link/**",
+	"apps/mobile/src/session/coldStartProjection.ts",
+	"apps/mobile/src/session/mobileColdStartCache.ts",
+	"apps/mobile/src/session/utf8ByteLength.ts",
 	"apps/mobile/src/i18n/locales/**",
 	"apps/mobile/src/settings/appIconPreviews.generated.ts",
 	"apps/mobile/src/utils/gzipBase64*",
@@ -46,6 +49,15 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/pathResolver.ts",
 	"apps/desktop/src/main/localDb/ipc/sessions.ts",
 	"apps/desktop/src/main/maker-host/model-visibility-mirror*",
+	"apps/desktop/src/main/mcp-apps/history.ts",
+	"apps/desktop/src/main/uiText.ts",
+	"apps/desktop/src/shared/cloudSettingsErrors.ts",
+	"apps/desktop/src/shared/dataOwnerPush.ts",
+	"apps/desktop/src/shared/ipc-errors.ts",
+	"apps/desktop/src/shared/pluginAuthor.ts",
+	"apps/desktop/src/shared/pluginContributionContract.ts",
+	"apps/desktop/src/shared/pluginContributions.ts",
+	"apps/desktop/src/shared/writableDirectoryGrantError.ts",
 	"apps/desktop/src/renderer/voice-input/startCue*",
 	"apps/desktop/src/renderer/components/sidebar/VendorIcon.tsx",
 	"apps/desktop/src/renderer/assets/login/**",
@@ -55,6 +67,27 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/native/menubar/**",
 	"apps/desktop/native/agent-island/**",
 	"apps/desktop/src/renderer/vendor/drawio/**",
+]);
+
+// Mobile paths loaded directly (or transitively at runtime) by apps/host tests.
+export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
+	"apps/mobile/tsconfig.json",
+	"apps/mobile/src/device-link/historyViewCapability.ts",
+	"apps/mobile/src/device-link/piSubagentControl.ts",
+	"apps/mobile/src/device-link/remoteRetry.ts",
+	"apps/mobile/src/session/durableOutbox.ts",
+	"apps/mobile/src/session/durableOutboxDelivery.ts",
+	"apps/mobile/src/session/outboxHistoryConfirmation.ts",
+	"apps/mobile/src/session/newSessionWorktree.ts",
+	"apps/mobile/src/session/sessionLinks.ts",
+	"apps/mobile/src/session/messageMarkdown.ts",
+	"apps/mobile/src/session/markdownRegexSearch.ts",
+	"apps/mobile/src/session/chatPathCandidate.ts",
+	"apps/mobile/src/session/attachmentIntrinsicSizeCache.ts",
+	"apps/mobile/src/auth/authOwnerGeneration.ts",
+	"apps/mobile/src/chat/chatServerClient.ts",
+	"apps/mobile/src/chat/chatServerMediaCache.ts",
+	"apps/mobile/src/i18n/locale.ts",
 ]);
 
 // Renderer paths referenced directly by apps/host or transitively through
@@ -76,10 +109,50 @@ export const CROSS_APP_HOST_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/host/src/test-support/**",
 ]);
 
-// Desktop paths imported directly by apps/remote-daemon.
+// Desktop paths imported directly or transitively by apps/remote-daemon.
 export const CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/remote-desktop/**",
+	"apps/desktop/native/remote-desktop/**",
+	"apps/desktop/src/main/logger.ts",
+	"apps/desktop/src/main/bounded-log-writer.ts",
+	"apps/desktop/src/main/cc-debug-raw-tailer.ts",
+	"apps/desktop/src/shared/logRetention.ts",
+	"apps/desktop/src/shared/mainLogRecordFormat.ts",
+	"apps/desktop/src/shared/remoteDesktop*.ts",
 	"apps/desktop/tsconfig.json",
+]);
+
+// Reverse Desktop -> package/workspace test data & source dependencies.
+export const CROSS_APP_DESKTOP_TO_PACKAGE_RULES = Object.freeze([
+	{
+		workspace: "apps/remote-daemon",
+		patterns: CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS,
+	},
+	{
+		workspace: "packages/cindy-tools",
+		patterns: Object.freeze([
+			"apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/**",
+		]),
+	},
+	{
+		workspace: "packages/lizi-im",
+		patterns: Object.freeze([
+			"apps/desktop/src/renderer/i18n/locales/**",
+			"apps/desktop/package.json",
+		]),
+	},
+	{
+		workspace: "packages/design-tokens",
+		patterns: Object.freeze([
+			"apps/desktop/src/shared/windowBackdrop.ts",
+			"apps/desktop/src/shared/generated/appearance-tokens.ts",
+			"apps/desktop/src/renderer/styles/generated/**",
+			"apps/desktop/src/renderer/themes/colors.ts",
+			"apps/desktop/src/renderer/themes/builtin/**",
+			"apps/desktop/src/renderer/themes/__tests__/fixtures/desktop-color-defaults.json",
+			"apps/desktop/tailwind.config.ts",
+		]),
+	},
 ]);
 
 const FULL_CI_ROOT_FILES = new Set([
@@ -335,6 +408,9 @@ export function classifyCiChanges(files, options = {}) {
 			if (matchesAny(file, CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS)) {
 				requireDesktopFull();
 			}
+			if (matchesAny(file, CROSS_APP_MOBILE_TO_HOST_PATTERNS)) {
+				host = true;
+			}
 			continue;
 		}
 
@@ -403,11 +479,13 @@ export function classifyCiChanges(files, options = {}) {
 			if (matchesAny(file, CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS)) {
 				requireMobileFull();
 			}
-			if (
-				matchesAny(file, CROSS_APP_DESKTOP_TO_REMOTE_DAEMON_PATTERNS) &&
-				workspaceByCwd.has("apps/remote-daemon")
-			) {
-				packageWorkspacesNeeded.add("apps/remote-daemon");
+			for (const rule of CROSS_APP_DESKTOP_TO_PACKAGE_RULES) {
+				if (
+					workspaceByCwd.has(rule.workspace) &&
+					matchesAny(file, rule.patterns)
+				) {
+					packageWorkspacesNeeded.add(rule.workspace);
+				}
 			}
 
 			if (deletedOrRenamedSet.has(file) || !isSafeDesktopScopedSourceFile(file)) {

@@ -153,6 +153,16 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
 	assert.equal(mobileDeviceLink.device_link_smoke, true);
 
+	// Mobile modules loaded by Host tests (e.g. durableOutbox) must trigger Host regressions.
+	for (const file of [
+		"apps/mobile/src/session/durableOutbox.ts",
+		"apps/mobile/src/session/durableOutboxDelivery.ts",
+	]) {
+		const mobileToHost = classifyCiChanges([file]);
+		assert.equal(mobileToHost.mobile_unit, true, file);
+		assert.equal(mobileToHost.host, true, file);
+	}
+
 	// Pure Desktop unit test runs targeted single-runner mode on Linux & Windows.
 	const desktopMainTest = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
 	assert.equal(desktopMainTest.desktop_unit_mode, "targeted");
@@ -199,10 +209,33 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(rendererToHost.host, true);
 	assert.equal(rendererToHost.mobile_unit, false);
 
-	// Desktop remote-desktop module consumed by apps/remote-daemon triggers remote-daemon unit tests.
-	const desktopToRemoteDaemon = classifyCiChanges(["apps/desktop/src/main/remote-desktop/controller.ts"]);
-	assert.equal(desktopToRemoteDaemon.packages_unit, true);
-	assert.equal(desktopToRemoteDaemon.packages_workspaces, "apps/remote-daemon");
+	// Desktop remote-desktop module and its transitive deps consumed by apps/remote-daemon trigger remote-daemon tests.
+	for (const file of [
+		"apps/desktop/src/main/remote-desktop/controller.ts",
+		"apps/desktop/src/shared/remoteDesktopDiagnostics.ts",
+		"apps/desktop/src/main/logger.ts",
+	]) {
+		const desktopToRemoteDaemon = classifyCiChanges([file]);
+		assert.equal(desktopToRemoteDaemon.packages_unit, true, file);
+		assert.ok(desktopToRemoteDaemon.packages_workspaces.split(",").includes("apps/remote-daemon"), file);
+	}
+
+	// Reverse Desktop -> package test fixtures/locales trigger those package suites.
+	const forgeFixture = classifyCiChanges([
+		"apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/ghost.json",
+	]);
+	assert.equal(forgeFixture.packages_unit, true);
+	assert.ok(forgeFixture.packages_workspaces.split(",").includes("packages/cindy-tools"));
+
+	const desktopLocale = classifyCiChanges(["apps/desktop/src/renderer/i18n/locales/en/common.json"]);
+	assert.equal(desktopLocale.packages_unit, true);
+	assert.ok(desktopLocale.packages_workspaces.split(",").includes("packages/lizi-im"));
+	assert.equal(desktopLocale.mobile_unit, true);
+	assert.equal(desktopLocale.host, true);
+
+	const desktopThemeColors = classifyCiChanges(["apps/desktop/src/renderer/themes/colors.ts"]);
+	assert.equal(desktopThemeColors.packages_unit, true);
+	assert.ok(desktopThemeColors.packages_workspaces.split(",").includes("packages/design-tokens"));
 
 	// Built-in skills & drizzle migrations require deep git history.
 	const skillsChange = classifyCiChanges(["apps/desktop/resources/system-skills/_versions/100.md"]);
