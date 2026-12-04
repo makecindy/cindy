@@ -2449,7 +2449,6 @@ export function MainLayout() {
                       )}
                     </div>
                   )}
-                  <VoiceCallFloatingSlot />
                   <FadeSwitcher key={contentFeatureKey}>
                     <Outlet context={outletContext} />
                   </FadeSwitcher>
@@ -2573,6 +2572,8 @@ export function MainLayout() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {/* 语音悬浮条挂在窗口级浮层，不参与 <main> 文档流，进入设置或切路由不引起布局下移。 */}
+      <VoiceCallFloatingSlot />
       {/* Update notice dialog -- mounted inside FeatureSidebarSlotProvider (ThemeProvider scope) */}
       {releaseNotes && (
         <UpdateNoticeDialog

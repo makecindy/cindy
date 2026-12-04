@@ -1857,7 +1857,7 @@
       "usage": "使用履歴",
       "personalization": "パーソナライズ",
       "apiKeys": "ツールキー",
-      "voiceInput": "音声入力",
+      "voiceInput": "音声",
       "shortcuts": "キーボードショートカット",
       "agentIsland": "Dynamic Island",
       "import": "セッションインポート",
@@ -1900,7 +1900,7 @@
       "linkOpen": "リンクを開く",
       "streamFade": "返信のアニメーション",
       "compatMode": "ヒント",
-      "voiceInput": "音声入力",
+      "voiceInput": "音声",
       "import": "セッションインポート",
       "providers": "プロバイダー",
       "remote": "リモートマシン",
@@ -3138,8 +3138,8 @@
       "hideKey": "キーを非表示"
     },
     "voiceInput": {
-      "title": "音声入力",
-      "description": "認識言語、マイク、ショートカット、音声の整え方、音声入力中のミュートを設定します。",
+      "title": "音声",
+      "description": "グローバル音声会話、共通認識機能（マイク、言語、声紋、辞書）、音声入力の設定を行います。",
       "saveFailed": "音声入力設定の保存に失敗しました：{{message}}",
       "sections": {
         "serviceSource": "サービスソース",
@@ -3148,7 +3148,11 @@
         "preferences": "設定",
         "usageData": "使用量",
         "speakerFilter": "声紋フィルター",
-        "offlineAsr": "オフライン認識"
+        "offlineAsr": "オフライン認識",
+        "conversation": "音声会話",
+        "shared": "共通の認識とオーディオ",
+        "dictionary": "個人音声辞書",
+        "dictation": "音声入力"
       },
       "serviceSource": {
         "label": "音声サービス",
@@ -3303,7 +3307,7 @@
       },
       "interactionSound": {
         "label": "操作音",
-        "hint": "音声入力の開始時と終了時に短い音で知らせます。",
+        "hint": "音声入力の開始・終了時や、音声通話の開始・切断・再接続時に短い音で知らせます。",
         "ariaLabel": "操作音を切り替え"
       },
       "fastActivation": {
@@ -3332,7 +3336,7 @@
         },
         "dictionary": {
           "label": "カスタム辞書",
-          "hint": "人名、製品名、専門用語、誤認識されやすい語を入れると、整形時に優先して参照します。",
+          "hint": "人名、製品名、専門用語、誤認識しやすい語句を登録すると、音声会話と音声入力の整形で優先されます。",
           "ariaLabel": "カスタム辞書",
           "autoLearning": {
             "label": "自動学習",
@@ -3565,6 +3569,41 @@
             "unavailable": "現在、認識モデルを取得できません。しばらくしてからもう一度お試しください。"
           }
         }
+      },
+      "conversation": {
+        "caption": "すべての通常タスクの音声モードとメッセージ読み上げに適用されます。仲間はデフォルトで継承し、会話方式や音色のみ個別変更できます。",
+        "mode": {
+          "label": "デフォルトの会話方式",
+          "hint": "リアルタイム音声は低遅延の双方向通話、音声合成はタスクのチャットモデルと TTS 読み上げを使用します。",
+          "realtime": "リアルタイム音声",
+          "speech": "音声合成"
+        },
+        "realtimeModel": {
+          "label": "リアルタイム音声モデル",
+          "hint": "双方向リアルタイム音声会話に使用します。"
+        },
+        "speechModel": {
+          "label": "音声合成モデル",
+          "hint": "音声合成会話とメッセージ読み上げに使用します。"
+        },
+        "voice": {
+          "label": "デフォルト音色",
+          "hint": "メニューから直接音色を試聴できます。"
+        },
+        "sentencePlayback": {
+          "label": "文ごとに読み上げ"
+        },
+        "openingGreeting": {
+          "label": "開始時のあいさつ",
+          "hint": "開始の合図音の直後に AI が短くあいさつし、話し始められることを伝えます。"
+        },
+        "byok": {
+          "label": "モデルプロバイダーを管理（BYOK）"
+        },
+        "secondarySpeechTitle": "予備：音声合成とメッセージ読み上げ設定",
+        "secondarySpeechHint": "メッセージ読み上げと、音声合成に個別設定された仲間で使用されます。",
+        "secondaryRealtimeTitle": "予備：リアルタイム音声モデルと音色",
+        "secondaryRealtimeHint": "リアルタイム音声に個別設定された仲間で使用されます。"
       }
     },
     "sessionImport": {
@@ -14328,11 +14367,15 @@
         "add": "リアルタイム音声モデルを追加",
         "off": "音声合成を使用",
         "proTitle": "リアルタイム音声 Pro",
-        "proCostHint": "Pro プランは音声理解と指示追従に優れていますが、標準プランより単価が高く、実際の使用量に応じて課金されます。",
+        "standardCostHint": "標準プランは応答が速く低コストで、目安は {{price}}/分程度です（実際のトークン使用量に応じて課金され、発話量や通話時間により変動します）。",
+        "proCostHint": "Pro プランは音声理解と指示追従に優れ、目安は {{price}}/分程度です（実際のトークン使用量に応じて標準より高い単価で課金され、発話量や通話時間により変動します）。",
+        "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
+        "proOptionHint": "目安 {{price}}/分 · Pro プラン、理解力重視・従量課金",
         "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
         "manageByok": "独自 API キー"
       },
       "openConversation": "会話を開く",
+      "dragFloatingBar": "ドラッグして移動、ダブルクリックで位置をリセット",
       "inCallWith": "{{name}} と通話中",
       "showDetails": "通話記録を表示",
       "hideDetails": "通話記録を閉じる",
@@ -14352,6 +14395,9 @@
       },
       "settingsTitle": "音声",
       "openSettings": "音声設定",
+      "expand": "展開",
+      "collapse": "閉じる",
+      "tapForMoreHint": "クリックして通話記録と設定を表示",
       "startConversation": "音声会話を開始",
       "settingsHint": "音声合成で通話する場合、通話とメッセージの読み上げには以下のモデルと声を使います。",
       "previewNeedsChat": "仲間との会話を開始すると試聴できます。",
@@ -14448,6 +14494,20 @@
       "callHistoryTitle": "音声通話",
       "you": "あなた",
       "companion": "仲間",
+      "companionOverride": {
+        "globalSummaryTitle": "現在のグローバル音声設定",
+        "globalUnconfigured": "利用可能な音声モデルが未設定です",
+        "openGlobalSettings": "グローバル音声設定を開く",
+        "modeLabel": "会話方式",
+        "modeHint": "デフォルトではグローバル設定に従います。この仲間のみ個別に変更できます。",
+        "followGlobalMode": "グローバルに従う（{{mode}}）",
+        "voiceLabel": "仲間の音色",
+        "followGlobalVoice": "グローバルに従う（{{voice}}）",
+        "voiceFallbackNotice": "保存済みのカスタム音色は現在のグローバルモデルと互換性がないため、グローバル音色にフォールバックしました。",
+        "modeModelUnavailable": "この会話方式のモデルが未設定です。グローバル音声設定で追加してください。",
+        "resetToGlobal": "グローバル設定に戻す",
+        "footerHint": "ここでは会話方式と音色の上書きのみ保存されます。モデル、話速、文ごとの読み上げは「設定 → 音声」で管理します。"
+      },
       "callInProgress": "通話中",
       "callSendFailed": "送信できませんでした。発言は保持されています。",
       "handoff": {
@@ -14460,7 +14520,15 @@
       "taskFromCall": "通話から引き継いだ作業",
       "viewTaskProgress": "進捗を確認",
       "liveDraft": "文字起こし中",
-      "questionDraft": "確認待ち"
+      "questionDraft": "確認待ち",
+      "refreshModels": "音声モデルを更新",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "新しい返信",
@@ -25422,7 +25490,12 @@
     "sourceShort_blank": "新規",
     "sourceShort_existing": "フォルダ",
     "sourceShort_repository": "リポジトリ",
-    "automaticMain": "メイン · 自動作成",
+    "folderExists": "同名のフォルダがあります",
+    "pathOccupied": "この名前は使用済みです",
+    "useExistingFolder": "既存のフォルダを使用",
+    "createNamedFolder": "{{name}} を作成",
+    "checkLocationFailed": "保存先を確認できませんでした。もう一度お試しください。",
+    "automaticMain": "作成予定の場所。同名のフォルダがある場合、末尾に -2、-3 などの番号が付きます。",
     "source_local": "ローカルフォルダ",
     "sourceShort_local": "ローカルフォルダ",
     "sourceHint_local": "名前を入力して作成するか、既存のフォルダを選択します。",

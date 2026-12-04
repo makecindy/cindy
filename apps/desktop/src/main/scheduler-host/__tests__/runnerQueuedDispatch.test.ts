@@ -38,6 +38,7 @@ import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 import type { FireContext, Logger, Notifier, Schedule, ScheduleRun, Scheduler } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
+import { withQuietRunArchive } from '../quietRunArchive.js';
 import {
   resolveScheduledModelSelection,
   ScheduledModelSelectionBusyError,
@@ -4334,23 +4335,40 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  it.each([true, false])('skips an ordinary accepted Stop (fresh=%s)', async (fresh) => {
+  it.each([true, false])('skips a Stop before vendor dispatch and only discards a fresh unused task (fresh=%s)', async (fresh) => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: false });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
-    const fire = runner.fire(
+    const archiveIfUntouched = vi.fn(async () => {});
+    const deleteUnusedIfUntouched = vi.fn(async () => {});
+    const wrapped = withQuietRunArchive(runner, {
+      targetStatus: async () => 'archived',
+      isRunSilenced: () => false,
+      archiveIfUntouched,
+      deleteUnusedIfUntouched,
+      warn: vi.fn(),
+    });
+    const ctx = createFireContext();
+    const fire = wrapped.fire(
       heartbeatSchedule({
         targetSessionId: fresh ? undefined : SESSION_ID,
         workingDir: '/work',
         // 新建会话的任务没接默认模型解析;显式给模型,本用例只关心 Stop 收口。
         ...(fresh ? { model: 'claude-opus-5-5' } : {}),
       }),
-      createFireContext(),
+      ctx,
     );
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
+    if (fresh) {
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(archiveIfUntouched).not.toHaveBeenCalled();
+    } else {
+      expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+    }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();
   });
@@ -4745,6 +4763,35 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     expect(ends).toEqual([true, false]);
     // turn 在 vendor dispatch 之前就被掐掉
     expect(harness.session.abort).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-04 线上回归：每轮新建的独立会话与空闲绑定会话刚走入 coordinator 异步 drain 时
+  // 若误调 onQueueWaitStart 让出槽位，并发打满瞬间会被其它任务抢走槽位并在几十毫秒后因
+  // slot unavailable 被取消顺延，留下 0 消息孤儿会话进收件箱「待处理」。
+  it.each([
+    { label: '新建独立每轮会话', schedule: () => heartbeatSchedule({ targetSessionId: undefined, persistentSession: false, workingDir: '/work', model: 'claude-opus-4-6' }) },
+    { label: '空闲绑定心跳会话', schedule: () => heartbeatSchedule() },
+  ] as const)('$label 走 coordinator 立即派发时不释放执行槽，并发打满也不会误顺延', async ({ schedule }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+    const ctx = createFireContext();
+    const onQueueWaitStart = vi.fn();
+    const endQueueWait = vi.fn(() => false); // 模拟并发槽已满，若错放槽位将无法抢回
+    (ctx as { onQueueWaitStart?: () => void }).onQueueWaitStart = onQueueWaitStart;
+    (ctx as { endQueueWait?: (r: boolean) => boolean }).endQueueWait = endQueueWait;
+
+    const firePromise = runner.fire(schedule(), ctx);
+    await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+
+    await queue.accept();
+    harness.emit({ type: 'text', data: { text: 'ok', isFinal: true }, source: 'claude-code' });
+    harness.emit({ type: 'done', data: {}, source: 'claude-code' });
+
+    await expect(firePromise).resolves.toMatchObject({ resultText: 'ok' });
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+    expect(endQueueWait).not.toHaveBeenCalled();
   });
 
   it('排队超时后迟到的 onAccepted 被补杀,不产生未跟踪的执行', async () => {

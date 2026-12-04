@@ -3553,7 +3553,15 @@ const RenderItemView = memo(function RenderItemView({
   switch (item.type) {
     case 'message':
       if (item.message.voiceCall) {
-        node = <VoiceCallHistoryCard record={item.message.voiceCall} />;
+        const assistantLabel = actions.companion
+          ? actions.companionQuoteActions?.names.companion || undefined
+          : 'Cindy';
+        node = (
+          <VoiceCallHistoryCard
+            record={item.message.voiceCall}
+            assistantLabel={assistantLabel}
+          />
+        );
         break;
       }
       node = item.message.authorization
@@ -7830,6 +7838,7 @@ function ToolMediaBlock({
     >
       {cards.map((card) => (
         <PluginResultCard key={card.callId} {...card} actions={actions}
+        anchoredCallIds={cards.filter(candidate => candidate.sessionId === card.sessionId).map(candidate => candidate.callId)}
         excludedUrls={[...item.tools.flatMap((tool) => extractPayloadToolResultMedia(tool.secondaryBody ?? '').map((entry) => entry.url)), ...files.map((file) => file.url)]} />))}
       {files.map((file) => (
         <FileChip key={file.url} name={file.title} path={file.url} layout={contentLayout}
@@ -7856,10 +7865,10 @@ function ToolMediaBlock({
 
 /** Read-only fallback for desktop plugin cards. Reuse native text/media/file
  * components rather than executing plugin HTML or pretending its buttons work. */
-function PluginResultCard({ callId, sessionId, excludedUrls, actions }: {
-  callId: string; sessionId: string; excludedUrls: string[]; actions: MessageActions;
+function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCallIds = [] }: {
+  callId: string; sessionId: string; excludedUrls: string[]; actions: MessageActions; anchoredCallIds?: readonly string[];
 }) {
-  const { blocks, error, retry, hidden } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId);
+  const { blocks, error, retry, hidden, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
   const styles = useMessageReadingStyles();
   const { t } = useTranslation();
@@ -7871,6 +7880,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions }: {
   const controlsText = !mailCard && actions.remoteDeviceId && blocks?.some((block) => block.primitive === 'plugin-card-actions')
     ? blocks.find((block) => block.id === 'text' && block.primitive === 'markdown') : undefined;
   return (
+    <>
     <View style={mailCard ? styles.toolMediaBlock : styles.pluginResultCard} testID="message.pluginResultCard">
     {blocks?.map((block) => {
       if (block === controlsText) return null;
@@ -7912,6 +7922,9 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions }: {
     </MessageContentOpenButton>
       ) : null}
   </View>
+    {blocks && spawnCallIds.filter(child => !anchoredCallIds.includes(child)).map(child => <PluginResultCard key={child} callId={child} sessionId={sessionId}
+      excludedUrls={excludedUrls} actions={actions} />)}
+    </>
   );
 }
 
