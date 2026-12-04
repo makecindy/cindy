@@ -474,8 +474,9 @@ it('preserves a newer unknown-slot account fence while a delayed discard for an 
 // 缺口：原测试未覆盖扩展标记 cancelled:true 后主 App 刷新作废与领取前拦截两条路径；
 // 最小反例：主 App 已入队 share-cancel 后扩展把槽位改标 cancelled:true，无论先触发刷新还是先触发领取，
 // 批次都必须作废、不得进入上传且由主 App 回收副本目录。tier: unit。
-it.each(['refresh', 'consume'] as const)(
-  'invalidates a staged batch and reclaims its copy when the extension marks it cancelled (%s path)',
+// 迟到路径：读取捕获 A 的取消标记后，B 先替换槽位，A 先交给编辑器；此后不得删 A 的附件。
+it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
+  'reclaims a cancelled copy only while it is still owned by intake (%s path)',
   async (path) => {
     const adapter = await import('@/session/incomingShareNative');
     const dir = new fs.Directory(`${root}/cindy-share-abcdef01-2345-6789-abcd-ef0123456789`);
@@ -521,6 +522,25 @@ it.each(['refresh', 'consume'] as const)(
       // Share extension cancels without deleting the file; it marks the slot cancelled instead.
       slot = cancelled;
 
+      if (path === 'late-after-handoff') {
+        let deliver!: (snapshot: string) => void;
+        native.readSnapshotAsync.mockImplementationOnce(() => new Promise<string>((resolve) => { deliver = resolve; }));
+        const delayedRead = receiveIncomingShare(adapter);
+        const nextShare = JSON.stringify({ version: 1, id: 'share-next', createdAt: Date.now(),
+          payloads: [{ type: 'text', value: 'next share' }] });
+        slot = nextShare;
+        expect(selectIncomingShareDestination('share-cancel', 'task-a')).toBe(true);
+        expect(consumeIncomingShareBatch('share-cancel')).toBe(true);
+
+        deliver(cancelled);
+        await delayedRead;
+        await import('expo-file-system/legacy');
+        expect(deletedUris).toEqual([]);
+        expect(slot).toBe(nextShare);
+        await receiveIncomingShare(adapter);
+        expect(currentIncomingShareBatch()?.id).toBe('share-next');
+        return;
+      }
       if (path === 'refresh') {
         await receiveIncomingShare(adapter);
         expect(currentIncomingShareBatch()).toBeNull();

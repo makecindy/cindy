@@ -603,6 +603,10 @@ function invalidateCancelledIncomingShareBatch(id: string, raw: readonly SharePa
 }
 
 function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[], completed?: ReadonlySet<string>): void {
+  const nativeId = native.getSharedPayloadId?.(raw);
+  // A read captured before handoff can arrive after the editor owns the files.
+  // Check before either cancellation branch can discard or reclaim the snapshot.
+  if (nativeId !== undefined && completed?.has(nativeId)) return;
   const cancelled = !!native.isCancelledSharedPayloads?.(raw);
   // A read can hide a rejected or unusable snapshot while cleanup is still pending.
   // Do not release cancellation or account fences based on such a read.
@@ -613,7 +617,7 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
       try { discardNativeShare(native, raw); } catch { return; }
       rejectedNativeSnapshots.delete(native);
       if (cancelled) {
-        const cancelledId = native.getSharedPayloadId?.(raw);
+        const cancelledId = nativeId;
         if (cancelledId) invalidateCancelledIncomingShareBatch(cancelledId, raw);
         else void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
       }
@@ -623,7 +627,7 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
     rejectedNativeSnapshots.delete(native);
   }
   if (cancelled) {
-    const cancelledId = native.getSharedPayloadId?.(raw);
+    const cancelledId = nativeId;
     if (dismissedLegacyIds.size > 0) {
       dismissedLegacyIds.clear();
       persistIncomingShareLedger();
@@ -646,9 +650,8 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
     }
     return;
   }
-  const nativeId = native.getSharedPayloadId?.(raw);
   const id = nativeId ?? legacySnapshotId(native, raw);
-  if (completed?.has(id)) return;
+  if (nativeId === undefined && completed?.has(id)) return;
   const key = ledgerKey(id);
   if (nativeId) {
     if (dismissedLegacyIds.size > 0) {
