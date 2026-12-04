@@ -426,6 +426,10 @@ enum Palette {
   static var onInk: Color { shared("onInk", dynamic(hex(0xFFFFFF), hex(0x0E0E0D))) }
   /// Warm tint and glows laid over the popover material.
   static var panelTint: Color { shared("panelTint", dynamic(hex(0xF8F7F3, 0.5), hex(0x1A1918, 0.54))) }
+  /// Scrim over system glass. Glass takes the color and the brightness of whatever is behind it
+  /// (a red alert on a red desktop disappears, white text over a white page washes out); this
+  /// much of Cindy's warm neutral keeps text and state colors readable while color still comes through.
+  static var glassScrim: Color { shared("glassScrim", dynamic(hex(0xF8F7F3, 0.3), hex(0x1A1918, 0.5))) }
   static var panelGlow: Color { shared("panelGlow", dynamic(hex(0xEA6B17, 0.09), hex(0xEA6B17, 0.12))) }
   static var panelGlow2: Color { shared("panelGlow2", dynamic(NSColor(white: 1, alpha: 0.55), hex(0xFFF4E4, 0.04))) }
   /// Glass well behind the liquid.
@@ -507,6 +511,96 @@ enum Motion {
   /// Several tubes going back into one: quicker than the way out, and finished before the layer changes.
   static let routeMerge = Animation.spring(response: 0.3, dampingFraction: 0.92)
   static let routeMergeDuration: Double = 0.2
+}
+
+// MARK: - Liquid Glass
+
+/// Liquid Glass, macOS 26 and later: the panel is one sheet of system glass, and the tubes, the
+/// header pills and the icon buttons are glass of their own. Older systems, Reduce Transparency
+/// and a toolchain without the macOS 26 SDK keep the popover material and everything drawn on it.
+enum PanelGlass {
+  /// Whether the panel now showing is glass. Set when a panel is built and kept for its life, so
+  /// the sheet and everything drawn on it always agree.
+  private(set) static var on = false
+  /// Preview only: keep the popover material (`--no-glass`, and the offscreen snapshot, which
+  /// cannot sample a material).
+  static var suppressed = false
+  /// Concentric with the 13pt tubes and the 22pt pills inside it.
+  static var radius: CGFloat { PanelDesign.metric("glassRadius", 26) }
+  /// Room the window keeps around the sheet. System glass casts its own soft shadow, about this
+  /// far, and a window cut at the sheet clips it into square corners. The window server routes a
+  /// click by what is drawn, so this margin and the shadow in it pass clicks to what is behind
+  /// (the menu bar above the panel included); only the sheet takes them.
+  static var bleed: CGFloat { on ? 36 : 0 }
+
+  /// What a panel built now would be.
+  static var wanted: Bool {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *) {
+      return !suppressed && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+    #endif
+    return false
+  }
+
+  /// Decides the look of the panel about to be built.
+  static func settle() { on = wanted }
+
+  /// One sheet of system glass holding `content`, inset by `bleed` in a view of `frame`. It
+  /// frosts and bends what is behind the panel and follows the system's clear or tinted glass
+  /// setting on its own. Regular glass, not clear: clear lets a page of text behind the panel
+  /// through sharp enough to read between its lines.
+  static func sheet(frame: NSRect, content: NSView) -> NSView? {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *) {
+      let container = NSView(frame: frame)
+      let glass = NSGlassEffectView(frame: container.bounds.insetBy(dx: bleed, dy: bleed))
+      glass.autoresizingMask = [.width, .height]
+      glass.cornerRadius = radius
+      glass.style = .regular
+      content.frame = glass.bounds
+      glass.contentView = content
+      container.addSubview(glass)
+      return container
+    }
+    #endif
+    return nil
+  }
+}
+
+extension View {
+  /// System glass behind the view while the panel is glass; `fallback` everywhere else.
+  /// `clear` is for a small vessel whose content must show through. A state color is drawn over
+  /// the glass and never given to it as a tint: the system drops a tint whenever the panel is
+  /// not the key window, and the color would come and go.
+  @ViewBuilder
+  func glassBacking<S: Shape, Fallback: View>(
+    in shape: S, clear: Bool = false, interactive: Bool = false, enabled: Bool = true,
+    @ViewBuilder fallback: () -> Fallback
+  ) -> some View {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, *), PanelGlass.on, enabled {
+      glassEffect((clear ? Glass.clear : Glass.regular).interactive(interactive), in: shape)
+    } else {
+      background { fallback() }
+    }
+    #else
+    background { fallback() }
+    #endif
+  }
+
+  /// The capsule behind a header pill: its state color as a wash with a hairline, and on a glass
+  /// panel the same wash over a capsule of glass, whose own rim replaces the hairline.
+  func pillBacking(_ color: Color, strong: Bool = false, interactive: Bool = false) -> some View {
+    background {
+      Capsule()
+        .fill(color.opacity(strong ? 0.21 : 0.13))
+        .overlay {
+          if !PanelGlass.on { Capsule().strokeBorder(color.opacity(strong ? 0.42 : 0.24), lineWidth: 0.5) }
+        }
+    }
+    .glassBacking(in: Capsule(), interactive: interactive) { EmptyView() }
+  }
 }
 
 // MARK: - Formatting
@@ -1112,7 +1206,7 @@ final class MenubarPanel: NSPanel {
 /// Rounded, frosted backing for the panel. Uses the system popover material so the panel
 /// reads like other menu bar extras in both appearances.
 final class PanelBackgroundView: NSVisualEffectView {
-  static var radius: CGFloat { PanelDesign.metric("panelRadius", 20) }
+  static var radius: CGFloat { PanelGlass.on ? PanelGlass.radius : PanelDesign.metric("panelRadius", 20) }
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
@@ -1151,12 +1245,15 @@ final class StatusController: NSObject, NSWindowDelegate {
   var forceShort = false
   /// Preview mode only: focus moving to another app must not close the panel mid-snapshot.
   var pinned = false
+  /// Preview mode only: open at the left edge of the screen, away from the real menu bar item.
+  var previewLeft = false
 
   let store: MenubarStore
   private let statusItem: NSStatusItem
   private var statusAppearanceObservation: NSKeyValueObservation?
   private var panel: MenubarPanel?
   private var hosting: NSHostingView<PanelRoot>?
+  private var transparencyObserver: NSObjectProtocol?
   private var outsideMonitor: Any?
   private var keyMonitor: Any?
   private var cancellables = Set<AnyCancellable>()
@@ -1187,6 +1284,13 @@ final class StatusController: NSObject, NSWindowDelegate {
       button.action = #selector(toggle)
       button.sendAction(on: [.leftMouseUp, .rightMouseUp])
       button.setAccessibilityLabel("Cindy")
+    }
+    // Reduce Transparency decides between glass and the popover material; a panel built for
+    // the other one is dropped, and the next opening builds it again.
+    transparencyObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.rebuildPanelIfLookChanged() }
     }
     store.$view
       .receive(on: RunLoop.main)
@@ -1351,18 +1455,49 @@ final class StatusController: NSObject, NSWindowDelegate {
     panel.animationBehavior = .none
     panel.delegate = self
 
-    let background = PanelBackgroundView(frame: panel.contentLayoutRect)
-    background.autoresizingMask = [.width, .height]
+    PanelGlass.settle()
     let hosting = NSHostingView(rootView: PanelRoot(store: store, controller: self))
     hosting.translatesAutoresizingMaskIntoConstraints = true
     hosting.autoresizingMask = [.width, .height]
-    hosting.frame = background.bounds
     hosting.sizingOptions = []
-    background.addSubview(hosting)
-    panel.contentView = background
+    if PanelGlass.on, let sheet = PanelGlass.sheet(frame: panel.contentLayoutRect, content: hosting) {
+      sheet.autoresizingMask = [.width, .height]
+      panel.contentView = sheet
+      // The window's own shadow follows a glass view's square frame; the glass casts its own.
+      panel.hasShadow = false
+    } else {
+      let background = PanelBackgroundView(frame: panel.contentLayoutRect)
+      background.autoresizingMask = [.width, .height]
+      hosting.frame = background.bounds
+      background.addSubview(hosting)
+      panel.contentView = background
+    }
     self.hosting = hosting
     self.panel = panel
     return panel
+  }
+
+  /// Drops a panel built for the look the system no longer asks for.
+  private func rebuildPanelIfLookChanged() {
+    guard let panel, PanelGlass.wanted != PanelGlass.on else { return }
+    if isOpen {
+      removeMonitors()
+      statusItem.button?.highlight(false)
+      Bridge.emit(["type": "panel", "open": false])
+    }
+    if isOpen || closing {
+      // What the end of the closing animation would have done; it finds `closing` cleared.
+      store.panelVisible = false
+      store.page = .main
+      store.draftOrder = nil
+    }
+    isOpen = false
+    closing = false
+    openAnimating = false
+    panel.orderOut(nil)
+    panel.delegate = nil
+    hosting = nil
+    self.panel = nil
   }
 
   /// The status button's rect on screen, or nil while the item is not placed yet.
@@ -1396,13 +1531,13 @@ final class StatusController: NSObject, NSWindowDelegate {
     let maxHeight = max(320, min(top - visible.minY - Self.sideMargin, (visible.height * Self.heightShare).rounded(.down)))
     let width = min(store.narrowWidth, visible.width - Self.sideMargin * 2)
     let right = min(visible.maxX - Self.sideMargin, buttonRect.midX + store.narrowWidth / 2)
-    let x = max(visible.minX + Self.sideMargin, right - width)
+    let x = previewLeft ? visible.minX + 64 : max(visible.minX + Self.sideMargin, right - width)
     var natural = store.mainContentHeight > 0 ? store.mainContentHeight : 640
     if case .detail = page { natural = max(natural, store.detailContentHeight) }
     if page == .usage, store.usageContentHeight > 0 { natural = store.usageContentHeight }
     if page == .manage, store.manageContentHeight > 0 { natural = store.manageContentHeight }
     let height = min(maxHeight, natural)
-    return NSRect(x: x, y: top - height, width: width, height: height)
+    return NSRect(x: x, y: top - height, width: width, height: height).insetBy(dx: -PanelGlass.bleed, dy: -PanelGlass.bleed)
   }
 
   func layoutPanel(for page: Page, animated: Bool) {
@@ -1556,12 +1691,15 @@ struct PanelRoot: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     .background { PanelBackdrop() }
-    .overlay(
-      RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular)
-        .strokeBorder(Palette.edge, lineWidth: 0.5)
-        .allowsHitTesting(false)
-    )
-    .clipShape(RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular))
+    .overlay {
+      // System glass lights its own rim; a drawn hairline on top would flatten it.
+      if !PanelGlass.on {
+        RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: .circular)
+          .strokeBorder(Palette.edge, lineWidth: 0.5)
+          .allowsHitTesting(false)
+      }
+    }
+    .clipShape(RoundedRectangle(cornerRadius: PanelBackgroundView.radius, style: PanelGlass.on ? .continuous : .circular))
     .foregroundStyle(Palette.ink)
     .environment(\.locale, Locale(identifier: store.locale))
   }
@@ -1607,9 +1745,13 @@ struct PanelRoot: View {
 struct PanelBackdrop: View {
   var body: some View {
     ZStack {
-      Palette.panelTint
+      // On glass the tint is a breath of Cindy's warm neutral, not half a coat of it: the
+      // material already frosts what is behind, and a heavier wash would turn it back into a card.
+      if PanelGlass.on { Palette.glassScrim } else { Palette.panelTint }
       RadialGradient(colors: [Palette.panelGlow, .clear], center: .topLeading, startRadius: 0, endRadius: 240)
-      RadialGradient(colors: [Palette.panelGlow2, .clear], center: UnitPoint(x: 1, y: 0.18), startRadius: 0, endRadius: 220)
+      if !PanelGlass.on {
+        RadialGradient(colors: [Palette.panelGlow2, .clear], center: UnitPoint(x: 1, y: 0.18), startRadius: 0, endRadius: 220)
+      }
     }
     .allowsHitTesting(false)
   }
@@ -1632,7 +1774,7 @@ struct IconButton: View {
         .rotationEffect(.degrees(rotation))
         .frame(width: 28, height: 28)
         .foregroundStyle(hovering ? Palette.ink : Palette.ink2)
-        .background(Circle().fill(hovering ? Palette.ink5 : .clear))
+        .glassBacking(in: Circle(), interactive: true) { Circle().fill(hovering ? Palette.ink5 : .clear) }
         .contentShape(Circle())
     }
     .buttonStyle(.plain)
@@ -1697,6 +1839,13 @@ private struct InkPillStyle: ButtonStyle {
     .frame(maxWidth: fullWidth ? .infinity : nil)
     .foregroundStyle(Palette.onInk)
     .background(Capsule().fill(Palette.cta))
+    .overlay {
+      // Among glass controls the solid pill catches the same top light, so it sits with them.
+      if PanelGlass.on {
+        Capsule().strokeBorder(
+          LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+      }
+    }
     .contentShape(Capsule())
     .scaleEffect(configuration.isPressed ? 0.97 : 1)
     .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
@@ -1898,9 +2047,11 @@ struct TubeView: View {
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
           .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
       } else {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
-            .shadow(.inner(color: Palette.wellShade, radius: 2.5, y: 1)))
+        if !PanelGlass.on {
+          RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
+            .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
+              .shadow(.inner(color: Palette.wellShade, radius: 2.5, y: 1)))
+        }
         if reserve {
           HatchPattern()
             .stroke(Palette.ink4, lineWidth: 2)
@@ -1918,13 +2069,17 @@ struct TubeView: View {
         .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
         .padding(Self.inset)
         .animation(fillAnimation, value: liquid)
-        GlassSheen(radius: Self.outerRadius)
+        if !PanelGlass.on { GlassSheen(radius: Self.outerRadius) }
+        // Kept on glass too: over a plain bright or dark backdrop the system rim alone can fade
+        // into the sheet, and an empty tube must still read as a tube.
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
           // The recommended tube: a quiet 1pt tertiary-gray outline so it distinguishes the
           // roomiest source without reading as a harsh rim or selection.
           .strokeBorder(emphasized ? Palette.ink3 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
       }
     }
+    // A real vessel: system glass holds the liquid, and its rim and highlights replace the drawn well.
+    .glassBacking(in: RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular), clear: true, enabled: fill != nil) { EmptyView() }
     .background {
       if stackLayers > 0 {
         TubeStackEchoes(layers: stackLayers, radius: Self.outerRadius, hovered: hovered && !reduceMotion)
@@ -3333,11 +3488,7 @@ struct ExpiringPill: View {
     .padding(.leading, 6)
     .padding(.trailing, interactive ? 6.5 : 8)
     .frame(height: 22)
-    .background(
-      Capsule()
-        .fill(Palette.warn.opacity(hovering && interactive ? 0.21 : 0.13))
-        .overlay(Capsule().strokeBorder(Palette.warn.opacity(hovering && interactive ? 0.42 : 0.24), lineWidth: 0.5))
-    )
+    .pillBacking(Palette.warn, strong: hovering && interactive, interactive: interactive)
     .contentShape(Capsule())
     .fixedSize()
   }
@@ -3363,11 +3514,7 @@ struct QuotaAlertPill: View {
     }
     .padding(.horizontal, 8)
     .frame(height: 22)
-    .background(
-      Capsule()
-        .fill(color.opacity(0.13))
-        .overlay(Capsule().strokeBorder(color.opacity(0.24), lineWidth: 0.5))
-    )
+    .pillBacking(color)
     .fixedSize()
     .help(alert.detail)
     .accessibilityElement(children: .ignore)
@@ -5564,6 +5711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if value.hasPrefix("detail:") { page = .detail(String(value.dropFirst(7))) }
     }
     if args.contains("--short") { controller?.forceShort = true }
+    if args.contains("--left") { controller?.previewLeft = true }
     // --route "<scope>\t<node>\t<node>" opens the tree at that layer; --route-action runs one step
     // ("open:<node>", "back", "scope:<id>") right before the snapshot timer starts, so --delay
     // samples any moment of the transition.
@@ -5596,11 +5744,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if let index = args.firstIndex(of: "--delay"), index + 1 < args.count, let value = Double(args[index + 1]) {
       snapshotDelay = value
     }
-    let shouldPin = snapshotPath != nil || recordDir != nil
+    // --stage <picture file | page | page-light | page-dark> puts a known backdrop behind the
+    // panel and takes the snapshot from the screen (it needs screen recording access), so a
+    // material shows as it really renders. Without it the snapshot is drawn offscreen over a flat
+    // stand-in, which cannot sample a material: that one, and --record, always draw the popover
+    // look. --no-glass keeps the popover look in a staged or pinned preview too, to compare.
+    var stage: String?
+    if let index = args.firstIndex(of: "--stage"), index + 1 < args.count { stage = args[index + 1] }
+    PanelGlass.suppressed = args.contains("--no-glass") || recordDir != nil || (snapshotPath != nil && stage == nil)
+    // --hold <seconds> keeps the panel open over the real desktop to try by hand, then quits.
+    var hold: Double?
+    if let index = args.firstIndex(of: "--hold"), index + 1 < args.count { hold = Double(args[index + 1]) }
+    if let hold { DispatchQueue.main.asyncAfter(deadline: .now() + hold) { NSApp.terminate(nil) } }
+    let shouldPin = snapshotPath != nil || recordDir != nil || hold != nil
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
       self?.controller?.openForPreview(page: page, route: routeStart, pinned: shouldPin) {
         guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else { return }
         FileHandle.standardError.write(Data("menubar: preview window \(window.windowNumber)\n".utf8))
+        if let stage { PreviewStage.show(stage, behind: window) }
         let shoot = {
           if let recordDir {
             Self.record(window, into: recordDir, frames: recordFrames, gap: recordGap, lead: recordLead)
@@ -5608,7 +5769,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           }
           guard let snapshotPath else { return }
           DispatchQueue.main.asyncAfter(deadline: .now() + snapshotDelay) {
-            Self.writeSnapshot(of: window, to: snapshotPath)
+            if stage != nil {
+              PreviewStage.capture(window, to: snapshotPath)
+            } else {
+              Self.writeSnapshot(of: window, to: snapshotPath)
+            }
             NSApp.terminate(nil)
           }
         }
@@ -5701,6 +5866,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     } catch {
       Bridge.emit(["type": "error", "message": "Could not decode menu bar update: \(error)"])
     }
+  }
+}
+
+/// Development preview only: a window with a known picture right behind the panel, and a
+/// snapshot taken from the screen, so a material is reviewed as it really renders.
+@MainActor
+enum PreviewStage {
+  private static var window: NSWindow?
+  /// Backdrop kept around the panel in the snapshot, so its edge and shadow are judged too.
+  private static let margin: CGFloat = 40
+
+  static func show(_ kind: String, behind panel: NSWindow) {
+    guard let screen = panel.screen ?? NSScreen.main else { return }
+    // Room below for a page the panel grows into after it opens.
+    let sheet = panel.frame.insetBy(dx: PanelGlass.bleed, dy: PanelGlass.bleed)
+    let top = sheet.maxY + margin
+    let bottom = max(screen.frame.minY, sheet.minY - margin - 240)
+    let frame = NSRect(x: sheet.minX - margin, y: bottom, width: sheet.width + margin * 2, height: top - bottom)
+    let stage = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    stage.level = NSWindow.Level(rawValue: panel.level.rawValue - 1)
+    stage.isOpaque = true
+    stage.hasShadow = false
+    stage.ignoresMouseEvents = true
+    stage.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+    if kind.hasPrefix("page") {
+      // "page" follows the panel's appearance; "page-light" and "page-dark" are the cross cases
+      // (a white web page behind a Dark panel, a dark editor behind a Light one).
+      stage.contentView = NSHostingView(rootView: StagePage(forced: kind == "page-light" ? .light : kind == "page-dark" ? .dark : nil))
+    } else if let image = NSImage(contentsOfFile: kind) {
+      // At the left edge the picture is mirrored, so the panel still sits over the corner of
+      // the wallpaper it has under the real menu bar item.
+      stage.contentView = StageWallpaper(image: image, screenFrame: screen.frame, mirrored: sheet.midX < screen.frame.midX)
+    } else {
+      FileHandle.standardError.write(Data("menubar: stage picture missing\n".utf8))
+      return
+    }
+    stage.setFrame(frame, display: true)
+    stage.order(.below, relativeTo: panel.windowNumber)
+    window = stage
+  }
+
+  static func capture(_ panel: NSWindow, to path: String) {
+    // screencapture measures from the top-left corner of the first display.
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? panel.screen?.frame.height ?? 0
+    let frame = panel.frame.insetBy(dx: PanelGlass.bleed - margin, dy: PanelGlass.bleed - margin)
+    let rect = [frame.minX, primaryHeight - frame.maxY, frame.width, frame.height].map { String(Int($0.rounded())) }.joined(separator: ",")
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    task.arguments = ["-x", "-R", rect, path]
+    do {
+      try task.run()
+      task.waitUntilExit()
+    } catch {
+      FileHandle.standardError.write(Data("menubar: screen capture failed: \(error)\n".utf8))
+    }
+  }
+}
+
+/// The picture laid out as the desktop wallpaper would be, so the panel sits over the same part of it.
+private final class StageWallpaper: NSView {
+  private let image: NSImage
+  private let screenFrame: NSRect
+  private let mirrored: Bool
+
+  init(image: NSImage, screenFrame: NSRect, mirrored: Bool) {
+    self.image = image
+    self.screenFrame = screenFrame
+    self.mirrored = mirrored
+    super.init(frame: .zero)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let window else { return }
+    var origin = window.convertPoint(fromScreen: screenFrame.origin)
+    if mirrored, let context = NSGraphicsContext.current?.cgContext {
+      // Flip about the view's own middle, and lay the screen out from its other side.
+      context.translateBy(x: bounds.width, y: 0)
+      context.scaleBy(x: -1, y: 1)
+      origin.x = bounds.width - (origin.x + screenFrame.width)
+    }
+    let scale = max(screenFrame.width / image.size.width, screenFrame.height / image.size.height)
+    let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+    let target = NSRect(
+      x: origin.x + (screenFrame.width - size.width) / 2, y: origin.y + (screenFrame.height - size.height) / 2,
+      width: size.width, height: size.height)
+    image.draw(in: target, from: .zero, operation: .copy, fraction: 1)
+  }
+}
+
+/// A page of text and color, the hardest thing a translucent panel is asked to stay readable over.
+private struct StagePage: View {
+  let forced: ColorScheme?
+  @Environment(\.colorScheme) private var ambient
+  private var scheme: ColorScheme { forced ?? ambient }
+  private static let paragraph = "The quick brown fox jumps over the lazy dog while the menu bar panel floats above. 敏捷的棕色狐狸跳过了懒狗，菜单栏面板悬浮在文字上方，仍然要读得清楚。"
+
+  var body: some View {
+    let dark = scheme == .dark
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Release notes").font(.system(size: 30, weight: .bold))
+      ForEach(0..<3, id: \.self) { _ in
+        Text(Self.paragraph).font(.system(size: 14)).lineSpacing(4)
+      }
+      HStack(spacing: 10) {
+        RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.16, green: 0.47, blue: 0.96)).frame(height: 96)
+        RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.95, green: 0.33, blue: 0.24)).frame(height: 96)
+        RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.2, green: 0.72, blue: 0.4)).frame(height: 96)
+      }
+      ForEach(0..<8, id: \.self) { _ in
+        Text(Self.paragraph).font(.system(size: 14)).lineSpacing(4)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(24)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .foregroundStyle(dark ? Color.white.opacity(0.9) : Color.black.opacity(0.88))
+    .background(dark ? Color(white: 0.11) : Color.white)
   }
 }
 

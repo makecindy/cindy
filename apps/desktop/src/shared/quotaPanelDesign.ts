@@ -9,6 +9,8 @@ export const QUOTA_PANEL_DESIGN = {
     shortScreenHeight: 1000, heightShare: 0.86,
     tubeShort: 82, tubeTall: 104, rowsShort: 2, rowsTall: 3,
     ringShort: 160, ringTall: 188, panelRadius: 20, tileRadius: 14,
+    /** macOS 26+ only: corner radius of the panel when it is a sheet of system glass. */
+    glassRadius: 26,
   },
   colors: {
     ink: ['#26221ceb', '#f2efe9f0'],
@@ -29,6 +31,8 @@ export const QUOTA_PANEL_DESIGN = {
     /** Windows only: the opaque tone under the tint, standing in for the macOS blur material. */
     panelBase: ['#d6d4d1', '#262523'],
     panelTint: ['#f8f7f380', '#1a19188a'],
+    /** macOS 26+ only: the wash over system glass, lighter than `panelTint` because glass already frosts. */
+    glassScrim: ['#f8f7f34d', '#1a191880'],
     panelGlow: ['#ea6b1717', '#ea6b171f'],
     panelGlow2: ['#ffffff8c', '#fff4e40a'],
     wellTop: ['#ffffffb3', '#f2efe912'],
