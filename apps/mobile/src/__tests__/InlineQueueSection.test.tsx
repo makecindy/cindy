@@ -18,7 +18,7 @@ vi.mock('react-native', async () => {
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
-vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? children : null }));
 vi.mock('@/session/NoticeExplainSheet', () => ({
   NoticeExplainSheet: () => null,
   NoticeExplainButton: () => null,
@@ -226,4 +226,21 @@ it('does not offer batch steer on an older controlled host', async () => {
   await show({ projection: { ...live, pendingQueue: live.pendingQueue.slice(0, 1), queueSteerAll: { eligibleCount: 2 } },
     isRunning: true, queueSteerActions: actions });
   expect(host.textContent).not.toContain('message.queue.steerAll');
+});
+
+// Unit: host drops eligibility as soon as the first row starts steering; the
+// pending execute response must still produce the partial-success notice.
+it('retains the batch confirmation until execution settles even if eligibility drops', async () => {
+  const live = { pendingQueue: [{ clientId: 'a', text: 'a' }, { clientId: 'b', text: 'b' }], queuePaused: false, queueSteerAll: { eligibleCount: 2 } } as InputProjection;
+  let finish!: (value: { steered: number; remaining: number }) => void;
+  const actions = { preview: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }] })), execute: vi.fn(() => new Promise<{ steered: number; remaining: number }>(resolve => { finish = resolve; })), notice: vi.fn() };
+  const click = async (label: string) => act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === label)!.click(); });
+  await show({ projection: live, queueSteerActions: actions });
+  await click('message.queue.steerAll');
+  await click('message.queue.steerAllConfirm');
+  await show({ projection: { ...live, queueSteerAll: { eligibleCount: 0 } }, queueSteerActions: actions });
+  expect(host.textContent).toContain('message.queue.steerAllConfirm');
+  await act(async () => finish({ steered: 1, remaining: 1 }));
+  expect(actions.notice).toHaveBeenCalledWith('message.queue.steerAllResult');
+  expect(host.textContent).not.toContain('message.queue.steerAllConfirm');
 });

@@ -3096,11 +3096,11 @@ export class AgentInputCoordinator {
       const currentFast = runtime?.getFastMode?.() ?? active?.createOpts.fastMode;
       const currentProvider = active?.createOpts.providerId;
       const currentDevice = runtime?.agentDeviceId ?? active?.createOpts.agentDeviceId;
-      if (!currentModel || !currentAgent) return 'unavailable';
+      if (!currentModel || !currentAgent || (selection.providerId !== undefined && !active)) return 'unavailable';
       if ((selection.model !== currentModel && !selection.modelAliases?.includes(currentModel)) || selection.agentKind !== currentAgent
         || (selection.effort != null && currentEffort != null && selection.effort !== currentEffort)
         || (selection.fastMode != null && currentFast != null && selection.fastMode !== currentFast)
-        || (selection.providerId != null && currentProvider != null && selection.providerId !== currentProvider)
+        || (selection.providerId !== undefined && selection.providerId !== (currentProvider ?? null))
         || (selection.agentDeviceId !== undefined && currentDevice !== undefined && selection.agentDeviceId !== currentDevice)) return 'settings';
     }
     if (!hasSettings) return 'unavailable';

@@ -359,7 +359,7 @@
     "steerAllError": "插話失敗",
     "steerAllReason": {
       "scheduler": "自動化任務，要單獨執行",
-      "plugin": "外掛訊息，要單獨執行",
+      "plugin": "插件訊息，要單獨執行",
       "coordination": "夥伴委派，要單獨執行",
       "settings": "傳送時換了模型或權限，要單獨執行",
       "held": "在「暫停傳送」之後",

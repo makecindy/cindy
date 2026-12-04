@@ -17,7 +17,7 @@ export interface QueueSteerActions {
   notice(message: string): void;
   pendingRows?: readonly { clientId: string; text: string }[];
 }
-export function QueueSteerAllButton({ projection, actions, disabled }: { projection: InputProjection; actions: QueueSteerActions; disabled: boolean }) {
+export function QueueSteerAllButton({ projection, actions, disabled, onRetain }: { projection: InputProjection; actions: QueueSteerActions; disabled: boolean; onRetain: (running: boolean) => void }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [previewPending, setPreviewPending] = useState<readonly { clientId: string; text: string }[]>([]);
@@ -25,6 +25,7 @@ export function QueueSteerAllButton({ projection, actions, disabled }: { project
   const [preview, setPreview] = useState<QueueSteerPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const open = async () => {
+    onRetain(true);
     setBusy(true);
     const rows = [...projection.pendingQueue];
     setPreviewQueue(rows);
@@ -37,7 +38,7 @@ export function QueueSteerAllButton({ projection, actions, disabled }: { project
         ...pending.map((row) => ({ clientId: row.clientId, reason: 'pending' as const })),
       ] });
     }
-    catch { actions.notice(t('message.queue.steerAllError')); }
+    catch { onRetain(false); actions.notice(t('message.queue.steerAllError')); }
     finally { setBusy(false); }
   };
   const eligible = preview?.rows.filter((row) => !row.reason) ?? [];
@@ -51,16 +52,18 @@ export function QueueSteerAllButton({ projection, actions, disabled }: { project
   const confirm = async () => {
     if (!preview?.token || busy) return;
     setBusy(true);
+    onRetain(true);
     try {
       const result = await actions.execute(preview.token, eligible.map((row) => row.clientId));
       setPreview(null);
       if (result.remaining) actions.notice(t('message.queue.steerAllResult', { ...result }));
     } catch { actions.notice(t('message.queue.steerAllError')); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setPreview(null); onRetain(false); }
   };
+  const close = () => { if (!busy) { setPreview(null); onRetain(false); } };
   return <>
     <Pressable style={styles.button} disabled={busy || disabled} onPress={() => void open()}><Text style={styles.title}>{t('message.queue.steerAll')}</Text></Pressable>
-    <SheetModal nativePresentation visible={preview !== null} onBackdropPress={() => setPreview(null)} onRequestClose={() => setPreview(null)}>
+    <SheetModal nativePresentation visible={preview !== null} onBackdropPress={close} onRequestClose={close}>
       <View style={styles.surface}>
         <ScrollView>
           <Text style={styles.title}>{t('message.queue.steerAllIncluded', { count: eligible.length })}</Text>
@@ -71,7 +74,7 @@ export function QueueSteerAllButton({ projection, actions, disabled }: { project
             <Text style={styles.body}>{t('message.queue.steerAllReason.' + row.reason)}</Text>
           </View>)}
         </ScrollView>
-        <Pressable style={styles.button} disabled={busy || !preview?.token || eligible.length < 2} onPress={() => void confirm()}><Text style={styles.title}>{t('message.queue.steerAllConfirm', { count: eligible.length })}</Text></Pressable>
+        <Pressable style={styles.button} disabled={busy || disabled || !preview?.token || eligible.length < 2} onPress={() => void confirm()}><Text style={styles.title}>{t('message.queue.steerAllConfirm', { count: eligible.length })}</Text></Pressable>
       </View>
     </SheetModal>
   </>;

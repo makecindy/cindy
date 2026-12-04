@@ -9786,6 +9786,26 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual(['b']);
   });
 
+  // Unit: a same-model picker source switch must not dispatch to the old source.
+  // Minimal reproduction: one active turn and one deferred queue row, both directions.
+  it.each([[null, 'custom'], ['custom', null]] as const)('batch steering excludes source switch %s -> %s', async (from, to) => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-deferred-source';
+    const item = (id: string) => {
+      const row = makeItem(id, id);
+      row.createOpts.providerId = from;
+      return row;
+    };
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, item('first'));
+    await flush();
+    h.coordinator.enqueue(sid, item('second'), {
+      queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'claude-opus-4-7', providerId: to },
+    });
+    await flush();
+    expect((await h.coordinator.previewQueueSteer(sid)).rows.map(row => row.reason)).toEqual(['settings']);
+  });
+
   // Unit, 7c7c36960d deferred-picker regression: exercise the real
   // INPUT_ENQUEUE handler, not direct coordinator enqueue(opts). Three otherwise
   // identical pending rows distinguish the host's deferred selection from no

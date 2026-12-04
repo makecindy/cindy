@@ -6899,6 +6899,8 @@ function CCAgentSessionContent({
       : sessionId;
 
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
+  const [queueSteerRetainedSession, setQueueSteerRetainedSession] = useState<string | null>(null);
+  const queueSteerAvailable = queueSteerEligibleCount >= 2 && visiblePendingQueue.length >= 2 && !readOnly && !remoteWritesBlocked && !steerUnsupported && !queuePaused && !queueAbortPending;
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
@@ -6913,8 +6915,8 @@ function CCAgentSessionContent({
           <span>{t('newChat.pendingQueue.pausedFooter')}</span>
           <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
         </div>}
-        {sessionId && queueSteerEligibleCount >= 2 && visiblePendingQueue.length >= 2 && !readOnly && !remoteWritesBlocked && !steerUnsupported && !queuePaused && !queueAbortPending && (
-          <QueueSteerAllButton key={sessionId} sessionId={sessionId} queue={visiblePendingQueue} />
+        {sessionId && (queueSteerAvailable || queueSteerRetainedSession === sessionId) && (
+          <QueueSteerAllButton key={sessionId} sessionId={sessionId} queue={visiblePendingQueue} available={queueSteerAvailable} onRetain={(running) => setQueueSteerRetainedSession((current) => running ? sessionId : current === sessionId ? null : current)} />
         )}
         {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">

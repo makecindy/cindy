@@ -10,7 +10,7 @@ import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
 import type { QueueSteerPreview } from '../../../shared/agentInputQueue';
 import { getPendingQueueRowPresentation } from './pendingQueueRowPresentation';
 
-export function QueueSteerAllButton({ sessionId, queue }: { sessionId: string; queue: QueuedMessage[] }) {
+export function QueueSteerAllButton({ sessionId, queue, available, onRetain }: { sessionId: string; queue: QueuedMessage[]; available: boolean; onRetain: (running: boolean) => void }) {
   const { t } = useTranslation();
   const [preview, setPreview] = useState<QueueSteerPreview | null>(null);
   const [previewQueue, setPreviewQueue] = useState<QueuedMessage[]>([]);
@@ -43,25 +43,27 @@ export function QueueSteerAllButton({ sessionId, queue }: { sessionId: string; q
       ] });
     } catch {
       setOpen(false);
+      onRetain(false);
       toast.error(t('newChat.pendingQueue.steerAllError'));
     } finally { setBusy(false); }
   };
   const confirm = async () => {
     if (!preview?.token || busy) return;
     setBusy(true);
+    onRetain(true);
     try {
       const result = await api.executeQueueSteer(sessionId, preview.token, eligible.map((row) => row.clientId));
       setOpen(false);
       if (result.remaining) toast.info(t('newChat.pendingQueue.steerAllResult', { ...result }));
       void makerChatStore.refreshInputProjection(sessionId);
     } catch { toast.error(t('newChat.pendingQueue.steerAllError')); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setOpen(false); onRetain(false); }
   };
   return (
     <div className="flex justify-end py-2">
-      <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) void load(); }}>
+      <Popover open={open} onOpenChange={(next) => { if (busy) return; setOpen(next); onRetain(next); if (next) void load(); }}>
         <Tip text={t('newChat.pendingQueue.steerAllHint')} side="top"><PopoverTrigger asChild>
-          <Button variant="secondary" size="sm">{t('newChat.pendingQueue.steerAll')}</Button>
+          <Button variant="secondary" size="sm" disabled={!available || busy}>{t('newChat.pendingQueue.steerAll')}</Button>
         </PopoverTrigger></Tip>
         <PopoverContent align="end" className="w-80 max-w-[90vw]">
           {preview && (
@@ -77,7 +79,7 @@ export function QueueSteerAllButton({ sessionId, queue }: { sessionId: string; q
                   <div className="text-[var(--text-secondary)]">{t('newChat.pendingQueue.steerAllReason.' + row.reason)}</div>
                 </div>)}
               </div>
-              <Button disabled={busy || !preview.token || eligible.length < 2} onClick={() => void confirm()}>{t('newChat.pendingQueue.steerAllConfirm', { count: eligible.length })}</Button>
+              <Button disabled={busy || !available || !preview.token || eligible.length < 2} onClick={() => void confirm()}>{t('newChat.pendingQueue.steerAllConfirm', { count: eligible.length })}</Button>
             </div>
           )}
           {!preview && busy && <div role="status" className="flex min-h-12 items-center justify-center gap-2 text-13 text-[var(--text-secondary)]"><Spinner size={16} />{t('ccAgent.common.loading')}</div>}

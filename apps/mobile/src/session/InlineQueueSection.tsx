@@ -91,6 +91,7 @@ export function InlineQueueSection({
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
 
+  const [queueSteerRetained, setQueueSteerRetained] = useState(false);
   const pendingQueue = projection.pendingQueue;
   const hasVisiblePendingQueue = (pendingQueue ?? []).some(
     (item) => !isHiddenPendingQueueClientId(item.clientId),
@@ -106,7 +107,7 @@ export function InlineQueueSection({
   const showQueueSteer = !!queueSteerActions && !readOnlyReason && !projection.queuePaused && !projection.queueAbortPending
     && !projection.steerUnsupported && (projection.queueSteerAll?.eligibleCount ?? 0) >= 2
     && (pendingQueue ?? []).filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length >= 2;
-  const hasBanner = showQueueSteer || !!projection.error
+  const hasBanner = queueSteerRetained || showQueueSteer || !!projection.error
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
     || showPausedBanner
@@ -270,7 +271,7 @@ export function InlineQueueSection({
           {t('message.queue.steerUnsupportedNotice')}
         </Text>
       ) : null}
-      {showQueueSteer && queueSteerActions && <QueueSteerAllButton projection={projection} actions={queueSteerActions} disabled={!!controlsDisabled} />}
+      {(showQueueSteer || queueSteerRetained) && queueSteerActions && <QueueSteerAllButton projection={projection} actions={queueSteerActions} disabled={!!controlsDisabled || !showQueueSteer} onRetain={setQueueSteerRetained} />}
     </View>
   );
 }
