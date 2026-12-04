@@ -39,6 +39,7 @@
 import {
   Fragment,
   type CSSProperties,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -204,7 +205,7 @@ function NavRailPreview({ entry, preview, sessionId, preserveDuringScrub = false
   );
 }
 
-export function MessageNavRail({
+export const MessageNavRail = memo(function MessageNavRail({
   entries,
   scrollRef,
   contentMaxWidth,
@@ -1045,4 +1046,4 @@ export function MessageNavRail({
       </Tooltip.Provider>
     </nav>
   );
-}
+});

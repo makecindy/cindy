@@ -1766,7 +1766,19 @@
       "deviceSub": "내 다른 컴퓨터",
       "full": "가득 참",
       "notStarted": "사용 시 시작",
-      "fromDevice": "{{name}}에서"
+      "fromDevice": "{{name}}에서",
+      "weeklyCapacity": "주간 용량 추정",
+      "monthlyCapacity": "월간 용량 추정",
+      "windowCapacity": "기간 용량 추정",
+      "capacitySub": "{{remaining}} 남음 · 약 {{tokens}} 토큰",
+      "capacityTokensOnly": "약 {{tokens}} 토큰",
+      "capacityLeftOnly": "{{remaining}} 남음",
+      "capacityLocalOnly": "로컬 참고 추정",
+      "capacityDetail": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
+      "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
+      "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -1893,7 +1905,13 @@
       "needsInput_other": "작업 {{n}}개 확인 대기",
       "unreadCount_other": "읽지 않음 {{n}}개",
       "moreRunning": "+{{n}}개 실행 중",
-      "runningCount_other": "{{n}}개 실행 중"
+      "runningCount_other": "{{n}}개 실행 중",
+      "listPlans": "플랜",
+      "plansNote": "공개 API 참고가와 이 컴퓨터에서 관측한 할당량 변화를 바탕으로 로컬에서 추정했습니다."
+    },
+    "plans": {
+      "meta": "{{remaining}} 남음 · 약 {{tokens}} 토큰 · {{percent}}%",
+      "metaNoTokens": "{{remaining}} 남음 · {{percent}}%"
     }
   },
   "settings": {
@@ -11586,6 +11604,7 @@
     "modelWeeklyLabel": "{{model}} 주간",
     "usedPercent": "사용 {{percent}}%",
     "remainingPercent": "남은 {{percent}}%",
+    "exhausted": "한도 소진",
     "resetIn": "{{duration}} 후 초기화",
     "resetPending": "초기화 정보 업데이트 대기 중",
     "resetAt": "{{at}} 재설정",
@@ -11608,7 +11627,9 @@
     "paceTrendFast": "현재 평균 사용 속도는 빠른 편입니다(대략적인 추세)",
     "paceTrendNormal": "현재 평균 사용 속도는 보통입니다(대략적인 추세)",
     "paceTrendSlow": "현재 평균 사용 속도는 느린 편입니다(대략적인 추세)",
-    "includedLabel": "그중 {{name}}"
+    "includedLabel": "그중 {{name}}",
+    "capacityLine": "{{remaining}} 남음 / 전체 {{full}}(약 {{tokens}} 토큰)",
+    "capacityLineNoTokens": "{{remaining}} 남음 / 전체 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}초",
@@ -18166,6 +18187,18 @@
       "orcaFromWorker": "Worker에서 온 메시지",
       "orcaFromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
       "orcaFromWorkerNamed": "Worker \"{{role}}\"에서 온 메시지",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 보고 {{count}}개",
+        "task": "다른 작업",
+        "autoDone": "Worker 완료 후 자동으로 반환됨",
+        "autoFailed": "Worker 비정상 종료 · 자동으로 반환됨",
+        "openWorker": "협업 패널에서 보기",
+        "openTask": "작업 열기",
+        "expand": "전체 보기",
+        "collapse": "접기"
+      },
       "hookChannelFrom": "{{channel}}에서",
       "deviceSentMobileNamed": "휴대폰 \"{{name}}\"에서 보냄",
       "deviceSentMobile": "휴대폰에서 보냄",
@@ -19023,12 +19056,14 @@
         "flat": "평면 목록",
         "device": "기기",
         "dialogue": "대화",
-        "automation": "자동화"
+        "automation": "자동화",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "최상위",
         "dialogue": "프로젝트가 없는 세션",
-        "automation": "자동화 실행"
+        "automation": "자동화 실행",
+        "im": "IM 채널의 작업"
       },
       "filterGroupByDeviceManualTip": "수동 정렬 중에는 기기별 그룹을 사용할 수 없습니다",
       "deviceGroup": {
@@ -19088,7 +19123,8 @@
       "hideOptions": {
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
-        "teammates": "동반자의 작업"
+        "teammates": "동반자의 작업",
+        "im": "IM 작업"
       },
       "filterCreatorsNone": "모두 숨기기",
       "filterSelectedCreators": "{{count}}명 선택됨",
@@ -19408,6 +19444,10 @@
         "rename": "프로젝트 이름 변경",
         "pin": "프로젝트 고정",
         "unpin": "프로젝트 고정 해제",
+        "hideProject": "프로젝트 숨기기",
+        "hideProjectTitle": "프로젝트 목록에서 {{name}}을(를) 숨길까요?",
+        "hideProjectDescription": "{{path}}의 파일과 작업 기록은 유지됩니다. 보관된 작업을 포함한 이전 작업은 검색에서 열 수 있습니다.",
+        "hideProjectFailed": "프로젝트를 숨길 수 없습니다.",
         "removeFromSidebar": "Cindy에서 프로젝트 제거…",
         "removeFromSidebarConfirmTitle": "Cindy에서 {{name}} 프로젝트를 제거할까요?",
         "removeFromSidebarConfirmDescription": "보관되지 않은 작업 {{count}}개는 대화에서 계속 사용할 수 있습니다.",
@@ -19444,7 +19484,8 @@
         "project": "프로젝트",
         "dialogue": "대화",
         "automation": "자동화",
-        "device": "기기"
+        "device": "기기",
+        "im": "IM"
       },
       "taskStatusHeading": "세션 상태",
       "taskStatus": {
@@ -22978,6 +23019,64 @@
           "contact": "담당자",
           "phone": "전화번호",
           "email": "이메일"
+        },
+        "selfService": {
+          "subtitle": "세금계산서 정보를 입력하면 발급 절차가 자동으로 진행됩니다.",
+          "orderSummaryLabel": "주문 정보",
+          "titleTypeLabel": "발급 명의 유형",
+          "personalTab": "개인 명의",
+          "companyTab": "기업 명의",
+          "titlePlaceholder": "성명 또는 “개인”",
+          "deliveryEmail": "수신 이메일",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "담당자(선택)",
+          "contactPlaceholder": "담당자 성명",
+          "phoneOptional": "연락처(선택)",
+          "phonePlaceholder": "전화번호",
+          "holdHint": "결제 후 7일이 지나면 재무팀에 자동 전달되며, 발급 완료 시 위 이메일로 발송됩니다.",
+          "companyMailHint": "회사 직인이 날인된 경비 정산 설명서와 주문 정보를 아래 주소로 보내 주세요:",
+          "submitAction": "신청 제출",
+          "submitting": "제출 중…",
+          "detailTitle": "발급 현황",
+          "statusLabel": "상태",
+          "invoiceNumber": "계산서 번호",
+          "copyNumber": "계산서 번호 복사",
+          "issuedAt": "발급일",
+          "cancelAction": "신청 철회",
+          "canceling": "철회 중…",
+          "statuses": {
+            "REQUESTED": "발급 대기",
+            "SENT": "발급 중",
+            "ISSUED": "발급 완료",
+            "VOID_REQUESTED": "취소 처리 중",
+            "VOIDED": "취소됨",
+            "REJECTED": "반려됨",
+            "CANCELED": "철회됨"
+          },
+          "statusHints": {
+            "REQUESTED": "결제 후 7일이 지나면 재무팀에 자동 전달됩니다. 그전까지 철회할 수 있습니다.",
+            "SENT": "재무팀에 발급 요청이 전달되었습니다. 발급되면 이메일로 발송됩니다.",
+            "ISSUED": "세금계산서가 발급되어 수신 이메일로 발송되었습니다.",
+            "VOID_REQUESTED": "재무팀의 취소 처리를 기다리고 있습니다.",
+            "VOIDED": "이 세금계산서는 취소되었습니다.",
+            "REJECTED": "신청이 반려되었습니다. 다시 신청할 수 있습니다.",
+            "CANCELED": "신청이 철회되었습니다. 다시 신청할 수 있습니다."
+          },
+          "toasts": {
+            "submitted": "세금계산서 신청이 제출되었습니다",
+            "canceled": "세금계산서 신청이 철회되었습니다",
+            "numberCopied": "계산서 번호가 복사되었습니다",
+            "numberCopyFailed": "계산서 번호 복사에 실패했습니다"
+          },
+          "errors": {
+            "titleRequired": "발급 명의를 입력해 주세요",
+            "emailInvalid": "유효한 수신 이메일을 입력해 주세요",
+            "invalidParams": "발급 명의와 이메일을 확인한 후 다시 시도해 주세요",
+            "notAvailable": "현재 이 주문은 세금계산서를 신청할 수 없습니다",
+            "submitFailed": "신청 제출에 실패했습니다. 잠시 후 다시 시도해 주세요",
+            "cancelNotAllowed": "이미 재무 처리 단계에 들어가 철회할 수 없습니다",
+            "cancelFailed": "신청 철회에 실패했습니다. 새로고침 후 다시 시도해 주세요"
+          }
         }
       },
       "states": {
@@ -25242,7 +25341,19 @@
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
     "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다."
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "capacity": {
+      "weeklyLabel": "주간 용량 참고",
+      "monthlyLabel": "월간 용량 참고",
+      "readyFull": "{{full}}({{remaining}} 남음 · 약 {{tokens}} 토큰)",
+      "readyTokens": "{{full}}(약 {{tokens}} 토큰)",
+      "readyRemaining": "{{full}}({{remaining}} 남음)",
+      "warmingProgress": "수집 중({{current}}% / {{target}}%)",
+      "warmingEmpty": "수집 중, 계속 사용하면 추정됩니다",
+      "provenance": "이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%)를 공개 API 참고가로 환산했습니다. 실제 토큰 수는 모델과 캐시 비율에 따라 달라집니다.",
+      "provenanceCache": "이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)를 공개 API 참고가로 환산했습니다. 실제 토큰 수는 모델과 캐시 비율에 따라 달라집니다.",
+      "warmingDetail": "이 컴퓨터에서 누적 {{target}}% 할당량 소모가 관측되면 참고 추정치가 표시됩니다."
+    }
   },
   "sessionNotify": {
     "finished": "이 작업이 이번 턴을 마쳤습니다. 최종 답변:",

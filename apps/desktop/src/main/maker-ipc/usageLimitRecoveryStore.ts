@@ -3,6 +3,8 @@ import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueu
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
+export const USAGE_LIMIT_WAITS_FILENAME = 'usage-limit-waits.json';
+
 export interface UsageLimitRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
@@ -74,6 +76,10 @@ export function createUsageLimitRecoveryStore(options: {
     async flush() { await Promise.all([...writes]); },
     readAll() { file.invalidateIfChanged(); return Object.values(file.read().waits); },
     readAllStrict() { return Object.values(file.readStrict().waits); },
+    blocksStartupQueueResume(sessionId: string): boolean {
+      file.invalidateIfChanged();
+      return file.isUnreadable() || Object.hasOwn(file.read().waits, sessionId);
+    },
     async save(value: SavedUsageLimitWait, isCurrent = () => true): Promise<boolean> {
       let saved = false;
       await track(file.updateAtomic(current => {

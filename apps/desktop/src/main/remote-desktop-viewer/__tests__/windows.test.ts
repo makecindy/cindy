@@ -607,6 +607,49 @@ it.each(['pending', 'live'] as const)(
   },
 );
 
+it('disposes closed bound viewer windows after the idle window while preserving the prewarmed spare', async () => {
+  vi.useFakeTimers();
+  try {
+    const sender: any = { id: 100 };
+    manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, 10_000);
+    manager.register();
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    const a = fixture.windows[0];
+    const spare = fixture.windows[1];
+    call(REMOTE_VIEWER.READY, a);
+    call(REMOTE_VIEWER.PRESENTED, a);
+    const { generation } = call(REMOTE_VIEWER.STATE, a);
+
+    // Closing starts the idle disposal timer, but reopening before it expires cancels disposal and reuses `a`.
+    call(REMOTE_VIEWER.CLOSE, a, generation);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(a.isDestroyed()).toBe(false);
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.isDestroyed()).toBe(false);
+    expect(a.isVisible()).toBe(true);
+
+    // Closing again and letting the full idle window elapse disposes the inactive bound window `a`,
+    // leaving the single unbound prewarmed spare shell intact.
+    const nextGen = call(REMOTE_VIEWER.STATE, a).generation;
+    call(REMOTE_VIEWER.CLOSE, a, nextGen);
+    expect(a.isDestroyed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.isDestroyed()).toBe(true);
+    expect(spare.isDestroyed()).toBe(false);
+
+    // Reopening `a` later binds the warm spare shell and prewarms one fresh spare.
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    expect(fixture.windows).toHaveLength(3);
+
+    // reset() must not re-arm idle disposal timers via controller.dispose().
+    manager.reset();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('keeps one viewer window per computer across reopen, handoff clicks, rename and minimized state', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);

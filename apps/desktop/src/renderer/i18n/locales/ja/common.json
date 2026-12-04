@@ -1766,7 +1766,19 @@
       "deviceSub": "自分の別のコンピュータ",
       "full": "満タン",
       "notStarted": "使用開始後に計測",
-      "fromDevice": "{{name}} より"
+      "fromDevice": "{{name}} より",
+      "weeklyCapacity": "週間容量の推定",
+      "monthlyCapacity": "月間容量の推定",
+      "windowCapacity": "期間容量の推定",
+      "capacitySub": "残り {{remaining}} · 約 {{tokens}} トークン",
+      "capacityTokensOnly": "約 {{tokens}} トークン",
+      "capacityLeftOnly": "残り {{remaining}}",
+      "capacityLocalOnly": "ローカル参考推定",
+      "capacityDetail": "公開 API 参考価格とこの端末での {{samples}} 回のクォータ変動（計 {{delta}}%）から算出。他端末の使用量は除外します。",
+      "capacityDetailCache": "公開 API 参考価格とこの端末での {{samples}} 回のクォータ変動（計 {{delta}}%、キャッシュ参照 {{cache}}%）から算出。他端末の使用量は除外します。",
+      "capacityWarmingProgress": "計測中 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "利用しながら校正中",
+      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。"
     },
     "action": {
       "newTask": "{{name}} で新しいタスクを開始",
@@ -1893,7 +1905,13 @@
       "needsInput_other": "{{n}} 件のタスクが確認待ち",
       "unreadCount_other": "未読 {{n}} 件",
       "moreRunning": "ほか {{n}} 件実行中",
-      "runningCount_other": "{{n}} 件実行中"
+      "runningCount_other": "{{n}} 件実行中",
+      "listPlans": "プラン",
+      "plansNote": "公開 API 参考価格とこの端末で観測したクォータ変動に基づくローカル推定値です。"
+    },
+    "plans": {
+      "meta": "残り {{remaining}} · 約 {{tokens}} トークン · {{percent}}%",
+      "metaNoTokens": "残り {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11586,6 +11604,7 @@
     "modelWeeklyLabel": "{{model}} 週間",
     "usedPercent": "使用済み {{percent}}%",
     "remainingPercent": "残り {{percent}}%",
+    "exhausted": "上限到達",
     "resetIn": "{{duration}}後にリセット",
     "resetPending": "リセット情報の更新待ち",
     "resetAt": "{{at}} にリセット",
@@ -11608,7 +11627,9 @@
     "paceTrendFast": "現在の平均使用ペースは速めです（おおよその傾向）",
     "paceTrendNormal": "現在の平均使用ペースは通常です（おおよその傾向）",
     "paceTrendSlow": "現在の平均使用ペースは遅めです（おおよその傾向）",
-    "includedLabel": "うち {{name}}"
+    "includedLabel": "うち {{name}}",
+    "capacityLine": "残り {{remaining}} / 満額 {{full}}（約 {{tokens}} トークン）",
+    "capacityLineNoTokens": "残り {{remaining}} / 満額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -18166,6 +18187,18 @@
       "orcaFromWorker": "Worker からのメッセージ",
       "orcaFromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
       "orcaFromWorkerNamed": "Worker「{{role}}」からのメッセージ",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker の報告 {{count}} 件",
+        "task": "別のタスク",
+        "autoDone": "Worker の完了後に自動で返送",
+        "autoFailed": "Worker が異常終了 · 自動で返送",
+        "openWorker": "協同パネルで表示",
+        "openTask": "タスクを開く",
+        "expand": "全文を表示",
+        "collapse": "折りたたむ"
+      },
       "hookChannelFrom": "{{channel}} から",
       "deviceSentMobileNamed": "スマートフォン「{{name}}」から送信",
       "deviceSentMobile": "スマートフォンから送信",
@@ -19023,12 +19056,14 @@
         "flat": "フラット表示",
         "device": "デバイス",
         "dialogue": "チャット",
-        "automation": "自動化"
+        "automation": "自動化",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "最上位",
         "dialogue": "プロジェクトのないセッション",
-        "automation": "自動化の実行"
+        "automation": "自動化の実行",
+        "im": "IM チャンネルのタスク"
       },
       "filterGroupByDeviceManualTip": "手動並び替え中はデバイス別のグループ化を使用できません",
       "deviceGroup": {
@@ -19088,7 +19123,8 @@
       "hideOptions": {
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
-        "teammates": "仲間のタスク"
+        "teammates": "仲間のタスク",
+        "im": "IM タスク"
       },
       "filterCreatorsNone": "すべて非表示",
       "filterSelectedCreators": "{{count}} 人を選択",
@@ -19408,6 +19444,10 @@
         "rename": "プロジェクト名を変更",
         "pin": "プロジェクトをピン留め",
         "unpin": "プロジェクトのピン留めを解除",
+        "hideProject": "プロジェクトを非表示",
+        "hideProjectTitle": "プロジェクト一覧で「{{name}}」を非表示にしますか？",
+        "hideProjectDescription": "{{path}} のファイルとタスク履歴は保持されます。アーカイブ済みのタスクも含め、過去のタスクは検索から開けます。",
+        "hideProjectFailed": "プロジェクトを非表示にできませんでした。",
         "removeFromSidebar": "Cindy からプロジェクトを削除…",
         "removeFromSidebarConfirmTitle": "Cindy から「{{name}}」を削除しますか？",
         "removeFromSidebarConfirmDescription": "未アーカイブのタスク {{count}} 件は「会話」で引き続き使用できます。",
@@ -19444,7 +19484,8 @@
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",
-        "device": "デバイス"
+        "device": "デバイス",
+        "im": "IM"
       },
       "taskStatusHeading": "セッションの状態",
       "taskStatus": {
@@ -22978,6 +23019,64 @@
           "contact": "担当者名",
           "phone": "電話番号",
           "email": "メールアドレス"
+        },
+        "selfService": {
+          "subtitle": "請求書の宛名と送付先を入力すると、自動で発行手続きに進みます。",
+          "orderSummaryLabel": "注文情報",
+          "titleTypeLabel": "宛名区分",
+          "personalTab": "個人宛て",
+          "companyTab": "企業名義",
+          "titlePlaceholder": "氏名または「個人」",
+          "deliveryEmail": "送付先メール",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "担当者（任意）",
+          "contactPlaceholder": "担当者名",
+          "phoneOptional": "電話番号（任意）",
+          "phonePlaceholder": "電話番号",
+          "holdHint": "決済から 7 日後に経理へ自動連携され、発行後に上記メールへ送付されます。",
+          "companyMailHint": "公印押印済みの経費精算説明書と注文情報を以下へお送りください：",
+          "submitAction": "申請を送信",
+          "submitting": "送信中…",
+          "detailTitle": "請求書の状況",
+          "statusLabel": "ステータス",
+          "invoiceNumber": "請求書番号",
+          "copyNumber": "請求書番号をコピー",
+          "issuedAt": "発行日",
+          "cancelAction": "申請を取り下げる",
+          "canceling": "取り下げ中…",
+          "statuses": {
+            "REQUESTED": "申請済み",
+            "SENT": "発行中",
+            "ISSUED": "発行済み",
+            "VOID_REQUESTED": "取消処理中",
+            "VOIDED": "取消済み",
+            "REJECTED": "却下",
+            "CANCELED": "取り下げ済み"
+          },
+          "statusHints": {
+            "REQUESTED": "決済から 7 日後に経理へ送付されます。それまでは取り下げ可能です。",
+            "SENT": "経理へ発行を依頼済みです。発行され次第メールで届きます。",
+            "ISSUED": "請求書を発行し、送付先メールへ送信しました。",
+            "VOID_REQUESTED": "経理による取消処理の完了を待っています。",
+            "VOIDED": "この請求書は取り消されました。",
+            "REJECTED": "申請は却下されました。再度申請できます。",
+            "CANCELED": "申請は取り下げられました。再度申請できます。"
+          },
+          "toasts": {
+            "submitted": "請求書を申請しました",
+            "canceled": "請求書申請を取り下げました",
+            "numberCopied": "請求書番号をコピーしました",
+            "numberCopyFailed": "請求書番号のコピーに失敗しました"
+          },
+          "errors": {
+            "titleRequired": "請求書の宛名を入力してください",
+            "emailInvalid": "有効な送付先メールアドレスを入力してください",
+            "invalidParams": "宛名とメールアドレスを確認して再試行してください",
+            "notAvailable": "この注文は現在請求書を申請できません",
+            "submitFailed": "請求書の申請に失敗しました。しばらくしてから再試行してください",
+            "cancelNotAllowed": "すでに経理処理に入っているため取り下げできません",
+            "cancelFailed": "取り下げに失敗しました。更新して再試行してください"
+          }
         }
       },
       "states": {
@@ -25242,7 +25341,19 @@
     "quotaUpdating": "クォータ更新待ち",
     "quotaResetSoon": "まもなくリセット",
     "quotaAverageHint": "週間クォータ · アカウントごとの単純平均",
-    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。"
+    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。",
+    "capacity": {
+      "weeklyLabel": "週間満額の目安",
+      "monthlyLabel": "月間満額の目安",
+      "readyFull": "{{full}}（残り {{remaining}} · 約 {{tokens}} トークン）",
+      "readyTokens": "{{full}}（約 {{tokens}} トークン）",
+      "readyRemaining": "{{full}}（残り {{remaining}}）",
+      "warmingProgress": "計測中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "計測中（利用を続けると算出）",
+      "provenance": "この端末での {{samples}} 回のクォータ変動（計 {{delta}}%）を公開 API 参考価格で換算した目安です。モデルやキャッシュ率により変動します。",
+      "provenanceCache": "この端末での {{samples}} 回のクォータ変動（計 {{delta}}%、キャッシュ参照 {{cache}}%）を公開 API 参考価格で換算した目安です。モデルやキャッシュ率により変動します。",
+      "warmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると目安が表示されます。"
+    }
   },
   "sessionNotify": {
     "finished": "このタスクは今回のターンを終えました。最終回答：",
