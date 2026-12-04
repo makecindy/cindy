@@ -15,7 +15,9 @@
  *   `bot_profiles` / `bot_profile_versions` 表。两处都没有「工作区真实存在但 stat 失败」这条路径。
  * - 最小失败输入：伙伴工作区目录存在，`node:fs/promises` 的 `stat` 抛 `EACCES`（桩在 syscall 层，
  *   `isExistingDirectory()` 本身真跑）；修复前返回 `projectDir: null` 并写入对话工作目录，
- *   现在这一轮失败、会话行保持原样。
+ *   现在这一轮失败、会话行保持原样。这条失败还要跨 IPC 边界：四个 `localDb/ipc` handler 直接
+ *   调 `privateBotWorkspace`，裸 fs 错误会把工作区绝对路径带进 renderer、且 `Error.code`
+ *   过不了进程边界，所以对外翻译成 `PRECONDITION_FAILED`，原始 errno 留在 `cause` 上。
  * - tier：unit（进程内 `better-sqlite3` 内存库 + 真实临时目录，不触网、不起子进程）。
  * - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botProjectModeWorkspace.test.ts`
  *   → 3 条用例，墙钟 2.13s（用例本身 19ms，其余是模块收集）。
@@ -124,9 +126,15 @@ describe('an unreadable project-mode workspace is not a missing one', () => {
   it('opening the teammate chat fails instead of moving it into a dialogue directory', async () => {
     h.statFails = true;
 
-    await expect(privateBotWorkspace('mimi', true, {
+    // 这四个 handler 都在 IPC 边界上：裸 fs 错误会把工作区的绝对路径带到 renderer，
+    // 而且跨进程后 `Error.code` 已经丢了。对外只留可识别的 IPC code。
+    const error = (await privateBotWorkspace('mimi', true, {
       ownerUserDataPath: () => ownerRoot,
-    })).rejects.toThrow('EACCES');
+    }).catch((cause: unknown) => cause)) as { code?: string; message?: string; cause?: { code?: string } };
+    expect(error.code).toBe('PRECONDITION_FAILED');
+    expect(error.message).not.toContain(ownerRoot);
+    // main 自己排障仍拿得到原始的 errno。
+    expect(error.cause?.code).toBe('EACCES');
   });
 
   it('leaves the session in place when the workspace cannot be read', async () => {
@@ -135,7 +143,7 @@ describe('an unreadable project-mode workspace is not a missing one', () => {
 
     await expect(prepareBotWorkspaceRuntime(opts, {
       ownerUserDataPath: () => ownerRoot,
-    })).rejects.toThrow('EACCES');
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 
     // The session keeps its own workspace: no silent move into a dialogue directory.
     expect(h.sqlite!.prepare('SELECT workspace_kind, project_dir, working_dir FROM sessions WHERE id = ?').get('mimi-main'))

@@ -10,6 +10,7 @@ import { ensureBotChatOnlyWorkspaceDir, ensureBotWorkspaceDir } from './botProfi
 import { getDbClient } from '../localDb/client/current.js';
 import { botGroupPlans, botProfileVersions, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
@@ -30,11 +31,19 @@ export async function privateBotWorkspace(botId: string, projectMode: boolean, d
     const workspace = teammateWorkspaceDir(root, botId);
     const projectDir = await (deps.registeredProject ?? registeredTaskProject)(workspace);
     // Native engines load the teammate's rules from cwd even when its project is hidden.
-    const workingDir = projectDir ?? (await (deps.isDirectory ?? isExistingDirectory)(workspace) ? workspace : undefined);
+    const workingDir = projectDir ?? (await probeWorkspace(deps, workspace) ? workspace : undefined);
     return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir };
   }
   const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? getUserDataDir)());
   return { projectDir: null, workspaceKind: 'dialogue' as const, workingDir };
+}
+
+async function probeWorkspace(deps: BotWorkspaceRuntimeDeps, dir: string): Promise<boolean> {
+  try {
+    return await (deps.isDirectory ?? isExistingDirectory)(dir);
+  } catch (error) {
+    throw workspaceUnavailable(error);
+  }
 }
 
 export class BotPlanWorkDirUnavailableError extends Error {
@@ -57,6 +66,17 @@ async function isExistingDirectory(dir: string): Promise<boolean> {
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     throw error;
   }
+}
+
+/**
+ * The probe failure crosses Electron IPC from four handlers under `localDb/ipc`. There the raw
+ * fs error is neither allowed nor useful: the syscall message carries the absolute workspace
+ * path, and Electron drops the custom `Error.code`, so the renderer cannot tell this expected
+ * failure apart from anything else. Translate it to a sanitized IPC error; main keeps the raw
+ * one as `cause` for its own logs.
+ */
+function workspaceUnavailable(cause: unknown): Error {
+  return Object.assign(createIpcError('PRECONDITION_FAILED', '伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限'), { cause });
 }
 
 /**
