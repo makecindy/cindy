@@ -16,7 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
-import { computeDirectorySha256 } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
+import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
+import { spawnDetachedCurrentDaemon } from '../../../../../remote-daemon/src/service/serviceManager.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
@@ -64,6 +65,11 @@ vi.mock('../../logger.js', () => ({
   }),
 }));
 
+vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(),
+  spawnDetachedCurrentDaemon: vi.fn(),
+}));
+
 describe('Desktop remote-daemon-bridge lifecycle', () => {
   let tmpRoot = '';
   let daemon: RemoteDaemonServer | null = null;
@@ -82,6 +88,53 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     if (daemon) await daemon.close();
     daemon = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('starts one detached supervisor and attaches both callers when cold starts overlap', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'cold-daemon');
+    const bundle = await writeBundleFixture(path.join(tmpRoot, 'bundled'));
+    const store = new VersionedDaemonStore(rootDir);
+    await store.stageVersion({
+      version: bundle.version, sourceDir: bundle.sourceDir, expectedSha256: bundle.sha256, runningVersion: '0.0.0',
+    });
+    await store.activateStagedVersion('0.0.0');
+
+    const launched = Promise.withResolvers<void>();
+    const waitingForEndpoint = Promise.withResolvers<void>();
+    const connect = RemoteDaemonBridgeClient.prototype.connect;
+    const observeConnect = vi.spyOn(RemoteDaemonBridgeClient.prototype, 'connect').mockImplementation(function (
+      this: RemoteDaemonBridgeClient, previousInstanceId,
+    ) {
+      if (observeConnect.mock.calls.length === 4) waitingForEndpoint.resolve();
+      return connect.call(this, previousInstanceId);
+    });
+    const spawn = vi.mocked(spawnDetachedCurrentDaemon).mockImplementation(() => {
+      launched.resolve();
+      return { pid: undefined, entryPath: store.paths.supervisorFile };
+    });
+    try {
+      const options = {
+        rootDir, bundledRelease: bundle, nodeExecutable: process.execPath, onInvoke: async () => null,
+      };
+      const attachments = Promise.all([
+        mod.ensureAndAttachIndependentRemoteDaemon(options),
+        mod.ensureAndAttachIndependentRemoteDaemon(options),
+      ]);
+      await launched.promise;
+      await waitingForEndpoint.promise;
+      daemon = new RemoteDaemonServer({
+        rootDir, version: bundle.version,
+        adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+      });
+      await daemon.start();
+      expect(await attachments).toEqual([true, true]);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(mod.getActiveRemoteDaemonBridge()?.connectedDaemonVersion).toBe(bundle.version);
+    } finally {
+      observeConnect.mockRestore();
+      spawn.mockReset();
+    }
   });
 
   it('attaches to running daemon, syncs initial settings, auto-stages newer daemon release while deferring active remote desktop, and persists viewer upgrade resume hint', async () => {

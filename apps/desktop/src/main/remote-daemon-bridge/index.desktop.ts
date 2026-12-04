@@ -30,6 +30,7 @@ import {
   installPlatformService,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { createLogger } from '../logger.js';
 import {
   consumeViewerUpgradeResumeHint,
@@ -413,43 +414,61 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
   }
 
   try {
-    if (options.registerService) {
-      await installPlatformService({
-        daemonRoot: rootDir,
-        nodeExecutable,
-        release: {
-          version: bundled.version,
-          sourceDir: bundled.sourceDir,
-          sha256: bundled.sha256,
-        },
-        registerWithOs: true,
-      });
-    } else {
-      const store = new VersionedDaemonStore(rootDir);
-      await store.ensureLayout();
-      if (!(await store.readActiveVersion())) {
-        await store.stageVersion({
-          version: bundled.version,
-          sourceDir: bundled.sourceDir,
-          expectedSha256: bundled.sha256,
-          runningVersion: '0.0.0',
-        });
-        await store.activateStagedVersion('0.0.0');
-      }
-      await installDaemonSupervisor(store);
-      spawnDetachedCurrentDaemon({
-        daemonRoot: rootDir,
-        nodeExecutable,
-      });
-    }
+    const store = new VersionedDaemonStore(rootDir);
+    await fs.mkdir(store.paths.stateDir, { recursive: true, mode: 0o700 });
+    const attachAfterStart = async () =>
+      (await waitForBridgeConnect(() => connectDesktopBridge(bridgeOptions, rootDir))) !== null;
+    return await withCrossProcessLock(
+      path.join(store.paths.stateDir, 'desktop-bootstrap.lock'),
+      { label: 'remote-daemon desktop bootstrap', waitMs: 0 },
+      async (status) => {
+        if (!status.held) return status.reason === 'busy' ? attachAfterStart() : false;
+        if (await attachToIndependentRemoteDaemon(bridgeOptions)) return true;
 
-    return (await waitForBridgeConnect(() => connectDesktopBridge(bridgeOptions, rootDir))) !== null;
+        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService);
+        return attachAfterStart();
+      },
+    );
   } catch (err) {
     log.warn('failed to bootstrap independent remote daemon; keeping embedded mode', {
       error: err instanceof Error ? err.message : String(err),
     });
     return false;
   }
+}
+
+async function bootstrapIndependentRemoteDaemon(
+  store: VersionedDaemonStore,
+  bundled: BundledRemoteDaemonRelease,
+  nodeExecutable: string,
+  registerService?: boolean,
+): Promise<void> {
+  if (registerService) {
+    await installPlatformService({
+      daemonRoot: store.paths.root,
+      nodeExecutable,
+      release: {
+        version: bundled.version,
+        sourceDir: bundled.sourceDir,
+        sha256: bundled.sha256,
+      },
+      registerWithOs: true,
+    });
+    return;
+  }
+
+  await store.ensureLayout();
+  if (!(await store.readActiveVersion())) {
+    await store.stageVersion({
+      version: bundled.version,
+      sourceDir: bundled.sourceDir,
+      expectedSha256: bundled.sha256,
+      runningVersion: '0.0.0',
+    });
+    await store.activateStagedVersion('0.0.0');
+  }
+  await installDaemonSupervisor(store);
+  spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable });
 }
 
 export function syncSettingsToRemoteDaemon(): void {
