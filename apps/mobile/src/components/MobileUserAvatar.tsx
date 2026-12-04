@@ -25,6 +25,92 @@ export const AVATAR_DIMENSION: Record<MobileUserAvatarSize, number> = {
 
 const MAX_AUTO_RETRIES = 2;
 
+type AvatarLoadPhase = 'idle' | 'loading' | 'loaded' | 'failed';
+
+interface AvatarLoadState {
+  uri: string | null;
+  phase: AvatarLoadPhase;
+  retryCount: number;
+  mountKey: number;
+  /** True when a network/connection recovery edge arrived while the current load attempt was still in flight. */
+  recoveryPending: boolean;
+}
+
+type AvatarLoadEvent =
+  | { type: 'load'; uri: string; mountKey: number }
+  | { type: 'error'; uri: string; mountKey: number }
+  | { type: 'recovery'; allowWhileLoading: boolean };
+
+function createAvatarLoadState(uri: string | null, mountKey: number): AvatarLoadState {
+  return {
+    uri,
+    phase: uri ? 'loading' : 'idle',
+    retryCount: 0,
+    mountKey,
+    recoveryPending: false,
+  };
+}
+
+function reduceAvatarLoadEvent(state: AvatarLoadState, event: AvatarLoadEvent): AvatarLoadState {
+  if (event.type === 'recovery') {
+    if (!state.uri || state.retryCount >= MAX_AUTO_RETRIES) return state;
+    if (state.phase === 'failed') {
+      return {
+        uri: state.uri,
+        phase: 'loading',
+        retryCount: state.retryCount + 1,
+        mountKey: state.mountKey + 1,
+        recoveryPending: false,
+      };
+    }
+    if (event.allowWhileLoading && state.phase === 'loading' && !state.recoveryPending) {
+      return { ...state, recoveryPending: true };
+    }
+    return state;
+  }
+
+  // Ignore callbacks from superseded URLs, previous retry generations, or already-unmounted failed views.
+  if (
+    state.uri !== event.uri
+    || state.mountKey !== event.mountKey
+    || state.phase === 'idle'
+    || state.phase === 'failed'
+  ) {
+    return state;
+  }
+
+  if (event.type === 'load') {
+    if (state.phase === 'loaded' && state.retryCount === 0 && !state.recoveryPending) {
+      return state;
+    }
+    return {
+      uri: state.uri,
+      phase: 'loaded',
+      retryCount: 0,
+      mountKey: state.mountKey,
+      recoveryPending: false,
+    };
+  }
+
+  if (state.phase === 'loading' && state.recoveryPending && state.retryCount < MAX_AUTO_RETRIES) {
+    return {
+      uri: state.uri,
+      phase: 'loading',
+      retryCount: state.retryCount + 1,
+      mountKey: state.mountKey + 1,
+      recoveryPending: false,
+    };
+  }
+
+  return {
+    uri: state.uri,
+    phase: 'failed',
+    retryCount: state.retryCount,
+    mountKey: state.mountKey,
+    recoveryPending: false,
+  };
+}
+
 function mobileUserAvatarInitial(name: string | null | undefined): string {
   // Whole code point, so a name starting with an emoji or astral character stays intact.
   return (Array.from(name?.trim() ?? '')[0] ?? '?').toUpperCase();
@@ -57,98 +143,74 @@ export function MobileUserAvatar({
   const styles = useThemedStyles(makeStyles);
   const dimension = AVATAR_DIMENSION[size] - 2 * inset;
   const normalizedImageUrl = imageUrl?.trim() || null;
-  const [loadState, setLoadState] = useState<{
-    uri: string | null;
-    failed: boolean;
-    retryCount: number;
-    mountKey: number;
-  }>({ uri: normalizedImageUrl, failed: false, retryCount: 0, mountKey: 0 });
-  const networkStatus = useLocalNetworkStatus();
-  const prevNetworkStatusRef = useRef(networkStatus);
-  const prevRetryOnlineRef = useRef(retryOnline);
-  const currentUriRef = useRef(normalizedImageUrl);
-  currentUriRef.current = normalizedImageUrl;
+  const [loadState, setLoadState] = useState<AvatarLoadState>(() =>
+    createAvatarLoadState(normalizedImageUrl, 0),
+  );
+  let activeState = loadState;
+  if (loadState.uri !== normalizedImageUrl) {
+    // Monotonically advance mountKey across URL switches (including A -> B -> A) so late callbacks never collide.
+    activeState = createAvatarLoadState(normalizedImageUrl, loadState.mountKey + 1);
+    setLoadState(activeState);
+  }
 
-  const isCurrentUri = loadState.uri === normalizedImageUrl;
-  const isFailed = normalizedImageUrl !== null && isCurrentUri && loadState.failed;
-  const retryCount = isCurrentUri ? loadState.retryCount : 0;
-  const mountKey = isCurrentUri ? loadState.mountKey : 0;
-  const showImage = normalizedImageUrl !== null && !isFailed;
+  const networkStatus = useLocalNetworkStatus();
+  const prevSignalsRef = useRef({
+    uri: normalizedImageUrl,
+    networkStatus,
+    retryOnline,
+  });
+
+  const isFailed = activeState.uri !== null && activeState.phase === 'failed';
+  const retryCount = activeState.retryCount;
+  const mountKey = activeState.mountKey;
+  const showImage = activeState.uri !== null && !isFailed;
   const source = useMemo(
     () => (normalizedImageUrl ? { uri: normalizedImageUrl } : null),
     [normalizedImageUrl],
   );
 
   useEffect(() => {
-    setLoadState((prev) =>
-      prev.uri === normalizedImageUrl && !prev.failed && prev.retryCount === 0 && prev.mountKey === 0
-        ? prev
-        : { uri: normalizedImageUrl, failed: false, retryCount: 0, mountKey: 0 },
-    );
-  }, [normalizedImageUrl]);
-
-  useEffect(() => {
     onPhotoVisibleChange?.(showImage);
   }, [onPhotoVisibleChange, showImage]);
 
-  const scheduleRecoveryRetry = useCallback(() => {
-    setLoadState((prev) => {
-      const uri = currentUriRef.current;
-      if (!uri || prev.uri !== uri || !prev.failed || prev.retryCount >= MAX_AUTO_RETRIES) {
-        return prev;
-      }
-      return { uri, failed: false, retryCount: prev.retryCount + 1, mountKey: prev.mountKey + 1 };
-    });
-  }, []);
-
   useEffect(() => {
-    const prev = prevNetworkStatusRef.current;
-    prevNetworkStatusRef.current = networkStatus;
-    if (isFailed && networkStatus === 'available' && prev !== 'available') {
-      scheduleRecoveryRetry();
+    const prev = prevSignalsRef.current;
+    prevSignalsRef.current = {
+      uri: normalizedImageUrl,
+      networkStatus,
+      retryOnline,
+    };
+    // A URL switch starts a fresh request under the current connectivity state; do not pre-arm a retry for it.
+    if (prev.uri !== normalizedImageUrl) return;
+    const networkRecovered = networkStatus === 'available' && prev.networkStatus !== 'available';
+    const connectionRecovered = retryOnline && !prev.retryOnline;
+    if (networkRecovered || connectionRecovered) {
+      setLoadState((state) => reduceAvatarLoadEvent(state, { type: 'recovery', allowWhileLoading: true }));
     }
-  }, [isFailed, networkStatus, scheduleRecoveryRetry]);
-
-  useEffect(() => {
-    const prev = prevRetryOnlineRef.current;
-    prevRetryOnlineRef.current = retryOnline;
-    if (isFailed && retryOnline && !prev) {
-      scheduleRecoveryRetry();
-    }
-  }, [isFailed, retryOnline, scheduleRecoveryRetry]);
+  }, [normalizedImageUrl, networkStatus, retryOnline]);
 
   // Only subscribe to AppState while a photo is actually in error fallback so idle avatars hold zero listeners.
   useEffect(() => {
     if (!isFailed || !normalizedImageUrl || retryCount >= MAX_AUTO_RETRIES) return undefined;
     const subscription = AppState?.addEventListener?.('change', (nextState) => {
       if (nextState === 'active') {
-        scheduleRecoveryRetry();
+        setLoadState((state) => reduceAvatarLoadEvent(state, { type: 'recovery', allowWhileLoading: false }));
       }
     });
     return () => {
       subscription?.remove?.();
     };
-  }, [isFailed, normalizedImageUrl, retryCount, scheduleRecoveryRetry]);
+  }, [isFailed, normalizedImageUrl, retryCount]);
 
   const handleLoad = useCallback(() => {
-    const uri = currentUriRef.current;
-    setLoadState((prev) =>
-      prev.uri === uri && !prev.failed && prev.retryCount === 0
-        ? prev
-        : { uri, failed: false, retryCount: 0, mountKey: prev.uri === uri ? prev.mountKey : 0 },
-    );
-  }, []);
+    if (!normalizedImageUrl) return;
+    setLoadState((state) => reduceAvatarLoadEvent(state, { type: 'load', uri: normalizedImageUrl, mountKey }));
+  }, [mountKey, normalizedImageUrl]);
 
   const handleError = useCallback(() => {
-    const uri = currentUriRef.current;
-    if (!uri) return;
-    setLoadState((prev) => ({
-      uri,
-      failed: true,
-      retryCount: prev.uri === uri ? prev.retryCount : 0,
-      mountKey: prev.uri === uri ? prev.mountKey : 0,
-    }));
-  }, []);
+    if (!normalizedImageUrl) return;
+    setLoadState((state) => reduceAvatarLoadEvent(state, { type: 'error', uri: normalizedImageUrl, mountKey }));
+  }, [mountKey, normalizedImageUrl]);
 
   return (
     <View

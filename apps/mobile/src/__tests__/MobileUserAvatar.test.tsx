@@ -220,4 +220,201 @@ describe('MobileUserAvatar', () => {
       await unmount();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 MobileUserAvatar 验证请求进行中收到网络/连接恢复信号、随后才触发 onError 时仍能自动重挂载图片，且多次信号合并受有界重试上限约束、URL 同帧切换不误触发额外重试。
+  // - Bug／规则依据：PR #15577 review thread PRRT_kwDOTgdRUs6_vTPr（网络或 retryOnline 先恢复、旧请求后报错导致卡死在首字母）。
+  // - 现有覆盖缺口：原有测试仅覆盖先 onError 再恢复的顺序，未覆盖先恢复后 onError 的交错时序与同帧 URL 切换边界。
+  // - 最小失败输入与 tier：offline 挂载 → online 恢复 → 触发旧请求 onError；unit (jsdom)。
+  it('remembers recovery edges that arrive while a load is in flight and applies them when that attempt later fails', async () => {
+    const { node, root, unmount } = mount();
+    try {
+      localNetworkStore.update({ type: 'NONE', isConnected: false, isInternetReachable: false });
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/slow-fail.png"
+            name="Dash"
+            retryOnline={false}
+          />,
+        );
+      });
+      expect(env.imageMounts).toBe(1);
+
+      // Both network availability and retryOnline recover BEFORE the in-flight request rejects.
+      // They coalesce into a single bounded retry rather than burning the whole budget.
+      await act(async () => {
+        localNetworkStore.update({ type: 'WIFI', isConnected: true, isInternetReachable: true });
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/slow-fail.png"
+            name="Dash"
+            retryOnline
+          />,
+        );
+      });
+      expect(env.imageMounts).toBe(1);
+
+      // The in-flight attempt now fails: it consumes the pending recovery signal and retries immediately.
+      await act(async () => {
+        (env.lastImageProps?.onError as (() => void) | undefined)?.();
+      });
+      expect(node.querySelector('img')).not.toBeNull();
+      expect(env.imageMounts).toBe(2);
+
+      // Retry 1 receives another retryOnline rising edge while in flight, then fails → retry 2.
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/slow-fail.png"
+            name="Dash"
+            retryOnline={false}
+          />,
+        );
+      });
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/slow-fail.png"
+            name="Dash"
+            retryOnline
+          />,
+        );
+      });
+      await act(async () => {
+        (env.lastImageProps?.onError as (() => void) | undefined)?.();
+      });
+      expect(node.querySelector('img')).not.toBeNull();
+      expect(env.imageMounts).toBe(3);
+
+      // Retry 2 exhausts MAX_AUTO_RETRIES (2): even if another recovery arrives in flight, failing falls back to initials.
+      await act(async () => {
+        localNetworkStore.update({ type: 'NONE', isConnected: false, isInternetReachable: false });
+      });
+      await act(async () => {
+        localNetworkStore.update({ type: 'WIFI', isConnected: true, isInternetReachable: true });
+      });
+      await act(async () => {
+        (env.lastImageProps?.onError as (() => void) | undefined)?.();
+      });
+      expect(node.querySelector('img')).toBeNull();
+      expect(node.querySelector('[data-testid="avatar.initial"]')?.textContent).toBe('D');
+      expect(env.imageMounts).toBe(3);
+
+      // Switching to a new URL in the same render as retryOnline false -> true must NOT pre-arm
+      // a pending retry for the brand-new URL (a genuinely broken new URL falls back immediately).
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/slow-fail.png"
+            name="Dash"
+            retryOnline={false}
+          />,
+        );
+      });
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/fresh-404.png"
+            name="Dash"
+            retryOnline
+          />,
+        );
+      });
+      expect(env.imageMounts).toBe(4);
+      await act(async () => {
+        (env.lastImageProps?.onError as (() => void) | undefined)?.();
+      });
+      expect(node.querySelector('img')).toBeNull();
+      expect(env.imageMounts).toBe(4);
+    } finally {
+      await unmount();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 MobileUserAvatar 验证切换 URL、ABA 切回原 URL 或重试重挂载后，旧 ExpoImage 实例迟到的 onError/onLoad 不会误改当前头像显示状态。
+  // - Bug／规则依据：PR #15577 review thread PRRT_kwDOTgdRUs6_z-Y0（旧图片回调污染新头像状态）。
+  // - 现有覆盖缺口：原有测试每次只在最新一次挂载实例上触发回调，未模拟跨 URL 或跨重试代次的迟到回调。
+  // - 最小失败输入与 tier：挂载 URL A 后切换 URL B，再调用旧 A 的 onError/onLoad；unit (jsdom)。
+  it('ignores late onError and onLoad callbacks from superseded image instances across URL changes, ABA switches, and retries', async () => {
+    const onPhotoVisibleChange = vi.fn();
+    const { node, root, unmount } = mount();
+    try {
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/avatar-a.png"
+            name="Dash"
+            onPhotoVisibleChange={onPhotoVisibleChange}
+          />,
+        );
+      });
+      const staleAOnError = env.lastImageProps?.onError as (() => void) | undefined;
+      const staleAOnLoad = env.lastImageProps?.onLoad as (() => void) | undefined;
+      expect(staleAOnError).toBeTypeOf('function');
+      expect(staleAOnLoad).toBeTypeOf('function');
+
+      // Switch to avatar B: a late onError from A must NOT mark B as failed.
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/avatar-b.png"
+            name="Dash"
+            onPhotoVisibleChange={onPhotoVisibleChange}
+          />,
+        );
+      });
+      await act(async () => {
+        staleAOnError?.();
+      });
+      expect(node.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example.com/avatar-b.png');
+      expect(node.querySelector('[data-testid="avatar.initial"]')).toBeNull();
+
+      // If B genuinely fails, a late onLoad from A must NOT clear B's failure fallback.
+      const bOnError = env.lastImageProps?.onError as (() => void) | undefined;
+      await act(async () => {
+        bOnError?.();
+      });
+      expect(node.querySelector('img')).toBeNull();
+      await act(async () => {
+        staleAOnLoad?.();
+      });
+      expect(node.querySelector('img')).toBeNull();
+      expect(node.querySelector('[data-testid="avatar.initial"]')?.textContent).toBe('D');
+
+      // Switch back to avatar A (ABA): the original generation's late onError must NOT fail the new A mount.
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/avatar-a.png"
+            name="Dash"
+            onPhotoVisibleChange={onPhotoVisibleChange}
+          />,
+        );
+      });
+      expect(node.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example.com/avatar-a.png');
+      await act(async () => {
+        staleAOnError?.();
+      });
+      expect(node.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example.com/avatar-a.png');
+
+      // Same URL retry: late onError from the previous attempt must NOT fail the freshly retried mount.
+      const secondAOnError = env.lastImageProps?.onError as (() => void) | undefined;
+      await act(async () => {
+        secondAOnError?.();
+      });
+      expect(node.querySelector('img')).toBeNull();
+      await act(async () => {
+        for (const listener of env.appStateListeners) listener('active');
+      });
+      expect(node.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example.com/avatar-a.png');
+      await act(async () => {
+        secondAOnError?.();
+      });
+      expect(node.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example.com/avatar-a.png');
+    } finally {
+      await unmount();
+    }
+  });
 });
