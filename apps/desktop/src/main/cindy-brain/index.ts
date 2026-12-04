@@ -117,6 +117,7 @@ import { makerStartupGate } from '../maker-host/startup-gate.js';
 import {
   createGhostAgentModelsCache,
   projectGhostAgentModels,
+  projectGhostModelGroups,
   withGhostModelDescriptions,
   type GhostAgentLocationsReadResult,
 } from './ghostAgentModels.js';
@@ -10522,18 +10523,9 @@ export function registerGhostIpc(): void {
     const projected = withGhostModelDescriptions(
       projectGhostAgentModels(views, maker.listAvailableAgents(), getModelVisibilityOverride), describeGhostModel);
     if (!projected.ok) return projected;
-    let modelGroupsSummary: Array<{ id: string; name: string; note?: string; strategy: string; candidateCount: number; effort?: string }> = [];
+    let modelGroupsSummary: ReturnType<typeof projectGhostModelGroups> = [];
     try {
-      modelGroupsSummary = readModelGroupsConfig().routes
-        .filter((route) => !route.hidden && !route.parent)
-        .map((route) => ({
-          id: route.id,
-          name: route.name,
-          ...(route.note ? { note: route.note } : {}),
-          strategy: route.strategy,
-          candidateCount: route.candidates.filter((c) => !c.off).length,
-          ...(route.effort ? { effort: route.effort } : {}),
-        }));
+      modelGroupsSummary = projectGhostModelGroups(readModelGroupsConfig().routes);
     } catch {
       modelGroupsSummary = [];
     }
