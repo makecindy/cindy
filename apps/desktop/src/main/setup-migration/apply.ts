@@ -27,7 +27,12 @@ import type {
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { splitSettingsValues } from './plan.js';
-import { applySetupTransferStep, setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
+import {
+  finalizeSetupTransferStep,
+  prepareSetupTransferStep,
+  setupTransferKeys,
+  type SetupTransferApplyDeps,
+} from './transferApply.js';
 
 export interface InstalledGhostRef {
   instanceKey: string;
@@ -110,7 +115,7 @@ export async function applySetupPlan(
     plugins.length + skills.length + settings.length + (deps.transfer ? setupTransferKeys(plan, keys).length : 0);
   const results: SetupMigrationResult[] = [];
   let completed = 0;
-  const run = async (key: string, task: () => Promise<'done' | 'skipped'>) => {
+  const run = async (key: string, task: () => Promise<'done' | 'skipped'>, recordResult = true) => {
     input.emit({ planId: plan.planId, key, phase: 'running', completed, total });
     let result: SetupMigrationResult;
     try {
@@ -120,10 +125,30 @@ export async function applySetupPlan(
       result = { key, outcome: 'failed', code: errorCode(error) };
     }
     completed += 1;
-    results.push(result);
+    if (recordResult) results.push(result);
     input.emit({ planId: plan.planId, key, phase: result.outcome, completed, total });
     return result;
   };
+
+  const SKILL_INSTALL_CONCURRENCY = 3;
+  // Ask the other computer for keys / SSH / local-skills confirmation FIRST, while the user is
+  // right in front of both screens, before slow plugin/skill downloads start. Secrets are written
+  // after plugins finish installing so newly installed plugins receive their copied keys.
+  const preparedTransfer = deps.transfer
+    ? await prepareSetupTransferStep(
+        {
+          plan,
+          snapshot,
+          keys,
+          onCode: (key, confirmCode, confirmDeadlineAt) =>
+            input.emit({ planId: plan.planId, key, phase: 'running', completed, total, confirmCode, confirmDeadlineAt }),
+          onCodeCleared: (key) =>
+            input.emit({ planId: plan.planId, key, phase: 'running', completed, total }),
+        },
+        deps.transfer,
+        (key, task) => run(key, task),
+      )
+    : null;
 
   // Custom marketplaces first: their plugins can only be read after the source is added.
   const neededMarkets = new Set(
@@ -169,7 +194,7 @@ export async function applySetupPlan(
       const detail = await deps.pluginDetail(item.pluginId);
       const expected = approved.get(item.key);
       const prompt: GhostInstallConsentPrompt = async (request) => {
-        if (expected && request.purpose === undefined && consentFingerprint(request.facts) === expected) {
+        if (expected && request.purpose === undefined && !request.runningEngineTurnCount && consentFingerprint(request.facts) === expected) {
           return true;
         }
         return deps.windowPrompt(request);
@@ -189,20 +214,33 @@ export async function applySetupPlan(
     });
   }
 
-  for (const item of skills) {
-    await run(item.key, async () => {
-      const local = await deps.findSkill(item.name);
-      if (local) {
-        // Already here: copy only the on/off choice.
-        if (local.enabled === item.enabledOnSource) return 'skipped';
-        await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
-        return 'done';
+  let nextSkill = 0;
+  const skillResults = new Array<SetupMigrationResult>(skills.length);
+  await Promise.all(
+    Array.from({ length: Math.min(SKILL_INSTALL_CONCURRENCY, skills.length) }, async () => {
+      while (nextSkill < skills.length) {
+        const idx = nextSkill++;
+        const item = skills[idx];
+        skillResults[idx] = await run(
+          item.key,
+          async () => {
+            const local = await deps.findSkill(item.name);
+            if (local) {
+              // Already here: copy only the on/off choice.
+              if (local.enabled === item.enabledOnSource) return 'skipped';
+              await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
+              return 'done';
+            }
+            const installed = await deps.installSkill(item.name, item.catalogScope);
+            if (!item.enabledOnSource) await deps.setSkillEnabled(installed.absolutePath, false);
+            return 'done';
+          },
+          false,
+        );
       }
-      const installed = await deps.installSkill(item.name, item.catalogScope);
-      if (!item.enabledOnSource) await deps.setSkillEnabled(installed.absolutePath, false);
-      return 'done';
-    });
-  }
+    }),
+  );
+  results.push(...skillResults);
 
   for (const item of settings) {
     await run(item.key, async () => {
@@ -216,16 +254,11 @@ export async function applySetupPlan(
     });
   }
 
-  // After plugins: their keys can only be written once they are installed here.
+  // After plugins: their keys can now be written into the freshly installed plugin instances.
   const transfer = deps.transfer
-    ? await applySetupTransferStep(
-        {
-          plan,
-          snapshot,
-          keys,
-          onCode: (key, confirmCode) =>
-            input.emit({ planId: plan.planId, key, phase: 'running', completed, total, confirmCode }),
-        },
+    ? await finalizeSetupTransferStep(
+        preparedTransfer,
+        { snapshot },
         deps.transfer,
         (key, task) => run(key, task),
       )
@@ -270,11 +303,17 @@ export function buildApplyChecklist(
   deps: Pick<SetupApplyDeps, 'findGhost' | 'pluginSetupMissing'>,
 ): SetupMigrationChecklistItem[] {
   const { plan, snapshot, keys } = input;
+  const planProviderIds = new Set(plan.providers.map((item) => item.provider.id));
+  const planMcpIds = new Set(plan.mcpServers.map((item) => item.server.id));
   const checklist = plan.checklist.filter((item) => {
     if (item.kind === 'provider-key' || item.kind === 'provider-connection' || item.kind === 'provider-sign-in') {
-      return keys.has(`provider:${item.ref}`);
+      // Built-in OAuth sign-in hints (e.g. anthropic/openai/xai) are not selectable rows in
+      // `plan.providers`; keep them on the checklist unconditionally.
+      return !item.ref || !planProviderIds.has(item.ref) || keys.has(`provider:${item.ref}`);
     }
-    if (item.kind === 'mcp-token') return keys.has(`mcp:${item.ref}`);
+    if (item.kind === 'mcp-token') {
+      return !item.ref || !planMcpIds.has(item.ref) || keys.has(`mcp:${item.ref}`);
+    }
     return true;
   });
   for (const source of snapshot.plugins) {

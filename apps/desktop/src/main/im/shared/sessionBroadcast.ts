@@ -11,6 +11,7 @@ import { BrowserWindow } from 'electron';
 
 import { tapWindowBroadcast } from '../../device-link/broadcast-tap';
 import { emitSessionCreated } from '../../localDb/ipc/sessionCreatedBroadcast';
+import { invalidateSessionGetFlight } from '../../localDb/ipc/sessionGetSingleFlight';
 
 /** 广播「session 行已创建」到本机所有窗口 + device-link 控制端。best-effort。 */
 export function broadcastSessionCreated(sessionId: string): void {
@@ -24,6 +25,7 @@ export function broadcastSessionCreated(sessionId: string): void {
  * 广播消息反向 import 它。
  */
 export function broadcastSessionPatched(sessionId: string, patch: Record<string, unknown>): void {
+  invalidateSessionGetFlight(sessionId);
   tapWindowBroadcast('local-db:sessions:patched', { sessionId, patch });
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;

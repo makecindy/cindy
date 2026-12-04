@@ -1,5 +1,9 @@
 /** Electron process wiring for the shared plugin Node broker. */
-import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
+import {
+  CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
+  hasProxyEnvConfig,
+  stripInheritedCliProxyBridgeEnv,
+} from '@cindy/anthropic-compat-proxy';
 import { utilityProcess } from 'electron';
 import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
@@ -25,13 +29,15 @@ function desktopPluginEnvironment(
   harnessProxy?: string,
   extraEnv?: Record<string, string>,
 ): NodeJS.ProcessEnv {
-  const env = mergeMissingEnv(pluginNodeEnvironment(ghostId, process.env, inheritEnv), extraEnv);
-  if (inheritEnv && (!harnessProxy || hasProxyEnvConfig())) return env;
+  const hostEnv: NodeJS.ProcessEnv = { ...process.env };
+  stripInheritedCliProxyBridgeEnv(hostEnv);
+  const env = mergeMissingEnv(pluginNodeEnvironment(ghostId, hostEnv, inheritEnv), extraEnv);
+  if (inheritEnv && (!harnessProxy || hasProxyEnvConfig(hostEnv))) return env;
   const endpoints: NodeJS.ProcessEnv = {};
   const exclusions: NodeJS.ProcessEnv = {};
   const loopback = ['localhost', '127.0.0.1', '::1'];
   for (const key of ['no_proxy', 'NO_PROXY']) {
-    const value = process.env[key];
+    const value = hostEnv[key];
     if (!value) continue;
     // A malformed bypass list must never silently redirect private traffic.
     const entries = value.split(/[,\t ]+/).filter(Boolean);
@@ -43,16 +49,17 @@ function desktopPluginEnvironment(
     // Validate the raw authority too: URL parsing alone normalizes paths and whitespace.
     // Keep both spellings or neither so filtering cannot activate a fallback.
     if (keys.every(key => {
-      const value = process.env[key];
+      const value = hostEnv[key];
       return !value || (/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::\d+)?\/?$/i.test(value)
         && URL.canParse(value));
     })) {
-      for (const key of keys) if (process.env[key]) endpoints[key] = process.env[key];
+      for (const key of keys) if (hostEnv[key]) endpoints[key] = hostEnv[key];
     }
   }
-  if (harnessProxy && !hasProxyEnvConfig()) {
+  if (harnessProxy && !hasProxyEnvConfig(hostEnv)) {
     endpoints.HTTPS_PROXY = harnessProxy;
     endpoints.https_proxy = harnessProxy;
+    endpoints[CINDY_CLI_PROXY_BRIDGE_ENV_KEY] = harnessProxy;
   }
   if (!Object.keys(endpoints).length) return env;
   // CLIs differ in which spelling they read. Preserve each configured route

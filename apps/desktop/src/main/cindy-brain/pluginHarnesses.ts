@@ -165,6 +165,8 @@ export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
   /** Explicit user-initiated refresh: bypasses adaptive active/idle TTL after a short manual cooldown. */
   force?: boolean;
+  /** Observe a completed probe, separate from any cached value returned to the caller. */
+  onProbeResult?(usage: GhostHarnessUsage | null): void;
 }
 
 export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry {
@@ -253,8 +255,17 @@ interface UsageCacheEntry {
 }
 
 type UsageFlightOutcome =
-  | { kind: 'value'; value: GhostHarnessUsage | null }
+  | { kind: 'value'; value: GhostHarnessUsage | null; probeResult?: GhostHarnessUsage | null }
   | { kind: 'worker-failure'; fallbackValue: GhostHarnessUsage | null };
+
+function usageFromFlight(outcome: UsageFlightOutcome, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
+  if (outcome.kind === 'worker-failure') {
+    if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
+    return outcome.fallbackValue;
+  }
+  if (outcome.probeResult !== undefined) options?.onProbeResult?.(outcome.probeResult);
+  return outcome.value;
+}
 
 interface UsageFlightRecord {
   generation: number;
@@ -280,6 +291,7 @@ function harnessUsageResetTimesMs(usage: GhostHarnessUsage | null | undefined): 
 export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): ReconcilablePluginHarnessRegistry {
   const listeners = new Set<(list: PluginHarness[]) => void>();
   let current: PluginHarness[] | null = null;
+  let currentOwnerScope = '';
   // 基线是空列表:首次重算就有引擎时,先订阅的引擎侧也能收到通知。
   let fingerprint = '[]';
   const nowFn = () => (deps.now ? deps.now() : Date.now());
@@ -354,6 +366,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const snapshot = (list: PluginHarness[]) => list.map((item) => ({ ...item, availability: { ...item.availability } }));
   const reconcile = (ghosts?: InstalledGhost[]): PluginHarness[] => {
     const previous = current;
+    const scope = deps.ownerScopeKey?.() ?? '';
     const next = compute(ghosts);
     if (previous) {
       const nextByKey = new Map(next.map((item) => [item.key, item]));
@@ -372,6 +385,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     const nextFingerprint = JSON.stringify(next);
     const changed = nextFingerprint !== fingerprint;
     current = next;
+    currentOwnerScope = scope;
     fingerprint = nextFingerprint;
     if (!changed) return next;
     for (const listener of [...listeners]) {
@@ -403,7 +417,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   };
   return {
     list() {
-      return snapshot(current ?? reconcile());
+      const scope = deps.ownerScopeKey?.() ?? '';
+      return snapshot(current === null || scope !== currentOwnerScope ? reconcile() : current);
     },
     onChange(listener) {
       listeners.add(listener);
@@ -441,11 +456,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== existingFlight.generation || !find()) {
           return null;
         }
-        if (outcome.kind === 'worker-failure') {
-          if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
-          return outcome.fallbackValue;
-        }
-        return outcome.value;
+        return usageFromFlight(outcome, options);
       }
 
       const entry = usageCache.get(cacheKey);
@@ -487,6 +498,24 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           if (target.backoffMs === 0) target.lastRefreshAt = settledAt;
           return { kind: 'worker-failure', fallbackValue: target.value };
         }
+        if (raw === null || raw === undefined) {
+          // A plugin CLI probe (e.g. `agy /usage`) returns `null` both on transient timeouts/crashes
+          // and when no quota is available. Back off from 5m instead of locking into the full idle
+          // TTL, and keep the last valid snapshot until a retry succeeds or account status/login
+          // invalidates the cache.
+          target.lastAttemptAt = settledAt;
+          target.workerFailure = false;
+          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+          target.backoffUntil = settledAt + target.backoffMs;
+          if (target.backoffMs === 0) {
+            target.hasValue = true;
+            target.value = null;
+            target.lastRefreshAt = settledAt;
+            target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
+            return { kind: 'value', value: null, probeResult: null };
+          }
+          return { kind: 'value', value: target.value, probeResult: null };
+        }
         const parsed = parseGhostHarnessUsage(raw) ?? null;
         target.hasValue = true;
         target.value = parsed;
@@ -496,7 +525,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
         target.backoffMs = 0;
         target.backoffUntil = 0;
-        return { kind: 'value', value: parsed };
+        return { kind: 'value', value: parsed, probeResult: parsed };
       })();
       const flightRecord: UsageFlightRecord = { generation: startGen, promise: flight };
       usageInFlight.set(cacheKey, flightRecord);
@@ -505,11 +534,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
           return null;
         }
-        if (outcome.kind === 'worker-failure') {
-          if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
-          return outcome.fallbackValue;
-        }
-        return outcome.value;
+        return usageFromFlight(outcome, options);
       } catch (err) {
         if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
         const failedAt = nowFn();
@@ -605,6 +630,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     },
     invalidate() {
       current = null;
+      currentOwnerScope = '';
       for (const cacheKey of new Set([...usageCache.keys(), ...usageInFlight.keys()])) {
         bumpUsageGeneration(cacheKey);
       }
@@ -694,18 +720,27 @@ export function trackPluginEngineSession(ghostId: string, session: PluginEngineT
 }
 
 /**
- * 该插件实例的引擎上是否有任务回合或回合间后台工作正在运行。只看活跃工作:任务空闲时
- * 引擎进程会保留一段时间,停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
+ * 统计该插件实例的引擎上当前正在运行回合（含回合间后台工作）的任务数量。只看活跃工作：
+ * 任务空闲时保留的引擎进程不算在跑，停掉它不丢工作，不能因此拦住或无限期推迟插件更新。
  */
-export function hasRunningPluginEngineTurn(ghostId: string): boolean {
+export function countRunningPluginEngineTurns(ghostId: string): number {
+  let count = 0;
   for (const session of liveEngineSessions.get(ghostId) ?? []) {
     try {
-      if (session.isTurnRunning?.() === true) return true;
+      if (session.isTurnRunning?.() === true) count += 1;
     } catch {
       // 已失效的会话不算在跑。
     }
   }
-  return false;
+  return count;
+}
+
+/**
+ * 该插件实例的引擎上是否有任务回合或回合间后台工作正在运行。只看活跃工作:任务空闲时
+ * 引擎进程会保留一段时间,停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
+ */
+export function hasRunningPluginEngineTurn(ghostId: string): boolean {
+  return countRunningPluginEngineTurns(ghostId) > 0;
 }
 
 export function resetPluginEngineSessionsForTests(): void {

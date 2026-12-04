@@ -32,6 +32,10 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('react-native', async () => {
   const React = await import('react');
   return {
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => true,
+      addEventListener: () => ({ remove() {} }),
+    },
     AppState: {
       get currentState() { return state.appState; },
       addEventListener: (_event: string, listener: (next: string) => void) => {

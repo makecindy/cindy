@@ -48,6 +48,7 @@ import { useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
@@ -74,6 +75,8 @@ const EMPTY_SCHEDULE_BINDINGS: readonly ScheduleBinding[] = Object.freeze([]);
 export type CreationPreview = {
   row: Session;
   message: import('@/lib/makerChatStore').ChatMessage;
+  /** Distinguishes local worktree checkout from ordinary task startup in the status footer. */
+  kind?: 'task' | 'worktree';
   handedOff?: boolean;
   dispatching?: boolean;
   editAfterFailure?: () => void;
@@ -947,10 +950,12 @@ const actions = {
       existing &&
       existing.connectionStatus === connectionStatus &&
       existing.deviceName === deviceName &&
-      // Membership and order can disprove equality without encoding either list.
+      // Membership, order, and structural equality without allocating full JSON strings.
       existing.sessions.length === nextSessions.length &&
       existing.sessions.every((session, index) => session.id === nextSessions[index].id) &&
-      JSON.stringify(existing.sessions) === JSON.stringify(nextSessions)
+      existing.sessions.every((session, index) =>
+        areSessionsStructurallyEqual(session, nextSessions[index]),
+      )
     ) {
       if (!statusWasLoaded) {
         existing.loadedStatuses.add(status);
@@ -1780,11 +1785,13 @@ export function retryRemoteSessionBootstrap(deviceId: string): void {
   bootstrapRetryImpl?.(deviceId);
 }
 
-/** 组件内订阅:单个远端任务的当前标题(按 id 索引,不随其它任务变化而扫描列表)。 */
-export function useRemoteSessionTitle(sessionId: string | undefined): string | null {
-  return useSyncExternalStore(subscribe, () =>
-    sessionId ? actions.getSessionTitle(sessionId) : null,
-  );
+/** 组件内订阅:单个远端任务的当前标题(按 id 索引,不随其它任务变化而扫描列表)。传 deviceId 时仅在该设备持有该任务时返回。 */
+export function useRemoteSessionTitle(sessionId: string | undefined, deviceId?: string): string | null {
+  return useSyncExternalStore(subscribe, () => {
+    if (!sessionId) return null;
+    if (deviceId && actions.getSessionDeviceId(sessionId) !== deviceId) return null;
+    return actions.getSessionTitle(sessionId);
+  });
 }
 
 /** 组件内订阅:返回扁平远端会话快照(喂给 sidebar 合并点)。 */
