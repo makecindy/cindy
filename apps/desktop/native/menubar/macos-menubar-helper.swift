@@ -172,13 +172,37 @@ struct MBModelUsage: Decodable, Equatable {
   let money: Double
   let tokens: Double
   let engineName: String?
+  /// The model's color in the same range's model chart; absent from older main processes.
+  let color: String?
 
-  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil) {
+  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil, color: String? = nil) {
     self.name = name
     self.harness = harness
     self.money = money
     self.tokens = tokens
     self.engineName = engineName
+    self.color = color
+  }
+}
+
+/// One stacked layer of the usage chart and its legend entry.
+struct MBUsageSlice: Decodable, Equatable {
+  let id: String
+  let name: String
+  let color: String
+}
+
+/// Tokens of one 7/30/90-day range: one row per day, oldest first, one value per slice.
+struct MBUsageBreakdown: Decodable, Equatable {
+  let slices: [MBUsageSlice]
+  let tokens: [[Double]]
+
+  func value(day: Int, slice: Int) -> Double {
+    tokens.indices.contains(day) && tokens[day].indices.contains(slice) ? tokens[day][slice] : 0
+  }
+
+  func total(slice: Int) -> Double {
+    tokens.indices.reduce(0) { $0 + value(day: $1, slice: slice) }
   }
 }
 
@@ -260,6 +284,8 @@ struct MBScopeData: Decodable, Equatable {
   let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
+  /// Chart tabs ("models", "engines") by range ("7", "30", "90"); absent from older main processes.
+  let breakdowns: [String: [String: MBUsageBreakdown]]?
   let note: String
 }
 
@@ -460,6 +486,12 @@ enum Palette {
   static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
   static var acp: Color { shared("acp", dynamic(hex(0x7C3AED), hex(0xA78BFA))) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
+  /// Usage chart categories, the `--usage-model-1` … `--usage-model-5` seed values.
+  static var model1: Color { shared("model1", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
+  static var model2: Color { shared("model2", dynamic(hex(0xF43F5E), hex(0xFB7185))) }
+  static var model3: Color { shared("model3", dynamic(hex(0x8B5CF6), hex(0xA78BFA))) }
+  static var model4: Color { shared("model4", dynamic(hex(0x6366F1), hex(0x818CF8))) }
+  static var model5: Color { shared("model5", dynamic(hex(0xF59E0B), hex(0xFBBF24))) }
 
   static func named(_ name: String?) -> Color {
     switch name {
@@ -477,6 +509,11 @@ enum Palette {
     case "codex2": return codex2
     case "pi": return pi
     case "acp": return acp
+    case "model1": return model1
+    case "model2": return model2
+    case "model3": return model3
+    case "model4": return model4
+    case "model5": return model5
     default: return ink
     }
   }
@@ -747,6 +784,12 @@ enum UsageList: String {
   case plans
 }
 
+/// The usage chart's tabs: which models used the tokens, and which engines ran them.
+enum UsageLens: String {
+  case models
+  case engines
+}
+
 @MainActor
 final class MenubarStore: ObservableObject {
   @Published var view: MBView?
@@ -756,6 +799,7 @@ final class MenubarStore: ObservableObject {
   @Published var refreshing = false
   @Published var usageRange = 30
   @Published var usageList: UsageList = .models
+  @Published var usageLens: UsageLens = .models
   /// The unread list shows every task instead of the first few.
   @Published var tasksExpanded = false
   @Published var runningExpanded = false
@@ -3129,7 +3173,7 @@ struct Sparkline: Shape {
 struct UsagePoint: Identifiable {
   let id: String
   let date: Date
-  let harness: String
+  let slice: String
   let value: Double
 }
 
@@ -3146,30 +3190,38 @@ func harnessTokenTotals(_ daily: [MBDaily]) -> [(key: String, value: Double)] {
   }
 }
 
+/// The engine tab from the harness slots, for a main process that sends no breakdowns.
+func harnessBreakdown(_ daily: [MBDaily], name: (String) -> String) -> MBUsageBreakdown {
+  let order = harnessTokenTotals(daily).compactMap { total in usageTokenOrder.first { $0.key == total.key } }
+  return MBUsageBreakdown(
+    slices: order.map { harness in
+      MBUsageSlice(id: harness.key, name: name(harness.key),
+        color: harness.key == "claude-code" ? "claude" : harness.key == "auxiliary" ? "ink3" : harness.key)
+    },
+    tokens: daily.map { day in order.map { day.tokenAt($0.index) } }
+  )
+}
+
 struct UsageChart: View {
   let days: [String]
-  let daily: [MBDaily]
-  let money: Bool
+  /// Slices stack bottom to top in their order.
+  let breakdown: MBUsageBreakdown
   @Binding var selection: Int?
   var axisLabels: [(Int, String)] = []
 
   var body: some View {
-    let count = min(days.count, daily.count)
+    let count = min(days.count, breakdown.tokens.count)
     let dates = days.suffix(count).map(Fmt.day)
-    let rows = Array(daily.suffix(count))
-    let chartOrder = money ? usageMoneyOrder : usageTokenOrder
-    let points = chartOrder.flatMap { harness in
+    let offset = breakdown.tokens.count - count
+    let slices = Array(breakdown.slices.enumerated())
+    let points = slices.flatMap { index, slice in
       (0..<count).map { i in
-        UsagePoint(
-          id: "\(harness.key)-\(i)",
-          date: dates[i],
-          harness: harness.key,
-          value: rows[i].usage(at: harness.index, money: money)
-        )
+        UsagePoint(id: "\(slice.id)-\(i)", date: dates[i], slice: slice.id,
+          value: breakdown.value(day: offset + i, slice: index))
       }
     }
     let totals = (0..<count).map { i in
-      chartOrder.reduce(0) { $0 + rows[i].usage(at: $1.index, money: money) }
+      slices.reduce(0) { $0 + breakdown.value(day: offset + i, slice: $1.offset) }
     }
     let maxTotal = max(totals.max() ?? 0, 0.0001) * 1.08
     Chart {
@@ -3179,7 +3231,7 @@ struct UsageChart: View {
           y: .value("Value", point.value),
           stacking: .standard
         )
-        .foregroundStyle(by: .value("Harness", point.harness))
+        .foregroundStyle(by: .value("Slice", point.slice))
         .interpolationMethod(.monotone)
       }
       ForEach(0..<count, id: \.self) { i in
@@ -3201,13 +3253,10 @@ struct UsageChart: View {
           }
       }
     }
-    .chartForegroundStyleScale([
-      "codex": gradient(Palette.codex),
-      "claude-code": gradient(Palette.claude),
-      "pi": gradient(Palette.pi),
-      "acp": gradient(Palette.acp),
-      "auxiliary": gradient(Palette.ink3),
-    ])
+    .chartForegroundStyleScale(
+      domain: breakdown.slices.map(\.id),
+      range: breakdown.slices.map { gradient(Palette.named($0.color)) }
+    )
     .chartLegend(.hidden)
     .chartYAxis(.hidden)
     .chartYScale(domain: 0...maxTotal)
@@ -3659,7 +3708,7 @@ struct UsagePage: View {
     let range = store.usageRange
     let days = Array(view.usage.days.suffix(range))
     let daily = Array((data?.daily ?? []).suffix(range))
-    let byHarness = harnessTokenTotals(daily)
+    let breakdown = breakdown(data: data, daily: daily, range: range)
     let totalTokens = daily.reduce(0) { $0 + $1.totalTokens }
     VStack(spacing: 0) {
       header
@@ -3672,14 +3721,23 @@ struct UsagePage: View {
       // Only the body scrolls, so back and the range switch stay in reach on long task lists.
       TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
         VStack(alignment: .leading, spacing: 0) {
-          summary(days: days, daily: daily, totalTokens: totalTokens)
+          summary(days: days, daily: daily, breakdown: breakdown, totalTokens: totalTokens)
             .padding(.horizontal, 18)
-          UsageChart(days: days, daily: daily, money: false, selection: $selection)
+          // Models lead; the engine split is one tap away. Older main sends only engines.
+          if data?.breakdowns != nil {
+            HStack(spacing: 14) {
+              textTab(store.s("lensModels"), active: store.usageLens == .models) { store.usageLens = .models }
+              textTab(store.s("lensEngines"), active: store.usageLens == .engines) { store.usageLens = .engines }
+              Spacer(minLength: 0)
+            }
+            .padding(EdgeInsets(top: 8, leading: 18, bottom: 0, trailing: 18))
+          }
+          UsageChart(days: days, breakdown: breakdown, selection: $selection)
             .frame(height: store.short ? 84 : 100)
-            .padding(EdgeInsets(top: 12, leading: 18, bottom: 0, trailing: 18))
+            .padding(EdgeInsets(top: data?.breakdowns != nil ? 6 : 12, leading: 18, bottom: 0, trailing: 18))
           dateRange(days: days)
             .padding(EdgeInsets(top: 4, leading: 18, bottom: 0, trailing: 18))
-          harnessSplit(items: byHarness)
+          split(breakdown)
             .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
           let plans = view.usage.plans ?? []
           let effectiveList: UsageList = store.usageList == .plans && plans.isEmpty ? .models : store.usageList
@@ -3695,9 +3753,9 @@ struct UsagePage: View {
             .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
           } else {
             HStack(spacing: 14) {
-              usageListTab(.models, title: store.s("listModels", ["n": String(range)]), active: effectiveList == .models)
-              usageListTab(.tasks, title: store.s("listTasks"), active: effectiveList == .tasks)
-              usageListTab(.plans, title: store.s("listPlans"), active: effectiveList == .plans)
+              textTab(store.s("listModels", ["n": String(range)]), active: effectiveList == .models) { store.usageList = .models }
+              textTab(store.s("listTasks"), active: effectiveList == .tasks) { store.usageList = .tasks }
+              textTab(store.s("listPlans"), active: effectiveList == .plans) { store.usageList = .plans }
               Spacer(minLength: 0)
             }
             .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
@@ -3730,6 +3788,14 @@ struct UsagePage: View {
     .onChange(of: store.usageRange) { selection = nil }
   }
 
+  /// The selected tab's split for this range, or the harness slots from an older main process.
+  private func breakdown(data: MBScopeData?, daily: [MBDaily], range: Int) -> MBUsageBreakdown {
+    if let tabs = data?.breakdowns, let current = tabs[store.usageLens.rawValue]?[String(range)] {
+      return current
+    }
+    return harnessBreakdown(daily, name: harnessName)
+  }
+
   /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
   private func report() {
     guard contentHeight > 0 else { return }
@@ -3755,19 +3821,22 @@ struct UsagePage: View {
     .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
   }
 
-  /// The total tokens, or the hovered day's token total and its harness split.
+  /// The total tokens, or the hovered day's token total and its split in the selected tab.
   @ViewBuilder
-  private func summary(days: [String], daily: [MBDaily], totalTokens: Double) -> some View {
+  private func summary(days: [String], daily: [MBDaily], breakdown: MBUsageBreakdown, totalTokens: Double) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       if let selection, selection < daily.count {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
+        let day = breakdown.tokens.count - daily.count + selection
         bigTokenNumber(Fmt.tokens(row.totalTokens))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = harnessTokenTotals([row]).filter { $0.value > 0 }
+        let present = breakdown.slices.enumerated()
+          .map { (name: $0.element.name, value: breakdown.value(day: day, slice: $0.offset)) }
+          .filter { $0.value > 0 }
         caption(present.isEmpty
           ? (row.totalTokens > 0 ? "\(Fmt.tokens(row.totalTokens)) \(store.s("tokenUnit"))" : store.s("noUsage"))
-          : present.map { "\(harnessName($0.key)) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
+          : present.map { "\($0.name) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
       } else {
         bigTokenNumber(Fmt.tokens(totalTokens))
         let hasTokenCaption = store.strings["wideCaptionTokens"] != nil
@@ -3819,18 +3888,21 @@ struct UsagePage: View {
     return parts.joined(separator: " · ")
   }
 
-  /// One thin bar and harness token shares: 3 columns in one row, or a two-column grid with extra categories.
+  /// One thin bar and token shares: 3 columns in one row, or a two-column grid with more slices.
   @ViewBuilder
-  private func harnessSplit(items: [(key: String, value: Double)]) -> some View {
+  private func split(_ breakdown: MBUsageBreakdown) -> some View {
+    let items = breakdown.slices.enumerated().map { (slice: $0.element, value: breakdown.total(slice: $0.offset)) }
     let shares = roundedSharePercents(items.map(\.value))
     VStack(alignment: .leading, spacing: 8) {
-      HarnessBar(values: items.map { ($0.key, $0.value) })
+      HarnessBar(values: items.map { (Palette.named($0.slice.color), $0.value) })
         .frame(height: 4)
-      if items.count <= 3 {
+      if items.isEmpty {
+        caption(store.s("noUsage"))
+      } else if items.count <= 3 {
         HStack(alignment: .top, spacing: 0) {
-          ForEach(Array(items.enumerated()), id: \.element.key) { position, item in
+          ForEach(Array(items.enumerated()), id: \.element.slice.id) { position, item in
             if position > 0 { Spacer(minLength: 10) }
-            harnessCell(key: item.key, share: shares[position], tokens: item.value)
+            splitCell(item.slice, share: shares[position], tokens: item.value)
               .fixedSize()
           }
         }
@@ -3840,8 +3912,8 @@ struct UsagePage: View {
           alignment: .leading,
           spacing: 8
         ) {
-          ForEach(Array(items.enumerated()), id: \.element.key) { position, item in
-            harnessCell(key: item.key, share: shares[position], tokens: item.value)
+          ForEach(Array(items.enumerated()), id: \.element.slice.id) { position, item in
+            splitCell(item.slice, share: shares[position], tokens: item.value)
               .fixedSize(horizontal: false, vertical: true)
           }
         }
@@ -3855,11 +3927,11 @@ struct UsagePage: View {
     return key == "acp" ? "ACP" : key.uppercased()
   }
 
-  private func harnessCell(key: String, share: Int, tokens: Double) -> some View {
+  private func splitCell(_ slice: MBUsageSlice, share: Int, tokens: Double) -> some View {
     VStack(alignment: .leading, spacing: 1) {
       HStack(spacing: 5) {
-        Circle().fill(Palette.harness(key)).frame(width: 6, height: 6)
-        Text(harnessName(key)).lineLimit(1)
+        Circle().fill(Palette.named(slice.color)).frame(width: 6, height: 6)
+        Text(slice.name).lineLimit(1).truncationMode(.tail)
         Text("\(share)%")
           .foregroundStyle(Palette.ink3)
           .fixedSize()
@@ -3897,12 +3969,12 @@ struct UsagePage: View {
       }
       ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
         HStack(spacing: 8) {
-          Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
+          // The model's chart color; the engine that ran it is named beside it.
+          Circle().fill(model.color.map(Palette.named) ?? Palette.harness(model.harness)).frame(width: 6, height: 6)
           HStack(spacing: 4) {
             Text(model.name)
-            if model.harness == "acp" {
-              Text(model.engineName ?? store.s("harness.acp")).foregroundStyle(Palette.ink3)
-            }
+            Text(model.harness == "acp" ? (model.engineName ?? harnessName("acp")) : harnessName(model.harness))
+              .foregroundStyle(Palette.ink3)
           }
           .lineLimit(1)
           .truncationMode(.tail)
@@ -3917,8 +3989,8 @@ struct UsagePage: View {
     }
   }
 
-  private func usageListTab(_ tab: UsageList, title: String, active: Bool) -> some View {
-    Button { store.usageList = tab } label: {
+  private func textTab(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
       Text(title)
         .foregroundStyle(active ? Palette.ink : Palette.ink3)
         .font(.system(size: 12, weight: .medium))
@@ -4101,7 +4173,7 @@ struct UsageTaskRow: View {
 /// Capsule segments in harness order. Each segment is its own capsule, so rounding comes from
 /// a single shape per segment and tiny shares keep a readable minimum width.
 struct HarnessBar: View {
-  let values: [(String, Double)]
+  let values: [(Color, Double)]
 
   var body: some View {
     GeometryReader { geometry in
@@ -4116,7 +4188,7 @@ struct HarnessBar: View {
       HStack(spacing: 2) {
         ForEach(Array(present.enumerated()), id: \.offset) { index, item in
           let width = raw[index] <= minimum ? minimum : raw[index] - deficit * (raw[index] / max(flexible, 0.0001))
-          Capsule().fill(Palette.harness(item.0)).frame(width: max(minimum, width))
+          Capsule().fill(item.0).frame(width: max(minimum, width))
         }
       }
     }
@@ -4561,6 +4633,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if args.contains("--short") { controller?.forceShort = true }
     if let index = args.firstIndex(of: "--list"), index + 1 < args.count, args[index + 1] == "tasks" {
       store.usageList = .tasks
+    }
+    if let index = args.firstIndex(of: "--lens"), index + 1 < args.count, args[index + 1] == "engines" {
+      store.usageLens = .engines
     }
     var snapshotPath: String?
     if let index = args.firstIndex(of: "--snapshot"), index + 1 < args.count {

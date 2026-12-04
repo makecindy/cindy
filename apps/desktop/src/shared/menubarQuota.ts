@@ -58,7 +58,14 @@ export type MenubarColor =
   | 'claude3'
   | 'codex'
   | 'codex2'
-  | 'pi';
+  | 'pi'
+  | 'acp'
+  /** Usage chart categories (`--usage-model-1` … `--usage-model-5`). */
+  | 'model1'
+  | 'model2'
+  | 'model3'
+  | 'model4'
+  | 'model5';
 
 export type MenubarLevel = 'normal' | 'warn' | 'error';
 
@@ -213,6 +220,28 @@ export interface MenubarModelUsage {
   harness: MenubarTask['harness'];
   money: number;
   tokens: number;
+  /** The model's color in the same window's model chart; absent from older main processes. */
+  color?: MenubarColor;
+}
+
+export type MenubarUsageWindow = '7' | '30' | '90';
+/** The usage chart's two tabs: which models used the tokens, and which engines ran them. */
+export type MenubarUsageLens = 'models' | 'engines';
+
+/** One stacked layer of the usage chart and its legend entry. */
+export interface MenubarUsageSlice {
+  /** Stable within a scope: `model:<id>`, `engine:<providerId>`, a built-in harness, `acp`, `auxiliary` or `other`. */
+  id: string;
+  name: string;
+  color: MenubarColor;
+}
+
+/** Tokens of one 7/30/90-day window, split into slices. */
+export interface MenubarUsageBreakdown {
+  /** Bottom to top in the chart; the legend lists them in the same order. */
+  slices: MenubarUsageSlice[];
+  /** One row per day of the window, oldest first; each row has one value per slice. */
+  tokens: number[][];
 }
 
 /** Live task/companion projection, independent of today's local usage ranking. */
@@ -245,6 +274,8 @@ export interface MenubarUsageScopeData {
   }[];
   /** Model totals for the last 7, 30 and 90 days. */
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
+  /** Chart split per tab and window. Absent from older main processes: renderers fall back to `daily` by harness. */
+  breakdowns?: Record<MenubarUsageLens, Record<MenubarUsageWindow, MenubarUsageBreakdown>>;
   /** Footnote describing which devices the scope covers. */
   note: string;
 }

@@ -1937,6 +1937,8 @@
       "range90": "90 dias",
       "listModels_one": "Modelos · {{n}} dia",
       "listModels_other": "Modelos · {{n}} dias",
+      "lensModels": "Modelos",
+      "lensEngines": "Motores",
       "listTasks": "Hoje neste PC",
       "today": "Hoje",
       "manageTitle": "Gerir",

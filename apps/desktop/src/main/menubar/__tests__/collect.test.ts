@@ -225,6 +225,56 @@ describe('collectMenubarInputs', () => {
     expect(view.usage.scopes.local.monthSummary).toEqual(['1.0K tokens', 'Daily avg 33 tokens']);
   });
 
+  // Owner request 2026-12-05, unit: the usage page charts models first and its engine tab names
+  // each plugin engine. Real entries: collectMenubarInputs -> buildMenubarView. Rows written
+  // before Cindy recorded the engine carry only the model; they read as the generic plugin engine
+  // and stayed apart from the same engine's newer rows. Minimal failing input: one such row whose
+  // model only the installed Antigravity offers, beside a recorded Antigravity row.
+  it('charts models per range and names plugin engines, including rows recorded before engines were', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      availability: { state: 'available' as const }, models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [], defaultPermissionMode: 'ask' as const,
+    };
+    const input = usage([]);
+    const codex = input.modelDaily[0];
+    const row = (overrides: Partial<UsageHistoryPayload['modelDaily'][number]>) => ({ ...codex, ...overrides });
+    input.modelDaily = [
+      codex,
+      row({ agentKind: 'acp', model: 'gemini-4-neon', tokens: 3000 }),
+      row({ agentKind: 'acp', model: 'gemini-4-neon', tokens: 500, providerId: engine.providerId, engineName: 'Antigravity' }),
+      row({ agentKind: 'acp', model: 'mystery', tokens: 150 }),
+      row({ agentKind: 'acp', model: 'mystery', tokens: 50, providerId: 'acp-plugin:gone:engine' }),
+      ...['m1', 'm2', 'm3', 'm4'].map((model, i) => row({ agentKind: 'claude-code', model, tokens: 100 - i * 10 })),
+      row({ agentKind: 'auxiliary', model: codex.model, tokens: 50 }),
+      row({ day: '2026-08-20', model: 'old-heavy', tokens: 99_999 }),
+    ];
+    const view = await panel(deps({ listPluginEngines: () => [engine], readUsage: async () => input }));
+    const scope = view.usage.scopes.all;
+    const { models, engines } = scope.breakdowns!;
+    const today = (breakdown: { tokens: number[][] }) => breakdown.tokens.at(-1);
+    expect(models['30'].slices.map(slice => slice.color)).toEqual(['model1', 'model2', 'model3', 'model4', 'model5', 'ink3']);
+    expect(models['30'].slices[0].id).toBe('model:gemini-4-neon');
+    expect(models['30'].slices.at(-1)!.name).toBe(rawMainString('menubar.ui.other', 'en'));
+    expect(today(models['30'])).toEqual([3500, 1050, 200, 100, 90, 150]);
+    expect(models['30'].tokens).toHaveLength(30);
+    expect(models['90'].slices[0].id).toBe('model:old-heavy');
+    expect(models['30'].slices.map(slice => slice.id)).not.toContain('model:old-heavy');
+    // An engine known only by its id (uninstalled, recorded without a name) is still a plugin engine.
+    const plugin = rawMainString('menubar.harness.acp', 'en');
+    expect(engines['30'].slices.map(slice => [slice.name, slice.color])).toEqual([
+      ['Codex', 'codex'], ['Claude Code', 'claude'], ['Pi', 'pi'], ['Antigravity', 'acp'],
+      [plugin, 'model5'], [plugin, 'model2'], [rawMainString('usageHistory.auxiliary.label', 'en'), 'ink3'],
+    ]);
+    expect(today(engines['30'])).toEqual([1000, 340, 0, 3500, 150, 50, 50]);
+    expect(today(engines['30'])!.reduce((a, b) => a + b, 0)).toBe(scope.daily.at(-1)!.tokens.reduce((a, b) => a + b, 0));
+    expect(scope.models['30'].filter(model => model.harness === 'acp')).toMatchObject([
+      { engineName: 'Antigravity', tokens: 3500, color: 'model1' },
+      { tokens: 150, color: 'model3' },
+      { tokens: 50, color: 'model3' },
+    ]);
+  });
+
   // Unit (#13768): the overview and widget consume the same account slots before
   // and after a move; only same-owner, remotely offered pools enter peer reads.
   it('projects eligible Antigravity accounts once across panel, widget and remote overview', async () => {

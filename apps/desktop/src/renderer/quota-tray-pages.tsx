@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, Info } from 'lucide-react';
-import type { MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
+import type { MenubarUsageBreakdown, MenubarUsageLens, MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
 
 export function text(view: MenubarView, key: string, values: Record<string, string | number> = {}): string {
@@ -32,12 +32,28 @@ function dayTokens(day: MenubarUsageScopeData['daily'][number]): number {
 }
 
 const usageTokenSeries = [
-  { key: 'codex', slot: 1 },
-  { key: 'claude-code', slot: 0 },
-  { key: 'pi', slot: 2 },
-  { key: 'acp', slot: 4, hideWhenEmpty: true },
-  { key: 'auxiliary', slot: 3, hideWhenEmpty: true },
-] as const satisfies readonly { key: string; slot: number; hideWhenEmpty?: true }[];
+  { key: 'codex', slot: 1, color: 'codex' },
+  { key: 'claude-code', slot: 0, color: 'claude' },
+  { key: 'pi', slot: 2, color: 'pi' },
+  { key: 'acp', slot: 4, color: 'acp', hideWhenEmpty: true },
+  { key: 'auxiliary', slot: 3, color: 'ink3', hideWhenEmpty: true },
+] as const satisfies readonly { key: string; slot: number; color: string; hideWhenEmpty?: true }[];
+
+const BUILT_IN_ENGINES = new Set(['codex', 'claude-code', 'pi']);
+
+/** The chart tab's split for the last `range` days; an older main process only sends the harness slots. */
+export function usageBreakdown(view: MenubarView, lens: MenubarUsageLens, range: 7 | 30 | 90): MenubarUsageBreakdown {
+  const scope = view.usage.scopes[view.settings.scope];
+  const sent = scope.breakdowns?.[lens]?.[String(range) as '7' | '30' | '90'];
+  if (sent) return sent;
+  const daily = scope.daily.slice(-range);
+  const series = usageTokenSeries.filter(series =>
+    !('hideWhenEmpty' in series) || daily.some(day => (day.tokens[series.slot] ?? 0) > 0));
+  return {
+    slices: series.map(({ key, color }) => ({ id: key, name: view.strings['harness.' + key] ?? key.toUpperCase(), color })),
+    tokens: daily.map(day => series.map(({ slot }) => day.tokens[slot] ?? 0)),
+  };
+}
 
 export function relative(view: MenubarView, time: number | null, now: number, updated = false): string {
   if (!time) return '';
@@ -57,28 +73,24 @@ export function Logo({ svg }: { svg: string }) {
   return <span className="logo" aria-hidden="true" style={{ maskImage: `url("${url}")` }}/>;
 }
 
-export function Chart({ daily, onSelect }: {
-  daily: MenubarUsageScopeData['daily']; onSelect?: (index: number | null) => void;
+export function Chart({ breakdown, onSelect }: {
+  breakdown: MenubarUsageBreakdown; onSelect?: (index: number | null) => void;
 }) {
-  const totals = daily.map(dayTokens);
+  const rows = breakdown.tokens;
+  const totals = rows.map(row => row.reduce((a, b) => a + b, 0));
   const max = Math.max(1, ...totals);
   const points = (series: number[]) => series.map((value, i) =>
     `${i * 100 / Math.max(1, series.length - 1)},${29 - 27 * value / max}`);
-  const layers = usageTokenSeries
-    .filter(series => !('hideWhenEmpty' in series) || daily.some(day => (day.tokens[series.slot] ?? 0) > 0))
-    .map(({ key, slot }) => ({
-      name: key === 'claude-code' ? 'claude' : key,
-      pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[slot] ?? 0,
-    }));
   return <svg className="chart" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"
     onMouseLeave={() => onSelect?.(null)} onMouseMove={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
-      onSelect?.(Math.min(daily.length - 1, Math.max(0, Math.round((event.clientX - bounds.left) / bounds.width * (daily.length - 1)))));
+      onSelect?.(Math.min(rows.length - 1, Math.max(0, Math.round((event.clientX - bounds.left) / bounds.width * (rows.length - 1)))));
     }}>
-    {layers.map((layer, index) => {
-      const lower = daily.map(day => layers.slice(0, index).reduce((a, prev) => a + prev.pick(day), 0));
-      const upper = daily.map((day, i) => lower[i] + layer.pick(day));
-      return <polygon key={layer.name} className={layer.name} points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
+    {breakdown.slices.map((slice, index) => {
+      const lower = rows.map(row => row.slice(0, index).reduce((a, b) => a + b, 0));
+      const upper = rows.map((row, i) => lower[i] + (row[index] ?? 0));
+      return <polygon key={slice.id} style={{ fill: `var(--${slice.color})` }}
+        points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
     })}
     <polyline points={points(totals).join(' ')} fill="none" stroke="currentColor" strokeWidth=".6"/>
   </svg>;
@@ -208,6 +220,7 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const [range, setRange] = useState<7 | 30 | 90>(30);
   const [selected, setSelected] = useState<number | null>(null);
   const [list, setList] = useState<'models' | 'tasks' | 'plans'>('models');
+  const [lens, setLens] = useState<MenubarUsageLens>('models');
   const plans = view.usage.plans ?? [];
   const effectiveList = list === 'plans' && plans.length === 0 ? 'models' : list;
   const maxPlanFull = Math.max(0.01, ...plans.filter(plan => plan.ready).map(plan => plan.fullValue));
@@ -219,10 +232,12 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const totalTokens = shown.reduce((sum, day) => sum + dayTokens(day), 0);
   const paid = shown.reduce((sum, day) => sum + day.paid, 0);
   const caption = text(view, 'wideCaptionTokens', { n: range }) || text(view, 'wideCaptionMoney', { n: range });
-  const harnesses = usageTokenSeries.flatMap(series => {
-    const value = shown.reduce((sum, day) => sum + (day.tokens[series.slot] ?? 0), 0);
-    return 'hideWhenEmpty' in series && value <= 0 ? [] : [{ key: series.key, value }];
-  });
+  const breakdown = usageBreakdown(view, lens, range);
+  const shownRows = selected === null ? breakdown.tokens : breakdown.tokens.slice(selected, selected + 1);
+  // Codex, Claude Code and Pi always show; any other slice only with tokens in the shown days.
+  const split = breakdown.slices.map((slice, index) =>
+    ({ slice, value: shownRows.reduce((sum, row) => sum + (row[index] ?? 0), 0) }))
+    .filter(({ slice, value }) => value > 0 || BUILT_IN_ENGINES.has(slice.id));
   const models = [...scope.models[String(range) as '7' | '30' | '90']]
     .filter(model => model.tokens > 0 || model.money > 0)
     .sort((a, b) => (b.tokens - a.tokens) || (b.money - a.money))
@@ -233,11 +248,15 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
     <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
     <p className="secondary">{selected === null ? caption : dates[selected]}</p>
     <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
-    <Chart daily={daily} onSelect={setSelected}/>
+    {scope.breakdowns && <nav className="tabs lens">
+      <button aria-pressed={lens === 'models'} onClick={() => setLens('models')}>{view.strings.lensModels}</button>
+      <button aria-pressed={lens === 'engines'} onClick={() => setLens('engines')}>{view.strings.lensEngines}</button>
+    </nav>}
+    <Chart breakdown={breakdown} onSelect={setSelected}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
-    <div className="tile">{harnesses.map(({ key, value }) => <div className="setting" key={key}>
-      <span>{view.strings['harness.' + key] ?? key.toUpperCase()}</span><b>{tokens(value)}</b>
-    </div>)}</div>
+    <div className="tile">{split.length ? split.map(({ slice, value }) => <div className="setting" key={slice.id}>
+      <span><i className="dot" style={{ background: `var(--${slice.color})` }}/>{slice.name}</span><b>{tokens(value)}</b>
+    </div>) : <div className="setting"><span>{view.strings.noUsage}</span></div>}</div>
     <nav className="tabs">
       <button aria-pressed={effectiveList === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>
       <button aria-pressed={effectiveList === 'tasks'} onClick={() => setList('tasks')}>{view.strings.listTasks}</button>
@@ -267,7 +286,9 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
           <small className="plan-meta">{plan.meta}</small>
         </button>;
       })}</div> : models.map((model, i) => <div className="setting" key={i}>
-      <span>{model.name}{model.harness === 'acp' ? <small> {model.engineName ?? view.strings['harness.acp'] ?? 'ACP'}</small> : null}</span><b>{model.tokens > 0 ? tokens(model.tokens) : (model.money > 0 ? money(view, model.money) : '—')}</b>
+      <span>{model.color && <i className="dot" style={{ background: `var(--${model.color})` }}/>}{model.name}
+        <small> {model.harness === 'acp' ? model.engineName ?? view.strings['harness.acp'] ?? 'ACP' : view.strings['harness.' + model.harness] ?? model.harness}</small></span>
+      <b>{model.tokens > 0 ? tokens(model.tokens) : (model.money > 0 ? money(view, model.money) : '—')}</b>
     </div>)}
     {note && <p className="secondary">{note}</p>}
   </div>;

@@ -1907,6 +1907,8 @@
       "range90": "90 Tage",
       "listModels_one": "Modelle · {{n}} Tag",
       "listModels_other": "Modelle · {{n}} Tage",
+      "lensModels": "Modelle",
+      "lensEngines": "Engines",
       "listTasks": "Heute, dieser PC",
       "today": "Heute",
       "manageTitle": "Verwalten",

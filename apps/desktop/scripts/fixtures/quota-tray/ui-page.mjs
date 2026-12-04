@@ -10,6 +10,7 @@ export default {
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
     'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
+    'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -17,6 +18,7 @@ export default {
     if (ui.case === 'crowded') return checkCrowdedRow(page, ui);
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
+    if (ui.case === 'usage-lens') return checkUsageLens(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -235,6 +237,33 @@ function crowdedRowIssues(settled) {
     }
   }
   return settled ? issues.length === 0 : issues;
+}
+
+/**
+ * Owner request 2026-12-05: the usage chart leads with models; engines are the second tab and
+ * name each plugin engine (Antigravity, DSH) instead of one "plugin engine" bucket. The model
+ * list colors each model like the chart and names the engine that ran it.
+ */
+async function checkUsageLens(page, ui) {
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  const usage = page.locator('.usage-page');
+  const modelsTab = usage.getByRole('button', { name: await ui.t('menubar.ui.lensModels'), exact: true });
+  const enginesTab = usage.getByRole('button', { name: await ui.t('menubar.ui.lensEngines'), exact: true });
+  if (await modelsTab.getAttribute('aria-pressed') !== 'true') throw new Error('Usage chart did not open on models');
+  const split = usage.locator('.tile').first();
+  for (const name of ['Opus 5.5', 'GPT-6.2 Astra', await ui.t('menubar.ui.other')]) {
+    await split.locator('.setting').filter({ hasText: name }).first().waitFor();
+  }
+  await usage.locator('.setting').filter({ hasText: 'Gemini 4 Neon' }).filter({ hasText: 'Antigravity' }).first().waitFor();
+  await ui.capture('usage-models');
+  await enginesTab.click();
+  for (const name of ['Codex', 'Claude Code', 'Antigravity', 'DSH']) {
+    await split.locator('.setting').filter({ hasText: name }).first().waitFor();
+  }
+  if (await split.locator('.setting').filter({ hasText: await ui.t('menubar.harness.acp') }).count()) {
+    throw new Error('Engine tab fell back to the generic plugin engine');
+  }
+  await ui.capture('usage-engines');
 }
 
 async function checkCapacityPlans(page, ui) {

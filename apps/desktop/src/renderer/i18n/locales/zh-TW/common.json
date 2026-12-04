@@ -1876,6 +1876,8 @@
       "range30": "30 天",
       "range90": "90 天",
       "listModels_other": "近 {{n}} 天模型",
+      "lensModels": "模型",
+      "lensEngines": "引擎",
       "listTasks": "本機今天的任務",
       "today": "今天",
       "manageTitle": "管理",

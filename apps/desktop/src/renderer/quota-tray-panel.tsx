@@ -5,7 +5,7 @@ import wordmarkDark from '../../native/menubar/wordmark-dark.png';
 import type { MenubarView } from '../shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../shared/quotaPanelDesign';
 import type { QuotaTrayBridge } from '../shared/quotaTray';
-import { Chart, Logo, Manage, Detail, Usage, money, relative, tokens } from './quota-tray-pages';
+import { Chart, Logo, Manage, Detail, Usage, money, relative, tokens, usageBreakdown } from './quota-tray-pages';
 import { SourceValue, Tube } from './quota-tray-tube';
 import './styles/quota-tray.css';
 
@@ -105,7 +105,6 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     ...row, preview: row.status ? row.status + ' · ' + row.preview : row.preview,
     time: relative(view, row.lastActivityAtMs, now), pulse: row.phase === 'running',
   }));
-  const daily = view.usage.scopes[view.settings.scope].daily.slice(-30);
   const measured = view.sources.filter(source => source.fill !== null);
   const style = Object.fromEntries(Object.entries(design.colors).map(([name, pair]) => ['--' + name, `light-dark(${pair[0]}, ${pair[1]})`])) as CSSProperties;
   const tubeHeight = short ? design.metrics.tubeShort : design.metrics.tubeTall;
@@ -153,7 +152,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
       <button className="usage tile" onClick={() => go('usage')} aria-label={s.expandUsage} title={s.expandUsage}>
         <span><small>{s[view.settings.scope === 'all' ? 'monthScopeAll' : 'monthScopeLocal']}</small>
           {view.usage.scopes[view.settings.scope].monthSummary?.map(line => <strong key={line}>{line}</strong>)}</span>
-        <Chart daily={daily}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
+        <Chart breakdown={usageBreakdown(view, 'models', 30)}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
       </button>
     </>}
   </>;

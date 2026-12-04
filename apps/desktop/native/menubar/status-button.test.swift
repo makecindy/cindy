@@ -162,6 +162,23 @@ enum StatusButtonTests {
     check(harnessTokenTotals([old]).map { $0.key } == ["codex", "claude-code", "pi"], "legacy days omit auxiliary and ACP")
     print("PASS: usage harness shares, token formatting, and daily totals")
 
+    // Owner request 2026-12-05: the chart's model and engine tabs arrive per range as main sends
+    // them; a main process without them still yields the engine split from the harness slots.
+    // Entry: the scope JSON decoded as in production. Minimal failures: `breakdowns` rejected or
+    // dropped, a short day row read past its end, or the fallback losing the auxiliary slot.
+    let scopeJson = #"{"daily":[],"models":{},"note":"","breakdowns":{"models":{"30":{"slices":[{"id":"model:a","name":"A","color":"model1"},{"id":"other","name":"Other","color":"ink3"}],"tokens":[[3,1],[2]]}}}}"#
+    let scope = try JSONDecoder().decode(MBScopeData.self, from: scopeJson.data(using: .utf8)!)
+    let models = scope.breakdowns?["models"]?["30"]
+    check(models?.slices.map(\.name) == ["A", "Other"], "model tab slices decode in order")
+    check(models?.total(slice: 0) == 5 && models?.total(slice: 1) == 1, "slice totals tolerate short day rows")
+    let legacyScope = try JSONDecoder().decode(MBScopeData.self, from: #"{"daily":[],"models":{},"note":""}"#.data(using: .utf8)!)
+    check(legacyScope.breakdowns == nil, "older main sends no tabs")
+    let fallback = harnessBreakdown([daily], name: { "name:" + $0 })
+    check(fallback.slices.map(\.id) == ["codex", "claude-code", "pi", "acp", "auxiliary"], "fallback keeps every used harness slot")
+    check(fallback.slices.map(\.color) == ["codex", "claude", "pi", "acp", "ink3"], "fallback uses harness colors")
+    check(fallback.tokens == [[200, 100, 50, 40, 10]], "fallback rows follow slice order")
+    print("PASS: usage chart tabs and their fallback")
+
     // Pooled providers (docs/design-rules/macos-menu-bar-quota.md, "Pooled providers"): main
     // marks which accounts share a provider row; the helper decides which lines that makes.
     // Entry: the JSON main sends, decoded as in production, then `QuotaRow.build`. Nothing else
