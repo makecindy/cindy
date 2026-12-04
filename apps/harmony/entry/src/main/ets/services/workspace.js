@@ -4,6 +4,8 @@ import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protoc
 import { resolveHomeAvatarConnection } from './protocol.generated';
 import { HomeManagement, managementText } from './homeManagement';
 import { GuestTasks } from './guestTasks';
+import { SettingsService } from './settingsService';
+import { CompanionDetailsService } from './companionDetails';
 import { isMobilePlatform, serializeAtResource, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult, RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
@@ -31,12 +33,12 @@ import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
@@ -54,6 +56,8 @@ export class Workspace {
     this.openWork = new Set();
     this.management=new HomeManagement(this);
     this.guestTasks = new GuestTasks(this);
+    this.settings = new SettingsService(this);
+    this.companionDetails = new CompanionDetailsService(this);
     this.textStream = new TaskTextStream();
     this.planStream = new TaskPlanStream();
     this.promptMemory = new Map();
@@ -263,6 +267,20 @@ export class Workspace {
   async refreshHome() { await this.home?.sync(true); }
   voiceDictionary() { return this.home.voiceDictionary(); }
   homeProject(host, id) { return this.home.projectEditor(host, id); }
+  homeTaskLink(host, id) { return buildTaskDeepLink(id, host); }
+  async homeTaskActions(host, id) {
+    if (!this.session || !this.available(host)) throw new Error('请连接任务所在的电脑');
+    if (!this.home && this.state.device && this.state.device !== host && this.state.linked) this.client.closeLink(this.state.device, 'user');
+    const connecting = this.state.device !== host ? this.openDevice(host) : undefined;
+    const v = this.version;
+    if (connecting) await connecting;
+    this.guard(v);
+    if (host !== this.state.device || !this.state.linked) throw new Error('请连接任务所在的电脑');
+    const row = await this.invoke('local-db:sessions:get', [id], v);
+    this.guard(v);
+    if (row?.id !== id || row.status === 'deleted' || row.hiddenAt) throw new Error('任务已不可用');
+    return new TaskActions(this, { host, task: id, row });
+  }
   taskActions() { return new TaskActions(this); }
   addReference(task, id) {
     const url = this.messageLink(task,id);
@@ -877,7 +895,7 @@ export class Workspace {
     // presence transition received during this HTTP read is fresher than the snapshot.
     const online = device => presence.get(device.deviceId) ?? device.online;
     const listed = result.devices.filter(d => !d.isSelf && d.deviceId !== this.id && !isMobilePlatform(d.platform) && d.remoteControlEnabled && (online(d) || known.some(old => old.id === d.deviceId)))
-      .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, offline: !online(d) }));
+      .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, appVersion: d.appVersion || '', offline: !online(d) }));
     for (const d of known) {
       if (!listed.some(row => row.id === d.id)) {
         await this.forgetHost(d.id, true);
@@ -1009,7 +1027,7 @@ export class Workspace {
       },subscribePush:fn=>{this.callPush=fn;return ()=>{if(this.callPush===fn)this.callPush=undefined;};}
     });
     this.callController=controller;
-    const publish=()=>{if(controller===this.callController){const {phase,muted,error,transcript}=controller.getSnapshot();this.show({callPhase:phase,callMuted:muted,callError:error,callText:transcript});}};
+    const publish=()=>{if(controller===this.callController){const {phase,muted,error,transcript,callRecord,modelName,voice}=controller.getSnapshot();const turns=Array.isArray(callRecord?.turns)?callRecord.turns.map(t=>({id:String(t.id||''),role:t.role==='user'?'user':'assistant',text:String(t.text||''),at:Number(t.at)||0,failed:t.failed===true})):[];this.show({callPhase:phase,callMuted:muted,callError:error,callText:transcript,callTurns:turns,callModelName:modelName||'',callVoice:voice||''});}};
     this.callSubscription=controller.subscribe(publish);
     try {await controller.start();} catch(e){await this.endCompanionCall();throw e;}
   }
@@ -1017,7 +1035,7 @@ export class Workspace {
     const active=this.callController;
     if(!active)return;
     this.callSubscription?.();this.callSubscription=undefined;this.callController=undefined;
-    this.show({callPhase:'',callMuted:false,callText:'',callError:''});
+    this.show({callPhase:'',callMuted:false,callText:'',callError:'',callTurns:[],callModelName:'',callVoice:''});
     await active.end();
   }
   muteCompanionCall() {return this.callController?.toggleMute();}
@@ -1321,6 +1339,8 @@ export class Workspace {
   }
   groupChoices(member) { const c=this.companions; return c?.open ? c.actions.groupChoices(c.open,member) : []; }
   groupInvitation() { const c=this.companions; return c.actions.invitation(c.open); }
+  revokeGroupInvitation() { const c=this.companions; return c.actions.revokeInvitation(c.open); }
+  pickGroupAvatar() { const c=this.companions; return c.actions.pickGroupAvatar(c.open); }
   groupInvitees() { const c=this.companions; return c.actions.inviteCandidates(c.open); }
   manageGroup(action, member, value) { const c=this.companions; return c.actions.manage(c.open,action,member,value); }
   roomTopics() {
@@ -1386,7 +1406,7 @@ export class Workspace {
       if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
-      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: row.fastMode || false, permission: row.permissionMode || '' });
+      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, extraDirs: Array.isArray(row.extraDirs) ? row.extraDirs : [], taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: row.fastMode || false, permission: row.permissionMode || '' });
       this.show({collabActive:row.orcaRole === 'lead'});
       if (tools && !this.botSession) this.taskActions().goal('read','').catch(() => {});
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
@@ -1802,7 +1822,7 @@ export class Workspace {
   async changeHomeTask(host, id, action, title, confirmArchive) {
     const onTask = this.state.task && this.state.task === id && this.state.device === host && this.state.taskTools;
     if (!this.session || (this.state.task && !onTask) || !this.available(host)) throw new Error('请连接任务所在的电脑');
-    if (!['pin', 'unpin', 'archive', 'restore', 'rename'].includes(action)) throw new Error('不支持的任务操作');
+    if (!['pin', 'unpin', 'archive', 'restore', 'rename', 'snooze', 'unsnooze', 'delete'].includes(action)) throw new Error('不支持的任务操作');
     if (!this.home && this.state.device && this.state.device !== host && this.state.linked) this.client.closeLink(this.state.device, 'user');
     const connecting = this.state.device !== host ? this.openDevice(host) : undefined;
     const v = this.version;
@@ -1833,7 +1853,19 @@ export class Workspace {
         if (names.length && !await confirmArchive(names)) return;
       } finally { clearTimeout(timeout); }
     }
-    const patch = action === 'rename' ? { title: title.trim() } : mobileSessionBulkPatch(action);
+    if (action === 'delete') {
+      if (current.orcaRole === 'worker') throw new Error('无法删除该任务');
+      const target = current.sideChatPromoted ? 'task' : current.source === 'side-chat' ? 'side-chat' : undefined;
+      await patchSessionWithDeleteTarget({ status: 'deleted' }, target, p => this.invoke('local-db:sessions:patch-meta', [id, p], v));
+      this.guard(v);
+      await this.applyHomeMetadata(host, { ...current, status: 'deleted' });
+      if (onTask) await this.back();
+      return;
+    }
+    const patch = action === 'rename' ? { title: title.trim() }
+      : action === 'snooze' ? { snoozedUntil: title || null }
+      : action === 'unsnooze' ? { snoozedUntil: null }
+      : mobileSessionBulkPatch(action);
     const updated = await this.invoke('local-db:sessions:patch-meta', [id, patch], v);
     const matches = row => row?.id === id && Object.entries(patch).every(([key, value]) => (row[key] ?? null) === value);
     const confirmed = matches(updated) ? updated : await this.invoke('local-db:sessions:get', [id], v);
@@ -1842,10 +1874,19 @@ export class Workspace {
     await this.applyHomeMetadata(host, { ...current, ...confirmed });
   }
   async applyHomeMetadata(host, row) {
-    const metadata = { title: row.title, status: row.status || '', pinnedAt: row.pinnedAt || '' };
+    if (row.status === 'deleted') {
+      this.home?.metadata(host, row.id, row);
+      const tasks = this.state.tasks.filter(item => item.id !== row.id);
+      this.show({ tasks, homeIndex: (this.state.homeIndex || []).filter(item => !(item.host === host && item.id === row.id)) });
+      await this.cache.write(this.key('tasks', host, ''), tasks);
+      return;
+    }
+    const mapped = homeTask(row);
+    const metadata = { title: mapped.title, status: mapped.status || '', pinnedAt: mapped.pinnedAt || '',
+      project: mapped.project, snoozedUntil: mapped.snoozedUntil, snoozedAt: mapped.snoozedAt };
     this.home?.metadata(host, row.id, row);
     const tasks = this.state.tasks.map(item => item.id === row.id ? { ...item, ...metadata } : item);
-    if (!tasks.some(item => item.id === row.id)) tasks.push(homeTask(row));
+    if (!tasks.some(item => item.id === row.id)) tasks.push(mapped);
     this.show({ tasks, homeIndex: [...(this.state.homeIndex || []).filter(item => item.host !== host),
       ...tasks.map(item => ({ ...item, host }))] });
     await this.cache.write(this.key('tasks', host, ''), tasks);

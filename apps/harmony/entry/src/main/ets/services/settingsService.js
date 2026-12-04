@@ -1,0 +1,264 @@
+import { accountUrl, request } from './platform';
+import { openControllerLink } from './controllerLink';
+import { feedbackError } from './interfaceFeedback';
+
+const VOICE_DICT_MUTATE = 'device-link:voice:dictionary:mutate';
+const PROVIDER_GROUP_REMOTE = 'provider-group:remote';
+
+function cleanAliases(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const t = String(item || '').trim();
+    if (!t || seen.has(t.toLowerCase())) continue;
+    seen.add(t.toLowerCase());
+    out.push(t);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+export class SettingsService {
+  constructor(app) {
+    this.app = app;
+  }
+
+  async invokePeer(hostId, channel, args) {
+    const app = this.app;
+    if (!app.session || !app.client || !hostId || !app.available(hostId)) {
+      throw feedbackError('action_unavailable');
+    }
+    const owner = app.session.id;
+    const epoch = app.authEpoch;
+    const client = app.client;
+    const guard = () => {
+      if (app.session?.id !== owner || app.authEpoch !== epoch || app.client !== client) {
+        throw feedbackError('action_unavailable');
+      }
+    };
+    if (!client.isLinkReady?.(hostId)) await openControllerLink(client, hostId);
+    guard();
+    const reply = await client.invoke(hostId, { channel, args }, undefined, { beforeDispatch: guard });
+    guard();
+    if (!reply?.ok) {
+      const err = new Error(reply?.error?.message || '请求失败');
+      err.code = reply?.error?.code || 'IPC_ERROR';
+      throw err;
+    }
+    return reply.result;
+  }
+
+  onlineHosts() {
+    const app = this.app;
+    return (app.state.devices || []).filter(d => d && !d.offline).map(d => ({
+      id: d.id,
+      name: d.title || d.id,
+      version: d.appVersion || d.version || '',
+      platform: d.platform || '',
+    }));
+  }
+
+  pairedDesktopVersions() {
+    return (this.app.state.devices || []).map(d => ({
+      id: d.id,
+      name: d.title || d.id,
+      version: d.appVersion || d.version || '',
+      platform: d.platform || '',
+      offline: !!d.offline,
+    }));
+  }
+
+  async mutateVoiceDictionary(hostId, input) {
+    const action = input?.action;
+    if (!['add', 'edit', 'delete'].includes(action)) throw feedbackError('action_unavailable');
+    const target = hostId || this.onlineHosts()[0]?.id;
+    if (!target) throw feedbackError('action_unavailable');
+    const payload = { action };
+    if (action === 'add' || action === 'edit') {
+      const text = String(input.text || '').trim();
+      if (!text) throw new Error('词条不能为空');
+      payload.text = text;
+      payload.aliases = cleanAliases(input.aliases);
+    }
+    if (action === 'edit' || action === 'delete') {
+      const originalText = String(input.originalText || input.text || '').trim();
+      if (!originalText) throw new Error('词条不能为空');
+      payload.originalText = originalText;
+      if (action === 'delete') payload.text = originalText;
+    }
+    const res = await this.invokePeer(target, VOICE_DICT_MUTATE, [payload]);
+    if (res && res.ok === false) throw new Error(res.error || '保存词条失败');
+    return this.app.voiceDictionary();
+  }
+
+  async accountDeletionAvailability() {
+    const token = await this.app.token();
+    const raw = await request(accountUrl + '/api/auth/account/deletion', undefined, token, 'GET');
+    return {
+      available: raw?.available === true,
+      reason: String(raw?.reason || raw?.code || ''),
+      maskedTarget: String(raw?.verification?.maskedTarget || raw?.maskedTarget || ''),
+      manualRevocationRequired: !!raw?.manualAppleRevocationRequired,
+    };
+  }
+
+  async requestAccountDeletionChallenge() {
+    const token = await this.app.token();
+    const raw = await request(
+      accountUrl + '/api/auth/account/deletion/challenge',
+      { locale: this.app.locale || 'zh-CN' },
+      token,
+      'POST',
+    );
+    if (!raw?.challengeId || !raw?.receiptToken) throw new Error('验证码发送失败');
+    return {
+      challengeId: String(raw.challengeId),
+      receiptToken: String(raw.receiptToken),
+      maskedTarget: String(raw.maskedTarget || ''),
+      resendAfterSeconds: Number(raw.resendAfterSeconds || 60),
+    };
+  }
+
+  async confirmAccountDeletion(challengeId, receiptToken, code) {
+    const cleanCode = String(code || '').trim();
+    if (!challengeId || !receiptToken || cleanCode.length < 4) throw new Error('请输入有效验证码');
+    const token = await this.app.token();
+    const raw = await request(
+      accountUrl + '/api/auth/account/deletion/confirm',
+      { challengeId, receiptToken, code: cleanCode, acknowledged: true },
+      token,
+      'POST',
+    );
+    await this.app.logout();
+    return { status: String(raw?.status || 'deleted') };
+  }
+
+  async previewGiftCard(code) {
+    const trimmed = String(code || '').trim();
+    if (!trimmed) throw new Error('请输入兑换码');
+    const token = await this.app.token();
+    const raw = await request(accountUrl + '/api/gift-cards/preview', { code: trimmed }, token, 'POST');
+    return {
+      code: trimmed,
+      title: String(raw?.title || raw?.name || raw?.card?.title || 'Cindy 礼品卡'),
+      amountLabel: String(raw?.amountLabel || raw?.creditLabel || raw?.card?.amountLabel || raw?.amount || ''),
+      status: String(raw?.status || raw?.card?.status || 'ready'),
+      note: String(raw?.description || raw?.note || ''),
+    };
+  }
+
+  async redeemGiftCard(code) {
+    const trimmed = String(code || '').trim();
+    if (!trimmed) throw new Error('请输入兑换码');
+    const token = await this.app.token();
+    const raw = await request(accountUrl + '/api/gift-cards/redeem', { code: trimmed }, token, 'POST');
+    return {
+      ok: true,
+      amountLabel: String(raw?.credit?.amountLabel || raw?.amountLabel || raw?.amount || ''),
+      message: String(raw?.message || ''),
+    };
+  }
+
+  async listProviderShares() {
+    const hosts = this.onlineHosts();
+    const groups = [];
+    for (const host of hosts) {
+      try {
+        const reply = await this.invokePeer(host.id, PROVIDER_GROUP_REMOTE, [
+          { action: 'manage-share', command: { action: 'owned', range: '7d', includeUsage: false } },
+        ]);
+        const owned = reply?.result || reply;
+        const rawShares = Array.isArray(owned?.shares) ? owned.shares : [];
+        const shares = rawShares.map(s => ({
+          deviceId: host.id,
+          deviceName: host.name,
+          shareId: String(s.shareId || s.id || ''),
+          providerId: String(s.providerId || ''),
+          providerName: String(s.providerName || s.providerLabel || s.providerId || ''),
+          status: String(s.status || 'active'),
+          members: Array.isArray(s.members)
+            ? s.members.map(m => ({
+                id: String(m.memberId || m.id || ''),
+                name: String(m.displayName || m.name || m.memberId || ''),
+                status: String(m.status || 'active'),
+                runningTasks: Number(m.runningTasks || 0),
+              }))
+            : [],
+          requests: Array.isArray(s.requests)
+            ? s.requests.map(r => ({
+                id: String(r.requestId || r.id || ''),
+                name: String(r.displayName || r.name || ''),
+                pairingCode: String(r.pairingCode || ''),
+              }))
+            : [],
+        })).filter(s => !!s.shareId);
+        groups.push({ deviceId: host.id, deviceName: host.name, shares, unsupported: false });
+      } catch (err) {
+        const unsupported = ['CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'].includes(err?.code);
+        groups.push({ deviceId: host.id, deviceName: host.name, shares: [], unsupported });
+      }
+    }
+    return groups;
+  }
+
+  async listShareableProviders(deviceId) {
+    const raw = await this.invokePeer(deviceId, 'maker:provider:list', []);
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.providers) ? raw.providers : []);
+    return list
+      .filter(p => p && typeof p.id === 'string' && p.id)
+      .map(p => ({
+        id: String(p.id),
+        name: String(p.name || p.label || p.id),
+        kind: String(p.kind || p.type || ''),
+        enabled: p.enabled !== false,
+      }));
+  }
+
+  async createProviderShareLink(deviceId, providerId) {
+    const reply = await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
+      { action: 'manage-share', command: { action: 'create-link', providerId } },
+    ]);
+    const res = reply?.result || reply;
+    if (!res?.link) throw new Error('未能生成分享链接');
+    return { link: String(res.link), linkId: String(res.linkId || ''), expiresAt: String(res.expiresAt || '') };
+  }
+
+  async decideProviderShareRequest(deviceId, requestId, decision) {
+    await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
+      { action: 'manage-share', command: { action: decision === 'approve' ? 'approve' : 'reject', requestId } },
+    ]);
+  }
+
+  async updateProviderShareMember(deviceId, shareId, memberId, action) {
+    if (!['pause-member', 'resume-member', 'remove-member'].includes(action)) throw feedbackError('action_unavailable');
+    await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
+      { action: 'manage-share', command: { action, shareId, memberId } },
+    ]);
+  }
+
+  async closeProviderShare(deviceId, shareId) {
+    await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
+      { action: 'manage-share', command: { action: 'close-share', shareId } },
+    ]);
+  }
+
+  diagnosticSummary() {
+    const app = this.app;
+    return [
+      { label: 'Account ID', value: app.session?.id || '—' },
+      { label: 'Relay', value: app.state.relay || 'offline' },
+      { label: 'Device Name', value: app.state.selfName || 'Cindy HarmonyOS' },
+      { label: 'Online Computers', value: String(this.onlineHosts().length) },
+      { label: 'Locale', value: app.locale || 'zh-CN' },
+      { label: 'Account API', value: accountUrl },
+    ];
+  }
+
+  async clearLocalCache() {
+    const owner = this.app.session?.id;
+    if (owner && this.app.cache?.forget) {
+      await this.app.cache.forget(owner);
+    }
+  }
+}

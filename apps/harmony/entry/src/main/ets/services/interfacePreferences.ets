@@ -69,12 +69,27 @@ export function followSystemLanguage(context: common.UIAbilityContext): void {
   if (AppStorage.get<InterfaceLanguage>('interfaceLanguage') === 'system') updateLocale(context, 'system');
 }
 
+export type WallpaperChoice = 'none' | 'paper' | 'mist' | 'aurora' | 'dusk';
+export const wallpaperChoices: WallpaperChoice[] = ['none', 'paper', 'mist', 'aurora', 'dusk'];
+export type WallpaperMotion = 'subtle' | 'still';
+export type ClassicalStyle = 'traditional' | 'simplified';
+export type VoiceLanguage = 'auto' | 'zh' | 'en' | 'ja' | 'ko';
+export const voiceLanguages: VoiceLanguage[] = ['auto', 'zh', 'en', 'ja', 'ko'];
+
 export function restoreInterface(context: common.UIAbilityContext): void {
   let uiSize: TextSizeChoice = 'system';
   let messageSize: TextSizeChoice = 'interface';
   let bubble: preferences.ValueType = 'default';
   let mode: preferences.ValueType = 'system';
   let language: preferences.ValueType = 'system';
+  let colorBlind: preferences.ValueType = 'false';
+  let wallpaper: preferences.ValueType = 'none';
+  let motion: preferences.ValueType = 'subtle';
+  let classical: preferences.ValueType = 'traditional';
+  let voiceAuto: preferences.ValueType = 'false';
+  let voiceLang: preferences.ValueType = 'auto';
+  let speakerFilter: preferences.ValueType = 'false';
+  let diagnostics: preferences.ValueType = 'false';
   try {
     const prefs = store(context);
     uiSize = readTextSize('interfaceTextSize', prefs.getSync('interfaceTextSize', 'system'));
@@ -82,12 +97,32 @@ export function restoreInterface(context: common.UIAbilityContext): void {
     bubble = prefs.getSync('userBubble', 'default');
     mode = prefs.getSync('displayMode', 'system');
     language = prefs.getSync('language', 'system');
+    colorBlind = prefs.getSync('colorBlindFriendly', 'false');
+    wallpaper = prefs.getSync('appWallpaper', 'none');
+    motion = prefs.getSync('wallpaperMotion', 'subtle');
+    classical = prefs.getSync('classicalStyle', 'traditional');
+    voiceAuto = prefs.getSync('voiceAutoSend', 'false');
+    voiceLang = prefs.getSync('voiceLanguage', 'auto');
+    speakerFilter = prefs.getSync('speakerFilterEnabled', 'false');
+    diagnostics = prefs.getSync('diagnosticsEnabled', 'false');
   } catch { /* Start with system settings if local preferences are unavailable. */ }
   applyTextSizes(uiSize, messageSize);
   const selectedMode: DisplayMode = mode === 'light' || mode === 'dark' ? mode : 'system';
   const selectedLanguage: InterfaceLanguage = interfaceLanguages.find((choice: InterfaceLanguage) => choice === language) || 'system';
+  const selectedWallpaper: WallpaperChoice = wallpaperChoices.find((c: WallpaperChoice) => c === wallpaper) || 'none';
+  const selectedMotion: WallpaperMotion = motion === 'still' ? 'still' : 'subtle';
+  const selectedClassical: ClassicalStyle = classical === 'simplified' ? 'simplified' : 'traditional';
+  const selectedVoiceLang: VoiceLanguage = voiceLanguages.find((c: VoiceLanguage) => c === voiceLang) || 'auto';
   AppStorage.setOrCreate('displayMode', selectedMode);
   AppStorage.setOrCreate('interfaceLanguage', selectedLanguage);
+  AppStorage.setOrCreate('colorBlindFriendly', colorBlind === 'true');
+  AppStorage.setOrCreate('appWallpaper', selectedWallpaper);
+  AppStorage.setOrCreate('wallpaperMotion', selectedMotion);
+  AppStorage.setOrCreate('classicalStyle', selectedClassical);
+  AppStorage.setOrCreate('voiceAutoSend', voiceAuto === 'true');
+  AppStorage.setOrCreate('voiceLanguage', selectedVoiceLang);
+  AppStorage.setOrCreate('speakerFilterEnabled', speakerFilter === 'true');
+  AppStorage.setOrCreate('diagnosticsEnabled', diagnostics === 'true');
   context.getApplicationContext().setColorMode(colorMode(selectedMode));
   updateLocale(context, selectedLanguage);
   AppStorage.setOrCreate('userBubble', parseUserBubblePreference(bubble));
@@ -147,5 +182,19 @@ export async function changeTextSize(context: common.UIAbilityContext, key: Text
   const message = AppStorage.get<TextSizeChoice>('messageTextSize') || 'interface';
   await save(context, key, key === 'interfaceTextSize' ? ui : message, next, () => {
     applyTextSizes(key === 'interfaceTextSize' ? next : ui, key === 'messageTextSize' ? next : message);
+  });
+}
+
+export async function changeBooleanPreference(context: common.UIAbilityContext, key: string, next: boolean): Promise<void> {
+  const prev = AppStorage.get<boolean>(key) === true ? 'true' : 'false';
+  await save(context, key, prev, next ? 'true' : 'false', () => {
+    AppStorage.setOrCreate(key, next);
+  });
+}
+
+export async function changeStringPreference(context: common.UIAbilityContext, key: string, fallback: string, next: string): Promise<void> {
+  const prev = AppStorage.get<string>(key) || fallback;
+  await save(context, key, prev, next, () => {
+    AppStorage.setOrCreate(key, next);
   });
 }

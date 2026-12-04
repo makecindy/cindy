@@ -33,7 +33,10 @@ import { SettingsPage } from './SettingsPage';
 import { groupHomeRows, buddySidebarTime, HomeDisplay, readHomeDisplay, matchesHomeDisplay, compareHomePriority, orderHomeGroups, inboxGroups, HomeGroup, matchingCompanions } from '../services/homeList';
 import { messageFileTarget } from '../services/taskModel';
 import { TaskActionPanel } from './TaskActionPanel';
-import { ProjectEditor, TaskActions, SessionUsage, TaskOption, ModeChoices } from '../services/taskActions';
+import { TaskSnoozeSheet, PiSessionTreePanel, TaskInfoPanel, RewindPreviewPanel } from './TaskMenuSubsheets';
+import { TaskPluginsSheet } from './PluginSubsheets';
+import { CompanionProfileSheet, CompanionImportSheet, VoiceCallSettingsSheet, VoiceCallTranscriptSheet } from './CompanionSubsheets';
+import { ProjectEditor, TaskActions, SessionUsage, TaskOption, ModeChoices, RewindImpact } from '../services/taskActions';
 import { TaskUsageCard } from './TaskUsageCard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { TaskFileEntry, WorktreeChoice } from '../services/workspace';
@@ -99,6 +102,8 @@ struct Index {
   private renameEdits: number = 0;
   @State private suggesting: boolean = false;
   @State private menuUsage?: SessionUsage = undefined;
+  @State private rewindImpact?: RewindImpact = undefined;
+  @State private rewindRowId: string = '';
   private linkedFile?: TaskFileEntry;
   @State renaming: string = '';
   @State actionRow?: Item = undefined;
@@ -134,6 +139,8 @@ struct Index {
   @State consent: boolean = false;
   @State @Watch('scheduleRoutes') panel: string = '';
   private managementDesktopId: string = '';
+  private importHost: string = '';
+  private voiceSettingsReturn: string = '';
   @State @Watch('drawerChanged') drawerOpen: boolean = false;
   @State private logoutBusy: boolean = false;
   private drawerIntent: string = '';
@@ -1014,13 +1021,24 @@ struct Index {
       this.confirmAction($r('app.string.session_delete_message'),$r('app.string.session_delete_confirm'),() => session.removeMessage(row.id));
     } else if (action === 'rewind') {
       const impact = await session.previewRewind(row.id);
-      const rm = this.getUIContext().getHostContext()!.resourceManager;
-      const message = [rm.getStringSync($r('app.string.session_rewind_confirm').id),
-        impact.conversationOnly ? rm.getStringSync($r('app.string.rewind_chat_only').id) :
-          rm.getStringSync($r('app.string.rewind_summary').id, String(impact.files.length), String(impact.insertions), String(impact.deletions)) +
-          '\n' + impact.files.join('\n')].filter((s: string) => !!s).join('\n\n');
-      this.confirmAction($r('app.string.session_rewind'),message,() => session.rewindTo(row.id));
+      this.sessionPanel = session;
+      this.rewindImpact = impact;
+      this.rewindRowId = row.id;
+      this.openChild('x-rewind');
     }
+  }
+  private isRowSnoozed(item?: Item): boolean {
+    if (!item?.snoozedUntil) return false;
+    const ms = Date.parse(item.snoozedUntil);
+    return Number.isFinite(ms) && ms > Date.now();
+  }
+  private compactCurrentTask(): void {
+    const session = this.workspace.taskActions();
+    this.confirmAction($r('app.string.session_compact'), $r('app.string.session_compact_confirm'), async () => {
+      await session.compact();
+      this.panel = '';
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.session_compact_done') });
+    });
   }
   private currentTaskItem(): Item | undefined {
     return this.view.tasks.find((r: Item) => r.id === this.view.task);
@@ -1679,8 +1697,16 @@ struct Index {
 
   private closePanel(): void {
     if (this.panel === 'manage-desktop') { this.managementDesktopId = ''; this.panel = 'manage-devices'; return; }
+    if (this.panel === 'voice-call-settings') {
+      const target = this.voiceSettingsReturn;
+      this.voiceSettingsReturn = '';
+      this.panel = target;
+      return;
+    }
+    if (this.panel === 'companion-import') { this.importHost = ''; this.panel = 'home-add-buddy'; return; }
     if(this.panel==='buddy-call')this.workspace.endCompanionCall().catch(()=>{});
     if (this.panel === 'rename') { this.renameGeneration++; this.suggesting = false; }
+    if (this.panel === 'x-rewind') { this.rewindImpact = undefined; this.rewindRowId = ''; }
     if (this.panel === this.childPanel && this.childPanel) {
       const previous = this.parentPanel;
       this.childPanel = ''; this.parentPanel = '';
@@ -1688,7 +1714,7 @@ struct Index {
       else this.panel = previous;
       return;
     }
-    if (this.panel === 'rename' || this.panel === 'row-actions') this.actionRow = undefined;
+    if (this.panel === 'rename' || this.panel === 'row-actions' || this.panel === 'row-snooze') this.actionRow = undefined;
     if (this.panel === 'new-host' && !this.view.device) { this.creating = false; this.workspace.cancelNew(); }
     if (this.panel === 'browse' || this.panel === 'path') this.panel = 'projects';
     else if (['home-engines','home-days','home-projects'].includes(this.panel)) this.panel = 'home-filters';
@@ -1863,6 +1889,15 @@ struct Index {
       case 'x-prs': return $r('app.string.pr_manage');
       case 'x-queue': return $r('app.string.queue_title');
       case 'x-usage': return $r('app.string.session_usage');
+      case 'x-info': return $r('app.string.session_info');
+      case 'x-snooze': case 'row-snooze': return $r('app.string.snooze_task');
+      case 'x-tree': return $r('app.string.session_branches');
+      case 'x-rewind': return $r('app.string.session_rewind');
+      case 'x-plugins': return $r('app.string.manage_plugins');
+      case 'companion-profile': return $r('app.string.companion_profile_title');
+      case 'companion-import': return $r('app.string.companion_import_title');
+      case 'voice-call-settings': return $r('app.string.voice_call_settings_title');
+      case 'buddy-call': return this.view.taskCompanion?.title || $r('app.string.buddy_call_start');
       case 'x-rate': return $r('app.string.session_rate');
       case 'x-goal': return $r('app.string.session_goal');
       case 'x-collab': return $r('app.string.session_collab');
@@ -1963,6 +1998,11 @@ struct Index {
         .id('group-profile-title-button').width('100%').height('100%').padding(0).backgroundColor(Color.Transparent)
         .accessibilityText(this.titleCompanion(true)?.title || '').accessibilityDescription($r('app.string.group_profile'))
         .onClick(() => { this.groupProfileKey = this.view.cloudCompanion?.key || ''; })
+    } else if (this.view.cloudCompanion) {
+      Button({ type: ButtonType.Normal }) { this.conversationTitle(true) }
+        .id('companion-profile-title-button').width('100%').height('100%').padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText(this.titleCompanion(true)?.title || '').accessibilityDescription($r('app.string.companion_profile_title'))
+        .onClick(() => { this.panel = 'companion-profile'; })
     } else {
       this.conversationTitle(true)
     }
@@ -1974,6 +2014,11 @@ struct Index {
       Row() {
         IconAction({ icon: $r('sys.symbol.gearshape'), controlId: 'group-settings', label: $r('app.string.group_settings'),
           onTap: () => { this.groupProfileKey = this.view.cloudCompanion?.key || ''; } })
+      }.height('100%').padding({ right: 12 })
+    } else if (this.view.cloudCompanion) {
+      Row() {
+        IconAction({ icon: $r('sys.symbol.gearshape'), controlId: 'companion-settings', label: $r('app.string.companion_profile_title'),
+          onTap: () => { this.panel = 'companion-profile'; } })
       }.height('100%').padding({ right: 12 })
     }
   }
@@ -1990,6 +2035,8 @@ struct Index {
       if(this.view.taskCompanion && this.view.linked) {
         IconAction({icon:$r('sys.symbol.phone'),label:$r('app.string.buddy_call_start'),controlId:'buddy-call',
           onTap:()=>{this.panel='buddy-call';this.run(()=>this.workspace.beginCompanionCall());}})
+        IconAction({icon:$r('sys.symbol.person'),label:$r('app.string.companion_profile_title'),controlId:'buddy-profile',
+          onTap:()=>{this.panel='companion-profile';}})
       }
       if (this.view.taskTools && !this.view.taskCompanion) {
         IconAction({ image: $r('app.media.task_monitor'), label: $r('app.string.task_desktop'), controlId: 'task-desktop',
@@ -2155,20 +2202,61 @@ struct Index {
       this.optionLink('filters')
       OptionRow({ label: $r('app.string.companions'), value: '', action: () => { this.panel = 'companion-display'; }, control: 'display-companions' })
       OptionRow({ label: $r('app.string.refresh'), value: '', action: () => { this.panel = ''; this.run(() => this.workspace.reconnect()); }, control: 'refresh-home' })
-    } else if (this.panel === 'buddy-call') {
-      Text(this.view.taskCompanion?.title || '').fontSize(20*this.uiScale).fontColor($r('app.color.ink'))
-      if(this.view.callPhase && this.view.callPhase!=='idle') {
-        Text(this.buddyCallStatusLabel(this.view.callPhase)).fontColor($r('app.color.muted'))
-      }
-      if(this.view.callText){Text(this.view.callText).fontColor($r('app.color.ink'))}
-      if(this.view.callPhase && !['error','idle','connecting','microphone'].includes(this.view.callPhase)){
-        PillAction({label:this.view.callMuted?$r('app.string.buddy_call_unmute'):$r('app.string.buddy_call_mute'),
-          onTap:()=>this.run(()=>this.workspace.muteCompanionCall())})
-      }
-      PillAction({label:$r('app.string.buddy_call_end'),onTap:()=>this.closePanel()})
+    } else if (this.panel === 'buddy-call' && this.view.taskCompanion) {
+      VoiceCallTranscriptSheet({
+        workspace: this.workspace,
+        buddy: this.view.taskCompanion,
+        statusText: this.view.callPhase && this.view.callPhase !== 'idle' ? this.buddyCallStatusLabel(this.view.callPhase) : '',
+        callPhase: this.view.callPhase || '',
+        callMuted: !!this.view.callMuted,
+        callText: this.view.callText || '',
+        callTurns: this.view.callTurns || [],
+        modelName: this.view.callModelName || '',
+        voiceName: this.view.callVoice || '',
+        onToggleMute: () => this.run(() => this.workspace.muteCompanionCall()),
+        onOpenSettings: () => { this.voiceSettingsReturn = 'buddy-call'; this.panel = 'voice-call-settings'; },
+        onEndCall: () => this.closePanel(),
+      })
+    } else if (this.panel === 'companion-profile' && (this.view.taskCompanion || (this.view.cloudCompanion && !this.view.cloudCompanion.group))) {
+      CompanionProfileSheet({
+        workspace: this.workspace,
+        buddy: (this.view.taskCompanion || this.view.cloudCompanion)!,
+        hostName: this.hostName((this.view.taskCompanion || this.view.cloudCompanion)!.host),
+        isCloud: !!this.view.cloudCompanion && !this.view.cloudCompanion.group,
+        onOpenVoiceSettings: () => { this.voiceSettingsReturn = 'companion-profile'; this.panel = 'voice-call-settings'; },
+        onDeleted: () => {
+          this.panel = '';
+          this.run(async () => {
+            if (this.view.cloudCompanion) this.workspace.closeCloudCompanion();
+            else await this.workspace.back();
+            await this.workspace.refreshCompanions();
+          });
+        },
+      })
+    } else if (this.panel === 'companion-import') {
+      CompanionImportSheet({
+        workspace: this.workspace,
+        initialHost: this.importHost,
+        hosts: (this.view.creationHosts || []).filter((h: CreationHost) => h.bot && (!this.scope || this.scope === h.id)),
+        devices: this.view.devices,
+        onImported: (key: string) => {
+          this.importHost = '';
+          this.panel = '';
+          if (key) this.run(async () => { await this.workspace.refreshCompanions(); await this.workspace.openCompanion(key); });
+        },
+      })
+    } else if (this.panel === 'voice-call-settings' && (this.view.taskCompanion || (this.view.cloudCompanion && !this.view.cloudCompanion.group))) {
+      VoiceCallSettingsSheet({
+        workspace: this.workspace,
+        hostId: (this.view.taskCompanion || this.view.cloudCompanion)!.host,
+        botId: (this.view.taskCompanion || this.view.cloudCompanion)!.id,
+        botName: (this.view.taskCompanion || this.view.cloudCompanion)!.title,
+      })
     } else if (this.panel === 'home-add-buddy') {
       BuddyCreate({workspace:this.workspace,hosts:(this.view.creationHosts || []).filter((h:CreationHost)=>!this.scope || this.scope===h.id),
-        devices:this.view.devices,buddies:this.view.companions || [],close:(key:string)=>{
+        devices:this.view.devices,buddies:this.view.companions || [],
+        openImport:(hostId:string)=>{ this.importHost = hostId; this.panel = 'companion-import'; },
+        close:(key:string)=>{
           if (this.panel !== 'home-add-buddy') return;
           this.panel=''; if (key) this.run(()=>this.workspace.openCompanion(key));
         }})
@@ -2230,18 +2318,94 @@ struct Index {
       }
       ChoiceRow({ label: $r('app.string.project'), multi: true, selected: this.groupProjects, action: () => { this.groupProjects = !this.groupProjects; this.panel = ''; }, control: 'group-project' })
       ChoiceRow({ label: $r('app.string.ungrouped'), multi: true, selected: !this.groupProjects && !(this.groupDevices && this.view.devices.length > 1), action: () => { this.groupProjects = false; this.groupDevices = false; this.panel = ''; }, control: 'group-flat' })
+    } else if (this.panel === 'x-info') {
+      TaskInfoPanel({
+        session: this.sessionPanel,
+        computer: this.hostName(this.view.device),
+        workspaceLabel: this.view.tasks.find((r: Item) => r.id === this.view.task)?.project || $r('app.string.dialogue'),
+        workspacePath: this.view.taskDirectory || '',
+        engine: this.view.agent || '',
+        model: this.view.modelInfo?.title || this.view.model || '',
+        permission: this.view.permission ? permissionLabel(this.view.permission) : '',
+        canOpenFiles: !!this.view.taskDirectory && this.view.linked,
+        extraDirs: this.view.extraDirs || [],
+        canEditExtraDirs: this.sessionPanel ? this.sessionPanel.canEditExtraDirs() : false,
+        openFiles: () => { this.linkedFile = undefined; this.openChild('task-files'); }
+      })
+    } else if (this.panel === 'x-snooze') {
+      TaskSnoozeSheet({
+        locale: this.interfaceLocale,
+        snoozed: this.isRowSnoozed(this.currentTaskItem()),
+        busy: this.busy,
+        choose: (until: string | null) => this.run(async () => {
+          const item = this.currentTaskItem();
+          if (!item) return;
+          const scoped: Item = { id: item.id, title: item.title, host: this.view.device };
+          await this.updateHomeTask(scoped, until ? 'snooze' : 'unsnooze', until || '');
+          this.panel = '';
+        })
+      })
+    } else if (this.panel === 'row-snooze' && this.actionRow) {
+      TaskSnoozeSheet({
+        locale: this.interfaceLocale,
+        snoozed: this.isRowSnoozed(this.actionRow),
+        busy: this.busy,
+        choose: (until: string | null) => this.run(async () => {
+          const row = this.actionRow;
+          if (!row) return;
+          await this.updateHomeTask(row, until ? 'snooze' : 'unsnooze', until || '');
+          this.actionRow = undefined;
+          this.panel = '';
+        })
+      })
+    } else if (this.panel === 'x-tree') {
+      PiSessionTreePanel({
+        session: this.sessionPanel,
+        disabled: this.busy || !!this.view.running,
+        onNavigated: () => { this.panel = ''; }
+      })
+    } else if (this.panel === 'x-rewind' && this.rewindImpact) {
+      RewindPreviewPanel({
+        impact: this.rewindImpact,
+        busy: this.busy,
+        cancel: () => this.closePanel(),
+        confirm: () => this.run(async () => {
+          const id = this.rewindRowId;
+          const session = this.sessionPanel || this.workspace.taskActions();
+          if (id) await session.rewindTo(id);
+          this.rewindImpact = undefined;
+          this.rewindRowId = '';
+          this.panel = '';
+        })
+      })
+    } else if (this.panel === 'x-plugins') {
+      TaskPluginsSheet({
+        session: this.sessionPanel,
+        openPluginManager: () => { this.panel = 'manage-plugins'; }
+      })
     } else if (this.panel.startsWith('x-')) {
       TaskActionPanel({kind:this.panel,projectEditor:this.homeProjectEditor,queued:this.view.queue || [],running:!!this.view.running,directory:this.view.taskDirectory || '',openFiles:() => { this.linkedFile = undefined; this.openChild('task-files'); },session:this.sessionPanel,openUrl:(url: string) => this.openPolicy(url),metrics:this.view.metrics,parentTask:this.view.sideParent || '',
         draft:this.view.draft,close:() => { this.panel = ''; }})
     } else if (this.panel === 'detail') {
       Scroll() {
         Column() {
+          if (this.view.taskCompanion && this.view.linked) {
+            OptionRow({ label: $r('app.string.companion_profile_title'), value: '', leadingIcon: $r('sys.symbol.person'), control: 'task-companion-profile', action: () => { this.panel = 'companion-profile'; } })
+            OptionRow({ label: $r('app.string.voice_call_settings_title'), value: '', leadingIcon: $r('sys.symbol.phone'), control: 'task-voice-settings', action: () => { this.voiceSettingsReturn = 'detail'; this.panel = 'voice-call-settings'; } })
+          }
           if (this.view.taskTools && this.view.linked && !this.view.taskCompanion) {
             TaskUsageCard({ title: this.view.modelInfo?.title || this.view.model || '', brand: this.view.modelInfo?.brand,
-              usage: this.menuUsage, onOpen: () => this.openAction('usage') })
+              usage: this.menuUsage, onOpen: () => this.openAction('info') })
+            OptionRow({ label: $r('app.string.session_info'), value: '', leadingIcon: $r('sys.symbol.info_circle'), control: 'task-info', action: () => this.openAction('info') })
             OptionRow({ label: $r('app.string.task_desktop'), value: '', leadingIcon: $r('sys.symbol.desktop'), control: 'menu-task-desktop', action: () => this.openChild('task-desktop') })
             OptionRow({ label: $r('app.string.task_files'), value: '', leadingIcon: $r('sys.symbol.folder'), control: 'menu-task-files', action: () => { this.linkedFile = undefined; this.openChild('task-files'); } }).enabled(!!this.view.taskDirectory)
             if (this.view.sideAvailable) { OptionRow({label:$r('app.string.session_sides'),value:'',leadingImage:$r('app.media.task_dialogue'),action:() => this.openAction('sides'),control:'task-sides'}) }
+            if (this.view.agent === 'pi') {
+              OptionRow({label:$r('app.string.session_branches'),value:'',leadingIcon:$r('sys.symbol.list_bullet'),action:() => this.openAction('tree'),control:'task-tree'})
+            }
+            if (!this.view.running) {
+              OptionRow({label:$r('app.string.session_compact'),value:'',leadingIcon:$r('sys.symbol.arrow_down_right_and_arrow_up_left'),action:() => this.compactCurrentTask(),control:'task-compact'})
+            }
           }
           OptionRow({ label: $r('app.string.rename'), value: '', leadingIcon: $r('sys.symbol.square_and_pencil'), action: () => this.openRename(), control: 'rename-task' }).enabled(this.view.linked && !this.busy)
           OptionRow({ label: $r('app.string.search_session'), value: '', leadingIcon: $r('sys.symbol.magnifyingglass'), action: () => { this.panel = ''; this.taskSearchOpen = true; }, control: 'search-session' })
@@ -2249,11 +2413,13 @@ struct Index {
             OptionRow({label:$r('app.string.session_link'),value:'',leadingIcon:$r('sys.symbol.link'),action:() => this.run(() => this.copyTaskLink()),control:'task-link'})
             if (this.currentTaskItem()) {
               OptionRow({label:this.pinLabel(this.currentTaskItem()!),value:'',action:() => this.run(() => this.currentTaskAction(this.currentTaskItem()?.pinnedAt ? 'unpin':'pin')),control:'task-pin'})
+              OptionRow({label:this.isRowSnoozed(this.currentTaskItem()) ? $r('app.string.snooze_clear') : $r('app.string.snooze_task'),value:'',action:() => this.openAction('snooze'),control:'task-snooze'})
             }
             if (this.view.canMove) { OptionRow({label:$r('app.string.session_move'),value:'',action:() => this.openAction('move'),control:'task-move'}) }
             OptionRow({label:$r('app.string.session_share'),value:'',action:() => this.openAction('share'),control:'task-share'})
             OptionRow({label:$r('app.string.pr_manage'),value:'',action:() => this.openAction('prs'),control:'task-pr-links'})
             OptionRow({label:$r('app.string.session_tags'),value:'',action:() => this.openAction('tags'),control:'task-tags'})
+            OptionRow({label:$r('app.string.manage_plugins'),value:'',action:() => this.openAction('plugins'),control:'task-plugins'})
             if (this.currentTaskItem()) {
               OptionRow({label:this.archiveLabel(this.currentTaskItem()!),value:'',action:() => this.run(() => this.currentTaskAction(this.currentTaskItem()?.status === 'archived' ? 'restore':'archive')),control:'task-archive'})
             }
@@ -2359,7 +2525,7 @@ struct Index {
   }
 
   private sheetGutter(): number {
-    return ['hosts', 'new-host', 'projects', 'browse', 'filter', 'detail', 'model', 'model-settings', 'permission', 'accounts'].includes(this.panel) ? 0 : 16;
+    return ['hosts', 'new-host', 'projects', 'browse', 'filter', 'detail', 'model', 'model-settings', 'permission', 'accounts', 'x-info', 'x-tree', 'x-rewind'].includes(this.panel) ? 0 : 16;
   }
 
   @Builder
@@ -2698,6 +2864,33 @@ struct Index {
       this.actionRow = item; this.panel = 'row-actions';
     } else if (action === 'rename') {
       this.actionRow = item; this.renaming = item.title; this.openChild('rename');
+    } else if (action === 'snooze') {
+      this.actionRow = item; this.openChild('row-snooze');
+    } else if (action === 'move' || action === 'tags') {
+      this.actionRow = item;
+      this.homeProjectEditor = undefined;
+      this.run(async () => {
+        this.sessionPanel = await this.workspace.homeTaskActions(item.host || '', item.id);
+        this.openChild('x-' + action);
+      });
+    } else if (action === 'copy-link') {
+      const link = this.workspace.homeTaskLink(item.host || '', item.id);
+      this.closePanel();
+      if (link) {
+        pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, link)).then(() => {
+          this.getUIContext().getPromptAction().showToast({ message: $r('app.string.copied') });
+        }).catch(() => {});
+      }
+    } else if (action === 'delete') {
+      this.getUIContext().showAlertDialog({
+        title: $r('app.string.session_delete_task'),
+        message: $r('app.string.session_delete_task_confirm'),
+        primaryButton: { value: $r('app.string.cancel'), action: () => {} },
+        secondaryButton: { value: $r('app.string.session_delete_task'), action: () => {
+          this.closePanel();
+          this.run(() => this.updateHomeTask(item, 'delete'));
+        } }
+      });
     } else { this.closePanel(); this.run(() => this.updateHomeTask(item, action)); }
   }
 
@@ -2711,15 +2904,24 @@ struct Index {
 
   @Builder
   taskRowMenu(item: Item) {
-    Column() {
-      if (item.status !== 'archived' || item.pinnedAt) {
-        OptionRow({ label: this.pinLabel(item), value: '', control: 'row-menu-pin',
-          action: () => this.chooseRowAction(item, item.pinnedAt ? 'unpin' : 'pin') })
-      }
-      OptionRow({ label: $r('app.string.rename'), value: '', control: 'row-menu-rename', action: () => this.chooseRowAction(item, 'rename') })
-      OptionRow({ label: this.archiveLabel(item), value: '', control: 'row-menu-archive',
-        action: () => this.chooseRowAction(item, item.status === 'archived' ? 'restore' : 'archive') })
-    }.width('100%')
+    Scroll() {
+      Column() {
+        if (item.status !== 'archived' || item.pinnedAt) {
+          OptionRow({ label: this.pinLabel(item), value: '', control: 'row-menu-pin',
+            action: () => this.chooseRowAction(item, item.pinnedAt ? 'unpin' : 'pin') })
+        }
+        OptionRow({ label: this.isRowSnoozed(item) ? $r('app.string.snooze_clear') : $r('app.string.snooze_task'), value: '',
+          control: 'row-menu-snooze', action: () => this.chooseRowAction(item, 'snooze') })
+        OptionRow({ label: $r('app.string.rename'), value: '', control: 'row-menu-rename', action: () => this.chooseRowAction(item, 'rename') })
+        OptionRow({ label: $r('app.string.session_move'), value: '', control: 'row-menu-move', action: () => this.chooseRowAction(item, 'move') })
+        OptionRow({ label: $r('app.string.session_tags'), value: '', control: 'row-menu-tags', action: () => this.chooseRowAction(item, 'tags') })
+        OptionRow({ label: $r('app.string.session_link'), value: '', control: 'row-menu-link', action: () => this.chooseRowAction(item, 'copy-link') })
+        OptionRow({ label: this.archiveLabel(item), value: '', control: 'row-menu-archive',
+          action: () => this.chooseRowAction(item, item.status === 'archived' ? 'restore' : 'archive') })
+        OptionRow({ label: $r('app.string.session_delete_task'), value: '', control: 'row-menu-delete',
+          action: () => this.chooseRowAction(item, 'delete') })
+      }.width('100%')
+    }.width('100%').layoutWeight(1)
   }
 
   @Builder
@@ -3033,13 +3235,14 @@ struct Index {
           this.taskContent()
         }
       } else if (page === 'settings') {
-        SettingsPage({ dictionary: () => this.workspace.voiceDictionary(), prompts: !!this.view.promptEnabled, changePrompts: (v: boolean) => this.run(() => this.workspace.changePrompts(v)), scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
+        SettingsPage({ settingsService: this.workspace.settings, dictionary: () => this.workspace.voiceDictionary(), prompts: !!this.view.promptEnabled, changePrompts: (v: boolean) => this.run(() => this.workspace.changePrompts(v)), scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
             relay: this.view.relay, pushEnabled: this.view.pushEnabled, pushStatus: this.view.pushStatus, pushDetail: this.view.pushDetail || '', busy: this.busy,
             selfName: this.view.selfName || 'Cindy HarmonyOS', pushPreview: this.view.pushPreview ?? true,
             editDeviceName: () => { this.panel = 'device-name'; },
             changePreview: (enabled: boolean) => this.run(() => this.workspace.changePushPreview(enabled)),
             changePush: (enabled: boolean) => this.run(() => this.workspace.changePush(enabled)),
             openNotifications: () => this.run(() => this.workspace.notificationSettings()),
+            openSharedTasks: () => { this.panel = 'shared-guest'; },
             openPrivacy: () => this.run(() => this.openPolicy(PRIVACY_URL)), openTerms: () => this.run(() => this.openPolicy(TERMS_URL)),
             logout: () => this.confirmLogout() }).layoutWeight(1)
       } else {
@@ -3061,7 +3264,7 @@ struct Index {
     } else if (page === 'manage-desktop') {
       TaskDesktopPage({workspace:this.workspace, deviceId:this.managementDesktopId, close:()=>this.closePanel()})
     } else if(page.startsWith('manage-')) {
-      HomeManagementPage({workspace:this.workspace,openTask:async(host:string,id:string)=>{this.closePanel();await this.openRow({id,host,title:''});},kind:page.slice(7), initialHost:page==='manage-usage' ? this.drawerUsageHost : '',locale:this.interfaceLocale,devices:this.view.devices,
+      HomeManagementPage({workspace:this.workspace,openTask:async(host:string,id:string)=>{this.closePanel();await this.openRow({id,host,title:''});},openUrl:(url:string)=>{this.openPolicy(url);},kind:page.slice(7), initialHost:page==='manage-usage' ? this.drawerUsageHost : '',locale:this.interfaceLocale,devices:this.view.devices,
         openDesktop:(id:string)=>{this.managementDesktopId=id;this.panel='manage-desktop';},
         showDeviceTasks:(id:string)=>this.run(async()=>{const owner=this.view.account;await this.selectHost(id);if(this.view.account===owner && this.view.device===id)this.changeScope(id);}),close:()=>this.closePanel()})
     } else if (page === 'shared-guest') {
@@ -3156,7 +3359,7 @@ struct Index {
           if (this.initializing) this.loginWidth = Math.min(440, Number(area.width));
         })
     }.bindSheet(this.isSheet(), this.sheetContent(), {
-      height: ['browse','x-tags','x-collab','x-queue'].includes(this.panel) ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,
+      height: ['browse','x-tags','x-collab','x-queue','x-info','x-tree','companion-profile','companion-import','voice-call-settings','buddy-call'].includes(this.panel) ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,
       backgroundColor: $r('app.color.panel'), onWillDismiss: (event: DismissSheetAction) => {
         this.closePanel();
         if (!this.isSheet()) event.dismiss();

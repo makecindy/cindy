@@ -9,18 +9,60 @@ export interface ManagedDevice {
   subtitle: string;
   fields: Row[];
 }
+export interface ScheduleRunInfo {
+  id: string;
+  status: string;
+  startedAt: string;
+  finishedAt: string;
+  sessionId: string;
+  summary: string;
+  error: string;
+}
 export interface ManageRow {
   id: string;
   title: string;
   detail: string;
   actions: string[];
   device?: ManagedDevice;
+  run?: ScheduleRunInfo;
 }
 export interface ScheduleFields {
   name: string;
   prompt: string;
   cron: string;
   zone: string;
+  workingDir?: string;
+  model?: string;
+}
+export interface PeerUpdateStatus {
+  state: string;
+  currentVersion: string;
+  targetVersion: string;
+  busy: boolean;
+  activeTaskCount: number;
+  autoRelaunchOnIdle: boolean;
+  canManageAutoUpdate: boolean;
+  errorCode: string;
+}
+export interface MachineStatusInfo {
+  cpuPercent: number;
+  memTotalGb: number;
+  memAvailGb: number;
+  diskFreeGb: number;
+  runningTasks: number;
+}
+export interface SessionImportItem {
+  id: string;
+  title: string;
+  subtitle: string;
+}
+export interface SessionImportList {
+  items: SessionImportItem[];
+  unsupported: boolean;
+}
+export interface SessionImportResult {
+  importedCount: number;
+  sessionId: string;
 }
 export interface ManagedField {
   id: string;
@@ -40,13 +82,42 @@ export interface ResourceDetail {
   detail: string;
   actions: ResourceAction[];
 }
+export interface PluginDetailInfo {
+  id: string;
+  pluginId: string;
+  installed: boolean;
+  builtin: boolean;
+  enabled: boolean;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  permissions: string[];
+  tools: string[];
+  hasReadme: boolean;
+  readmeText?: string;
+  actions: ResourceAction[];
+}
+export interface PluginActionEffect {
+  kind: string;
+  value: string;
+}
 export class ManagementView {
   list(): Promise<ManageRow[]>;
   device(action: string, id: string, value?: string): Promise<void>;
+  peerUpdateStatus(hostId: string, forceRefresh?: boolean): Promise<PeerUpdateStatus>;
+  peerUpdateInstall(hostId: string, expectedVersion: string): Promise<void>;
+  peerUpdatePolicy(hostId: string, autoRelaunchOnIdle: boolean): Promise<void>;
+  deviceMachineStatus(hostId: string): Promise<MachineStatusInfo | null>;
+  listSessionImports(hostId: string): Promise<SessionImportList>;
+  importSessions(hostId: string, keys: string[]): Promise<SessionImportResult>;
   schedule(id: string): Promise<ScheduleFields>;
   writeSchedule(id: string, fields: ScheduleFields): Promise<void>;
   scheduleAction(action: string, id: string): Promise<ManageRow[]>;
   plugin(action: string, id: string, confirm: (message: string) => Promise<boolean>): Promise<void>;
+  pluginDetail(id: string): Promise<PluginDetailInfo>;
+  pluginReadme(pluginId: string): Promise<string>;
+  runPluginAction(pluginId: string, actionId: string, values?: Record<string, string>): Promise<PluginActionEffect[]>;
   collection(id: string, cursor?: string): Promise<{ rows: ManageRow[]; cursor: string }>;
   detail(id: string): Promise<ResourceDetail>;
   collectionActions(): ResourceAction[];

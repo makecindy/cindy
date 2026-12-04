@@ -158,6 +158,93 @@ class ManagementView {
     }
     await this.app.devices();
   }
+  async peerOn(hostId, channel, args = []) {
+    this.guard();
+    if (!hostId || !this.app.available(hostId)) fail();
+    const client = this.client;
+    if (!client.isLinkReady?.(hostId)) await openControllerLink(client, hostId);
+    this.guard();
+    const reply = await client.invoke(hostId, { channel, args }, undefined, { beforeDispatch: () => this.guard() });
+    this.guard();
+    if (!reply?.ok) {
+      const err = feedbackError('action_unavailable');
+      err.code = reply?.error?.code || 'IPC_ERROR';
+      throw err;
+    }
+    return reply.result;
+  }
+  async peerUpdateStatus(hostId, forceRefresh = false) {
+    try {
+      const raw = await this.peerOn(hostId, 'device-link:peer-app-update:v1', [{ action: 'status', forceRefresh: !!forceRefresh }]);
+      return {
+        state: String(raw?.state || 'unsupported'),
+        currentVersion: String(raw?.currentVersion || ''),
+        targetVersion: String(raw?.targetVersion || ''),
+        busy: !!raw?.busy,
+        activeTaskCount: Number(raw?.activeTaskCount || 0),
+        autoRelaunchOnIdle: !!raw?.autoRelaunchOnIdle,
+        canManageAutoUpdate: !!raw?.canManageAutoUpdate,
+        errorCode: String(raw?.errorCode || raw?.lastErrorCode || ''),
+      };
+    } catch (err) {
+      if (['CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'].includes(err?.code)) {
+        return { state: 'unsupported', currentVersion: '', targetVersion: '', busy: false, activeTaskCount: 0, autoRelaunchOnIdle: false, canManageAutoUpdate: false, errorCode: '' };
+      }
+      throw err;
+    }
+  }
+  async peerUpdateInstall(hostId, expectedVersion) {
+    if (!expectedVersion) fail();
+    return this.peerOn(hostId, 'device-link:peer-app-update:v1', [{ action: 'install', expectedVersion }]);
+  }
+  async peerUpdatePolicy(hostId, autoRelaunchOnIdle) {
+    return this.peerOn(hostId, 'device-link:peer-app-update:v1', [{ action: 'set-policy', autoRelaunchOnIdle: !!autoRelaunchOnIdle }]);
+  }
+  async deviceMachineStatus(hostId) {
+    try {
+      const raw = await this.peerOn(hostId, 'maker:machine:status', []);
+      if (!raw || typeof raw !== 'object') return null;
+      return {
+        cpuPercent: typeof raw.cpu?.busyPercent === 'number' ? Math.round(raw.cpu.busyPercent) : -1,
+        memTotalGb: typeof raw.memory?.totalBytes === 'number' ? Math.round(raw.memory.totalBytes / 1073741824) : 0,
+        memAvailGb: typeof raw.memory?.availableBytes === 'number' ? Math.round(raw.memory.availableBytes / 1073741824) : -1,
+        diskFreeGb: typeof raw.disk?.freeBytes === 'number' ? Math.round(raw.disk.freeBytes / 1073741824) : -1,
+        runningTasks: typeof raw.runningTasks === 'number' ? raw.runningTasks : -1,
+      };
+    } catch {
+      return null;
+    }
+  }
+  async listSessionImports(hostId) {
+    try {
+      const page = await this.peerOn(hostId, 'maker:remote-resources:list', [
+        { collectionId: 'session-import', client: { primitives: ['session-import', 'session-import-sources-v2'] }, limit: 100 },
+      ]);
+      const items = Array.isArray(page?.items)
+        ? page.items.filter(i => i?.ref?.id).map(i => ({
+            id: String(i.ref.id),
+            title: text(i.display?.title, this.app.locale) || String(i.ref.id),
+            subtitle: text(i.display?.subtitle, this.app.locale) || '',
+          }))
+        : [];
+      return { items, unsupported: false };
+    } catch (err) {
+      if (['CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'].includes(err?.code)) {
+        return { items: [], unsupported: true };
+      }
+      throw err;
+    }
+  }
+  async importSessions(hostId, keys) {
+    const clean = (Array.isArray(keys) ? keys : []).map(k => String(k || '').trim()).filter(Boolean);
+    if (!clean.length) fail();
+    const res = await this.peerOn(hostId, 'maker:remote-resources:action', [
+      { collectionId: 'session-import', actionId: 'import', input: { keys: clean }, client: { primitives: ['session-import', 'session-import-sources-v2'] } },
+    ]);
+    const effects = Array.isArray(res?.effects) ? res.effects : [];
+    const open = effects.find(e => e?.kind === 'open-session' && e.sessionId);
+    return { importedCount: clean.length, sessionId: open ? String(open.sessionId) : '' };
+  }
   async usageSnapshot() {
     const result = await this.peer(DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL);
     const snapshot = result?.snapshot;
@@ -257,19 +344,33 @@ class ManagementView {
     if (!this.rows.has(id)) fail();
     const value = await this.peer('maker:schedule:get', [id]);
     if (value?.id !== id) fail();
-    return { name: value.name, prompt: value.prompt || '', cron: value.cronExpr || '', zone: value.timezone || '' };
+    return {
+      name: value.name,
+      prompt: value.prompt || '',
+      cron: value.cronExpr || '',
+      zone: value.timezone || '',
+      workingDir: value.workingDir || '',
+      model: value.model || '',
+    };
   }
   async writeSchedule(id, fields) {
     const name = fields.name.trim(),
       prompt = fields.prompt.trim(),
       cronExpr = fields.cron.trim(),
-      timezone = fields.zone.trim();
+      timezone = fields.zone.trim(),
+      workingDir = String(fields.workingDir || '').trim(),
+      model = String(fields.model || '').trim();
     if (!name || !prompt || !cronExpr || !timezone || (id && !this.rows.has(id))) fail();
     if (id) {
       const old = await this.schedule(id);
       const patch = { name, prompt };
       if (old.cron !== cronExpr) Object.assign(patch, { cronExpr, manual: false, intervalMs: null });
       if (old.zone !== timezone) patch.timezone = timezone;
+      if (old.workingDir !== workingDir) {
+        patch.workingDir = workingDir || null;
+        patch.workspaceKind = workingDir ? 'directory' : 'dialogue';
+      }
+      if (old.model !== model) patch.model = model || null;
       return this.peer('maker:schedule:update', [id, patch]);
     }
     if (this.unconfirmedCreate) {
@@ -283,7 +384,7 @@ class ManagementView {
           saved.prompt === prompt &&
           saved.cron === cronExpr &&
           saved.zone === timezone &&
-          Object.keys(saved).every((key) => saved[key] === request[key])
+          Object.keys(request).every((key) => saved[key] === request[key])
         ) {
           this.unconfirmedCreate = undefined;
           return;
@@ -304,7 +405,9 @@ class ManagementView {
           recurring: true,
           agentKind: defaults.selectedAgentKind || 'codex',
           useWorktree: false,
-          workspaceKind: 'dialogue',
+          workspaceKind: workingDir ? 'directory' : 'dialogue',
+          ...(workingDir ? { workingDir } : {}),
+          ...(model ? { model } : {}),
           notify: { desktop: true },
         },
       ]);
@@ -320,16 +423,25 @@ class ManagementView {
         ].includes(error.code)
       )
         throw error;
-      this.unconfirmedCreate = { previous, request: { name, prompt, cron: cronExpr, zone: timezone } };
+      this.unconfirmedCreate = { previous, request: { name, prompt, cron: cronExpr, zone: timezone, workingDir, model } };
       throw feedbackError('schedule_uncertain');
     }
   }
   async scheduleAction(action, id) {
     if (!this.rows.has(id) || !['history', 'pause', 'resume', 'run', 'delete'].includes(action)) fail();
     if (action === 'history')
-      return normalizeScheduleRuns(await this.peer('maker:schedule:list-runs', [id, 50])).map((r) =>
-        row(r.id, r.status, String(r.startedAt || r.createdAt || '')),
-      );
+      return normalizeScheduleRuns(await this.peer('maker:schedule:list-runs', [id, 50])).map((r) => ({
+        ...row(r.id, r.status, String(r.startedAt || r.createdAt || '')),
+        run: {
+          id: String(r.id || ''),
+          status: String(r.status || ''),
+          startedAt: String(r.startedAt || r.createdAt || ''),
+          finishedAt: String(r.finishedAt || r.completedAt || ''),
+          sessionId: String(r.sessionId || ''),
+          summary: String(r.summary || r.resultSummary || ''),
+          error: String(r.error || r.errorMessage || ''),
+        },
+      }));
     await this.peer('maker:schedule:' + (action === 'run' ? 'run-now' : action), [id]);
     return [];
   }
@@ -379,6 +491,103 @@ class ManagementView {
     this.guard();
     this.operation = undefined;
     if (receipt.phase === 'failed') throw feedbackError('action_unavailable');
+  }
+  async pluginDetail(id) {
+    if (!this.snapshot || !this.plugins) fail();
+    if (id.startsWith('installed:')) {
+      const g = this.snapshot.ghosts.find((item) => 'installed:' + item.instanceKey === id);
+      if (!g) fail();
+      const pluginId = g.manifest?.id || g.id || g.instanceKey;
+      const permissions = Array.isArray(g.manifest?.permissions)
+        ? g.manifest.permissions.map((p) => (typeof p === 'string' ? p : String(p?.id || p?.scope || p?.kind || ''))).filter(Boolean)
+        : [];
+      const tools = Array.isArray(g.manifest?.tools)
+        ? g.manifest.tools.map((t) => (typeof t === 'string' ? t : String(t?.name || t?.id || ''))).filter(Boolean)
+        : [];
+      let resourceActions = [];
+      let resourceDetail = '';
+      let hasReadme = false;
+      try {
+        const res = await this.peer('maker:remote-resources:get', [
+          { ref: { collectionId: 'plugins', kind: 'plugin', id: pluginId }, client: this.descriptor },
+        ]);
+        if (res) {
+          resourceActions = this.actions(res);
+          resourceDetail = (res.blocks || []).map((b) => b.fallbackMarkdown).filter(Boolean).join('\n');
+          hasReadme = res.capabilities?.readme === true || (res.actions || []).some((a) => a.id === 'readme:get');
+        }
+      } catch { /* Older host may not expose remote resource detail for plugins. */ }
+      return {
+        id,
+        pluginId,
+        installed: true,
+        builtin: !!g.builtin,
+        enabled: !!g.enabled,
+        name: String(g.manifest?.name || pluginId),
+        version: String(g.manifest?.version || ''),
+        author: String(g.manifest?.author || ''),
+        description: String(g.manifest?.description || resourceDetail || ''),
+        permissions,
+        tools,
+        hasReadme,
+        actions: resourceActions,
+      };
+    }
+    const marketItem = this.snapshot.market.items.find((item) => 'market:' + item.pluginId === id);
+    if (!marketItem) fail();
+    const detail = await this.plugins.detail(marketItem.pluginId);
+    const permissions = Array.isArray(detail?.permissions)
+      ? detail.permissions.map((p) => (typeof p === 'string' ? p : String(p?.id || p?.scope || ''))).filter(Boolean)
+      : [];
+    return {
+      id,
+      pluginId: marketItem.pluginId,
+      installed: false,
+      builtin: false,
+      enabled: false,
+      name: String(detail?.name || marketItem.name || marketItem.pluginId),
+      version: String(detail?.version || marketItem.version || ''),
+      author: String(detail?.author || ''),
+      description: String(detail?.description || detail?.summary || ''),
+      permissions,
+      tools: [],
+      hasReadme: !!detail?.readme,
+      readmeText: typeof detail?.readme === 'string' ? detail.readme : '',
+      actions: [],
+    };
+  }
+  async pluginReadme(pluginId) {
+    if (!pluginId) fail();
+    const reply = await this.peer('maker:remote-resources:action', [
+      {
+        client: { protocolVersion: 1, primitives: [], locale: this.app.locale },
+        collectionId: 'plugins',
+        resourceRef: { collectionId: 'plugins', kind: 'plugin', id: pluginId },
+        actionId: 'readme:get',
+        input: {},
+      },
+    ]);
+    const raw = reply?.result || reply;
+    if (typeof raw?.markdown === 'string') return raw.markdown;
+    if (typeof raw === 'string') return raw;
+    return '';
+  }
+  async runPluginAction(pluginId, actionId, values = {}) {
+    if (!pluginId || !actionId) fail();
+    const res = await this.peer('maker:remote-resources:action', [
+      {
+        client: this.descriptor,
+        collectionId: 'plugins',
+        resourceRef: { collectionId: 'plugins', kind: 'plugin', id: pluginId },
+        actionId,
+        input: values,
+      },
+    ]);
+    const effects = Array.isArray(res?.effects) ? res.effects : [];
+    return effects.map((e) => ({
+      kind: String(e?.kind || ''),
+      value: String(e?.url || e?.message || e?.sessionId || ''),
+    }));
   }
   async collection(id, cursor) {
     const c = this.collections?.get(id);

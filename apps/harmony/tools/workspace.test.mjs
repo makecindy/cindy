@@ -3849,3 +3849,637 @@ test('home drawer reads one usage snapshot, tracks real plugin badges and isolat
   assert.deepEqual(await late,{kind:'waiting'});
   assert.deepEqual(await drawer.usage(open),{kind:'waiting'});assert.equal(await drawer.unread(open),false);
 });
+
+// Tier 2: home-row snooze/delete/move/tags, task compact fallback, Pi tree navigation and extraDirs
+// must go through Workspace and TaskActions while scoping mutations to the owning host and task.
+test('home row actions, snooze, compact fallback, Pi session tree and extra dirs stay scoped', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {}, accountUrl: 'https://account.example.invalid' };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch1');
+  const calls = [];
+  let compactRejected = true;
+  const app = new Workspace(() => {});
+  const host = 'mac-1';
+  const taskId = 'task-pi-1';
+  const row = { id: taskId, host, title: 'Pi Work', agentKind: 'pi', project: '/repo', extraDirs: ['/lib'], status: 'active' };
+  app.session = { id: 'acct-1' };
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.directoryReady = true;
+  app.taskRow = row;
+  app.show({
+    account: 'acct-1', relay: 'online', linked: true, device: host, task: taskId, taskTools: true,
+    agent: 'pi', taskDirectory: '/repo', extraDirs: ['/lib'],
+    devices: [{ id: host, title: 'Mac', offline: false }],
+    tasks: [row], homeIndex: [row]
+  });
+  app.client = {
+    isLinkReady: (id) => id === host,
+    invoke: async (target, { channel, args }) => {
+      calls.push([target, channel, args]);
+      if (channel === 'local-db:sessions:get') {
+        return { ok: true, result: { ...row } };
+      }
+      if (channel === 'local-db:sessions:patch-meta') {
+        const patch = args[1] || {};
+        Object.assign(row, patch);
+        return { ok: true, result: { ...row } };
+      }
+      if (channel === 'maker:compact-session') {
+        if (args[0] === 'task-cc-1' && compactRejected) {
+          compactRejected = false;
+          return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } };
+        }
+        return { ok: true, result: { ok: true } };
+      }
+      if (channel === 'maker:input:compact') return { ok: true, result: { ok: true } };
+      if (channel === 'maker:get-session-tree') {
+        return {
+          ok: true,
+          result: {
+            leafId: 'n2',
+            activePathIds: ['n1', 'n2'],
+            roots: [{
+              id: 'n1', role: 'user', preview: 'First prompt',
+              children: [
+                { id: 'n2', role: 'assistant', preview: 'Second reply', children: [] },
+                { id: 'n3', role: 'summary', preview: 'Alt branch', children: [] }
+              ]
+            }]
+          }
+        };
+      }
+      if (channel === 'maker:navigate-session-tree') {
+        return {
+          ok: true,
+          result: {
+            draftText: 'Restored draft',
+            tree: {
+              leafId: 'n3',
+              activePathIds: ['n1', 'n3'],
+              roots: [{
+                id: 'n1', role: 'user', preview: 'First prompt',
+                children: [
+                  { id: 'n2', role: 'assistant', preview: 'Second reply', children: [] },
+                  { id: 'n3', role: 'summary', preview: 'Alt branch', children: [] }
+                ]
+              }]
+            }
+          }
+        };
+      }
+      if (channel === 'maker:set-extra-dirs') {
+        return { ok: true, result: { ok: true, extraDirs: args[1] } };
+      }
+      if (channel === 'local-db:sessions:delete') {
+        return { ok: true, result: { ok: true } };
+      }
+      if (channel === 'local-db:sessions:list' || channel === 'local-db:messages:list' || channel === 'maker:history:page') {
+        return { ok: true, result: { items: [], messages: [], hasOlder: false } };
+      }
+      return { ok: true, result: {} };
+    }
+  };
+  app.history = async () => {};
+
+  const actions = app.taskActions();
+  assert.equal(actions.canEditExtraDirs(), false);
+  // Pi compact calls maker:compact-session directly.
+  await actions.compact('keep decisions');
+  assert.ok(calls.some(([, ch, a]) => ch === 'maker:compact-session' && a[0] === taskId));
+
+  // Pi session tree parses branches and restores draft on navigate.
+  const tree = await actions.sessionTree();
+  assert.equal(tree.leafId, 'n2');
+  assert.equal(tree.roots.length, 1);
+  assert.equal(tree.roots[0].children.length, 2);
+  const nav = await actions.navigateTree('n3');
+  assert.equal(nav.leafId, 'n3');
+  assert.equal(app.state.draft, 'Restored draft');
+
+  // Extra dirs editing and compact fallback on claude-code tasks.
+  const ccRow = { id: 'task-cc-1', host, title: 'CC Work', agentKind: 'claude-code', workingDir: '/repo', extraDirs: ['/lib'] };
+  app.taskRow = ccRow;
+  app.show({ task: ccRow.id, agent: 'claude-code', taskDirectory: '/repo', extraDirs: ['/lib'], tasks: [row, ccRow], homeIndex: [row, ccRow] });
+  const ccActions = app.taskActions();
+  assert.equal(ccActions.canEditExtraDirs(), true);
+  assert.deepEqual(ccActions.extraDirs(), ['/lib']);
+  const nextDirs = await ccActions.setExtraDirs(['/lib', ' /docs ', '/lib']);
+  assert.deepEqual(nextDirs, ['/lib', '/docs']);
+  assert.deepEqual(app.state.extraDirs, ['/lib', '/docs']);
+  await ccActions.compact();
+  assert.ok(calls.some(([, ch, a]) => ch === 'maker:input:compact' && a[0] === ccRow.id));
+
+  // Home-row snooze / unsnooze / link / delete from home screen
+  app.show({ task: '' });
+  assert.ok(app.homeTaskLink(host, taskId).includes(taskId));
+  await app.changeHomeTask(host, taskId, 'snooze', '2099-01-01T00:00:00.000Z');
+  assert.equal(app.state.homeIndex.find(r => r.id === taskId).snoozedUntil, '2099-01-01T00:00:00.000Z');
+  await app.changeHomeTask(host, taskId, 'unsnooze');
+  assert.ok(!app.state.homeIndex.find(r => r.id === taskId).snoozedUntil);
+  await app.changeHomeTask(host, taskId, 'delete');
+  assert.equal(app.state.homeIndex.some(r => r.id === taskId), false);
+});
+
+// Tier 2: shared guest task secondary page operations (detail, approvals, attachment upload/send, leave)
+// must stay scoped to the active shared peer and close cleanly on leave.
+test('shared guest task detail, approvals, attachments and leave stay scoped', async t => {
+  const apiCalls = [];
+  globalThis.harmonyPorts = {
+    saveSession: async () => {},
+    request: async (url, body, _token, method) => {
+      apiCalls.push([method || 'GET', url, body]);
+      if (url.endsWith('/api/device-link/shared-tasks/st-1') && (!method || method === 'GET')) {
+        return {
+          sharedTaskId: 'st-1', sessionId: 'sess-1', ownerAccountId: 'owner-1',
+          hostDeviceId: 'host-1', title: 'Shared Plan', revision: 1, status: 'active',
+          guests: [{ memberId: 'm-1', accountId: 'acct-guest', deviceIds: ['dev-1'], version: 1, displayName: 'Alice', joinedAt: 1000 }],
+        };
+      }
+      if (url.endsWith('/api/device-link/shared-tasks/st-1/leave')) {
+        return { memberId: 'm-1', status: 'left' };
+      }
+      return {};
+    },
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch2');
+  const app = new Workspace(() => {});
+  const peerCalls = [];
+  app.session = { id: 'acct-guest', name: 'Guest' };
+  app.token = async () => 'tok-guest';
+  app.client = {
+    hasServerCapability: () => true,
+    isLinkReady: () => true,
+    closeLink: async () => {},
+    invoke: async (peer, { channel, args }) => {
+      peerCalls.push([peer, channel, args]);
+      if (channel === 'maker:pending-approvals:list') {
+        return { ok: true, result: [{ requestId: 'req-1', toolName: 'Bash', command: 'ls' }] };
+      }
+      if (channel === 'maker:approval:respond' || channel === 'maker:input:enqueue' || channel === 'maker:stop') {
+        return { ok: true, result: { ok: true } };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+  app.guestTasks.active = {
+    id: 'st-1', peer: 'shared-task:st-1:host-1', guest: true, client: app.client,
+    task: 'sess-1', owner: 'acct-guest', epoch: app.authEpoch, title: 'Shared Plan',
+    agentKind: 'claude-code', questions: new Map(),
+  };
+
+  const detail = await app.guestTasks.detail('st-1');
+  assert.equal(detail.guest, true);
+  assert.equal(detail.members.length, 1);
+  assert.equal(detail.members[0].name, 'Alice');
+
+  const approvals = await app.guestTasks.pendingApprovals();
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].id, 'req-1');
+  await app.guestTasks.resolveApproval('req-1', true);
+  assert.ok(peerCalls.some(([, ch, a]) => ch === 'maker:approval:respond' && a[1] === 'req-1' && a[2].approved === true));
+
+  const att = { id: 'att-1', name: 'spec.png', mimeType: 'image/png', size: 120 };
+  await app.guestTasks.send('Look at this', undefined, [att]);
+  const enq = peerCalls.find(([, ch]) => ch === 'maker:input:enqueue');
+  assert.equal(enq[2][1].attachments.length, 1);
+  assert.equal(enq[2][1].attachments[0].id, 'att-1');
+
+  await app.guestTasks.stop();
+  assert.ok(peerCalls.some(([, ch]) => ch === 'maker:stop'));
+
+  await app.guestTasks.leave('st-1');
+  assert.equal(app.guestTasks.active, undefined);
+  assert.ok(apiCalls.some(([m, u]) => m === 'POST' && u.endsWith('/st-1/leave')));
+});
+
+// Tier 2: Settings secondary pages (account deletion, gift cards, voice dictionary CRUD, provider shares)
+// must invoke the exact auth/device-link endpoints and sign out after confirmed account deletion.
+test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {
+  const httpCalls = [];
+  const peerCalls = [];
+  let loggedOut = false;
+  globalThis.harmonyPorts = {
+    accountUrl: 'https://auth.example.invalid',
+    saveSession: async () => {},
+    request: async (url, body, _token, method) => {
+      httpCalls.push([method || 'GET', url, body]);
+      if (url.endsWith('/api/gift-cards/preview')) return { title: 'Pro Credit', amountLabel: '$20', status: 'ready' };
+      if (url.endsWith('/api/gift-cards/redeem')) return { ok: true, amountLabel: '$20' };
+      if (url.endsWith('/api/auth/account/deletion')) return { available: true, verification: { maskedTarget: '138****0000' } };
+      if (url.endsWith('/api/auth/account/deletion/challenge')) return { challengeId: 'ch-1', receiptToken: 'rc-1', maskedTarget: '138****0000' };
+      if (url.endsWith('/api/auth/account/deletion/confirm')) return { status: 'deleted' };
+      return {};
+    },
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch3');
+  const app = new Workspace(() => {});
+  app.session = { id: 'acct-3', name: 'Tester' };
+  app.token = async () => 'tok-3';
+  app.directoryReady = true;
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.logout = async () => { loggedOut = true; };
+  app.voiceDictionary = async () => ({ available: true, rows: [{ key: 'cindy', text: 'Cindy', aliases: ['辛迪'] }] });
+  app.show({
+    account: 'acct-3', relay: 'online', linked: true,
+    devices: [{ id: 'mac-1', title: 'Mac Studio', appVersion: '1.2.3', platform: 'darwin', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (host, { channel, args }) => {
+      peerCalls.push([host, channel, args]);
+      if (channel === 'device-link:voice:dictionary:mutate') return { ok: true, result: { ok: true } };
+      if (channel === 'maker:provider:list') return { ok: true, result: [{ id: 'prov-1', name: 'OpenAI', kind: 'openai' }] };
+      if (channel === 'provider-group:remote') {
+        const cmd = args[0]?.command?.action;
+        if (cmd === 'owned') {
+          return {
+            ok: true,
+            result: {
+              result: {
+                shares: [{
+                  shareId: 'sh-1', providerId: 'prov-1', providerName: 'OpenAI', status: 'active',
+                  members: [{ memberId: 'mem-1', displayName: 'Bob', status: 'active', runningTasks: 0 }],
+                  requests: [{ requestId: 'req-1', displayName: 'Carol', pairingCode: '123456' }],
+                }],
+              },
+            },
+          };
+        }
+        if (cmd === 'create-link') return { ok: true, result: { result: { link: 'https://cindy.cn/s/abc', linkId: 'lnk-1', expiresAt: '2099-01-01T00:00:00Z' } } };
+        return { ok: true, result: { result: { ok: true } } };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  // Voice dictionary CRUD
+  const dict = await app.settings.mutateVoiceDictionary('mac-1', { action: 'add', text: 'Cindy', aliases: ['辛迪', '辛迪'] });
+  assert.equal(dict.rows[0].text, 'Cindy');
+  const dictCall = peerCalls.find(([, ch]) => ch === 'device-link:voice:dictionary:mutate');
+  assert.deepEqual(dictCall[2][0].aliases, ['辛迪']);
+
+  // Provider shares list / pick / create link / approve request / pause member
+  const shareGroups = await app.settings.listProviderShares();
+  assert.equal(shareGroups.length, 1);
+  assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
+  const providers = await app.settings.listShareableProviders('mac-1');
+  assert.equal(providers[0].id, 'prov-1');
+  const link = await app.settings.createProviderShareLink('mac-1', 'prov-1');
+  assert.equal(link.link, 'https://cindy.cn/s/abc');
+  await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
+  await app.settings.updateProviderShareMember('mac-1', 'sh-1', 'mem-1', 'pause-member');
+
+  // Gift card preview & redeem
+  const preview = await app.settings.previewGiftCard('GIFT-123');
+  assert.equal(preview.amountLabel, '$20');
+  const redeemed = await app.settings.redeemGiftCard('GIFT-123');
+  assert.equal(redeemed.ok, true);
+
+  // Account deletion flow logs out on confirm
+  const avail = await app.settings.accountDeletionAvailability();
+  assert.equal(avail.available, true);
+  const chal = await app.settings.requestAccountDeletionChallenge();
+  assert.equal(chal.challengeId, 'ch-1');
+  await app.settings.confirmAccountDeletion(chal.challengeId, chal.receiptToken, '123456');
+  assert.equal(loggedOut, true);
+  assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
+});
+
+// Tier 2: device peer update, machine status, session import and schedule workspace/model/run detail
+// must flow through ManagementView using the exact device-link channels.
+test('management view supports peer update, machine status, session import and schedule run details', async t => {
+  const peerCalls = [];
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch4');
+  const app = new Workspace(() => {});
+  app.session = { id: 'acct-4' };
+  app.directoryReady = true;
+  app.show({
+    account: 'acct-4', relay: 'online', linked: true,
+    devices: [{ id: 'mac-4', title: 'Mac Pro', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (host, { channel, args }) => {
+      peerCalls.push([host, channel, args]);
+      if (channel === 'device-link:peer-app-update:v1') {
+        if (args[0].action === 'status') {
+          return { ok: true, result: { state: 'available', currentVersion: '1.0.0', targetVersion: '1.1.0', busy: false, canManageAutoUpdate: true, autoRelaunchOnIdle: false } };
+        }
+        return { ok: true, result: { ok: true } };
+      }
+      if (channel === 'maker:machine:status') {
+        return { ok: true, result: { cpu: { busyPercent: 32.4 }, memory: { totalBytes: 17179869184, availableBytes: 8589934592 }, disk: { freeBytes: 107374182400 }, runningTasks: 2 } };
+      }
+      if (channel === 'maker:remote-resources:list' && args[0].collectionId === 'session-import') {
+        return { ok: true, result: { collectionId: 'session-import', items: [{ ref: { id: 'codex:1' }, display: { title: 'Imported Chat', subtitle: 'Codex' } }] } };
+      }
+      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'import') {
+        return { ok: true, result: { effects: [{ kind: 'open-session', sessionId: 'sess-imp-1' }] } };
+      }
+      if (channel === 'maker:schedule:list') return { ok: true, result: [{ id: 'sch-1', name: 'Daily', status: 'active' }] };
+      if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+      if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-2' } };
+      if (channel === 'maker:schedule:list-runs') {
+        return { ok: true, result: [{ id: 'run-1', scheduleId: 'sch-1', status: 'succeeded', startedAt: '2026-12-04T09:00:00Z', finishedAt: '2026-12-04T09:02:00Z', sessionId: 'sess-run-1', summary: 'All green' }] };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const devView = app.management.open('devices');
+  const upd = await devView.peerUpdateStatus('mac-4', true);
+  assert.equal(upd.state, 'available');
+  assert.equal(upd.targetVersion, '1.1.0');
+  await devView.peerUpdateInstall('mac-4', '1.1.0');
+  await devView.peerUpdatePolicy('mac-4', true);
+
+  const ms = await devView.deviceMachineStatus('mac-4');
+  assert.equal(ms.cpuPercent, 32);
+  assert.equal(ms.memTotalGb, 16);
+  assert.equal(ms.runningTasks, 2);
+
+  const imports = await devView.listSessionImports('mac-4');
+  assert.equal(imports.items.length, 1);
+  const imported = await devView.importSessions('mac-4', ['codex:1']);
+  assert.equal(imported.sessionId, 'sess-imp-1');
+  devView.close();
+
+  const schView = app.management.open('schedules', 'mac-4');
+  await schView.list();
+  await schView.writeSchedule('', { name: 'Digest', prompt: 'Summarize PRs', cron: '0 9 * * 1-5', zone: 'Asia/Shanghai', workingDir: '/repo', model: 'gpt-5' });
+  const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
+  assert.equal(createCall[2][0].workingDir, '/repo');
+  assert.equal(createCall[2][0].workspaceKind, 'directory');
+  assert.equal(createCall[2][0].model, 'gpt-5');
+
+  const runs = await schView.scheduleAction('history', 'sch-1');
+  assert.equal(runs[0].run.sessionId, 'sess-run-1');
+  assert.equal(runs[0].run.summary, 'All green');
+  schView.close();
+});
+
+// Tier 2: group profile management actions (topic, description, assistant toggle, avatar, invite revoke)
+// must send the exact chat server PATCH/POST payloads with expectedRevision and actor headers.
+test('group profile management updates topic, description, assistant, avatar and revokes invites', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch5');
+  const app = new Workspace(() => {});
+  const apiCalls = [];
+  const room = { id: '11111111-1111-1111-1111-111111111111', host: '', group: true, lastInviteToken: 'a'.repeat(43) };
+  const profile = {
+    title: 'Design Team', topic: 'Old', description: 'Old desc', revision: 4,
+    writable: true, self: '22222222-2222-2222-2222-222222222222',
+    managerId: '22222222-2222-2222-2222-222222222222', managerRole: 'owner',
+    supportsGroupAssistant: true, assistantEnabled: true, allowInvites: true,
+    members: [{ id: '22222222-2222-2222-2222-222222222222', role: 'owner', kind: 'human' }],
+  };
+  const { Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch5c');
+  const comps = new Companions(app);
+  comps.open = room;
+  comps.groupProfile = () => profile;
+  comps.groups.rows.set(room.id, { profile, revision: 4 });
+  comps.refresh = async () => {};
+  comps.api = async (path, body, method, actor) => {
+    apiCalls.push([method || 'POST', path, body, actor]);
+    return { ok: true, revoked: true };
+  };
+  app.companions = comps;
+
+  const choices = app.groupChoices();
+  assert.ok(choices.includes('topic'));
+  assert.ok(choices.includes('description'));
+  assert.ok(choices.includes('assistant'));
+  assert.ok(choices.includes('avatar'));
+
+  await app.manageGroup('topic', '', 'Launch Q4');
+  await app.manageGroup('description', '', 'Release checklist');
+  await app.manageGroup('assistant', '', 'false');
+  await app.manageGroup('avatar', '', 'https://img.example.invalid/a.png');
+  await app.revokeGroupInvitation();
+
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.topic === 'Launch Q4' && b.expectedRevision === 4));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.description === 'Release checklist'));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.assistant === false));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'POST' && p.endsWith('/nickname') && b.avatar === 'https://img.example.invalid/a.png'));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'POST' && p.endsWith('/invite-links/revoke') && b.token === 'a'.repeat(43)));
+  assert.equal(room.lastInviteToken, undefined);
+});
+
+// Tier 2: plugin detail, README, dynamic setup actions and task-level plugin listings
+// must read from remote resources and task plugin channels without widening scope.
+test('plugin detail, readme, setup action and task plugin listing work end to end', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch6');
+  const app = new Workspace(() => {});
+  const host = 'mac-6';
+  app.session = { id: 'acct-6' };
+  app.directoryReady = true;
+  app.taskRow = { id: 'task-6', host, workingDir: '/repo' };
+  app.show({
+    account: 'acct-6', relay: 'online', linked: true, device: host, task: 'task-6', taskTools: true, taskDirectory: '/repo',
+    devices: [{ id: host, title: 'Mac 6', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel, args }) => {
+      if (channel === 'maker:remote-resources:get') {
+        return {
+          ok: true,
+          result: {
+            ref: { collectionId: 'plugins', kind: 'plugin', id: 'gh-plugin' },
+            capabilities: { readme: true },
+            blocks: [{ fallbackMarkdown: 'GitHub integration' }],
+            actions: [{ id: 'configure', label: { fallback: 'Configure' }, fields: [{ id: 'org', kind: 'text', label: { fallback: 'Org' } }] }],
+          },
+        };
+      }
+      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'readme:get') {
+        return { ok: true, result: { result: { markdown: '# GitHub Plugin\nHello' } } };
+      }
+      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'configure') {
+        return { ok: true, result: { effects: [{ kind: 'toast', message: 'Saved' }] } };
+      }
+      if (channel === 'maker:plugins:list') {
+        return { ok: true, result: [{ id: 'gh-plugin', name: 'GitHub', version: '2.0.0', enabled: true, tools: ['pr_list'] }] };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const view = app.management.open('plugins', host);
+  view.plugins = { detail: async () => ({}) };
+  view.snapshot = {
+    ghosts: [{
+      instanceKey: 'k1', enabled: true, builtin: false,
+      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', permissions: ['network'], tools: [{ name: 'pr_list' }] },
+    }],
+    market: { items: [] },
+  };
+
+  const detail = await view.pluginDetail('installed:k1');
+  assert.equal(detail.name, 'GitHub');
+  assert.equal(detail.hasReadme, true);
+  assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual(detail.tools, ['pr_list']);
+  assert.equal(detail.actions[0].id, 'configure');
+
+  const md = await view.pluginReadme('gh-plugin');
+  assert.ok(md.includes('# GitHub Plugin'));
+
+  const eff = await view.runPluginAction('gh-plugin', 'configure', { org: 'makecindy' });
+  assert.equal(eff[0].kind, 'toast');
+  assert.equal(eff[0].value, 'Saved');
+  view.close();
+
+  const taskPlugins = await app.taskActions().taskPlugins();
+  assert.equal(taskPlugins.length, 1);
+  assert.equal(taskPlugins[0].name, 'GitHub');
+  assert.equal(taskPlugins[0].toolCount, 1);
+});
+
+// Tier: unit — covers Batch 7 CompanionDetailsService (companion profile, memory list/detail/edit,
+// companion import preview/execute, and voice call settings get/set) through Workspace.companionDetails.
+// Minimum failing input: malformed remote-resource blocks or missing op payload on device-link:voice:call.
+test('companion details handles profile, memories, import flow and voice call settings', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-details');
+  const app = new Workspace(() => {});
+  const host = 'mac-companion';
+  app.session = { id: 'owner' };
+  app.state.devices = [{ id: host, title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === host;
+  let savedOverride = null;
+  const actionsSent = [];
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    async invoke(peer, { channel, args }) {
+      assert.equal(peer, host);
+      if (channel === 'maker:remote-resources:get') {
+        const ref = args[0]?.ref;
+        if (ref?.collectionId === 'teammates' && ref.id === 'bot-1') {
+          return {
+            ok: true,
+            result: {
+              ref,
+              revision: 'rev-1',
+              display: { title: 'Ada', subtitle: 'Research partner' },
+              blocks: [
+                { id: 'persona', primitive: 'text', title: 'Persona', data: { text: 'Focused researcher' } },
+                { id: 'memories', primitive: 'list', data: { entries: [{ id: 'list', resourceId: 'bot-1:memories', title: 'Memories' }] } },
+                { id: 'artifacts', primitive: 'list', data: { entries: [{ id: 'a1', resourceId: 'a1', title: 'report.md', subtitle: 'Summary report' }] } },
+                {
+                  id: 'rename', primitive: 'form', title: 'Rename',
+                  data: {
+                    values: { name: 'Ada' },
+                    action: { id: 'bot:rename', label: 'Save', fields: [{ id: 'name', label: 'Name', kind: 'text' }] },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (ref?.collectionId === 'teammates' && ref.id === 'bot-1:memories') {
+          return {
+            ok: true,
+            result: {
+              ref,
+              blocks: [{ id: 'recent', primitive: 'list', title: 'Recent', data: { count: 1, entries: [{ id: 'm1', resourceId: 'mem-1', title: 'Prefers concise diffs' }] } }],
+            },
+          };
+        }
+        if (ref?.collectionId === 'teammates' && ref.id === 'mem-1') {
+          return {
+            ok: true,
+            result: {
+              ref,
+              revision: 'm-rev-1',
+              display: { title: 'Prefers concise diffs', subtitle: 'Preference' },
+              blocks: [
+                { id: 'entry', primitive: 'form', data: { values: { title: 'Prefers concise diffs', body: 'Keep diffs minimal.' }, action: { id: 'memory:update', label: 'Save', fields: [{ id: 'title', label: 'Title', kind: 'text' }, { id: 'body', label: 'Body', kind: 'multiline' }] } } },
+                { id: 'remove', primitive: 'actions', data: { action: { id: 'memory:delete', label: 'Delete', destructive: true } } },
+              ],
+            },
+          };
+        }
+        if (ref?.collectionId === 'companion-import' && ref.id === 'sources') {
+          return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { sources: [{ id: 'src-1', name: 'Hermes Ada', kind: 'hermes' }] } }] } };
+        }
+        if (ref?.collectionId === 'companion-import' && ref.id === 'preview:src-1') {
+          return {
+            ok: true,
+            result: {
+              blocks: [{
+                primitive: 'companion-import',
+                data: { preview: { id: 'p-1', source: { id: 'src-1', kind: 'hermes', name: 'Hermes Ada' }, name: 'Ada Imported', entries: [{ id: 'e1', name: 'Slack Bot', category: 'bots', platform: 'slack', enabled: true }] } },
+              }],
+            },
+          };
+        }
+      }
+      if (channel === 'maker:remote-resources:action') {
+        actionsSent.push(args[0]);
+        if (args[0]?.collectionId === 'companion-import') {
+          return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { result: { status: 'completed', companionRef: { id: 'bot-imported' }, checks: [] } } }] } };
+        }
+        return { ok: true, result: { ok: true, effects: [{ type: 'toast', message: 'Updated' }] } };
+      }
+      if (channel === 'device-link:voice:call') {
+        const req = args[0];
+        if (req.op === 'set-settings') savedOverride = req.override ?? null;
+        return {
+          ok: true,
+          result: {
+            models: [{ id: 'cindy/realtime', name: 'Cindy Realtime', providerId: 'xd', providerName: 'Cindy', protocol: 'openai-realtime', systemVoices: [{ id: 'alloy', name: 'Alloy' }] }],
+            speechModels: [{ id: 'tts-1', name: 'Speech', providerId: 'xd', providerName: 'Cindy', protocol: 'openai', voices: [{ id: 'nova', name: 'Nova' }] }],
+            globalMode: 'realtime',
+            effectiveMode: savedOverride?.mode || 'realtime',
+            selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', voice: savedOverride?.realtimeVoice || 'alloy', protocol: 'openai-realtime' },
+            companionOverride: savedOverride,
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const profile = await app.companionDetails.profile(host, 'bot-1');
+  assert.equal(profile.title, 'Ada');
+  assert.equal(profile.memoryListId, 'bot-1:memories');
+  assert.equal(profile.artifacts.length, 1);
+  assert.equal(profile.artifacts[0].title, 'report.md');
+
+  const act = await app.companionDetails.runProfileAction(host, 'bot-1', 'bot:rename', { name: 'Ada v2' }, 'rev-1');
+  assert.equal(act.ok, true);
+  assert.equal(act.message, 'Updated');
+
+  const mems = await app.companionDetails.memoryList(host, profile.memoryListId, 'diff');
+  assert.equal(mems.groups.length, 1);
+  assert.equal(mems.groups[0].entries[0].resourceId, 'mem-1');
+
+  const memDetail = await app.companionDetails.memoryDetail(host, 'mem-1');
+  assert.equal(memDetail.body, 'Keep diffs minimal.');
+  assert.equal(memDetail.editActionId, 'memory:update');
+  assert.equal(memDetail.deleteActionId, 'memory:delete');
+
+  const sources = await app.companionDetails.listImports(host);
+  assert.equal(sources.length, 1);
+  const preview = await app.companionDetails.previewImport(host, 'src-1');
+  assert.equal(preview.name, 'Ada Imported');
+  const receipt = await app.companionDetails.executeImport(host, 'src-1', { name: 'Ada Imported', entryIds: ['e1'], takeover: true });
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.botId, 'bot-imported');
+
+  const vc0 = await app.companionDetails.voiceCallSettings(host, 'bot-1');
+  assert.equal(vc0.models[0].id, 'cindy/realtime');
+  assert.equal(vc0.selectedVoice, 'alloy');
+  const vc1 = await app.companionDetails.saveVoiceCallSettings(host, 'bot-1', { override: { mode: 'realtime', realtimeVoice: 'shimmer' } });
+  assert.equal(vc1.selectedVoice, 'shimmer');
+  assert.equal(vc1.hasOverride, true);
+});

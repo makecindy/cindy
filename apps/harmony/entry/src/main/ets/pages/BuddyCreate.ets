@@ -12,6 +12,7 @@ export struct BuddyCreate {
   @Prop devices:Row[] = [];
   @Prop buddies:Companion[] = [];
   close:(key:string)=>void = ()=>{};
+  openImport:(hostId:string)=>void = ()=>{};
   @State private host:string = '';
   @State private kind:string = '';
   @State private name:string = '';
@@ -71,6 +72,8 @@ export struct BuddyCreate {
               control:'create-bot-'+host.id,action:()=>this.start(host.id,'bot')}) }
             if (host.group) { ChoiceRow({label:$r('app.string.home_opt_add_group'),detail:this.devices.find((r:Row)=>r.id===host.id)?.title || host.id,
               control:'create-group-'+host.id,action:()=>this.start(host.id,'group')}) }
+            if (host.bot) { ChoiceRow({label:$r('app.string.companion_import_entry'),detail:this.devices.find((r:Row)=>r.id===host.id)?.title || host.id,
+              control:'import-bot-'+host.id,action:()=>this.openImport(host.id)}) }
           },(h:CreationHost)=>h.id)
         } else {
           TextInput({text:this.name,placeholder:$r('app.string.home_opt_name')}).id('buddy-create-name').enabled(!this.locked && !this.busy)

@@ -207,6 +207,7 @@ export class ServerGroups {
             row.profile = { managerId: manager?.id, managerRole: manager?.role, title: snapshot.room.name ?? room.name, topic: snapshot.room.topic,
               self: this.self, revision: snapshot.room.revision, allowInvites: snapshot.room.allow_member_invites === true && me.capabilities?.groupMemberInvites === 1,
               audiences: me.capabilities?.groupMentionAudiences === 1, personalMentions: me.capabilities?.personalMentionHistory === 1,
+              supportsGroupAssistant: me.capabilities?.groupAssistant === 1,
               assistantEnabled: me.capabilities?.groupAssistant === 1 && chatId(me.groupAssistantActorId) && snapshot.room.assistant !== false,
               allowAll: me.capabilities?.groupMemberMentionAll !== 1 || snapshot.room.allow_member_mention_all === true ||
                 members.some(m => m.id === this.self && ['owner','admin'].includes(m.role)),

@@ -2384,129 +2384,1169 @@
       "name": "buddy_time_years",
       "value": "%d yr"
     },
-    {"name": "room_all", "value": "Everyone"},
-    {"name": "room_all_bots", "value": "All buddies"},
-    {"name": "answer_mark_box", "value": "Box"},
-    {"name": "answer_mark_brush", "value": "Brush"},
-    {"name": "answer_mark_arrow", "value": "Arrow"},
-    {"name": "answer_mark_point", "value": "Point"},
-    {"name": "answer_mark_undo", "value": "Undo"},
-    {"name": "worktree_use", "value": "Use worktree"},
-    {"name": "worktree_branch", "value": "Source branch"},
-    {"name": "file_source", "value": "View source"},
-    {"name": "file_to_task", "value": "Add to current task"},
-    {"name": "file_copy_path", "value": "Copy Path"},
-    {"name": "group_manage", "value": "Group management"},
-    {"name": "group_edit_name", "value": "Group name"},
-    {"name": "group_invite_bots", "value": "Add buddies"},
-    {"name": "group_invite_none", "value": "All your buddies are already here"},
-    {"name": "group_transfer", "value": "Transfer ownership"},
-    {"name": "group_remove", "value": "Remove"},
-    {"name": "group_promote", "value": "Make Admin"},
-    {"name": "group_demote", "value": "Remove Admin Role"},
-    {"name": "group_topics", "value": "Thread"},
-    {"name": "guest_title", "value": "Share Task"},
-    {"name": "guest_join", "value": "Join"},
-    {"name": "guest_invitation", "value": "Invitation link or code"},
-    {"name": "guest_open", "value": "Open Task"},
-    {"name": "buddy_call_start", "value": "Start voice call"},
-    {"name": "buddy_call_end", "value": "End call"},
-    {"name": "buddy_call_mute", "value": "Mute"},
-    {"name": "buddy_call_unmute", "value": "Unmute"},
-    {"name": "buddy_call_connecting", "value": "Connecting…"},
-    {"name": "buddy_call_microphone", "value": "Starting microphone…"},
-    {"name": "buddy_call_listening", "value": "Listening"},
-    {"name": "buddy_call_thinking", "value": "Thinking…"},
-    {"name": "buddy_call_preparing", "value": "Preparing reply…"},
-    {"name": "buddy_call_speaking", "value": "Speaking"},
-    {"name": "buddy_call_muted", "value": "Microphone muted"},
-    {"name": "buddy_call_paused", "value": "Call paused"},
-    {"name": "buddy_call_error", "value": "Call disconnected"},
-    {"name": "buddy_call_unsupported_native", "value": "Update the app to the latest build to use realtime voice calls."},
-    {"name": "buddy_call_unsupported_host", "value": "Cindy on your computer is too old for mobile voice calls. Update it and try again."},
-    {"name": "buddy_call_permission", "value": "Microphone permission is required. Enable it in system settings and try again."},
-    {"name": "buddy_call_busy", "value": "Another voice call is already active. End it first to start a new one."},
-    {"name": "buddy_call_model_unavailable", "value": "No realtime voice model is available on your computer. Check companion voice settings on Desktop."},
-    {"name": "buddy_call_host_offline", "value": "Your computer is offline or disconnected. Reconnect and try again."},
-    {"name": "buddy_call_invalid_companion", "value": "Voice calls are not available in this conversation."},
-    {"name": "buddy_call_connection", "value": "Voice connection dropped. Tap Reconnect to try again."},
-    {"name": "desktop_copy_phone", "value": "Copy to phone"},
-    {"name": "desktop_paste_phone", "value": "Paste from phone"},
-    {"name": "manage_devices", "value": "Device Management"},
-    {"name": "manage_accounts", "value": "Switch account"},
-    {"name": "manage_usage", "value": "Usage overview"},
-    {"name": "manage_schedules", "value": "Automations"},
-    {"name": "manage_plugins", "value": "Plugins"},
-    {"name": "manage_resources", "value": "Resources"},
-    {"name": "manage_account_add", "value": "Sign in to another account"},
-    {"name": "manage_remove", "value": "Delete device"},
-    {"name": "manage_rename", "value": "Rename"},
-    {"name": "manage_history", "value": "Recent runs"},
-    {"name": "manage_pause", "value": "Pause"},
-    {"name": "manage_resume", "value": "Resume"},
-    {"name": "manage_run", "value": "Run now"},
-    {"name": "manage_edit", "value": "Edit"},
-    {"name": "manage_add", "value": "New"},
-    {"name": "manage_cron", "value": "Cron expression"},
-    {"name": "manage_name", "value": "Name"},
-    {"name": "manage_prompt", "value": "Instructions"},
-    {"name": "manage_zone", "value": "Time zone"},
-    {"name": "manage_update", "value": "Update"},
-    {"name": "manage_uninstall", "value": "Uninstall"},
-    {"name": "manage_remove_explain", "value": "Remove this device from your account and disconnect remote access. Its sessions and files are kept. Tap “Rejoin” on that device to bring it back."},
-    {"name": "manage_allow", "value": "Allow and continue"},
-    {"name": "manage_account_switch", "value": "Some sessions are still running. They will continue on your computer, but this phone will stop receiving and controlling them after you switch."},
-    {"name": "manage_install", "value": "Install"},
-    {"name": "manage_disable", "value": "Disable"},
-    {"name": "manage_enable", "value": "Enable"},
-    {"name": "manage_empty", "value": "No items"},
-    {"name": "answer_add_row", "value": "Add row"},
-    {"name": "answer_remove_row", "value": "Remove row"},
-    {"name": "manage_delete", "value": "Delete"},
-    {"name": "group_invite_link", "value": "Invitation link"},
-    {"name": "worktree_retry_cleanup", "value": "Clean up and retry"},
-    {"name": "picker_select_model", "value": "Select model"},
-    {"name": "picker_configure_model", "value": "Configure %1$s"},
-    {"name": "picker_context_window", "value": "Context window"},
-    {"name": "picker_source", "value": "Source"},
-    {"name": "picker_effort", "value": "Reasoning Effort"},
-    {"name": "picker_fast_mode", "value": "Fast Mode"},
-    {"name": "picker_speed", "value": "Speed"},
-    {"name": "picker_standard", "value": "Standard"},
-    {"name": "picker_fast", "value": "Fast"},
-    {"name": "picker_ultrafast", "value": "Ultrafast"},
-    {"name": "question_withdrawn", "value": "No longer needs an answer"},
-    {"name": "question_skipped", "value": "Skipped"},
-    {"name": "question_unanswered", "value": "Unanswered"},
-    {"name": "question_partial", "value": "Partially answered (%1$s/%2$s)"},
-    {"name": "question_owner", "value": "Answered by owner"},
-    {"name": "question_member", "value": "Answered by another member"},
-    {"name": "question_member_named", "value": "Answered by %1$s"},
-    {"name": "question_options", "value": "%1$s options"},
-    {"name": "question_free", "value": "Free text"},
-    {"name": "question_single", "value": "Single select"},
-    {"name": "question_multi", "value": "Multi-select"},
-    {"name": "question_meta", "value": "%1$s · %2$s · Other answers allowed"},
-    {"name": "question_meta_limited", "value": "%1$s · %2$s"},
-    {"name": "question_custom", "value": "Enter another answer…"},
-    {"name": "question_input", "value": "Enter an answer"},
-    {"name": "question_skip", "value": "Skip"},
-    {"name": "question_submit", "value": "Send answer"},
-    {"name": "question_continue", "value": "Continue"},
-    {"name": "question_awaiting", "value": "Awaiting answer"},
-    {"name": "question_pending", "value": "Pending requests"},
-    {"name": "question_expand", "value": "Tap to answer"},
-    {"name": "question_collapse", "value": "Collapse"},
-    {"name": "question_next", "value": "Next"},
-    {"name": "question_request_title", "value": "Agent Needs an Answer"},
-    {"name": "question_follow", "value": "Answer as follow-up"},
-    {"name": "question_follow_cancel", "value": "Cancel"},
-    {"name": "question_follow_send", "value": "Send follow-up"},
-    {"name": "question_follow_hint", "value": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies."},
-    {"name": "question_source_image", "value": "View related images"},
-    {"name": "question_source_context", "value": "Jump to original question"},
-    {"name": "question_follow_sent", "value": "Followed up below"},
-    {"name": "question_follow_sending", "value": "Sending follow-up…"},
-    {"name": "question_follow_more", "value": "Add follow-up"}
+    {
+      "name": "room_all",
+      "value": "Everyone"
+    },
+    {
+      "name": "room_all_bots",
+      "value": "All buddies"
+    },
+    {
+      "name": "answer_mark_box",
+      "value": "Box"
+    },
+    {
+      "name": "answer_mark_brush",
+      "value": "Brush"
+    },
+    {
+      "name": "answer_mark_arrow",
+      "value": "Arrow"
+    },
+    {
+      "name": "answer_mark_point",
+      "value": "Point"
+    },
+    {
+      "name": "answer_mark_undo",
+      "value": "Undo"
+    },
+    {
+      "name": "worktree_use",
+      "value": "Use worktree"
+    },
+    {
+      "name": "worktree_branch",
+      "value": "Source branch"
+    },
+    {
+      "name": "file_source",
+      "value": "View source"
+    },
+    {
+      "name": "file_to_task",
+      "value": "Add to current task"
+    },
+    {
+      "name": "file_copy_path",
+      "value": "Copy Path"
+    },
+    {
+      "name": "group_manage",
+      "value": "Group management"
+    },
+    {
+      "name": "group_edit_name",
+      "value": "Group name"
+    },
+    {
+      "name": "group_invite_bots",
+      "value": "Add buddies"
+    },
+    {
+      "name": "group_invite_none",
+      "value": "All your buddies are already here"
+    },
+    {
+      "name": "group_transfer",
+      "value": "Transfer ownership"
+    },
+    {
+      "name": "group_remove",
+      "value": "Remove"
+    },
+    {
+      "name": "group_promote",
+      "value": "Make Admin"
+    },
+    {
+      "name": "group_demote",
+      "value": "Remove Admin Role"
+    },
+    {
+      "name": "group_topics",
+      "value": "Thread"
+    },
+    {
+      "name": "guest_title",
+      "value": "Share Task"
+    },
+    {
+      "name": "guest_join",
+      "value": "Join"
+    },
+    {
+      "name": "guest_invitation",
+      "value": "Invitation link or code"
+    },
+    {
+      "name": "guest_open",
+      "value": "Open Task"
+    },
+    {
+      "name": "buddy_call_start",
+      "value": "Start voice call"
+    },
+    {
+      "name": "buddy_call_end",
+      "value": "End call"
+    },
+    {
+      "name": "buddy_call_mute",
+      "value": "Mute"
+    },
+    {
+      "name": "buddy_call_unmute",
+      "value": "Unmute"
+    },
+    {
+      "name": "buddy_call_connecting",
+      "value": "Connecting…"
+    },
+    {
+      "name": "buddy_call_microphone",
+      "value": "Starting microphone…"
+    },
+    {
+      "name": "buddy_call_listening",
+      "value": "Listening"
+    },
+    {
+      "name": "buddy_call_thinking",
+      "value": "Thinking…"
+    },
+    {
+      "name": "buddy_call_preparing",
+      "value": "Preparing reply…"
+    },
+    {
+      "name": "buddy_call_speaking",
+      "value": "Speaking"
+    },
+    {
+      "name": "buddy_call_muted",
+      "value": "Microphone muted"
+    },
+    {
+      "name": "buddy_call_paused",
+      "value": "Call paused"
+    },
+    {
+      "name": "buddy_call_error",
+      "value": "Call disconnected"
+    },
+    {
+      "name": "buddy_call_unsupported_native",
+      "value": "Update the app to the latest build to use realtime voice calls."
+    },
+    {
+      "name": "buddy_call_unsupported_host",
+      "value": "Cindy on your computer is too old for mobile voice calls. Update it and try again."
+    },
+    {
+      "name": "buddy_call_permission",
+      "value": "Microphone permission is required. Enable it in system settings and try again."
+    },
+    {
+      "name": "buddy_call_busy",
+      "value": "Another voice call is already active. End it first to start a new one."
+    },
+    {
+      "name": "buddy_call_model_unavailable",
+      "value": "No realtime voice model is available on your computer. Check companion voice settings on Desktop."
+    },
+    {
+      "name": "buddy_call_host_offline",
+      "value": "Your computer is offline or disconnected. Reconnect and try again."
+    },
+    {
+      "name": "buddy_call_invalid_companion",
+      "value": "Voice calls are not available in this conversation."
+    },
+    {
+      "name": "buddy_call_connection",
+      "value": "Voice connection dropped. Tap Reconnect to try again."
+    },
+    {
+      "name": "desktop_copy_phone",
+      "value": "Copy to phone"
+    },
+    {
+      "name": "desktop_paste_phone",
+      "value": "Paste from phone"
+    },
+    {
+      "name": "manage_devices",
+      "value": "Device Management"
+    },
+    {
+      "name": "manage_accounts",
+      "value": "Switch account"
+    },
+    {
+      "name": "manage_usage",
+      "value": "Usage overview"
+    },
+    {
+      "name": "manage_schedules",
+      "value": "Automations"
+    },
+    {
+      "name": "manage_plugins",
+      "value": "Plugins"
+    },
+    {
+      "name": "manage_resources",
+      "value": "Resources"
+    },
+    {
+      "name": "manage_account_add",
+      "value": "Sign in to another account"
+    },
+    {
+      "name": "manage_remove",
+      "value": "Delete device"
+    },
+    {
+      "name": "manage_rename",
+      "value": "Rename"
+    },
+    {
+      "name": "manage_history",
+      "value": "Recent runs"
+    },
+    {
+      "name": "manage_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "manage_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "manage_run",
+      "value": "Run now"
+    },
+    {
+      "name": "manage_edit",
+      "value": "Edit"
+    },
+    {
+      "name": "manage_add",
+      "value": "New"
+    },
+    {
+      "name": "manage_cron",
+      "value": "Cron expression"
+    },
+    {
+      "name": "manage_name",
+      "value": "Name"
+    },
+    {
+      "name": "manage_prompt",
+      "value": "Instructions"
+    },
+    {
+      "name": "manage_zone",
+      "value": "Time zone"
+    },
+    {
+      "name": "manage_update",
+      "value": "Update"
+    },
+    {
+      "name": "manage_uninstall",
+      "value": "Uninstall"
+    },
+    {
+      "name": "manage_remove_explain",
+      "value": "Remove this device from your account and disconnect remote access. Its sessions and files are kept. Tap “Rejoin” on that device to bring it back."
+    },
+    {
+      "name": "manage_allow",
+      "value": "Allow and continue"
+    },
+    {
+      "name": "manage_account_switch",
+      "value": "Some sessions are still running. They will continue on your computer, but this phone will stop receiving and controlling them after you switch."
+    },
+    {
+      "name": "manage_install",
+      "value": "Install"
+    },
+    {
+      "name": "manage_disable",
+      "value": "Disable"
+    },
+    {
+      "name": "manage_enable",
+      "value": "Enable"
+    },
+    {
+      "name": "manage_empty",
+      "value": "No items"
+    },
+    {
+      "name": "answer_add_row",
+      "value": "Add row"
+    },
+    {
+      "name": "answer_remove_row",
+      "value": "Remove row"
+    },
+    {
+      "name": "manage_delete",
+      "value": "Delete"
+    },
+    {
+      "name": "group_invite_link",
+      "value": "Invitation link"
+    },
+    {
+      "name": "worktree_retry_cleanup",
+      "value": "Clean up and retry"
+    },
+    {
+      "name": "picker_select_model",
+      "value": "Select model"
+    },
+    {
+      "name": "picker_configure_model",
+      "value": "Configure %1$s"
+    },
+    {
+      "name": "picker_context_window",
+      "value": "Context window"
+    },
+    {
+      "name": "picker_source",
+      "value": "Source"
+    },
+    {
+      "name": "picker_effort",
+      "value": "Reasoning Effort"
+    },
+    {
+      "name": "picker_fast_mode",
+      "value": "Fast Mode"
+    },
+    {
+      "name": "picker_speed",
+      "value": "Speed"
+    },
+    {
+      "name": "picker_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "picker_fast",
+      "value": "Fast"
+    },
+    {
+      "name": "picker_ultrafast",
+      "value": "Ultrafast"
+    },
+    {
+      "name": "question_withdrawn",
+      "value": "No longer needs an answer"
+    },
+    {
+      "name": "question_skipped",
+      "value": "Skipped"
+    },
+    {
+      "name": "question_unanswered",
+      "value": "Unanswered"
+    },
+    {
+      "name": "question_partial",
+      "value": "Partially answered (%1$s/%2$s)"
+    },
+    {
+      "name": "question_owner",
+      "value": "Answered by owner"
+    },
+    {
+      "name": "question_member",
+      "value": "Answered by another member"
+    },
+    {
+      "name": "question_member_named",
+      "value": "Answered by %1$s"
+    },
+    {
+      "name": "question_options",
+      "value": "%1$s options"
+    },
+    {
+      "name": "question_free",
+      "value": "Free text"
+    },
+    {
+      "name": "question_single",
+      "value": "Single select"
+    },
+    {
+      "name": "question_multi",
+      "value": "Multi-select"
+    },
+    {
+      "name": "question_meta",
+      "value": "%1$s · %2$s · Other answers allowed"
+    },
+    {
+      "name": "question_meta_limited",
+      "value": "%1$s · %2$s"
+    },
+    {
+      "name": "question_custom",
+      "value": "Enter another answer…"
+    },
+    {
+      "name": "question_input",
+      "value": "Enter an answer"
+    },
+    {
+      "name": "question_skip",
+      "value": "Skip"
+    },
+    {
+      "name": "question_submit",
+      "value": "Send answer"
+    },
+    {
+      "name": "question_continue",
+      "value": "Continue"
+    },
+    {
+      "name": "question_awaiting",
+      "value": "Awaiting answer"
+    },
+    {
+      "name": "question_pending",
+      "value": "Pending requests"
+    },
+    {
+      "name": "question_expand",
+      "value": "Tap to answer"
+    },
+    {
+      "name": "question_collapse",
+      "value": "Collapse"
+    },
+    {
+      "name": "question_next",
+      "value": "Next"
+    },
+    {
+      "name": "question_request_title",
+      "value": "Agent Needs an Answer"
+    },
+    {
+      "name": "question_follow",
+      "value": "Answer as follow-up"
+    },
+    {
+      "name": "question_follow_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "question_follow_send",
+      "value": "Send follow-up"
+    },
+    {
+      "name": "question_follow_hint",
+      "value": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies."
+    },
+    {
+      "name": "question_source_image",
+      "value": "View related images"
+    },
+    {
+      "name": "question_source_context",
+      "value": "Jump to original question"
+    },
+    {
+      "name": "question_follow_sent",
+      "value": "Followed up below"
+    },
+    {
+      "name": "question_follow_sending",
+      "value": "Sending follow-up…"
+    },
+    {
+      "name": "question_follow_more",
+      "value": "Add follow-up"
+    },
+    {
+      "name": "snooze_task",
+      "value": "Snooze"
+    },
+    {
+      "name": "snooze_clear",
+      "value": "Unsnooze"
+    },
+    {
+      "name": "snooze_one_hour",
+      "value": "In 1 hour"
+    },
+    {
+      "name": "snooze_three_hours",
+      "value": "In 3 hours"
+    },
+    {
+      "name": "snooze_this_evening",
+      "value": "This evening"
+    },
+    {
+      "name": "snooze_tomorrow",
+      "value": "Tomorrow morning"
+    },
+    {
+      "name": "snooze_next_week",
+      "value": "Next Monday"
+    },
+    {
+      "name": "snooze_indefinite",
+      "value": "Someday"
+    },
+    {
+      "name": "snooze_custom",
+      "value": "Pick date & time"
+    },
+    {
+      "name": "snooze_invalid_time",
+      "value": "Choose a valid time within the next year"
+    },
+    {
+      "name": "session_compact",
+      "value": "Compact context"
+    },
+    {
+      "name": "session_compact_confirm",
+      "value": "Summarize conversation history to free up context window?"
+    },
+    {
+      "name": "session_compact_done",
+      "value": "Context compacted"
+    },
+    {
+      "name": "session_branches",
+      "value": "Branches"
+    },
+    {
+      "name": "branch_empty",
+      "value": "(Empty entry)"
+    },
+    {
+      "name": "session_info",
+      "value": "Task info"
+    },
+    {
+      "name": "usage_cost",
+      "value": "Cost"
+    },
+    {
+      "name": "usage_limits",
+      "value": "Rate limits"
+    },
+    {
+      "name": "usage_reset_action",
+      "value": "Reset quota (%d left)"
+    },
+    {
+      "name": "copy_path",
+      "value": "Copy path"
+    },
+    {
+      "name": "session_extra_dirs",
+      "value": "Additional directories"
+    },
+    {
+      "name": "extra_dir_exists",
+      "value": "Directory already added"
+    },
+    {
+      "name": "guest_leave",
+      "value": "Leave sharing"
+    },
+    {
+      "name": "guest_stop_sharing",
+      "value": "Stop sharing"
+    },
+    {
+      "name": "guest_leave_confirm",
+      "value": "You will no longer have access to this shared task. Leave now?"
+    },
+    {
+      "name": "guest_stop_sharing_confirm",
+      "value": "All members will lose access to this shared task. Stop sharing?"
+    },
+    {
+      "name": "session_share_remove",
+      "value": "Remove %s"
+    },
+    {
+      "name": "confirm",
+      "value": "Confirm"
+    },
+    {
+      "name": "photo",
+      "value": "Photo"
+    },
+    {
+      "name": "guest_create_invite",
+      "value": "Create & copy invite code"
+    },
+    {
+      "name": "guest_members",
+      "value": "Members (%d)"
+    },
+    {
+      "name": "guest_members_empty",
+      "value": "No other members yet"
+    },
+    {
+      "name": "reject",
+      "value": "Deny"
+    },
+    {
+      "name": "approve",
+      "value": "Allow"
+    },
+    {
+      "name": "role_user",
+      "value": "Member"
+    },
+    {
+      "name": "wallpaper_paper",
+      "value": "Paper"
+    },
+    {
+      "name": "wallpaper_mist",
+      "value": "Mist"
+    },
+    {
+      "name": "wallpaper_aurora",
+      "value": "Aurora"
+    },
+    {
+      "name": "wallpaper_dusk",
+      "value": "Dusk"
+    },
+    {
+      "name": "wallpaper_none",
+      "value": "None"
+    },
+    {
+      "name": "settings_classical_style",
+      "value": "Classical script"
+    },
+    {
+      "name": "classical_traditional",
+      "value": "Traditional"
+    },
+    {
+      "name": "classical_simplified",
+      "value": "Simplified"
+    },
+    {
+      "name": "settings_paired_desktop_version",
+      "value": "Paired desktop version"
+    },
+    {
+      "name": "settings_collaboration_group",
+      "value": "Collaboration & Sharing"
+    },
+    {
+      "name": "provider_shares_title",
+      "value": "Provider shares"
+    },
+    {
+      "name": "gift_card_title",
+      "value": "Redeem gift card"
+    },
+    {
+      "name": "settings_wallpaper",
+      "value": "Wallpaper"
+    },
+    {
+      "name": "settings_status_colors",
+      "value": "Color-blind friendly status"
+    },
+    {
+      "name": "settings_voice",
+      "value": "Voice & Dictionary"
+    },
+    {
+      "name": "settings_developer",
+      "value": "Developer"
+    },
+    {
+      "name": "settings_filing_label",
+      "value": "ICP Filing"
+    },
+    {
+      "name": "settings_filing_value",
+      "value": "Configured before CN release"
+    },
+    {
+      "name": "account_delete_title",
+      "value": "Delete account"
+    },
+    {
+      "name": "account_delete_done",
+      "value": "Account deletion confirmed"
+    },
+    {
+      "name": "account_delete_warning",
+      "value": "Deleting your account permanently removes your profile, cloud settings, and shared memberships. This cannot be undone."
+    },
+    {
+      "name": "account_delete_unavailable",
+      "value": "Account deletion is currently unavailable for this account"
+    },
+    {
+      "name": "account_delete_target",
+      "value": "Verification target: %s"
+    },
+    {
+      "name": "account_delete_send_code",
+      "value": "Send verification code"
+    },
+    {
+      "name": "account_delete_code_sent",
+      "value": "Code sent to %s"
+    },
+    {
+      "name": "account_delete_code_placeholder",
+      "value": "Enter 6-digit code"
+    },
+    {
+      "name": "account_delete_ack",
+      "value": "I understand account deletion is permanent"
+    },
+    {
+      "name": "account_delete_confirm_btn",
+      "value": "Permanently delete account"
+    },
+    {
+      "name": "gift_card_redeemed",
+      "value": "Gift card redeemed"
+    },
+    {
+      "name": "gift_card_hint",
+      "value": "Enter a Cindy gift card code to redeem personal credits."
+    },
+    {
+      "name": "gift_card_placeholder",
+      "value": "Enter gift card code"
+    },
+    {
+      "name": "gift_card_preview",
+      "value": "Check code"
+    },
+    {
+      "name": "gift_card_redeem",
+      "value": "Redeem"
+    },
+    {
+      "name": "wallpaper_motion",
+      "value": "Wallpaper motion"
+    },
+    {
+      "name": "wallpaper_motion_subtle",
+      "value": "Subtle motion"
+    },
+    {
+      "name": "wallpaper_motion_still",
+      "value": "Still"
+    },
+    {
+      "name": "voice_speaker_filter",
+      "value": "Speaker filter"
+    },
+    {
+      "name": "voice_language",
+      "value": "Recognition language"
+    },
+    {
+      "name": "voice_auto_send",
+      "value": "Auto-send dictated text"
+    },
+    {
+      "name": "voice_speaker_filter_hint",
+      "value": "Prioritizes the primary speaker voice in noisy environments to reduce unintended pickup."
+    },
+    {
+      "name": "voice_dict_term_placeholder",
+      "value": "Standard term"
+    },
+    {
+      "name": "voice_dict_aliases_placeholder",
+      "value": "Aliases (comma-separated, optional)"
+    },
+    {
+      "name": "voice_dict_add",
+      "value": "Add term"
+    },
+    {
+      "name": "provider_shares_pick",
+      "value": "Pick provider to share"
+    },
+    {
+      "name": "provider_shares_empty",
+      "value": "No online computers to manage provider shares"
+    },
+    {
+      "name": "provider_shares_needs_update",
+      "value": "Update Cindy Desktop on this computer to manage shares"
+    },
+    {
+      "name": "provider_shares_add",
+      "value": "Share another provider"
+    },
+    {
+      "name": "provider_shares_none",
+      "value": "No shareable providers on this computer"
+    },
+    {
+      "name": "provider_shares_requests",
+      "value": "Pending requests"
+    },
+    {
+      "name": "developer_cache_cleared",
+      "value": "Local cache cleared"
+    },
+    {
+      "name": "developer_local_logs",
+      "value": "Local diagnostic logs"
+    },
+    {
+      "name": "developer_clear_cache",
+      "value": "Clear local cache"
+    },
+    {
+      "name": "peer_update_title",
+      "value": "Desktop update"
+    },
+    {
+      "name": "session_import_title",
+      "value": "Import sessions"
+    },
+    {
+      "name": "schedule_cadence_presets",
+      "value": "Quick cadence"
+    },
+    {
+      "name": "schedule_preset_hourly",
+      "value": "Hourly"
+    },
+    {
+      "name": "schedule_preset_daily",
+      "value": "Daily 09:00"
+    },
+    {
+      "name": "schedule_preset_weekdays",
+      "value": "Weekdays 09:00"
+    },
+    {
+      "name": "schedule_preset_weekly",
+      "value": "Mondays 09:00"
+    },
+    {
+      "name": "schedule_workspace_placeholder",
+      "value": "Workspace directory (optional)"
+    },
+    {
+      "name": "schedule_model_placeholder",
+      "value": "Model override (optional)"
+    },
+    {
+      "name": "device_machine_status",
+      "value": "Live machine status"
+    },
+    {
+      "name": "device_memory",
+      "value": "Memory (avail / total)"
+    },
+    {
+      "name": "device_disk_free",
+      "value": "Disk free"
+    },
+    {
+      "name": "device_running_tasks",
+      "value": "Running tasks"
+    },
+    {
+      "name": "peer_update_busy_warning",
+      "value": "Tasks or background jobs are currently running on this computer. Updating now will restart Cindy and interrupt them. Continue?"
+    },
+    {
+      "name": "peer_update_confirm_body",
+      "value": "Update Cindy on this computer to %s and relaunch?"
+    },
+    {
+      "name": "peer_update_install",
+      "value": "Download & install update"
+    },
+    {
+      "name": "peer_update_started",
+      "value": "Update triggered on computer"
+    },
+    {
+      "name": "peer_update_unsupported",
+      "value": "Remote update is not supported on this computer version"
+    },
+    {
+      "name": "peer_update_target_version",
+      "value": "Available version"
+    },
+    {
+      "name": "peer_update_up_to_date",
+      "value": "Up to date"
+    },
+    {
+      "name": "peer_update_in_progress",
+      "value": "Downloading or relaunching…"
+    },
+    {
+      "name": "peer_update_auto_idle",
+      "value": "Auto-relaunch when idle"
+    },
+    {
+      "name": "session_import_done",
+      "value": "Imported %d session(s)"
+    },
+    {
+      "name": "session_import_unsupported",
+      "value": "Remote session import is not supported on this computer"
+    },
+    {
+      "name": "session_import_empty",
+      "value": "No external sessions found to import"
+    },
+    {
+      "name": "session_import_action",
+      "value": "Import selected (%d)"
+    },
+    {
+      "name": "schedule_run_detail",
+      "value": "Run details"
+    },
+    {
+      "name": "schedule_run_status",
+      "value": "Status"
+    },
+    {
+      "name": "schedule_run_started",
+      "value": "Started"
+    },
+    {
+      "name": "schedule_run_finished",
+      "value": "Finished"
+    },
+    {
+      "name": "schedule_run_open_task",
+      "value": "Open task"
+    },
+    {
+      "name": "group_invite_revoked",
+      "value": "Invite link revoked"
+    },
+    {
+      "name": "group_avatar_updated",
+      "value": "Group avatar updated"
+    },
+    {
+      "name": "group_edit_topic",
+      "value": "Edit topic"
+    },
+    {
+      "name": "group_edit_description",
+      "value": "Edit description"
+    },
+    {
+      "name": "group_assistant_toggle",
+      "value": "Cindy in group"
+    },
+    {
+      "name": "group_change_avatar",
+      "value": "Change group avatar"
+    },
+    {
+      "name": "group_reset_avatar",
+      "value": "Reset avatar"
+    },
+    {
+      "name": "group_revoke_invite",
+      "value": "Revoke invite link"
+    },
+    {
+      "name": "plugin_readme",
+      "value": "Documentation (README)"
+    },
+    {
+      "name": "plugin_settings",
+      "value": "Plugin settings & setup"
+    },
+    {
+      "name": "plugin_readme_empty",
+      "value": "No README available for this plugin"
+    },
+    {
+      "name": "plugin_permissions",
+      "value": "Permissions"
+    },
+    {
+      "name": "plugin_tools",
+      "value": "Tools (%d)"
+    },
+    {
+      "name": "task_plugins_empty",
+      "value": "No plugins active for this task"
+    },
+    {
+      "name": "task_plugins_manage",
+      "value": "Manage plugins on computer"
+    },
+    {
+      "name": "companion_profile_title",
+      "value": "Companion profile"
+    },
+    {
+      "name": "companion_memory_title",
+      "value": "Memories"
+    },
+    {
+      "name": "companion_memory_search",
+      "value": "Search memories"
+    },
+    {
+      "name": "companion_memory_empty",
+      "value": "No saved memories yet"
+    },
+    {
+      "name": "companion_memory_disabled",
+      "value": "Memory is turned off for this companion; saved memories remain readable"
+    },
+    {
+      "name": "companion_memory_edit",
+      "value": "Edit memory"
+    },
+    {
+      "name": "companion_memory_delete",
+      "value": "Delete memory"
+    },
+    {
+      "name": "companion_memory_title_label",
+      "value": "Title"
+    },
+    {
+      "name": "companion_memory_body_label",
+      "value": "Content"
+    },
+    {
+      "name": "companion_artifacts_title",
+      "value": "Artifacts & files"
+    },
+    {
+      "name": "companion_artifacts_empty",
+      "value": "No artifacts yet"
+    },
+    {
+      "name": "companion_home_switch_title",
+      "value": "Switch home computer"
+    },
+    {
+      "name": "companion_home_switch_desc",
+      "value": "Choose another online computer to host this companion"
+    },
+    {
+      "name": "companion_home_switch_empty",
+      "value": "No other online computers available"
+    },
+    {
+      "name": "companion_home_switch_done",
+      "value": "Switched to target computer"
+    },
+    {
+      "name": "companion_import_title",
+      "value": "Import companion"
+    },
+    {
+      "name": "companion_import_entry",
+      "value": "Import from local assistant"
+    },
+    {
+      "name": "companion_import_empty",
+      "value": "No importable local assistants found on this computer"
+    },
+    {
+      "name": "companion_import_takeover",
+      "value": "Take over original assistant channels"
+    },
+    {
+      "name": "companion_import_submit",
+      "value": "Start import"
+    },
+    {
+      "name": "companion_import_done",
+      "value": "Import complete"
+    },
+    {
+      "name": "companion_import_open",
+      "value": "Open companion"
+    },
+    {
+      "name": "voice_call_settings_title",
+      "value": "Voice call settings"
+    },
+    {
+      "name": "voice_call_mode_label",
+      "value": "Call mode"
+    },
+    {
+      "name": "voice_call_mode_global",
+      "value": "Follow computer default"
+    },
+    {
+      "name": "voice_call_mode_realtime",
+      "value": "Realtime voice"
+    },
+    {
+      "name": "voice_call_mode_speech",
+      "value": "Speech turn-based"
+    },
+    {
+      "name": "voice_call_model_label",
+      "value": "Voice model"
+    },
+    {
+      "name": "voice_call_voice_label",
+      "value": "Voice"
+    },
+    {
+      "name": "voice_call_custom_voice",
+      "value": "Custom voice ID"
+    },
+    {
+      "name": "voice_call_reset_override",
+      "value": "Reset to computer default"
+    },
+    {
+      "name": "voice_call_transcript_empty",
+      "value": "Live captions and call transcript will appear here"
+    },
+    {
+      "name": "voice_call_role_you",
+      "value": "You"
+    },
+    {
+      "name": "off",
+      "value": "Off"
+    }
   ]
 }

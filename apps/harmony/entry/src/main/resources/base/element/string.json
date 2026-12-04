@@ -2384,129 +2384,1169 @@
       "name": "buddy_time_years",
       "value": "%d 年"
     },
-    {"name": "room_all", "value": "所有人"},
-    {"name": "room_all_bots", "value": "所有伙伴"},
-    {"name": "answer_mark_box", "value": "框选"},
-    {"name": "answer_mark_brush", "value": "画笔"},
-    {"name": "answer_mark_arrow", "value": "箭头"},
-    {"name": "answer_mark_point", "value": "打点"},
-    {"name": "answer_mark_undo", "value": "撤销"},
-    {"name": "worktree_use", "value": "使用 worktree"},
-    {"name": "worktree_branch", "value": "源分支"},
-    {"name": "file_source", "value": "查看源码"},
-    {"name": "file_to_task", "value": "添加到当前任务"},
-    {"name": "file_copy_path", "value": "复制路径"},
-    {"name": "group_manage", "value": "群管理"},
-    {"name": "group_edit_name", "value": "群名称"},
-    {"name": "group_invite_bots", "value": "邀请伙伴"},
-    {"name": "group_invite_none", "value": "你的伙伴都已经在群里了"},
-    {"name": "group_transfer", "value": "转让群主"},
-    {"name": "group_remove", "value": "移出"},
-    {"name": "group_promote", "value": "设为管理员"},
-    {"name": "group_demote", "value": "取消管理员"},
-    {"name": "group_topics", "value": "话题"},
-    {"name": "guest_title", "value": "共享任务"},
-    {"name": "guest_join", "value": "加入"},
-    {"name": "guest_invitation", "value": "邀请链接或邀请码"},
-    {"name": "guest_open", "value": "打开任务"},
-    {"name": "buddy_call_start", "value": "开始语音对话"},
-    {"name": "buddy_call_end", "value": "结束通话"},
-    {"name": "buddy_call_mute", "value": "静音"},
-    {"name": "buddy_call_unmute", "value": "取消静音"},
-    {"name": "buddy_call_connecting", "value": "正在连接语音…"},
-    {"name": "buddy_call_microphone", "value": "正在开启麦克风…"},
-    {"name": "buddy_call_listening", "value": "正在聆听"},
-    {"name": "buddy_call_thinking", "value": "正在思考…"},
-    {"name": "buddy_call_preparing", "value": "正在准备回复…"},
-    {"name": "buddy_call_speaking", "value": "正在回复"},
-    {"name": "buddy_call_muted", "value": "麦克风已静音"},
-    {"name": "buddy_call_paused", "value": "通话已暂停"},
-    {"name": "buddy_call_error", "value": "通话已中断"},
-    {"name": "buddy_call_unsupported_native", "value": "当前客户端版本暂不支持实时语音通话，请升级到最新安装包。"},
-    {"name": "buddy_call_unsupported_host", "value": "电脑端的 Cindy 版本过旧，请升级电脑端后重试。"},
-    {"name": "buddy_call_permission", "value": "未获得麦克风权限，请在系统设置中开启后重试。"},
-    {"name": "buddy_call_busy", "value": "当前已有正在进行的语音通话，请先结束原通话。"},
-    {"name": "buddy_call_model_unavailable", "value": "电脑端尚未配置可用的实时语音模型，请在电脑端伙伴语音设置中检查。"},
-    {"name": "buddy_call_host_offline", "value": "电脑已离线或连接已断开，恢复连接后可重新开始。"},
-    {"name": "buddy_call_invalid_companion", "value": "当前对话不支持伙伴语音通话。"},
-    {"name": "buddy_call_connection", "value": "语音连接已断开，请点击重新连接。"},
-    {"name": "desktop_copy_phone", "value": "复制到手机"},
-    {"name": "desktop_paste_phone", "value": "从手机粘贴"},
-    {"name": "manage_devices", "value": "设备管理"},
-    {"name": "manage_accounts", "value": "切换账号"},
-    {"name": "manage_usage", "value": "用量概览"},
-    {"name": "manage_schedules", "value": "自动化"},
-    {"name": "manage_plugins", "value": "插件"},
-    {"name": "manage_resources", "value": "资源"},
-    {"name": "manage_account_add", "value": "登录更多账号"},
-    {"name": "manage_remove", "value": "删除设备"},
-    {"name": "manage_rename", "value": "重命名"},
-    {"name": "manage_history", "value": "最近运行"},
-    {"name": "manage_pause", "value": "暂停"},
-    {"name": "manage_resume", "value": "恢复"},
-    {"name": "manage_run", "value": "立即运行"},
-    {"name": "manage_edit", "value": "编辑"},
-    {"name": "manage_add", "value": "新建"},
-    {"name": "manage_cron", "value": "Cron 表达式"},
-    {"name": "manage_name", "value": "名称"},
-    {"name": "manage_prompt", "value": "任务指令"},
-    {"name": "manage_zone", "value": "时区"},
-    {"name": "manage_update", "value": "升级"},
-    {"name": "manage_uninstall", "value": "卸载"},
-    {"name": "manage_remove_explain", "value": "将此设备从账号中移除并断开远程连接。设备上的任务和文件会保留，在那台设备上点「重新加入」即可回来。"},
-    {"name": "manage_allow", "value": "允许并继续"},
-    {"name": "manage_account_switch", "value": "仍有任务正在运行。切换后任务会继续在电脑上运行，但此手机将停止接收和控制这些任务。"},
-    {"name": "manage_install", "value": "安装"},
-    {"name": "manage_disable", "value": "停用"},
-    {"name": "manage_enable", "value": "启用"},
-    {"name": "manage_empty", "value": "暂无项目"},
-    {"name": "answer_add_row", "value": "添加一行"},
-    {"name": "answer_remove_row", "value": "删除这一行"},
-    {"name": "manage_delete", "value": "删除"},
-    {"name": "group_invite_link", "value": "邀请链接"},
-    {"name": "worktree_retry_cleanup", "value": "清理并重试"},
-    {"name": "picker_select_model", "value": "选择模型"},
-    {"name": "picker_configure_model", "value": "配置 %1$s"},
-    {"name": "picker_context_window", "value": "上下文窗口"},
-    {"name": "picker_source", "value": "来源"},
-    {"name": "picker_effort", "value": "推理强度"},
-    {"name": "picker_fast_mode", "value": "快速模式"},
-    {"name": "picker_speed", "value": "速度"},
-    {"name": "picker_standard", "value": "标准"},
-    {"name": "picker_fast", "value": "快速"},
-    {"name": "picker_ultrafast", "value": "超快"},
-    {"name": "question_withdrawn", "value": "无需再回答"},
-    {"name": "question_skipped", "value": "已跳过"},
-    {"name": "question_unanswered", "value": "未回答"},
-    {"name": "question_partial", "value": "部分已答（%1$s/%2$s）"},
-    {"name": "question_owner", "value": "由房主回答"},
-    {"name": "question_member", "value": "由其他成员回答"},
-    {"name": "question_member_named", "value": "由 %1$s 回答"},
-    {"name": "question_options", "value": "%1$s 个选项"},
-    {"name": "question_free", "value": "自由输入"},
-    {"name": "question_single", "value": "单选"},
-    {"name": "question_multi", "value": "多选"},
-    {"name": "question_meta", "value": "%1$s · %2$s · 支持其他回答"},
-    {"name": "question_meta_limited", "value": "%1$s · %2$s"},
-    {"name": "question_custom", "value": "输入其他回答…"},
-    {"name": "question_input", "value": "输入回答"},
-    {"name": "question_skip", "value": "跳过"},
-    {"name": "question_submit", "value": "发送答复"},
-    {"name": "question_continue", "value": "继续"},
-    {"name": "question_awaiting", "value": "等待回答"},
-    {"name": "question_pending", "value": "待处理请求"},
-    {"name": "question_expand", "value": "点开回答"},
-    {"name": "question_collapse", "value": "收起"},
-    {"name": "question_next", "value": "下一步"},
-    {"name": "question_request_title", "value": "需要回答 Agent 问题"},
-    {"name": "question_follow", "value": "补答"},
-    {"name": "question_follow_cancel", "value": "取消"},
-    {"name": "question_follow_send", "value": "发送补答"},
-    {"name": "question_follow_hint", "value": "原问题已过期，提交后将附带原题作为新消息发送，由 Agent 核对是否仍适用。"},
-    {"name": "question_source_image", "value": "查看对应图片"},
-    {"name": "question_source_context", "value": "定位原位置"},
-    {"name": "question_follow_sent", "value": "已在下方补答"},
-    {"name": "question_follow_sending", "value": "补答发送中…"},
-    {"name": "question_follow_more", "value": "继续补充"}
+    {
+      "name": "room_all",
+      "value": "所有人"
+    },
+    {
+      "name": "room_all_bots",
+      "value": "所有伙伴"
+    },
+    {
+      "name": "answer_mark_box",
+      "value": "框选"
+    },
+    {
+      "name": "answer_mark_brush",
+      "value": "画笔"
+    },
+    {
+      "name": "answer_mark_arrow",
+      "value": "箭头"
+    },
+    {
+      "name": "answer_mark_point",
+      "value": "打点"
+    },
+    {
+      "name": "answer_mark_undo",
+      "value": "撤销"
+    },
+    {
+      "name": "worktree_use",
+      "value": "使用 worktree"
+    },
+    {
+      "name": "worktree_branch",
+      "value": "源分支"
+    },
+    {
+      "name": "file_source",
+      "value": "查看源码"
+    },
+    {
+      "name": "file_to_task",
+      "value": "添加到当前任务"
+    },
+    {
+      "name": "file_copy_path",
+      "value": "复制路径"
+    },
+    {
+      "name": "group_manage",
+      "value": "群管理"
+    },
+    {
+      "name": "group_edit_name",
+      "value": "群名称"
+    },
+    {
+      "name": "group_invite_bots",
+      "value": "邀请伙伴"
+    },
+    {
+      "name": "group_invite_none",
+      "value": "你的伙伴都已经在群里了"
+    },
+    {
+      "name": "group_transfer",
+      "value": "转让群主"
+    },
+    {
+      "name": "group_remove",
+      "value": "移出"
+    },
+    {
+      "name": "group_promote",
+      "value": "设为管理员"
+    },
+    {
+      "name": "group_demote",
+      "value": "取消管理员"
+    },
+    {
+      "name": "group_topics",
+      "value": "话题"
+    },
+    {
+      "name": "guest_title",
+      "value": "共享任务"
+    },
+    {
+      "name": "guest_join",
+      "value": "加入"
+    },
+    {
+      "name": "guest_invitation",
+      "value": "邀请链接或邀请码"
+    },
+    {
+      "name": "guest_open",
+      "value": "打开任务"
+    },
+    {
+      "name": "buddy_call_start",
+      "value": "开始语音对话"
+    },
+    {
+      "name": "buddy_call_end",
+      "value": "结束通话"
+    },
+    {
+      "name": "buddy_call_mute",
+      "value": "静音"
+    },
+    {
+      "name": "buddy_call_unmute",
+      "value": "取消静音"
+    },
+    {
+      "name": "buddy_call_connecting",
+      "value": "正在连接语音…"
+    },
+    {
+      "name": "buddy_call_microphone",
+      "value": "正在开启麦克风…"
+    },
+    {
+      "name": "buddy_call_listening",
+      "value": "正在聆听"
+    },
+    {
+      "name": "buddy_call_thinking",
+      "value": "正在思考…"
+    },
+    {
+      "name": "buddy_call_preparing",
+      "value": "正在准备回复…"
+    },
+    {
+      "name": "buddy_call_speaking",
+      "value": "正在回复"
+    },
+    {
+      "name": "buddy_call_muted",
+      "value": "麦克风已静音"
+    },
+    {
+      "name": "buddy_call_paused",
+      "value": "通话已暂停"
+    },
+    {
+      "name": "buddy_call_error",
+      "value": "通话已中断"
+    },
+    {
+      "name": "buddy_call_unsupported_native",
+      "value": "当前客户端版本暂不支持实时语音通话，请升级到最新安装包。"
+    },
+    {
+      "name": "buddy_call_unsupported_host",
+      "value": "电脑端的 Cindy 版本过旧，请升级电脑端后重试。"
+    },
+    {
+      "name": "buddy_call_permission",
+      "value": "未获得麦克风权限，请在系统设置中开启后重试。"
+    },
+    {
+      "name": "buddy_call_busy",
+      "value": "当前已有正在进行的语音通话，请先结束原通话。"
+    },
+    {
+      "name": "buddy_call_model_unavailable",
+      "value": "电脑端尚未配置可用的实时语音模型，请在电脑端伙伴语音设置中检查。"
+    },
+    {
+      "name": "buddy_call_host_offline",
+      "value": "电脑已离线或连接已断开，恢复连接后可重新开始。"
+    },
+    {
+      "name": "buddy_call_invalid_companion",
+      "value": "当前对话不支持伙伴语音通话。"
+    },
+    {
+      "name": "buddy_call_connection",
+      "value": "语音连接已断开，请点击重新连接。"
+    },
+    {
+      "name": "desktop_copy_phone",
+      "value": "复制到手机"
+    },
+    {
+      "name": "desktop_paste_phone",
+      "value": "从手机粘贴"
+    },
+    {
+      "name": "manage_devices",
+      "value": "设备管理"
+    },
+    {
+      "name": "manage_accounts",
+      "value": "切换账号"
+    },
+    {
+      "name": "manage_usage",
+      "value": "用量概览"
+    },
+    {
+      "name": "manage_schedules",
+      "value": "自动化"
+    },
+    {
+      "name": "manage_plugins",
+      "value": "插件"
+    },
+    {
+      "name": "manage_resources",
+      "value": "资源"
+    },
+    {
+      "name": "manage_account_add",
+      "value": "登录更多账号"
+    },
+    {
+      "name": "manage_remove",
+      "value": "删除设备"
+    },
+    {
+      "name": "manage_rename",
+      "value": "重命名"
+    },
+    {
+      "name": "manage_history",
+      "value": "最近运行"
+    },
+    {
+      "name": "manage_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "manage_resume",
+      "value": "恢复"
+    },
+    {
+      "name": "manage_run",
+      "value": "立即运行"
+    },
+    {
+      "name": "manage_edit",
+      "value": "编辑"
+    },
+    {
+      "name": "manage_add",
+      "value": "新建"
+    },
+    {
+      "name": "manage_cron",
+      "value": "Cron 表达式"
+    },
+    {
+      "name": "manage_name",
+      "value": "名称"
+    },
+    {
+      "name": "manage_prompt",
+      "value": "任务指令"
+    },
+    {
+      "name": "manage_zone",
+      "value": "时区"
+    },
+    {
+      "name": "manage_update",
+      "value": "升级"
+    },
+    {
+      "name": "manage_uninstall",
+      "value": "卸载"
+    },
+    {
+      "name": "manage_remove_explain",
+      "value": "将此设备从账号中移除并断开远程连接。设备上的任务和文件会保留，在那台设备上点「重新加入」即可回来。"
+    },
+    {
+      "name": "manage_allow",
+      "value": "允许并继续"
+    },
+    {
+      "name": "manage_account_switch",
+      "value": "仍有任务正在运行。切换后任务会继续在电脑上运行，但此手机将停止接收和控制这些任务。"
+    },
+    {
+      "name": "manage_install",
+      "value": "安装"
+    },
+    {
+      "name": "manage_disable",
+      "value": "停用"
+    },
+    {
+      "name": "manage_enable",
+      "value": "启用"
+    },
+    {
+      "name": "manage_empty",
+      "value": "暂无项目"
+    },
+    {
+      "name": "answer_add_row",
+      "value": "添加一行"
+    },
+    {
+      "name": "answer_remove_row",
+      "value": "删除这一行"
+    },
+    {
+      "name": "manage_delete",
+      "value": "删除"
+    },
+    {
+      "name": "group_invite_link",
+      "value": "邀请链接"
+    },
+    {
+      "name": "worktree_retry_cleanup",
+      "value": "清理并重试"
+    },
+    {
+      "name": "picker_select_model",
+      "value": "选择模型"
+    },
+    {
+      "name": "picker_configure_model",
+      "value": "配置 %1$s"
+    },
+    {
+      "name": "picker_context_window",
+      "value": "上下文窗口"
+    },
+    {
+      "name": "picker_source",
+      "value": "来源"
+    },
+    {
+      "name": "picker_effort",
+      "value": "推理强度"
+    },
+    {
+      "name": "picker_fast_mode",
+      "value": "快速模式"
+    },
+    {
+      "name": "picker_speed",
+      "value": "速度"
+    },
+    {
+      "name": "picker_standard",
+      "value": "标准"
+    },
+    {
+      "name": "picker_fast",
+      "value": "快速"
+    },
+    {
+      "name": "picker_ultrafast",
+      "value": "超快"
+    },
+    {
+      "name": "question_withdrawn",
+      "value": "无需再回答"
+    },
+    {
+      "name": "question_skipped",
+      "value": "已跳过"
+    },
+    {
+      "name": "question_unanswered",
+      "value": "未回答"
+    },
+    {
+      "name": "question_partial",
+      "value": "部分已答（%1$s/%2$s）"
+    },
+    {
+      "name": "question_owner",
+      "value": "由房主回答"
+    },
+    {
+      "name": "question_member",
+      "value": "由其他成员回答"
+    },
+    {
+      "name": "question_member_named",
+      "value": "由 %1$s 回答"
+    },
+    {
+      "name": "question_options",
+      "value": "%1$s 个选项"
+    },
+    {
+      "name": "question_free",
+      "value": "自由输入"
+    },
+    {
+      "name": "question_single",
+      "value": "单选"
+    },
+    {
+      "name": "question_multi",
+      "value": "多选"
+    },
+    {
+      "name": "question_meta",
+      "value": "%1$s · %2$s · 支持其他回答"
+    },
+    {
+      "name": "question_meta_limited",
+      "value": "%1$s · %2$s"
+    },
+    {
+      "name": "question_custom",
+      "value": "输入其他回答…"
+    },
+    {
+      "name": "question_input",
+      "value": "输入回答"
+    },
+    {
+      "name": "question_skip",
+      "value": "跳过"
+    },
+    {
+      "name": "question_submit",
+      "value": "发送答复"
+    },
+    {
+      "name": "question_continue",
+      "value": "继续"
+    },
+    {
+      "name": "question_awaiting",
+      "value": "等待回答"
+    },
+    {
+      "name": "question_pending",
+      "value": "待处理请求"
+    },
+    {
+      "name": "question_expand",
+      "value": "点开回答"
+    },
+    {
+      "name": "question_collapse",
+      "value": "收起"
+    },
+    {
+      "name": "question_next",
+      "value": "下一步"
+    },
+    {
+      "name": "question_request_title",
+      "value": "需要回答 Agent 问题"
+    },
+    {
+      "name": "question_follow",
+      "value": "补答"
+    },
+    {
+      "name": "question_follow_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "question_follow_send",
+      "value": "发送补答"
+    },
+    {
+      "name": "question_follow_hint",
+      "value": "原问题已过期，提交后将附带原题作为新消息发送，由 Agent 核对是否仍适用。"
+    },
+    {
+      "name": "question_source_image",
+      "value": "查看对应图片"
+    },
+    {
+      "name": "question_source_context",
+      "value": "定位原位置"
+    },
+    {
+      "name": "question_follow_sent",
+      "value": "已在下方补答"
+    },
+    {
+      "name": "question_follow_sending",
+      "value": "补答发送中…"
+    },
+    {
+      "name": "question_follow_more",
+      "value": "继续补充"
+    },
+    {
+      "name": "snooze_task",
+      "value": "延后处理"
+    },
+    {
+      "name": "snooze_clear",
+      "value": "取消延后"
+    },
+    {
+      "name": "snooze_one_hour",
+      "value": "1 小时后"
+    },
+    {
+      "name": "snooze_three_hours",
+      "value": "3 小时后"
+    },
+    {
+      "name": "snooze_this_evening",
+      "value": "今天晚上"
+    },
+    {
+      "name": "snooze_tomorrow",
+      "value": "明天早上"
+    },
+    {
+      "name": "snooze_next_week",
+      "value": "下周一"
+    },
+    {
+      "name": "snooze_indefinite",
+      "value": "稍后再说（不限时）"
+    },
+    {
+      "name": "snooze_custom",
+      "value": "自定义时间"
+    },
+    {
+      "name": "snooze_invalid_time",
+      "value": "请选择未来 1 年内的有效时间"
+    },
+    {
+      "name": "session_compact",
+      "value": "压缩上下文"
+    },
+    {
+      "name": "session_compact_confirm",
+      "value": "压缩当前对话历史以释放上下文窗口？"
+    },
+    {
+      "name": "session_compact_done",
+      "value": "上下文已压缩"
+    },
+    {
+      "name": "session_branches",
+      "value": "分支树"
+    },
+    {
+      "name": "branch_empty",
+      "value": "（空节点）"
+    },
+    {
+      "name": "session_info",
+      "value": "任务信息"
+    },
+    {
+      "name": "usage_cost",
+      "value": "费用"
+    },
+    {
+      "name": "usage_limits",
+      "value": "速率与额度"
+    },
+    {
+      "name": "usage_reset_action",
+      "value": "重置额度（剩余 %d 次）"
+    },
+    {
+      "name": "copy_path",
+      "value": "复制路径"
+    },
+    {
+      "name": "session_extra_dirs",
+      "value": "附加工作目录"
+    },
+    {
+      "name": "extra_dir_exists",
+      "value": "该目录已在列表中"
+    },
+    {
+      "name": "guest_leave",
+      "value": "退出共享"
+    },
+    {
+      "name": "guest_stop_sharing",
+      "value": "停止共享"
+    },
+    {
+      "name": "guest_leave_confirm",
+      "value": "退出后将无法继续查看或参与此共享任务，确定退出吗？"
+    },
+    {
+      "name": "guest_stop_sharing_confirm",
+      "value": "停止共享后所有成员都将失去访问权限，确定停止吗？"
+    },
+    {
+      "name": "session_share_remove",
+      "value": "移除 %s"
+    },
+    {
+      "name": "confirm",
+      "value": "确认"
+    },
+    {
+      "name": "photo",
+      "value": "照片"
+    },
+    {
+      "name": "guest_create_invite",
+      "value": "生成并复制邀请码"
+    },
+    {
+      "name": "guest_members",
+      "value": "协作成员（%d）"
+    },
+    {
+      "name": "guest_members_empty",
+      "value": "暂无其他成员加入"
+    },
+    {
+      "name": "reject",
+      "value": "拒绝"
+    },
+    {
+      "name": "approve",
+      "value": "允许"
+    },
+    {
+      "name": "role_user",
+      "value": "成员"
+    },
+    {
+      "name": "wallpaper_paper",
+      "value": "素纸"
+    },
+    {
+      "name": "wallpaper_mist",
+      "value": "晨雾"
+    },
+    {
+      "name": "wallpaper_aurora",
+      "value": "极光"
+    },
+    {
+      "name": "wallpaper_dusk",
+      "value": "暮色"
+    },
+    {
+      "name": "wallpaper_none",
+      "value": "无壁纸"
+    },
+    {
+      "name": "settings_classical_style",
+      "value": "文言字体"
+    },
+    {
+      "name": "classical_traditional",
+      "value": "繁体"
+    },
+    {
+      "name": "classical_simplified",
+      "value": "简体"
+    },
+    {
+      "name": "settings_paired_desktop_version",
+      "value": "已连接电脑版本"
+    },
+    {
+      "name": "settings_collaboration_group",
+      "value": "协作与共享"
+    },
+    {
+      "name": "provider_shares_title",
+      "value": "模型供应商分享"
+    },
+    {
+      "name": "gift_card_title",
+      "value": "兑换礼品卡"
+    },
+    {
+      "name": "settings_wallpaper",
+      "value": "背景壁纸"
+    },
+    {
+      "name": "settings_status_colors",
+      "value": "色觉无障碍状态色"
+    },
+    {
+      "name": "settings_voice",
+      "value": "语音与词典"
+    },
+    {
+      "name": "settings_developer",
+      "value": "开发者选项"
+    },
+    {
+      "name": "settings_filing_label",
+      "value": "App 备案号"
+    },
+    {
+      "name": "settings_filing_value",
+      "value": "待上架前配置"
+    },
+    {
+      "name": "account_delete_title",
+      "value": "注销账号"
+    },
+    {
+      "name": "account_delete_done",
+      "value": "账号已提交注销"
+    },
+    {
+      "name": "account_delete_warning",
+      "value": "注销后您的账号身份、云端同步配置和已加入的共享关系将被永久删除且无法恢复。"
+    },
+    {
+      "name": "account_delete_unavailable",
+      "value": "当前账号暂不支持直接注销"
+    },
+    {
+      "name": "account_delete_target",
+      "value": "验证方式：%s"
+    },
+    {
+      "name": "account_delete_send_code",
+      "value": "发送注销验证码"
+    },
+    {
+      "name": "account_delete_code_sent",
+      "value": "验证码已发送至 %s"
+    },
+    {
+      "name": "account_delete_code_placeholder",
+      "value": "输入 6 位验证码"
+    },
+    {
+      "name": "account_delete_ack",
+      "value": "我已知晓注销账号不可恢复，确认继续"
+    },
+    {
+      "name": "account_delete_confirm_btn",
+      "value": "永久注销账号"
+    },
+    {
+      "name": "gift_card_redeemed",
+      "value": "礼品卡兑换成功"
+    },
+    {
+      "name": "gift_card_hint",
+      "value": "输入 Cindy 礼品卡兑换码以充值个人额度。"
+    },
+    {
+      "name": "gift_card_placeholder",
+      "value": "输入礼品卡兑换码"
+    },
+    {
+      "name": "gift_card_preview",
+      "value": "查询卡片"
+    },
+    {
+      "name": "gift_card_redeem",
+      "value": "立即兑换"
+    },
+    {
+      "name": "wallpaper_motion",
+      "value": "动态效果"
+    },
+    {
+      "name": "wallpaper_motion_subtle",
+      "value": "柔和动态"
+    },
+    {
+      "name": "wallpaper_motion_still",
+      "value": "静态"
+    },
+    {
+      "name": "voice_speaker_filter",
+      "value": "说话人过滤"
+    },
+    {
+      "name": "voice_language",
+      "value": "识别语言"
+    },
+    {
+      "name": "voice_auto_send",
+      "value": "松手自动发送语音转写"
+    },
+    {
+      "name": "voice_speaker_filter_hint",
+      "value": "开启后，在嘈杂环境下优先聚焦主说话人声纹以减少旁人语音误触发。"
+    },
+    {
+      "name": "voice_dict_term_placeholder",
+      "value": "输入标准词条（如专有名词）"
+    },
+    {
+      "name": "voice_dict_aliases_placeholder",
+      "value": "常被听成的别名（逗号分隔，可选）"
+    },
+    {
+      "name": "voice_dict_add",
+      "value": "添加词条"
+    },
+    {
+      "name": "provider_shares_pick",
+      "value": "选择要分享的供应商"
+    },
+    {
+      "name": "provider_shares_empty",
+      "value": "暂无在线电脑可管理供应商分享"
+    },
+    {
+      "name": "provider_shares_needs_update",
+      "value": "该电脑版本较旧，请升级桌面端以管理供应商分享"
+    },
+    {
+      "name": "provider_shares_add",
+      "value": "分享其他供应商"
+    },
+    {
+      "name": "provider_shares_none",
+      "value": "该电脑暂无可分享的模型供应商"
+    },
+    {
+      "name": "provider_shares_requests",
+      "value": "待处理申请"
+    },
+    {
+      "name": "developer_cache_cleared",
+      "value": "已清理本地缓存"
+    },
+    {
+      "name": "developer_local_logs",
+      "value": "本地诊断日志"
+    },
+    {
+      "name": "developer_clear_cache",
+      "value": "清理本地缓存"
+    },
+    {
+      "name": "peer_update_title",
+      "value": "检查并更新桌面端"
+    },
+    {
+      "name": "session_import_title",
+      "value": "导入外部对话"
+    },
+    {
+      "name": "schedule_cadence_presets",
+      "value": "常用执行频率"
+    },
+    {
+      "name": "schedule_preset_hourly",
+      "value": "每小时"
+    },
+    {
+      "name": "schedule_preset_daily",
+      "value": "每天 09:00"
+    },
+    {
+      "name": "schedule_preset_weekdays",
+      "value": "工作日 09:00"
+    },
+    {
+      "name": "schedule_preset_weekly",
+      "value": "每周一 09:00"
+    },
+    {
+      "name": "schedule_workspace_placeholder",
+      "value": "工作目录路径（可选，留空为对话模式）"
+    },
+    {
+      "name": "schedule_model_placeholder",
+      "value": "指定模型 ID（可选，留空使用默认）"
+    },
+    {
+      "name": "device_machine_status",
+      "value": "实时运行状态"
+    },
+    {
+      "name": "device_memory",
+      "value": "可用 / 总内存"
+    },
+    {
+      "name": "device_disk_free",
+      "value": "磁盘剩余空间"
+    },
+    {
+      "name": "device_running_tasks",
+      "value": "运行中任务数"
+    },
+    {
+      "name": "peer_update_busy_warning",
+      "value": "该电脑当前有任务或后台作业正在运行，立即更新重启将会中断执行。仍要继续吗？"
+    },
+    {
+      "name": "peer_update_confirm_body",
+      "value": "将此电脑上的 Cindy 更新至 %s 并自动重启？"
+    },
+    {
+      "name": "peer_update_install",
+      "value": "下载并安装更新"
+    },
+    {
+      "name": "peer_update_started",
+      "value": "已向电脑发送更新指令"
+    },
+    {
+      "name": "peer_update_unsupported",
+      "value": "该电脑当前版本暂不支持远程检查或触发更新"
+    },
+    {
+      "name": "peer_update_target_version",
+      "value": "发现新版本"
+    },
+    {
+      "name": "peer_update_up_to_date",
+      "value": "已是最新版本"
+    },
+    {
+      "name": "peer_update_in_progress",
+      "value": "正在下载或重启安装中…"
+    },
+    {
+      "name": "peer_update_auto_idle",
+      "value": "空闲时自动重启更新"
+    },
+    {
+      "name": "session_import_done",
+      "value": "已导入 %d 条对话"
+    },
+    {
+      "name": "session_import_unsupported",
+      "value": "该电脑版本暂不支持远程导入外部对话"
+    },
+    {
+      "name": "session_import_empty",
+      "value": "未检测到可导入的外部对话"
+    },
+    {
+      "name": "session_import_action",
+      "value": "导入所选（%d）"
+    },
+    {
+      "name": "schedule_run_detail",
+      "value": "运行记录详情"
+    },
+    {
+      "name": "schedule_run_status",
+      "value": "状态"
+    },
+    {
+      "name": "schedule_run_started",
+      "value": "开始时间"
+    },
+    {
+      "name": "schedule_run_finished",
+      "value": "结束时间"
+    },
+    {
+      "name": "schedule_run_open_task",
+      "value": "打开对应任务"
+    },
+    {
+      "name": "group_invite_revoked",
+      "value": "邀请链接已撤销"
+    },
+    {
+      "name": "group_avatar_updated",
+      "value": "群头像已更新"
+    },
+    {
+      "name": "group_edit_topic",
+      "value": "编辑群主题"
+    },
+    {
+      "name": "group_edit_description",
+      "value": "编辑群简介"
+    },
+    {
+      "name": "group_assistant_toggle",
+      "value": "群里的 Cindy"
+    },
+    {
+      "name": "group_change_avatar",
+      "value": "更换本群头像"
+    },
+    {
+      "name": "group_reset_avatar",
+      "value": "恢复默认头像"
+    },
+    {
+      "name": "group_revoke_invite",
+      "value": "撤销邀请链接"
+    },
+    {
+      "name": "plugin_readme",
+      "value": "说明文档（README）"
+    },
+    {
+      "name": "plugin_settings",
+      "value": "插件设置与配置"
+    },
+    {
+      "name": "plugin_readme_empty",
+      "value": "该插件暂未提供说明文档"
+    },
+    {
+      "name": "plugin_permissions",
+      "value": "权限声明"
+    },
+    {
+      "name": "plugin_tools",
+      "value": "提供工具（%d）"
+    },
+    {
+      "name": "task_plugins_empty",
+      "value": "当前任务未启用任何插件"
+    },
+    {
+      "name": "task_plugins_manage",
+      "value": "前往电脑插件管理"
+    },
+    {
+      "name": "companion_profile_title",
+      "value": "伙伴资料"
+    },
+    {
+      "name": "companion_memory_title",
+      "value": "记忆"
+    },
+    {
+      "name": "companion_memory_search",
+      "value": "搜索记忆"
+    },
+    {
+      "name": "companion_memory_empty",
+      "value": "暂无保存的记忆"
+    },
+    {
+      "name": "companion_memory_disabled",
+      "value": "当前伙伴已关闭记忆功能，已有记忆仍可查看"
+    },
+    {
+      "name": "companion_memory_edit",
+      "value": "编辑记忆"
+    },
+    {
+      "name": "companion_memory_delete",
+      "value": "删除记忆"
+    },
+    {
+      "name": "companion_memory_title_label",
+      "value": "标题"
+    },
+    {
+      "name": "companion_memory_body_label",
+      "value": "内容"
+    },
+    {
+      "name": "companion_artifacts_title",
+      "value": "产物与文件"
+    },
+    {
+      "name": "companion_artifacts_empty",
+      "value": "暂无产物"
+    },
+    {
+      "name": "companion_home_switch_title",
+      "value": "切换运行电脑"
+    },
+    {
+      "name": "companion_home_switch_desc",
+      "value": "选择另一台在线电脑接管此伙伴的运行环境"
+    },
+    {
+      "name": "companion_home_switch_empty",
+      "value": "暂无其他在线电脑可切换"
+    },
+    {
+      "name": "companion_home_switch_done",
+      "value": "已切换到目标电脑"
+    },
+    {
+      "name": "companion_import_title",
+      "value": "导入伙伴"
+    },
+    {
+      "name": "companion_import_entry",
+      "value": "从其他助手导入伙伴"
+    },
+    {
+      "name": "companion_import_empty",
+      "value": "该电脑上未检测到可导入的本地助手"
+    },
+    {
+      "name": "companion_import_takeover",
+      "value": "接管原助手消息通道"
+    },
+    {
+      "name": "companion_import_submit",
+      "value": "开始导入"
+    },
+    {
+      "name": "companion_import_done",
+      "value": "导入完成"
+    },
+    {
+      "name": "companion_import_open",
+      "value": "打开伙伴"
+    },
+    {
+      "name": "voice_call_settings_title",
+      "value": "语音通话设置"
+    },
+    {
+      "name": "voice_call_mode_label",
+      "value": "通话模式"
+    },
+    {
+      "name": "voice_call_mode_global",
+      "value": "跟随电脑全局设置"
+    },
+    {
+      "name": "voice_call_mode_realtime",
+      "value": "实时语音 (Realtime)"
+    },
+    {
+      "name": "voice_call_mode_speech",
+      "value": "语音对话 (Speech)"
+    },
+    {
+      "name": "voice_call_model_label",
+      "value": "语音模型"
+    },
+    {
+      "name": "voice_call_voice_label",
+      "value": "音色"
+    },
+    {
+      "name": "voice_call_custom_voice",
+      "value": "自定义音色 ID"
+    },
+    {
+      "name": "voice_call_reset_override",
+      "value": "恢复电脑默认设置"
+    },
+    {
+      "name": "voice_call_transcript_empty",
+      "value": "通话实时字幕与记录将显示在这里"
+    },
+    {
+      "name": "voice_call_role_you",
+      "value": "我"
+    },
+    {
+      "name": "off",
+      "value": "已关闭"
+    }
   ]
 }

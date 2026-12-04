@@ -141,6 +141,9 @@ const bundle = await build({
       export { HomeDeviceSyncLimiter, readHomeSessionList } from './apps/mobile/src/session/homeDeviceSync.ts';
       export { HOME_LIST_FOCUS_REUSE_MAX_MS } from './apps/mobile/src/session/homeListFreshness.ts';
       export { PeerRecoveryScheduler } from './packages/device-link/src/peerRecoveryScheduler.ts';
+      export { INDEFINITE_SNOOZE_UNTIL } from './packages/maker-shared/src/liveTaskPriority.ts';
+      export { taskSnoozeOptions, formatTaskSnoozeTime } from './packages/maker-shared/src/taskSnoozeOptions.ts';
+      export { parseMobilePiSessionTree } from './apps/mobile/src/session/piSessionTreeModel.ts';
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
       export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';

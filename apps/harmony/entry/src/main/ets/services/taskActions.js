@@ -5,7 +5,7 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJ
   parseOrcaWorkerRoles, sessionPrUrl, parseSessionPrUrl, prNumberLabel, groupUsageCostRows, normalizeUsageCostRows, createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH,
   resolveSessionTotalMoney, normalizeRemoteMoney, formatRemoteMoney, summarizeContextUsage, readSessionMenuAccountUsage, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './protocol.generated';
 import { TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
-  ORCA_EXECUTION_DEVICES_CHANNEL } from './protocol.generated';
+  ORCA_EXECUTION_DEVICES_CHANNEL, INDEFINITE_SNOOZE_UNTIL, taskSnoozeOptions, formatTaskSnoozeTime, parseMobilePiSessionTree } from './protocol.generated';
 import { TaskInputActions } from './taskInputActions';
 import { homeTask } from './homeList';
 import { projectMark } from './taskTools';
@@ -13,24 +13,63 @@ import { feedbackError } from './interfaceFeedback';
 
 const unavailable = () => feedbackError('action_unavailable');
 const rowsOf = list => Array.isArray(list) ? list : [];
+export function normalizeExtraDirs(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [], seen = new Set();
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+export function snoozePresets(locale = 'zh-CN', now = new Date()) {
+  return {
+    indefiniteUntil: INDEFINITE_SNOOZE_UNTIL,
+    options: taskSnoozeOptions(now).map(option => ({
+      id: option.id, hours: option.hours || 0, until: option.until.toISOString(),
+      time: formatTaskSnoozeTime(option, now, locale)
+    }))
+  };
+}
 export class TaskActions extends TaskInputActions {
-  constructor(ws) {
+  constructor(ws, scoped) {
     super();
     this.ws = ws;
     this.version = ws.version;
-    this.task = ws.state.task;
-    this.host = ws.state.device;
-    this.row = ws.taskRow || {};
+    this.scopedHome = !!scoped;
+    this.authEpoch = ws.authEpoch;
+    this.task = scoped ? scoped.task : ws.state.task;
+    this.host = scoped ? scoped.host : ws.state.device;
+    this.row = scoped ? (scoped.row || {}) : (ws.taskRow || {});
     this.parent = this.row.source === 'side-chat' ? this.row.parentSessionId : this.task;
   }
   guard() {
     const ws = this.ws;
+    if (this.scopedHome) {
+      if (!this.task || !this.host || ws.authEpoch !== this.authEpoch ||
+          isSharedTaskPeer(this.host) || isSharedTaskPeer(this.row.canonicalDeviceId)) throw unavailable();
+      return;
+    }
     ws.guard(this.version);
-    if (!this.task || ws.state.task !== this.task || ws.state.device !== this.host || !ws.state.linked ||
-        !ws.state.taskTools || ws.botSession || isSharedTaskPeer(this.host) || isSharedTaskPeer(this.row.canonicalDeviceId)) throw unavailable();
+    if (!this.task || ws.state.device !== this.host || !ws.state.linked ||
+        isSharedTaskPeer(this.host) || isSharedTaskPeer(this.row.canonicalDeviceId)) throw unavailable();
+    if (ws.state.task !== this.task || !ws.state.taskTools || ws.botSession) throw unavailable();
   }
   async call(channel, args) {
     this.guard();
+    if (this.scopedHome) {
+      if (this.ws.state.device !== this.host || !this.ws.state.linked) {
+        await this.ws.openDevice(this.host);
+        this.guard();
+      }
+      if (this.ws.state.device !== this.host || !this.ws.state.linked) throw unavailable();
+      const result = await this.ws.invoke(channel, args, this.ws.version);
+      this.guard();
+      return result;
+    }
     const result = await this.ws.invoke(channel, args, this.version);
     this.guard();
     return result;
@@ -174,15 +213,102 @@ export class TaskActions extends TaskInputActions {
     return rowsOf(caps.projects).filter(path => typeof path === 'string' && path && !isTeammateProjectPath(path)).map(path => ({ id:path, title:path }));
   }
   async move(path) {
-    if (this.ws.state.running || this.row.remoteHostId || this.row.source === 'review' || this.row.status !== 'active') throw unavailable();
+    if ((!this.scopedHome && this.ws.state.running) || this.row.remoteHostId || this.row.source === 'review' || this.row.status !== 'active') throw unavailable();
     const res = await this.call('maker:task-copy', [{ action:'move-project', sessionId:this.task, workingDir:path || null }]);
     if (res?.projectMove?.sessionId !== this.task) throw unavailable();
+    if (this.scopedHome) {
+      const latest = await this.call('local-db:sessions:get', [this.task]);
+      if (latest?.id === this.task) await this.ws.applyHomeMetadata(this.host, latest);
+      return;
+    }
     await this.ws.attachTask(this.version, false);
     const latest = this.ws.taskRow;
     if (latest?.id === this.task) {
       this.ws.home?.metadata(this.host, this.task, latest);
       this.ws.show({ tasks:this.ws.state.tasks.map(row => row.id === this.task ? homeTask(latest) : row) });
     }
+  }
+  async snooze(until) {
+    const patch = { snoozedUntil: until || null };
+    const updated = await this.call('local-db:sessions:patch-meta', [this.task, patch]);
+    const confirmed = updated?.id === this.task ? updated : await this.call('local-db:sessions:get', [this.task]);
+    if (confirmed?.id !== this.task) throw unavailable();
+    this.row = { ...this.row, ...confirmed };
+    if (!this.scopedHome && this.ws.taskRow?.id === this.task) this.ws.taskRow = { ...this.ws.taskRow, ...confirmed };
+    await this.ws.applyHomeMetadata(this.host, this.row);
+  }
+  async compact(instructions = '') {
+    if (this.ws.state.running) throw unavailable();
+    const agent = this.row.agentKind || this.ws.state.agent || '';
+    const args = instructions.trim() ? [this.task, instructions.trim()] : [this.task];
+    if (agent === 'pi') {
+      await this.call('maker:compact-session', args);
+      await this.ws.history(this.version, false, true);
+      return;
+    }
+    try {
+      await this.call('maker:compact-session', args);
+    } catch (err) {
+      if (!['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'].includes(err?.code)) throw err;
+      await this.call('maker:input:compact', [this.task]);
+    }
+    await this.ws.history(this.version, false, true);
+  }
+  async sessionTree() {
+    const raw = await this.call('maker:get-session-tree', [this.task]);
+    const parsed = parseMobilePiSessionTree(raw);
+    if (!parsed) throw unavailable();
+    return parsed;
+  }
+  async navigateTree(entryId) {
+    if (this.ws.state.running || !entryId) throw unavailable();
+    const result = await this.call('maker:navigate-session-tree', [this.task, entryId]);
+    if (!result || result.cancelled) return null;
+    if (typeof result.draftText === 'string' && result.draftText && !this.ws.state.draft) {
+      this.ws.editDraft(result.draftText);
+    }
+    await this.ws.history(this.version, false, true);
+    return parseMobilePiSessionTree(result.tree);
+  }
+  extraDirs() {
+    return normalizeExtraDirs(this.row.extraDirs);
+  }
+  canEditExtraDirs() {
+    const agent = this.row.agentKind || this.ws.state.agent || '';
+    return ['claude-code', 'cc', 'acp'].includes(agent) && !this.ws.state.dialogue && !!(this.row.workingDir || this.ws.state.taskDirectory);
+  }
+  async setExtraDirs(dirs) {
+    if (!this.canEditExtraDirs()) throw unavailable();
+    const clean = normalizeExtraDirs(dirs);
+    const saved = await this.call('maker:set-extra-dirs', [this.task, clean]);
+    const next = Array.isArray(saved) ? normalizeExtraDirs(saved) : clean;
+    this.row = { ...this.row, extraDirs: next };
+    if (this.ws.taskRow?.id === this.task) this.ws.taskRow = { ...this.ws.taskRow, extraDirs: next };
+    this.ws.show({ extraDirs: next });
+    return next;
+  }
+  workspacePath() {
+    return this.row.workingDir || this.ws.state.taskDirectory || '';
+  }
+  async taskPlugins() {
+    const dir = this.workspacePath();
+    let raw = null;
+    try {
+      raw = await this.call('maker:plugins:list', dir ? [dir] : []);
+    } catch {
+      raw = await this.call('ghosts:composer-list', dir ? [dir] : []);
+    }
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.plugins) ? raw.plugins : []);
+    return list
+      .filter(p => p && (p.id || p.name))
+      .map(p => ({
+        id: String(p.id || p.name),
+        name: String(p.name || p.title || p.id),
+        version: String(p.version || ''),
+        enabled: p.enabled !== false,
+        description: String(p.description || ''),
+        toolCount: Array.isArray(p.tools) ? p.tools.length : Number(p.toolCount || 0),
+      }));
   }
   async sharing(action, memberId, expectedId) {
     const read = () => this.call(SHARED_TASK_HOST_CHANNEL, [{ action:'state', sessionId:this.task }]);

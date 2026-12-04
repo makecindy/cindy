@@ -1,7 +1,10 @@
 import { Workspace, Row as DeviceRow } from '../services/workspace';
-import { ManagementView, ManageRow, ResourceDetail, ResourceAction, ManagedField, managementText } from '../services/homeManagement';
+import { ManagementView, ManageRow, ResourceDetail, ResourceAction, ManagedField, ScheduleRunInfo, managementText } from '../services/homeManagement';
 import { IconAction, PillAction } from './Controls';
 import { DeviceManagementList, ManagementListRow } from './ManagementRows';
+import { DeviceMachineStatusCard, PeerUpdateSheet, ScheduleRunDetailSheet, SessionImportSheet } from './HomeManagementSubsheets';
+import { PluginDetailSheet } from './PluginSubsheets';
+import { ProviderSharesSheet } from './SettingsSubpages';
 import { titleTypography } from './titleTypography';
 
 @Component
@@ -22,6 +25,7 @@ export struct HomeManagementPage {
   @State private collection?:ManageRow=undefined;
   @State private collectionActions:ResourceAction[]=[];
   openTask:(host:string,id:string)=>Promise<void>=async()=>{};
+  openUrl:(url:string)=>void=()=>{};
   showDeviceTasks:(id:string)=>void=()=>{};
   openDesktop:(id:string)=>void=()=>{};
   private canOpenComputer(row:ManageRow):boolean {
@@ -41,6 +45,10 @@ export struct HomeManagementPage {
   @State private prompt:string='';
   @State private cron:string='';
   @State private zone:string='';
+  @State private scheduleDir:string='';
+  @State private scheduleModel:string='';
+  @State private subsheet:string='';
+  @State private selectedRun?:ScheduleRunInfo=undefined;
   private session?:ManagementView;
   private labels(k:string):string {return this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('manage_'+k);}
   private copy(key:string):string {return managementText(this.locale,key);}
@@ -91,7 +99,10 @@ export struct HomeManagementPage {
     if(this.kind==='schedules'){
       if(action==='add'||action==='edit'){
         const f=action==='add'?undefined:await s.schedule(r.id);
-        this.name=f?.name||'';this.prompt=f?.prompt||'';this.cron=f?.cron||'';this.zone=f?.zone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';this.layer='schedule';
+        this.name=f?.name||'';this.prompt=f?.prompt||'';this.cron=f?.cron||'0 9 * * *';
+        this.zone=f?.zone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+        this.scheduleDir=f?.workingDir||'';this.scheduleModel=f?.model||'';
+        this.layer='schedule';
       }else if(action==='history'){this.rows=await s.scheduleAction(action,r.id);this.layer='history';}
       else if(await this.confirm(this.labels(action),r.title)){await s.scheduleAction(action,r.id);this.rows=await s.list();}
       return;
@@ -106,7 +117,7 @@ export struct HomeManagementPage {
       this.selected=this.rows.find((item:ManageRow)=>item.id===id);
       this.layer=this.selected?this.renameOrigin:'main';return;
     }
-    else{await s.writeSchedule(this.selected?.id||'',{name:this.name,prompt:this.prompt,cron:this.cron,zone:this.zone});}
+    else{await s.writeSchedule(this.selected?.id||'',{name:this.name,prompt:this.prompt,cron:this.cron,zone:this.zone,workingDir:this.scheduleDir,model:this.scheduleModel});}
     this.layer='main';this.selected=undefined;
     this.rows=await s.list();
   }
@@ -171,8 +182,11 @@ export struct HomeManagementPage {
               this.copy('filters.'+r.detail)||r.detail:r.detail,
               icon:this.kind==='schedules'?$r('sys.symbol.clock'):this.kind==='resources'?$r('sys.symbol.folder'):undefined,
               control:'management-row-'+r.id, active:!this.busy, menu:this.menu(r),
-              chevron:this.kind==='resources', open:this.kind==='resources'?()=>this.act(r,''):
-                this.kind==='schedules'&&this.layer==='main'?()=>this.act(r,'history'):undefined})
+              chevron:this.kind==='resources' || this.kind==='plugins' || (this.kind==='schedules'&&this.layer==='history'&&!!r.run),
+              open:this.kind==='resources'?()=>this.act(r,''):
+                this.kind==='plugins'?()=>{this.selected=r;this.subsheet='plugin-detail';}:
+                this.kind==='schedules'&&this.layer==='main'?()=>this.act(r,'history'):
+                this.kind==='schedules'&&this.layer==='history'&&r.run?()=>{this.selectedRun=r.run;this.subsheet='run-detail';}:undefined})
           }
         },(r:ManageRow)=>JSON.stringify(r))
       }.margin({left:16,right:16}).border({width:'1px',color:$r('app.color.line'),radius:12}).clip(true)
@@ -200,9 +214,17 @@ export struct HomeManagementPage {
         if(this.canOpenComputer(r)) {
           ListItem(){ ManagementListRow({title:this.copy('tasks'),chevron:true,control:'device-detail-tasks',open:()=>this.showDeviceTasks(r.id)}) }
           ListItem(){ ManagementListRow({title:$r('app.string.task_desktop'),chevron:true,control:'device-detail-desktop',open:()=>this.openDesktop(r.id)}) }
+          ListItem(){ ManagementListRow({title:$r('app.string.peer_update_title'),chevron:true,control:'device-detail-update',open:()=>{this.subsheet='peer-update';}}) }
+          ListItem(){ ManagementListRow({title:$r('app.string.session_import_title'),chevron:true,control:'device-detail-import',open:()=>{this.subsheet='session-import';}}) }
+          ListItem(){ ManagementListRow({title:$r('app.string.provider_shares_title'),chevron:true,control:'device-detail-shares',open:()=>{this.subsheet='provider-shares';}}) }
         }
       }.margin({left:16,right:16}).backgroundColor($r('app.color.panel')).borderRadius(16).clip(true)
         .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:16,endMargin:16})
+      if(this.canOpenComputer(r)) {
+        ListItemGroup() {
+          ListItem() { DeviceMachineStatusCard({ view: this.session, hostId: r.id }) }
+        }.margin({left:16,right:16}).backgroundColor($r('app.color.panel')).borderRadius(16).clip(true)
+      }
     }.id('device-details').width('100%').height('100%').scrollBar(BarState.Auto).contentStartOffset(16).contentEndOffset(24)
   }
   @Builder menus() {
@@ -219,11 +241,20 @@ export struct HomeManagementPage {
       TextInput({text:this.name,placeholder:$r('app.string.manage_name')}).id('management-name').maxLength(this.layer==='rename'?64:undefined).fontSize(16*this.uiScale).onChange((v:string)=>{this.name=v})
       if(this.layer==='schedule'){
         TextArea({text:this.prompt,placeholder:$r('app.string.manage_prompt')}).onChange((v:string)=>{this.prompt=v})
+        Text($r('app.string.schedule_cadence_presets')).fontSize(13*this.uiScale).fontColor($r('app.color.muted')).width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          PillAction({label:$r('app.string.schedule_preset_hourly'),prominent:this.cron==='0 * * * *',onTap:()=>{this.cron='0 * * * *';}}).margin({ right: 8, bottom: 8 })
+          PillAction({label:$r('app.string.schedule_preset_daily'),prominent:this.cron==='0 9 * * *',onTap:()=>{this.cron='0 9 * * *';}}).margin({ right: 8, bottom: 8 })
+          PillAction({label:$r('app.string.schedule_preset_weekdays'),prominent:this.cron==='0 9 * * 1-5',onTap:()=>{this.cron='0 9 * * 1-5';}}).margin({ right: 8, bottom: 8 })
+          PillAction({label:$r('app.string.schedule_preset_weekly'),prominent:this.cron==='0 9 * * 1',onTap:()=>{this.cron='0 9 * * 1';}}).margin({ right: 8, bottom: 8 })
+        }.width('100%')
         TextInput({text:this.cron,placeholder:$r('app.string.manage_cron')}).onChange((v:string)=>{this.cron=v})
         TextInput({text:this.zone,placeholder:$r('app.string.manage_zone')}).onChange((v:string)=>{this.zone=v})
+        TextInput({text:this.scheduleDir,placeholder:$r('app.string.schedule_workspace_placeholder')}).onChange((v:string)=>{this.scheduleDir=v})
+        TextInput({text:this.scheduleModel,placeholder:$r('app.string.schedule_model_placeholder')}).onChange((v:string)=>{this.scheduleModel=v})
       }
       PillAction({label:$r('app.string.save'),prominent:true,available:!this.busy&&!!this.name.trim() && (this.layer!=='rename'||this.name.trim()!==this.selected?.device?.rawName),onTap:()=>this.run((s:ManagementView)=>this.save(s))})
-    }.padding(16).width('100%')}.width('100%').height('100%').scrollBar(BarState.Auto)
+    }.padding(16).width('100%')}.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
   }
   @Builder devicePages() {
     Stack() {
@@ -240,6 +271,42 @@ export struct HomeManagementPage {
       }
       if(this.layer==='rename') { this.editor() }
     }.width('100%').layoutWeight(1)
+  }
+  @Builder subsheetContent() {
+    if (this.subsheet === 'peer-update' && this.selected) {
+      PeerUpdateSheet({ view: this.session, hostId: this.selected.id, hostName: this.selected.title, close: () => { this.subsheet = ''; } })
+    } else if (this.subsheet === 'session-import' && this.selected) {
+      SessionImportSheet({
+        view: this.session, hostId: this.selected.id, hostName: this.selected.title,
+        onImported: (sessionId: string) => {
+          const hid = this.selected?.id || '';
+          this.subsheet = '';
+          if (sessionId && hid) this.openTask(hid, sessionId);
+        }
+      })
+    } else if (this.subsheet === 'provider-shares') {
+      ProviderSharesSheet({ service: this.workspace?.settings })
+    } else if (this.subsheet === 'plugin-detail' && this.selected) {
+      PluginDetailSheet({
+        view: this.session,
+        rowId: this.selected.id,
+        initialTitle: this.selected.title,
+        openUrl: this.openUrl,
+        onLifecycle: (action: string) => {
+          const target = this.selected;
+          this.subsheet = '';
+          if (target) this.act(target, action);
+        },
+      })
+    } else if (this.subsheet === 'run-detail' && this.selectedRun) {
+      ScheduleRunDetailSheet({
+        run: this.selectedRun,
+        openSession: (sid: string) => {
+          this.subsheet = '';
+          if (sid && this.host) this.openTask(this.host, sid);
+        }
+      })
+    }
   }
   build(){NavDestination(){Column(){
     if(this.problem){
@@ -271,7 +338,7 @@ export struct HomeManagementPage {
       Scroll(){Column({space:8}){
         Text(this.detail.detail).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
         ForEach(this.detail.actions,(a:ResourceAction)=>{PillAction({label:a.title,onTap:()=>{this.action=a;this.values={};this.layer='fields';}})})
-      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)}.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)}.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
     }else if(this.layer==='fields'&&this.action){
       Scroll(){Column({space:8}){
         ForEach(this.action.fields,(f:ManagedField)=>{this.fields(f)},(f:ManagedField)=>f.id)
@@ -290,7 +357,7 @@ export struct HomeManagementPage {
           }
           if (id){this.detail=await s.detail(id);this.layer='resource';} else {await this.loadCollection(s,false);}
         })})
-      }.padding(16).width('100%')}.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      }.padding(16).width('100%')}.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
     }else{
       if(this.layer==='collection'){
         ForEach(this.collectionActions,(a:ResourceAction)=>{PillAction({label:a.title,onTap:()=>{this.selected=undefined;this.action=a;this.values={};this.layer='fields';}})},(a:ResourceAction)=>a.id)
@@ -318,6 +385,10 @@ export struct HomeManagementPage {
           .fontColor($r('app.color.muted')).padding(16)}}
       }.id('management-list').layoutWeight(1).width('100%').scrollBar(BarState.Auto).contentStartOffset(12).contentEndOffset(24)
     }
-  }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))}
+  }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+    .bindSheet(!!this.subsheet, this.subsheetContent(), {
+      height: SheetSize.LARGE, dragBar: true, showClose: true, backgroundColor: $r('app.color.panel'),
+      onWillDismiss: (event: DismissSheetAction) => { this.subsheet = ''; event.dismiss(); }
+    })}
     .title(this.title(),titleTypography(this.uiScale,$r('app.color.canvas'))).menus(this.menus()).onBackPressed(()=>this.back())}
 }

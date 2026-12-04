@@ -1,7 +1,29 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { changeDisplayMode, changeInterfaceLanguage, changeTextSize, textSizeChoices, interfaceLanguages, TextSizeChoice, DisplayMode, InterfaceLanguage } from '../services/interfacePreferences';
+import {
+  changeBooleanPreference,
+  changeDisplayMode,
+  changeInterfaceLanguage,
+  changeStringPreference,
+  changeTextSize,
+  ClassicalStyle,
+  DisplayMode,
+  InterfaceLanguage,
+  interfaceLanguages,
+  TextSizeChoice,
+  textSizeChoices,
+  WallpaperChoice,
+} from '../services/interfacePreferences';
+import { SettingsService } from '../services/settingsService';
 import { BubblePicker, bubbleLabel } from './BubblePicker';
+import {
+  AccountDeletionSheet,
+  DeveloperSettingsSheet,
+  GiftCardSheet,
+  ProviderSharesSheet,
+  VoiceSettingsSheet,
+  WallpaperSheet,
+} from './SettingsSubpages';
 import { DictionaryView, VoiceTerm } from '../services/workspace';
 import { ChoiceRow, OptionRow } from './Controls';
 
@@ -9,7 +31,11 @@ import { ChoiceRow, OptionRow } from './Controls';
 export struct SettingsPage {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   scroller: Scroller = new Scroller();
+  settingsService?: SettingsService;
   dictionary: () => Promise<DictionaryView> = async () => ({ rows: [], available: false });
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
+  @StorageProp('appWallpaper') private wallpaper: WallpaperChoice = 'none';
+  @StorageProp('classicalStyle') private classicalStyle: ClassicalStyle = 'traditional';
   @State private terms: VoiceTerm[] = [];
   @State private dictionaryBusy: boolean = false;
   @State private dictionaryAvailable: boolean = false;
@@ -43,6 +69,7 @@ export struct SettingsPage {
   changePreview: (enabled: boolean) => Promise<void> = async () => {};
   changePush: (enabled: boolean) => Promise<void> = async () => {};
   openNotifications: () => void = () => {};
+  openSharedTasks: () => void = () => {};
   openPrivacy: () => void = () => {};
   openTerms: () => void = () => {};
   logout: () => void = () => {};
@@ -263,9 +290,52 @@ export struct SettingsPage {
     }.width('100%').height('100%').padding(16)
   }
 
+  private pairedVersionSummary(): string {
+    const hosts = this.settingsService ? this.settingsService.pairedDesktopVersions() : [];
+    const withVer = hosts.filter(h => !!h.version);
+    if (!withVer.length) return '—';
+    return withVer.slice(0, 2).map(h => h.name + ' ' + h.version).join(' · ');
+  }
+
+  private wallpaperLabel(value: WallpaperChoice): Resource {
+    switch (value) {
+      case 'paper': return $r('app.string.wallpaper_paper');
+      case 'mist': return $r('app.string.wallpaper_mist');
+      case 'aurora': return $r('app.string.wallpaper_aurora');
+      case 'dusk': return $r('app.string.wallpaper_dusk');
+      default: return $r('app.string.wallpaper_none');
+    }
+  }
+
+  private async toggleColorBlind(enabled: boolean): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await changeBooleanPreference(ctx, 'colorBlindFriendly', enabled);
+  }
+
+  private async pickClassicalStyle(style: ClassicalStyle): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await changeStringPreference(ctx, 'classicalStyle', 'traditional', style);
+    this.picker = '';
+  }
+
   @Builder
   choices() {
     if (this.picker === 'bubble') { BubblePicker() }
+    else if (this.picker === 'wallpaper') { WallpaperSheet() }
+    else if (this.picker === 'voice') { VoiceSettingsSheet({ service: this.settingsService, dictionary: this.dictionary }) }
+    else if (this.picker === 'provider-shares') { ProviderSharesSheet({ service: this.settingsService }) }
+    else if (this.picker === 'gift-card') { GiftCardSheet({ service: this.settingsService, close: () => { this.picker = ''; } }) }
+    else if (this.picker === 'account-deletion') { AccountDeletionSheet({ service: this.settingsService, close: () => { this.picker = ''; } }) }
+    else if (this.picker === 'developer') { DeveloperSettingsSheet({ service: this.settingsService }) }
+    else if (this.picker === 'classical') {
+      Column({ space: 4 }) {
+        Text($r('app.string.settings_classical_style')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).margin({ bottom: 8 })
+        ChoiceRow({ label: $r('app.string.classical_traditional'), group: 'classical', control: 'classical-traditional',
+          selected: this.classicalStyle === 'traditional', action: () => { this.pickClassicalStyle('traditional'); } })
+        ChoiceRow({ label: $r('app.string.classical_simplified'), group: 'classical', control: 'classical-simplified',
+          selected: this.classicalStyle === 'simplified', action: () => { this.pickClassicalStyle('simplified'); } })
+      }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 16 })
+    }
     else if (this.picker === 'dictionary') { this.dictionarySheet() }
     else if (this.picker === 'language') {
       Scroll() { this.interfaceChoices() }.id('language-choices').width('100%').height('100%').scrollBar(BarState.Auto)
@@ -294,9 +364,20 @@ export struct SettingsPage {
         SettingsGroup({ title: $r('app.string.settings_version') }) {
           if (this.version) { this.valueRow($r('app.string.settings_current_version'), this.version, 'settings-version') }
           else { this.valueRow($r('app.string.settings_current_version'), '—', 'settings-version') }
+          this.separator()
+          this.valueRow($r('app.string.settings_paired_desktop_version'), this.pairedVersionSummary(), 'settings-paired-version')
         }
       }
       this.notifications()
+      ListItem() {
+        SettingsGroup({ title: $r('app.string.settings_collaboration_group') }) {
+          OptionRow({ settingsRow: true, label: $r('app.string.guest_title'), control: 'settings-shared-tasks', action: this.openSharedTasks })
+          this.separator()
+          OptionRow({ settingsRow: true, label: $r('app.string.provider_shares_title'), control: 'settings-provider-shares', action: () => { this.picker = 'provider-shares'; } })
+          this.separator()
+          OptionRow({ settingsRow: true, label: $r('app.string.gift_card_title'), control: 'settings-gift-card', action: () => { this.picker = 'gift-card'; } })
+        }
+      }
       ListItem() {
         SettingsGroup({ title: $r('app.string.settings_appearance') }) {
           OptionRow({ settingsRow: true, selectValue: true, label: $r('app.string.settings_theme'), value: this.choiceLabel(this.mode),
@@ -310,6 +391,15 @@ export struct SettingsPage {
           this.separator()
           OptionRow({ settingsRow: true, selectValue: true, label: $r('app.string.settings_bubble'), value: bubbleLabel(this.bubble),
             control: 'settings-bubble', action: () => { this.picker = 'bubble'; } })
+          this.separator()
+          OptionRow({ settingsRow: true, selectValue: true, label: $r('app.string.settings_wallpaper'), value: this.wallpaperLabel(this.wallpaper),
+            control: 'settings-wallpaper', action: () => { this.picker = 'wallpaper'; } })
+          this.separator()
+          Row({ space: 12 }) {
+            Text($r('app.string.settings_status_colors')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.colorBlind }).id('settings-colorblind-switch').selectedColor($r('app.color.action'))
+              .accessibilityText($r('app.string.settings_status_colors')).onChange((v: boolean) => { this.toggleColorBlind(v); })
+          }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
         }
       }
       ListItem() {
@@ -322,14 +412,20 @@ export struct SettingsPage {
         }
       }
       ListItem() {
-        SettingsGroup({ title: $r('app.string.settings_dictionary'), footer: $r('app.string.settings_dictionary_hint') }) {
-          OptionRow({ settingsRow: true, label: $r('app.string.settings_dictionary_open'), control: 'settings-dictionary', action: () => { this.loadDictionary(); } })
+        SettingsGroup({ title: $r('app.string.settings_voice') }) {
+          OptionRow({ settingsRow: true, label: $r('app.string.settings_voice'), control: 'settings-voice', action: () => { this.picker = 'voice'; } })
         }
       }
       ListItem() {
         SettingsGroup({ title: $r('app.string.settings_language'), footer: $r('app.string.settings_language_hint') }) {
           OptionRow({ settingsRow: true, selectValue: true, label: $r('app.string.settings_app_language'), value: this.choiceLabel(this.language),
             control: 'settings-language', action: () => { this.picker = 'language'; } })
+          if (this.language === 'lzh') {
+            this.separator()
+            OptionRow({ settingsRow: true, selectValue: true, label: $r('app.string.settings_classical_style'),
+              value: this.classicalStyle === 'simplified' ? $r('app.string.classical_simplified') : $r('app.string.classical_traditional'),
+              control: 'settings-classical', action: () => { this.picker = 'classical'; } })
+          }
         }
       }
       ListItem() {
@@ -342,6 +438,8 @@ export struct SettingsPage {
           }
           this.separator()
           this.valueRow($r('app.string.settings_system'), deviceInfo.osFullName, 'settings-os')
+          this.separator()
+          OptionRow({ settingsRow: true, label: $r('app.string.settings_developer'), control: 'settings-developer', action: () => { this.picker = 'developer'; } })
         }
       }
       ListItem() {
@@ -349,6 +447,10 @@ export struct SettingsPage {
           OptionRow({ settingsRow: true, label: $r('app.string.privacy'), action: this.openPrivacy, control: 'settings-privacy' })
           this.separator()
           OptionRow({ settingsRow: true, label: $r('app.string.settings_agreement'), action: this.openTerms, control: 'settings-agreement' })
+          this.separator()
+          this.valueRow($r('app.string.settings_filing_label'), $r('app.string.settings_filing_value'), 'settings-filing')
+          this.separator()
+          OptionRow({ settingsRow: true, label: $r('app.string.account_delete_title'), control: 'settings-delete-account', action: () => { this.picker = 'account-deletion'; } })
         }
       }
       ListItem() {
@@ -357,8 +459,13 @@ export struct SettingsPage {
           .borderRadius(12).enabled(!this.busy).onClick(this.logout)
       }.padding({ left: 16, right: 16 })
     }.id('settings-scroll').width('100%').height('100%').scrollBar(BarState.Auto).contentStartOffset(4).contentEndOffset(12)
-      .bindSheet(!!this.picker, this.choices(), { height: this.picker === 'bubble' || this.picker === 'language' || this.picker === 'dictionary' ? SheetSize.LARGE : SheetSize.FIT_CONTENT, dragBar: true, showClose: this.picker === 'bubble' || this.picker === 'dictionary',
-        backgroundColor: $r('app.color.panel'), onWillDismiss: (event: DismissSheetAction) => { this.picker = ''; event.dismiss(); } })
+      .bindSheet(!!this.picker, this.choices(), {
+        height: ['bubble', 'language', 'dictionary', 'voice', 'provider-shares', 'account-deletion', 'developer', 'wallpaper'].includes(this.picker) ? SheetSize.LARGE : SheetSize.FIT_CONTENT,
+        dragBar: true,
+        showClose: ['bubble', 'dictionary', 'voice', 'provider-shares', 'account-deletion', 'developer', 'wallpaper', 'gift-card'].includes(this.picker),
+        backgroundColor: $r('app.color.panel'),
+        onWillDismiss: (event: DismissSheetAction) => { this.picker = ''; event.dismiss(); }
+      })
   }
 }
 

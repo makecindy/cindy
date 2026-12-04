@@ -1,0 +1,112 @@
+import { DictionaryView } from './workspace';
+
+export interface OnlineHostItem {
+  id: string;
+  name: string;
+  version: string;
+  platform: string;
+  offline?: boolean;
+}
+
+export interface DictionaryMutation {
+  action: 'add' | 'edit' | 'delete';
+  text?: string;
+  originalText?: string;
+  aliases?: string[];
+}
+
+export interface DeletionAvailability {
+  available: boolean;
+  reason: string;
+  maskedTarget: string;
+  manualRevocationRequired: boolean;
+}
+
+export interface DeletionChallenge {
+  challengeId: string;
+  receiptToken: string;
+  maskedTarget: string;
+  resendAfterSeconds: number;
+}
+
+export interface GiftCardPreview {
+  code: string;
+  title: string;
+  amountLabel: string;
+  status: string;
+  note: string;
+}
+
+export interface GiftCardRedeemOutcome {
+  ok: boolean;
+  amountLabel: string;
+  message: string;
+}
+
+export interface ProviderShareMember {
+  id: string;
+  name: string;
+  status: string;
+  runningTasks: number;
+}
+
+export interface ProviderShareRequest {
+  id: string;
+  name: string;
+  pairingCode: string;
+}
+
+export interface ProviderShareItem {
+  deviceId: string;
+  deviceName: string;
+  shareId: string;
+  providerId: string;
+  providerName: string;
+  status: string;
+  members: ProviderShareMember[];
+  requests: ProviderShareRequest[];
+}
+
+export interface ProviderShareGroup {
+  deviceId: string;
+  deviceName: string;
+  shares: ProviderShareItem[];
+  unsupported: boolean;
+}
+
+export interface ShareableProvider {
+  id: string;
+  name: string;
+  kind: string;
+  enabled: boolean;
+}
+
+export interface ShareLinkResult {
+  link: string;
+  linkId: string;
+  expiresAt: string;
+}
+
+export interface DiagnosticRow {
+  label: string;
+  value: string;
+}
+
+export class SettingsService {
+  onlineHosts(): OnlineHostItem[];
+  pairedDesktopVersions(): OnlineHostItem[];
+  mutateVoiceDictionary(hostId: string, input: DictionaryMutation): Promise<DictionaryView>;
+  accountDeletionAvailability(): Promise<DeletionAvailability>;
+  requestAccountDeletionChallenge(): Promise<DeletionChallenge>;
+  confirmAccountDeletion(challengeId: string, receiptToken: string, code: string): Promise<{ status: string }>;
+  previewGiftCard(code: string): Promise<GiftCardPreview>;
+  redeemGiftCard(code: string): Promise<GiftCardRedeemOutcome>;
+  listProviderShares(): Promise<ProviderShareGroup[]>;
+  listShareableProviders(deviceId: string): Promise<ShareableProvider[]>;
+  createProviderShareLink(deviceId: string, providerId: string): Promise<ShareLinkResult>;
+  decideProviderShareRequest(deviceId: string, requestId: string, decision: 'approve' | 'reject'): Promise<void>;
+  updateProviderShareMember(deviceId: string, shareId: string, memberId: string, action: 'pause-member' | 'resume-member' | 'remove-member'): Promise<void>;
+  closeProviderShare(deviceId: string, shareId: string): Promise<void>;
+  diagnosticSummary(): DiagnosticRow[];
+  clearLocalCache(): Promise<void>;
+}

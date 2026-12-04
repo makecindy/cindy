@@ -1,3 +1,4 @@
+import { pasteboard } from '@kit.BasicServicesKit';
 import { Companion, GroupMember, GroupProfile, Row as GroupRow, Workspace } from '../services/workspace';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { PillAction } from './Controls';
@@ -20,6 +21,10 @@ export struct GroupProfilePage {
   openTopic:(id:string)=>void = ()=>{};
   @State private editing:boolean = false;
   @State private draftName:string = '';
+  @State private editingTopic:boolean = false;
+  @State private draftTopic:string = '';
+  @State private editingDesc:boolean = false;
+  @State private draftDesc:string = '';
   @State private choosing:boolean = false;
   @State private topics:boolean = false;
   @Prop older: boolean = false;
@@ -41,6 +46,30 @@ export struct GroupProfilePage {
     catch(e) { this.problem=(e as Error).message; }
     finally {this.busy=false;}
   }
+  private async revokeInvitation(): Promise<void> {
+    if (!this.workspace || this.busy || !this.inviteLink) return;
+    this.busy=true; this.problem='';
+    try {
+      await this.workspace.revokeGroupInvitation();
+      this.inviteLink = '';
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.group_invite_revoked') });
+    } catch(e) { this.problem=(e as Error).message; }
+    finally { this.busy=false; }
+  }
+  private async changeAvatar(): Promise<void> {
+    if (!this.workspace || this.busy) return;
+    this.busy=true; this.problem='';
+    try {
+      const updated = await this.workspace.pickGroupAvatar();
+      if (updated) this.getUIContext().getPromptAction().showToast({ message: $r('app.string.group_avatar_updated') });
+    } catch(e) { this.problem=(e as Error).message; }
+    finally { this.busy=false; }
+  }
+  private async copyInvite(): Promise<void> {
+    if (!this.inviteLink) return;
+    await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.inviteLink));
+    this.getUIContext().getPromptAction().showToast({ message: $r('app.string.copied') });
+  }
   @State private busy:boolean = false;
   @State private problem:string = '';
 
@@ -57,7 +86,7 @@ export struct GroupProfilePage {
   private async change(action:string, member:string = '', value:string = ''):Promise<void> {
     if(this.busy || !this.workspace) return;
     this.busy=true; this.problem='';
-    try { await this.workspace.manageGroup(action,member,value); this.choosing=false;this.editing=false; }
+    try { await this.workspace.manageGroup(action,member,value); this.choosing=false;this.editing=false;this.editingTopic=false;this.editingDesc=false; }
     catch(e) { this.problem=(e as Error).message; }
     finally {this.busy=false;}
   }
@@ -131,12 +160,69 @@ export struct GroupProfilePage {
             } else { PillAction({label:this.label('rename'), onTap:()=>{this.draftName=this.profile!.title;this.editing=true;}}) }
           }
         }
+        if(this.workspace.groupChoices().includes('topic')) {
+          ListItem() {
+            if (this.editingTopic) {
+              Row({ space: 6 }) {
+                TextInput({ text: this.draftTopic, placeholder: $r('app.string.group_topic') }).layoutWeight(1).onChange((v: string) => { this.draftTopic = v; })
+                Button($r('app.string.save')).enabled(!this.busy).onClick(() => this.change('topic', '', this.draftTopic))
+                Button($r('app.string.cancel')).onClick(() => { this.editingTopic = false; })
+              }.padding(12)
+            } else {
+              PillAction({ label: $r('app.string.group_edit_topic'), onTap: () => { this.draftTopic = this.profile?.topic || ''; this.editingTopic = true; } })
+                .margin({ left: 16, right: 16, bottom: 8 })
+            }
+          }
+        }
+        if(this.workspace.groupChoices().includes('description')) {
+          ListItem() {
+            if (this.editingDesc) {
+              Column({ space: 6 }) {
+                TextArea({ text: this.draftDesc, placeholder: $r('app.string.group_description') }).width('100%').onChange((v: string) => { this.draftDesc = v; })
+                Row({ space: 8 }) {
+                  Button($r('app.string.save')).enabled(!this.busy).onClick(() => this.change('description', '', this.draftDesc))
+                  Button($r('app.string.cancel')).onClick(() => { this.editingDesc = false; })
+                }
+              }.padding(12)
+            } else {
+              PillAction({ label: $r('app.string.group_edit_description'), onTap: () => { this.draftDesc = this.profile?.description || ''; this.editingDesc = true; } })
+                .margin({ left: 16, right: 16, bottom: 8 })
+            }
+          }
+        }
+        if(this.workspace.groupChoices().includes('assistant')) {
+          ListItem() {
+            Row({ space: 12 }) {
+              Text($r('app.string.group_assistant_toggle')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: !!this.profile.assistantEnabled }).id('group-assistant-switch')
+                .enabled(!this.busy).selectedColor($r('app.color.action'))
+                .onChange((v: boolean) => { if (v !== !!this.profile?.assistantEnabled) this.change('assistant', '', String(v)); })
+            }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          }
+        }
+        if(this.workspace.groupChoices().includes('avatar')) {
+          ListItem() {
+            Row({ space: 8 }) {
+              PillAction({ label: $r('app.string.group_change_avatar'), available: !this.busy, onTap: () => this.changeAvatar() }).id('group-change-avatar')
+              PillAction({ label: $r('app.string.group_reset_avatar'), available: !this.busy, onTap: () => this.change('avatar', '', '') }).id('group-reset-avatar')
+            }.padding({ left: 16, right: 16, bottom: 8 })
+          }
+        }
         if(this.workspace.groupChoices().includes('invite')) {
           ListItem() {
-            if (this.inviteLink) { Text(this.inviteLink).copyOption(CopyOptions.LocalDevice).padding(12) }
-            else { PillAction({label:$r('app.string.group_invite_link'),available:!this.busy,onTap:()=>this.invitation()}) }
+            if (this.inviteLink) {
+              Column({ space: 8 }) {
+                Text(this.inviteLink).copyOption(CopyOptions.LocalDevice).fontSize(13 * this.uiScale).fontColor($r('app.color.ink'))
+                  .width('100%').padding(10).backgroundColor($r('app.color.chip')).borderRadius(8)
+                Row({ space: 8 }) {
+                  PillAction({ label: $r('app.string.copy_path'), available: !this.busy, onTap: () => this.copyInvite() })
+                  PillAction({ label: $r('app.string.group_revoke_invite'), available: !this.busy, onTap: () => this.revokeInvitation() }).id('group-revoke-invite')
+                }
+              }.padding({ left: 16, right: 16, bottom: 8 })
+            }
+            else { PillAction({label:$r('app.string.group_invite_link'),available:!this.busy,onTap:()=>this.invitation()}).margin({ left: 16, right: 16, bottom: 8 }) }
           }
-          ListItem() { PillAction({label:this.label('invite'),onTap:()=>{this.choosing=!this.choosing;}}) }
+          ListItem() { PillAction({label:this.label('invite'),onTap:()=>{this.choosing=!this.choosing;}}).margin({ left: 16, right: 16, bottom: 8 }) }
           if (this.choosing) {
             if (!this.workspace.groupInvitees().length) { ListItem() { Text($r('app.string.group_invite_none')).padding(12) } }
             ForEach(this.workspace.groupInvitees(),(m:GroupRow)=>{
@@ -145,7 +231,7 @@ export struct GroupProfilePage {
           }
         }
         if (!this.group.host) {
-          ListItem() { PillAction({label:$r('app.string.group_topics'),onTap:()=>{this.topics=!this.topics;if(this.topics)this.loadTopics(false);}}) }
+          ListItem() { PillAction({label:$r('app.string.group_topics'),onTap:()=>{this.topics=!this.topics;if(this.topics)this.loadTopics(false);}}).margin({ left: 16, right: 16, bottom: 8 }) }
           if (this.topics) {
             ForEach(this.topicList,(t:GroupRow)=>{
               ListItem() { Button(t.title).onClick(()=>this.openTopic(t.id)) }

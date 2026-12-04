@@ -289,10 +289,91 @@ export class GuestTasks {
       for (const row of raw) a.questions.delete(row.id);
       for (const row of rows) if (row.questionHistory?.canFollowUp) a.questions.set(row.id, row.questionHistory);
       return {
-        title: a.title, rows,
+        title: a.title, rows, guest: !!a.guest,
         before: raw.length === limit ? raw.at(-1).id : '',
       };
     }
+  }
+  async detail(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('guest_closed');
+    const info = await this.api.get(target);
+    const owner = info.ownerAccountId === this.app.session?.id;
+    const members = (info.memberLabels || []).map((m) => ({
+      id: m.memberId,
+      name: m.displayName || m.memberId,
+      joinedAt: m.joinedAt || 0,
+    }));
+    return { id: target, title: info.title || this.active?.title || '', guest: !owner, owner, members };
+  }
+  async leave(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('guest_closed');
+    await this.api.leave(target);
+    if (this.active?.id === target) this.close();
+  }
+  async stopSharing(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('guest_closed');
+    await this.api.close(target);
+    if (this.active?.id === target) this.close();
+  }
+  async removeMember(id, memberId) {
+    const target = id || this.active?.id;
+    if (!target || !memberId) throw feedbackError('action_unavailable');
+    await this.api.remove(target, memberId);
+  }
+  async createInvite(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('action_unavailable');
+    const res = await this.api.invite(target);
+    return res.invitation;
+  }
+  async stop() {
+    const a = this.active;
+    if (!a) throw feedbackError('guest_closed');
+    await this.invoke(a, 'maker:stop', [a.task]);
+  }
+  async pendingApprovals() {
+    const a = this.active;
+    if (!a) return [];
+    try {
+      const list = await this.invoke(a, 'maker:pending-approvals:list', [a.task]);
+      if (!Array.isArray(list)) return [];
+      return list.filter((item) => item && typeof item.requestId === 'string').map((item) => ({
+        id: item.requestId,
+        title: String(item.toolName || item.title || 'Approval'),
+        detail: String(item.description || item.summary || item.command || ''),
+      }));
+    } catch {
+      return [];
+    }
+  }
+  async resolveApproval(requestId, approved) {
+    const a = this.active;
+    if (!a || !requestId) throw feedbackError('guest_closed');
+    await this.invoke(a, 'maker:approval:respond', [a.task, requestId, { approved: !!approved }]);
+  }
+  async pickAttachments(kind, existing = []) {
+    const a = this.active;
+    if (!a || !this.app.native?.pickFile || !this.app.native?.uploadFile) throw feedbackError('action_unavailable');
+    const remaining = Math.max(0, 20 - existing.length);
+    if (remaining <= 0) throw feedbackError('action_unavailable');
+    const uris = await this.app.native.pickFile(this.app.context, kind === 'image', remaining, kind === 'camera');
+    if (!Array.isArray(uris) || !uris.length) return [];
+    const uploaded = [];
+    const files = [...existing];
+    const transfer = { cancelled: false };
+    for (const uri of uris.slice(0, remaining)) {
+      if (this.active !== a) throw feedbackError('guest_closed');
+      const item = await this.app.native.uploadFile(this.app.context, uri, () => this.app.token(), transfer, files);
+      if (this.active !== a) throw feedbackError('guest_closed');
+      if (item && !files.some((f) => f.id === item.id)) {
+        files.push(item);
+        uploaded.push(item);
+      }
+    }
+    return uploaded;
   }
   async followUp(task, rowId, drafts) {
     const a = this.active;
@@ -301,25 +382,28 @@ export class GuestTasks {
     if (!input) throw feedbackError('action_unavailable');
     return this.send(input.text, input);
   }
-  async send(text, followUp) {
+  async send(text, followUp, attachments = []) {
     const a = this.active;
-    text = text.trim();
-    if (!a?.agentKind || !text || a.sending || (a.pending &&
+    text = (text || '').trim();
+    const files = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+    if (!a?.agentKind || (!text && !files.length) || a.sending || (a.pending &&
         (a.pending.text !== text || a.pending.followUpId !== followUp?.id))) throw feedbackError('action_unavailable');
     a.pending ??= { text, clientId: followUp?.id || util.generateRandomUUID(true), followUpId: followUp?.id, createdAt: new Date().toISOString() };
     const { clientId, createdAt } = a.pending;
     a.sending = true;
     try {
+      const payload = {
+        clientId,
+        text: followUp?.modelText || text,
+        uiLanguage: this.app.locale,
+        createOpts: { agentKind: a.agentKind },
+        persistedContent: JSON.stringify(files.length ? { text, attachments: files } : { text }),
+        chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt, ...(files.length ? { attachments: files } : {}) },
+        ...(files.length ? { attachments: files } : {}),
+      };
       await this.invoke(a, 'maker:input:enqueue', [
         a.task,
-        {
-          clientId,
-          text: followUp?.modelText || text,
-          uiLanguage: this.app.locale,
-          createOpts: { agentKind: a.agentKind },
-          persistedContent: JSON.stringify({ text }),
-          chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt },
-        },
+        payload,
         { sendAtMs: Date.now() },
       ]);
       a.pending = undefined;
