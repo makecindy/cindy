@@ -34,8 +34,9 @@ function borrowedTier(decision: RouteDecision): string | null {
   const source = decision.scoreSource;
   const effort = decision.route?.effort;
   if (!source || !effort) return null;
+  // 来源形如 `arena:code:2026-11-22:High`（四段）；没有档位后缀时是 `arena:code:2026-11-22`。
   const parts = source.split(':');
-  const tier = parts.length >= 5 ? parts[parts.length - 1] : null;
+  const tier = parts.length >= 4 ? parts[parts.length - 1] : null;
   if (!tier) return null;
   const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
   return norm(tier) === norm(effort) ? null : tier;

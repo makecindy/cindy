@@ -63,6 +63,16 @@ describe('候选摊平', () => {
     expect(candidates.map((c) => `${c.engine}/${c.model}`)).toEqual(['pi/chat-model']);
   });
 
+  it('非聊天模型（embedding 等）即使挂了推理档也不进候选', () => {
+    const { candidates } = candidatesFromProviders([
+      { id: 'p', connected: true, models: { pi: [
+        { id: 'chat', efforts: ['high'], mode: 'chat' },
+        { id: 'embed', efforts: ['high'], mode: 'embedding' },
+      ] } },
+    ], 'code');
+    expect(candidates.map((c) => c.model)).toEqual(['chat']);
+  });
+
   it('已退役的模型不进候选', () => {
     const { candidates } = candidatesFromProviders([
       { id: 'p', connected: true, models: { pi: [{ id: 'old', efforts: ['high'], status: 'retired' }] } },

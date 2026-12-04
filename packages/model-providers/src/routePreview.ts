@@ -36,6 +36,8 @@ export interface ProviderModelEntry {
   availability?: 'available' | 'requires_payment';
   /** 生命周期状态；`retired` 是客户端本地判定（远端已下架但 discovery 仍能发现）。 */
   status?: 'active' | 'alpha' | 'deprecated' | 'retired';
+  /** 网关原生能力类型（'chat' / 'embedding' / 'image_generation' …）；缺省按聊天处理。 */
+  mode?: string;
 }
 
 export interface ProviderDirectoryEntry {
@@ -109,6 +111,8 @@ export function routableRoutes(providers: readonly ProviderDirectoryEntry[]): Ro
       for (const model of models ?? []) {
         if (model.disabled === true || model.availability === 'requires_payment') continue;
         if (model.status === 'retired') continue;
+        // 只有聊天模型能派单：embedding / 图像 / 语音条目即使挂在 agent 的 models 下也不是对话路线。
+        if (model.mode !== undefined && model.mode !== 'chat') continue;
         const declared = [...new Set(model.efforts ?? [])];
         // 没有声明档位 → 没有可承诺的路线；留给调用方去补目录，不在这里编一个。
         if (model.effortsUnknown === true || declared.length === 0) continue;
