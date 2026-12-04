@@ -101,6 +101,11 @@ describe('host IPC proxy', () => {
       'x-cindy-ipc-contract': FINGERPRINT });
     expect(host.ipc[0]!.body).toEqual({ args: ['parent'], owner: { dataOwnerId: 'owner-1', ownerGeneration: 1 } });
 
+    // Trailing `undefined` arguments are trimmed before JSON serialization so optional trailing
+    // positional params do not arrive on the Host as JSON `null`.
+    await expect(unpinned.invoke(ENTRY, ['parent', undefined, undefined])).resolves.toEqual([{ id: 'child' }]);
+    expect(host.ipc[1]!.body).toEqual({ args: ['parent'], owner: { dataOwnerId: 'owner-1', ownerGeneration: 1 } });
+
     host.replies.push(() => ({ status: 404, body: { ok: false, error: { code: 'NOT_FOUND', message: 'Source task is unavailable' } } }));
     await expect(unpinned.invoke(ENTRY, ['parent'])).rejects.toMatchObject({
       code: 'NOT_FOUND', message: '[NOT_FOUND] Source task is unavailable' });

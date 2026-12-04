@@ -119,7 +119,7 @@ export type DeepLinkPayload =
    */
   | {
       type: 'settings';
-      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot';
+      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups';
       connect?: string;
       focusDeviceId?: string;
       intent?: 'topup';
@@ -564,6 +564,11 @@ export function openMainWindowVoiceSettings(tab: 'voice-input' | 'providers'): v
 /** Internal menu-bar entry; reuse the existing main-window navigation queue. */
 export function openMainWindowRemoteControlSettings(): void {
   dispatchDeepLink({ type: 'settings', tab: 'remote-control' });
+}
+
+/** 主进程内部入口(菜单栏余量面板的路由层级)打开「智能路由」设置页;URL 深链不开放这个 tab。 */
+export function openMainWindowSmartRoutingSettings(): void {
+  dispatchDeepLink({ type: 'settings', tab: 'model-groups' });
 }
 
 /** 主进程内部入口(菜单栏余量面板)打开账单页的充值流程;URL 深链不开放这个 tab。 */

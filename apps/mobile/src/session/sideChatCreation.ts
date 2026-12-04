@@ -85,7 +85,8 @@ export async function runSideChatCreation(child: RemoteSession, device: Device, 
   } catch (error) {
     if (!isMobileAuthOwnerCurrent(owner)) return;
     // The host list may already have confirmed this child while its creation reply was in transit.
-    const mirrored = remoteSessionStore.getSessions().find(row => row.id === child.id && row.deviceLinkDeviceId === deviceId);
+    const mirrored = remoteSessionStore.getSessions().find(row => row.id === child.id
+      && (row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId));
     if (!mirrored || mirrored.pendingLocalCreation) {
       remoteSessionStore.upsertDeviceSession(deviceId, deviceName, { ...pending, sideChatCreationError: sideChatErrorKey(error) });
       return;
@@ -172,7 +173,7 @@ export async function readPendingSideChats(parent: RemoteSession, deviceId: stri
     if (!hostIds.has(row.id)) children.set(row.id, { ...preview(parent, row), sideChatCreationError: 'session.sideChat.createFailed' });
   }
   for (const row of remoteSessionStore.getSessions()) {
-    if (row.deviceLinkDeviceId === deviceId && row.parentSessionId === parent.id
+    if ((row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId) && row.parentSessionId === parent.id
       && row.source === 'side-chat' && row.pendingLocalCreation && !hostIds.has(row.id)) children.set(row.id, row);
   }
   return [...children.values()];

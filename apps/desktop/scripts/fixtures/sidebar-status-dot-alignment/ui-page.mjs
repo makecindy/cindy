@@ -27,10 +27,16 @@ export default {
     });`,
     'src/renderer/features/device-link/useDeviceLinkDeviceList': {
       partial: `export const useDeviceLinkDeviceList = () => ([
-        { deviceId: "remote-collapsed", name: "Studio", platform: "darwin", appVersion: "1", lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
-        { deviceId: "remote-open", name: "Workstation", platform: "darwin", appVersion: "1", lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: "remote-collapsed", name: "Studio", platform: "darwin", app: "cindy", appVersion: "1.0.0", deviceInfo: { modelLabel: "Mac mini" }, lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: "remote-open", name: "Workstation", platform: "darwin", app: "cindy", appVersion: "1.0.0", deviceInfo: { modelLabel: "MacBook Pro" }, lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
       ]);
-      export const useDeviceLinkDeviceListRequestState = () => ({ status: "ready", error: null });`,
+      export const useDeviceLinkDeviceListRequestState = () => ({ status: "ready", error: null });
+      const iconInputs = {
+        self: { deviceId: "local-device", platform: "darwin", modelLabel: "Mac Studio", osVersion: null, app: "cindy", name: "Local" },
+        "remote-collapsed": { deviceId: "remote-collapsed", platform: "darwin", modelLabel: "Mac mini", osVersion: null, app: "cindy", name: "Studio" },
+        "remote-open": { deviceId: "remote-open", platform: "darwin", modelLabel: "MacBook Pro", osVersion: null, app: "cindy", name: "Workstation" },
+      };
+      export const useDeviceLinkDeviceIconInputs = (target) => (target ? iconInputs[target] ?? null : null);`,
     },
     'src/renderer/features/remote-desktop/useRemoteDesktopAvailability': {
       partial: 'export const useRemoteDesktopAvailability = () => ({ available: true, checking: false, retryable: false, retry: () => {}, markUnavailable: () => {} });',
@@ -39,7 +45,8 @@ export default {
   cases: {
     default: { about: 'Text mode: top nav, collapsed groups, project, automation group and task dots share one vertical column and swap on hover' },
     list: { about: 'List mode: collapsed groups, project, automation group and list task card dots share one vertical column' },
-    devices: { about: 'Device grouping (text mode): local and remote collapsed device dots align with nested group/project/task dots and swap on hover' },
+    devices: { about: 'Device grouping (text mode): each device header leads with its hardware icon (Mac Studio / Mac mini / MacBook); remote task rows end with the same icon; collapsed device dots align with nested group/project/task dots and swap on hover' },
+    'remote-rows': { about: 'Flat list with the remote icon enabled: remote task rows end with their own device icon (Mac mini / MacBook) instead of a generic monitor; hovering the icon opens the same device card as the session title bar' },
     'devices-list': { about: 'Device grouping (list mode): collapsed device dots align with list cards and folder rows' },
   },
   async ready(page) {
@@ -124,6 +131,17 @@ export default {
         throw new Error(`Collapsed dialogue hover should swap dot for create button: ${JSON.stringify(hoverState)}`);
       }
       await ui.capture('hover-dialogue');
+      await page.mouse.move(4, 4);
+      await page.waitForTimeout(180);
+    }
+
+    // Hovering a remote device icon opens the same device card as the session title bar.
+    if (ui.case === 'remote-rows') {
+      const trigger = page.locator('[data-device-info-trigger]').first();
+      await trigger.hover();
+      const card = page.locator('[role="tooltip"], [data-radix-popper-content-wrapper]').filter({ hasText: 'Studio' }).first();
+      await card.waitFor({ timeout: 3000 });
+      await ui.capture('hover-device-info');
       await page.mouse.move(4, 4);
       await page.waitForTimeout(180);
     }

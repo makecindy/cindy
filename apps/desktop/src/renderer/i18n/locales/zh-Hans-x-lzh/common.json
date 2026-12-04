@@ -1263,6 +1263,7 @@
     "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "启远程桌面",
+      "label": "桌面",
       "checking": "方察远程桌面…",
       "opening": "方启远程桌面…",
       "unavailable": "不能连远程桌面：{{reason}}",
@@ -1625,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
-    "verdict": {
-      "none": "余量尽矣",
-      "unread": "余量未得读",
-      "empty": "尚无带余量之名籍",
-      "low": "{{n}} 名籍将见底",
-      "usedOne": "{{name}} 已尽",
-      "usedMany": "{{n}} 名籍已尽",
-      "fineOne": "{{name}} 余量尚裕",
-      "fineBoth": "两名籍余量皆裕",
-      "fineAll": "{{n}} 名籍余量皆裕",
-      "count": "名籍凡 {{n}}"
+    "routing": {
+      "scopeMerged": "供方",
+      "scopeRoutes": "智能路由",
+      "left": "{{name}} 尚余 {{n}}%。",
+      "unread": "{{name}} 余量未读。",
+      "expiring_other": "{{count}} 份配额将届期而未尽",
+      "expiringShort": "将届期",
+      "expiringBadge_other": "{{count}} 份将届期",
+      "accounts_other": "{{count}} 个名籍",
+      "sources_other": "{{count}} 源",
+      "models_other": "{{count}} 模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "未读",
+      "a11y": "{{name}}，余 {{n}}%，{{detail}}"
     },
-    "pool": {
-      "lowAll": "皆将见底",
-      "low": "{{n}} 将见底",
-      "usedAll": "皆已尽",
+    "alert": {
+      "none": "余量尽矣",
       "used": "{{n}} 已尽",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 已尽"
     },
     "cell": {
       "payg": "计量",
@@ -1899,6 +1901,9 @@
       "reorderHint": "拖之，或以操作菜单调其次序",
       "moveUp": "上移",
       "moveDown": "下移",
+      "routingScope": "余量之域",
+      "routingManage": "理智能路由",
+      "routingOpenLayer": "观 {{name}} 之所成",
       "needsInput_other": "{{n}} 件差事待君定夺",
       "unreadCount_other": "{{n}} 件未阅",
       "moreRunning": "+{{n}} 件方行",
@@ -11198,6 +11203,60 @@
         "openAria": "观并设本器之详（遥观桌面、SSH 及通途）",
         "controlOff": "未启遥御"
       }
+    },
+    "iconEditor": {
+      "title": "修器徽",
+      "edit": "改徽",
+      "sectionLabel": "徽记",
+      "default": "复旧制",
+      "defaultPlatformHint": "旧制（随本机系统）",
+      "defaultCloudHint": "旧制（官署云机）",
+      "ownImage": "自备图样",
+      "imageError": "此图不辨，请易 PNG、JPG 或 WebP。",
+      "cancel": "罢",
+      "save": "存",
+      "presets": {
+        "cindy": "Cindy 云机",
+        "laptop": "行囊机",
+        "desktop": "案头机",
+        "pc-case": "主机",
+        "server": "枢机",
+        "cloud": "云端",
+        "smartphone": "掌机",
+        "tablet": "手版",
+        "terminal": "端机",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "私宅",
+        "building": "官署",
+        "briefcase": "公干",
+        "globe": "远域",
+        "sparkles": "主器",
+        "rocket": "构筑颁行",
+        "wrench": "修治调校",
+        "shield": "守御专用",
+        "bot": "智械主机",
+        "gamepad": "试机",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "树莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "袖珍机",
+        "handheld": "掌中器"
+      },
+      "defaultDetectedHint": "常制 · 辨为 {{label}}"
     }
   },
   "accountDeletion": {
@@ -14701,6 +14760,7 @@
         "busy": "语音正为他处通话、朗读、试听或听写所占，请毕之再试。",
         "connection": "语音连接中断，未遣之文已留。",
         "microphone": "麦克风已止，请查权柄与设备连接后再续。",
+        "quota": "限额或余资不足，请察供方账户或易他模型。",
         "send": "此讯未获接收，文已留。",
         "speech": "回复朗读未成，文字回复仍留言谈中。",
         "speechTimeout": "声应逾时"
@@ -19052,7 +19112,7 @@
         "tasksLoadFailed": "暂读 {{device}} 上之差事不得，方自动再试…",
         "tasksPartiallyFailed": "暂读 {{device}} 上之差事不得，方自动再试；先示已载者",
         "devicesLoading": "方读远程设备…",
-        "remoteSettings": "远程连接规制",
+        "manageDevices": "理设备",
         "multiSelect": "兼选",
         "deselect": "去勾",
         "menuTrigger": "差事范围",
@@ -19205,8 +19265,11 @@
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
         "harness": "Harness 图标",
-        "project": "案徽与名",
+        "project": "案徽",
+        "projectName": "案名",
+        "automation": "自运徽",
         "teammate": "同伴像",
+        "remote": "远机徽",
         "time": "时",
         "pr": "PR 之状",
         "worktree": "worktree",
@@ -19476,7 +19539,8 @@
         "compactResumeFirst": "请先遣一讯以续此差事，再压缩上下文。",
         "compactNothing": "无可压缩者",
         "sessionBranches": "差事分支",
-        "copySessionLink": "录差事链接"
+        "copySessionLink": "录差事链接",
+        "mutedByProject": "随业"
       },
       "sessionBranches": {
         "title": "差事分支",
@@ -25858,7 +25922,13 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "讯免扰",
+    "muteNotificationsHint": "此业下诸差事悉默：常成不报、不点绿标、不入待理；遇错或待君裁夺则仍告之。",
+    "mutedToast": "已启此业讯免扰",
+    "unmutedToast": "已闭此业讯免扰",
+    "muteFailed": "改此业免扰未成，请重试。",
+    "alreadyMutedByProject": "所属之业已启免扰，请于业设中闭之。"
   },
   "taskManagement": {
     "scope": "仅用於本机当前名籍之差事。",

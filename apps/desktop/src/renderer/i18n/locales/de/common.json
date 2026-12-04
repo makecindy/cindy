@@ -1275,6 +1275,7 @@
     "packetLoss": "Paketverlust {{value}}",
     "shortcut": {
       "open": "Remotedesktop öffnen",
+      "label": "Desktop",
       "checking": "Remotedesktop wird geprüft…",
       "opening": "Remotedesktop wird geöffnet…",
       "unavailable": "Remotedesktop nicht verfügbar: {{reason}}",
@@ -1644,24 +1645,30 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Alles ist aufgebraucht",
-      "unread": "Kontingent noch nicht abgerufen",
-      "empty": "Noch nichts mit Kontingent vorhanden",
-      "low": "{{n}} Konten gehen zur Neige",
-      "usedOne": "{{name}} ist aufgebraucht",
-      "usedMany": "{{n}} Konten sind aufgebraucht",
-      "fineOne": "{{name}} hat genug übrig",
-      "fineBoth": "Beide Konten haben genug übrig",
-      "fineAll": "Alle {{n}} Konten haben genug übrig",
-      "count": "{{n}} Konten"
+    "routing": {
+      "scopeMerged": "Anbieter",
+      "scopeRoutes": "Smartes Routing",
+      "left": "{{name}} hat noch {{n}} %.",
+      "unread": "{{name}} wurde noch nicht gelesen.",
+      "expiring_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
+      "expiring_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringShort": "Läuft ab",
+      "expiringBadge_one": "{{count}} läuft ab",
+      "expiringBadge_other": "{{count}} laufen ab",
+      "accounts_one": "{{count}} Konto",
+      "accounts_other": "{{count}} Konten",
+      "sources_one": "{{count}} Quelle",
+      "sources_other": "{{count}} Quellen",
+      "models_one": "{{count}} Modell",
+      "models_other": "{{count}} Modelle",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Nicht lesbar",
+      "a11y": "{{name}}, noch {{n}} %, {{detail}}"
     },
-    "pool": {
-      "lowAll": "Alle gehen zur Neige",
-      "low": "{{n}} gehen zur Neige",
-      "usedAll": "Alle aufgebraucht",
+    "alert": {
+      "none": "Alles ist aufgebraucht",
       "used": "{{n}} aufgebraucht",
-      "nextReset": "erste Zurücksetzung"
+      "usedOne": "{{name}} ist aufgebraucht"
     },
     "cell": {
       "payg": "API",
@@ -1930,6 +1937,9 @@
       "reorderHint": "Zum Neuordnen ziehen oder das Aktionsmenü verwenden",
       "moveUp": "Nach oben verschieben",
       "moveDown": "Nach unten verschieben",
+      "routingScope": "Kontingentansicht",
+      "routingManage": "Smartes Routing verwalten",
+      "routingOpenLayer": "Zusammensetzung von {{name}} anzeigen",
       "needsInput_one": "{{n}} Aufgabe braucht deine Eingabe",
       "needsInput_other": "{{n}} Aufgaben brauchen deine Eingabe",
       "unreadCount_one": "{{n}} ungelesen",
@@ -11257,6 +11267,60 @@
         "openAria": "Detaillierte Einstellungen für dieses Gerät öffnen (Remote-Desktop, SSH und Verbindung)",
         "controlOff": "Steuerung aus"
       }
+    },
+    "iconEditor": {
+      "title": "Gerätesymbol bearbeiten",
+      "edit": "Symbol bearbeiten",
+      "sectionLabel": "Symbol",
+      "default": "Auf Standard zurücksetzen",
+      "defaultPlatformHint": "Standard (Betriebssystem)",
+      "defaultCloudHint": "Standard (Cindy Cloud)",
+      "ownImage": "Eigenes Bild",
+      "imageError": "Das Bild konnte nicht gelesen werden. Verwende eine PNG-, JPG- oder WebP-Datei.",
+      "cancel": "Abbrechen",
+      "save": "Speichern",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Smartphone",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Zuhause",
+        "building": "Büro",
+        "briefcase": "Arbeit",
+        "globe": "Entfernte Region",
+        "sparkles": "Hauptgerät",
+        "rocket": "Build & Release",
+        "wrench": "Entwicklung",
+        "shield": "Geschützt",
+        "bot": "KI-Rechner",
+        "gamepad": "Testgerät",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini-PC",
+        "handheld": "Handheld"
+      },
+      "defaultDetectedHint": "Standard · {{label}} erkannt"
     }
   },
   "accountDeletion": {
@@ -14767,6 +14831,7 @@
         "busy": "Die Sprachfunktion wird von einem anderen Anruf, Vorlesen, einer Hörprobe oder Diktat verwendet. Beende diese und versuche es erneut.",
         "connection": "Sprachverbindung unterbrochen. Dein ungesendeter Text bleibt unten erhalten.",
         "microphone": "Mikrofon gestoppt. Prüfe Berechtigung und Verbindung und fahre dann fort.",
+        "quota": "Kontingent oder Guthaben aufgebraucht. Prüfe dein Anbieterkonto oder wechsle zu einem anderen Modell.",
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort"
@@ -19151,7 +19216,7 @@
         "tasksLoadFailed": "Sitzungen auf {{device}} sind derzeit nicht erreichbar — automatischer Neuversuch…",
         "tasksPartiallyFailed": "Sitzungen auf {{device}} sind derzeit nicht erreichbar — automatischer Neuversuch; bereits geladene Sitzungen werden angezeigt",
         "devicesLoading": "Remotegeräte werden geladen…",
-        "remoteSettings": "Remoteverbindungseinstellungen",
+        "manageDevices": "Geräte verwalten",
         "multiSelect": "Mehrfachauswahl",
         "deselect": "Auswahl aufheben",
         "menuTrigger": "Sitzungsbereich",
@@ -19304,8 +19369,11 @@
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
         "harness": "Harness-Symbol",
-        "project": "Projektsymbol und -name",
+        "project": "Projektsymbol",
+        "projectName": "Projektname",
+        "automation": "Automatisierungssymbol",
         "teammate": "Avatar des Freundes",
+        "remote": "Symbol für Remote-Gerät",
         "time": "Zeit",
         "pr": "PR-Status",
         "worktree": "worktree",
@@ -19575,7 +19643,8 @@
         "compactResumeFirst": "Sende zuerst eine Nachricht, um diese Aufgabe fortzusetzen, bevor du den Kontext komprimierst.",
         "compactNothing": "Noch nichts zu komprimieren",
         "sessionBranches": "Sitzungszweige",
-        "copySessionLink": "Sitzungslink kopieren"
+        "copySessionLink": "Sitzungslink kopieren",
+        "mutedByProject": "Vom Projekt"
       },
       "sessionBranches": {
         "title": "Sitzungszweige",
@@ -25984,7 +26053,13 @@
     "sourceShort_local": "Lokaler Ordner",
     "sourceHint_local": "Einen Namen zum Erstellen eingeben oder einen vorhandenen Ordner wählen.",
     "chooseExistingFolder": "Vorhandenen Ordner wählen",
-    "changeMainDirectory": "Ändern"
+    "changeMainDirectory": "Ändern",
+    "muteNotifications": "Benachrichtigungen stummschalten",
+    "muteNotificationsHint": "Aufgaben in diesem Projekt bleiben standardmäßig still: normale Abschlüsse senden keine Benachrichtigungen, zeigen keinen ungelesenen Punkt und landen nicht in Ausstehend. Fehler und Rückfragen melden sich wie gewohnt.",
+    "mutedToast": "Benachrichtigungen für dieses Projekt stummgeschaltet",
+    "unmutedToast": "Benachrichtigungen für dieses Projekt erlaubt",
+    "muteFailed": "Projektbenachrichtigungen konnten nicht aktualisiert werden. Bitte erneut versuchen.",
+    "alreadyMutedByProject": "Dieses Projekt ist bereits stummgeschaltet. In den Projekteinstellungen deaktivieren."
   },
   "taskManagement": {
     "scope": "Nur für dieses Konto auf diesem Computer.",

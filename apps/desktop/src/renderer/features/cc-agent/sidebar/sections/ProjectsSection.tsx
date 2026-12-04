@@ -44,7 +44,6 @@ import {
   Hammer,
   MessageCircle,
   MessagesSquare,
-  MonitorSmartphone,
   Puzzle,
   SquarePen,
   Timer,
@@ -128,6 +127,7 @@ import type { DialogueDeviceTarget } from '../../lib/dialogueCreateTarget';
 import { MainListScopeHeader } from '../MainListScopeHeader';
 import type { SidebarPluginHarness } from '../SidebarFilterPopover';
 import { DeviceSectionHeader } from '../DeviceSectionHeader';
+import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList, SessionEntryRows } from '../SessionEntryList';
 import { TaskInbox, type TaskInboxProps } from '../TaskInbox';
@@ -1080,6 +1080,7 @@ export function ProjectsSection({
           // 对话组内的 SessionEntryList 同一份 lampFoldExemptIds。
           foldExemptSessionIds={lampFoldExemptIds}
           sourceLabelMap={dialogueSourceLabelMap}
+          hideRemoteIcon={deviceGroupingActive}
           sessionVariant={mainSessionVariant}
           // 混排下每条散排对话各是一个单条列表,若都补顶线,会与上一行的底线叠成
           // 两根横线(2026-08-12 实机反馈)。底线已覆盖行间分割,这里只关顶线。
@@ -1119,6 +1120,7 @@ export function ProjectsSection({
           onMoveSession={onMoveSession}
           projectOptions={projectOptions}
           onScheduleAction={onScheduleAction}
+          hideRemoteIcon={deviceGroupingActive}
           sessionVariant={mainSessionVariant}
         />
       );
@@ -1200,6 +1202,7 @@ export function ProjectsSection({
           onMoveSession={onMoveSession}
           projectOptions={projectOptions}
           onScheduleAction={onScheduleAction}
+          hideRemoteIcon={deviceGroupingActive}
           sessionVariant={mainSessionVariant}
         />
       );
@@ -1295,8 +1298,13 @@ export function ProjectsSection({
             </>
           ) : deviceGroupingActive ? (
             <div className="flex flex-col gap-1">
-              {deviceSections.map((section) => {
+              {deviceSections.map((section, sectionIndex) => {
                 const key = deviceSectionKey(section.deviceId);
+                const prevSection = sectionIndex > 0 ? deviceSections[sectionIndex - 1] : undefined;
+                const prevExpandedWithContent =
+                  prevSection !== undefined &&
+                  prevSection.entries.length > 0 &&
+                  !collapsedDevices.has(deviceSectionKey(prevSection.deviceId));
                 const device = section.deviceId
                   ? remoteDeviceIndex?.get(section.deviceId)
                   : undefined;
@@ -1310,9 +1318,9 @@ export function ProjectsSection({
                 const sectionLamp = lampAgg(section.entries.flatMap(entrySessions));
                 const hasDeviceActions = Boolean(onCreateProject || section.deviceId);
                 const showDeviceTrailingStatus =
-                  !online || Boolean(sectionCollapsed && sectionLamp.dotTone);
+                  !online || Boolean(sectionCollapsed && (sectionLamp.running || sectionLamp.dotTone));
                 return (
-                  <div key={key} className="flex flex-col">
+                  <div key={key} className={cn('flex flex-col', prevExpandedWithContent && 'mt-2')}>
                     {/* 设备分组头:可折叠。在线设备不画状态点;离线设备保留灰点与文字提示。 */}
                     <DeviceSectionHeader
                       deviceId={section.deviceId}
@@ -1337,45 +1345,35 @@ export function ProjectsSection({
                             : t('ccAgent.sidebar.deviceGroup.collapse')
                         }
                         className={cn(
-                          'flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-full pl-2',
+                          'flex h-6 min-w-0 flex-1 items-center gap-1 rounded-full pl-3',
                           mainSessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
-                          'text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]',
+                          'text-[var(--cmd-palette-item-meta)] transition-colors hover:text-[var(--sidebar-nav-text)]',
                         )}
                       >
-                        {/* 设备段收起时才用图标呼吸提示内部运行态,展开后由下层内容提示。 */}
-                        <span
-                          className={cn(
-                            'inline-flex shrink-0',
-                            sectionCollapsed &&
-                              sectionLamp.running &&
-                              'text-[var(--status-bar-accent)] session-status-breathing',
-                          )}
-                        >
-                          <MonitorSmartphone size={13} strokeWidth={2} aria-hidden />
-                        </span>
-                        <span className="min-w-0 truncate text-xs font-medium">{name}</span>
+                        {/* 设备名前放这台电脑自己的图标（与设备菜单、任务行尾同源），离线时压暗；
+                            收起时的运行态与提醒点仍统一放在右侧状态槽。 */}
+                        <LinkedDeviceIcon
+                          deviceId={section.deviceId ?? 'self'}
+                          size={12}
+                          className={cn('mr-0.5', !online && 'opacity-50')}
+                        />
+                        <span className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
                         {sectionCollapsed ? (
                           <ChevronRight
-                            size={12}
+                            size={11}
                             strokeWidth={2}
-                            className="shrink-0"
+                            className="shrink-0 opacity-75"
                             aria-hidden
                           />
                         ) : (
-                          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
-                        )}
-                        {!online && (
-                          <span
-                            aria-hidden
-                            className="size-1.5 shrink-0 rounded-full bg-[var(--text-tertiary)]"
-                          />
+                          <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
                         )}
                         {/* 右侧状态槽与项目/分组/任务行对齐同一垂直列：悬停或键盘聚焦操作按钮时
                             由 DeviceSectionHeader 原地替换，不再预先为隐藏按钮留白。 */}
                         {showDeviceTrailingStatus && (
                           <span
                             className={cn(
-                              'ml-auto flex shrink-0 items-center gap-1.5',
+                              'ml-auto flex shrink-0 items-center gap-0.5',
                               hasDeviceActions && [
                                 'transition-opacity duration-[var(--motion-fast)] motion-reduce:transition-none',
                                 'group-hover/device-header:w-0 group-hover/device-header:overflow-hidden group-hover/device-header:opacity-0',
@@ -1384,9 +1382,17 @@ export function ProjectsSection({
                             )}
                           >
                             {!online && (
-                              <span className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
+                              <span
+                                className={cn(
+                                  'shrink-0 text-11 font-medium text-[var(--cmd-palette-item-meta)]',
+                                  sectionCollapsed && (sectionLamp.running || sectionLamp.dotTone) && 'mr-1',
+                                )}
+                              >
                                 {t('ccAgent.sidebar.deviceGroup.offline')}
                               </span>
+                            )}
+                            {sectionCollapsed && sectionLamp.running && (
+                              <SidebarRightStatusIndicator kind="running" isActive={false} />
                             )}
                             {sectionCollapsed && sectionLamp.dotTone && (
                               <SidebarRightStatusIndicator
@@ -1582,6 +1588,7 @@ export function SessionGroupNode({
   onMoveSession,
   projectOptions,
   onScheduleAction,
+  hideRemoteIcon = false,
   sessionVariant,
 }: {
   sessions: Session[];
@@ -1626,6 +1633,7 @@ export function SessionGroupNode({
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
+  hideRemoteIcon?: boolean;
   sessionVariant: 'text' | 'list';
 }) {
   const { t } = useTranslation();
@@ -1777,6 +1785,7 @@ export function SessionGroupNode({
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={parentSectionCollapsed || collapsed}
+            hideRemoteIcon={hideRemoteIcon}
             sessionVariant={sessionVariant}
           />
         </div>

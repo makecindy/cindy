@@ -54,6 +54,65 @@ export function createHostService(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
     const url = { pathname };
     const held = deps.profileHold?.();
+
+    // Account switching & in-Host login routes (docs/host/client-mode-account-switch.md §§2, S3, S5, ⑥):
+    // 1. S3: strictly Bearer + matching x-cindy-host-instance (rejects web cookie sessions before anything else).
+    // 2. ⑥: mutating account/login endpoints fail closed with fixed code while an embedded desktop holds the profile.
+    // 3. S5: every error is reduced to a fixed code `{ error: CODE }`, never raw exception text or upstream bodies.
+    if (pathname.startsWith('/api/auth/accounts/')) {
+      if (!context.trustedNativeClient) {
+        return { status: 403, body: { error: 'PERMISSION_DENIED' } };
+      }
+      if (!deps.authAccounts) {
+        return { status: 404, body: { error: 'not_found' } };
+      }
+      const isReadOrCancel = pathname === '/api/auth/accounts/list'
+        || pathname === '/api/auth/accounts/add/state'
+        || pathname === '/api/auth/accounts/add/captcha-url'
+        || pathname === '/api/auth/accounts/add/cancel';
+      if (held && !isReadOrCancel) {
+        return { status: 409, body: { error: 'HOST_PROFILE_IN_USE_BY_DESKTOP' } };
+      }
+      try {
+        if (pathname === '/api/auth/accounts/list') {
+          return { status: 200, body: await deps.authAccounts.list() };
+        }
+        if (pathname === '/api/auth/accounts/sync') {
+          return { status: 200, body: await deps.authAccounts.sync() };
+        }
+        if (pathname === '/api/auth/accounts/switch') {
+          return { status: 200, body: await deps.authAccounts.switchAccount({
+            accountKey: body?.accountKey,
+            interruptConfirmed: body?.interruptConfirmed === true,
+          }) };
+        }
+        if (pathname === '/api/auth/accounts/add/begin') {
+          return { status: 200, body: await deps.authAccounts.beginAdd() };
+        }
+        if (pathname === '/api/auth/accounts/add/action') {
+          return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action) };
+        }
+        if (pathname === '/api/auth/accounts/add/state') {
+          return { status: 200, body: await deps.authAccounts.getLoginState() };
+        }
+        if (pathname === '/api/auth/accounts/add/captcha-url') {
+          return { status: 200, body: await deps.authAccounts.getCaptchaChallengeUrl() };
+        }
+        if (pathname === '/api/auth/accounts/add/cancel') {
+          return { status: 200, body: await deps.authAccounts.cancelAdd() };
+        }
+        return { status: 404, body: { error: 'not_found' } };
+      } catch (error) {
+        const rawCode = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : null;
+        const code = rawCode && /^[A-Z0-9_]{2,64}$/.test(rawCode) ? rawCode : 'AUTH_REQUEST_FAILED';
+        const status = error && typeof error === 'object' && typeof error.statusCode === 'number'
+          && error.statusCode >= 400 && error.statusCode < 600
+          ? error.statusCode
+          : 409;
+        return { status, body: { error: code } };
+      }
+    }
+
     if (held && !ALLOWED_WHILE_HELD.has(pathname)) throw holdError(held);
     if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
       throw holdError(held);
