@@ -189,7 +189,8 @@
       "autoTab": "自動",
       "routeDefault": "ルート既定",
       "taskEffortHint": "このタスクのみ",
-      "draftEffortHint": "このタスクのみ"
+      "draftEffortHint": "このタスクのみ",
+      "customEffort": "カスタム"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

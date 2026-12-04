@@ -11624,7 +11624,6 @@
     "historyForwardUnavailable": "無後一差事",
     "minimize": "斂之",
     "maximize": "展盡",
-
     "restore": "復原",
     "close": "闔",
     "menuItems": {
@@ -25106,7 +25105,9 @@
       "routeDefault": "路定",
       "taskEffortHint": "僅此務",
       "draftEffortHint": "僅此務",
-      "routeSettings": "路由之設"
+      "routeSettings": "路由之設",
+      "customEffort": "自定",
+      "restoreCustomEffort": "復歸自定"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
@@ -25171,7 +25172,7 @@
       "moreStrategies": "他法",
       "retiredStrategies": "今已不設",
       "effort": "思之深淺",
-      "effortHint": "所擇模型不支此檔時，自動就近配檔而行。",
+      "effortHint": "未別設之源皆從此檔；所擇模型不支此檔時，自動就近配檔而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",

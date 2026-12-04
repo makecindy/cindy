@@ -32,15 +32,17 @@ export interface ComposerEffortShortcut {
   label: string;
   title: string;
   efforts: readonly Effort[];
-  effort: Effort;
+  effort: Effort | null;
   recommended: Effort | null;
   recommendedLabel?: string;
+  unselectedLabel?: string | null;
   labelOf: (effort: Effort) => string;
   /** 按钮上展示的短档名(如「中」「高」);缺省回落 labelOf。 */
   compactLabelOf?: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   speed: EffortQuickMenuSpeed | null;
   hint?: string | null;
+  resetAction?: { label: string; onClick: () => void } | null;
   action?: { label: string; onClick: () => void } | null;
 }
 
@@ -156,7 +158,11 @@ export function ComposerEffortTrigger({
       endGesture();
 
       const lastIndex = current.efforts.length - 1;
-      const startIndex = Math.max(0, current.efforts.indexOf(shownEffort));
+      const startIndex = shownEffort !== null
+        ? Math.max(0, current.efforts.indexOf(shownEffort))
+        : (current.recommended && current.efforts.includes(current.recommended)
+            ? current.efforts.indexOf(current.recommended)
+            : Math.floor(lastIndex / 2));
       const stepPx = effortScrubStepPx(current.efforts.length);
 
       const gesture: ScrubGesture = {
@@ -314,7 +320,7 @@ export function ComposerEffortTrigger({
 
   const displayEffort = previewEffort ?? shownEffort;
   const displayLabel =
-    displayEffort !== shortcut.effort
+    displayEffort !== null && displayEffort !== shortcut.effort
       ? (shortcut.compactLabelOf ? shortcut.compactLabelOf(displayEffort) : shortcut.labelOf(displayEffort))
       : shortcut.label;
 
@@ -380,10 +386,12 @@ export function ComposerEffortTrigger({
           effort={shownEffort}
           recommended={shortcut.recommended}
           recommendedLabel={shortcut.recommendedLabel}
+          unselectedLabel={shortcut.unselectedLabel ?? null}
           labelOf={shortcut.labelOf}
           onEffortChange={shortcut.onEffortChange}
           speed={shortcut.speed}
           hint={shortcut.hint ?? null}
+          resetAction={shortcut.resetAction ?? null}
           action={shortcut.action ? {
             label: shortcut.action.label,
             onClick: () => {

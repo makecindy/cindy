@@ -194,7 +194,8 @@
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
       "taskEffortHint": "Apenas esta tarefa",
-      "draftEffortHint": "Apenas esta tarefa"
+      "draftEffortHint": "Apenas esta tarefa",
+      "customEffort": "Personalizado"
     },
     "anotherDevice": "Outro computador",
     "sourceRouteTitle_one": "{{name}} · Rota inteligente ({{count}} fonte)",

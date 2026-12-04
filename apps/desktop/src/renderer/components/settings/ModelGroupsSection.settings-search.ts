@@ -39,6 +39,7 @@ export const modelGroupsSettings = defineSettings({
       'modelGroups.settings.sources',
       'modelGroups.settings.try.title',
       'modelGroups.settings.effort',
+      'modelGroups.settings.sourceEffort',
       'modelGroups.settings.autoSwitch.title',
       'settings.providers.order.hint',
     ],

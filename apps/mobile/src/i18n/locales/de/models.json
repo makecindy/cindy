@@ -189,7 +189,8 @@
       "autoTab": "Auto",
       "routeDefault": "Routenstandard",
       "taskEffortHint": "Nur diese Aufgabe",
-      "draftEffortHint": "Nur diese Aufgabe"
+      "draftEffortHint": "Nur diese Aufgabe",
+      "customEffort": "Benutzerdefiniert"
     },
     "anotherDevice": "Anderer Computer",
     "sourceRouteTitle_one": "{{name}} · Smarte Route ({{count}} Quelle)",

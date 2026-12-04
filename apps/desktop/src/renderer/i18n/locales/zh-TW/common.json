@@ -11624,7 +11624,6 @@
     "historyForwardUnavailable": "沒有下一個任務",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "還原",
     "close": "關閉",
     "menuItems": {
@@ -25105,7 +25104,9 @@
       "routeDefault": "路由預設",
       "taskEffortHint": "僅目前任務",
       "draftEffortHint": "僅此次任務",
-      "routeSettings": "智慧路由設定"
+      "routeSettings": "智慧路由設定",
+      "customEffort": "自訂",
+      "restoreCustomEffort": "恢復自訂"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
@@ -25170,7 +25171,7 @@
       "moreStrategies": "更多選法",
       "retiredStrategies": "不再提供",
       "effort": "推理強度",
-      "effortHint": "選中的模型不支援這一檔時，自動匹配最接近的檔位。",
+      "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",

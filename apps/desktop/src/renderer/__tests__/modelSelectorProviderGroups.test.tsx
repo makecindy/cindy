@@ -1627,6 +1627,130 @@ describe('saved user routes', () => {
     });
   });
 
+  // 2026-12-04 回归：混合分来源推理强度的自定义路由在草稿中展示「自定义」，点击中档即可提交本次任务覆写，
+  // 覆写后可通过「恢复自定义」清除覆写；进行中已落地态匹配当前运行来源（含合并供应商展开行）的独立 effort 标「路由默认」。
+  it('shows custom effort state for mixed per-source routes, allows committing medium and resetting, and uses matched merged candidate effort on settled tasks', async () => {
+    const onChange = vi.fn();
+    const mixedConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'expert',
+          name: '专家',
+          strategy: 'order',
+          effort: 'medium',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', effort: 'low' },
+          ],
+        },
+      ],
+    };
+
+    const draftView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: null, onChange },
+      },
+    });
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn.textContent).toContain('modelGroups.picker.customEffort');
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-value="custom"]')?.textContent).toContain('modelGroups.picker.customEffort');
+    // 5 档中点为空心占位(index 2 = high)，按左键立即提交 medium，再按右键切到 high，不再被旧兜底值吞掉。
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
+    expect(onChange).toHaveBeenLastCalledWith('medium');
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('high');
+    draftView.unmount();
+
+    onChange.mockClear();
+    const overriddenView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: 'medium', onChange },
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const resetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.click(resetBtn));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    overriddenView.unmount();
+
+    // 已落地托管态：运行模型命中自定义路由中引用合并供应商且单独配置 effort:'high' 的行，
+    // 虽然路由默认是 low，拉杆仍将 high 标为「路由默认」。
+    const mergedSettledConfig: ModelGroupsConfig = {
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', strategy: 'order', sources: [{ providerId: 'anthropic' }] }],
+      routes: [
+        {
+          id: 'expert-merged',
+          name: '专家',
+          strategy: 'order',
+          effort: 'low',
+          candidates: [
+            {
+              agentKind: 'cc',
+              providerId: 'other-anthropic',
+              model: 'claude-opus-4-8',
+              effort: 'high',
+              merged: { id: 'auto:anthropic', model: 'opus' },
+            },
+          ],
+        },
+        {
+          id: 'src:auto:anthropic|opus',
+          name: 'Opus 4.8',
+          strategy: 'order',
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'opus' },
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+          ],
+        },
+      ],
+    };
+    const selection = { type: 'route' as const, id: 'expert-merged' };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'high',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mergedSettledConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '专家', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    await waitFor(() => {
+      const menu = document.querySelector('[data-effort-quick-menu]');
+      expect(menu?.textContent).toContain('最高');
+      expect(menu?.textContent).toContain('modelGroups.picker.routeDefault');
+    });
+  });
+
   // 2026-12-02 用户裁决：自定义智能路由托管态（含内置模型与插件引擎）收起态显示 `路由名 (极简模型短名)`，
   // 拆出仅含思考强度的快捷按钮，调整思考强度直接走会话/插件引擎回调且带作用域提示；展开后选中路由行尾同样带统一强度按钮。
   it('shows compact model name in parens and unified effort controls for settled custom managed routes (builtin and plugin engine)', async () => {

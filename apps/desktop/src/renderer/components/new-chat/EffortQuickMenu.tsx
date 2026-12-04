@@ -38,10 +38,12 @@ export function EffortQuickMenu({
   effort,
   recommended = null,
   recommendedLabel,
+  unselectedLabel = null,
   labelOf,
   onEffortChange,
   speed,
   hint = null,
+  resetAction = null,
   action = null,
   disabled = false,
   externalDragPos = null,
@@ -53,12 +55,16 @@ export function EffortQuickMenu({
   recommended?: Effort | null;
   /** 覆盖推荐档位后缀文案（例如自定义智能路由展示「路由默认」）。 */
   recommendedLabel?: string;
+  /** effort 为 null 时的混合自定义展示文案（例如自定义路由各来源强度不同时展示「自定义」）。 */
+  unselectedLabel?: string | null;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => WriteResult;
   /** null = 不支持调速,整行不画。 */
   speed: EffortQuickMenuSpeed | null;
   /** 可选底部极简作用域提示（例如「仅当前任务」）。 */
   hint?: string | null;
+  /** 可选恢复混合自定义配置的重置入口（仅在混合路由被任务级覆写时提供）。 */
+  resetAction?: { label: string; onClick: () => void } | null;
   /** 可选底部右侧跳转入口（例如直达「智能路由设置」）。 */
   action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
@@ -82,7 +88,7 @@ export function EffortQuickMenu({
 
   const shownEffort = pendingEffort && pendingEffort.base === effort ? pendingEffort.next : effort;
   const shownSpeed = pendingSpeed && pendingSpeed.base === speedValue ? pendingSpeed.next : speedValue;
-  const showSlider = efforts.length > 1 && !!shownEffort;
+  const showSlider = efforts.length > 1 && (shownEffort !== null || !!unselectedLabel);
   const labelEffort = preview ?? shownEffort;
 
   const settle = <T,>(result: WriteResult, pending: T, clear: (match: (current: T | null) => T | null) => void) => {
@@ -110,7 +116,7 @@ export function EffortQuickMenu({
         <div>
           <div className="flex items-center justify-between gap-3 text-12 leading-[1.333]">
             <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
-            {labelEffort && (
+            {labelEffort ? (
               <span
                 data-effort-quick-value={labelEffort}
                 className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-primary)]"
@@ -127,13 +133,25 @@ export function EffortQuickMenu({
                   </span>
                 )}
               </span>
-            )}
+            ) : unselectedLabel ? (
+              <span
+                data-effort-quick-value="custom"
+                className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-secondary)]"
+              >
+                <span
+                  aria-hidden
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--text-tertiary)]"
+                />
+                <span className="truncate">{unselectedLabel}</span>
+              </span>
+            ) : null}
           </div>
           <EffortSlider
             className="mt-0.5 pb-3"
             stops={efforts}
             value={shownEffort}
             recommended={recommended}
+            unselectedLabel={unselectedLabel}
             labelOf={labelOf}
             showBubble={false}
             endLabels="always"
@@ -146,6 +164,21 @@ export function EffortQuickMenu({
             }}
             disabled={disabled}
           />
+          {resetAction && (
+            <div className="mt-1 flex items-center justify-end">
+              <button
+                type="button"
+                data-effort-quick-reset
+                onClick={resetAction.onClick}
+                className={cn(
+                  'inline-flex items-center rounded text-11 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+                )}
+              >
+                {resetAction.label}
+              </button>
+            </div>
+          )}
         </div>
       )}
       {speed && (

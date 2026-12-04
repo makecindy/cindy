@@ -11667,7 +11667,6 @@
     "historyForwardUnavailable": "Tidak ada tugas berikutnya",
     "minimize": "Perkecil",
     "maximize": "Perbesar",
-
     "restore": "Kembalikan",
     "close": "Tutup",
     "menuItems": {
@@ -25213,7 +25212,9 @@
       "routeDefault": "Bawaan rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
-      "routeSettings": "Pengaturan rute"
+      "routeSettings": "Pengaturan rute",
+      "customEffort": "Kustom",
+      "restoreCustomEffort": "Kembali ke kustom"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
@@ -25278,7 +25279,7 @@
       "moreStrategies": "Opsi lainnya",
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
-      "effortHint": "Jika model terpilih tidak mendukung tingkat ini, model menggunakan tingkat terdekat yang didukung.",
+      "effortHint": "Bawaan untuk sumber yang mengikuti rute; jika model tidak mendukung tingkat ini, digunakan tingkat terdekat yang didukung.",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",

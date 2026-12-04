@@ -194,7 +194,8 @@
       "autoTab": "Auto",
       "routeDefault": "Predet. de ruta",
       "taskEffortHint": "Solo esta tarea",
-      "draftEffortHint": "Solo esta tarea"
+      "draftEffortHint": "Solo esta tarea",
+      "customEffort": "Personalizado"
     },
     "anotherDevice": "Otro equipo",
     "sourceRouteTitle_one": "{{name}} · Ruta inteligente ({{count}} fuente)",

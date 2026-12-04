@@ -189,7 +189,8 @@
       "autoTab": "자동",
       "routeDefault": "경로 기본",
       "taskEffortHint": "이 작업만",
-      "draftEffortHint": "이 작업만"
+      "draftEffortHint": "이 작업만",
+      "customEffort": "사용자 지정"
     },
     "anotherDevice": "다른 컴퓨터",
     "sourceRouteTitle_one": "{{name}} · 스마트 라우트({{count}}개 소스)",

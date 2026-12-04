@@ -194,7 +194,8 @@
       "autoTab": "Auto",
       "routeDefault": "Défaut de route",
       "taskEffortHint": "Cette tâche uniquement",
-      "draftEffortHint": "Cette tâche uniquement"
+      "draftEffortHint": "Cette tâche uniquement",
+      "customEffort": "Personnalisé"
     },
     "anotherDevice": "Autre ordinateur",
     "sourceRouteTitle_one": "{{name}} · Route intelligente ({{count}} source)",

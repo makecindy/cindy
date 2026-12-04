@@ -11749,7 +11749,6 @@
     "historyForwardUnavailable": "Sem tarefa seguinte",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
-
     "restore": "Restaurar",
     "close": "Fechar",
     "menuItems": {
@@ -25475,7 +25474,9 @@
       "routeDefault": "Padrão da rota",
       "taskEffortHint": "Apenas esta tarefa",
       "draftEffortHint": "Apenas esta tarefa",
-      "routeSettings": "Definições de rota"
+      "routeSettings": "Definições de rota",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Repor personalizado"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",
@@ -25540,7 +25541,7 @@
       "moreStrategies": "Mais opções",
       "retiredStrategies": "Já não é disponibilizado",
       "effort": "Esforço de raciocínio",
-      "effortHint": "Se o modelo escolhido não suportar este nível, utiliza o nível suportado mais próximo.",
+      "effortHint": "Predefinição para fontes que seguem a rota; se o modelo não suportar o nível, utiliza o nível suportado mais próximo.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas novas. 1–1000.",

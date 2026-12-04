@@ -11668,7 +11668,6 @@
     "historyForwardUnavailable": "Keine nächste Aufgabe",
     "minimize": "Minimieren",
     "maximize": "Maximieren",
-
     "restore": "Wiederherstellen",
     "close": "Schließen",
     "menuItems": {
@@ -25215,7 +25214,9 @@
       "routeDefault": "Routenstandard",
       "taskEffortHint": "Nur diese Aufgabe",
       "draftEffortHint": "Nur diese Aufgabe",
-      "routeSettings": "Routing-Einstellungen"
+      "routeSettings": "Routing-Einstellungen",
+      "customEffort": "Benutzerdefiniert",
+      "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
@@ -25280,7 +25281,7 @@
       "moreStrategies": "Weitere Optionen",
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
-      "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, wird die nächstgelegene unterstützte Stufe verwendet.",
+      "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",

@@ -189,7 +189,8 @@
       "autoTab": "自動",
       "routeDefault": "路由預設",
       "taskEffortHint": "僅目前任務",
-      "draftEffortHint": "僅此次任務"
+      "draftEffortHint": "僅此次任務",
+      "customEffort": "自訂"
     },
     "anotherDevice": "另一台電腦",
     "sourceRouteTitle_one": "{{name}} · 智慧路由（{{count}} 個來源）",

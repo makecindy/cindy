@@ -11749,7 +11749,6 @@
     "historyForwardUnavailable": "No hay tarea siguiente",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
-
     "restore": "Restaurar",
     "close": "Cerrar",
     "menuItems": {
@@ -25475,7 +25474,9 @@
       "routeDefault": "Predet. de ruta",
       "taskEffortHint": "Solo esta tarea",
       "draftEffortHint": "Solo esta tarea",
-      "routeSettings": "Ajustes de ruta"
+      "routeSettings": "Ajustes de ruta",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Volver a personalizado"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
@@ -25540,7 +25541,7 @@
       "moreStrategies": "Más opciones",
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
-      "effortHint": "Si el modelo elegido no admite este nivel, usa el nivel compatible más cercano.",
+      "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",

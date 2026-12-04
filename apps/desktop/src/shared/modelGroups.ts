@@ -4,7 +4,7 @@
  * 产品规则见 docs/product-rules/model-groups.md。
  */
 
-import { clampEffortToSupported, EFFORT_VALUES, nearestSupportedEffort } from '@cindy/model-providers';
+import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
@@ -327,8 +327,9 @@ export interface ModelGroupRoute {
   candidates: ModelGroupCandidate[];
   exceptions?: ModelGroupException[];
   /**
-   * 路由的目标推理强度（2026-12-03 用户裁决：自定义路由始终有唯一确定的目标档位，默认 medium；
-   * 落到具体模型时按跨厂商等价映射与就近钳位生效）。合并供应商展开路由（带 parent）不设此字段，沿用用户在模型行上所选档位。
+   * 路由的默认目标推理强度（2026-12-03 / 2026-12-04 用户裁决：自定义路由始终有确定的默认目标档位，默认 medium；
+   * 单个来源可配 `candidate.effort` 单独覆写，任务级 `taskEffort` 优先级最高；落到具体模型时均按跨厂商等价映射与就近钳位生效）。
+   * 合并供应商展开路由（带 parent）不设此字段，沿用用户在模型行上所选档位。
    */
   effort?: string;
   /**
@@ -717,7 +718,16 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
   };
 }
 
-const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(EFFORT_VALUES);
+const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+  ultra: true,
+};
+const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
 const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);
 
 /**
@@ -736,9 +746,9 @@ export function sanitizeModelGroupRouteEffort(value: string | null | undefined):
 }
 
 /**
- * 路由的目标推理强度（2026-12-03 用户裁决）：
+ * 路由的默认目标推理强度（2026-12-03 / 2026-12-04 用户裁决）：
  * - 合并供应商展开路由（带 `parent`）沿用模型行选择，不强制默认值，返回 `route.effort ?? null`；
- * - 自定义智能路由始终有唯一确定的合法 5 档目标强度：优先 `route.effort`，兼容旧内存/远端配置里首个启用来源的 `effort`，
+ * - 自定义智能路由始终有确定的合法 5 档默认强度：优先 `route.effort`；旧未设路由强度的配置若所有启用来源都配了同一个合法强度则沿用该档，
  *   否则落 `DEFAULT_MODEL_GROUP_EFFORT`（`'medium'`）。
  */
 export function modelGroupRouteEffort(
@@ -747,40 +757,69 @@ export function modelGroupRouteEffort(
   if (route.parent) return route.effort || null;
   const direct = sanitizeModelGroupRouteEffort(route.effort);
   if (direct) return direct;
-  for (const candidate of route.candidates) {
-    if (candidate.off) continue;
-    const legacy = sanitizeModelGroupRouteEffort(candidate.effort);
-    if (legacy) return legacy;
+  const enabledEfforts = route.candidates
+    .filter((item) => !item.off)
+    .map((item) => sanitizeModelGroupRouteEffort(item.effort));
+  if (
+    enabledEfforts.length > 0
+    && enabledEfforts.every((item): item is ModelGroupEffort => item !== null && item === enabledEfforts[0])
+  ) {
+    return enabledEfforts[0];
   }
   return DEFAULT_MODEL_GROUP_EFFORT;
 }
 
 /**
+ * 单个来源在未发生任务级手动覆写时的目标推理强度（2026-12-04 用户裁决）：
+ * - 合并供应商展开路由（带 `parent`）沿用模型行选择，仅在其自带 `effort` 时返回；
+ * - 自定义路由优先取该来源单独配置的合法 5 档强度（`candidate.effort`），未设时跟随路由默认强度（`modelGroupRouteEffort`）。
+ */
+export function modelGroupCandidateEffort(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+): string | null {
+  if (route.parent) return candidate.effort || route.effort || null;
+  const direct = sanitizeModelGroupRouteEffort(candidate.effort);
+  if (direct) return direct;
+  return route.candidates
+    ? (modelGroupRouteEffort({ effort: route.effort, parent: route.parent, candidates: route.candidates as ModelGroupCandidate[] })
+        ?? DEFAULT_MODEL_GROUP_EFFORT)
+    : (sanitizeModelGroupRouteEffort(route.effort) ?? DEFAULT_MODEL_GROUP_EFFORT);
+}
+
+/**
  * 路由在选择器与设置摘要里展示的单一推理强度：
- * 自定义路由始终有唯一目标档位；合并供应商展开路由仅在其自带 `effort` 时返回。
+ * - 合并供应商展开路由（带 `parent`）仅在其自带 `effort` 时返回；
+ * - 自定义路由看全部启用来源的有效强度：完全一致（或暂无启用来源）时返回该唯一档位；存在不同自定义档位时返回 `null`。
  */
 export function modelGroupUniformEffort(
   route: Pick<ModelGroupRoute, 'effort' | 'parent' | 'candidates'>,
 ): string | null {
-  return modelGroupRouteEffort(route);
+  if (route.parent) return route.effort || null;
+  const enabled = route.candidates.filter((item) => !item.off);
+  if (enabled.length === 0) return modelGroupRouteEffort(route);
+  const efforts = enabled.map((item) => modelGroupCandidateEffort(route, item));
+  const first = efforts[0] ?? null;
+  if (!first) return null;
+  return efforts.every((item) => item === first) ? first : null;
 }
 
 /**
- * 一个来源依次想用的推理强度(去重、去空)：任务自己选的(context.taskEffort 时的 context.effort)→ 路由的
- * (自定义路由未显式带合法 effort 时回落旧来源或 DEFAULT_MODEL_GROUP_EFFORT)；供应商路由展开出来的路由最后再看用户在模型行上选的(context.effort)。
+ * 一个来源依次想用的推理强度(去重、去空)：任务自己选的(context.taskEffort 时的 context.effort) → 来源单独配的(自定义路由 candidate.effort)
+ * → 路由默认的(自定义路由未设合法 effort 时回落 DEFAULT_MODEL_GROUP_EFFORT)；供应商路由展开出来的路由最后再看用户在模型行上选的(context.effort)。
  */
 export function modelGroupEffortChain(
   route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
   candidate: Pick<ModelGroupCandidate, 'effort'>,
   context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
 ): string[] {
+  const candidateTarget = !route.parent ? sanitizeModelGroupRouteEffort(candidate.effort) : null;
   const routeTarget = route.parent
     ? route.effort
-    : (sanitizeModelGroupRouteEffort(route.effort)
-        ?? sanitizeModelGroupRouteEffort(candidate.effort)
-        ?? DEFAULT_MODEL_GROUP_EFFORT);
+    : (sanitizeModelGroupRouteEffort(route.effort) ?? DEFAULT_MODEL_GROUP_EFFORT);
   const chain = [
     context?.taskEffort ? context.effort : undefined,
+    candidateTarget ?? undefined,
     routeTarget,
     route.parent ? context?.effort : undefined,
   ];
@@ -797,11 +836,11 @@ function clampEffortForTarget(target: string, supportedEfforts: readonly string[
 }
 
 /**
- * 为候选模型解析最终推理强度（2026-12-02 / 2026-12-03 用户裁决）：
+ * 为候选模型解析最终推理强度（2026-12-02 / 2026-12-04 用户裁决）：
  * - 当目标模型完全不支持思考档位（supportedEfforts 为空）时返回 undefined。
- * - 当任务带有用户手动指定的 `taskEffort` 时，按跨厂商等价映射与档位序就近钳位，保住用户意图（不可识别的脏值忽略并回落路由默认）。
- * - 自定义路由（无 `parent`）始终具有唯一目标推理强度（`route.effort` 或默认 `DEFAULT_MODEL_GROUP_EFFORT`），
- *   落到不同厂商模型时同样按跨厂商等价映射（xhigh ↔ max / minimal → low）与就近钳位生效，不再因档名不同而丢档。
+ * - 当任务带有用户在模型选择器里手动指定的 `taskEffort` 时，优先按跨厂商等价映射与就近钳位生效（高于来源与路由设定；不可识别的脏值忽略）。
+ * - 未手动指定 `taskEffort` 时，自定义路由（无 `parent`）按「来源单独设定 `candidate.effort` → 路由默认 `route.effort` → `DEFAULT_MODEL_GROUP_EFFORT`」
+ *   取目标档位，落到不同厂商模型时同样按跨厂商等价映射（xhigh ↔ max / minimal → low）与就近钳位生效，不再因档名不同而丢档。
  * - 合并供应商展开路由（带 `parent`）沿用精确匹配（路由档 → 用户在模型行上所选）。
  */
 export function resolveModelGroupCandidateEffort(
@@ -816,12 +855,7 @@ export function resolveModelGroupCandidateEffort(
     if (clamped) return clamped;
   }
   if (!route.parent) {
-    const target = route.candidates
-      ? (modelGroupRouteEffort({ effort: route.effort, parent: route.parent, candidates: route.candidates as ModelGroupCandidate[] })
-          ?? DEFAULT_MODEL_GROUP_EFFORT)
-      : (sanitizeModelGroupRouteEffort(route.effort)
-          ?? sanitizeModelGroupRouteEffort(candidate.effort)
-          ?? DEFAULT_MODEL_GROUP_EFFORT);
+    const target = modelGroupCandidateEffort(route, candidate) ?? DEFAULT_MODEL_GROUP_EFFORT;
     return clampEffortForTarget(target, supportedEfforts);
   }
   return modelGroupEffortChain(route, candidate, context)
@@ -918,20 +952,30 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
     ? { id: text(parentRaw.id, MODEL_GROUP_LIMITS.id), name: text(parentRaw.name, MODEL_GROUP_LIMITS.name), ...(parentModel ? { model: parentModel } : {}) }
     : null;
   const isExpanded = !!(parent?.id && parent.name);
-  // 2026-12-03 迁移：自定义路由收敛为路由级单一合法 5 档目标推理强度。
-  // 旧配置未设路由强度但来源配过合法强度时，沿用首个启用来源的强度，否则落默认 medium，并清掉来源上的独立强度字段。
+  // 2026-12-03 / 2026-12-04 归一：自定义路由始终有确定的默认目标推理强度（合法 5 档，缺省落 medium），
+  // 同时保留各来源行上的独立合法推理强度（candidate.effort）以便分模型自定义，仅清洗非法字符串。
+  // 旧配置未设路由强度且所有启用来源共享同一个合法强度时，沿用该档作为路由默认强度。
   const sanitizedRouteEffort = !isExpanded ? sanitizeModelGroupRouteEffort(effort) : null;
-  const legacyCandidateEffort = !isExpanded && !sanitizedRouteEffort
-    ? (candidates
+  const legacyEnabledEfforts = !isExpanded && !sanitizedRouteEffort
+    ? candidates
         .filter((item) => !item.off)
         .map((item) => sanitizeModelGroupRouteEffort(item.effort))
-        .find((item): item is ModelGroupEffort => item !== null) ?? null)
+    : [];
+  const legacyUniformEffort = legacyEnabledEfforts.length > 0
+    && legacyEnabledEfforts.every((item): item is ModelGroupEffort => item !== null && item === legacyEnabledEfforts[0])
+    ? legacyEnabledEfforts[0]
     : null;
-  const resolvedEffort = isExpanded ? effort : (sanitizedRouteEffort ?? legacyCandidateEffort ?? DEFAULT_MODEL_GROUP_EFFORT);
+  const resolvedEffort = isExpanded ? effort : (sanitizedRouteEffort ?? legacyUniformEffort ?? DEFAULT_MODEL_GROUP_EFFORT);
   const normalizedCandidates = isExpanded
     ? candidates
-    : candidates.map(({ effort: _legacyEffort, ...rest }) => {
-        void _legacyEffort;
+    : candidates.map((item) => {
+        const sanitizedCandidateEffort = sanitizeModelGroupRouteEffort(item.effort);
+        if (sanitizedCandidateEffort) {
+          return sanitizedCandidateEffort === item.effort ? item : { ...item, effort: sanitizedCandidateEffort };
+        }
+        if (item.effort === undefined) return item;
+        const { effort: _invalidEffort, ...rest } = item;
+        void _invalidEffort;
         return rest;
       });
   return {
@@ -1195,7 +1239,12 @@ export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGr
       void _nested;
       void _via;
       void _memberEffort;
-      push({ ...plain, ...(row.off || member.off ? { off: true } : {}), via });
+      push({
+        ...plain,
+        ...(row.effort ? { effort: row.effort } : {}),
+        ...(row.off || member.off ? { off: true } : {}),
+        via,
+      });
     }
   }
   return { ...route, candidates: out };

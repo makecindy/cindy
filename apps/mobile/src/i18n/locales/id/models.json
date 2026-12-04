@@ -199,6 +199,7 @@
       "routeDefault": "Pengaturan default rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
+      "customEffort": "Kustom",
       "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim."
     },
     "anotherDevice": "Komputer lain",

@@ -189,7 +189,8 @@
       "autoTab": "自动",
       "routeDefault": "路定",
       "taskEffortHint": "仅此务",
-      "draftEffortHint": "仅此务"
+      "draftEffortHint": "仅此务",
+      "customEffort": "自定"
     },
     "anotherDevice": "他机",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 源）",

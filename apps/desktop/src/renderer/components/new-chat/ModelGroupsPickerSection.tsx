@@ -29,12 +29,14 @@ export interface ModelGroupQuickEffortConfig {
   label: string;
   title: string;
   efforts: readonly Effort[];
-  effort: Effort;
+  effort: Effort | null;
   recommended: Effort | null;
   recommendedLabel?: string;
+  unselectedLabel?: string | null;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   hint?: string | null;
+  resetAction?: { label: string; onClick: () => void } | null;
   action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
 }
@@ -126,7 +128,11 @@ export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunctio
   // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
   return config.routes.filter((route) => !route.hidden).map((route) => {
     const effort = modelGroupUniformEffort(route);
-    const effortLabel = effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : undefined;
+    const effortLabel = effort
+      ? t(`effortLevels.${effort}`, { defaultValue: effort })
+      : !route.parent
+        ? t('modelGroups.picker.customEffort')
+        : undefined;
     const baseParts = [
       t('modelGroups.sourceCount', { count: route.candidates.length }),
       t(`modelGroups.strategy.${route.strategy}.title`),
@@ -409,10 +415,12 @@ export function ModelGroupsPickerSection({
             effort={activeEffort.effort}
             recommended={activeEffort.recommended}
             recommendedLabel={activeEffort.recommendedLabel}
+            unselectedLabel={activeEffort.unselectedLabel ?? null}
             labelOf={activeEffort.labelOf}
             onEffortChange={activeEffort.onEffortChange}
             speed={null}
             hint={activeEffort.hint}
+            resetAction={activeEffort.resetAction ?? null}
             action={activeEffort.action ? {
               label: activeEffort.action.label,
               onClick: () => {
