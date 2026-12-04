@@ -32,6 +32,10 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
+import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.js';
+import { SlackUploadAuthorizer } from './slackUploadConsent.js';
+import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
+import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
@@ -843,7 +847,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       cloudAuthorizationWindows = new HookAuthorizationWindows(cloudAuthorizationBrowser,
         () => log.warn('Cloud authorization window cleanup failed'));
     }
+    const uploadConsent = new SlackUploadAuthorizer();
     manager = createHookControlManager({
+      onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       store,
       isAvailable: hookControlAvailable,
       createTransport: createDesktopHookTransport,
@@ -871,6 +877,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // Pi is optional on unsupported/unprepared platforms.
       agents: getMaker().listAvailableAgents(),
       notifyStatus: (view) => {
+        if (view.status !== 'connected') uploadConsent.cancel();
         cloudAuthorizationWindows?.update(view);
         broadcastStatus(view);
       },
@@ -951,6 +958,15 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         : null;
     });
     registerSlackToolBridge({
+      authorizeUpload: async input => {
+        const bridge = getGhostSetupInteractionBridge();
+        if (!bridge || !hookControlAvailable()) return 'unavailable';
+        return uploadConsent.request(input, m, (card, team) => {
+          return openDeviceAuthorizationCard(card, { bridge, openExternal: url => shell.openExternal(url),
+            copy: { title: t('pluginDeviceAuthorization.slackTitle'),
+              description: slackFileConsentDescription(t, team, input) } });
+        });
+      },
       availability: () =>
         hookControlAvailable()
           ? m.getSlackToolAvailability()

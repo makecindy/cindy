@@ -194,15 +194,15 @@ export function RemoteDesktopViewerWindow() {
       setState(snapshot);
     });
     const off = api.onActive((value) => {
-      if (value.generation !== generation.current || !value.active) setCloseGeneration(null);
-      generation.current = value.generation;
-      if (!value.active) {
+      if (value.generation !== generation.current || !value.active) {
+        setCloseGeneration(null);
         setSettings(null);
         setSelectOpen(false);
         setNotice(null);
         setModes([]);
-        (document.activeElement as HTMLElement | null)?.blur();
+        if (!value.active) (document.activeElement as HTMLElement | null)?.blur();
       }
+      generation.current = value.generation;
     });
     const locale = api.onLocale((value) => {
       // useTranslation's i18n wrapper changes with the locale. Keep the

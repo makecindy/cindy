@@ -14,6 +14,8 @@ import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/
 import { registerSendToWorkerTool } from '../../../../../../packages/lizi-mcps/src/xdt-helper/send_to_worker.js';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { createPiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
+import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';
+import type { AcpLineTransport } from '../../../../../../packages/maker-core/src/agents/acp/line-transport.js';
 import Database from 'better-sqlite3';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
@@ -2143,6 +2145,73 @@ describe('production Session event pipeline', () => {
       await h.dispose();
     },
   );
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 AcpSession（假 ACP 对端，回放 agy 的真实用量）→ 产品 Session → handleSessionEvent；
+//   断言发给各窗口的 maker:event 里有自动压缩分隔线及前后 token，回合仍在进行、没有算作一轮回复，
+//   逐轮环境说明的去重记忆被重置；回合结束后只算一轮。
+// - Bug／规则依据：2026-12-04 维护者要求插件引擎自己压缩时在任务里出「自动压缩」分隔线，不发 done、不算一轮回复、
+//   不打断回合（docs/plans/acp-plugin-bridge.md「插件引擎自动压缩分隔线」）。
+// - 现有覆盖缺口：maker-core 用例只看 AcpSession 的事件；本文件的压缩用例用手写事件，没有插件引擎的真实来源
+//   （无 source、agentKind 'acp'）走过主进程管线。
+// - 最小失败输入：一轮里 usage_update 486,723 → 45,177（改前窗口收不到任何 compact_boundary）。
+// - tier：unit（进程内假对端，fake timers，无真实子进程）。
+describe('plugin engine automatic compaction through the production event pipeline', () => {
+  it('forwards the divider the agent\'s own compaction produces mid-turn without settling the turn', async () => {
+    const lines = new Set<(line: string) => void>();
+    const prompts: Array<(result: Record<string, unknown>) => void> = [];
+    const toClient = (message: Record<string, unknown>) => {
+      for (const listener of [...lines]) listener(JSON.stringify({ jsonrpc: '2.0', ...message }));
+    };
+    const reply = (method: string, id: unknown): void => {
+      if (method === 'initialize') toClient({ id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+      else if (method === 'session/new') toClient({ id, result: { sessionId: 'agy-1', configOptions: [] } });
+      else if (method === 'session/prompt') prompts.push((result) => toClient({ id, result }));
+      else toClient({ id, error: { code: -32601, message: 'Method not found' } });
+    };
+    const transport: AcpLineTransport = {
+      write(line) {
+        const message = JSON.parse(line) as { id?: unknown; method?: string };
+        if (message.id !== undefined && message.method) queueMicrotask(() => reply(message.method!, message.id));
+      },
+      onLine(listener) { lines.add(listener); return () => lines.delete(listener); },
+      onClose() { return () => {}; },
+      async close() {},
+    };
+    const agentUpdate = (update: Record<string, unknown>) =>
+      toClient({ method: 'session/update', params: { sessionId: 'agy-1', update } });
+    const acp = await openAcpSession({ transport, cwd: '/unused', clientInfo: { name: 'cindy', version: 'test' } });
+    const h = harness(acp as unknown as AgentSessionHandle, 'acp');
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const off = h.session.onEvent(value => h.emit(value));
+    const forwarded = () => h.deps.broadcastToAllWindows.mock.calls
+      .filter(([channel]) => channel === 'maker:event')
+      .map(([, payload]) => (payload as { event: AgentEvent }).event);
+    try {
+      await h.session.send('refactor the parser');
+      await vi.waitFor(() => expect(prompts).toHaveLength(1));
+      agentUpdate({ sessionUpdate: 'usage_update', used: 486_723, size: 1_048_576 });
+      agentUpdate({ sessionUpdate: 'usage_update', used: 45_177, size: 1_048_576 });
+      await vi.waitFor(() => expect(forwarded().some(value => value.type === 'compact_boundary')).toBe(true));
+      const boundary = forwarded().find(value => value.type === 'compact_boundary')!;
+      expect(boundary.data).toEqual({ trigger: 'auto', preTokens: 486_723, postTokens: 45_177 });
+      expect(boundary.turnScope).toBeUndefined();
+      expect(h.deps.wireNoteMemory.reset).toHaveBeenCalledWith('task');
+      expect(h.activity.isSessionInTurn('task')).toBe(true);
+      expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
+      expect(forwarded().some(value => value.type === 'done')).toBe(false);
+
+      prompts[0]!({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(forwarded().filter(value => value.type === 'done')).toHaveLength(1));
+      await microtasks();
+      expect(h.deps.onSuccessfulProductTurn).toHaveBeenCalledTimes(1);
+      expect(forwarded().filter(value => value.type === 'compact_boundary')).toHaveLength(1);
+    } finally {
+      off();
+      await h.dispose();
+    }
+  });
 });
 
 describe('provider turn observer on real Session.send', () => {
