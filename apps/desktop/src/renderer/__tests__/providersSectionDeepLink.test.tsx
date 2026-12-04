@@ -1988,6 +1988,8 @@ describe('opening the providers page on Smart routing', () => {
     expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
     expect(second.onRoutingChange).toHaveBeenCalledWith(true);
     expect(getRoutes).toHaveBeenCalledTimes(2);
+    // Exercise the real lazy page's preload effect before the test cleans up.
+    await waitFor(() => expect(window.electronAPI.modelGroups.decisions).toHaveBeenCalled());
   });
 
   it('leaves the user where they are when they acted before the routes were read', async () => {
