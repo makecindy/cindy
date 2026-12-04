@@ -1585,6 +1585,35 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     ]);
   });
 
+  // PR #15424 review (Greptile): a drop followed by `context_compacted`, or the flagged reading sent
+  // twice, showed two dividers for one compaction. Only a context that grew again can be compacted again.
+  const FLAGGED = { _meta: { cindy: { compacted: true } } };
+  it.each([
+    { name: 'a drop, then context_compacted', updates: [reading(45_177), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'the flagged reading sent twice', updates: [reading(45_177, FLAGGED), reading(45_177, FLAGGED)], first: { postTokens: 45_177 } },
+    { name: 'a flagged reading, then context_compacted', updates: [reading(45_177, FLAGGED), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'context_compacted, then the drop', updates: [{ sessionUpdate: 'context_compacted' }, reading(45_177), reading(45_177, FLAGGED)], first: {} },
+  ])('shows one divider when the same compaction is reported as $name', async ({ updates, first }) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    for (const update of updates) agent.update(update);
+    // The context grows again, and the next compaction still shows.
+    agent.update(reading(47_902));
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([
+      { trigger: 'auto', preTokens: 486_723, ...first },
+      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+    ]);
+  });
+
   it.each([
     { name: 'the smaller context', during: 45_177 },
     { name: 'only the summarizing request', during: 490_112 },
@@ -1602,11 +1631,12 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.update(reading(during));
     agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
     await compact;
-    // The next turn reports that compaction again (late signal, flagged reading): already shown.
+    // The next turn reports that compaction again (its size, a late signal, a flagged reading): already shown.
     await session.send({ type: 'user', content: 'two' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    agent.update(reading(45_177));
     agent.update({ sessionUpdate: 'context_compacted' });
-    agent.update(reading(45_177, { _meta: { cindy: { compacted: true } } }));
+    agent.update(reading(45_177, FLAGGED));
     agent.update(reading(47_000));
     agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));

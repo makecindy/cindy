@@ -655,8 +655,10 @@ Claude Code、Codex、Pi 的压缩逻辑一点不变。
 - **不误报、不重复**：只有这次会话里亲眼看到压缩前读数时才出分隔线（`AcpSession.autoCompactBaseline`）。以下不出：
   加载会话时回放的历史读数；恢复后的第一个读数（任务保存的水位只用于 Briefing 补注）；切换模型或思考档位之后的
   第一个读数；`reviewMode`；会话关闭中或已结束；手动 `/compact` 那一轮，以及它之后对端再报的同一次压缩（迟到的
-  `context_compacted` 或带标记的读数）。同一次压缩先后收到显式信号和带标记读数时只出一条。持久 Briefing 的刷新与
-  水位持久化照旧，不受分隔线条件影响。
+  `context_compacted` 或带标记的读数）。同一次压缩只出一条：出过分隔线（或手动 `/compact`）之后，直到对端报出比
+  压缩后更大的读数、说明上下文重新增长之前，再来的压缩信号都算同一次（`AcpSession.latestCompactedContext`）。例如
+  先骤降再收到 `context_compacted`、先 `context_compacted` 再骤降、带标记的读数重复发送（PR #15424 评审指出）。
+  持久 Briefing 的刷新与水位持久化照旧，不受分隔线条件影响。
 - **显示**：桌面与手机的压缩分隔条把原来的「节省 X tokens」改为「压缩前 → 压缩后 tokens」（如 `486.7k → 45.2k
   tokens`），所有引擎共用；只在两个数都已知且确实变小时显示，Codex 报 0、只知道压缩前（例如 agy 手动 `/compact`）
   时只显示「自动压缩／手动压缩」。此前桌面把缺失的压缩后当 0，会把压缩前整数写成「节省」。
