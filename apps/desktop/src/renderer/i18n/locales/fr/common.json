@@ -11729,6 +11729,7 @@
     "modelWeeklyLabel": "{{model}} hebdomadaire",
     "usedPercent": "Utilisé : {{percent}} %",
     "remainingPercent": "Restant : {{percent}} %",
+    "exhausted": "Épuisé",
     "resetIn": "Réinitialisation dans {{duration}}",
     "resetPending": "Réinitialisation : en attente de mise à jour",
     "resetAt": "Réinitialisation {{at}}",
@@ -23333,6 +23334,64 @@
           "contact": "Personne à contacter",
           "phone": "Numéro de téléphone",
           "email": "E-mail"
+        },
+        "selfService": {
+          "subtitle": "Saisissez les informations de facturation pour envoyer la demande automatiquement.",
+          "orderSummaryLabel": "Résumé de la commande",
+          "titleTypeLabel": "Type de titulaire",
+          "personalTab": "Particulier",
+          "companyTab": "Entreprise",
+          "titlePlaceholder": "Votre nom ou « Particulier »",
+          "deliveryEmail": "E-mail de réception",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contact (facultatif)",
+          "contactPlaceholder": "Nom du contact",
+          "phoneOptional": "Téléphone (facultatif)",
+          "phonePlaceholder": "Numéro de téléphone",
+          "holdHint": "La demande est transmise au service financier 7 jours après le paiement et la facture vous est envoyée par e-mail.",
+          "companyMailHint": "Envoyez l’attestation de remboursement tamponnée et les détails de la commande à",
+          "submitAction": "Envoyer la demande",
+          "submitting": "Envoi…",
+          "detailTitle": "Statut de la facture",
+          "statusLabel": "Statut",
+          "invoiceNumber": "Numéro de facture",
+          "copyNumber": "Copier le numéro de facture",
+          "issuedAt": "Date d’émission",
+          "cancelAction": "Retirer la demande",
+          "canceling": "Retrait…",
+          "statuses": {
+            "REQUESTED": "En attente",
+            "SENT": "En cours",
+            "ISSUED": "Émise",
+            "VOID_REQUESTED": "Annulation en cours",
+            "VOIDED": "Annulée",
+            "REJECTED": "Refusée",
+            "CANCELED": "Retirée"
+          },
+          "statusHints": {
+            "REQUESTED": "Sera transmise au service financier 7 jours après le paiement. Vous pouvez la retirer avant.",
+            "SENT": "Transmise au service financier. Vous recevrez la facture par e-mail dès son émission.",
+            "ISSUED": "Votre facture a été émise et envoyée par e-mail.",
+            "VOID_REQUESTED": "En attente d’annulation par le service financier.",
+            "VOIDED": "Cette facture a été annulée.",
+            "REJECTED": "Cette demande a été refusée. Vous pouvez en soumettre une nouvelle.",
+            "CANCELED": "Cette demande a été retirée. Vous pouvez en soumettre une nouvelle."
+          },
+          "toasts": {
+            "submitted": "Demande de facture envoyée",
+            "canceled": "Demande de facture retirée",
+            "numberCopied": "Numéro de facture copié",
+            "numberCopyFailed": "Impossible de copier le numéro de facture"
+          },
+          "errors": {
+            "titleRequired": "Veuillez saisir l’intitulé de la facture.",
+            "emailInvalid": "Veuillez saisir une adresse e-mail valide.",
+            "invalidParams": "Vérifiez l’intitulé et l’adresse e-mail puis réessayez.",
+            "notAvailable": "Impossible de demander une facture pour cette commande actuellement.",
+            "submitFailed": "Échec de l’envoi de la demande. Réessayez plus tard.",
+            "cancelNotAllowed": "Cette demande est déjà prise en charge et ne peut plus être retirée.",
+            "cancelFailed": "Échec du retrait de la demande. Actualisez puis réessayez."
+          }
         }
       },
       "states": {

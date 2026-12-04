@@ -11729,6 +11729,7 @@
     "modelWeeklyLabel": "{{model}} semanal",
     "usedPercent": "{{percent}}% usado",
     "remainingPercent": "{{percent}}% restante",
+    "exhausted": "Agotado",
     "resetIn": "Se reinicia en {{duration}}",
     "resetPending": "Esperando actualización del restablecimiento",
     "resetAt": "Se restablece {{at}}",
@@ -23333,6 +23334,64 @@
           "contact": "Persona de contacto",
           "phone": "Número de teléfono",
           "email": "Correo electrónico"
+        },
+        "selfService": {
+          "subtitle": "Introduce los datos de facturación para enviar la solicitud automáticamente.",
+          "orderSummaryLabel": "Resumen del pedido",
+          "titleTypeLabel": "Tipo de titular",
+          "personalTab": "Particular",
+          "companyTab": "Empresa",
+          "titlePlaceholder": "Tu nombre o «Particular»",
+          "deliveryEmail": "Correo de entrega",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contacto (opcional)",
+          "contactPlaceholder": "Nombre de contacto",
+          "phoneOptional": "Teléfono (opcional)",
+          "phonePlaceholder": "Número de teléfono",
+          "holdHint": "La solicitud se enviará a finanzas 7 días después del pago y recibirás la factura por correo al emitirse.",
+          "companyMailHint": "Envía el justificante de reembolso sellado y los datos del pedido a",
+          "submitAction": "Enviar solicitud",
+          "submitting": "Enviando…",
+          "detailTitle": "Estado de la factura",
+          "statusLabel": "Estado",
+          "invoiceNumber": "Número de factura",
+          "copyNumber": "Copiar número de factura",
+          "issuedAt": "Fecha de emisión",
+          "cancelAction": "Retirar solicitud",
+          "canceling": "Retirando…",
+          "statuses": {
+            "REQUESTED": "Pendiente",
+            "SENT": "En emisión",
+            "ISSUED": "Emitida",
+            "VOID_REQUESTED": "En anulación",
+            "VOIDED": "Anulada",
+            "REJECTED": "Rechazada",
+            "CANCELED": "Retirada"
+          },
+          "statusHints": {
+            "REQUESTED": "Se enviará a finanzas 7 días después del pago. Puedes retirarla antes.",
+            "SENT": "Enviada a finanzas. Recibirás la factura por correo en cuanto se emita.",
+            "ISSUED": "La factura se ha emitido y enviado al correo indicado.",
+            "VOID_REQUESTED": "Esperando a que finanzas anule esta factura.",
+            "VOIDED": "Esta factura ha sido anulada.",
+            "REJECTED": "Esta solicitud fue rechazada. Puedes enviar una nueva.",
+            "CANCELED": "Esta solicitud fue retirada. Puedes enviar una nueva."
+          },
+          "toasts": {
+            "submitted": "Solicitud de factura enviada",
+            "canceled": "Solicitud de factura retirada",
+            "numberCopied": "Número de factura copiado",
+            "numberCopyFailed": "No se pudo copiar el número de factura"
+          },
+          "errors": {
+            "titleRequired": "Introduce el titular de la factura.",
+            "emailInvalid": "Introduce un correo electrónico válido.",
+            "invalidParams": "Revisa el titular y el correo electrónico e inténtalo de nuevo.",
+            "notAvailable": "No se puede solicitar factura para este pedido en este momento.",
+            "submitFailed": "No se pudo enviar la solicitud. Inténtalo más tarde.",
+            "cancelNotAllowed": "La solicitud ya está en trámite y no se puede retirar.",
+            "cancelFailed": "No se pudo retirar la solicitud. Actualiza e inténtalo de nuevo."
+          }
         }
       },
       "states": {
