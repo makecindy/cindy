@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir el panel de uso de Bailian",
+      "title": "Cuota de la cuenta de Bailian",
+      "connect": "Conectar Bailian",
+      "disconnect": "Desconectar Bailian",
+      "cliMissing": "Instala la CLI oficial de Bailian (bl) para conectarte.",
+      "note": "Muestra la cuota de la cuenta de Bailian con sesión iniciada. No se comprueba la correspondencia con la clave del modelo. La autorización solo se aplica a esta sesión.",
+      "error": {
+        "no-credentials": "Conecta una cuenta de Bailian para ver su cuota.",
+        "auth": "Bailian no pudo autorizar la sesión de la CLI oficial. Vuelve a conectar la cuenta.",
+        "rate-limited": "Bailian está limitando las consultas de cuota. Inténtalo más tarde.",
+        "network": "Cindy no pudo acceder al servicio de cuota de Bailian. Comprueba la conexión de red.",
+        "server": "Bailian no puede devolver la cuota ahora. Inténtalo más tarde.",
+        "invalid-response": "La CLI de Bailian devolvió datos de cuota que Cindy no pudo leer.",
+        "throttled": "La cuota se actualizó hace poco. Inténtalo más tarde.",
+        "unknown": "Cindy no pudo cargar la cuota de la cuenta de Bailian. Inténtalo de nuevo.",
+        "updating": "La conexión con Bailian ha cambiado. Actualiza para cargar la cuota."
+      }
+    },
     "kimi": {
       "refresh": "Actualizar cuota",
       "usage": "Ver el uso de Kimi Code",
@@ -1165,6 +1184,19 @@
   },
   "appBadge": {
     "attentionCount": "Tareas que requieren atención: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "No se pudo abrir el terminal",
+    "ended": "Conexión SSH cerrada",
+    "disconnected": "Desconectado (código de salida {{code}})",
+    "reconnect": "Volver a conectar",
+    "retry": "Reintentar",
+    "errors": {
+      "SSH_NOT_READY": "El SSH de este dispositivo aún no está listo",
+      "SSH_NOT_FOUND": "No se encontró el comando ssh en este equipo",
+      "SPAWN_FAILED": "No se pudo iniciar el terminal"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Control de pantalla de bloqueo",
@@ -6013,10 +6045,16 @@
     "composer": {
       "title": "Entrada de mensaje",
       "sendShortcut": {
-        "label": "Usar {{shortcut}} para enviar",
+        "label": "Atajo para enviar",
         "hint": "Enter envía. Shift+Enter inserta un salto de línea.",
-        "ariaLabel": "Usar {{shortcut}} para enviar mensajes",
-        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea."
+        "hintSmart": "Enter envía mensajes de una línea. {{shortcut}} envía mensajes de varias líneas; Enter inserta un salto de línea.",
+        "ariaLabel": "Atajo para enviar mensajes",
+        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Inteligente",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envío mientras la tarea se ejecuta",
@@ -10438,6 +10476,43 @@
         "noProjects": "Aún no hay proyectos disponibles en esta computadora.",
         "projectLoading": "Leyendo la configuración de los proyectos…",
         "projectReadFailed": "No se pudo leer la configuración de los proyectos. Vuelve a intentarlo."
+      },
+      "reviews": {
+        "tab": "Reseñas",
+        "edit": "Editar reseña",
+        "noText": "Aún no hay reseñas escritas",
+        "moderationPending": "En revisión · Solo tú puedes verla",
+        "moderationRejected": "No aprobada · Solo tú puedes verla",
+        "noPublicReviews": "Aún no hay reseñas públicas",
+        "title": "Valoraciones y reseñas",
+        "view": "Ver reseñas",
+        "mine": "Mi reseña",
+        "all": "Todas las reseñas",
+        "reviewPlugin": "Valorar {{name}}",
+        "rating": "Valoración",
+        "stars_one": "{{count}} estrella",
+        "stars_other": "{{count}} estrellas",
+        "stars_many": "{{count}} estrellas",
+        "textOptional": "Texto de la reseña (opcional)",
+        "submit": "Enviar reseña",
+        "update": "Actualizar reseña",
+        "cancel": "Cancelar",
+        "action": "Valorar",
+        "distribution": "Distribución de valoraciones",
+        "open": "Valorar complemento",
+        "collapse": "Cerrar reseña",
+        "choosePlugin": "Elegir un complemento",
+        "loading": "Cargando reseña…",
+        "loadFailed": "No se pudo cargar o guardar la reseña.",
+        "notInstalled": "Instala este complemento para valorarlo.",
+        "more": "Cargar más",
+        "count": "Valoraciones: {{count}}",
+        "score": "{{value}} · Valoraciones: {{count}}",
+        "anonymousToggle": "Anónimo",
+        "anonymousAuthor": "Usuario anónimo",
+        "noReviews": "Aún no hay reseñas",
+        "publicName": "Se publicará como {{name}}",
+        "signIn": "Inicia sesión para valorar este complemento."
       },
       "usage": {
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
@@ -17556,6 +17631,9 @@
       "usageLimitAutoContinueTitle": "Si no has realizado ninguna acción cuando se restablezca el límite de uso, esta tarea continuará automáticamente",
       "usageLimitAutoContinueCancel": "Cancelar",
       "usageLimitAutoContinueCancelTitle": "Cancelar la continuación automática. El error y la opción Reintentar seguirán disponibles.",
+      "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
+      "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",
+      "networkRecoveryAutoContinueTitle": "Esta tarea continuará automáticamente cuando se restablezca la conexión, salvo que intervengas antes",
       "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
       "usageLimitReachedWithReset": "La cuenta del modelo alcanzó su límite de uso. Se espera que el uso se restablezca el {{resetAt}}.",
       "usageLimitReachedNoReset": "La cuenta del modelo alcanzó su límite de uso. Espera a que se restablezca el límite o cambia a otro modelo antes de reintentar.",
@@ -17684,6 +17762,10 @@
       "description_many": "{{appName}} se cerró inesperadamente y {{count}} sesiones no terminaron. Las sesiones seleccionadas revisarán la conversación y continuarán desde donde se quedaron.",
       "continueSelected_many": "Reanudar {{count}} sesiones",
       "continueFailed_many": "No se pudieron reanudar {{count}} sesiones. Ábrelas para volver a intentarlo."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "Se continuaron automáticamente {{count}} tarea(s) interrumpida(s)",
+      "waitingNetworkToast": "Se encontraron {{count}} tarea(s) interrumpida(s); continuarán automáticamente al volver la red"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
@@ -18125,6 +18207,7 @@
         "labelFailed": "Error al volver a conectar",
         "labelNeutral": "Reconectar",
         "labelUsageReset": "Uso restablecido; se continuó automáticamente",
+        "labelNetworkRecovered": "Red restablecida; continuado automáticamente",
         "detail": {
           "reason": "Motivo de la interrupción",
           "attempt": "Intento {{attempt}}/{{total}}",
@@ -19607,6 +19690,10 @@
         "rename": "Cambiar nombre del proyecto",
         "pin": "Fijar proyecto",
         "unpin": "Desfijar proyecto",
+        "hideProject": "Ocultar proyecto",
+        "hideProjectTitle": "¿Ocultar {{name}} de la lista de proyectos?",
+        "hideProjectDescription": "Se conservarán los archivos en {{path}} y el historial de tareas. Puedes abrir las tareas anteriores, incluidas las archivadas, desde la búsqueda.",
+        "hideProjectFailed": "No se pudo ocultar el proyecto.",
         "removeFromSidebar": "Quitar proyecto de Cindy…",
         "removeFromSidebarConfirmTitle": "¿Quitar {{name}} de Cindy?",
         "removeFromSidebarConfirmDescription": "Tareas activas: {{count}}. Podrás continuarlas en Conversaciones.",
@@ -19684,7 +19771,7 @@
             "body": "Todo lo que te necesitaba está resuelto. Sal a tomar un poco de sol."
           },
           "moon": {
-            "title": "Hora de descansar",
+            "title": "Disfruta un momento de calma",
             "body": "Nada te está esperando. Los nuevos resultados aparecerán aquí."
           },
           "sprout": {
@@ -22802,7 +22889,8 @@
       "complete": "Completado",
       "budgetLimited": "Límite alcanzado",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Servicio de modelo ocupado"
+      "capacityLimited": "Servicio de modelo ocupado",
+      "networkWaiting": "Esperando red"
     },
     "turns": "{{used}} turnos",
     "turnsWithMax": "{{used}} / {{max}} turnos",
@@ -22829,6 +22917,7 @@
     "capacityRetryAt": "Se reintentará a las {{time}}",
     "usageResumeNotice": "Límite de uso restablecido: reanudando el objetivo",
     "capacityRetryNotice": "El servicio de modelo estaba ocupado: reintentando el objetivo",
+    "networkResumeNotice": "Red restablecida — reanudando el objetivo",
     "complete": {
       "record": "Objetivo alcanzado · {{turns}} turnos · {{duration}}"
     },

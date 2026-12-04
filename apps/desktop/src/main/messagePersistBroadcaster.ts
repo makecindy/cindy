@@ -36,6 +36,7 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  */
 
 import {
+  isAskUserDecisionCancelled,
   normalizeAskQuestionResponder,
   normalizeAskSkippedKeys,
   parseOutputLimitDetails,
@@ -2432,11 +2433,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const createdAt = Date.now();
     const requestId = typeof req.requestId === 'string' ? req.requestId : '';
     if (!requestId) return undefined;
-    const meta: AgentMeta & { autoReviewUserText?: unknown } = {
+    const meta: AgentMeta & { autoReviewUserText?: unknown; parentUuid?: unknown; parentToolUseId?: unknown } = {
       ...lastAgentMetaBySession.get(sessionId),
       // Host-owned pending marker so restoration skips unanswered cards without losing earlier authorization.
       autoReviewUserText: { kind: 'pending' },
     };
+    // Top-level interaction prompts must never inherit a preceding subagent's
+    // parentUuid/parentToolUseId, or history/mobile subagent grouping hides the card.
+    delete meta.parentUuid;
+    delete meta.parentToolUseId;
 
     if (req.kind === 'ask_user_question') {
       const persistId = createId();
@@ -2517,10 +2522,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
       const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
       const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
-      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
-      const cancelled =
-        decision.dismissed === true ||
-        (!hasExplicitAnswerKeys && !skippedKeys?.length && rawImages.length === 0);
+      // Shared with the Mobile optimistic copy so both sides agree on "closed".
+      const cancelled = isAskUserDecisionCancelled(decision);
       const images = cancelled
         ? []
         : rawImages.flatMap((entry) => {

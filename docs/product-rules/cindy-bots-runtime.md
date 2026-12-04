@@ -427,7 +427,7 @@ tool 副作用时自动重放。原生后台工作尚未结束时不自动关闭
 **信息优先级**：进度文字是用户了解当前行动、已有发现与下一步的主要入口，比工具名、命令和文件等执行细节更重要。界面精简应通过折叠工具细节与已完成的过程实现，不能隐藏运行中的进度文字，也不能只恢复工具轨而继续过滤正文。手机与电脑采用同一原则。
 
 手机端遵守同一展示规则（私聊气泡尚待手机端同步）：`companionConversationPresentation.ts` 保留工作中的正文、工作组及其历史详情加载入口，
-`MessageRenderer.tsx` 在运行中展示最近五条活动；旧电脑未下发活动行时读取已有预览范围。
+`MessageRenderer.tsx` 在运行中展示最近三条活动（更早仍在运行的慢调用占第一行，与桌面一致）；旧电脑未下发活动行时读取已有预览范围。
 provider 的 `final_answer` 从首段正文起可见，历史视图接管、后续工具调用和完成收口均不得把它过滤掉。
 本链路验收同时覆盖普通任务与伙伴入口、实时消息转历史、折叠展开及重开；不能用桌面验收代替手机验收。
 回归见 Mobile `companionConversationPresentation.test.ts`、`mobileHistoryRender.test.ts` 与 `pluginAttachmentBubble.test.tsx`。

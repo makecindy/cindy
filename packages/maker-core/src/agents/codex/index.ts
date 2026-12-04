@@ -5954,6 +5954,7 @@ assertRouteCurrent();
     }
 
     let initResp: Awaited<ReturnType<AppServerHost['ensureStarted']>>;
+    let refreshedSkills: Awaited<ReturnType<CodexAgent['listSkillsForHost']>> | undefined;
     try {
       assertCurrentHost('initialize');
       await host.selectModelProvider?.(threadModelProvider);
@@ -5970,6 +5971,7 @@ assertRouteCurrent();
         // app-server outlives threads; refreshing files alone leaves its cached
         // catalog available to the next thread after a plugin is disabled.
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
+        refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
           const unscopedError = refreshed.errors.find(error => !error.path);
           if (unscopedError) throw new Error(unscopedError.message);
@@ -6098,12 +6100,18 @@ assertRouteCurrent();
           );
         };
         assertCurrentSkillDiscoveryHost();
-        const { skills, errors } = await this.listSkillsForHost(
-          skillDiscoveryHost,
-          opts.workingDir,
-          false,
-          CRITICAL_THREAD_RPC_TIMEOUT_MS,
-        );
+        // Reuse the force-reloaded catalog just fetched on this same host and
+        // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
+        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
+        const { skills, errors } =
+          !useLocalSkillDiscoveryHost && refreshedSkills
+            ? refreshedSkills
+            : await this.listSkillsForHost(
+                skillDiscoveryHost,
+                opts.workingDir,
+                false,
+                CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              );
         assertCurrentSkillDiscoveryHost();
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,

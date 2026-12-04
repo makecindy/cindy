@@ -1997,9 +1997,9 @@ describe('plugin engine favorites', () => {
     }));
     const settledTrigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
     expect(settledTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
-    // DESIGN §15.14: the 7px star is reserved for Worker pills. This merged
-    // plugin route trigger introduced a 13px mark on main; retain its 8px star.
-    expect(settledTrigger.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width')).toBe('8');
+    // DESIGN §15.14: the 8px mark is reserved for Worker pills. This merged
+    // plugin route trigger introduced a 13px mark on main; retain its 9px mark.
+    expect(settledTrigger.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width')).toBe('9');
     expect(settledTrigger.getAttribute('title')).toContain('Antigravity');
 
     settledView.rerender(React.createElement(ModelSelector, {
