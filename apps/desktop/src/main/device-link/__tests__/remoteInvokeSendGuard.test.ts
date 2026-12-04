@@ -466,7 +466,9 @@ it.each(['embedded', 'daemon'] as const)(
 //   and releasing I/O previously caused the next chunk RPC to snapshot the post-close epoch and call openRemoteLink.
 // - Tier: integration (real transfer manager + real transfer host + real production remoteInvoke/closeRemoteLink, temp files).
 it('stops in-flight Desktop upload and download after closeRemoteLink during local chunk I/O without reopening, while preserving ordinary network-drop resume', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-close-epoch-transfer-'));
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-close-epoch-transfer-')),
+  );
   const remoteWorkdir = path.join(root, 'remote-workdir');
   const remoteStaging = path.join(root, 'remote-staging');
   const remoteReceive = path.join(root, 'remote-receive');
@@ -726,6 +728,7 @@ it('stops in-flight Desktop upload and download after closeRemoteLink during loc
         h.closeRemoteLink('host');
         releasePreHash();
         await expect(uploadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(pausedOnce).toBe(true);
         expect(h.manager.list()).toEqual([]);
         expect(h.sentActions).toEqual([]);
         expect(h.reopen).not.toHaveBeenCalled();
@@ -766,6 +769,7 @@ it('stops in-flight Desktop upload and download after closeRemoteLink during loc
         h.closeRemoteLink('host');
         releaseDirPrep();
         await expect(downloadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(pausedOnce).toBe(true);
         expect(h.manager.list()).toEqual([]);
         expect(h.sentActions).toEqual([]);
         expect(h.reopen).not.toHaveBeenCalled();

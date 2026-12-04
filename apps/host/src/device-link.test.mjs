@@ -5170,7 +5170,7 @@ test('Host discards late WOL profile reply started from a partial official direc
  */
 test('host resumable file transfer authorizes local device workdirs bidirectionally when daemon takes over before embedded handshake and fails closed on unknown identity', async t => {
   const prevDb = getCurrentDbClientSnapshot();
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-daemon-transfer-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-daemon-transfer-')));
   const profile = path.join(root, 'profile');
   const authorizedDir = path.join(root, 'daemon-authorized-project');
   const otherDeviceDir = path.join(root, 'other-device-project');
@@ -5410,7 +5410,7 @@ test('host resumable file transfer authorizes local device workdirs bidirectiona
  */
 test('host resumable file transfer rejects inbox, local: workdir, and existing transfers immediately when canRegister() becomes false while daemon stays online', async t => {
   const prevDb = getCurrentDbClientSnapshot();
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-canregister-transfer-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-canregister-transfer-')));
   const profile = path.join(root, 'profile');
   const localWorkdir = path.join(root, 'local-project');
   fs.mkdirSync(profile, { recursive: true });
@@ -5654,6 +5654,7 @@ test('host resumable file transfer rejects inbox, local: workdir, and existing t
   } finally {
     fs.promises.lstat = origLstat;
   }
+  assert.equal(targetLstatHits, 2, 'expected lstat spy to hit both overwrite check and beforeRename check');
   assert.equal(fs.readFileSync(overwriteTarget, 'utf8'), 'KEEP-ORIGINAL');
   assert.deepEqual(
     fs.readdirSync(localWorkdir).filter((name) => name.startsWith('.cindy-commit-')),

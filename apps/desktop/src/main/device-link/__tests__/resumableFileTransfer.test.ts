@@ -14,7 +14,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1387,8 +1387,10 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
   // - Minimal failing input: revoking authorization during cross-volume finalize staging (before rename/link),
   //   during resume lstat, or during idempotent chunk replay read previously published files or rewrote meta.json.
   // - Tier: integration (real createResumableFileTransferHost + real filesystem + fs spies).
-  it('blocks in-flight finalize publish, upload resume, and idempotent chunk replay when authorization is revoked mid-request', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-inflight-revoke-'));
+  it('blocks in-flight finalize publish, upload resume, idempotent chunk replay, and writeMetaAtomic rename when authorization is revoked mid-request', async () => {
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-inflight-revoke-')),
+    );
     const workdir = path.join(root, 'workdir');
     const stagingRoot = path.join(root, 'staging');
     const receiveRoot = path.join(root, 'receive');
@@ -1487,6 +1489,7 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
           linkSpy.mockRestore();
           lstatSpy.mockRestore();
         }
+        expect(lstatTargetCount).toBe(2);
         expect(await fs.readFile(targetPath, 'utf8')).toBe('ORIGINAL-TARGET-CONTENT');
         const leftoverTmp = (await fs.readdir(workdir)).filter((name) =>
           name.startsWith('.cindy-commit-'),
@@ -1498,6 +1501,7 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
       //    Final file must not be created and staging temp file must be removed.
       {
         const txId = await seedUploaded('brand-new.txt', 'rename');
+        let commitSyncHits = 0;
         const realLink = fs.link.bind(fs);
         const linkSpy = vi.spyOn(fs, 'link').mockImplementation(async (src, dst) => {
           if (String(src).endsWith('.part') && String(dst).startsWith(workdir)) {
@@ -1514,6 +1518,7 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
             const realSync = handle.sync.bind(handle);
             handle.sync = async () => {
               await realSync();
+              commitSyncHits += 1;
               authorized = false;
             };
           }
@@ -1527,6 +1532,7 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
           linkSpy.mockRestore();
           openSpy.mockRestore();
         }
+        expect(commitSyncHits).toBe(1);
         const entries = await fs.readdir(workdir);
         expect(entries).not.toContain('brand-new.txt');
         expect(entries.filter((name) => name.startsWith('.cindy-commit-'))).toEqual([]);
@@ -1540,10 +1546,12 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         const metaBefore = await fs.readFile(metaPath, 'utf8');
         clock += 5_000;
 
+        let partLstatHits = 0;
         const realLstat = fs.lstat.bind(fs);
         const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
           const res = await realLstat(...args);
           if (String(args[0]) === partPath) {
+            partLstatHits += 1;
             authorized = false;
           }
           return res;
@@ -1555,6 +1563,7 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         } finally {
           lstatSpy.mockRestore();
         }
+        expect(partLstatHits).toBe(1);
         expect(await fs.readFile(metaPath, 'utf8')).toBe(metaBefore);
       }
 
@@ -1566,6 +1575,7 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         const metaBefore = await fs.readFile(metaPath, 'utf8');
         clock += 5_000;
 
+        let partReadHits = 0;
         const realOpen = fs.open.bind(fs);
         const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
           const handle = await realOpen(...args);
@@ -1573,6 +1583,7 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
             const realRead = handle.read.bind(handle);
             handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
               const res = await realRead(...readArgs);
+              partReadHits += 1;
               authorized = false;
               return res;
             }) as typeof handle.read;
@@ -1596,10 +1607,212 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         } finally {
           openSpy.mockRestore();
         }
+        expect(partReadHits).toBeGreaterThanOrEqual(1);
         expect(await fs.readFile(metaPath, 'utf8')).toBe(metaBefore);
+      }
+
+      // 5. In-flight writeMetaAtomic: temp file finishes writing, then authorization is revoked right before fs.rename.
+      //    Original `.meta.json` must remain untouched and the temp file must be removed.
+      {
+        const txId = await seedUploaded('meta-atomic-check.txt', 'rename');
+        const metaPath = path.join(stagingRoot, `${txId}.meta.json`);
+        const metaBefore = await fs.readFile(metaPath, 'utf8');
+        clock += 5_000;
+
+        let metaTempWriteHits = 0;
+        const realWriteFile = fs.writeFile.bind(fs);
+        const writeFileSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+          const res = await realWriteFile(...args);
+          const target = String(args[0]);
+          if (target.startsWith(`${metaPath}.`) && target.endsWith('.tmp')) {
+            metaTempWriteHits += 1;
+            authorized = false;
+          }
+          return res;
+        });
+        try {
+          await expect(
+            host.handle('peer-1', { action: 'resume', transferId: txId }, assertAuthorized),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          writeFileSpy.mockRestore();
+        }
+        expect(metaTempWriteHits).toBe(1);
+        expect(await fs.readFile(metaPath, 'utf8')).toBe(metaBefore);
+        const leftoverMetaTmp = (await fs.readdir(stagingRoot)).filter((name) =>
+          name.endsWith('.tmp'),
+        );
+        expect(leftoverMetaTmp).toEqual([]);
       }
     } finally {
       await host.dispose();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // Test value (engineering-conventions §3.2)
+  // - Basis: PR #15382 review — cancelling a Desktop download during `verifying` (SHA-256) or
+  //   cross-volume `commitDownload` staging must not publish the final file or overwrite an existing
+  //   target, must remove temporary/partial files, and must keep the transfer record in `cancelled`.
+  // - Coverage gap: prior download cancel tests only cancelled during chunk transfer, not during
+  //   `commitDownload` after the final chunk arrived.
+  // - Minimal failing input: calling `manager.cancel(id)` while `commitDownload` is hashing or
+  //   staging a cross-volume overwrite previously still renamed the file and marked the transfer completed.
+  // - Tier: integration (real transfer manager + real host + canonicalized temp dirs + fs spies).
+  it('blocks Desktop download publish when cancelled during verifying or cross-volume commit staging', async () => {
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cancel-verifying-')),
+    );
+    const remoteWorkdir = path.join(root, 'remote-workdir');
+    const remoteStaging = path.join(root, 'remote-staging');
+    const remoteReceive = path.join(root, 'remote-receive');
+    const localStaging = path.join(root, 'local-staging');
+    const localReceive = path.join(root, 'local-receive');
+    await Promise.all([
+      fs.mkdir(remoteWorkdir, { recursive: true }),
+      fs.mkdir(remoteStaging, { recursive: true }),
+      fs.mkdir(remoteReceive, { recursive: true }),
+      fs.mkdir(localStaging, { recursive: true }),
+      fs.mkdir(localReceive, { recursive: true }),
+    ]);
+
+    const fileBytes = Buffer.from('DOWNLOAD-VERIFY-CANCEL-PAYLOAD'.repeat(128), 'utf8');
+    await fs.writeFile(path.join(remoteWorkdir, 'report.bin'), fileBytes);
+
+    const remoteHost = createResumableFileTransferHost({
+      captureOwner: () => ({
+        ownerKey: 'owner-verify-cancel',
+        stagingRoot: remoteStaging,
+        receiveRoot: remoteReceive,
+        current: () => true,
+      }),
+      validateWorkdir: async (dir) => ({ ok: true, canonicalDir: dir }),
+    });
+    const manager = createResumableFileTransferManager({
+      captureOwner: () => ({
+        ownerKey: 'owner-verify-cancel',
+        stagingRoot: localStaging,
+        receiveRoot: localReceive,
+        current: () => true,
+      }),
+      invokePeer: (_peer, req) => remoteHost.handle('desktop-peer', req),
+    });
+
+    try {
+      // 1. Cancel during `verifying` (computeFileSha256 on dl-*.part): file not created, part removed, state stays cancelled.
+      {
+        let enteredVerify!: () => void;
+        const verifyReached = new Promise<void>((r) => {
+          enteredVerify = r;
+        });
+        let releaseVerify!: () => void;
+        const verifyGate = new Promise<void>((r) => {
+          releaseVerify = r;
+        });
+        let verifyOpenHits = 0;
+        const realOpen = fs.open.bind(fs);
+        const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await realOpen(...args);
+          const target = String(args[0]);
+          const flags = args[1];
+          // `writeChunk` opens with O_RDWR; `computeFileSha256` opens with O_RDONLY (O_RDONLY === 0).
+          const isReadOnlyOpen =
+            typeof flags === 'number' && (flags & fsConstants.O_RDWR) === 0;
+          if (target.startsWith(localStaging) && target.endsWith('.part') && isReadOnlyOpen) {
+            verifyOpenHits += 1;
+            enteredVerify();
+            await verifyGate;
+          }
+          return handle;
+        });
+        try {
+          const dlPromise = manager.receiveFile({
+            peerDeviceId: 'peer-1',
+            source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'report.bin' },
+            localDestDir: localReceive,
+            conflictPolicy: 'rename',
+          });
+          await verifyReached;
+          const active = manager.list()[0];
+          expect(active?.state).toBe('verifying');
+          expect(manager.cancel(active!.id)).toBe(true);
+          releaseVerify();
+          await expect(dlPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+          expect(verifyOpenHits).toBe(1);
+          expect(manager.list().find((r) => r.id === active!.id)?.state).toBe('cancelled');
+          expect(await fs.readdir(localReceive)).toEqual([]);
+          expect((await fs.readdir(localStaging)).filter((n) => n.endsWith('.part'))).toEqual([]);
+        } finally {
+          openSpy.mockRestore();
+        }
+      }
+
+      // 2. Cancel during cross-volume overwrite staging inside atomicCommitStagedFile (after sync, before rename):
+      //    existing target stays untouched, `.cindy-commit-*.tmp` and `.part` are removed, state stays cancelled.
+      {
+        const existingTarget = path.join(localReceive, 'report.bin');
+        await fs.writeFile(existingTarget, 'KEEP-LOCAL-ORIGINAL', 'utf8');
+
+        let enteredStageSync!: () => void;
+        const stageSyncReached = new Promise<void>((r) => {
+          enteredStageSync = r;
+        });
+        let releaseStageSync!: () => void;
+        const stageSyncGate = new Promise<void>((r) => {
+          releaseStageSync = r;
+        });
+        let stageSyncHits = 0;
+
+        const realLink = fs.link.bind(fs);
+        const linkSpy = vi.spyOn(fs, 'link').mockImplementation(async (src, dst) => {
+          if (String(src).startsWith(localStaging) && String(dst).startsWith(localReceive)) {
+            const err = new Error('EXDEV') as NodeJS.ErrnoException;
+            err.code = 'EXDEV';
+            throw err;
+          }
+          return realLink(src, dst);
+        });
+        const realOpen = fs.open.bind(fs);
+        const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await realOpen(...args);
+          if (String(args[0]).startsWith(localReceive) && String(args[0]).includes('.cindy-commit-')) {
+            const realSync = handle.sync.bind(handle);
+            handle.sync = async () => {
+              await realSync();
+              stageSyncHits += 1;
+              enteredStageSync();
+              await stageSyncGate;
+            };
+          }
+          return handle;
+        });
+        try {
+          const dlPromise = manager.receiveFile({
+            peerDeviceId: 'peer-1',
+            source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'report.bin' },
+            localDestDir: localReceive,
+            conflictPolicy: 'overwrite',
+          });
+          await stageSyncReached;
+          const active = manager.list().find((r) => r.state === 'verifying');
+          expect(active).toBeTruthy();
+          expect(manager.cancel(active!.id)).toBe(true);
+          releaseStageSync();
+          await expect(dlPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+          expect(stageSyncHits).toBe(1);
+          expect(manager.list().find((r) => r.id === active!.id)?.state).toBe('cancelled');
+          expect(await fs.readFile(existingTarget, 'utf8')).toBe('KEEP-LOCAL-ORIGINAL');
+          expect(
+            (await fs.readdir(localReceive)).filter((n) => n.startsWith('.cindy-commit-')),
+          ).toEqual([]);
+          expect((await fs.readdir(localStaging)).filter((n) => n.endsWith('.part'))).toEqual([]);
+        } finally {
+          linkSpy.mockRestore();
+          openSpy.mockRestore();
+        }
+      }
+    } finally {
+      await remoteHost.dispose();
       await fs.rm(root, { recursive: true, force: true });
     }
   });

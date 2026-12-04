@@ -47,6 +47,7 @@ vi.mock('../preferences', () => ({
 }));
 vi.mock('../../i18n.desktop', () => ({ t: (s: string) => s }));
 vi.mock('../../device-link/index', () => ({
+  getRemoteLinkCloseEpoch: () => 0,
   getSelfDeviceId: () => 'local',
   getDeviceLinkStatus: () => 'online',
   getUnresponsiveDeviceIds: () => ['a'],

@@ -548,11 +548,22 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
   const metaFilePath = (root: string, id: string) => path.join(root, `${id}.meta.json`);
   const partFilePath = (root: string, id: string) => path.join(root, `${id}.part`);
 
-  async function writeMetaAtomic(root: string, meta: StagedUploadMeta): Promise<void> {
+  async function writeMetaAtomic(
+    root: string,
+    meta: StagedUploadMeta,
+    assertAuthorized?: () => void,
+  ): Promise<void> {
+    assertAuthorized?.();
     const target = metaFilePath(root, meta.transferId);
     const tmp = `${target}.${randomUUID()}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(meta), { mode: 0o600 });
-    await fs.rename(tmp, target);
+    try {
+      await fs.writeFile(tmp, JSON.stringify(meta), { mode: 0o600 });
+      assertAuthorized?.();
+      await fs.rename(tmp, target);
+    } catch (error) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
   }
 
   async function readMeta(root: string, id: string): Promise<StagedUploadMeta | null> {
@@ -774,7 +785,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
                 existing.updatedAt = now();
                 existing.expiresAt = now() + ttlMs;
                 if (existing.state === 'paused') existing.state = 'active';
-                await writeMetaAtomic(root, existing);
+                await writeMetaAtomic(root, existing, check);
                 return toUploadSnapshot(existing);
               }
             }
@@ -819,7 +830,12 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
               expiresAt: t + ttlMs,
             };
             await fs.writeFile(partFilePath(root, transferId), '', { flag: 'wx', mode: 0o600 });
-            await writeMetaAtomic(root, meta);
+            try {
+              await writeMetaAtomic(root, meta, check);
+            } catch (error) {
+              await fs.rm(partFilePath(root, transferId), { force: true }).catch(() => {});
+              throw error;
+            }
             return toUploadSnapshot(meta);
           });
         });
@@ -1082,7 +1098,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           meta.state = 'active';
           meta.updatedAt = now();
           meta.expiresAt = now() + ttlMs;
-          await writeMetaAtomic(root, meta);
+          await writeMetaAtomic(root, meta, check);
         }
         return toUploadSnapshot(meta);
       }
@@ -1137,7 +1153,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
               meta.receivedBytes = currentSize;
               meta.updatedAt = now();
               meta.expiresAt = now() + ttlMs;
-              await writeMetaAtomic(root, meta);
+              await writeMetaAtomic(root, meta, check);
               return {
                 transferId,
                 receivedBytes: currentSize,
@@ -1168,7 +1184,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           await handle.close().catch(() => {});
         }
         check();
-        await writeMetaAtomic(root, meta);
+        await writeMetaAtomic(root, meta, check);
         return {
           transferId,
           receivedBytes: meta.receivedBytes,
@@ -1771,8 +1787,13 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
             assertRunLinkCurrent();
           },
           commitDownload: async (meta) => {
-            if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+            const assertDownloadCommitAllowed = () => {
+              if (activeControl.isCancelled) throw new Error('FILE_TRANSFER_CANCELLED');
+              if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+            };
+            assertDownloadCommitAllowed();
             const verified = await computeFileSha256(localPartPath);
+            assertDownloadCommitAllowed();
             if (verified.size !== meta.size || verified.sha256 !== meta.sha256) {
               await fs.rm(localPartPath, { force: true }).catch(() => {});
               throw new Error('FILE_TRANSFER_INTEGRITY');
@@ -1785,9 +1806,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
               meta.sha256,
               meta.size,
               undefined,
-              () => {
-                if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
-              },
+              assertDownloadCommitAllowed,
             );
             await fs.rm(localPartPath, { force: true }).catch(() => {});
             item.record.fileName = finalName;
