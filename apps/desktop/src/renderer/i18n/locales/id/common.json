@@ -19824,6 +19824,8 @@
           "automationSubscriptionAuthDesc": "Akun langganan yang terhubung perlu masuk kembali atau tidak tersedia.",
           "automationPrCheckAuthDesc": "Sesi masuk GitHub kedaluwarsa sehingga pemeriksaan sebelum berjalan terhambat.",
           "automationModelUnavailableDesc": "Model atau rute yang dipilih saat ini tidak tersedia.",
+          "automationSessionRebuildDesc": "Sesi harus dibangun ulang sebelum otomatisasi ini dapat berjalan. Pilih “Jalankan sekarang” untuk mencoba lagi.",
+          "automationPluginEngineDesc": "Otomatisasi ini berjalan di mesin plugin, yang tidak mendukung jadwal otomatis. Ganti ke model lain lalu coba lagi.",
           "automationAuthExpiredDesc": "Otorisasi tindakan kedaluwarsa dan perlu dikonfirmasi kembali.",
           "automationMultiSubscriptionLimitedUntilDesc": "Terdampak: {{names}}. Kuota paling awal direset pada {{resetAt}}.",
           "automationMultiMixedDesc": "{{reasons}}. Terdampak: {{names}}.",
@@ -19834,6 +19836,8 @@
           "automationMultiPrCheckAuthTitle_other": "{{count}} otomasi gagal dalam pemeriksaan autentikasi GitHub",
           "automationMultiPrecheckTitle_other": "{{count}} otomasi terhambat oleh pemeriksaan sebelum berjalan",
           "automationMultiModelUnavailableTitle_other": "Rute model tidak tersedia untuk {{count}} otomasi",
+          "automationMultiSessionRebuildTitle_other": "{{count}} otomatisasi perlu membangun ulang sesinya",
+          "automationMultiPluginEngineTitle_other": "{{count}} otomatisasi tidak dapat berjalan di mesin plugin",
           "automationMultiAuthExpiredTitle_other": "{{count}} otomasi perlu otorisasi ulang",
           "automationReasonSegment": {
             "subscriptionLimited_other": "{{count}} mencapai batas pemakaian",
@@ -19842,6 +19846,8 @@
             "prCheckAuth_other": "{{count}} gagal autentikasi GitHub",
             "precheck_other": "{{count}} terhambat pemeriksaan awal",
             "modelUnavailable_other": "{{count}} dengan rute model yang tidak tersedia",
+            "sessionRebuild_other": "{{count}} bangun ulang sesi",
+            "pluginEngine_other": "{{count}} batasan mesin plugin",
             "authExpired_other": "{{count}} dengan otorisasi kedaluwarsa",
             "execution_other": "{{count}} gagal berjalan"
           }

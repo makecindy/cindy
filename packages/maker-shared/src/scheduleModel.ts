@@ -869,6 +869,8 @@ export type ScheduleFailureReasonCategory =
   | 'missing-plugin'
   | 'pr-check-auth'
   | 'precheck'
+  | 'session-rebuild'
+  | 'plugin-engine'
   | 'model-unavailable'
   | 'auth-expired'
   | 'execution';
@@ -910,13 +912,11 @@ export function classifyScheduleFailureReason(
   if (!detail) return { category: 'execution' };
   if (/^pre-run hook\b/i.test(detail)) return { category: 'precheck' };
   if (isScheduleActionExpired(run.errorMsg)) return { category: 'auth-expired' };
-  if (
-    isOneTimeModelRebuildFailure(run.errorMsg) ||
-    SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail) ||
-    BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)
-  ) {
-    return { category: 'model-unavailable' };
-  }
+  // A one-time session rebuild only needs Run now; it is not a missing model or route.
+  if (isOneTimeModelRebuildFailure(run.errorMsg)) return { category: 'session-rebuild' };
+  // The task is bound to a plugin engine, which does not support scheduled runs at all.
+  if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return { category: 'plugin-engine' };
+  if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return { category: 'model-unavailable' };
   if (isAcpSignInRequiredStartupError(detail)) {
     return { category: 'subscription-auth' };
   }

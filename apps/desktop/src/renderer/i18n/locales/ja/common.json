@@ -19731,6 +19731,8 @@
           "automationSubscriptionAuthDesc": "関連するサブスクリプションアカウントの再ログインが必要か、利用できません。",
           "automationPrCheckAuthDesc": "GitHub の認証が切れており、実行前チェックがブロックされました。",
           "automationModelUnavailableDesc": "選択中のモデルまたはルートは現在利用できません。",
+          "automationSessionRebuildDesc": "この自動化は実行前にセッションの再構築が必要です。「今すぐ実行」で再試行してください。",
+          "automationPluginEngineDesc": "この自動化はプラグインエンジン上で動作しており、定期実行はサポートされていません。別のモデルに切り替えて再試行してください。",
           "automationAuthExpiredDesc": "操作の承認期限が切れています。再確認が必要です。",
           "automationMultiSubscriptionLimitedUntilDesc": "対象: {{names}}。最短リセット予定: {{resetAt}}。",
           "automationMultiMixedDesc": "{{reasons}}。対象: {{names}}。",
@@ -19741,6 +19743,8 @@
           "automationMultiPrCheckAuthTitle_other": "{{count}} 件の自動化で GitHub 認証が失敗しています",
           "automationMultiPrecheckTitle_other": "{{count}} 件の自動化が実行前チェックで停止しています",
           "automationMultiModelUnavailableTitle_other": "{{count}} 件の自動化で選択モデルが利用できません",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 件の自動化でセッションの再構築が必要です",
+          "automationMultiPluginEngineTitle_other": "{{count}} 件の自動化はプラグインエンジンでは実行できません",
           "automationMultiAuthExpiredTitle_other": "{{count}} 件の自動化で承認の再確認が必要です",
           "automationReasonSegment": {
             "subscriptionLimited_other": "利用上限 {{count}} 件",
@@ -19749,6 +19753,8 @@
             "prCheckAuth_other": "GitHub 認証 {{count}} 件",
             "precheck_other": "実行前チェック {{count}} 件",
             "modelUnavailable_other": "モデル利用不可 {{count}} 件",
+            "sessionRebuild_other": "{{count}} 件のセッション再構築",
+            "pluginEngine_other": "{{count}} 件のプラグインエンジン制限",
             "authExpired_other": "承認期限切れ {{count}} 件",
             "execution_other": "実行失敗 {{count}} 件"
           }

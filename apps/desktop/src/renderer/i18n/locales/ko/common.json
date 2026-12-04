@@ -19731,6 +19731,8 @@
           "automationSubscriptionAuthDesc": "연결된 구독 계정에 다시 로그인해야 하거나 현재 사용할 수 없습니다.",
           "automationPrCheckAuthDesc": "GitHub 로그인이 만료되어 실행 전 검사가 차단되었습니다.",
           "automationModelUnavailableDesc": "선택한 모델 또는 경로를 현재 사용할 수 없습니다.",
+          "automationSessionRebuildDesc": "이 자동화는 실행 전에 세션을 다시 구성해야 합니다. 「지금 실행」을 선택해 재시도하세요.",
+          "automationPluginEngineDesc": "이 자동화는 플러그인 엔진에서 실행되어 예약 실행을 지원하지 않습니다. 다른 모델로 전환한 뒤 재시도하세요.",
           "automationAuthExpiredDesc": "작업 권한 승인이 만료되어 다시 확인해야 합니다.",
           "automationMultiSubscriptionLimitedUntilDesc": "대상: {{names}}. 가장 빠른 초기화 예정: {{resetAt}}.",
           "automationMultiMixedDesc": "{{reasons}}. 대상: {{names}}.",
@@ -19741,6 +19743,8 @@
           "automationMultiPrCheckAuthTitle_other": "자동화 {{count}}건이 GitHub 인증 만료로 중단되었습니다",
           "automationMultiPrecheckTitle_other": "자동화 {{count}}건이 실행 전 검사에서 차단되었습니다",
           "automationMultiModelUnavailableTitle_other": "자동화 {{count}}건의 모델 경로를 사용할 수 없습니다",
+          "automationMultiSessionRebuildTitle_other": "{{count}}개의 자동화에서 세션 재구성이 필요합니다",
+          "automationMultiPluginEngineTitle_other": "{{count}}개의 자동화는 플러그인 엔진에서 실행할 수 없습니다",
           "automationMultiAuthExpiredTitle_other": "자동화 {{count}}건의 작업 권한이 만료되었습니다",
           "automationReasonSegment": {
             "subscriptionLimited_other": "사용량 한도 {{count}}건",
@@ -19749,6 +19753,8 @@
             "prCheckAuth_other": "GitHub 인증 {{count}}건",
             "precheck_other": "사전 검사 {{count}}건",
             "modelUnavailable_other": "모델 사용 불가 {{count}}건",
+            "sessionRebuild_other": "{{count}}개 세션 재구성",
+            "pluginEngine_other": "{{count}}개 플러그인 엔진 제한",
             "authExpired_other": "권한 만료 {{count}}건",
             "execution_other": "실행 실패 {{count}}건"
           }

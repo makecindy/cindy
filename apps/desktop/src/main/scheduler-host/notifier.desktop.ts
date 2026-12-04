@@ -69,6 +69,10 @@ export function formatDesktopScheduleFailureBody(run: ScheduleRun): string | und
       return t('ccAgent.sidebar.inbox.health.automationPrCheckAuthDesc', locale);
     case 'precheck':
       return t('ccAgent.sidebar.inbox.health.automationPrecheckDesc', locale);
+    case 'session-rebuild':
+      return t('ccAgent.sidebar.inbox.health.automationSessionRebuildDesc', locale);
+    case 'plugin-engine':
+      return t('ccAgent.sidebar.inbox.health.automationPluginEngineDesc', locale);
     case 'model-unavailable':
       return t('ccAgent.sidebar.inbox.health.automationModelUnavailableDesc', locale);
     case 'auth-expired':

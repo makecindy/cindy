@@ -141,6 +141,8 @@ const MULTI_REASON_TITLE_KEY: Partial<Record<ScheduleFailureReasonCategory, stri
   'missing-plugin': 'ccAgent.sidebar.inbox.health.automationMultiMissingPluginTitle',
   'pr-check-auth': 'ccAgent.sidebar.inbox.health.automationMultiPrCheckAuthTitle',
   precheck: 'ccAgent.sidebar.inbox.health.automationMultiPrecheckTitle',
+  'session-rebuild': 'ccAgent.sidebar.inbox.health.automationMultiSessionRebuildTitle',
+  'plugin-engine': 'ccAgent.sidebar.inbox.health.automationMultiPluginEngineTitle',
   'model-unavailable': 'ccAgent.sidebar.inbox.health.automationMultiModelUnavailableTitle',
   'auth-expired': 'ccAgent.sidebar.inbox.health.automationMultiAuthExpiredTitle',
 };
@@ -153,6 +155,8 @@ const MIXED_REASON_SEGMENT_KEY: Record<AutomationSummaryCategory, string> = {
   'missing-plugin': 'ccAgent.sidebar.inbox.health.automationReasonSegment.missingPlugin',
   'pr-check-auth': 'ccAgent.sidebar.inbox.health.automationReasonSegment.prCheckAuth',
   precheck: 'ccAgent.sidebar.inbox.health.automationReasonSegment.precheck',
+  'session-rebuild': 'ccAgent.sidebar.inbox.health.automationReasonSegment.sessionRebuild',
+  'plugin-engine': 'ccAgent.sidebar.inbox.health.automationReasonSegment.pluginEngine',
   'model-unavailable': 'ccAgent.sidebar.inbox.health.automationReasonSegment.modelUnavailable',
   'auth-expired': 'ccAgent.sidebar.inbox.health.automationReasonSegment.authExpired',
   execution: 'ccAgent.sidebar.inbox.health.automationReasonSegment.execution',
@@ -188,6 +192,10 @@ function singleAutomationDescription(
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationPrCheckAuthDesc' };
     case 'precheck':
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationPrecheckDesc' };
+    case 'session-rebuild':
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationSessionRebuildDesc' };
+    case 'plugin-engine':
+      return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationPluginEngineDesc' };
     case 'model-unavailable':
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationModelUnavailableDesc' };
     case 'auth-expired':
@@ -467,9 +475,10 @@ export function buildEnvironmentHealthAlerts(
         }
       } else if (uniqueCategories.some((cat) => cat !== 'execution')) {
         // Mixed causes with at least one specific diagnosis: show concise cause breakdown + names.
+        // Keep every cause: the title counts all blocked automations, so the
+        // breakdown must add up and never drop a smaller segment.
         reasonSegments = [...counts.entries()]
           .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-          .slice(0, 3)
           .map(([category, count]) => ({
             labelKey: MIXED_REASON_SEGMENT_KEY[category],
             count,

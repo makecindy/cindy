@@ -705,3 +705,57 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(typeof singleQuota[0].descriptionParams?.resetAt).toBe('string');
   });
 });
+
+describe('automation failure cause copy', () => {
+  const baseRun = {
+    runId: 'r',
+    scheduleId: 's',
+    scheduleName: 'A',
+    scheduleStatus: 'active' as const,
+    status: 'failed' as const,
+    failureKind: 'execution' as const,
+    firedAt: 100,
+  };
+  const rebuildMsg = 'scheduled task auto-resume failed: schedule model switch requires rebuilding the session before dispatch (model "gpt-5"). The prompt was not sent. Use Run now to retry the automation.';
+
+  it('names a session rebuild and a plugin-engine refusal instead of a model outage', () => {
+    const [rebuild] = buildEnvironmentHealthAlerts({
+      scheduleRuns: [{ ...baseRun, scheduleId: 's1', errorMsg: rebuildMsg }],
+    });
+    expect(rebuild).toMatchObject({
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationSessionRebuildDesc',
+      action: { failures: [{ reasonCategory: 'session-rebuild' }] },
+    });
+
+    const [engine] = buildEnvironmentHealthAlerts({
+      scheduleRuns: [{ ...baseRun, scheduleId: 's2', errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' }],
+    });
+    expect(engine).toMatchObject({
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationPluginEngineDesc',
+      action: { failures: [{ reasonCategory: 'plugin-engine' }] },
+    });
+
+    const [model] = buildEnvironmentHealthAlerts({
+      scheduleRuns: [{ ...baseRun, scheduleId: 's3', errorMsg: 'schedule route unavailable: provider "openai" is disabled for model "gpt-5"' }],
+    });
+    expect(model).toMatchObject({
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationModelUnavailableDesc',
+      action: { failures: [{ reasonCategory: 'model-unavailable' }] },
+    });
+  });
+
+  it('keeps every mixed cause so the breakdown adds up to the blocked count', () => {
+    const scheduleRuns = [
+      { ...baseRun, runId: 'a', scheduleId: 's1', errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] limited' },
+      { ...baseRun, runId: 'b', scheduleId: 's2', failureKind: 'precheck' as const, preRunBlocked: true as const },
+      { ...baseRun, runId: 'c', scheduleId: 's3', errorMsg: rebuildMsg },
+      { ...baseRun, runId: 'd', scheduleId: 's4', errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+      { ...baseRun, runId: 'e', scheduleId: 's5', errorMsg: 'unexpected crash' },
+    ];
+    const [alert] = buildEnvironmentHealthAlerts({ scheduleRuns });
+    expect(alert.titleParams).toEqual({ count: 5 });
+    expect(alert.descriptionKey).toBe('ccAgent.sidebar.inbox.health.automationMultiMixedDesc');
+    expect(alert.reasonSegments).toHaveLength(5);
+    expect(alert.reasonSegments!.reduce((sum, segment) => sum + segment.count, 0)).toBe(5);
+  });
+});

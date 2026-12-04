@@ -392,6 +392,24 @@ describe('historical schedule failure notice', () => {
       { category: 'model-unavailable', errorCode: 'MODEL_SELECTION_UNAVAILABLE' },
     ],
     [
+      'one-time session rebuild keeps its run-now advice',
+      {
+        failureKind: 'execution' as const,
+        errorMsg: 'scheduled task auto-resume failed: schedule model switch requires rebuilding the session before dispatch (model "gpt-5"). The prompt was not sent. Use Run now to retry the automation.',
+      },
+      { category: 'session-rebuild' },
+    ],
+    [
+      'plugin-engine refusal is not a model outage',
+      { failureKind: 'execution' as const, errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+      { category: 'plugin-engine' },
+    ],
+    [
+      'unavailable route with disabled provider stays model-unavailable',
+      { failureKind: 'execution' as const, errorMsg: 'schedule route unavailable: provider "openai" is disabled for model "gpt-5" (explicit-source-disabled)' },
+      { category: 'model-unavailable' },
+    ],
+    [
       'precheck stderr quoting subscription error stays precheck',
       { failureKind: 'precheck' as const, preRunBlocked: true as const, errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] quoted in script stderr' },
       { category: 'precheck' },

@@ -19731,6 +19731,8 @@
           "automationSubscriptionAuthDesc": "關聯的訂閱帳號需要重新登入或暫不可用。",
           "automationPrCheckAuthDesc": "GitHub 登入已失效，啟動前檢查受阻。",
           "automationModelUnavailableDesc": "所選模型或路由目前不可用。",
+          "automationSessionRebuildDesc": "這項自動化需要先重建任務才能執行，選擇「立即執行」即可重試。",
+          "automationPluginEngineDesc": "這項自動化執行在插件引擎上，暫不支援排程執行，請改用其他模型後重試。",
           "automationAuthExpiredDesc": "操作授權已失效，需要重新確認。",
           "automationMultiSubscriptionLimitedUntilDesc": "涉及：{{names}}。最早預計 {{resetAt}} 重設。",
           "automationMultiMixedDesc": "{{reasons}}。涉及：{{names}}。",
@@ -19741,6 +19743,8 @@
           "automationMultiPrCheckAuthTitle_other": "{{count}} 項自動化因 GitHub 登入失效受阻",
           "automationMultiPrecheckTitle_other": "{{count}} 項自動化啟動前檢查未通過",
           "automationMultiModelUnavailableTitle_other": "{{count}} 項自動化所選模型暫不可用",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 項自動化需要重建任務",
+          "automationMultiPluginEngineTitle_other": "{{count}} 項自動化無法在插件引擎上執行",
           "automationMultiAuthExpiredTitle_other": "{{count}} 項自動化操作授權已失效",
           "automationReasonSegment": {
             "subscriptionLimited_other": "訂閱用量達上限 {{count}} 項",
@@ -19749,6 +19753,8 @@
             "prCheckAuth_other": "GitHub 驗證失效 {{count}} 項",
             "precheck_other": "前置檢查未通過 {{count}} 項",
             "modelUnavailable_other": "模型不可用 {{count}} 項",
+            "sessionRebuild_other": "{{count}} 項任務重建",
+            "pluginEngine_other": "{{count}} 項插件引擎限制",
             "authExpired_other": "授權已失效 {{count}} 項",
             "execution_other": "執行失敗 {{count}} 項"
           }
