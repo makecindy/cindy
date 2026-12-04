@@ -38,6 +38,7 @@ import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../.
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
+import { compressImageBuffer, MODEL_IMAGE_PREVIEW_BUDGET } from '../shared/image-compressor.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
 import {
   annotatePermissionRequestForAutoReview,
@@ -3502,11 +3503,14 @@ export class AcpSession {
       case 'image': {
         const mimeType = block.mimeType ?? IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()];
         if (this.initializeResult.agentCapabilities.promptCapabilities.image && mimeType) {
-          const bytes = await this.readImage(block.path);
-          if (remainingImageBytes !== undefined && 4 * Math.ceil(bytes.byteLength / 3) > remainingImageBytes) {
+          const source = await this.readImage(block.path);
+          const preview = await compressImageBuffer({
+            bytes: Buffer.from(source.buffer, source.byteOffset, source.byteLength), mimeType, budget: MODEL_IMAGE_PREVIEW_BUDGET,
+          });
+          if (remainingImageBytes !== undefined && 4 * Math.ceil(preview.bytes.length / 3) > remainingImageBytes) {
             throw oversizedImagePrompt();
           }
-          return { type: 'image', data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), mimeType };
+          return { type: 'image', data: preview.bytes.toString('base64'), mimeType: preview.mimeType };
         }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(mimeType ? { mimeType } : {}) };
       }

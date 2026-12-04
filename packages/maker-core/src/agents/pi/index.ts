@@ -28,6 +28,7 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
  * 写「尚未支持」。跨设备控制仍走 device-link, 在目标设备本地启动 Pi。
  */
 
+import { compressImageBuffer, MODEL_IMAGE_PREVIEW_BUDGET } from '../shared/image-compressor.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -1716,10 +1717,11 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
           throw new Error(
             `pi: failed to read image attachment ${block.path}: ${err instanceof Error ? err.message : String(err)}`);
         }
+        const preview = await compressImageBuffer({ bytes: data, mimeType: guessImageMime(block.path, block.mimeType), budget: MODEL_IMAGE_PREVIEW_BUDGET });
         images.push({
           type: 'image',
-          data: data.toString('base64'),
-          mimeType: guessImageMime(block.path, block.mimeType),
+          data: preview.bytes.toString('base64'),
+          mimeType: preview.mimeType,
         });
         break;
       }

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -92,6 +93,26 @@ it.each([
     expect(await sharp(compressedJpeg.bytes).metadata()).toMatchObject({ width: 128, height: 96 });
     expect(content[3]).toEqual(original.input[0].content[3]);
     expect(content[0]).toEqual(original.input[0].content[0]);
+  });
+});
+
+// Unit regression: an oversized JPEG used to cross the upstream HTTP boundary
+// unchanged on every tool turn. Exercise a repeated real request with EXIF rotation.
+it('forwards the same bounded, oriented JPEG preview on history replay', async () => {
+  const photo = await sharp(randomBytes(1800 * 200 * 3), { raw: { width: 1800, height: 200, channels: 3 } })
+    .withMetadata({ orientation: 6 }).jpeg({ quality: 99, chromaSubsampling: '4:4:4' }).toBuffer();
+  expect(photo.length).toBeGreaterThan(300_000);
+  const body = bodyFor([uri(photo, 'image/jpeg')]);
+  await throughProxy({ providerId: 'openai' }, async (send, encode) => {
+    const first = await send(body);
+    const preview = decode(first.input[0].content[1].image_url!);
+    expect(preview.mime).toBe('image/jpeg');
+    expect(preview.bytes.length).toBeLessThanOrEqual(300_000);
+    const meta = await sharp(preview.bytes).metadata();
+    expect(meta.height).toBeLessThanOrEqual(1568);
+    expect(meta.height!).toBeGreaterThan(meta.width!);
+    expect((await send(body)).input).toEqual(first.input);
+    expect(encode).toHaveBeenCalledOnce();
   });
 });
 
