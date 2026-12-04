@@ -11,6 +11,7 @@ import { finished } from "node:stream/promises";
 import { diagnosticScenarios } from "./cde-scenarios.mjs";
 const root=path.resolve(fileURLToPath(new URL("../../../..",import.meta.url)));
 const scripts=path.join(root,"packages/maker-core/scripts/performance");
+const defaultEvidenceRoot=path.resolve(root,"../../outputs/cindy-performance-benchmark");
 const roles=["warmup","measured-1","measured-2","measured-3"];
 const contractOnly=new Set(["upstream-byte-boundaries","tool-identity-contracts"]);
 const sha=value=>createHash("sha256").update(value).digest("hex");
@@ -49,11 +50,10 @@ function families(sdk,out){
       sourceLevel:"real "+engine+" Agent -> native MCP stdio; no Desktop HTTP bridge",
       args:[path.join(scripts,"cde-native-tools.mjs"),engine,path.join(out,engine+"-native-stdio")]}))];
 }
-export async function buildBatchPlan({sdk,out,only,snapshot=sourceSnapshot}){
+export async function buildBatchPlan({sdk,out,only,snapshot=sourceSnapshot,evidenceRoot=defaultEvidenceRoot}){
   sdk=path.resolve(sdk);out=path.resolve(out);
   assert(!await exists(out),"Output directory already exists; never resume or reuse it");
-  const raw=path.resolve(root,"../../outputs/cindy-performance-benchmark");
-  assert(inside(raw,out),"Batch output must be a new child of the performance evidence root");
+  assert(inside(path.resolve(evidenceRoot),out),"Batch output must be a new child of the performance evidence root");
   let sdkVersion=null;try{sdkVersion=JSON.parse(await readFile(path.join(sdk,"package.json"),"utf8")).version;}catch{}
   const sources=await snapshot(sdk),all=families(sdk,out);
   const selected=only?.length?all.filter(f=>only.includes(f.id)):all;
@@ -96,9 +96,10 @@ export async function buildBatchPlan({sdk,out,only,snapshot=sourceSnapshot}){
       e3ReconstructionMs:null,callbackOutcomeRttMs:null,providerActualTokens:null,
       codexErrorLayers:"keep normalized exec outcome and returned inner MCP error separately"}};
 }
-export async function validateBatchPlan(plan,{snapshot=sourceSnapshot}={}){
+export async function validateBatchPlan(plan,{snapshot=sourceSnapshot,evidenceRoot}={}){
   assert.equal(plan.schema,"cindy-cde-pinned-batch-v1");assert.equal(plan.root,root);
-  const expected=await buildBatchPlan({sdk:plan.sdk,out:plan.out,only:plan.selection,snapshot});
+  // The caller supplies the evidence root; pinned JSON cannot change the output boundary.
+  const expected=await buildBatchPlan({sdk:plan.sdk,out:plan.out,only:plan.selection,snapshot,evidenceRoot});
   assert.deepEqual(plan,expected,"Plan/source/prerequisite drift; generate and review a new plan");
   return true;
 }
@@ -200,8 +201,8 @@ export async function executeProfile(slot){
   }
   return result;
 }
-export async function runBatchPlan(plan,{executeSlot=executeProfile,shouldStop=()=>false,snapshot=sourceSnapshot}={}){
-  await validateBatchPlan(plan,{snapshot});
+export async function runBatchPlan(plan,{executeSlot=executeProfile,shouldStop=()=>false,snapshot=sourceSnapshot,evidenceRoot}={}){
+  await validateBatchPlan(plan,{snapshot,evidenceRoot});
   await mkdir(plan.out); // Exclusive, nonrecursive: EEXIST includes files and symlinks.
   const planBytes=JSON.stringify(plan,null,2);
   await writeFile(path.join(plan.out,"plan.json"),planBytes,{flag:"wx"});
@@ -253,8 +254,8 @@ export async function runBatchPlan(plan,{executeSlot=executeProfile,shouldStop=(
   batch.finishedUtc=new Date().toISOString();await save();return batch;
 }
 /** Offline repair of summary metadata only. No subprocess, clock or metric is sampled. */
-export async function rebuildSummaries(batchDirectory,newOutput){
-  const base=path.resolve(batchDirectory),out=path.resolve(newOutput),raw=path.resolve(root,"../../outputs/cindy-performance-benchmark");
+export async function rebuildSummaries(batchDirectory,newOutput,{evidenceRoot=defaultEvidenceRoot}={}){
+  const base=path.resolve(batchDirectory),out=path.resolve(newOutput),raw=path.resolve(evidenceRoot);
   assert(inside(raw,base) && inside(raw,out) && !inside(base,out) && base!==out);
   const sourceFile=path.join(base,"batch.json"),sourceSha256=await hash(sourceFile);
   const batch=JSON.parse(await readFile(sourceFile,"utf8"));

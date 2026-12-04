@@ -4,20 +4,23 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, writeFile, access, rm } from "node:fs/promises";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { buildBatchPlan, runBatchPlan, executeProfile, rebuildSummaries } from "./cde-batch.mjs";
 const repo=path.resolve(fileURLToPath(new URL("../../../..",import.meta.url)));
-const evidence=path.resolve(repo,"../../outputs/cindy-performance-benchmark");
 const hash=value=>createHash("sha256").update(value).digest("hex");
 async function fixture(t){
-  // The real batch validates evidence paths against this root. A clean checkout has no prior runs.
-  await mkdir(evidence,{recursive:true});
-  const dir=await mkdtemp(path.join(evidence,".cde-batch-test-"));
-  t.after(async()=>{assert(path.dirname(dir)===evidence && path.basename(dir).startsWith(".cde-batch-test-"));await rm(dir,{recursive:true,force:true});});
+  const tempRoot=path.resolve(tmpdir());
+  const dir=await mkdtemp(path.join(tempRoot,"cindy-cde-batch-test-"));
+  t.after(async()=>{
+    assert.equal(path.dirname(dir),tempRoot);
+    assert(path.basename(dir).startsWith("cindy-cde-batch-test-"));
+    await rm(dir,{recursive:true,force:true});
+  });
   const sdk=path.join(dir,"sdk");await mkdir(sdk);
   const packageFile=path.join(sdk,"package.json");await writeFile(packageFile,'{"version":"0.85.1"}');
   const snapshot=async()=>({[packageFile]:hash(await readFile(packageFile))});
-  return {dir,sdk,packageFile,snapshot,out:path.join(dir,"output")};
+  return {dir,evidenceRoot:dir,sdk,packageFile,snapshot,out:path.join(dir,"output")};
 }
 async function fakeReport(slot,{code=0,missing=false}={}){
   await mkdir(slot.resultDirectory);
@@ -42,13 +45,16 @@ test("plan keeps 36 runnable profiles, 8 contract-only slots and 12 unsupported 
     assert.deepEqual(slots.map(s=>s.role),["warmup","measured-1","measured-2","measured-3"]);
     assert.equal(new Set(slots.map(s=>JSON.stringify(s.args.map(a=>a===s.resultDirectory?"<output>":a)))).size,1);
   }
+  // PR #15474: the injected test root still rejects a sibling destination.
+  const sibling=path.join(path.dirname(f.dir),path.basename(f.dir)+"-outside");
+  await assert.rejects(buildBatchPlan({...f,out:sibling}),/child of the performance evidence root/);
   await assert.rejects(buildBatchPlan({...f,only:["unknown"]}));
   await assert.rejects(buildBatchPlan({...f,only:["host-stdio","host-stdio"]}));
 });
 test("batch retains partial/missing failures, raw hashes and independent inner MCP error evidence",async t=>{
   const f=await fixture(t);const plan=await buildBatchPlan({...f,only:["codex-native-stdio"]});
   const seen=[];
-  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,executeSlot:async slot=>{
+  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,evidenceRoot:f.evidenceRoot,executeSlot:async slot=>{
     seen.push(slot.resultDirectory);
     return fakeReport(slot,{code:slot.index===1?1:0,missing:slot.index===2});
   }});
@@ -63,20 +69,22 @@ test("batch retains partial/missing failures, raw hashes and independent inner M
     assert.equal(failed.normalizedResultIsError,false);assert.equal(failed.returnedInnerMcpIsError,true);
   }
   let calls=0;
-  await assert.rejects(runBatchPlan(plan,{snapshot:f.snapshot,executeSlot:async()=>{calls++;}}),/already exists/);
+  await assert.rejects(runBatchPlan(plan,{snapshot:f.snapshot,evidenceRoot:f.evidenceRoot,executeSlot:async()=>{calls++;}}),/already exists/);
   assert.equal(calls,0);
 });
 test("pinned command tampering is rejected before creating output or dispatching",async t=>{
   const f=await fixture(t);const plan=await buildBatchPlan({...f,only:["claude-native-stdio"]});
-  plan.slots[0].args.push("--unexpected");
   let calls=0;
-  await assert.rejects(runBatchPlan(plan,{snapshot:f.snapshot,executeSlot:async()=>{calls++;}}),/drift/);
+  const attempt={snapshot:f.snapshot,executeSlot:async()=>{calls++;}};
+  await assert.rejects(runBatchPlan({...plan,evidenceRoot:f.evidenceRoot},attempt),/child of the performance evidence root/);
+  plan.slots[0].args.push("--unexpected");
+  await assert.rejects(runBatchPlan(plan,{...attempt,evidenceRoot:f.evidenceRoot}),/drift/);
   assert.equal(calls,0);await assert.rejects(access(f.out));
 });
 test("stop between profiles keeps undispatched slots and warmup outside measured denominator",async t=>{
   const f=await fixture(t);const plan=await buildBatchPlan({...f,only:["codex-native-stdio"]});
   let calls=0;
-  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,shouldStop:()=>calls>0,executeSlot:async slot=>{
+  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,evidenceRoot:f.evidenceRoot,shouldStop:()=>calls>0,executeSlot:async slot=>{
     calls++;return fakeReport(slot);
   }});
   assert.equal(batch.status,"interrupted");assert.equal(calls,1);
@@ -85,7 +93,7 @@ test("stop between profiles keeps undispatched slots and warmup outside measured
 });
 test("source drift invalidates the batch without relabeling raw profile outcomes",async t=>{
   const f=await fixture(t);const plan=await buildBatchPlan({...f,only:["codex-native-stdio"]});
-  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,executeSlot:async slot=>{
+  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,evidenceRoot:f.evidenceRoot,executeSlot:async slot=>{
     const result=await fakeReport(slot);await writeFile(f.packageFile,'{"version":"0.85.1","changed":true}');return result;
   }});
   assert.equal(batch.status,"source-drift-invalid");assert.equal(batch.sourceUnchanged,false);
@@ -106,7 +114,7 @@ test("real subprocess executor preserves PID, exit status and flushed stdout/std
 
 test("SDK child sample identities and actual load receipts retain artifact scope",async t=>{
   const f=await fixture(t);const plan=await buildBatchPlan({...f,only:["sdk-preparation"]});
-  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,executeSlot:async slot=>{
+  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,evidenceRoot:f.evidenceRoot,executeSlot:async slot=>{
     await mkdir(path.join(slot.resultDirectory,"load"),{recursive:true});
     await writeFile(slot.report,JSON.stringify({samples:[{path:"load/sample.json",code:0,target:10000}]}));
     await writeFile(path.join(slot.resultDirectory,"load/sample.json"),JSON.stringify({
@@ -127,7 +135,7 @@ test("SDK child sample identities and actual load receipts retain artifact scope
 test("contract-only slots retain null values and never call the executor",async t=>{
   const f=await fixture(t);const plan=await buildBatchPlan({...f,only:["tool-identity-contracts"]});
   let calls=0;
-  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,executeSlot:async()=>{calls++;}});
+  const batch=await runBatchPlan(plan,{snapshot:f.snapshot,evidenceRoot:f.evidenceRoot,executeSlot:async()=>{calls++;}});
   assert.equal(calls,0);assert.equal(batch.denominators.notRunnable,4);
   assert.equal(batch.denominators.dispatchedProfiles,0);
   assert(batch.runs.every(r=>r.state==="not-runnable" && r.reportSha256===null && r.observedValue===null));
@@ -156,12 +164,12 @@ test("offline summary repair uses real RPC identities without changing raw outco
   }
   await writeFile(path.join(base,"batch.json"),JSON.stringify({runs}));
   const before=hash(await readFile(path.join(base,"batch.json")));
-  const result=await rebuildSummaries(base,out);
+  const result=await rebuildSummaries(base,out,{evidenceRoot:f.evidenceRoot});
   assert.equal(result.newMeasurementsRun,0);assert.equal(result.agentsStarted,0);
   assert.equal(result.runs[0].operationSummary.units[0].identity,12);
   assert.equal(result.runs[1].operationSummary.units[0].identity,"4");
   assert.equal(result.runs[1].operationSummary.units[0].ordinal,1);
   assert.equal(hash(await readFile(path.join(base,"batch.json"))),before);
   assert.equal(result.sourceBatchSha256,before);
-  await assert.rejects(rebuildSummaries(base,out),/EEXIST/);
+  await assert.rejects(rebuildSummaries(base,out,{evidenceRoot:f.evidenceRoot}),/EEXIST/);
 });
