@@ -11729,6 +11729,7 @@
     "modelWeeklyLabel": "{{model}} semanal",
     "usedPercent": "{{percent}}% usados",
     "remainingPercent": "{{percent}}% restantes",
+    "exhausted": "Esgotado",
     "resetIn": "Renova em {{duration}}",
     "resetPending": "Aguardando atualização da redefinição",
     "resetAt": "Redefine em {{at}}",
