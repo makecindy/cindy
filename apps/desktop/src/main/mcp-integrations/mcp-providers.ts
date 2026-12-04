@@ -53,6 +53,7 @@ import { callGithubHelper } from '../git-context/githubToolRouting';
 import { GITHUB_READ_CHANNEL } from '../../shared/githubReadInvoke.js';
 import { getDeviceId } from '../authManager.js';
 import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import { aiVirtualDisplay } from '../ai-virtual-display/index.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { t } from '../i18n.desktop.js';
@@ -1905,7 +1906,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const localDeviceId = deps.getLocalDeviceId?.() ?? null;
           const isLocal = !target || target === 'local' || (localDeviceId !== null && target === localDeviceId);
           if (isLocal) {
-            const { aiVirtualDisplay } = await import('../ai-virtual-display/index.js');
             const response = await aiVirtualDisplay.handleRequest(request);
             if (!response.ok) return { ok: false, errorCode: response.errorCode, message: response.message };
             return { ok: true, scope: 'local', response };

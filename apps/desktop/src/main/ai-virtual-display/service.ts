@@ -2,7 +2,6 @@ import {
   AI_VIRTUAL_DISPLAY_DEFAULT_HEIGHT,
   AI_VIRTUAL_DISPLAY_DEFAULT_WIDTH,
   parseAiVirtualDisplayRequest,
-  type AiVirtualDisplayFocusRemoteResult,
   type AiVirtualDisplayInfo,
   type AiVirtualDisplayRequest,
   type AiVirtualDisplayResponse,
@@ -14,6 +13,7 @@ import {
   AiVirtualDisplayError,
   type AiVirtualDisplayBackend,
   type AiVirtualDisplayCreateOptions,
+  type AiVirtualDisplayLaunchEnv,
   type AiVirtualDisplayRouteWindowOptions,
 } from './types';
 
@@ -27,22 +27,26 @@ export interface AiVirtualDisplayBrowserPlacement {
   x11Display?: string;
 }
 
+export interface AiVirtualDisplayRequestContext {
+  /**
+   * Authorization guard re-checked inside the serialized queue turn before
+   * executing any operation (and before committing a mutation after async
+   * probes), so a controller revoked while an earlier request is in flight
+   * cannot run queued mutations.
+   */
+  assertAuthorized?: () => void;
+}
+
 export interface AiVirtualDisplayServiceHooks {
   /**
    * Optional Browser Use integration hook: moves the managed browser window to
-   * the AI virtual display bounds without stealing main-screen focus, or returns
-   * Xvfb DISPLAY placement guidance.
+   * the AI virtual display bounds without stealing main-screen focus, or checks
+   * whether the managed browser is already attached to an Xvfb display.
    */
   routeBrowserToDisplay?: (
     display: AiVirtualDisplayInfo,
+    launchEnv: AiVirtualDisplayLaunchEnv | null,
   ) => Promise<AiVirtualDisplayRouteResult>;
-  /**
-   * Optional Remote Desktop integration hook: switches an active remote-desktop
-   * view to the AI virtual display when supported.
-   */
-  focusRemoteDesktopDisplay?: (
-    remoteDesktopDisplayId: string,
-  ) => Promise<{ switched: boolean; reason?: string }>;
 }
 
 /**
@@ -51,6 +55,7 @@ export interface AiVirtualDisplayServiceHooks {
  * Design invariants:
  *  - Completely decoupled from remote-desktop `fitViewerDisplay` (temporary mirror lease).
  *  - Single-flight lifecycle serialization prevents concurrent create/destroy races.
+ *  - Authorization guards are re-verified inside the serialized turn before every mutation.
  *  - Clean backend adapter boundary so future Windows IDD or remote-daemon integrations
  *    can plug in without changing IPC, protocol, or cindy_helper tools.
  */
@@ -81,8 +86,12 @@ export class AiVirtualDisplayService {
     }
   }
 
-  private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+  private runExclusive<T>(
+    fn: () => Promise<T>,
+    context?: AiVirtualDisplayRequestContext,
+  ): Promise<T> {
     const next = this.operationTail.catch(() => undefined).then(async () => {
+      context?.assertAuthorized?.();
       this.busy = true;
       try {
         return await fn();
@@ -99,6 +108,11 @@ export class AiVirtualDisplayService {
     return this.backend.getActiveDisplay();
   }
 
+  /** Host-internal X11 DISPLAY + XAUTHORITY pair when an Xvfb virtual display is active. */
+  getLaunchDisplayEnv(): AiVirtualDisplayLaunchEnv | null {
+    return this.backend.getLaunchDisplayEnv?.() ?? null;
+  }
+
   /** Placement hint for Browser Use or headless child processes. */
   getBrowserPlacement(): AiVirtualDisplayBrowserPlacement | null {
     const active = this.backend.getActiveDisplay();
@@ -110,8 +124,10 @@ export class AiVirtualDisplayService {
     };
   }
 
-  async getStatus(): Promise<AiVirtualDisplayStatus> {
+  async getStatus(context?: AiVirtualDisplayRequestContext): Promise<AiVirtualDisplayStatus> {
+    context?.assertAuthorized?.();
     const probe = await this.backend.probe();
+    context?.assertAuthorized?.();
     const active = this.backend.getActiveDisplay();
     return {
       supported: probe.supported,
@@ -127,15 +143,17 @@ export class AiVirtualDisplayService {
 
   async create(
     options: Partial<AiVirtualDisplayCreateOptions> = {},
+    context?: AiVirtualDisplayRequestContext,
   ): Promise<{ status: AiVirtualDisplayStatus; created: boolean }> {
     return this.runExclusive(async () => {
       const existing = this.backend.getActiveDisplay();
       if (existing) {
-        const status = await this.getStatus();
+        const status = await this.getStatus(context);
         return { status, created: false };
       }
 
       const probe = await this.backend.probe();
+      context?.assertAuthorized?.();
       if (!probe.supported) {
         throw new AiVirtualDisplayError(
           probe.unsupportedCode ?? 'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -155,23 +173,26 @@ export class AiVirtualDisplayService {
       const status = await this.getStatus();
       this.emitChanged(status);
       return { status, created: true };
-    });
+    }, context);
   }
 
-  async destroy(): Promise<{ status: AiVirtualDisplayStatus; destroyed: boolean }> {
+  async destroy(
+    context?: AiVirtualDisplayRequestContext,
+  ): Promise<{ status: AiVirtualDisplayStatus; destroyed: boolean }> {
     return this.runExclusive(async () => {
       const hadActive = this.backend.getActiveDisplay() !== null;
       await this.backend.destroy();
       const status = await this.getStatus();
       if (hadActive) this.emitChanged(status);
       return { status, destroyed: hadActive };
-    });
+    }, context);
   }
 
   async routeWindow(
     request:
       | { target: 'browser' }
       | ({ target: 'window' } & AiVirtualDisplayRouteWindowOptions),
+    context?: AiVirtualDisplayRequestContext,
   ): Promise<AiVirtualDisplayRouteResult> {
     return this.runExclusive(async () => {
       const active = this.backend.getActiveDisplay();
@@ -183,23 +204,13 @@ export class AiVirtualDisplayService {
       }
 
       if (request.target === 'browser') {
-        if (this.hooks.routeBrowserToDisplay) {
-          return this.hooks.routeBrowserToDisplay(active);
+        if (!this.hooks.routeBrowserToDisplay) {
+          throw new AiVirtualDisplayError(
+            'VIRTUAL_DISPLAY_ROUTE_FAILED',
+            'Browser Use routing hook is not connected in this host.',
+          );
         }
-        if (active.x11Display) {
-          return {
-            moved: true,
-            target: 'browser',
-            displayId: active.displayId,
-            focusPreserved: true,
-            x11Display: active.x11Display,
-            detail: `Use DISPLAY=${active.x11Display} for headless Browser Use sessions on this AI virtual display.`,
-          };
-        }
-        throw new AiVirtualDisplayError(
-          'VIRTUAL_DISPLAY_ROUTE_FAILED',
-          'Browser Use routing hook is not connected in this host.',
-        );
+        return this.hooks.routeBrowserToDisplay(active, this.getLaunchDisplayEnv());
       }
 
       if (!this.backend.routeWindow) {
@@ -214,65 +225,36 @@ export class AiVirtualDisplayService {
         windowId: request.windowId,
         title: request.title,
       });
-    });
-  }
-
-  async focusRemoteView(): Promise<AiVirtualDisplayFocusRemoteResult> {
-    const active = this.backend.getActiveDisplay();
-    if (!active) {
-      throw new AiVirtualDisplayError(
-        'VIRTUAL_DISPLAY_NOT_ACTIVE',
-        'AI virtual display is not running.',
-      );
-    }
-    if (!active.remoteDesktopDisplayId) {
-      return {
-        active: true,
-        displayId: active.displayId,
-        remoteDesktopDisplayId: null,
-        switched: false,
-        reason: 'This virtual display backend runs headlessly and is not exposed as a remote-desktop monitor.',
-      };
-    }
-    if (!this.hooks.focusRemoteDesktopDisplay) {
-      return {
-        active: true,
-        displayId: active.displayId,
-        remoteDesktopDisplayId: active.remoteDesktopDisplayId,
-        switched: false,
-        reason: 'Remote desktop display selection is available via remoteDesktopDisplayId.',
-      };
-    }
-    const outcome = await this.hooks.focusRemoteDesktopDisplay(active.remoteDesktopDisplayId);
-    return {
-      active: true,
-      displayId: active.displayId,
-      remoteDesktopDisplayId: active.remoteDesktopDisplayId,
-      switched: outcome.switched,
-      ...(outcome.reason ? { reason: outcome.reason } : {}),
-    };
+    }, context);
   }
 
   /** Unified request entry point used by both device-link dispatch and cindy_helper. */
-  async handleRequest(raw: unknown): Promise<AiVirtualDisplayResponse> {
+  async handleRequest(
+    raw: unknown,
+    context?: AiVirtualDisplayRequestContext,
+  ): Promise<AiVirtualDisplayResponse> {
     try {
+      context?.assertAuthorized?.();
       const request: AiVirtualDisplayRequest = parseAiVirtualDisplayRequest(raw);
       if (this.busy && request.op !== 'status') {
-        // Still serialize cleanly; busy flag is informative only unless interrupted.
+        // Still serialize cleanly; authorization is re-checked inside runExclusive.
       }
       switch (request.op) {
         case 'status':
-          return { ok: true, op: 'status', status: await this.getStatus() };
+          return { ok: true, op: 'status', status: await this.getStatus(context) };
         case 'create': {
-          const { status, created } = await this.create({
-            width: request.width,
-            height: request.height,
-            label: request.label,
-          });
+          const { status, created } = await this.create(
+            {
+              width: request.width,
+              height: request.height,
+              label: request.label,
+            },
+            context,
+          );
           return { ok: true, op: 'create', status, created };
         }
         case 'destroy': {
-          const { status, destroyed } = await this.destroy();
+          const { status, destroyed } = await this.destroy(context);
           return { ok: true, op: 'destroy', status, destroyed };
         }
         case 'route-window': {
@@ -285,12 +267,9 @@ export class AiVirtualDisplayService {
                   windowId: request.windowId,
                   title: request.title,
                 },
+            context,
           );
           return { ok: true, op: 'route-window', result };
-        }
-        case 'focus-remote-view': {
-          const result = await this.focusRemoteView();
-          return { ok: true, op: 'focus-remote-view', result };
         }
       }
     } catch (error) {

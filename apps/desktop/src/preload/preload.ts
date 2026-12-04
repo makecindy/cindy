@@ -5586,7 +5586,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     create: (options) => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.CREATE, options),
     destroy: () => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.DESTROY),
     routeWindow: (request) => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.ROUTE_WINDOW, request),
-    focusRemoteView: () => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.FOCUS_REMOTE_VIEW),
     onChanged: (listener) =>
       fanOutAiVirtualDisplayChanged((status) =>
         listener(status as import('@cindy/device-link').AiVirtualDisplayStatus),

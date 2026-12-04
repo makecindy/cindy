@@ -43,6 +43,16 @@ export interface AiVirtualDisplayRouteWindowOptions {
 }
 
 /**
+ * Host-internal display launch environment (e.g. Linux Xvfb `DISPLAY` + `XAUTHORITY`).
+ * Never serialized over remote device-link channels because `XAUTHORITY` points to
+ * a host-local temporary cookie file.
+ */
+export interface AiVirtualDisplayLaunchEnv {
+  DISPLAY: string;
+  XAUTHORITY: string;
+}
+
+/**
  * Clean, daemon-agnostic backend contract so macOS CoreGraphics, Linux
  * (Hyprland headless / Xvfb), and future Windows IDD or remote-daemon adapters
  * plug in without coupling to unmerged upstream daemon internals.
@@ -52,6 +62,7 @@ export interface AiVirtualDisplayBackend {
   probe(): Promise<AiVirtualDisplayProbe>;
   create(options: AiVirtualDisplayCreateOptions, onUnexpectedExit: () => void): Promise<AiVirtualDisplayInfo>;
   getActiveDisplay(): AiVirtualDisplayInfo | null;
+  getLaunchDisplayEnv?(): AiVirtualDisplayLaunchEnv | null;
   routeWindow?(options: AiVirtualDisplayRouteWindowOptions): Promise<AiVirtualDisplayRouteResult>;
   destroy(): Promise<void>;
 }

@@ -15,6 +15,7 @@ import {
   AiVirtualDisplayError,
   type AiVirtualDisplayBackend,
   type AiVirtualDisplayCreateOptions,
+  type AiVirtualDisplayLaunchEnv,
   type AiVirtualDisplayProbe,
   type AiVirtualDisplayRouteWindowOptions,
 } from './types';
@@ -22,7 +23,10 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const LINUX_DEPENDENCY_MISSING_REASON =
-  'No Linux virtual display backend found. Install Xvfb (e.g. `sudo apt install xvfb` or `xorg-server-xvfb`) or run inside a Hyprland session with `hyprctl` and `python3`.';
+  'No Linux virtual display backend found. Install Xvfb and xauth (e.g. `sudo apt install xvfb xauth` or `xorg-server-xvfb xorg-xauth`) or run inside a Hyprland session with `hyprctl` and `python3`.';
+
+export const LINUX_XVFB_XAUTH_MISSING_REASON =
+  'Xvfb was found, but `xauth` is missing. Install `xauth` (e.g. `sudo apt install xauth` or `xorg-xauth`) so the AI virtual display can isolate access with a per-display Xauthority cookie.';
 
 export interface LinuxHelperProcess {
   stdin: NodeJS.WritableStream & { end(): void; on(event: string, listener: (...args: unknown[]) => void): unknown };
@@ -107,9 +111,9 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     this.deps = {
       platform: deps.platform ?? process.platform,
       env,
-      isPackaged: deps.isPackaged ?? app.isPackaged,
-      appPath: deps.appPath ?? (() => app.getAppPath()),
-      resourcesPath: deps.resourcesPath ?? (() => process.resourcesPath),
+      isPackaged: deps.isPackaged ?? app?.isPackaged ?? false,
+      appPath: deps.appPath ?? (() => app?.getAppPath?.() ?? process.cwd()),
+      resourcesPath: deps.resourcesPath ?? (() => process.resourcesPath ?? ''),
       findExecutable: deps.findExecutable ?? ((name) => defaultFindExecutable(name, env)),
       isReadable:
         deps.isReadable ??
@@ -169,9 +173,19 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     return this.authFile;
   }
 
+  /** Returns host-local X11 DISPLAY + XAUTHORITY for launching managed apps onto Xvfb. */
+  getLaunchDisplayEnv(): AiVirtualDisplayLaunchEnv | null {
+    if (this.activeMode !== 'xvfb') return null;
+    const display = this.activeDisplay?.x11Display;
+    const xauthority = this.authFile;
+    if (!display || !xauthority) return null;
+    return { DISPLAY: display, XAUTHORITY: xauthority };
+  }
+
   private async detectBackend(): Promise<
     | { kind: 'hyprland'; python: string; script: string }
-    | { kind: 'xvfb'; xvfb: string; xauth: string | null }
+    | { kind: 'xvfb'; xvfb: string; xauth: string }
+    | { kind: 'missing-xauth' }
     | null
   > {
     if (this.deps.platform !== 'linux') return null;
@@ -190,6 +204,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     const xvfb = await this.deps.findExecutable('Xvfb');
     if (xvfb) {
       const xauth = await this.deps.findExecutable('xauth');
+      if (!xauth) return { kind: 'missing-xauth' };
       return { kind: 'xvfb', xvfb, xauth };
     }
 
@@ -215,13 +230,16 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     }
 
     const detected = await this.detectBackend();
-    if (!detected) {
+    if (!detected || detected.kind === 'missing-xauth') {
       return {
         supported: false,
         platform: 'linux',
         backend: 'unsupported',
         unsupportedCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
-        unsupportedReason: LINUX_DEPENDENCY_MISSING_REASON,
+        unsupportedReason:
+          detected?.kind === 'missing-xauth'
+            ? LINUX_XVFB_XAUTH_MISSING_REASON
+            : LINUX_DEPENDENCY_MISSING_REASON,
         capabilities: {
           create: false,
           routeWindow: false,
@@ -269,10 +287,12 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       return this.getActiveDisplay()!;
     }
     const detected = await this.detectBackend();
-    if (!detected) {
+    if (!detected || detected.kind === 'missing-xauth') {
       throw new AiVirtualDisplayError(
         'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
-        LINUX_DEPENDENCY_MISSING_REASON,
+        detected?.kind === 'missing-xauth'
+          ? LINUX_XVFB_XAUTH_MISSING_REASON
+          : LINUX_DEPENDENCY_MISSING_REASON,
       );
     }
     if (detected.kind === 'hyprland') {
@@ -422,7 +442,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
   private async createXvfb(
     xvfbBin: string,
-    xauthBin: string | null,
+    xauthBin: string,
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
   ): Promise<AiVirtualDisplayInfo> {
@@ -432,6 +452,23 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
 
     let authDir: string | null = null;
     let authFile: string | null = null;
+    try {
+      authDir = await this.deps.mkdtemp(path.join(os.tmpdir(), 'cindy-xvfb-'));
+      authFile = path.join(authDir, 'Xauthority');
+      await this.deps.writeFile(authFile, '', 0o600);
+      const cookie = this.deps.randomHex(16);
+      await this.deps.exec(xauthBin, ['-f', authFile, 'add', displayStr, '.', cookie], {
+        timeout: 5_000,
+        env: this.deps.env,
+      });
+    } catch {
+      if (authDir) await this.deps.rm(authDir).catch(() => undefined);
+      throw new AiVirtualDisplayError(
+        'VIRTUAL_DISPLAY_UNAVAILABLE',
+        `Failed to create Xauthority cookie for Xvfb display ${displayStr}. Refusing to start an unauthenticated X11 display.`,
+      );
+    }
+
     const args = [
       displayStr,
       '-screen',
@@ -440,25 +477,9 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       '-nolisten',
       'tcp',
       '-noreset',
+      '-auth',
+      authFile,
     ];
-
-    if (xauthBin) {
-      authDir = await this.deps.mkdtemp(path.join(os.tmpdir(), 'cindy-xvfb-'));
-      authFile = path.join(authDir, 'Xauthority');
-      await this.deps.writeFile(authFile, '', 0o600);
-      const cookie = this.deps.randomHex(16);
-      try {
-        await this.deps.exec(xauthBin, ['-f', authFile, 'add', displayStr, '.', cookie], {
-          timeout: 5_000,
-          env: this.deps.env,
-        });
-        args.push('-auth', authFile);
-      } catch {
-        await this.deps.rm(authDir).catch(() => undefined);
-        authDir = null;
-        authFile = null;
-      }
-    }
 
     const child = this.deps.spawnProcess(xvfbBin, args, { env: this.deps.env });
     this.closing = false;

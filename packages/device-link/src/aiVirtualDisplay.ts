@@ -124,14 +124,6 @@ export interface AiVirtualDisplayRouteResult {
   detail?: string;
 }
 
-export interface AiVirtualDisplayFocusRemoteResult {
-  active: boolean;
-  displayId: string;
-  remoteDesktopDisplayId: string | null;
-  switched: boolean;
-  reason?: string;
-}
-
 export type AiVirtualDisplayRequest =
   | { op: "status" }
   | { op: "create"; width?: number; height?: number; label?: string }
@@ -142,15 +134,13 @@ export type AiVirtualDisplayRequest =
       pid?: number;
       windowId?: string;
       title?: string;
-    }
-  | { op: "focus-remote-view" };
+    };
 
 export type AiVirtualDisplayResponse =
   | { ok: true; op: "status"; status: AiVirtualDisplayStatus }
   | { ok: true; op: "create"; status: AiVirtualDisplayStatus; created: boolean }
   | { ok: true; op: "destroy"; status: AiVirtualDisplayStatus; destroyed: boolean }
   | { ok: true; op: "route-window"; result: AiVirtualDisplayRouteResult }
-  | { ok: true; op: "focus-remote-view"; result: AiVirtualDisplayFocusRemoteResult }
   | { ok: false; errorCode: AiVirtualDisplayErrorCode; message: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -182,8 +172,6 @@ export function parseAiVirtualDisplayRequest(raw: unknown): AiVirtualDisplayRequ
       return { op: "status" };
     case "destroy":
       return { op: "destroy" };
-    case "focus-remote-view":
-      return { op: "focus-remote-view" };
     case "create": {
       const width = raw.width === undefined ? undefined : raw.width;
       const height = raw.height === undefined ? undefined : raw.height;

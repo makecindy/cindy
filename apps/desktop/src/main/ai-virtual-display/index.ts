@@ -1,19 +1,20 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import {
   parseAiVirtualDisplayRequest,
-  type AiVirtualDisplayInfo,
   type AiVirtualDisplayResponse,
-  type AiVirtualDisplayRouteResult,
   type AiVirtualDisplayStatus,
 } from '@cindy/device-link';
 import { AI_VIRTUAL_DISPLAY_LOCAL } from '../../shared/aiVirtualDisplay';
-import { findPortOwnerPids } from '../cindy-brain/portReclaim';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop';
 import { onQuit } from '../lifecycle';
 import { createLogger } from '../logger';
-import { MANAGED_CDP_PORT } from '../mcp-integrations/browser-managed-config';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { throwIpcError } from '../utils/ipcValidate';
+import {
+  resolveDefaultManagedBrowserIdentity,
+  routeManagedBrowserToVirtualDisplay,
+  type ManagedBrowserIdentity,
+} from './browserRouting';
 import { LinuxAiVirtualDisplayBackend } from './linuxBackend';
 import { MacOsAiVirtualDisplayBackend } from './macosBackend';
 import { AiVirtualDisplayService } from './service';
@@ -24,13 +25,28 @@ export {
   AiVirtualDisplayService,
   DEFAULT_AI_VIRTUAL_DISPLAY_LABEL,
   type AiVirtualDisplayBrowserPlacement,
+  type AiVirtualDisplayRequestContext,
   type AiVirtualDisplayServiceHooks,
 } from './service';
-export { AiVirtualDisplayError, type AiVirtualDisplayBackend, type AiVirtualDisplayProbe } from './types';
+export {
+  AiVirtualDisplayError,
+  type AiVirtualDisplayBackend,
+  type AiVirtualDisplayLaunchEnv,
+  type AiVirtualDisplayProbe,
+} from './types';
+export {
+  parseProcEnviron,
+  resolveDefaultManagedBrowserIdentity,
+  resolveManagedBrowserPid,
+  routeManagedBrowserToVirtualDisplay,
+  type BrowserRoutingDeps,
+  type ManagedBrowserIdentity,
+} from './browserRouting';
 export { MacOsAiVirtualDisplayBackend, type MacOsHelperProcess } from './macosBackend';
 export {
   LinuxAiVirtualDisplayBackend,
   LINUX_DEPENDENCY_MISSING_REASON,
+  LINUX_XVFB_XAUTH_MISSING_REASON,
   type LinuxHelperProcess,
 } from './linuxBackend';
 export {
@@ -77,42 +93,24 @@ function createPlatformBackend(): AiVirtualDisplayBackend {
 
 const platformBackend = createPlatformBackend();
 
-async function routeManagedBrowserToDisplay(
-  display: AiVirtualDisplayInfo,
-): Promise<AiVirtualDisplayRouteResult> {
-  if (display.x11Display) {
-    return {
-      moved: true,
-      target: 'browser',
-      displayId: display.displayId,
-      focusPreserved: true,
-      x11Display: display.x11Display,
-      detail: `Launch Browser Use with DISPLAY=${display.x11Display} to run headlessly inside this AI virtual display.`,
-    };
-  }
-  if (!platformBackend.routeWindow) {
-    throw new AiVirtualDisplayError(
-      'VIRTUAL_DISPLAY_ROUTE_FAILED',
-      'Current AI virtual display backend does not support moving the browser window.',
-    );
-  }
-  const pids = await findPortOwnerPids(MANAGED_CDP_PORT).catch(() => []);
-  const pid = pids.find((candidate) => Number.isSafeInteger(candidate) && candidate > 0);
-  if (!pid) {
-    throw new AiVirtualDisplayError(
-      'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND',
-      'No running Cindy managed browser window was found. Start Browser Use first, then move it to the AI virtual display.',
-    );
-  }
-  const moved = await platformBackend.routeWindow({ pid });
-  return {
-    ...moved,
-    target: 'browser',
-  };
+let managedBrowserIdentityProvider: () => ManagedBrowserIdentity =
+  resolveDefaultManagedBrowserIdentity;
+
+/**
+ * Registers the desktop browser runtime's live managed-browser identity reader
+ * so window routing always follows the active profile and relocated CDP port.
+ */
+export function setManagedBrowserIdentityProvider(
+  provider: () => ManagedBrowserIdentity,
+): void {
+  managedBrowserIdentityProvider = provider;
 }
 
 export const aiVirtualDisplay = new AiVirtualDisplayService(platformBackend, {
-  routeBrowserToDisplay: routeManagedBrowserToDisplay,
+  routeBrowserToDisplay: (display, launchEnv) =>
+    routeManagedBrowserToVirtualDisplay(display, launchEnv, platformBackend, {
+      getManagedBrowserIdentity: () => managedBrowserIdentityProvider(),
+    }),
 });
 
 function broadcastStatusChanged(status: AiVirtualDisplayStatus): void {
@@ -222,34 +220,27 @@ export function registerAiVirtualDisplayIpc(): void {
     }
   });
 
-  ipcMain.handle(AI_VIRTUAL_DISPLAY_LOCAL.FOCUS_REMOTE_VIEW, async (event) => {
-    assertTrustedAppRendererEvent(event);
-    try {
-      return await aiVirtualDisplay.focusRemoteView();
-    } catch (error) {
-      rethrowAsIpcError(error);
-    }
-  });
-
   log.info('AI virtual display IPC handlers registered');
 }
 
 /**
  * Same-account device-link entry point (invoked by dispatch.ts after
  * `isSameAccountController(src)` gate). Enforces local remote-control opt-in
- * and per-controller revocation before mutating or inspecting display state.
+ * and per-controller revocation both on arrival AND inside the serialized
+ * service turn before executing any queued operation.
  */
 export async function requestAiVirtualDisplay(
   peer: string,
   raw: unknown,
 ): Promise<AiVirtualDisplayResponse> {
-  const settings = readDeviceLinkSettings();
-  if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer)) {
-    return {
-      ok: false,
-      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
-      message: 'Remote control is disabled or this controller has been revoked on the target computer.',
-    };
-  }
-  return aiVirtualDisplay.handleRequest(raw);
+  const assertAuthorized = () => {
+    const settings = readDeviceLinkSettings();
+    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer)) {
+      throw new AiVirtualDisplayError(
+        'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+        'Remote control is disabled or this controller has been revoked on the target computer.',
+      );
+    }
+  };
+  return aiVirtualDisplay.handleRequest(raw, { assertAuthorized });
 }

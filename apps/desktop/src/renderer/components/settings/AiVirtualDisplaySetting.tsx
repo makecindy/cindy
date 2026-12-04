@@ -114,10 +114,12 @@ export function AiVirtualDisplaySetting() {
     setErrorMessage(null);
     try {
       const res = await api.routeWindow({ target: 'browser' });
-      if (res.x11Display) {
+      if (res.moved) {
+        toast.success(t('aiVirtualDisplay.routeBrowserSuccess'));
+      } else if (res.x11Display) {
         toast.success(t('aiVirtualDisplay.routeBrowserXvfbHint', { display: res.x11Display }));
       } else {
-        toast.success(t('aiVirtualDisplay.routeBrowserSuccess'));
+        setErrorMessage(t('aiVirtualDisplay.routeBrowserMissing'));
       }
     } catch (err) {
       const detail = extractIpcError(err)?.message ?? '';

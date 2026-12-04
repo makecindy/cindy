@@ -1,5 +1,4 @@
 import type {
-  AiVirtualDisplayFocusRemoteResult,
   AiVirtualDisplayRouteResult,
   AiVirtualDisplayStatus,
 } from '@cindy/device-link';
@@ -10,7 +9,6 @@ export const AI_VIRTUAL_DISPLAY_LOCAL = {
   CREATE: 'ai-virtual-display:create',
   DESTROY: 'ai-virtual-display:destroy',
   ROUTE_WINDOW: 'ai-virtual-display:route-window',
-  FOCUS_REMOTE_VIEW: 'ai-virtual-display:focus-remote-view',
   CHANGED: 'ai-virtual-display:changed',
 } as const;
 
@@ -29,6 +27,5 @@ export interface AiVirtualDisplayApi {
       | { target: 'browser' }
       | { target: 'window'; pid?: number; windowId?: string; title?: string },
   ): Promise<AiVirtualDisplayRouteResult>;
-  focusRemoteView(): Promise<AiVirtualDisplayFocusRemoteResult>;
   onChanged(listener: (status: AiVirtualDisplayStatus) => void): () => void;
 }

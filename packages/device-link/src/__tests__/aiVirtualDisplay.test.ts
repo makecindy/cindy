@@ -26,9 +26,6 @@ describe("aiVirtualDisplay protocol", () => {
   it("parses valid requests and rejects out-of-bounds or malformed inputs", () => {
     expect(parseAiVirtualDisplayRequest({ op: "status" })).toEqual({ op: "status" });
     expect(parseAiVirtualDisplayRequest({ op: "destroy" })).toEqual({ op: "destroy" });
-    expect(parseAiVirtualDisplayRequest({ op: "focus-remote-view" })).toEqual({
-      op: "focus-remote-view",
-    });
     expect(
       parseAiVirtualDisplayRequest({ op: "create", width: 1920, height: 1080, label: "  AI Canvas " }),
     ).toEqual({ op: "create", width: 1920, height: 1080, label: "AI Canvas" });
@@ -44,6 +41,7 @@ describe("aiVirtualDisplay protocol", () => {
       null,
       {},
       { op: "unknown" },
+      { op: "focus-remote-view" },
       { op: "create", width: 320, height: 1080 },
       { op: "create", width: 1920, height: 5000 },
       { op: "create", width: 1920.5 },

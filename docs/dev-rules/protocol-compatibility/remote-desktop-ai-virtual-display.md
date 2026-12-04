@@ -16,7 +16,8 @@
 - `{ op: "create", width?: 640..4096, height?: 480..4096, label?: string(<=64) }` → `{ ok: true, op: "create", status, created: boolean }`
 - `{ op: "destroy" }` → `{ ok: true, op: "destroy", status, destroyed: boolean }`
 - `{ op: "route-window", target: "browser" }` 或 `{ op: "route-window", target: "window", pid?, windowId?, title? }` → `{ ok: true, op: "route-window", result: AiVirtualDisplayRouteResult }`
-- `{ op: "focus-remote-view" }` → `{ ok: true, op: "focus-remote-view", result: AiVirtualDisplayFocusRemoteResult }`
+
+远控查看该虚拟屏直接复用既有 `device-link:remote-desktop:v1`，通过 `AiVirtualDisplayInfo.remoteDesktopDisplayId` 选择目标显示器，不在本通道重复定义切屏操作。
 
 失败统一返回 `{ ok: false, errorCode: AiVirtualDisplayErrorCode, message: string }`，错误码固定枚举：
 `VIRTUAL_DISPLAY_UNSUPPORTED_PLATFORM`、`VIRTUAL_DISPLAY_DEPENDENCY_MISSING`、`VIRTUAL_DISPLAY_PERMISSION_REQUIRED`、`VIRTUAL_DISPLAY_UNAVAILABLE`、`VIRTUAL_DISPLAY_NOT_ACTIVE`、`VIRTUAL_DISPLAY_BUSY`、`VIRTUAL_DISPLAY_INVALID_PARAMS`、`VIRTUAL_DISPLAY_WINDOW_NOT_FOUND`、`VIRTUAL_DISPLAY_ROUTE_FAILED`、`UNSUPPORTED_BY_HOST`。

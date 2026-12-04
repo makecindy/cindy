@@ -107,15 +107,21 @@ class AiVirtualDisplay:
             return {"ok": False, "error": "VIRTUAL_DISPLAY_NOT_ACTIVE"}
         clients = json.loads(self.run("-j", "clients"))
         target = None
-        for c in clients:
-            if window_id and c.get("address") == window_id:
-                target = c
-                break
-            if pid and c.get("pid") == pid:
-                if not title or title.lower() in (c.get("title") or "").lower():
+        if window_id:
+            for c in clients:
+                if c.get("address") == window_id:
+                    if pid is not None and c.get("pid") != pid:
+                        continue
                     target = c
                     break
-            if not pid and not window_id and title:
+        elif pid is not None:
+            for c in clients:
+                if c.get("pid") == pid:
+                    if not title or title.lower() in (c.get("title") or "").lower():
+                        target = c
+                        break
+        elif title:
+            for c in clients:
                 if title.lower() in (c.get("title") or "").lower():
                     target = c
                     break
@@ -124,8 +130,20 @@ class AiVirtualDisplay:
         # Ensure the AI workspace is bound to our headless monitor and move silently
         # so the user's currently focused window/monitor never loses focus.
         ws_ref = f"name:{self.workspace_name}"
-        self.run("dispatch", "movetoworkspacesilent", f"{ws_ref},address:{target['address']}")
-        self.run("dispatch", "moveworkspacetomonitor", f"{ws_ref} {self.name}")
+        move_reply = self.run(
+            "dispatch",
+            "movetoworkspacesilent",
+            f"{ws_ref},address:{target['address']}",
+        ).strip()
+        if move_reply != "ok":
+            return {"ok": False, "error": "VIRTUAL_DISPLAY_ROUTE_FAILED"}
+        monitor_reply = self.run(
+            "dispatch",
+            "moveworkspacetomonitor",
+            f"{ws_ref} {self.name}",
+        ).strip()
+        if monitor_reply != "ok":
+            return {"ok": False, "error": "VIRTUAL_DISPLAY_ROUTE_FAILED"}
         return {"ok": True, "moved": True, "focusPreserved": True}
 
     def destroy(self):

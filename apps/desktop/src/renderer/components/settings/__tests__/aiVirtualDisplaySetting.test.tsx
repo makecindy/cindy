@@ -66,7 +66,6 @@ describe('AiVirtualDisplaySetting', () => {
           create,
           destroy,
           routeWindow,
-          focusRemoteView: vi.fn(),
           onChanged: (cb: (next: AiVirtualDisplayStatus) => void) => {
             listener = cb;
             return () => {
@@ -128,7 +127,6 @@ describe('AiVirtualDisplaySetting', () => {
           create: vi.fn(),
           destroy: vi.fn(),
           routeWindow: vi.fn(),
-          focusRemoteView: vi.fn(),
           onChanged: () => () => {},
         },
       },
@@ -162,7 +160,6 @@ describe('AiVirtualDisplaySetting', () => {
           create: vi.fn(),
           destroy: vi.fn(),
           routeWindow: vi.fn(),
-          focusRemoteView: vi.fn(),
           onChanged: () => () => {},
         },
       },

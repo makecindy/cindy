@@ -13,10 +13,14 @@ import {
   LinuxAiVirtualDisplayBackend,
   MacOsAiVirtualDisplayBackend,
   WindowsAiVirtualDisplayBackend,
+  parseProcEnviron,
+  resolveManagedBrowserPid,
+  routeManagedBrowserToVirtualDisplay,
   type LinuxHelperProcess,
   type MacOsHelperProcess,
 } from '../index';
 import { createInboundDispatch } from '../../device-link/dispatch';
+import { wrapRuntimeWithDisplayEnv } from '../../mcp-integrations/browser';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -212,7 +216,10 @@ describe('LinuxAiVirtualDisplayBackend', () => {
     expect(spawnedArgs).toContain('-nolisten');
     expect(spawnedArgs).toContain('tcp');
     expect(spawnedArgs).toContain('-auth');
-    expect(execCalls[0]?.file).toBe('/usr/bin/xauth');
+    expect(backend.getLaunchDisplayEnv()).toEqual({
+      DISPLAY: ':100',
+      XAUTHORITY: path.join('/tmp', 'cindy-xvfb-test', 'Xauthority'),
+    });
 
     await expect(backend.routeWindow({ pid: 123 })).rejects.toMatchObject({
       errorCode: 'VIRTUAL_DISPLAY_ROUTE_FAILED',
@@ -220,6 +227,7 @@ describe('LinuxAiVirtualDisplayBackend', () => {
 
     await backend.destroy();
     expect(backend.getActiveDisplay()).toBeNull();
+    expect(backend.getLaunchDisplayEnv()).toBeNull();
     expect(removed).toEqual([path.join('/tmp', 'cindy-xvfb-test')]);
   });
 
@@ -280,6 +288,52 @@ describe('LinuxAiVirtualDisplayBackend', () => {
       backend.create({ width: 1920, height: 1080, label: 'AI' }, vi.fn()),
     ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING' });
   });
+
+  it('fails closed when Xvfb exists without xauth and never starts an unauthenticated Xvfb', async () => {
+    const spawnProcess = vi.fn();
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      spawnProcess,
+    });
+    const probe = await backend.probe();
+    expect(probe.supported).toBe(false);
+    expect(probe.unsupportedCode).toBe('VIRTUAL_DISPLAY_DEPENDENCY_MISSING');
+    expect(probe.unsupportedReason).toContain('xauth');
+    await expect(
+      backend.create({ width: 1920, height: 1080, label: 'AI' }, vi.fn()),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING' });
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('fails closed and cleans up auth directory when xauth command fails instead of starting Xvfb without -auth', async () => {
+    const spawnProcess = vi.fn();
+    const removed: string[] = [];
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) =>
+        name === 'Xvfb' ? '/usr/bin/Xvfb' : name === 'xauth' ? '/usr/bin/xauth' : null,
+      exists: async () => false,
+      mkdtemp: async () => '/tmp/cindy-xvfb-fail',
+      writeFile: async () => undefined,
+      rm: async (target) => {
+        removed.push(target);
+      },
+      exec: async () => {
+        throw new Error('xauth exited 1');
+      },
+      spawnProcess,
+      x11SocketDir: '/tmp/.X11-unix',
+      x11LockDir: '/tmp',
+    });
+    await expect(
+      backend.create({ width: 1920, height: 1080, label: 'AI' }, vi.fn()),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE' });
+    expect(spawnProcess).not.toHaveBeenCalled();
+    expect(removed).toEqual(['/tmp/cindy-xvfb-fail']);
+  });
 });
 
 describe('WindowsAiVirtualDisplayBackend', () => {
@@ -299,7 +353,7 @@ describe('WindowsAiVirtualDisplayBackend', () => {
 });
 
 describe('AiVirtualDisplayService', () => {
-  it('serializes concurrent create calls, routes browser, and focuses remote desktop view', async () => {
+  it('serializes concurrent create calls, routes browser, and rejects removed focus-remote-view', async () => {
     let active: ReturnType<LinuxAiVirtualDisplayBackend['getActiveDisplay']> = null;
     let createCalls = 0;
     const gate = Promise.withResolvers<void>();
@@ -341,10 +395,8 @@ describe('AiVirtualDisplayService', () => {
       displayId: display.displayId,
       focusPreserved: true,
     }));
-    const focusRemoteDesktopDisplay = vi.fn(async () => ({ switched: true }));
     const service = new AiVirtualDisplayService(backend, {
       routeBrowserToDisplay,
-      focusRemoteDesktopDisplay,
     });
 
     const p1 = service.create({ width: 1920, height: 1080 });
@@ -363,17 +415,239 @@ describe('AiVirtualDisplayService', () => {
       result: { moved: true, target: 'browser', displayId: '42', focusPreserved: true },
     });
 
-    const focused = await service.handleRequest({ op: 'focus-remote-view' });
-    expect(focused).toEqual({
-      ok: true,
-      op: 'focus-remote-view',
-      result: { active: true, displayId: '42', remoteDesktopDisplayId: '42', switched: true },
+    expect(await service.handleRequest({ op: 'focus-remote-view' })).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_INVALID_PARAMS',
     });
 
     expect(await service.handleRequest({ op: 'invalid' })).toMatchObject({
       ok: false,
       errorCode: 'VIRTUAL_DISPLAY_INVALID_PARAMS',
     });
+  });
+
+  it('re-checks authorization inside the serialized queue so a revoked controller cannot run queued mutations', async () => {
+    let active: ReturnType<LinuxAiVirtualDisplayBackend['getActiveDisplay']> = null;
+    const createStarted = Promise.withResolvers<void>();
+    const createGate = Promise.withResolvers<void>();
+    const destroySpy = vi.fn(async () => {
+      active = null;
+    });
+    const routeSpy = vi.fn(async () => ({
+      moved: true,
+      target: 'window' as const,
+      displayId: '42',
+      focusPreserved: true,
+    }));
+    const backend = {
+      platform: 'darwin' as const,
+      probe: async () => ({
+        supported: true,
+        platform: 'darwin' as const,
+        backend: 'macos-cg-virtual-display' as const,
+        capabilities: {
+          create: true,
+          routeWindow: true,
+          routeBrowser: true,
+          remoteDesktopView: true,
+          nonFocusStealing: true,
+        },
+      }),
+      create: async (opts: { width: number; height: number; label: string }) => {
+        createStarted.resolve();
+        await createGate.promise;
+        active = {
+          displayId: '42',
+          label: opts.label,
+          backend: 'macos-cg-virtual-display',
+          geometry: { x: 1920, y: 0, width: opts.width, height: opts.height, scaleFactor: 1 },
+          createdAt: 100,
+        };
+        return active;
+      },
+      getActiveDisplay: () => active,
+      routeWindow: routeSpy,
+      destroy: destroySpy,
+    };
+
+    let authorized = true;
+    const assertAuthorized = () => {
+      if (!authorized) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+          'Controller revoked',
+        );
+      }
+    };
+    const service = new AiVirtualDisplayService(backend);
+
+    const createPromise = service.handleRequest({ op: 'create' }, { assertAuthorized });
+    await createStarted.promise;
+
+    // Enqueue route-window and destroy while the controller is still authorized.
+    const queuedRoute = service.handleRequest(
+      { op: 'route-window', target: 'window', pid: 4242 },
+      { assertAuthorized },
+    );
+    const queuedDestroy = service.handleRequest({ op: 'destroy' }, { assertAuthorized });
+
+    // Revoke controller while create is still in flight.
+    authorized = false;
+    createGate.resolve();
+
+    expect((await createPromise).ok).toBe(true);
+    expect(await queuedRoute).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(await queuedDestroy).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(routeSpy).not.toHaveBeenCalled();
+    expect(destroySpy).not.toHaveBeenCalled();
+  });
+
+  it('routes managed browser using verified relocated real-profile port and honest Xvfb env verification', async () => {
+    const relocatedIdentity = {
+      cdpPort: 18801,
+      cdpHttpUrl: 'http://127.0.0.1:18801',
+      managedUserDataDir: '/tmp/cindy-browser/browser/Cindy-real/user-data',
+      useRealProfile: true,
+    };
+
+    // Ignores foreign process on port 18800 and resolves verified PID on relocated port 18801.
+    const resolvedPid = await resolveManagedBrowserPid(relocatedIdentity, {
+      readProfileOwnerPid: () => null,
+      findPortOwners: async (port) => (port === 18801 ? [8001, 8002] : [7000]),
+      verifyManagedChromePid: ({ pid, cdpPort }) => pid === 8002 && cdpPort === 18801,
+    });
+    expect(resolvedPid).toBe(8002);
+
+    const nativeRouteWindow = vi.fn(async ({ pid }) => ({
+      moved: true,
+      target: 'window' as const,
+      displayId: '42',
+      focusPreserved: true,
+      detail: `pid=${pid}`,
+    }));
+    const nativeMoved = await routeManagedBrowserToVirtualDisplay(
+      {
+        displayId: '42',
+        label: 'AI',
+        backend: 'macos-cg-virtual-display',
+        geometry: { x: 1920, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+        createdAt: 1,
+      },
+      null,
+      { routeWindow: nativeRouteWindow },
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: ({ pid, cdpPort }) => pid === 8002 && cdpPort === 18801,
+      },
+    );
+    expect(nativeRouteWindow).toHaveBeenCalledExactlyOnceWith({ pid: 8002 });
+    expect(nativeMoved).toMatchObject({ moved: true, target: 'browser', displayId: '42' });
+
+    const xvfbDisplay = {
+      displayId: 'xvfb::99',
+      label: 'AI',
+      backend: 'linux-xvfb' as const,
+      geometry: { x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+      createdAt: 1,
+      x11Display: ':99',
+    };
+    const launchEnv = { DISPLAY: ':99', XAUTHORITY: '/tmp/cindy-xvfb-1/Xauthority' };
+
+    // Honest moved: false when no browser is running (and never leaks XAUTHORITY path).
+    const notRunning = await routeManagedBrowserToVirtualDisplay(
+      xvfbDisplay,
+      launchEnv,
+      {},
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => null,
+        findPortOwners: async () => [],
+      },
+    );
+    expect(notRunning.moved).toBe(false);
+    expect(notRunning.x11Display).toBe(':99');
+    expect(notRunning.detail).not.toContain('/tmp/cindy-xvfb-1/Xauthority');
+
+    // Honest moved: false when running browser is on the physical :0 display.
+    const wrongDisplay = await routeManagedBrowserToVirtualDisplay(
+      xvfbDisplay,
+      launchEnv,
+      {},
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: () => true,
+        readProcessEnv: async () => parseProcEnviron('DISPLAY=:0\0XAUTHORITY=/home/u/.Xauthority\0'),
+      },
+    );
+    expect(wrongDisplay.moved).toBe(false);
+
+    // Honest moved: true ONLY when running browser matches BOTH DISPLAY and XAUTHORITY.
+    const verifiedXvfb = await routeManagedBrowserToVirtualDisplay(
+      xvfbDisplay,
+      launchEnv,
+      {},
+      {
+        getManagedBrowserIdentity: () => relocatedIdentity,
+        readProfileOwnerPid: () => 8002,
+        verifyManagedChromePid: () => true,
+        readProcessEnv: async () =>
+          parseProcEnviron('DISPLAY=:99\0XAUTHORITY=/tmp/cindy-xvfb-1/Xauthority\0'),
+      },
+    );
+    expect(verifiedXvfb.moved).toBe(true);
+    expect(verifiedXvfb.x11Display).toBe(':99');
+  });
+
+  it('injects both DISPLAY and XAUTHORITY into managed browser launches and restores process.env', async () => {
+    const prevDisplay = process.env.DISPLAY;
+    const prevXauth = process.env.XAUTHORITY;
+    process.env.DISPLAY = ':0';
+    process.env.XAUTHORITY = '/tmp/original-xauth';
+    try {
+      let seenLaunchEnv: { DISPLAY?: string; XAUTHORITY?: string } = {};
+      let seenStatusEnv: { DISPLAY?: string; XAUTHORITY?: string } = {};
+      const wrapped = wrapRuntimeWithDisplayEnv(
+        {
+          call: async (req: { action: string }) => {
+            if (req.action === 'start') {
+              seenLaunchEnv = {
+                DISPLAY: process.env.DISPLAY,
+                XAUTHORITY: process.env.XAUTHORITY,
+              };
+            } else if (req.action === 'status') {
+              seenStatusEnv = {
+                DISPLAY: process.env.DISPLAY,
+                XAUTHORITY: process.env.XAUTHORITY,
+              };
+            }
+            return { ok: true, action: req.action, status: 200 };
+          },
+          getEffectiveConfig: () => ({} as never),
+        } as never,
+        () => ({ DISPLAY: ':99', XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority' }),
+      );
+
+      await wrapped.call({ action: 'status' });
+      expect(seenStatusEnv).toEqual({ DISPLAY: ':0', XAUTHORITY: '/tmp/original-xauth' });
+
+      await wrapped.call({ action: 'start' });
+      expect(seenLaunchEnv).toEqual({ DISPLAY: ':99', XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority' });
+      expect(process.env.DISPLAY).toBe(':0');
+      expect(process.env.XAUTHORITY).toBe('/tmp/original-xauth');
+    } finally {
+      if (prevDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = prevDisplay;
+      if (prevXauth === undefined) delete process.env.XAUTHORITY;
+      else process.env.XAUTHORITY = prevXauth;
+    }
   });
 
   it('rejects AI_VIRTUAL_DISPLAY_CHANNEL for shared-task guests while allowing same-account controllers', async () => {

@@ -74,10 +74,10 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   constructor(deps: MacOsAiVirtualDisplayDeps = {}) {
     this.deps = {
       platform: deps.platform ?? process.platform,
-      isPackaged: deps.isPackaged ?? app.isPackaged,
-      appPath: deps.appPath ?? (() => app.getAppPath()),
-      resourcesPath: deps.resourcesPath ?? (() => process.resourcesPath),
-      userDataPath: deps.userDataPath ?? (() => app.getPath('userData')),
+      isPackaged: deps.isPackaged ?? app?.isPackaged ?? false,
+      appPath: deps.appPath ?? (() => app?.getAppPath?.() ?? process.cwd()),
+      resourcesPath: deps.resourcesPath ?? (() => process.resourcesPath ?? ''),
+      userDataPath: deps.userDataPath ?? (() => app?.getPath?.('userData') ?? ''),
       exec: deps.exec ?? (async (file, args, options) => {
         const res = await execFileAsync(file, args, options);
         return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
