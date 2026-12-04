@@ -401,4 +401,30 @@ describe('side chat summary count', () => {
       expect(ui.count()).toBe(2);
     } finally { ui.close(); }
   });
+
+  it('keeps known follow-ups on refresh failure until the host confirms an empty list', async () => {
+    const listSideChats = vi.fn().mockResolvedValue([child]);
+    const readPendingIds = vi.fn(async (): Promise<string[]> => []);
+    const ui = mount({ listSideChats }, readPendingIds);
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(1);
+
+      listSideChats.mockRejectedValue(new Error('TIMEOUT'));
+      await ui.render({ refreshKey: 'timeout' });
+      expect(ui.count()).toBe(1);
+      expect(readPendingIds).toHaveBeenLastCalledWith(undefined);
+
+      readPendingIds.mockResolvedValue([child.id, 'local-draft']);
+      await ui.render({ remoteAvailable: false });
+      expect(ui.count()).toBe(2);
+      expect(listSideChats).toHaveBeenCalledTimes(2);
+
+      readPendingIds.mockResolvedValue([]);
+      listSideChats.mockResolvedValue([]);
+      await ui.render({ refreshKey: 'reconnected' });
+      expect(ui.count()).toBe(0);
+      expect(readPendingIds).toHaveBeenLastCalledWith(new Set());
+    } finally { ui.close(); }
+  });
 });

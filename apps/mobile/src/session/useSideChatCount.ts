@@ -15,7 +15,13 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
   refreshKey: string;
   readPendingIds?: (hostIds?: ReadonlySet<string>) => Promise<readonly string[]>;
 }): number {
-  const [snapshot, setSnapshot] = useState<{ deviceId: string; sessionId: string; owner: MobileAuthOwnerGeneration; count: number } | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    deviceId: string;
+    sessionId: string;
+    owner: MobileAuthOwnerGeneration;
+    confirmedHostIds?: ReadonlySet<string>;
+    count: number;
+  } | null>(null);
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     let active = true;
@@ -27,17 +33,21 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
         : Promise.resolve(undefined);
       void readHostIds.then(async hostIds => {
         if (!active || request !== epoch || !isMobileAuthOwnerCurrent(owner)) return;
-        const ids = new Set(hostIds);
         const savedIds = readPendingIds
           ? await readPendingIds(hostIds).catch((): readonly string[] => [])
           : [];
         if (active && request === epoch && isMobileAuthOwnerCurrent(owner)) {
-          for (const id of savedIds) ids.add(id);
+          const localIds = new Set(savedIds);
           for (const row of remoteSessionStore.getSessions()) {
             if (row.pendingLocalCreation && row.source === 'side-chat' && row.parentSessionId === sessionId
-              && row.deviceLinkDeviceId === deviceId) ids.add(row.id);
+              && row.deviceLinkDeviceId === deviceId) localIds.add(row.id);
           }
-          setSnapshot({ deviceId, sessionId, owner, count: ids.size });
+          setSnapshot(previous => {
+            const sameTask = previous?.deviceId === deviceId && previous.sessionId === sessionId && previous.owner === owner;
+            const confirmedHostIds = hostIds ?? (sameTask ? previous.confirmedHostIds : undefined);
+            const count = new Set([...(confirmedHostIds ?? []), ...localIds]).size;
+            return { deviceId, sessionId, owner, confirmedHostIds, count };
+          });
         }
       });
     };
