@@ -10,7 +10,7 @@ import {
   PreviewFooter,
 } from "./PreviewChrome";
 import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
-import { projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
+import { pickLiveWorkPreview, projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
 import { VideoSitePreview } from './VideoSitePreview';
@@ -155,7 +155,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
@@ -422,7 +422,7 @@ import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
   mobileWorkActivityKey,
   projectMobileWorkActivities,
-  projectRecentMobileWorkActivities,
+  projectLiveMobileWorkActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
 } from '@/session/workActivityProjection';
@@ -5682,7 +5682,9 @@ function WorkGroupCard({
   const companionWorkingLabel = useContext(CompanionChatContext).working;
   const [rememberedExpanded, toggleExpanded] = useFoldableExpandedState(item.key, false);
   const expanded = item.deferred?.setVisible ? rememberedExpanded : (item.deferred?.expanded ?? rememberedExpanded);
-  const lines = isStreaming ? item.deferred?.lines : undefined;
+  // A Host older than the three-line preview sends up to five lines; show the rows a current Host would.
+  const hostLines = isStreaming ? item.deferred?.lines : undefined;
+  const lines = useMemo(() => hostLines && pickLiveWorkPreview(hostLines), [hostLines]);
   const lineMode = lines !== undefined;
   const deferredRef = useRef(item.deferred);
   deferredRef.current = item.deferred;
@@ -5697,7 +5699,7 @@ function WorkGroupCard({
   }), [actions.screenWidth, header.summaryCount]);
   const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
   const liveActivities = useMemo(() => isStreaming && !lineMode
-    ? projectRecentMobileWorkActivities(item.children, true, 5) : [], [item.children, isStreaming, lineMode]);
+    ? projectLiveMobileWorkActivities(item.children, true) : [], [item.children, isStreaming, lineMode]);
   // The outer group already occupies the reply column. Keep companion actions,
   // but neither repeat its portrait nor indent nested work groups a second time.
   const childActions = useMemo(() => actions.companion && actions.companionAvatar
@@ -5860,10 +5862,10 @@ const WorkLineRow = memo(function WorkLineRow({
       style={({ pressed }) => [styles.toolRowHeader, workStepLayout.header, pressed && styles.pressed]}
       testID="message.workLine"
     >
-      <Text numberOfLines={1} style={[styles.toolName, workStepLayout.label,
-        line.kind === 'thinking' && styles.italicText, node?.live && { color: colors.textPrimary }]}>
+      <WorkStepText live={node?.live === true} numberOfLines={1} boxStyle={workStepLayout.label}
+        style={[styles.toolName, line.kind === 'thinking' && styles.italicText]}>
         {line.kind === 'thinking' ? <ThinkingInlineText content={label} /> : label}
-      </Text>
+      </WorkStepText>
       {line.kind === 'tool' && line.repeatCount && line.repeatCount > 1 ? (
         <Text style={styles.toolInputActionText}>×{line.repeatCount}</Text>
       ) : null}
@@ -5959,12 +5961,13 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
         <Sparkles color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
       </View>}
       <View style={node ? workStepLayout.label : styles.workThinkingText}>
-        <Text
+        <WorkStepText
+          live={node?.live === true}
           numberOfLines={expanded ? undefined : 1}
-          style={[styles.workActivityText, styles.italicText, node?.live && { color: colors.textPrimary }]}
+          style={[styles.workActivityText, styles.italicText]}
         >
           <ThinkingInlineText content={rawContent || t('message.renderer.thinkingNoContent')} />
-        </Text>
+        </WorkStepText>
         {!expanded ? (
           <View
             accessibilityElementsHidden

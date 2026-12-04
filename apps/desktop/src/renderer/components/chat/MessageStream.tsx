@@ -7379,7 +7379,7 @@ export function MessageStream({
                           context={workGroupRenderContext}
                           startsUnread={botUnreadBoundaryKey === item.key}
                           groupTimestamp={botTimeGroupsByRow.get(item.key)}
-                          // 伙伴聊天与普通任务同一套工作过程：运行中露最近 5 条活动与计时，
+                          // 伙伴聊天与普通任务同一套工作过程：运行中露最近 3 条活动与计时，
                           // 组头按内容宽；最终答复后保留折叠过程，按需展开。
                           compact={false}
                           companionAvatar={simplifiedBotConversation

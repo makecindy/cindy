@@ -1057,10 +1057,9 @@ export const motionDuration = {
   exit: 150,
   /** 功能性 loading spinner 完整一圈(§14.4 窄例外) */
   spinnerCycle: 1000,
-  /** 工具活动组细环、标题微光、当前步骤光晕的完整周期（含静止段）。 */
+  /** 工具活动组细环、当前步骤文字扫光的完整周期（含静止段）。 */
   workGroupOrbit: 1100,
-  workGroupTitleSweep: 2600,
-  workStepHalo: 2400,
+  workStepSweep: 2400,
   /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
   streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
