@@ -13,7 +13,7 @@ import {
   BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions, type BotGroupMentionMember,
 } from '@cindy/maker-shared/botGroupMentions';
 import {
-  chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
+  chatGroupHumanDisplayName, chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
   chatGroupOwnCompanionRemoval, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { notificationPreview } from '../notificationPreview.js';
@@ -116,7 +116,7 @@ export const titleWords = (m?: Message) => m && !m.deleted && m.origin !== 'syst
 function titleMentionMembers(members: readonly Member[], labelOf: (member: Member, all: readonly Member[]) => string): BotGroupMentionMember[] {
   const list: BotGroupMentionMember[] = members.map(member => ({
     botId: member.id,
-    name: labelOf(member, members),
+    name: member.kind === 'human' ? chatGroupHumanDisplayName(member) : labelOf(member, members),
     aliases: [member.name],
     displayName: member.displayName || member.name,
     nickname: member.nickname,

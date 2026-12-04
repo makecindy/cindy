@@ -1888,6 +1888,8 @@ describe('Chat Server result delivery and refresh', () => {
       id: botId, kind: 'bot', name: '小助理🐈‍⬛', displayName: '小助理🐈‍⬛', state: 'joined', role: 'member',
       avatar: null, nickname: null, ownerActorId: selfId, ownerName: 'Chris', guestAccess: 'none', accessRevision: 1,
     };
+    const humanMember = { id: selfId, kind: 'human', name: 'Chris', state: 'joined', role: 'owner',
+      ownerActorId: selfId, orgName: 'Acme', showOrgName: true };
     const quotedCard = buildBotGroupQuoteCard({
       messageId: '00000000-0000-4000-8000-0000000000aa', authorName: 'Ann', authorKind: 'user',
       excerpt: 'M4 无法使用', sequence: 1, attachmentCount: 0, attachmentName: null,
@@ -1899,10 +1901,10 @@ describe('Chat Server result delivery and refresh', () => {
       content: [{ type: 'text', text }, ...extraContent],
     });
     const roomMessages = [
-      makeMsg(1, '@小助理🐈‍⬛ (Chris) 排查 429 报错'),
+      makeMsg(1, '@小助理🐈‍⬛ (Chris) @Chris · Acme 排查 429 报错'),
       makeMsg(2, '@小助理🐈‍⬛ 顺便看另一个问题'),
-      makeMsg(3, '@小助理🐈‍⬛ (Chris)', [quotedCard]),
-      makeMsg(4, '@All buddies'),
+      makeMsg(3, '@小助理🐈‍⬛ (Chris) @Chris · Acme', [quotedCard]),
+      makeMsg(4, '@All buddies @Chris'),
     ];
     const execs = [
       { ...execution, id: '00000000-0000-4000-8000-0000000000e1', source_message_id: roomMessages[0]!.id, context_seq: '1', access_mode: 'owner', access_revision: 1 },
@@ -1922,7 +1924,7 @@ describe('Chat Server result delivery and refresh', () => {
     });
     fixture.handle.mockImplementation(route => {
       if (route === '/executions/claim') return { body: { execution: execs[nextIdx++] ?? null } };
-      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members: [catMember, { id: selfId, kind: 'human', name: 'Chris', state: 'joined', role: 'owner', ownerActorId: selfId }], messages: roomMessages, cursor: '4' } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members: [catMember, humanMember], messages: roomMessages, cursor: '4' } };
       if (route.includes('/messages?')) return { body: roomMessages };
       return response(route);
     });
