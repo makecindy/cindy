@@ -169,6 +169,11 @@ export interface AppShortcutDefinition {
   /** 缺省 = 全平台可用。 */
   platforms?: ReadonlyArray<'darwin' | 'win32' | 'linux'>;
   /**
+   * true = Linux 上只在本地 X11 会话可用 (Wayland / 远程 DISPLAY 不可用)。是否本地 X11
+   * 由 main 判定, 经 setAppShortcutLinuxLocalX11 写入 (renderer 随 app-shortcuts:get 同步)。
+   */
+  linuxRequiresLocalX11?: boolean;
+  /**
    * 平台默认组合, 支持多默认 (如 reload = mod+R 与 F5)。用户 override 时以
    * 单个 combo 整体替换整个默认列表。
    */
@@ -324,7 +329,8 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('Slash', platform)],
   },
-  // 全局框选截图: 保持既有键位与行为不动。
+  // 全局框选截图: 保持既有键位与行为不动。Linux 只在本地 X11 提供 (窗口吸附与自动滚动
+  // 依赖 X11 识别程序; Wayland 不允许读取其他应用的窗口几何)。
   {
     id: 'region-screenshot',
     scope: 'global',
@@ -332,7 +338,8 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     labelKey: 'settings.shortcuts.items.region-screenshot.label',
     descriptionKey: 'settings.shortcuts.items.region-screenshot.description',
     rebindable: true,
-    platforms: ['darwin', 'win32'],
+    platforms: ['darwin', 'win32', 'linux'],
+    linuxRequiresLocalX11: true,
     getDefaultCombos: (platform) =>
       platform === 'darwin'
         ? [combo('KeyA', { ctrl: true, shift: true })]
@@ -758,11 +765,19 @@ export function getAppShortcutDefinition(id: AppShortcutId): AppShortcutDefiniti
   return def;
 }
 
+/** 当前进程所在桌面是否为本地 X11; 未设置时按否处理 (Wayland 与未知环境都不开放)。 */
+let linuxLocalX11 = false;
+
+/** main 启动时按真实会话写入; renderer 从 app-shortcuts:get 的 linuxLocalX11 同步。 */
+export function setAppShortcutLinuxLocalX11(value: boolean): void {
+  linuxLocalX11 = value === true;
+}
+
 export function isAppShortcutAvailableOnPlatform(id: AppShortcutId, platform: string): boolean {
   const def = DEFINITION_MAP.get(id);
   if (!def) return false;
-  if (!def.platforms) return true;
-  return (def.platforms as readonly string[]).includes(platform);
+  if (def.platforms && !(def.platforms as readonly string[]).includes(platform)) return false;
+  return !(platform === 'linux' && def.linuxRequiresLocalX11 && !linuxLocalX11);
 }
 
 /** 用户 override 集合: 只含用户显式改过的 id。 */

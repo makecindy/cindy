@@ -1,8 +1,13 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 
+import { isLinuxX11SnapshotSupported } from '../region-screenshot/snapshotHost.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import type { AppShortcutId, AppShortcutOverrides } from '../../shared/appShortcuts.js';
+import {
+  setAppShortcutLinuxLocalX11,
+  type AppShortcutId,
+  type AppShortcutOverrides,
+} from '../../shared/appShortcuts.js';
 import {
   AppShortcutStore,
   APP_SHORTCUTS_FILE_NAME,
@@ -13,7 +18,7 @@ import {
  * 应用级快捷键 override 的进程级单例 + IPC 注册。
  *
  * channel 约定 (前缀 app-shortcuts:):
- * - get (sendSync): renderer 启动时同步拉 { overrides, platform }, 自己用
+ * - get (sendSync): renderer 启动时同步拉 { overrides, platform, linuxLocalX11 }, 自己用
  *   shared/appShortcuts 的 getEffectiveAppShortcuts 合并 —— 两端跑同一份
  *   registry 代码, 生效值判定不会漂移。
  * - set-override / clear-override / reset-all (invoke): 写路径, 校验失败
@@ -67,6 +72,7 @@ function setRecordingActive(active: boolean): void {
 
 export function getAppShortcutStore(): AppShortcutStore {
   if (!storeSingleton) {
+    setAppShortcutLinuxLocalX11(isLinuxX11SnapshotSupported());
     storeSingleton = new AppShortcutStore({
       getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
       platform: process.platform,
@@ -80,11 +86,13 @@ export function registerAppShortcutIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
   const store = getAppShortcutStore();
+  const linuxLocalX11 = isLinuxX11SnapshotSupported();
 
   ipcMain.on('app-shortcuts:get', (event) => {
     event.returnValue = {
       overrides: store.getOverrides(),
       platform: process.platform,
+      linuxLocalX11,
       globalFailures: [...globalFailures],
     };
   });

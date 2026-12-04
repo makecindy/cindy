@@ -1541,6 +1541,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getState: (): {
       overrides: Record<string, unknown>;
       platform: string;
+      linuxLocalX11?: boolean;
       globalFailures?: unknown;
     } => ipcRenderer.sendSync('app-shortcuts:get'),
     setOverride: (id: string, combo: unknown): Promise<{ overrides: Record<string, unknown> }> =>

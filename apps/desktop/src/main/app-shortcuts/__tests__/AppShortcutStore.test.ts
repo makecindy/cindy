@@ -15,7 +15,7 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import { AppShortcutStore } from '../AppShortcutStore';
-import type { AppShortcutCombo } from '../../../shared/appShortcuts';
+import { setAppShortcutLinuxLocalX11, type AppShortcutCombo } from '../../../shared/appShortcuts';
 
 let dir: string;
 
@@ -143,10 +143,29 @@ describe('AppShortcutStore', () => {
     expect(
       store.setOverride('browser-focus-url', combo('KeyA', { ctrl: true, alt: true })),
     ).toBe('conflict');
-    // 暂不支持 Linux
-    expect(
-      makeStore('linux').setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true })),
-    ).toBe('platform-unavailable');
+  });
+
+  // Linux 框选截图只在本地 X11 开放 (#14401): Wayland / 未知会话不能出现一个按了没反应的全局键。
+  // 最小失败输入: platform='linux' 且 main 判定为本地 X11。Tier: unit。
+  it('offers the screenshot shortcut on Linux only in a local X11 session', () => {
+    const linux = makeStore('linux');
+    try {
+      setAppShortcutLinuxLocalX11(false);
+      expect(linux.getEffectiveCombos('region-screenshot')).toEqual([]);
+      expect(
+        linux.setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true })),
+      ).toBe('platform-unavailable');
+
+      setAppShortcutLinuxLocalX11(true);
+      expect(linux.getEffectiveCombos('region-screenshot')).toEqual([
+        expect.objectContaining({ code: 'KeyA', alt: true, shift: true }),
+      ]);
+      expect(
+        linux.setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true })),
+      ).toBeNull();
+    } finally {
+      setAppShortcutLinuxLocalX11(false);
+    }
   });
 
   it('setOverride(null) deletes the binding: effective combos become empty', () => {

@@ -2,6 +2,7 @@ import {
   getEffectiveAppShortcuts,
   isAppShortcutId,
   normalizeAppShortcutOverrides,
+  setAppShortcutLinuxLocalX11,
   type AppShortcutCombo,
   type AppShortcutId,
   type AppShortcutOverrides,
@@ -63,6 +64,8 @@ function ensureInitialized(): void {
     try {
       const state = api.getState();
       platform = state.platform;
+      // Linux 上部分快捷键只在本地 X11 可用, 由 main 判定后随状态下发。
+      setAppShortcutLinuxLocalX11(state.linuxLocalX11 === true);
       overridesSnapshot = normalizeAppShortcutOverrides(state.overrides, platform);
       globalFailures = readGlobalFailures(state.globalFailures);
     } catch {
