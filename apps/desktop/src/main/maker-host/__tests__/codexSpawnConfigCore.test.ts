@@ -45,7 +45,10 @@ beforeEach(async () => { scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cind
 afterEach(async () => { await fs.rm(scratch, { recursive: true, force: true }); });
 const fixtureHome = () => path.join(scratch, 'codex-home');
 
-function fixture(bridge: import('../../mcp-integrations/codexHttpBridge.js').CodexHttpBridge | null = null) {
+function fixture(
+  bridge: import('../../mcp-integrations/codexHttpBridge.js').CodexHttpBridge | null = null,
+  hasCodexOAuthLogin: () => Promise<boolean> = async () => true,
+) {
   const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.local_slow.enabled': true }));
   const getCodexExtraSpawnConfig = vi.fn(async () => ({
     extraArgs: localMcpArgs, extraEnv: { LOCAL_MCP_TOKEN: 'fixture-only' },
@@ -58,7 +61,7 @@ function fixture(bridge: import('../../mcp-integrations/codexHttpBridge.js').Cod
     getCodexExtraSpawnConfig,
     broadcastCodexRuntimeRoute: vi.fn(async () => {}),
     readClaudeApiKey: () => null, isReplacedCindyGatewayKey: () => false,
-    hasCodexOAuthLogin: async () => true, listProviders: async () => [],
+    hasCodexOAuthLogin, listProviders: async () => [],
     getDesktopSelectableCatalog: () => ({ version: 'fixture', providers: [] }),
     resolveDesktopModelContextProviderId: vi.fn(), prepareRemote: vi.fn(),
     readSubagentOAuth: async () => ({ accessToken: 'fixture-only', accountId: 'fixture', canDispatch: () => true }),
@@ -121,6 +124,53 @@ describe('Codex spawn MCP ownership', () => {
     expect(result.codexBrowserUseAvailable).toBe(true);
     // The per-host preparation must not mutate the shared bridge snapshot.
     expect(localMcpArgs).not.toContain(browserArgs[1]);
+  });
+
+  // Startup perf regression: MCP bridge prep, browser companion prep, and OAuth login check
+  // are independent after input-rules preparation and must start concurrently, while keeping
+  // MCP bridge failure degradation intact. Unit tier, temp fixture dir.
+  it('runs MCP bridge, browser companion, and OAuth checks concurrently and tolerates MCP prep failure', async () => {
+    let releaseMcp!: () => void;
+    let releaseBrowser!: () => void;
+    let releaseOAuth!: () => void;
+    const started: string[] = [];
+    const hasOAuth = vi.fn(
+      () => new Promise<boolean>((resolve) => {
+        started.push('oauth');
+        releaseOAuth = () => resolve(true);
+      }),
+    );
+    const f = fixture(null, hasOAuth);
+    f.getCodexExtraSpawnConfig.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        started.push('mcp');
+        releaseMcp = () => reject(new Error('bridge unavailable'));
+      }),
+    );
+    vi.mocked(prepareCodexBrowserCompanion).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        started.push('browser');
+        releaseBrowser = () => resolve({
+          status: 'ready', extraArgs: browserArgs, version: 'fixture', startupTimeoutMs: 10_000,
+          browserClientPath: 'unused-browser-client',
+        });
+      }),
+    );
+
+    const pending = f.prepare([], {});
+    await vi.waitFor(() => expect(started.sort()).toEqual(['browser', 'mcp', 'oauth']));
+    releaseMcp();
+    releaseBrowser();
+    releaseOAuth();
+    const result = await pending;
+
+    expect(result.extraArgs).toEqual(expect.arrayContaining(browserArgs));
+    expect(result.extraArgs).not.toEqual(expect.arrayContaining(localMcpArgs));
+    expect(result.codexBrowserUseAvailable).toBe(true);
+    expect(desktopMakerLogger.error).toHaveBeenCalledWith(
+      'codex MCP bridge prep failed, continuing without lizi MCP',
+      { message: 'bridge unavailable' },
+    );
   });
 
   it('retires only the instances configured by that host on the shared bridge', async () => {

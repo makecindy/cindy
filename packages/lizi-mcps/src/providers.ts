@@ -315,6 +315,9 @@ export function createLiziMcpProviders(
         type: 'sdk',
         name: 'cindy_slack',
         instance: createSlackMcpGatewayServer({
+          remoteFile: opts.slackHook!.remoteFile,
+          outboundFetch: opts.slackHook!.outboundFetch,
+          captureFileAction: opts.slackHook!.captureFileAction,
           compressInlineImage: opts.slackHook!.compressInlineImage,
           getBridge: opts.slackHook!.getBridge,
           withAccountDataAccess: opts.slackHook!.withAccountDataAccess,

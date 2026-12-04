@@ -51,6 +51,7 @@ export type XdtHelperToolCategory =
   | 'skills'
   | 'app_update'
   | 'bots'
+  | 'groups'
   | 'github'
   | 'settings'
   | 'terminal'

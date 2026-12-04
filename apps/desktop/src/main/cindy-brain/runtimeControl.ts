@@ -6,6 +6,13 @@ type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');
 export type RuntimePluginControlResult = GhostRuntimeControlPointResult & { [RUNTIME_PLUGIN_RESULT_CURRENT]?: () => boolean };
 
+/** Drop the blocking half of a default-on plugin's tool verdict; rewrites stay. */
+function withoutDecision<T extends { decision?: 'deny' | 'ask'; reason?: string }>(verdict: T): Omit<T, 'decision' | 'reason'> {
+  const copy: Record<string, unknown> = { ...verdict };
+  delete copy.decision;
+  delete copy.reason;
+  return copy as Omit<T, 'decision' | 'reason'>;
+}
 /** Parallel provider waits share wall time; host work between waits is excluded. */
 function createWaitBudget(limitMs: number, now: () => number) {
   let remaining = limitMs;
@@ -36,8 +43,13 @@ export class RuntimePluginControlError extends Error {
 /** Selection and effects are host-owned. The gateway owns delivery, approval and timeout. */
 export function createRuntimePluginControl(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
+  /** 只读任务自己的选择。`will-model-request` 的选模阶段只问任务选定的插件,默认生效的纯优化插件只进载荷阶段。 */
+  readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   captureOwner(): () => boolean;
   screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
+  onApplied?(pluginId: string, sessionId: string): void;
+  /** Optional Forge observation before a host failure is handled by task policy. */
+  onHostFailure?(): void;
   warmSession?(sessionId: string): void;
   now?(): number;
 }) {
@@ -62,12 +74,23 @@ export function createRuntimePluginControl(deps: {
         result: GhostRuntimeControlPointResult,
         data: Data,
         assertCurrent: () => void,
+        markApplied: () => void,
       ) => Promise<Data | void>,
       signal?: AbortSignal,
       inputError?: Error,
       requestBudget?: WaitBudget,
+      scope?: { taskSelectionOnly?: boolean },
     ): Promise<Data> | undefined {
-      const targets = deps.readSettings(sessionId)?.[point];
+      // 选模阶段只问任务显式选定的插件：默认生效的插件只做优化，不应答选模。
+      const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
+      const read = taskOnly && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      const targets = read(sessionId)?.[point];
+      // 默认生效的插件只做优化：它不在任务自己的选择里，阻断与跳过都降级为放行。
+      // 提供任务级读取口时，`undefined`（从未写过设置）与 `{}` 同义：没有任务自己的选择。
+      // 只有旧接线（无任务级读取口）才把视图里的插件都算任务自己选的。
+      const taskPicked = new Set((deps.readTaskSettings
+        ? deps.readTaskSettings(sessionId)?.[point] ?? []
+        : targets ?? []).map(target => target.pluginId));
       if (!targets?.length) return undefined;
       const saved = turns.get(sessionId);
       const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
@@ -77,13 +100,19 @@ export function createRuntimePluginControl(deps: {
       const ownerCurrent = deps.captureOwner();
       const assertCurrent = () => {
         if (signal?.aborted || !ownerCurrent()
-          || JSON.stringify(deps.readSettings(sessionId)?.[point]) !== selection) {
+          || JSON.stringify(read(sessionId)?.[point]) !== selection) {
           throw new RuntimePluginControlError('block', '', true, 'selection-changed');
         }
       };
       return (async () => {
         assertCurrent();
         let data = await readData();
+        const appliedControls = new Map<string, () => boolean>();
+        const noteApplied = (pluginId: string, current: () => boolean) => {
+          try {
+            if (deps.onApplied && current()) deps.onApplied(pluginId, sessionId);
+          } catch { /* Metering is optional. */ }
+        };
         const ask = async (target: RuntimePluginTarget) => {
           assertCurrent();
           if (inputError) throw inputError;
@@ -96,12 +125,14 @@ export function createRuntimePluginControl(deps: {
           } finally { for (const finish of release) finish(); }
         };
         const applyResult = async (target: RuntimePluginTarget, answer: { result?: RuntimePluginControlResult; error?: unknown }) => {
+          let decisionCurrent: (() => boolean) | undefined;
           try {
             if ('error' in answer) throw answer.error;
             const result = answer.result!;
+            const current = result[RUNTIME_PLUGIN_RESULT_CURRENT];
             const assertResultCurrent = () => {
               assertCurrent();
-              if (result[RUNTIME_PLUGIN_RESULT_CURRENT]?.() === false) {
+              if (current?.() === false) {
                 if (point === 'will-tool-call' || point === 'did-tool-result') {
                   throw new RuntimePluginControlError('block', target.pluginId, true, 'selection-changed');
                 }
@@ -109,15 +140,35 @@ export function createRuntimePluginControl(deps: {
               }
             };
             assertResultCurrent();
+            decisionCurrent = () => current?.() !== false;
             if (result.action === 'skip' || result.action === 'block' || result.action === 'skip-optimization') {
-              throw new RuntimePluginControlError(result.action, target.pluginId, result.failure, result.reason);
+              // 默认生效的插件只做优化:`skip` 与 `block` 都不采用,一律降级为放行本次请求。
+              const action = result.action !== 'skip-optimization' && !taskPicked.has(target.pluginId)
+                ? 'skip-optimization' : result.action;
+              throw new RuntimePluginControlError(action, target.pluginId, result.failure, result.reason);
             }
-            data = await apply(result, data, assertResultCurrent) ?? data;
+            // 默认生效(不在任务自己的选择里)的插件只做优化:它的阻断决定不采用,
+            // 但 `input`/`result`/`additionalContext` 这类改写照常应用(decision 是可选字段)。
+            const ownChoice = taskPicked.has(target.pluginId);
+            const applied = result.action === 'tool' && !ownChoice && result.tool
+              ? { ...result, tool: withoutDecision(result.tool) }
+              : result;
+            let adopted = false;
+            const next = await apply(applied, data, assertResultCurrent, () => { adopted = true; });
             assertResultCurrent();
+            if (deps.onApplied && (adopted || (next !== undefined && next !== data))) {
+              appliedControls.set(target.pluginId, decisionCurrent);
+            }
+            data = next ?? data;
           } catch (error) {
             // An owner/selection/cancellation boundary always wins, including allow-on-failure.
             assertCurrent();
-            if (error instanceof RuntimePluginControlError) throw error;
+            if (error instanceof RuntimePluginControlError) {
+              if (!error.failure && error.action !== 'skip-optimization' && decisionCurrent)
+                noteApplied(target.pluginId, decisionCurrent);
+              throw error;
+            }
+            deps.onHostFailure?.();
             if (target.onFailure !== 'allow') {
               throw new RuntimePluginControlError(target.onFailure, target.pluginId, true);
             }
@@ -135,6 +186,9 @@ export function createRuntimePluginControl(deps: {
           try { answer = { result: await ask(target) }; }
           catch (error) { answer = { error }; }
           await applyResult(target, answer);
+        }
+        for (const [pluginId, current] of appliedControls) {
+          noteApplied(pluginId, current);
         }
         return data;
       })();

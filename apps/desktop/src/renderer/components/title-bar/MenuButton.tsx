@@ -14,9 +14,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useSharedTaskTasks } from '@/features/device-link/useSharedTaskTasks';
 import { SharedTaskEndedNotice } from '@/features/device-link/SharedTaskEndedNotice';
 
@@ -25,6 +29,9 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
   const navigate = useNavigate();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const settingsShortcut = useAppShortcutDisplay('open-settings');
+  const commandPaletteShortcut = useAppShortcutDisplay('command-palette');
+  const cheatSheetShortcut = useAppShortcutDisplay('shortcut-cheatsheet');
   useSharedTaskTasks();
 
   return (
@@ -70,7 +77,31 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
           }}
         >
           {t('titleBar.menuItems.settings')}
+          {settingsShortcut ? (
+            <DropdownMenuShortcut aria-hidden>{settingsShortcut}</DropdownMenuShortcut>
+          ) : null}
         </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            dispatchDesktopShortcutCommand({ type: 'open-command-palette', mode: 'all' });
+          }}
+        >
+          {t('settings.shortcuts.items.command-palette.label')}
+          {commandPaletteShortcut ? (
+            <DropdownMenuShortcut aria-hidden>{commandPaletteShortcut}</DropdownMenuShortcut>
+          ) : null}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            dispatchDesktopShortcutCommand({ type: 'open-shortcut-cheatsheet' });
+          }}
+        >
+          {t('settings.shortcuts.items.shortcut-cheatsheet.label')}
+          {cheatSheetShortcut ? (
+            <DropdownMenuShortcut aria-hidden>{cheatSheetShortcut}</DropdownMenuShortcut>
+          ) : null}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => {
             void window.electronAPI.resourceUsageWindow

@@ -49,6 +49,7 @@ import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import type { RewindFilesResult } from '@cindy/maker-core';
 
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { createLogger } from '../logger';
 import { setLastAssistantTranscriptUuid } from '../messagePersistBroadcaster.desktop.js';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
@@ -130,7 +131,12 @@ async function targetHasNewerVisibleUserMessage(
 ): Promise<boolean> {
   const db = getDbClient().drizzle;
   const newer = await db
-    .select({ rowid: messageRowid })
+    .select({
+      rowid: messageRowid,
+      clientId: messages.clientId,
+      content: messages.content,
+      agentMeta: messages.agentMeta,
+    })
     .from(messages)
     .where(
       and(
@@ -142,9 +148,15 @@ async function targetHasNewerVisibleUserMessage(
           and(eq(messages.createdAt, target.createdAt), gt(messageRowid, target.rowid)),
         ),
       ),
-    )
-    .limit(1);
-  return newer.length > 0;
+    );
+  return newer.some((row) =>
+    isEditableVisibleUserRow({
+      role: 'user',
+      clientId: row.clientId,
+      content: row.content,
+      agentMeta: row.agentMeta,
+    }),
+  );
 }
 
 function findDbPreserveMessageUuidForClaudeAnchor(
@@ -203,18 +215,26 @@ interface RewindContext {
   detached?: true;
 }
 
+function readQueuedBatchHead(agentMeta: string | null): string | undefined {
+  try {
+    const value: unknown = JSON.parse(agentMeta ?? 'null')?.queuedBatchHeadClientId;
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
+  } catch { return undefined; }
+}
+
 /** target 及其之后仍可见的 user 消息(按时间线)；不含 target 时说明它已不在当前时间线。 */
 async function loadTailUserTurns(
   sessionId: string,
   target: { rowid: number; createdAt: number },
 ): Promise<Array<{ rowid: number; clientId: string; createdAt: number }>> {
   const db = getDbClient().drizzle;
-  return db
+  const rows = await db
     .select({
       rowid: messageRowid,
       id: messages.id,
       clientId: messages.clientId,
       createdAt: messages.createdAt,
+      agentMeta: messages.agentMeta,
     })
     .from(messages)
     .where(
@@ -229,6 +249,19 @@ async function loadTailUserTurns(
       ),
     )
     .orderBy(asc(messages.createdAt), asc(messageRowid));
+  // Only the new explicit batch marker affects counting. Existing steer rows
+  // and legacy rows intentionally keep their previous behavior. Codex steer
+  // rewind turn accounting is tracked separately in #15286.
+  const countedBatches = new Set<string>();
+  return rows.flatMap(row => {
+    const head = readQueuedBatchHead(row.agentMeta);
+    if (!head) return [row];
+    if (countedBatches.has(head)) return [];
+    countedBatches.add(head);
+    // Deleting the visible head alone must not erase the surviving native turn.
+    // Keep its original clientId for the file savepoint lookup.
+    return [{ ...row, clientId: head }];
+  });
 }
 
 async function loadRewindContext(
@@ -309,6 +342,13 @@ async function loadRewindContext(
   }
   if (target.role !== 'user') {
     throw rewindError('NOT_USER_MESSAGE', 'rewind 只能在 user 消息上发起');
+  }
+
+  // Orca communication has no rewind/edit entry on Desktop. Fail closed for
+  // old/mobile controllers and direct task actions too: a member has no
+  // independent native boundary, and this release has no batch confirmation UI.
+  if (readQueuedBatchHead(target.agentMeta)) {
+    throw rewindError('REWIND_UNSUPPORTED_HISTORY', 'Rewind to a message before this queued collaboration turn');
   }
 
   // edit-last-message: SDK 副作用之前的第一道 main 侧最新校验(见

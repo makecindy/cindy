@@ -1,5 +1,5 @@
 import { lstat } from 'node:fs/promises';
-import { hostname } from 'node:os';
+import { readHostDeviceName } from '../platform/machine-status.js';
 import { createTaskImageDelivery } from '../../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { ensureBotGroupLane, type BotGroupLanePorts } from '../../../desktop/src/main/localDb/ipc/botGroupLaneCore.js';
@@ -45,6 +45,9 @@ export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['
     reportTaskCreated(sessionId: string, clientId: string, task: Parameters<typeof registry.reportGroupTaskCreated>[1]) {
       registry.reportGroupTaskCreated(key(sessionId, clientId), task);
     },
+    readOwnerSource(sessionId: string, clientId: string) {
+      return registry.readGroupToolSource(key(sessionId, clientId));
+    },
   };
 }
 
@@ -74,7 +77,7 @@ export function createHostGroupExecutionLocal(ports: {
     blobStore: hostBlobStore, db, materializeTaskImageTextResult: (...args) => delivery.materializeTaskImageTextResult(...args),
   });
   return {
-    deviceName: () => hostname(),
+    deviceName: () => readHostDeviceName(),
     translate: key => ports.translate(key),
     ensureLaneRoom: (room, botIds) => ensureBotGroupLaneRoom(db(), room, botIds, assertCurrent),
     joinLaneRoom: (roomId, botId) => joinBotGroupLaneRoom(db(), roomId, botId),

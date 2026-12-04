@@ -1,6 +1,10 @@
 import os from 'node:os';
 
 import { nodeWebstorageEnabled } from './shared/node-webstorage.mjs';
+import {
+  DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+  resolveExplicitLocalVitestMaxWorkers,
+} from './shared/vitest-local-workers.mjs';
 
 const vitestBin = (...args) => ({ type: 'packageBin', bin: 'vitest', args });
 // The unit tier pins the threads pool. Vitest's default `forks` pool keeps
@@ -345,11 +349,14 @@ const desktopGuardInclude = [
 
 export function desktopUnitWorkerCount(
   availableParallelism = os.availableParallelism(),
+  env = process.env,
 ) {
+  const override = resolveExplicitLocalVitestMaxWorkers(env);
+  if (override !== undefined) return override;
   const available = Number.isFinite(availableParallelism)
     ? Math.floor(availableParallelism)
     : 1;
-  return Math.max(1, Math.min(8, available));
+  return Math.max(1, Math.min(DEFAULT_LOCAL_VITEST_MAX_WORKERS, available));
 }
 
 const noCollectableWorkspace = (name, cwd, reason = noCollectableTestsReason) => ({
@@ -632,7 +639,26 @@ export default {
     requiredUnitWorkspace('@cindy/im', 'packages/lizi-im'),
     requiredUnitWorkspace('@cindy/mcps', 'packages/lizi-mcps'),
     requiredUnitWorkspace('@cindy/maker-cc-manager', 'packages/maker-cc-manager'),
-    requiredUnitWorkspace('@cindy/maker-remote-ssh', 'packages/maker-remote-ssh'),
+    {
+      name: '@cindy/maker-remote-ssh',
+      cwd: 'packages/maker-remote-ssh',
+      status: 'required',
+      tiers: {
+        unit: {
+          status: 'required',
+          command: unitVitestCommand(),
+          exclude: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+        integration: {
+          status: 'manual',
+          reason: 'Installer download policy exercises three real Bash bootstrap scripts.',
+          execution: 'exclusive',
+          coverage: 'allowlist',
+          command: vitestBin('run', '--pool=forks', '--maxWorkers=1'),
+          include: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+      },
+    },
     // 轮 42:新包 maker-pi-manager(TS 单例 pi daemon)已随 SSH remote 交付;
     // 漏登记会让 test-workspaces 的 manifest 覆盖校验失败(全量门禁拒跑)。
     {

@@ -30,6 +30,12 @@ export {
   type ReadClaudeCliStatusOptions,
 } from './agents/claude-code/cli-login-status.js';
 export { workspaceSettingsFiles, parseClaudeSettingsJson } from './agents/claude-code/workspace-settings-guard.js';
+export {
+  matchesClaudeProjectDirName,
+  parseClaudeToolResultPath,
+  sanitizeClaudeProjectKey,
+  type ClaudeToolResultPathMatch,
+} from './agents/claude-code/claude-projects-fs.js';
 export * from './agents/pi/managed-command.js';
 export { verifyPiResponsesCompletion } from './agents/pi/responses-completion.js';
 export { evaluatePiProjectTrust, piProjectKey } from './agents/pi/project-trust.js';
@@ -66,9 +72,9 @@ export type {
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
 // pi 远端 agentHome 文件操作原语(host 经 SSH 实现)。
-export type { PiRemoteFileOps } from './agents/base-agent.js';
+export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
 // 设备托管会话的链路往来快照(host 的任务隧道记录)。
-export type { DeviceHostedLinkActivity } from './agents/base-agent.js';
+export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 
 // core
 export * from './session.js';
@@ -134,12 +140,16 @@ export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from
 export {
   VoiceCallContext,
   nativeVoiceCallInstructions,
+  buildVoiceOpeningGreeting,
   formatVoiceCallHandoffMessage,
   buildRealtimeTranscriptionPrompt,
   sanitizeVoiceCallResultForSpeech,
   summarizeVoiceCallTaskProgress,
   type NativeVoiceCallReference,
   type VoiceCallActiveTaskSummary,
+  type VoiceCallHandoffDelivery,
+  type VoiceCallLiveQueueItem,
+  type VoiceCallLiveSessionState,
   type VoiceCallMainChatTurn,
   type VoiceCallTaskProgress,
   type VoiceCallTaskProgressEvent,

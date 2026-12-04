@@ -156,6 +156,22 @@ export interface NodeRuntimeStartAttemptContext {
   observedScreenState: NodeRuntimeObservedScreenState;
 }
 
+export interface GhostNodePluginRuntimeDiagnostics {
+  workerEntries: string[];
+  startingWorkerEntries: string[];
+  harnessProcessCount: number;
+  harnessSpawnBlocked: boolean;
+  stopped: boolean;
+  liveProcessCount: number;
+}
+
+export interface GhostNodeRuntimeDiagnosticsSnapshot {
+  destroyed: boolean;
+  byGhost: Record<string, GhostNodePluginRuntimeDiagnostics>;
+}
+
+export type ResolvePluginChildExtraEnv = (baseEnv: NodeJS.ProcessEnv) => Record<string, string> | undefined;
+
 export interface GhostNodeRuntimeBrokerDeps {
   getGhost(id: string): InstalledGhost | null;
   /** 宿主要求这个实例暂不启动时返回原因(如换库后缓存没清掉、需要重启应用)。 */
@@ -197,9 +213,15 @@ export interface GhostNodeRuntimeBrokerDeps {
     args: string[],
     inheritEnv?: boolean,
     harnessProxy?: string,
+    resolveExtraEnv?: ResolvePluginChildExtraEnv,
   ) => NodeWorkerProcess;
   /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
   prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
+  /**
+   * Local ACP harness spawns only (skipped for remote/guest workspaces and non-harness workers).
+   * Resolves toolchain thread caps against the prepared child env without overwriting existing keys.
+   */
+  resolveLocalHarnessExtraEnv?: ResolvePluginChildExtraEnv;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
   /** Optional host activity timestamp hook for idle-time update cooldowns. */
   onActivity?(ghostId: string): void;
@@ -1492,6 +1514,71 @@ export class GhostNodeRuntimeBroker {
   }
 
   /**
+   * 只读运行态诊断快照(供同账号主控/跨电脑诊断使用)。
+   * 只返回进程计数、入口相对路径与启动闸状态，绝不含凭证、环境变量或宿主绝对路径。
+   */
+  getDiagnosticsSnapshot(): GhostNodeRuntimeDiagnosticsSnapshot {
+    const byGhost: Record<string, GhostNodePluginRuntimeDiagnostics> = Object.create(null);
+    const ensure = (ghostId: string): GhostNodePluginRuntimeDiagnostics => {
+      let item = byGhost[ghostId];
+      if (!item) {
+        item = {
+          workerEntries: [],
+          startingWorkerEntries: [],
+          harnessProcessCount: 0,
+          harnessSpawnBlocked: false,
+          stopped: false,
+          liveProcessCount: 0,
+        };
+        byGhost[ghostId] = item;
+      }
+      return item;
+    };
+    for (const [key, entry] of this.workers) {
+      const sep = key.indexOf('::');
+      const ghostId = sep >= 0 ? key.slice(0, sep) : GhostNodeRuntimeBroker.instanceId(entry.ghost);
+      const item = ensure(ghostId);
+      if (!item.workerEntries.includes(entry.entryRel)) item.workerEntries.push(entry.entryRel);
+    }
+    for (const key of this.startingWorkers.keys()) {
+      const sep = key.indexOf('::');
+      if (sep <= 0) continue;
+      const ghostId = key.slice(0, sep);
+      const entryRel = key.slice(sep + 2);
+      const item = ensure(ghostId);
+      if (entryRel && !item.startingWorkerEntries.includes(entryRel)) item.startingWorkerEntries.push(entryRel);
+    }
+    for (const [ghostId, set] of this.harnessProcesses) {
+      ensure(ghostId).harnessProcessCount = set.size;
+    }
+    for (const ghostId of this.harnessSpawnBlocked) {
+      ensure(ghostId).harnessSpawnBlocked = true;
+    }
+    for (const ghostId of this.stoppedGhosts) {
+      ensure(ghostId).stopped = true;
+    }
+    for (const [ghostId, set] of this.liveProcesses) {
+      ensure(ghostId).liveProcessCount = set.size;
+    }
+    return { destroyed: this.destroyed, byGhost };
+  }
+
+  /**
+   * Returns OS PIDs of currently live ACP plugin harness processes (dedicated per-task
+   * raw-stdio child processes; never includes shared JSON-RPC plugin workers).
+   */
+  listHarnessProcessPids(): number[] {
+    const pids: number[] = [];
+    for (const entries of this.harnessProcesses.values()) {
+      for (const entry of entries) {
+        const pid = entry.proc.pid;
+        if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) pids.push(pid);
+      }
+    }
+    return pids;
+  }
+
+  /**
    * 以原样 stdio 模式启动插件声明的任务执行引擎入口(Cindy 主进程发起,一个任务一个进程)。
    *
    * 与 childSpawn 走同一条 utilityProcess「原样 stdio」通道(`spawnChildProcess`),但不经
@@ -1512,23 +1599,57 @@ export class GhostNodeRuntimeBroker {
     harnessId: string,
     options?: { remoteWorkspace?: boolean; guestWorkspace?: boolean; accountDir?: string },
   ): Promise<NodeWorkerProcess> {
-    const logRejection = (reason: string): void => {
-      this.deps.log?.warn('ghost harness spawn rejected', { ghostId, harnessId, reason });
+    const readGhostSafely = (): InstalledGhost | null => {
+      try {
+        return this.deps.getGhost(ghostId);
+      } catch {
+        return null;
+      }
     };
-    const reject = (reason: string): never => {
-      logRejection(reason);
-      throw new AgentStartupStoppedError(new Error(reason));
+    const contextDetail = (ghost: InstalledGhost | null, extra?: string): string => {
+      const pluginName = ghost?.manifest.name?.trim();
+      const parts = [
+        pluginName && pluginName !== ghostId ? `plugin=${pluginName}` : null,
+        `ghostId=${ghostId}`,
+        `harness=${harnessId}`,
+        options?.remoteWorkspace ? 'remoteWorkspace=true' : null,
+        extra ?? null,
+      ].filter((part): part is string => Boolean(part));
+      return `(${parts.join(', ')})`;
     };
-    if (this.destroyed) reject('Plugin runtime is shutting down');
+    const logRejection = (reason: string, ghost: InstalledGhost | null): void => {
+      this.deps.log?.warn('ghost harness spawn rejected', {
+        ghostId,
+        harnessId,
+        pluginName: ghost?.manifest.name ?? null,
+        enabled: ghost?.enabled ?? null,
+        approvalState: ghost?.approval?.state ?? null,
+        harnessSpawnBlocked: this.harnessSpawnBlocked.has(ghostId),
+        remoteWorkspace: options?.remoteWorkspace === true,
+        reason,
+      });
+    };
+    const reject = (reason: string, ghost: InstalledGhost | null, extra?: string): never => {
+      const detailed = `${reason} ${contextDetail(ghost, extra)}`;
+      logRejection(detailed, ghost);
+      throw new AgentStartupStoppedError(new Error(detailed));
+    };
+    if (this.destroyed) reject('Plugin runtime is shutting down', null);
     if (this.harnessSpawnBlocked.has(ghostId)) {
-      reject('The plugin is stopping or updating; try again after it is enabled');
+      reject('The plugin is stopping or updating; try again after it is enabled', readGhostSafely());
     }
     const ownerScopeSnapshot = this.captureOwnerScope();
-    if (!this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) reject('Plugin owner boundary changed');
+    if (!this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) {
+      reject('Plugin owner boundary changed', readGhostSafely());
+    }
     const ghost = this.deps.getGhost(ghostId);
     const resolved = ghost ? this.resolveHarness(ghost, harnessId) : null;
     if (!ghost || !resolved) {
-      return reject('This task engine is not enabled, approved and declared by the plugin');
+      return reject(
+        'This task engine is not enabled, approved and declared by the plugin',
+        ghost,
+        `enabled=${ghost?.enabled ?? false}, approval=${ghost?.approval?.state ?? 'missing'}`,
+      );
     }
     const identity = harnessIdentity(ghost);
     const generation = this.stopGeneration.get(ghostId) ?? 0;
@@ -1552,14 +1673,30 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
       ];
-      const pendingProxy = !options?.remoteWorkspace && !options?.guestWorkspace
+      const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
+      const pendingProxy = isLocalWorkspace
         ? this.deps.prepareLocalHarnessProxy?.() : undefined;
       const harnessProxy = pendingProxy ? await pendingProxy : undefined;
       if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
+      let resolveExtraEnv: ResolvePluginChildExtraEnv | undefined;
+      if (isLocalWorkspace && this.deps.resolveLocalHarnessExtraEnv) {
+        resolveExtraEnv = (baseEnv) => {
+          try {
+            return this.deps.resolveLocalHarnessExtraEnv?.(baseEnv);
+          } catch (error) {
+            this.deps.log?.warn('failed to resolve local harness extra env (ignored)', {
+              ghostId,
+              harnessId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return undefined;
+          }
+        };
+      }
       proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-        ghost.manifest.node?.inheritEnv === true, harnessProxy);
+        ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv);
     } catch (error) {
-      return reject(error instanceof Error ? error.message : 'Task engine failed to start');
+      return reject(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
     }
     // fork 已产生真实 OS 进程:先记账再等握手,stop/stopAndWait 在启动空窗内也能收掉它。
     this.trackLiveProcess(ghostId, proc);
@@ -1588,20 +1725,20 @@ export class GhostNodeRuntimeBroker {
           this.clearTimer(startTimer);
           outcome();
         };
-        const startTimer = this.setTimer(() => settle(() => fail(new Error('Task engine start timed out'))), DEFAULT_START_TIMEOUT_MS);
+        const startTimer = this.setTimer(() => settle(() => fail(new Error(`Task engine start timed out ${contextDetail(ghost)}`))), DEFAULT_START_TIMEOUT_MS);
         startTimer.unref?.();
         proc.once('spawn', () => settle(resolve));
         proc.once('error', (error) => settle(() => fail(error)));
-        proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code})`))));
+        proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code}) ${contextDetail(ghost)}`))));
       });
       // Recheck admission after the handshake, before yielding the process.
       if (exited || entry.stopping || !stillApproved()) {
-        throw new Error('The plugin changed while the task engine was starting');
+        throw new Error(`The plugin changed while the task engine was starting ${contextDetail(ghost)}`);
       }
     } catch (error) {
       if (!exited) this.stopHarnessProcess(entry, true);
-      const cause = error instanceof Error ? error : new Error('Task engine failed to start');
-      logRejection(cause.message);
+      const cause = error instanceof Error ? error : new Error(`Task engine failed to start ${contextDetail(ghost)}`);
+      logRejection(cause.message, ghost);
       if (exited) throw new AgentStartupStoppedError(cause);
       throw new AgentStartupCleanupPendingError(cause.message, {
         cause,

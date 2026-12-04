@@ -318,6 +318,7 @@ function createDb(filename = ':memory:'): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
       working_dir TEXT,
       project_dir TEXT,
       workspace_kind TEXT NOT NULL DEFAULT 'project',
@@ -1529,6 +1530,60 @@ describe('Bot canonical Session lifecycle', () => {
       } finally { runtime.dispose(); companionHomes.reset(); }
     });
 
+    // #14697, DB tier: automatic take-over used to lose the missing-default reason inside
+    // the capabilities save. Exercise that save and the canonical history destination together.
+    it('recovers the original companion after its destination default becomes usable', async () => {
+      const botId = 'bot-1';
+      const route = { harness: 'pi', providerId: 'xd', model: 'previous-choice', effort: 'high', fastMode: false };
+      h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+        .run(JSON.stringify({ modelChainOverride: [route] }), botId);
+      const actor = { id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mia', avatar: null, homeDeviceId: 'self' };
+      const room = '10000000-0000-4000-8000-000000000001';
+      const { state } = memoryState();
+      state.update(botId, actor.id, entry => { entry.demoted = true; });
+      const { ensureBotCanonicalSession } = await import('../../../maker-ipc/botCanonicalSessionEnsure');
+      const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async (id, options) => {
+          const result = await ensureBotCanonicalSession(id, options);
+          if (!result.ok) throw new Error(result.errorCode);
+          return result.sessionId;
+        }, rebuildContext: async () => 'rebuilt', listDevices: async () => [] });
+      host.openState = () => state;
+      const { api } = fakeApi((path, method) => {
+        if (path === '/actors') return [actor];
+        if (path === '/preferences' && method === 'GET') return [
+          { key: 'companion.profile.v1', revision: 1, value: { name: 'Mia', description: '', soul: '', user: '', systemPrompt: '' } },
+          { key: 'companion.capabilities.v1', revision: 1, value: { memory: true } },
+        ];
+        if (path === '/conversations') return { id: room };
+        if (path.includes('/messages?')) return [{ id: 'before-move', seq: '1', authorId: 'human', origin: 'chat',
+          createdAt: '2026-10-01T12:00:00Z', content: [{ type: 'text', text: 'Before the move' }] }];
+        return {};
+      });
+      const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+      vi.mocked(control.validateTaskModel).mockResolvedValue(false);
+      const runtime = startCompanionCloud({ api, host, endpoint: 'https://synthetic.invalid', humanActorId: 'human',
+        selfDeviceId: 'self', current: () => true, bots: () => [], actors: () => [actor], initialKick: false });
+      try {
+        runtime.reconcile([]);
+        await vi.waitFor(() => expect(runtime.needsModelSetup(botId)).toBe(true));
+        expect(state.isDemoted(botId)).toBe(true);
+        vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+        expect(await runtime.takeOver(botId)).toEqual({ ok: true });
+        const profile = await invoke('local-db:bots:get', botId);
+        expect(profile.capabilities.modelChainOverride).toBeNull();
+        const history = await host.latestRows(profile.canonicalSessionId, 10);
+        expect(history).toHaveLength(1);
+        expect(history[0]?.clientId).toBe('cloud-history:before-move');
+        expect(JSON.parse(history[0]!.content)).toMatchObject({ text: 'Before the move' });
+        expect(state.isDemoted(botId)).toBe(false);
+      } finally {
+        runtime.dispose();
+        companionHomes.reset();
+        vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+      }
+    });
+
     // #9960: the runtime preflight and the real host/SQLite creation must agree. The old
     // materializer projection had no worker singleton, so relaxing only preflight was insufficient.
     // DB tier; synthetic cloud, isolated SQLite; no Electron app or real account involved.
@@ -1706,6 +1761,28 @@ describe('Bot canonical Session lifecycle', () => {
     const updated = await invoke('local-db:bots:update', { id: 'bot-1', name: 'New name' });
     expect(updated.name).toBe('New name');
     expect(updated.invitation.stage).toBe('avatar');
+  });
+
+  // #6448: the read-back test above checks only the returned profile. This one also checks the saved
+  // profile version in SQLite and the update response, so a save that drops either choice is caught
+  // even if a later read happens to show it. Absent keys mean the defaults (follow off, handoff on).
+  it('persists scheduler follow and input handoff choices to the saved profile version in both directions', async () => {
+    for (const capabilities of [
+      { allowSchedulerFollow: true, inputHandoff: false },
+      { allowSchedulerFollow: false, inputHandoff: true },
+    ]) {
+      const saved = await invoke('local-db:bots:update', { id: 'bot-1', capabilities });
+      const loaded = await invoke('local-db:bots:get', 'bot-1');
+      const version = h.sqlite!.prepare(
+        'SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = ?',
+      ).get('bot-1', saved.currentVersion) as { capabilities_json: string };
+
+      expect(JSON.parse(version.capabilities_json)).toMatchObject(capabilities);
+      for (const profile of [saved.capabilities, loaded.capabilities]) {
+        expect(profile.allowSchedulerFollow === true).toBe(capabilities.allowSchedulerFollow);
+        expect(profile.inputHandoff !== false).toBe(capabilities.inputHandoff);
+      }
+    }
   });
 
   it.each([['ask', 'ask'], ['auto', 'auto'], ['trusted', 'bypassPermissions']])('applies saved %s permissions to the existing chat and live runtime', async (permissions, mode) => {

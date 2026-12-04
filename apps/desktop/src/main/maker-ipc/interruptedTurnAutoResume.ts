@@ -34,6 +34,7 @@ import {
   isOverloadErrorMessage,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 
 /** 判定输入。字段全部可选：不同 agent / 不同失败路径能提供的信号不一样。 */
@@ -61,6 +62,15 @@ export interface InterruptedTurnErrorSignals {
   providerGroupUsageLimit?: ProviderGroupUsageLimit;
   /** Codex app-server 的结构化错误 tag(如 `usageLimitExceeded`)。 */
   codexErrorInfo?: string;
+  /** Session/input provider id (e.g. `acp-plugin:_root__cindy-antigravity-acp:agy`). */
+  providerId?: string | null;
+  /**
+   * True when this session/turn already has recoverable conversation context
+   * (substantive progress observed in this session/turn, or an established native
+   * session opened via resume/load). Distinguishes Antigravity's transient mid-turn /
+   * stale-session 404 from a deterministic first-turn 404 on a brand-new session.
+   */
+  hasRecoverableSessionContext?: boolean;
 }
 
 /** Only bounded host facts enter the hidden continuation. Provider error text stays in history. */
@@ -151,17 +161,19 @@ function isStreamTruncationError(signals: InterruptedTurnErrorSignals): boolean 
  * 4xx／鉴权／额度等拒绝信号，再走临时网络／过载文案兼容。
  */
 /**
- * 这类 reason 表示 turn **已经被上游 / daemon accept** 之后卡死，不是 admission 失败。
+ * 这类 reason 表示 turn **已经被上游 / daemon accept** 之后中断或卡死，不是 admission 失败。
  *
  * 自动续跑只能发 CONTINUE，不能克隆原始用户 prompt：本 turn 可能已经跑过工具、写过
- * 文件，即使 DB 里还没有 assistant 行（心跳 zombie 就是这种形态）。
+ * 文件，即使 DB 里还没有 assistant 行（心跳 zombie 或插件引擎更新重启导致的 `acp-agent-exited`
+ * 都是这种形态）。同时它允许已批准的续跑跨过随后 250ms terminal-error drain 触发的 unexpected close。
  * `empty-response` / 流截断可以发生在零副作用的 admission 阶段，克隆原文仍然安全。
  */
 export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
   return (
     reason === 'turn_no_event_timeout' ||
     reason === 'upstream_response_idle_timeout' ||
-    reason === 'codex_reconnect_stalled'
+    reason === 'codex_reconnect_stalled' ||
+    reason === 'acp-agent-exited'
   );
 }
 
@@ -177,13 +189,26 @@ export function isRemoteAgentRouteLostReason(reason: unknown): boolean {
 }
 
 /**
+ * 自动续跑记录（autoResumePending / autoResumeInfo）里给 Antigravity 上游瞬时 404 用的 reason。
+ *
+ * 引擎发来的信号仍是通用的 `acp-request-failed`，只有接管这次续跑时才由
+ * {@link autoResumeReasonForSignals} 换成它：`session/prompt` 已被 agent 接住，本轮可能已经跑过
+ * 工具，原始用户输入也已在 agent 自己的会话历史里，所以只能发 CONTINUE，不能克隆原文；
+ * ACP 报错后没有成对的 done，250ms terminal-error drain 会 unexpected close 当前 Session，
+ * 已排期的续跑也必须跟着 Session 重建走。
+ */
+export const ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON = 'acp-transient-entity-not-found';
+
+/**
  * Resumes that may only CONTINUE and must follow the Session through its own unexpected close:
- * accepted-turn stalls, plus a lost remote agent (the Session dies with it, and the turn's tools may
- * already have run there). Only a Bot candidate route is ever granted the latter resume.
+ * accepted-turn stalls, the Antigravity upstream transient 404 of an accepted ACP prompt, plus a lost
+ * remote agent (the Session dies with it, and the turn's tools may already have run there). Only a
+ * Bot candidate route is ever granted the latter resume.
  */
 export function isContinuationOnlyAutoResumeReason(reason: unknown): boolean {
   return isAcceptedTurnContinuationOnlyReason(reason) || isRemoteAgentRouteLostReason(reason)
-    || reason === 'session_event_loop_crashed';
+    || reason === 'session_event_loop_crashed'
+    || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
 }
 
 /**
@@ -271,6 +296,65 @@ export function shouldPreservePreSendAutoResumeRebuild(input: {
   );
 }
 
+const ACP_TRANSIENT_ENTITY_NOT_FOUND_RE =
+  /\bNOT_FOUND\s*\(code\s+404\):\s*Requested entity was not found\b/i;
+
+/** Tighter consecutive retry cap for Antigravity transient 404 so persistent 404s stop fast (~9s). */
+export const ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
+/**
+ * Antigravity / Google Cloud AI Companion 上游在长上下文缓存或服务端实体瞬时失效时会返回
+ * `NOT_FOUND (code 404): Requested entity was not found.`，自动重试（或在会话重建后重发）通常即可恢复。
+ * 仅对 `acp-request-failed` 且无状态码或状态码为 404 时精准放行，避免把普通的 404（如 model_not_found / 错配路径）误判为可重试；
+ * 当调用方提供 `providerId` 时同时要求属于 Antigravity 家族，避免非 Antigravity ACP 引擎误命中。
+ */
+export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
+  const status = signals.errorStatus;
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    (status == null || status === 404) &&
+    typeof signals.message === 'string' &&
+    ACP_TRANSIENT_ENTITY_NOT_FOUND_RE.test(signals.message)
+  );
+}
+
+/**
+ * 接管一次中断时记进续跑记录的 reason：原样沿用引擎信号，只把 Antigravity 上游瞬时 404 换成
+ * CONTINUE-only 的 {@link ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON}。
+ */
+export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
+  if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+  return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
+}
+
+/**
+ * Preserve a waiting scheduled auto-resume when the exact failing Session instance
+ * self-closes via runtime terminal-error drain (`Session.armTerminalErrorDrain` ->
+ * `closeFromRuntime()`, 250ms after a terminal error without paired `done`, e.g. ACP).
+ *
+ * Requires BOTH `closeReason === 'unexpected'` AND `closedByRuntime === true` AND an
+ * exact-instance lease matching the live schedule, so user Stop / explicit close /
+ * direct product closes (IM `/new`, archive sync) / unrelated crashes still tear down.
+ */
+export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
+  closeReason: unknown;
+  closedByRuntime: boolean;
+  leasedAttemptToken: number | undefined;
+  guardIsCurrentAttempt: boolean;
+  bookIsCurrentAttempt: boolean;
+  coordinatorAttemptToken: number | null | undefined;
+  hasLiveSchedule: boolean;
+}): boolean {
+  if (input.closeReason !== 'unexpected' || input.closedByRuntime !== true) return false;
+  if (input.leasedAttemptToken === undefined) return false;
+  if (!input.guardIsCurrentAttempt || !input.bookIsCurrentAttempt) return false;
+  if (input.coordinatorAttemptToken !== input.leasedAttemptToken) return false;
+  return input.hasLiveSchedule;
+}
+
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
   // This is a deliberate exception to the broad 503/network allowlist. Check it
   // first so a future stable reason cannot accidentally re-enable auto-resume.
@@ -298,15 +382,27 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   //
   // stall / idle / reconnect-stalled 也放行，但 coordinator 对它们是 **CONTINUE-only**：
   // 见 `isAcceptedTurnContinuationOnlyReason`。
+  //
+  // `malformed-tool-markup` 同理放行（#2518 类 B）：translator 判据严格——本轮没有任何
+  // 结构化 tool_use，正文却命中已观测的裸 invoke + parameter 或 DSML 标记对。
+  // 检测不解析 Markdown；围栏内演示相同损坏形态仍可能误报，见检测器的已知代价。
+  // 泄漏正文已作为 assistant 消息落库，恢复必走「已有进展 → 续跑提示 + checkpoint」
+  // 分支（不会克隆重发原消息），模型基于上下文重发调用即可救回（issue 实测 3/3）。
+  // 止损同上：连续失败上限 / 人工介入周期硬上限 / 退避，预算耗尽后交还用户。
   if (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
     reason === 'empty-response' ||
+    reason === 'malformed-tool-markup' ||
     isAcceptedTurnContinuationOnlyReason(reason)
   ) {
     return true;
   }
-  if (reason.length > 0) return false;
+  // `acp-request-failed` 是 ACP 插件未给出结构化分类（非 auth-required / usage-limit /
+  // overloaded / agent-exited）时的通用兜底 reason（见 packages/maker-core/src/agents/acp/session.ts）。
+  // 与 botCandidateRecovery.ts 对齐：放行它继续走下方的 4xx/鉴权/额度排除与 502/503/504/网络/过载
+  // 白名单判定，避免单来源 ACP 任务撞上瞬时 502 Bad Gateway 等网络抖动时完全不自动续跑。
+  if (reason.length > 0 && reason !== 'acp-request-failed') return false;
   // Prefer provider status/tags to text compatibility. In particular, an auth,
   // quota or invalid-request rejection must not become retryable just because
   // its explanation mentions temporary unavailability or also carries a 5xx.
@@ -319,11 +415,17 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     return false;
   }
   const status = signals.errorStatus;
-  if (status !== undefined && status >= 400 && status < 500) return false;
   if ([
     'authentication_failed', 'authentication_error', 'billing_error', 'rate_limit',
     'invalid_request', 'permission_error', 'insufficient_quota', 'context_length_exceeded',
+    'model_not_found', 'user_model_access_denied',
   ].includes(signals.sdkError ?? '')) return false;
+  if (isAcpTransientEntityNotFoundError(signals)) {
+    // Brand-new sessions with no prior substantive output and no resumed native
+    // session fail fast on first-beat 404 (likely bad model/endpoint config).
+    return signals.hasRecoverableSessionContext !== false;
+  }
+  if (status !== undefined && status >= 400 && status < 500) return false;
   if ([502, 503, 504, 529].includes(status ?? 0)) return true;
   if (isStreamTruncationError(signals)) return true;
   const message = signals.message;
@@ -485,6 +587,8 @@ interface SessionGuardState {
   /** 本次人工介入周期内已确认切换过一次来源；用户发新消息、新自动轮次或重置会话时清零。 */
   sourceSwitched: boolean;
   exhaustedWarned: boolean;
+  /** 本会话已在本进程观察到至少一次实质性 assistant 产出（文本或工具调用）；重置会话时清零。 */
+  hasObservedProgress: boolean;
   /** Provider-group reservations that have not yet become a real resume. */
   externalRecoveryClaims: number;
 }
@@ -623,6 +727,7 @@ export class InterruptedTurnAutoResumeGuard {
         pendingAttemptToken: null,
         sourceSwitched: false,
         exhaustedWarned: false,
+        hasObservedProgress: false,
         externalRecoveryClaims: 0,
       };
       this.sessions.set(sessionId, s);
@@ -640,7 +745,7 @@ export class InterruptedTurnAutoResumeGuard {
    * 热路径友好：O(1)、无 IO、无日志（每条 assistant 消息与每次工具调用都会调）。
    */
   noteProgress(sessionId: string, attemptToken?: number): boolean {
-    const s = this.sessions.get(sessionId);
+    const s = this.sessions.get(sessionId) ?? (attemptToken === undefined ? this.state(sessionId) : undefined);
     if (!s) return false;
     // 显式 token 必须严格属于当前 attempt。真人发送 / clear 会把 current 清成 null；
     // 这之后旧 turn 的迟到 text/tool 仍带旧 token，不能因为“当前没有 owner”就被接纳。
@@ -649,10 +754,16 @@ export class InterruptedTurnAutoResumeGuard {
     } else if (s.currentAttemptToken !== null) {
       return false;
     }
+    s.hasObservedProgress = true;
     if (s.consecutiveAttempts === 0) return true;
     s.consecutiveAttempts = 0;
     s.exhaustedWarned = false;
     return true;
+  }
+
+  /** 本会话是否在本进程已观察到至少一次实质性 assistant 产出（用于区分已进展/已建立会话与全新首拍）。 */
+  hasObservedProgress(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.hasObservedProgress === true;
   }
 
   /** A confirmed source change starts a fresh consecutive retry budget, but keeps the episode total. */
@@ -778,6 +889,7 @@ export class InterruptedTurnAutoResumeGuard {
     s.episodeAttemptTimestamps = [];
     s.sourceSwitched = false;
     s.exhaustedWarned = false;
+    s.hasObservedProgress = false;
     s.externalRecoveryClaims = 0;
     s.lastUserSendAt = this.now();
   }

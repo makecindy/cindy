@@ -15,8 +15,8 @@ const mocks = vi.hoisted(() => ({
   readRemotePluginEngines: vi.fn(),
   listPluginEngineViews: vi.fn((): unknown[] => []),
 }));
-vi.mock('../../../remote-agent/controller/deviceCatalog', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog')>()),
+vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
