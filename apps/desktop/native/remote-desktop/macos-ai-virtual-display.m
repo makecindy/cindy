@@ -332,8 +332,8 @@ int main(int argc, const char *argv[]) {
       BOOL spiAvailable = available();
       NSString *unavail = spiAvailable ? sessionUnavailableReason(YES) : @"SPI_UNAVAILABLE";
       NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:@{
-        @"available": @(spiAvailable),
-        @"sessionReady": @(spiAvailable && unavail == nil),
+        @"available": spiAvailable ? @YES : @NO,
+        @"sessionReady": (spiAvailable && unavail == nil) ? @YES : @NO,
       }];
       if (unavail) payload[@"reason"] = unavail;
       emit(payload);
