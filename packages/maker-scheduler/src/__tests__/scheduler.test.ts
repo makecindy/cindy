@@ -11338,4 +11338,383 @@ describe('resident lifecycle (持续运行)', () => {
     const silencedRun = (await h.scheduler.runNow(s.id)) as { silenced?: boolean } | null;
     expect(silencedRun?.silenced ?? false).toBe(true);
   });
+
+  // ---- review r4 类级守卫：栅栏生命周期收口 / 派发窗口复检 / 回滚补拉 ----
+
+  it('r4 守卫：update 重试轮守卫不匹配抛出后拆除栅栏不泄漏（try/finally 收口）', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    // 第一轮写库前先模拟并发写（另一实例改 name 并抬高 updatedAt）再返回
+    // null（CAS 落空）→ 引擎重读递归；递归轮带旧 expected，与并发写后的行
+    // 不匹配 → 守卫 throw。手写清除点（r3）在该路径没有出口，栅栏永久泄漏
+    // = fail-closed 永不派发；r4 收口到 finally。
+    const realUpdate = h.storage.update.bind(h.storage);
+    let outerSeen = false;
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, updates, expected) => {
+      const patch = updates as { scriptConfig?: { command?: string }; updatedAt?: number };
+      if (
+        !outerSeen &&
+        patch.scriptConfig?.command === 'node watch2.js' &&
+        typeof patch.updatedAt === 'number'
+      ) {
+        outerSeen = true;
+        await realUpdate(id, {
+          name: 'concurrent-rewrite',
+          updatedAt: patch.updatedAt + 1,
+        });
+        return null;
+      }
+      return realUpdate(id, updates, expected);
+    });
+    const staleExpected = { ...(await h.scheduler.get(s.id))! };
+    await expect(
+      h.scheduler.update(
+        s.id,
+        { scriptConfig: { command: 'node watch2.js', capabilities: [] } },
+        staleExpected,
+      ),
+    ).rejects.toThrow('Schedule changed');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    // 泄漏的栅栏会让派发选环永久 choke：必须恢复投递。
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(2);
+    await h.scheduler.stop();
+  });
+
+  it('r4 守卫：pause 写库失败后拆除栅栏不泄漏，恢复后继续投递', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    const realUpdate = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, updates, expected) => {
+      if ((updates as { status?: string }).status === 'paused') return null;
+      return realUpdate(id, updates, expected);
+    });
+    await expect(h.scheduler.pause(s.id)).rejects.toThrow('Schedule not found');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    // 行在库里仍是 active：下个 tick 回表继续投递（不因失败路径 choke）。
+    expect((await h.scheduler.get(s.id))?.status).toBe('active');
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(2);
+    await h.scheduler.stop();
+  });
+
+  it('r4 守卫：过期探针在途期间完成暂停，本轮不派发、已拆行不发起认领', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const expireAt = clock.now() + 130_000;
+    const s = await h.scheduler.create({ ...residentInput, expireAt });
+    await tickOnce(h, clock); // 60s：首拍投递，行仍 active（130s 才过期）
+    expect(h.fireCalls.length).toBe(1);
+    // 钉住过期探针的窗口不变量（review r4 Greptile P1-A / Codex P2-E 报告的
+    // 「探针在途时 pause 完成、旧快照继续派发」）：探针写挂起期间完整跑完
+    // pause（栅栏 + 摘表 + 落库 paused），探针 settle 后 CAS 落空，expireSchedule
+    // 按「在途一律 true」收口 → continue，本轮不派发，已拆行不发起认领。
+    // （探针返回 false 的 !hasExpired 路径是同步的，不存在可插入的窗口，
+    // 因此认领环内无需探针后复检；认领后的真窗口由 insertRun 后的 DB 真值
+    // 复查把守 —— 见下方认领窗口用例。）
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((r) => {
+      releaseProbe = r;
+    });
+    const realUpdate = h.storage.update.bind(h.storage);
+    let probeSeen = false;
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, updates, expected) => {
+      const patch = updates as { status?: string };
+      if (!probeSeen && patch.status === 'expired') {
+        probeSeen = true;
+        await probeGate;
+        return realUpdate(id, updates, expected);
+      }
+      return realUpdate(id, updates, expected);
+    });
+    const realClaim = h.storage.claimDueFire.bind(h.storage);
+    let claimCalls = 0;
+    vi.spyOn(h.storage, 'claimDueFire').mockImplementation(async (...args) => {
+      claimCalls += 1;
+      return realClaim(...args);
+    });
+    clock.setTo(expireAt + 1);
+    const ticking = h.scheduler.tick(); // 不等待：卡在探针挂起点
+    await h.scheduler.pause(s.id); // 探针在途期间完成整个暂停
+    releaseProbe();
+    await ticking;
+    expect(h.fireCalls.length).toBe(1); // 旧快照未派发
+    expect(claimCalls).toBe(0); // 已拆行连认领都不发起（存储层拒非 active 不是本防线的职责）
+    expect((await h.scheduler.get(s.id))?.status).toBe('paused');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r4 守卫：claim 阶段 attempt 打标并纳入拆除等待，超时放行后迟到管线按合并守卫收尾', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    ensureCalls = 0;
+    // claim 只锁触发槽位,不锁行:认领通过后在 insertRun 处挂起。pause 打标并
+    // 纳入等待(等管线 settle 才继续);等待上限(FakeClock 越过)到点后 pause 放
+    // 行完成、栅栏退出,迟到的管线恢复后由合并停机守卫按打标收尾——不登记控制
+    // 器、不拉起执行体、不投递。管线内不读存储。
+    let releaseInsert!: () => void;
+    const insertGate = new Promise<void>((r) => {
+      releaseInsert = r;
+    });
+    const realInsert = h.storage.insertRun.bind(h.storage);
+    let insertSeen = false;
+    vi.spyOn(h.storage, 'insertRun').mockImplementation(async (...args) => {
+      if (!insertSeen) {
+        insertSeen = true;
+        await insertGate;
+      }
+      return realInsert(...args);
+    });
+    clock.advance(60_000);
+    const ticking = h.scheduler.tick(); // 认领通过,卡在 insertRun 挂起点
+    await new Promise((r) => setTimeout(r, 0)); // 让派发链走到挂起点
+    const pausing = h.scheduler.pause(s.id); // 打标 + 纳入等待
+    await new Promise((r) => setTimeout(r, 0)); // 让 pause 进入等待轮询
+    clock.advance(6_000); // 越过 abortInflightAndWait 的 5s 等待上限(假时钟)
+    await pausing; // 上限到点,放弃等待继续落库 paused,栅栏退出
+    expect((await h.scheduler.get(s.id))?.status).toBe('paused');
+    releaseInsert(); // 迟到的管线恢复,栅栏已退,由合并守卫按打标收尾
+    await ticking;
+    expect(h.fireCalls.length).toBe(1); // 已拆任务不投递
+    expect(ensureCalls).toBe(0); // 不拉起执行体
+    const runs = await h.storage.listRuns(s.id);
+    expect(runs[0]).toEqual(
+      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule teardown in progress' }),
+    );
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r4 守卫：拆除进行中（栅栏在场）手工 runNow 落 aborted run，不投递', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releasePause!: () => void;
+    const pauseGate = new Promise<void>((r) => {
+      releasePause = r;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        await pauseGate; // 挂住 pause 的放掉钩子，制造栅栏在场窗口
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    ensureCalls = 0; // create 的拉起不计入拆除窗口
+    // runNow 未与 pause/delete 串行化（serializeScheduleMutation 只盖 CRUD）。
+    // 手工强投对已完成拆除的行放行（r3 恢复路径语义），只拦「拆除进行中」：
+    // 栅栏在场（放掉已开跑、写库未落）时 insertRun 之后不得再给该任务投递。
+    const pausing = h.scheduler.pause(s.id); // 卡在放掉钩子，栅栏在场
+    await new Promise((r) => setTimeout(r, 0));
+    const run = await h.scheduler.runNow(s.id);
+    expect(run.runId).toBeTruthy(); // fail-closed 不抛错，拿 runId 收场
+    expect(h.fireCalls.length).toBe(0); // 拆除进行中不投递
+    expect(ensureCalls).toBe(0); // 复查在 ensure 之前，不拉起执行体
+    const runs = await h.storage.listRuns(s.id);
+    expect(runs[0]).toEqual(
+      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule torn down before dispatch' }),
+    );
+    releasePause();
+    await pausing;
+    expect((await h.scheduler.get(s.id))?.status).toBe('paused');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+  it('r4 守卫：栅栏在场时迟到管线以栅栏子句收尾，收尾释放拆除等待', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseInsert!: () => void;
+    const insertGate = new Promise<void>((r) => {
+      releaseInsert = r;
+    });
+        const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    ensureCalls = 0; // create 的拉起不计入拆除窗口
+    const origInsert = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementation(async (...args) => {
+      await insertGate; // 管线停在 insertRun：attempt 只在 inflightAttempts
+      return origInsert(...args);
+    });
+    clock.advance(60_000);
+    const ticking = h.scheduler.tick(); // 认领通过,停在 insertRun
+    await new Promise((r) => setTimeout(r, 20)); // 让派发链走到挂起点
+    const pausing = h.scheduler.pause(s.id); // 打标 + 纳入等待,栅栏在场
+    await new Promise((r) => setTimeout(r, 30)); // 让 pause 打标并进入等待轮询
+    releaseInsert(); // 栅栏仍在场(等待计数未归零):迟到管线被 2427 栅栏子句拦下
+    await pausing; // 收尾 attempt 让计数归零,pause 正常落库,无需等 5s 上限
+    await ticking;
+    expect(h.fireCalls.length).toBe(0); // 管线被栅栏拦下,从未到达投递
+    expect(ensureCalls).toBe(0); // 不拉起执行体
+    const runs = await h.storage.listRuns(s.id);
+    expect(runs[0]).toEqual(
+      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule torn down before dispatch' }),
+    );
+    expect((await h.scheduler.get(s.id))?.status).toBe('paused');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+  it('r4 守卫：终结等待窗口内时钟回拨后 resume 落地，结算复检行身份保住执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    let runGate: (() => void) | undefined;
+    const runGatePromise = new Promise<void>((r) => {
+      runGate = r;
+    });
+    let releaseGate: (() => void) | undefined;
+    const releaseGatePromise = new Promise<void>((r) => {
+      releaseGate = r;
+    });
+    let runsStarted = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+        await releaseGatePromise;
+      },
+      runnerImpl: async () => {
+        runsStarted += 1;
+        if (runsStarted >= 2) await runGatePromise; // 只挂第二笔（runNow）的 run
+        return { sessionId: 'sess-r' };
+      },
+    });
+    await h.scheduler.start();
+    const expireAt = clock.now() + 90_000;
+    const s = await h.scheduler.create({ ...residentInput, expireAt });
+    await tickOnce(h, clock); // 60s：首拍结算
+    // 挂一笔不结算的 runNow in-flight：终结收口的 abort 等待真正悬挂，
+    // resume 才能落在「等待上限内」的窗口里。
+    const runNowPromise = h.scheduler.runNow(s.id);
+    await new Promise((r) => setTimeout(r, 0)); // run 进入 in-flight
+    clock.setTo(expireAt + 1);
+    const ticking = h.scheduler.tick(); // 过期探针在 in-flight 守卫之前 → 收口启动
+    await new Promise((r) => setTimeout(r, 0)); // 收口进入 abort 等待
+    // 常规 CRUD 无法复活过期行（resume/update 都保持 status=expired）；真实可
+    // 达的复活路径是时钟回拨（NTP 纠偏）后 resume：hasExpired 变假 → active
+    // 回表 + 重新拉起。结算时行已回表 → 复检跳过放掉，执行体保住。
+    clock.setTo(expireAt - 30_000);
+    await h.scheduler.resume(s.id); // 窗口内复活：回表 + 重新拉起
+    runGate?.(); // in-flight run 结算 → abort 等待解除
+    await ticking;
+    await runNowPromise;
+    // abortInflightAndWait 的结算轮询周期 50ms：等一个完整轮次，结算回调才能
+    // 在断言前落地（否则复检移除的变异不可见）。
+    await new Promise((r) => setTimeout(r, 120));
+    expect(releaseCalls).toBe(0);
+    expect(ensureCalls).toBe(4); // create + 首拍 fire + runNow + resume 各一次
+    expect((await h.scheduler.get(s.id))?.status).toBe('active');
+    releaseGate?.();
+    await h.scheduler.stop();
+  });
+
+  it('r4 守卫：编辑写库失败回滚后按旧配置补拉执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    const realUpdate = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, updates, expected) => {
+      if ((updates as { scriptConfig?: { command?: string } }).scriptConfig?.command === 'node watch2.js') {
+        throw new Error('db down');
+      }
+      return realUpdate(id, updates, expected);
+    });
+    await expect(
+      h.scheduler.update(s.id, { scriptConfig: { command: 'node watch2.js', capabilities: [] } }),
+    ).rejects.toThrow('db down');
+    // 回滚「这次编辑」不回滚「已放掉」：放掉过一次就要按旧配置补拉。
+    await new Promise((r) => setTimeout(r, 0));
+    expect(releaseCalls).toBe(1);
+    expect(ensureCalls).toBe(1);
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    // 回滚后任务活着：恢复投递。
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(2);
+    await h.scheduler.stop();
+  });
 });
