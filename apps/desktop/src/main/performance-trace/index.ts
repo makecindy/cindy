@@ -6,7 +6,9 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import {
   PERFORMANCE_TRACE_CHANNEL,
   PERFORMANCE_TRACE_EVENTS_CHANNEL,
+  PERFORMANCE_TRACE_DELIVERY_CHANNEL,
 } from '../../shared/performanceTrace';
+import { PERFORMANCE_REPLY_RECEIPT_CHANNEL, parsePerformanceReplyReceipt } from '../../shared/performanceReplyReceipt';
 import {
   activeOwnerScopeKey,
   onAppSessionInvalidated,
@@ -23,9 +25,13 @@ import { uploadPerformanceTraceReport } from '../log-upload';
 import { generateUploadCode } from '../log-upload/uploadCode';
 import { PerformanceTraceController, type TraceCapture } from './controller';
 import { beginNativeTrace } from './capture';
-import { createTraceCommandHandler, createTraceStatePublisher } from './ipc';
+import { createTraceCommandHandler, createTraceStatePublisher, createTraceDeliveryProbe } from './ipc';
+import { observeTaskReplyReceipt, setTaskDeliveryObserver } from './task-chain';
 import { readTraceArtifacts } from './artifacts';
 import { cleanupTraceReports, startTraceRetention } from './retention';
+
+import { openTraceLineage } from './lineage-store';
+import { TraceLineage } from './lineage';
 
 let registered = false;
 
@@ -40,6 +46,41 @@ export function initPerformanceTraceService(getMainWindow: () => BrowserWindow |
     return result;
   };
   let source: WebContents | null = null;
+  let b3Owner: { id:string; sender:WebContents; changed:boolean; clean:()=>void } | undefined;
+  const b3Stamp = async (dir: string, reportId: string, phase: 'before'|'after') => {
+    const isolatedDev = !app.isPackaged && process.env.XDT_ISOLATED === '1' && process.env.XDT_UI_MOCK === '1'
+      && /^s2mock_[a-f0-9]{14}$/.test(process.env.XDT_ISOLATED_NAME ?? '');
+    const isolatedCandidate = app.isPackaged && process.env.XDT_B3_CANDIDATE === '1'
+      && /^suite-[a-f0-9-]{36}$/.test(app.commandLine.getSwitchValue('cindy-benchmark-marker'))
+      && !!app.commandLine.getSwitchValue('user-data-dir');
+    if (process.env.XDT_B3_MAIN_CLOCK !== '1' || !(isolatedDev || isolatedCandidate)) return;
+    const win = getMainWindow();
+    if (!win || !source || source.isDestroyed() || source !== win.webContents) return;
+    if (phase==='before') {
+      b3Owner?.clean();
+      const wc=source;
+      const owner={id:reportId,sender:wc,changed:false,clean:()=>{
+        wc.removeListener('did-navigate',changed);wc.removeListener('render-process-gone',changed);
+      }};
+      const changed=()=>{owner.changed=true};
+      wc.on('did-navigate',changed);wc.on('render-process-gone',changed);b3Owner=owner;
+    }
+    const sameGeneration=b3Owner?.id===reportId && b3Owner.sender===source && !b3Owner.changed;
+    const stamp = {schema:'b3-main-handle-v1', phase, reportId, sameGeneration, pid:process.pid,
+      origin:performance.timeOrigin, epoch:performance.timeOrigin+performance.now(),
+      rendererPid:source.getOSProcessId(), webContentsId:source.id, windowId:win.id, hidden:!win.isVisible()};
+    await writeFile(path.join(dir,'b3-'+phase+'.json'),JSON.stringify(stamp),{mode:0o600,flag:'wx'});
+    if(phase==='after'){b3Owner?.clean();b3Owner=undefined;}
+  };
+  const delivery = createTraceDeliveryProbe({
+    sourceId: () => source && !source.isDestroyed() ? source.id : undefined,
+    send: token => source?.send(PERFORMANCE_TRACE_DELIVERY_CHANNEL, token),
+  });
+  setTaskDeliveryObserver(delivery.request);
+  ipcMain.on(PERFORMANCE_TRACE_DELIVERY_CHANNEL, (event, token: unknown) => {
+    if (event.sender !== source || !isTrustedAppRendererEvent(event)) return;
+    delivery.acknowledge(event.sender.id, token);
+  });
   const controller = new PerformanceTraceController({
     now: Date.now,
     owner: activeOwnerScopeKey,
@@ -56,9 +97,15 @@ export function initPerformanceTraceService(getMainWindow: () => BrowserWindow |
     save: async (report) => {
       const dir = directory(report.reportId);
       await mkdir(dir, { recursive: true });
+      if (report.mode === 'task-chain') await b3Stamp(dir,report.reportId,'after');
       const temporary = path.join(dir, 'report.json.tmp');
       await writeFile(temporary, JSON.stringify(report), { mode: 0o600 });
       await rename(temporary, path.join(dir, 'report.json'));
+      if (report.otel) {
+        const otlpTemporary = path.join(dir, 'otel-traces.json.tmp');
+        await writeFile(otlpTemporary, JSON.stringify({ resourceSpans: report.otel.resourceSpans }), { mode: 0o600 });
+        await rename(otlpTemporary, path.join(dir, 'otel-traces.json'));
+      }
     },
     upload: (report, note) =>
       uploadPerformanceTraceReport(report, note, () =>
@@ -67,7 +114,7 @@ export function initPerformanceTraceService(getMainWindow: () => BrowserWindow |
     reveal: async (id) => {
       shell.showItemInFolder(path.join(directory(id), 'report.json'));
     },
-    begin: async (id, startedAt, isCurrent): Promise<TraceCapture> => {
+    begin: async (id, startedAt, isCurrent, mode): Promise<TraceCapture> => {
       const sender = source!;
       const root = ownerScopedUserDataPath('diagnostics', 'performance-traces');
       const dir = path.join(root, id);
@@ -77,7 +124,25 @@ export function initPerformanceTraceService(getMainWindow: () => BrowserWindow |
       await cleanup();
       if (!isCurrent() || sender.isDestroyed())
         throwIpcError('PRECONDITION_FAILED', 'Recording session changed before capture started');
-      return beginNativeTrace({
+      const lineage = await openTraceLineage(root, isCurrent).catch(() => new TraceLineage());
+      const withLineage = (capture: TraceCapture): TraceCapture => ({
+        ...capture, lineage,
+        stop: async options => {
+          const result = await capture.stop(options);
+          await lineage.flush();
+          return result;
+        },
+      });
+      if (mode === 'task-chain') {
+        await b3Stamp(dir,id,'before');
+        const onDestroyed = () => { void controller.close(); };
+        sender.once('destroyed', onDestroyed);
+        return withLineage({ stop: async () => {
+          sender.removeListener('destroyed', onDestroyed);
+          return { profiles: [], partial: false };
+        } });
+      }
+      return withLineage(await beginNativeTrace({
         dir,
         source: sender,
         startedAt,
@@ -85,7 +150,7 @@ export function initPerformanceTraceService(getMainWindow: () => BrowserWindow |
         onSample: (sample) => controller.sample(sample),
         onEvent: (events) => controller.events(events),
         onStop: () => controller.close(),
-      });
+      }));
     },
   });
   const cleanup = () => {
@@ -124,6 +189,12 @@ export function initPerformanceTraceService(getMainWindow: () => BrowserWindow |
     )
       return;
     controller.events(values);
+  });
+  ipcMain.on(PERFORMANCE_REPLY_RECEIPT_CHANNEL, (event, raw: unknown) => {
+    if (event.sender !== source || event.sender !== getMainWindow()?.webContents
+      || !isTrustedAppRendererEvent(event) || controller.snapshot().phase !== 'recording') return;
+    const receipt = parsePerformanceReplyReceipt(raw, controller.snapshot().reportId ?? null);
+    if (receipt) observeTaskReplyReceipt(receipt);
   });
   onQuit(
     'performance-trace',

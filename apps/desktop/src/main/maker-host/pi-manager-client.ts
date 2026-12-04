@@ -19,6 +19,7 @@ import { Duplex } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
+import { observePiManagerRequest } from '../performance-trace/otel.js';
 
 import { shellQuote, redactCredentialText } from './pi-remote-transport.js';
 
@@ -313,7 +314,7 @@ export async function withPiManagerRpc<R>(
   // 轮 40-w4-t10 MEDIUM:传 logger —— RpcClient 的 corrupt NDJSON / stream error
   // 日志依赖它, 缺失时远端 bridge 输出损坏/ECONNRESET 的根因线索丢失。
   // (Logger 接口含 warn/debug, 与 RpcClient 的 Pick<Console,'warn'|'debug'> 兼容。)
-  const client = new RpcClient(duplex, { clientId: 'desktop', logger });
+  const client = new RpcClient(duplex, { clientId: 'desktop', logger, observeRequest: observePiManagerRequest });
   try {
     await client.hello();
     return await fn(client);

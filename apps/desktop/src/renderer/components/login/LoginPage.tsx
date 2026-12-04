@@ -176,6 +176,10 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   const accountCount = loginState?.step === 'account-selection' ? loginState.accounts.length : 0;
 
   useEffect(() => {
+    if (intent === 'sign-in') window.electronAPI.reportStartupReadiness?.('login-page-committed');
+  }, [intent]);
+
+  useEffect(() => {
     if (accountCount <= 3 || !accountListRef.current) return;
     flashScrollbar(accountListRef.current);
   }, [accountCount]);

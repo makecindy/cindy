@@ -6,10 +6,15 @@ import { resolveLocalVitestMaxWorkers } from '../../scripts/shared/vitest-local-
 import { parseVitestCliExclude } from './src/test/vitest/cliExclude';
 import FileTimingReporter, { FILE_TIMINGS_ENV } from './src/test/vitest/fileTimingReporter';
 import { createTimingSequencer } from './src/test/vitest/timingSequencer';
+import { discoverPerformanceNodeTests } from '../../scripts/performance-tests.mjs';
 
 const clientBuildEnv = desktopClientBuildEnv({ allowEnvOverride: false });
 const cliTestExclude = parseVitestCliExclude(process.argv.slice(2));
 const localMaxWorkers = resolveLocalVitestMaxWorkers();
+// node:test suites have their own required CI entry; retain Vitest tool tests.
+const performanceNodeTests = discoverPerformanceNodeTests(path.resolve(__dirname, '../..'))
+  .filter(file => file.startsWith('apps/desktop/'))
+  .map(file => file.slice('apps/desktop/'.length));
 // CI 设置 XDT_VITEST_FILE_TIMINGS 时额外写出每个测试文件的耗时，供之后按耗时分片。
 // 一旦显式配置 reporters,Vitest 不再自动追加 github-actions,所以这里照原样补回；
 // 同时并入 VitestFlakyReporter（仅在有用例重试后通过时输出 [flaky-retried] 行，无重试时零输出），
@@ -139,7 +144,7 @@ export default defineConfig({
         test: {
           name: 'standard',
           include: desktopTestInclude,
-          exclude: [...gitIntegrationTestInclude, ...gitSmokeTestInclude, ...cliTestExclude],
+          exclude: [...gitIntegrationTestInclude, ...gitSmokeTestInclude, ...cliTestExclude, ...performanceNodeTests],
         },
       },
       {

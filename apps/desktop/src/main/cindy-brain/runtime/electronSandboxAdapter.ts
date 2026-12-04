@@ -21,6 +21,7 @@ import { getActiveAppSession, type ActiveAppSession } from '../../appSessionStat
 import { ownerScopedGhostPartition, ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { GHOST_BOOT_PATH, GHOST_MAIL_SDK_PATH, ghostBootHtml, ghostFileMime, mediaTypeForLibraryPath, resolveGhostFilePath } from './ghostFiles.js';
+import { traceDiagnosticOperation } from '../../performance-trace/otel.js';
 import { createGhostPageHandler, GHOST_HTML_CSP } from './ghostPageHandler.js';
 export { GHOST_HTML_CSP } from './ghostPageHandler.js';
 import { handleGhostKvRequest, readBoundedBodyText } from './ghostKvEndpoint.js';
@@ -550,6 +551,7 @@ function registerGhostProtocol(
     callback({ cancel: !allowed });
   });
   const handleRequest = createGhostPageHandler({
+    measureEntryRead: read => traceDiagnosticOperation('plugin.runtime.entry_read', read),
     ghost, isCurrent: isRegistrationCurrent, log,
     get ghostKvStore() { return ghostKvStore; },
     get ghostWakeHandler() { return ghostWakeHandler; },

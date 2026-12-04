@@ -177,9 +177,19 @@ export type ForwardLifecycleFailure =
  * targets, headers, bodies, response bytes, and Error objects stay inside the forwarding layer.
  */
 export interface ForwardLifecycleObserver {
+  /** Numeric transport observations for each real HTTP attempt, including transparent retries. */
+  onAttempt?(requestBodyBytes: number, declaredStream: boolean): ForwardAttemptObserver | undefined;
   onStart?(): void;
   onComplete?(status: number): void;
   onFailure?(failure: ForwardLifecycleFailure, status?: number): void;
+}
+
+export interface ForwardAttemptObserver {
+  /** Original request body handed to transport; not proof of upstream acceptance. */
+  onSent?(): void;
+  onHeaders?(status: number, sse: boolean): void;
+  onBodyChunk?(bytes: number): void;
+  onEnd?(outcome: 'end' | 'error' | 'cancelled'): void;
 }
 
 export interface ResponseObserverCtx {

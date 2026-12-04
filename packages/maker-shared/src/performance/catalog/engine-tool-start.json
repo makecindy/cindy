@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-tool-start",
+  "names": [
+    "tool.start"
+  ],
+  "capability": "D12",
+  "module": "engine.pi",
+  "description": "tool.start: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "callId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "executionMode": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "native-tool"
+      ]
+    },
+    "inputVersion": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    },
+    "signature": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/pi/event-observation.ts",
+      "symbol": "observePiEvent",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/agents/pi/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

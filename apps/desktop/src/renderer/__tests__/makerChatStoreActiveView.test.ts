@@ -49,6 +49,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore } from '@/lib/makerChatStore';
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
+import * as collection from '@/lib/continuousCollection';
 import {
   markSessionAutomaticHistoryLoadCompleted,
   restoreSessionAutomaticHistoryLoadAttempts,
@@ -1532,6 +1533,25 @@ describe('makerChatStore active view tracking', () => {
 
   // 离开时长本身不再清空窗口:用户常在几分钟后切回,任务往往已跑完。只有缓存总量
   // 超出预算时才按离开先后整窗淘汰。
+  // D01 ownership/release contract, unit tier: previously no evidence distinguished
+  // warm retention from actual eviction. One idle row + zero budget is sufficient.
+  it('reports warm ownership and real removed references without message contents', () => {
+    const enabled = vi.spyOn(collection, 'continuousCollectionEnabled').mockReturnValue(true);
+    const record = vi.spyOn(collection, 'recordContinuousCollection').mockImplementation(() => {});
+    try {
+      const sessionId = sid('private-memory-row');
+      const leave = enter(sessionId); addMessage(sessionId); leave();
+      vi.advanceTimersByTime(30_000);
+      expect(record).toHaveBeenCalledWith('renderer.message-cache', expect.objectContaining({cachedMessages:1,evictableSessions:1,activeViewSessions:0}));
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({messages:0,characters:0});
+      vi.advanceTimersByTime(30_000);
+      expect(record).toHaveBeenCalledWith('renderer.message-cache-release',expect.objectContaining({removedRows:1,remainingRows:0,remainingCharacters:0}));
+      expect(JSON.stringify(record.mock.calls)).not.toContain(sessionId);
+      record.mockClear(); enabled.mockReturnValue(false);
+      makerChatStore.purgeSession(sessionId); vi.advanceTimersByTime(30_000);
+      expect(record).not.toHaveBeenCalled();
+    } finally { makerChatStore.__activeViewTest.setSoftEvictionBudget(null); record.mockRestore(); enabled.mockRestore(); }
+  });
   it('keeps a left session warm past five minutes until the total budget is exceeded', () => {
     const sessionId = sid('soft-evict');
     const dispose = enter(sessionId);

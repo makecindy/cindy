@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-agent.process.attach",
+  "names": [
+    "agent.process.attach"
+  ],
+  "capability": "D02",
+  "module": "desktop.lifecycle",
+  "description": "Desktop agent.process.attach collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "configuredTtlMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "kind": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "claude",
+        "codex",
+        "pi"
+      ]
+    },
+    "osStartTime": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "ownerReference": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "HMAC of internal owner identifier or null; no raw session ID"
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "retentionReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "not-configured"
+      ]
+    },
+    "role": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "control-plane-service",
+        "task-host"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/process-monitor/codex-process-registry.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

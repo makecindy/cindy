@@ -1,0 +1,190 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-window.memory",
+  "names": [
+    "window.memory"
+  ],
+  "capability": "D01",
+  "module": "desktop.renderer",
+  "description": "Host-owned continuous window memory and lifecycle inventory. PID and creationTime are host identities. Working set/private commit are process totals shared by windows, not additive window allocation. No title, URL, task identifiers or content. Renderer observers and optional fixed-command heap probes have separate coverage.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "workingSet": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "privateCommit": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    }
+  },
+  "attributes": {
+    "webContentsId": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "processCreatedAt": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "generation": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "visible": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "minimized": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "heapProbeEnabled": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "role": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "main",
+        "secondary-spare",
+        "secondary",
+        "quota-tray",
+        "resource-usage",
+        "sidebar-tab",
+        "sidebar",
+        "cloud-login",
+        "recording-preview",
+        "remote-desktop",
+        "screenshot",
+        "screenshot-editor",
+        "screenshot-pin",
+        "voice-overlay",
+        "other-owned"
+      ]
+    },
+    "phase": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "observed",
+        "sample",
+        "shown",
+        "hidden",
+        "minimized",
+        "restored",
+        "navigation",
+        "loaded",
+        "renderer-gone",
+        "window-closed",
+        "no-longer-owned",
+        "collector-stopped"
+      ]
+    },
+    "identityStatus": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "collected",
+        "unavailable"
+      ]
+    },
+    "memoryScope": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "process-shared-by-windows"
+      ]
+    },
+    "browserWindowId": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-window-memory.ts",
+      "symbol": "startWindowMemoryCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collectionWindowMemory.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

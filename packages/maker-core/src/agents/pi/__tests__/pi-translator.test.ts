@@ -24,6 +24,7 @@ import type { AgentEvent } from '../../../types/events.js';
 import type { AsyncQueue } from '../../shared/async-queue.js';
 import type { Logger } from '../../../interfaces/logger.js';
 import type { PiRpcEvent } from '../rpc-client.js';
+import type { LocalProviderDiagnostic } from '../../shared/response-observation.js';
 import { makeGhostManual64KiBFixture } from '../../shared/ghost-manual-fixture.js';
 
 const noopLogger: Logger = {
@@ -46,6 +47,38 @@ function makeQueue(): { queue: AsyncQueue<AgentEvent>; events: AgentEvent[] } {
 const ev = (e: Record<string, unknown>): PiRpcEvent => e as unknown as PiRpcEvent;
 
 describe('pi translator', () => {
+  // Unit: a real assistant message reaches the local diagnostic sink and must
+  // not add renderer status events (SDK instrumentation isolation). The
+  // product-stream tests alone cannot detect this new diagnostics path.
+  it('keeps observed assistant response phases out of the product event queue', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const diagnostics: LocalProviderDiagnostic[] = [];
+    const rejected = markPiHostTurnStartPending(ctx, () => { throw Error('rolled-back observer was used'); });
+    rollbackPiHostTurnStart(ctx, rejected);
+    markPiHostTurnStartPending(ctx, diagnostic => {
+      diagnostics.push(diagnostic);
+      if (diagnostics.length === 1) throw Error('local trace sink failed');
+    });
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: {
+        type: 'text_delta', contentIndex: 0, delta: 'Hello',
+      } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
+        content: [{ type: 'text', text: 'Hello' }] } }), queue, ctx);
+      expect(diagnostics).toEqual(['start', 'first-content', 'end'].map(phase => ({
+        responseObservation: expect.objectContaining({ phase, sequence: 1 }),
+      })));
+      expect(events.some(event => event.type === 'text')).toBe(true);
+      expect(events.every(event => typeof event.data !== 'object' || !event.data
+        || !('responseObservation' in event.data))).toBe(true);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   // Unit: the actual projected terminal is the one Desktop observes. Attaching
   // proof to the earlier, unprojected event lost recovery even on a valid reply.
   it.each([true, false])('only exposes proof on the usable projected terminal (aborted: %s)', aborted => {

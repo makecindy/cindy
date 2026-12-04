@@ -22,6 +22,7 @@ import {
 } from '../../shared/menubarQuota.js';
 import { createLogger } from '../logger.js';
 import { CURRENT_APP_ID } from '../../shared/brandRegion.js';
+import { collectionEnabled, metric, observeCollection, observeCollectionLazy } from '../performance-trace/collection-context';
 
 const log = createLogger('menubar:native');
 
@@ -44,12 +45,16 @@ const HELPER_RESTART_HEALTHY_RESET_MS = 30_000;
 const DEV_BUILD_TIMEOUT_MS = 180_000;
 
 type NativeProcess = ChildProcessByStdio<Writable, Readable, Readable>;
+let nextHelperGeneration = 0;
 
 export interface MacMenubarNativeHostOptions {
   onMessage: (message: MenubarHelperMessage) => void;
 }
 
 export class MacMenubarNativeHost {
+  private publicationCount = 0;
+  private helperGeneration = 0;
+  private nativeSample: { updates: number; setters: number; monotonicMs: number } | null = null;
   private child: NativeProcess | null = null;
   private starting: Promise<boolean> | null = null;
   private ready = false;
@@ -76,8 +81,11 @@ export class MacMenubarNativeHost {
     return this.ready && this.child !== null;
   }
 
+  get hasNativeSample(): boolean { return this.running && this.nativeSample !== null; }
+
   /** Sends the latest view; the helper starts on first publish. */
   publish(view: MenubarView): boolean {
+    observeCollectionLazy('menubar.publish', 'D04', () => ({ measurements: [metric('publications', ++this.publicationCount, 'count')], attributes: { ready: this.ready } }));
     if (this.permanentlyFailed) return false;
     this.pendingView = view;
     if (this.ready && this.child) {
@@ -130,6 +138,7 @@ export class MacMenubarNativeHost {
     this.stdoutBuffer = '';
     const child = this.child;
     this.child = null;
+    this.nativeSample = null;
     this.ready = false;
     this.starting = null;
     if (!child || child.killed) return;
@@ -144,7 +153,9 @@ export class MacMenubarNativeHost {
   private write(payload: Record<string, unknown>): void {
     if (!this.child) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      this.child.stdin.write(`${JSON.stringify({ ...payload, performanceEnabled: collectionEnabled('D04', 'desktop.menubar') })}\n`);
+      observeCollection('menubar.write', 'D04', [metric('writes', 1, 'count')], { pid: this.child.pid ?? null,
+        type: payload.type === 'update' ? 'update' : payload.type === 'open' ? 'open' : 'other' });
     } catch (error) {
       log.warn('failed to write to menu bar helper', { type: payload.type, error: errorMessage(error) });
     }
@@ -179,7 +190,7 @@ export class MacMenubarNativeHost {
       let settled = false;
       const child = spawn(binary, [], {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, CINDY_MENUBAR_ASSET_DIR: path.dirname(binary) },
+        env: { ...process.env, CINDY_MENUBAR_ASSET_DIR: path.dirname(binary), CINDY_MENUBAR_PERFORMANCE: collectionEnabled('D04', 'desktop.menubar') ? '1' : '0' },
       });
       if (this.lifecycleToken !== lifecycleToken || this.permanentlyFailed) {
         if (!child.killed) child.kill();
@@ -187,6 +198,8 @@ export class MacMenubarNativeHost {
         return;
       }
       this.child = child;
+      this.helperGeneration = ++nextHelperGeneration;
+      this.nativeSample = null;
       this.ready = false;
       this.stdoutBuffer = '';
 
@@ -262,6 +275,21 @@ export class MacMenubarNativeHost {
       payload = JSON.parse(line);
     } catch {
       log.debug('menu bar helper emitted non-json line', { line });
+      return;
+    }
+    if (payload && typeof payload === 'object' && (payload as { type?: unknown }).type === 'performance') {
+      if (!collectionEnabled('D04', 'desktop.menubar')) return;
+      const counters = payload as { updates?: number; setters?: number; monotonicMs?: number };
+      const { updates, setters, monotonicMs } = counters;
+      if (typeof updates !== 'number' || !Number.isSafeInteger(updates) || updates < 1
+        || typeof setters !== 'number' || !Number.isSafeInteger(setters) || setters < 0
+        || typeof monotonicMs !== 'number' || !Number.isFinite(monotonicMs) || monotonicMs < 0) return;
+      const previous = this.nativeSample;
+      if (previous && (updates <= previous.updates || setters < previous.setters || monotonicMs < previous.monotonicMs)) return;
+      this.nativeSample = { updates, setters, monotonicMs };
+      observeCollection('menubar.native-setters', 'D04', [metric('updates', updates, 'count'), metric('setters', setters, 'count')],
+        { pid: child.pid ?? null, nativeMonotonicMs: monotonicMs, helperGeneration: this.helperGeneration,
+          boundary: 'native-appkit-property-setters-not-repaint', physicalRepaint: false });
       return;
     }
     const message = parseHelperMessage(payload);

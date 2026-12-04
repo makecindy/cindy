@@ -699,6 +699,7 @@ export function SidebarTopNav({
           <button
             type="button"
             onClick={handleNew}
+            data-task-action="new-task"
             onContextMenu={newTaskMenu.onContextMenu}
             onKeyDown={newTaskMenu.onKeyDown}
             aria-haspopup="menu"

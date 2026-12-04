@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-turn-prepare",
+  "names": [
+    "turn.prepare"
+  ],
+  "capability": "D12",
+  "module": "engine.session",
+  "description": "turn.prepare: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "engine": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "claude-code",
+        "codex",
+        "pi"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "cancelled",
+        "completed",
+        "end",
+        "error",
+        "failed",
+        "failure",
+        "fetch-threw",
+        "start",
+        "started",
+        "success",
+        "transport-error",
+        "unknown"
+      ]
+    },
+    "sessionInstanceId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "stage": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "claude_input_conversion",
+        "codex_input_conversion",
+        "host_before_provider",
+        "input_acceptance",
+        "pi_input_conversion",
+        "review_intent",
+        "vision_bridge"
+      ]
+    },
+    "turnGeneration": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "ownerSessionId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "packages/maker-core/src/session.ts",
+      "symbol": "dispatchSend",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts",
+    "packages/maker-shared/src/__tests__/performanceSdk.test.ts",
+    "packages/maker-core/src/session.origin.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

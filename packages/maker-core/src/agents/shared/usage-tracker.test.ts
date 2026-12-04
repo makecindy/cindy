@@ -84,7 +84,7 @@ describe('UsageTracker.getTurnUsage', () => {
     expect(tracker.getTurnUsageSegments()[0]?.inputTokens).toBe(40_000);
   });
 
-  it('merges split frames for one request without double-counting repeated input/cache', () => {
+  it.each([undefined, 0])('merges split frames without double-counting input/cache and preserves reasoning evidence (%s)', (reasoningTokens) => {
     const tracker = new UsageTracker();
     tracker.upsertApiCallUsage('request-1', {
       inputTokens: 100,
@@ -99,6 +99,7 @@ describe('UsageTracker.getTurnUsage', () => {
       cacheReadTokens: 900,
       cacheCreateTokens: 50,
       complete: true,
+      ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
     });
 
     expect(tracker.getTurnUsage()).toEqual({
@@ -114,7 +115,7 @@ describe('UsageTracker.getTurnUsage', () => {
         outputTokens: 25,
         cacheReadTokens: 900,
         cacheCreateTokens: 50,
-        reasoningTokens: 0,
+        ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
         costUsd: 0,
         complete: true,
       },

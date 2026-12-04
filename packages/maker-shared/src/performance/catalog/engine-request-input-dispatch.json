@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-request-input-dispatch",
+  "names": [
+    "request.input-dispatch"
+  ],
+  "capability": "D06",
+  "module": "engine.request",
+  "description": "Exact accepted Claude SDK input fingerprint binding; not an HTTP request or server acceptance receipt. No text, identifiers or paths retained.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        "sdk-accepted-user-input-not-http"
+      ]
+    },
+    "engine": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        "claude-code"
+      ]
+    },
+    "ownerSessionId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "maxLength": 256,
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "sourceInputSha256": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 64,
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "sourceInputMissingReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 64,
+      "missing": "Null when local provenance is verified; absent in historical records.",
+      "values": [
+        "local-provenance-unavailable-or-invalid"
+      ]
+    },
+    "dispatchedTextSha256": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 64,
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "nativeInputIdSha256": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 64,
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "nativeSessionIdSha256": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 64,
+      "missing": "not-exposed-at-this-boundary"
+    }
+  },
+  "measurements": {
+    "dispatchedTextBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "mixed-or-unavailable-native-text-boundary"
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/input-dispatch-observation.ts",
+      "symbol": "observeClaudeInputDispatch",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/session.origin.test.ts",
+    "apps/desktop/src/main/maker-ipc/__tests__/makerSendTransaction.test.ts",
+    "packages/maker-core/src/agents/claude-code/__tests__/plan-mode.test.ts",
+    "apps/desktop/scripts/performance-benchmark/real-usage/native-observation.test.mjs"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

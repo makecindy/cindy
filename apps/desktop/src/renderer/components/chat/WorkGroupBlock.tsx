@@ -39,6 +39,7 @@ import { formatCollabRowLabel } from '@/lib/agent-actions/verbAggregator';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
 import { cn } from '@/lib/utils';
+import { databaseRenderedRowRef } from '@/lib/continuousCollection';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { Collapse } from '@/components/ui/collapse';
@@ -165,7 +166,11 @@ function ToolActivityRow({ activity, node, pluginUi }: {
   );
 }
 
-function ThinkingActivityRow({ activity, node }: { activity: ProjectedThinkingActivity; node?: WorkTimelineNode }) {
+function ThinkingActivityRow({ activity, node, message }: {
+  activity: ProjectedThinkingActivity;
+  node?: WorkTimelineNode;
+  message?: ChatMessage;
+}) {
   const rawContent = activity.rawContent;
   const hasExplicitLineBreak = /[\r\n]/.test(rawContent);
   const textRef = useRef<HTMLSpanElement>(null);
@@ -194,6 +199,7 @@ function ThinkingActivityRow({ activity, node }: { activity: ProjectedThinkingAc
       <button
         type="button"
         data-live-work-activity="thinking"
+        ref={message ? databaseRenderedRowRef(message) : undefined}
         data-message-client-id={activity.key}
         data-work-thinking-expandable={canExpand ? 'true' : 'false'}
         data-scroll-disclosure-header=""
@@ -325,13 +331,13 @@ function ExpandedThinkingRow({ message, node }: { message: ChatMessage; node?: W
   if (!activity) {
     if (!message.thinkingRedacted) return null;
     return (
-      <div data-message-client-id={message.clientId}>
+      <div ref={databaseRenderedRowRef(message)} data-message-client-id={message.clientId}>
         <ThinkingCard blockKey={message.clientId} content={message.content} isRedacted />
       </div>
     );
   }
 
-  return <ThinkingActivityRow activity={activity} node={node} />;
+  return <ThinkingActivityRow activity={activity} node={node} message={message} />;
 }
 
 /** 同一个子项渲染器递归服务运行态动作组、完成态内层动作组和外层文字时间线。 */

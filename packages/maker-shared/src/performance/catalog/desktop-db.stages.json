@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-db.stages",
+  "names": [
+    "db.stages"
+  ],
+  "capability": "D05",
+  "module": "desktop.database",
+  "description": "Desktop db.stages collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "delivery": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "encode": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "queue": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "workerExecution": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "workerWait": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "same-process-monotonic-dispatch-to-worker-entry-unavailable"
+    }
+  },
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "accepted-exact-query-result-not-dom-commit",
+        "exact-result-row-visible-layout-not-physical-display",
+        "ipc-invoke-roundtrip-not-one-way-delivery",
+        "postMessage-sync-serialization-and-enqueue-not-pure-encode",
+        "whole-worker-operation-not-sql-only",
+        "worker-response-ready-to-main-receive-includes-clone-and-scheduling"
+      ]
+    },
+    "workerFinishedEpochMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "workerStartedEpochMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/localDb/client/WorkerThreadTransport.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/localDb/client/__tests__/rpcTiming.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

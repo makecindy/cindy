@@ -31,9 +31,12 @@ import { withRuntimeModelRequestPolicy } from './runtime-model-request-policy.js
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { readSilentEncryptedRetrySettings } from './silent-encrypted-retry-store.js';
+import { observeProviderBoundary, observeResponsesBridgeRequest } from '../performance-trace/upstream-request.js';
 import { createAnthropicCompatProxyHost } from './anthropicCompatProxyHostCore.js';
 
 const desktopProxy = createAnthropicCompatProxyHost({
+  observeResponsesBridgeRequest,
+  observeProviderBoundary,
   createAttachmentRecovery: (...args) => createAttachmentRecovery(...args),
   createRequestSizeController: (...args) => createRequestSizeController(...args),
   outboundFetch: (...args) => outboundFetch(...args),

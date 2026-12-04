@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-snapshot-scan-result",
+  "names": [
+    "snapshot.scan.result"
+  ],
+  "capability": "D12",
+  "module": "engine.work",
+  "description": "snapshot.scan.result: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "contentRead": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "inputVersion": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "inputVersionKind": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "eligible-file-lstat-metadata-not-content"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "agent",
+        "command",
+        "context",
+        "delivery",
+        "directories",
+        "environment",
+        "existing-status-and-lstat",
+        "fixed-prefix",
+        "host",
+        "host-section",
+        "identity",
+        "image",
+        "input",
+        "input.assistant",
+        "input.developer",
+        "input.system",
+        "input.tool",
+        "input.unknown",
+        "input.user",
+        "instructions",
+        "member-profile",
+        "memory",
+        "memoryIndex",
+        "memoryRules",
+        "messages",
+        "messages.assistant",
+        "messages.developer",
+        "messages.system",
+        "messages.tool",
+        "messages.unknown",
+        "messages.user",
+        "native",
+        "non-text-block",
+        "plugins",
+        "profile",
+        "review",
+        "roster",
+        "skill",
+        "skills",
+        "system",
+        "tool",
+        "tools",
+        "top-level",
+        "user"
+      ]
+    },
+    "statusFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    }
+  },
+  "measurements": {
+    "eligibleFileBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "includedFiles": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "skippedFiles": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "statusEntries": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "untrackedFiles": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/git-snapshot/snapshotFileFilter.ts",
+      "symbol": "buildSnapshotFilePlanFromEntries",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

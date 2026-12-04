@@ -2,6 +2,7 @@ import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttem
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { LOCAL_PRODUCT_QUEUE, type ProductQueueOrigin } from '@cindy/maker-core';
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
@@ -13,6 +14,9 @@ import {
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
   MODEL_REQUEST_CONTROL,
+  LOCAL_INPUT_PROVENANCE,
+  captureLocalInputSource,
+  prepareLocalInputProvenance,
   CodexResumePreparationBlockedError,
   AUTO_REVIEW_SOURCE_CONTENT,
   AUTO_REVIEW_USER_INTENT,
@@ -166,6 +170,7 @@ type MakerSendOptions = {
     wasStopped?(): boolean;
   };
   onUndispatchedRetry?: () => void;
+  readonly [LOCAL_PRODUCT_QUEUE]?: ProductQueueOrigin;
   readonly [MODEL_REQUEST_CONTROL]?: import('@cindy/maker-core').ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('@cindy/maker-core').SendOptions[typeof PI_CACHE_RECOVERY_EXPECTATION];
   /** Main-only live card guard, never serialized to queue history or provider options. */
@@ -1628,6 +1633,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       ) {
         throwIpcError('INVALID_PARAMS', 'ackInterruptedTurnOnDispatch must be a boolean');
       }
+      const inputContent = typeof message === 'string' ? message
+        : message && typeof message === 'object' && 'content' in message ? message.content : undefined;
+      const inputSource = captureLocalInputSource(sessionId, inputContent);
       let outgoingMessage = message;
       let outgoingSendOpts: unknown = requestedSendOpts;
       let cleanupAfterAcceptance: (() => void) | undefined;
@@ -2167,6 +2175,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           persistUserMessage?.botTaskCoordination !== undefined,
         ), () => withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, questionOptions => sess.send(outgoing as never, {
           ...questionOptions,
+          [LOCAL_PRODUCT_QUEUE]: requestedSendOpts[LOCAL_PRODUCT_QUEUE],
+          [LOCAL_INPUT_PROVENANCE]: prepareLocalInputProvenance(inputSource, typeof outgoing === 'string' ? outgoing : outgoing.content),
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
           ...(assertAppCurrent || deps.assertQuotaContinuation

@@ -9,6 +9,7 @@ import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
+import { remoteTaskTraceArgs } from '../../performance-trace/task-chain.js';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -29,6 +30,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
     DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    remoteTaskTraceArgs,
     parseProviderSharePeer, providerShareHostPeer,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
@@ -58,7 +60,8 @@ function loadAdapters(overrides: Record<string, unknown>) {
     openRemoteLink: vi.fn(),
     responsivenessTracker: null,
     ...overrides,
-    client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
+    client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false,
+      supportsTaskTraceContext: () => false, ...(overrides.client as object) },
   };
   return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed };')(...Object.values(dependencies));
 }

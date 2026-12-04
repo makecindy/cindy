@@ -46,6 +46,8 @@ export interface RpcClientOptions {
   clientId?: string;
   /** Called when a corrupt NDJSON line is encountered (for diagnostics). */
   onCorruptLine?: (line: string, err: Error) => void;
+  /** Recording-only hook. Never receives payloads, credentials or session identifiers. */
+  observeRequest?: (method: string) => ((outcome: { ok: boolean; remoteHandlerDurationMs?: number }) => void) | undefined;
 }
 
 export interface RpcRequestOptions {
@@ -64,6 +66,7 @@ interface PendingEntry {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
   timer?: NodeJS.Timeout;
+  finish?: (ok: boolean, duration?: number) => void;
 }
 
 export type NotificationSubscriber = (n: RpcNotification) => void;
@@ -92,6 +95,8 @@ export class RpcClient {
   /** True once the underlying stream emitted 'close' (or dispose() ran). */
   private closedFired = false;
   private disposed = false;
+  private handlerTiming = false;
+  private readonly observeRequest?: RpcClientOptions['observeRequest'];
 
   constructor(
     private readonly stream: Duplex,
@@ -101,6 +106,7 @@ export class RpcClient {
     this.onClose = opts.onClose;
     this.onError = opts.onError;
     this.clientId = opts.clientId;
+    this.observeRequest = opts.observeRequest;
     this.decoder = new NDJSONDecoder({ onCorruptLine: opts.onCorruptLine });
     this.attach();
   }
@@ -117,7 +123,9 @@ export class RpcClient {
       protocolVersion: PROTOCOL_VERSION,
       ...(this.clientId ? { clientId: this.clientId } : {}),
     };
-    return await this.request<HelloResult>(METHODS.PROTOCOL_HELLO, params, opts);
+    const result = await this.request<HelloResult>(METHODS.PROTOCOL_HELLO, params, opts);
+    this.handlerTiming = result?.capabilities?.handlerTiming === true;
+    return result;
   }
 
   /**
@@ -134,24 +142,39 @@ export class RpcClient {
       throw new Error('RpcClient is disposed or stream closed');
     }
     const id = this.nextId++;
+    let observer: ReturnType<NonNullable<RpcClientOptions['observeRequest']>>;
+    try { observer = this.observeRequest?.(method); } catch { /* fail-soft */ }
+    const requestTiming = !!observer && this.handlerTiming && method !== METHODS.PROTOCOL_HELLO;
+    let settled = false;
+    const finish = (ok: boolean, duration?: number) => {
+      if (settled) return;
+      settled = true;
+      const known = requestTiming && typeof duration === 'number' && Number.isFinite(duration)
+        && duration >= 0 && duration <= 86_400_000;
+      try { observer?.({ ok, ...(known ? { remoteHandlerDurationMs: duration } : {}) }); } catch { /* fail-soft */ }
+    };
     return await new Promise<R>((resolve, reject) => {
       const entry: PendingEntry = {
         resolve: resolve as (v: unknown) => void,
         reject,
+        finish,
       };
       if (opts.timeoutMs && opts.timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           if (this.pending.delete(id)) {
+            finish(false);
             reject(new Error(`RPC ${method} timed out after ${opts.timeoutMs}ms`));
           }
         }, opts.timeoutMs);
       }
       this.pending.set(id, entry);
       try {
-        this.stream.write(encodeMessage({ type: 'request', id, method, params }));
+        this.stream.write(encodeMessage({ type: 'request', id, method, params,
+          ...(requestTiming ? { diagnostics: { handlerTiming: true } } : {}) }));
       } catch (err) {
         if (this.pending.delete(id)) {
           if (entry.timer) clearTimeout(entry.timer);
+          finish(false);
           reject(err as Error);
         }
       }
@@ -236,6 +259,7 @@ export class RpcClient {
     this.listeners.length = 0;
     for (const [, entry] of this.pending) {
       if (entry.timer) clearTimeout(entry.timer);
+      entry.finish?.(false);
       entry.reject(new Error('RpcClient disposed'));
     }
     this.pending.clear();
@@ -249,9 +273,11 @@ export class RpcClient {
       }
     };
     const onClose = (): void => {
+      if (this.closedFired) return;
       // Reject pending — but keep dispose flag so request() refuses new sends.
       for (const [, entry] of this.pending) {
         if (entry.timer) clearTimeout(entry.timer);
+        entry.finish?.(false);
         entry.reject(new Error('RPC stream closed'));
       }
       this.pending.clear();
@@ -263,9 +289,11 @@ export class RpcClient {
     };
     this.stream.on('data', onData);
     this.stream.on('close', onClose);
+    this.stream.on('end', onClose);
     this.stream.on('error', onError);
     this.listeners.push({ event: 'data', fn: onData as (...args: unknown[]) => void });
     this.listeners.push({ event: 'close', fn: onClose as (...args: unknown[]) => void });
+    this.listeners.push({ event: 'end', fn: onClose as (...args: unknown[]) => void });
     this.listeners.push({ event: 'error', fn: onError as (...args: unknown[]) => void });
   }
 
@@ -337,6 +365,7 @@ export class RpcClient {
     }
     this.pending.delete(msg.id);
     if (entry.timer) clearTimeout(entry.timer);
+    entry.finish?.(!msg.error, msg.diagnostics?.handlerDurationMs);
     if (msg.error) {
       entry.reject(new RpcClientError(msg.error));
     } else {

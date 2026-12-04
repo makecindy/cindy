@@ -1,4 +1,5 @@
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
+import { traceSessionDelegation } from '../../performance-trace/task-chain.js';
 import { TurnDispatchRejectedError } from '@cindy/maker-core';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
@@ -444,7 +445,7 @@ it('registers the plugin plan under the Lead send lock', () => {
 
 
 it('routes trusted script follow-ups through durable authorization restoration, without trusting wire labels', async () => {
-  const start = source.indexOf('    sendToSession: async (params, fromSessionTool) => {');
+  const start = source.indexOf('    sendToSession: async (params, fromSessionTool) =>');
   const end = source.indexOf('    enableOrca: enableOrcaInternal,', start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
@@ -453,13 +454,13 @@ it('routes trusted script follow-ups through durable authorization restoration, 
   const capture = vi.fn((sessionId: string, message: string) => captureAgentRequest(sessionId, message,
     { clientId: request.clientId, authoredText: request.userText }, async () => []));
   const send = new Function(
-    'captureDataOwnerBroadcastScope', 'classifySessionMessagePurpose', 'isDataOwnerBroadcastScopeCurrent',
-    'sendToSessionInternal', 'AUTO_REVIEW_DELEGATED_CONTINUATION', 'coordinationInput', 'captureSessionAgentRequest',
-    'resolveSessionProject',
+    'traceSessionDelegation', 'captureDataOwnerBroadcastScope', 'isDataOwnerBroadcastScopeCurrent',
+    'sendToSessionInternal', 'AUTO_REVIEW_DELEGATED_CONTINUATION', 'captureSessionAgentRequest',
+    'resolveSessionProject', 'hostPluginInputSource',
     compile(`return ({ ${source.slice(start, end)} }).sendToSession;`),
-  )(() => 'owner', async () => ({ coordination: null, delegatedContinuation: false }), () => true,
-    sendToSessionInternal, AUTO_REVIEW_DELEGATED_CONTINUATION, () => { throw new Error('not coordination'); },
-    capture, async () => ({ ok: true, projectDir: '/project' }));
+  )(traceSessionDelegation, () => 'owner', () => true,
+    sendToSessionInternal, AUTO_REVIEW_DELEGATED_CONTINUATION,
+    capture, async () => ({ ok: true, projectDir: '/project' }), () => undefined);
   const params = { dispatcherSessionId: 'caller', targetSessionId: 'task', message: 'CI failed; repair and push the PR' };
   expect(await send({ ...params, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true })).toMatchObject({
     message: params.message,

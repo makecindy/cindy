@@ -20,6 +20,7 @@ export type GhostPageEndpoint = (args: {
   confirmConnection?: (label: string, host: string) => Promise<boolean>;
 }) => Promise<{ status: number; body?: string }>;
 export interface GhostPagePorts {
+  measureEntryRead?: <T>(read: () => Promise<T>) => Promise<T>;
   ghost: InstalledGhost;
   /** Opaque, per-plugin origin assigned by the platform, never chosen by the page. */
   origin?: string;
@@ -379,7 +380,10 @@ export function createGhostPageHandler(ports: GhostPagePorts) {
       if (!installDir) return new Response(null, { status: 404 });
       const filePath = resolveGhostFilePath(installDir, url.pathname);
       if (!filePath) return new Response(null, { status: 403 });
-      const data = await fs.readFile(filePath);
+      // The preceding path guard already validated and decoded this pathname.
+      const data = ports.measureEntryRead && decodeURIComponent(url.pathname).slice(1) === binding.entry
+        ? await ports.measureEntryRead(() => fs.readFile(filePath))
+        : await fs.readFile(filePath);
       const mime = ghostFileMime(filePath);
       return new Response(new Uint8Array(data), {
         status: 200,

@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
 import { cindyRuntimeSourcePlugin } from './cindy-runtime-source';
+import { devStartupBuildPlugin } from './scripts/performance-benchmark/dev-startup-build-plugin.mjs';
+import { configuredViteObservationPlugin } from './scripts/performance-benchmark/build-observation-vite.mjs';
 
 const configDir = path.dirname(fileURLToPath(import.meta.url));
 // 登录 scenario fixtures 的生产空 stub(implementation-plan Step 0 WHAT4 生产排除
@@ -34,7 +36,7 @@ export default defineConfig(({ mode }) => {
       ? (process.env[key] ?? '')
       : (allEnv[key] ?? '');
   return {
-    plugins: [cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development')],
+    plugins: [cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'), configuredViteObservationPlugin('main'), mode === 'development' && devStartupBuildPlugin()],
     resolve: {
       // 仅 fixtures 生产排除条件(v6.17 允许范围):production 构建把
       // '@cindy/auth-client/fixtures' 整模块替换为空 stub,dev 构建保留真模块。

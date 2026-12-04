@@ -285,6 +285,7 @@ import {
 } from './ghostRecommendationStore.js';
 
 import { createLogger } from '../logger.js';
+import { measureStartupPhase } from '../startupTimeline.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   type GhostAppRegion,
@@ -2323,7 +2324,7 @@ export function getGhostManager(): GhostManager {
       isPackaged: () => typeof app !== 'undefined' && app.isPackaged === true,
       getListIds: () => listBuiltinSeedIds,
     });
-    managerSingleton = new GhostManager({
+    managerSingleton = measureStartupPhase('plugin-manager-create', () => new GhostManager({
       getRootDir: brainRootDir,
       getStateDir: () => ownerScopedUserDataPath('ghost-install-state'),
       getOwnerContextKey: activeOwnerScopeKey,
@@ -2480,7 +2481,7 @@ export function getGhostManager(): GhostManager {
       recordBuiltinTombstone: (id) => recordBuiltinTombstone(brainRootDir(), id, log),
       clearBuiltinTombstone: (id) => clearBuiltinTombstone(brainRootDir(), id, log),
       log,
-    });
+    }));
     getGhostSetupManifestTracker().seed(managerSingleton.list());
   }
   return managerSingleton;

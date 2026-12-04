@@ -210,6 +210,7 @@ export class ManagerServer {
       ctx.clientId = p.clientId;
       const result: HelloResult = {
         protocolVersion: PROTOCOL_VERSION,
+        capabilities: { handlerTiming: true },
         ...(this.managerVersion ? { managerVersion: this.managerVersion } : {}),
       };
       return result;
@@ -271,9 +272,12 @@ export class ManagerServer {
       });
       return;
     }
+    const timingStart = request.method !== METHODS.PROTOCOL_HELLO && request.diagnostics?.handlerTiming === true
+      ? performance.now() : undefined;
+    const diagnostic = () => timingStart === undefined ? undefined : { handlerDurationMs: performance.now() - timingStart };
     try {
       const result = await handler(request.params, ctx);
-      this.sendResponse(ctx, request.id, result, undefined);
+      this.sendResponse(ctx, request.id, result, undefined, diagnostic());
     } catch (err) {
       const e = err as { code?: RpcErrorCode; message?: string; data?: unknown };
       const code: RpcErrorCode =
@@ -282,7 +286,7 @@ export class ManagerServer {
         code,
         message: e.message ?? 'internal error',
         ...(e.data !== undefined ? { data: e.data } : {}),
-      });
+      }, diagnostic());
     }
   }
 
@@ -313,12 +317,14 @@ export class ManagerServer {
     id: number,
     result: unknown,
     error: { code: RpcErrorCode; message: string; data?: unknown } | undefined,
+    diagnostics?: RpcResponse['diagnostics'],
   ): void {
     const response: RpcResponse = {
       type: 'response',
       id,
       ...(result !== undefined ? { result } : {}),
       ...(error ? { error: makeRpcError(error.code, error.message, error.data) } : {}),
+      ...(diagnostics ? { diagnostics } : {}),
     };
     if (!ctx.socket.destroyed) {
       ctx.socket.write(encodeMessage(response));

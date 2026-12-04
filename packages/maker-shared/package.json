@@ -8,6 +8,11 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./performance-observation": "./src/performanceObservation.ts",
+    "./performance-sdk": "./src/performance/sdk.ts",
+    "./performance-catalog": "./src/performance/generated/catalog.ts",
+    "./performance-recorder-sdk": "./src/performance/generated/recorder-sdk.ts",
+    "./performance-renderer": "./src/performance/generated/renderer.ts",
     "./model-route": "./src/modelRoute.ts",
     "./agent-capabilities": "./src/agentCapabilities.ts",
     "./inbox-cleared-mood": "./src/inboxClearedMood.ts",

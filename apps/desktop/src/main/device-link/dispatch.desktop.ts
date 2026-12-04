@@ -1,3 +1,5 @@
+import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, TASK_TRACE_CONTEXT_CAPABILITY } from '@cindy/device-link';
 /** Desktop wiring for the shared Device Link dispatcher. */
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
@@ -114,6 +116,8 @@ export const {
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
+  sameAccountCapabilities: () => [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+    DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, TASK_TRACE_CONTEXT_CAPABILITY],
   readUsageWidgetSnapshot: () => {
     if (!usageWidgetReader) throw new Error('Usage overview is not initialized');
     return usageWidgetReader();

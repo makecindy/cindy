@@ -1,6 +1,8 @@
 import { projectHandoffPreview, type HandoffCoverage } from '../../maker-ipc/agentHandoff.js';
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
 import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
+import { withDbCollection, noteDbSnapshot } from '../collection';
+import { startDiagnosticSpan } from '../../performance-trace/otel.js';
 import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry } from '../messageMutations.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
@@ -286,17 +288,18 @@ export function registerMessageIpc(
   readRunning: (sessionId: string) => boolean = () => false,
   readLive: (sessionId: string) => Message[] = () => [],
 ): void {
-  ipcMain.handle('local-db:messages:list', (_e, sessionId: unknown, opts: unknown) =>
-    readMessagesList(sessionId, opts));
+  ipcMain.handle('local-db:messages:list', (_e, sessionId: unknown, opts: unknown, token: unknown) =>
+    withDbCollection('messages.list', opts, token, () => readMessagesList(sessionId, opts)));
 
   const historyView = createLocalHistoryViewReader({
+    startDiagnosticSpan, noteDbSnapshot,
     running: readRunning,
     live: readLive,
     isDeviceLinkCaller: () => isDeviceLinkInvoke(),
     importBeforeList: (sessionId, opts) => runMessagesListImportSideEffects(sessionId, {}, opts),
     restoreTaskImages: (client, rows) => restoreTaskImageRows(client, rows),
   });
-  ipcMain.handle('local-db:messages:view', async (event, sessionId: unknown, opts: unknown) => {
+  ipcMain.handle('local-db:messages:view', (event, sessionId: unknown, opts: unknown, token: unknown) => withDbCollection('messages.view', opts, token, async () => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     const sid = requireString(sessionId, 'sessionId');
     const before = (opts as { before?: unknown } | null)?.before;
@@ -322,7 +325,7 @@ export function registerMessageIpc(
     }
     return historyDelta && context
       ? encodeHistoryViewDelta(context.controllerDeviceId, sid, `${lazyDetails}:${workLines}`, historyDelta, page, shape) : page;
-  });
+  }));
   setHistoryWorkPageReader((sid, onShape) => historyView.page(sid, undefined, true, { workLines: true, onShape }));
   ipcMain.handle('local-db:messages:view-intent', (event, sessionId: unknown, refs: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
@@ -331,7 +334,7 @@ export function registerMessageIpc(
     const keys = refs.map((ref) => requireString(ref?.key, 'key').replace(/^preview-work-/, 'work-'));
     getDeviceLinkInvokeContext()?.historyView?.setExpanded(keys);
   });
-  ipcMain.handle('local-db:messages:work-details', async (event, sessionId: unknown, ref: unknown, opts: unknown) => {
+  ipcMain.handle('local-db:messages:work-details', (event, sessionId: unknown, ref: unknown, opts: unknown, token: unknown) => withDbCollection('messages.work-details',opts,token,async () => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     const sid = requireString(sessionId, 'sessionId');
     const value = ref as { key?: unknown; firstMessageId?: unknown; lastMessageId?: unknown; firstStoredMessageId?: unknown; lastStoredMessageId?: unknown; liveMessageIds?: unknown; parentToolUseId?: unknown } | null;
@@ -346,11 +349,11 @@ export function registerMessageIpc(
       ...(value?.lastStoredMessageId == null ? {} : { lastStoredMessageId: requireString(value.lastStoredMessageId, 'lastStoredMessageId') }),
       ...(Array.isArray(value?.liveMessageIds) ? { liveMessageIds: value.liveMessageIds.map((id) => requireString(id, 'liveMessageId')) } : {}),
     }, after == null ? undefined : requireString(after, 'after'));
-  });
+  }));
 
   ipcMain.handle(
     'local-db:messages:around',
-    async (_e, sessionId: unknown, messageId: unknown, opts: unknown) => {
+    (_e, sessionId: unknown, messageId: unknown, opts: unknown, token: unknown) => withDbCollection('messages.around', {before: messageId}, token, async () => {
       const sid = requireString(sessionId, 'sessionId');
       const mid = requireString(messageId, 'messageId');
       const radius = clampAroundRadius((opts as { radius?: unknown } | undefined)?.radius);
@@ -428,12 +431,12 @@ export function registerMessageIpc(
       return hydrateLegacyUserTurnCosts(
         (await restoreTaskImageRows(imageDbClient, [...before.reverse(), anchor, ...after])).map(messageToCamelWithRowid),
       );
-    },
+    }),
   );
 
   ipcMain.handle(
     'local-db:messages:around-client-id',
-    async (_e, sessionId: unknown, clientId: unknown, opts: unknown) => {
+    (_e, sessionId: unknown, clientId: unknown, opts: unknown, token: unknown) => withDbCollection('messages.around-client-id', {before: clientId}, token, async () => {
       const sid = requireString(sessionId, 'sessionId');
       const cid = requireString(clientId, 'clientId');
       const aroundOpts = opts as { radius?: unknown; contentCharLimit?: unknown } | undefined;
@@ -514,7 +517,7 @@ export function registerMessageIpc(
         (await restoreTaskImageRows(imageDbClient, [...before.reverse(), anchor, ...after])).map(messageToCamelWithRowid),
       );
       return capReferenceMessageRows(rows, contentCharLimit);
-    },
+    }),
   );
 
   ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {

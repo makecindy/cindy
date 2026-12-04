@@ -24,6 +24,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { sqliteMemoryArtifact } from './src/main/localDb/client/sqliteMemoryArtifact';
 import {
   swiftTargetTriple,
   swiftTargetTriplesForForgeArch,
@@ -955,6 +956,14 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
   }
   if (targetPlatform === 'linux') base.push('resources/linux');
 
+  // Explicit local diagnostic candidates only. Ordinary builds need no compiler
+  // and carry no extension. Verify before copying a self-contained DLL + receipt.
+  const memoryDirectory = process.env.CINDY_BUILD_SQLITE_MEMORY_DIR;
+  if (memoryDirectory) {
+    if (targetPlatform !== 'win32' || requestedTargetArch() !== 'x64') throw Error('SQLite memory diagnostic candidate currently requires Windows x64');
+    const artifact = sqliteMemoryArtifact(memoryDirectory, 'win32', 'x64');
+    base.push(artifact.file, artifact.manifestFile);
+  }
   return base;
 }
 

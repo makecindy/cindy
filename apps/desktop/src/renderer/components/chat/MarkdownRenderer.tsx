@@ -3,6 +3,9 @@ import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigat
 import { describeExternalLink, externalLinkLabel } from '@cindy/maker-shared/external-link';
 import { GITHUB_LINK_CHIP_CLASS, GithubLinkChipBody, type GithubLinkInfo } from './GithubLinkChip';
 import { SettingsLinkChip } from './SettingsLinkChip';
+import { useLayoutEffect as useCollectionLayoutEffect } from 'react';
+import { replyStreamOperation } from '@/lib/replyReceiptProbe';
+import { createMarkdownCollectionProbe } from '@/lib/markdownCollection';
 import '@/styles/chatContentDirection.css';
 import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
@@ -403,6 +406,7 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
 
 interface MarkdownRendererProps {
   preserveGroupMessageLines?: boolean;
+  collectionOperationId?: string;
   renderRichAnswers?: boolean;
   /**
    * The reply's client id. With it, an image shown more than once in the reply
@@ -1940,6 +1944,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   preserveGroupMessageLines,
   workingDir,
   content,
+  collectionOperationId,
   isStreaming = false,
   mediaStreaming,
   streamFadeKey,
@@ -1997,6 +2002,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     () => normalizeMarkdownRendererContent(repairedContent, emitSourceLines),
     [repairedContent, emitSourceLines],
   );
+  const collectionProbe = useMemo(() => createMarkdownCollectionProbe(collectionOperationId, 0, renderedContent.length,
+    false, true, !!collectionOperationId), [collectionOperationId, renderedContent]);
+  const collectedStaticPlugins = useMemo(() => [...remarkPlugins, collectionProbe.plugin], [remarkPlugins, collectionProbe]);
+  useCollectionLayoutEffect(() => { if (!isStreaming) collectionProbe.commit(); }, [collectionProbe, isStreaming]);
   const streamingChunks = useMemo(
     () =>
       isStreaming && !emitSourceLines
@@ -2402,6 +2411,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           <StreamingMarkdownChunk
             key={chunk.start}
             sourceKey={String(chunk.start)}
+            collectionOperationId={collectionOperationId}
             content={chunk.content}
             remarkPlugins={
               allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS
@@ -2416,7 +2426,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         ))
       ) : (
         <ReactMarkdown
-          remarkPlugins={remarkPlugins}
+          remarkPlugins={collectedStaticPlugins}
           rehypePlugins={REHYPE_PLUGINS}
           components={components}
           urlTransform={urlTransform}
@@ -2457,7 +2467,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
 });
 
 /** Assistant-only envelope decoding, before Markdown chunking or repairs. */
-export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: MarkdownRendererProps) {
+export const MarkdownRenderer = memo(function MarkdownRenderer(original: MarkdownRendererProps) {
+  const streamKey = original.streamFadeKey?.split('\u0000');
+  const operation = original.collectionOperationId ?? replyStreamOperation(streamKey?.[0], streamKey?.[1]);
+  const incoming = useMemo(() => operation ? { ...original, collectionOperationId: operation } : original, [original, operation]);
   const instanceKey = useId();
   const sessionFileCtx = useChatSessionFile();
   const streaming = incoming.isStreaming ?? false;

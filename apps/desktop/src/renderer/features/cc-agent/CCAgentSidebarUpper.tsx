@@ -4595,6 +4595,7 @@ function CollapsedView({
       <SidebarIconButton
         icon={CirclePlus}
         label={t('ccAgent.layout.new')}
+        data-task-action="new-task"
         onClick={handleNewCCS}
         onContextMenu={newTaskMenu.onContextMenu}
         onKeyDown={newTaskMenu.onKeyDown}

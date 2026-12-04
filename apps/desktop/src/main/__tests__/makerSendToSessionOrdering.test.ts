@@ -468,7 +468,7 @@ describe('sendToSession ordering', () => {
     const changeSetStart = dispatchBoundarySource.indexOf('async function beginTurnChangeSetAtDispatch');
     expect(changeSetStart).toBeGreaterThanOrEqual(0);
     const changeSetBlock = dispatchBoundarySource.slice(changeSetStart);
-    expect(source).toContain("import { beginTurnChangeSetAtDispatch } from '../turn-change-set/dispatchBoundary.js';");
+    expect(source).toContain("beginTurnChangeSetAtDispatch as beginSharedChangeSet");
     const helperBlock = extractBetween(
       source,
       'async function sendUserMessageWithAwaitedGitBaseline',
@@ -489,16 +489,16 @@ describe('sendToSession ordering', () => {
     expect(helperBlock).toContain('clearPendingTurnChangeSets(session.id);');
     expect(helperBlock).toContain('if (baselineStarted && !dispatched) {');
     expect(helperBlock).toContain('gitSnapshotCoordinator?.onTurnAbort(session.id);');
-    expect(changeSetBlock).toContain('await waitForTurnChangeSetSeal(session.id);');
-    expect(changeSetBlock).toContain("await finalizeTurnChangeSet(session.id, null, 'partial');");
+    expect(changeSetBlock).toContain('() => waitForTurnChangeSetSeal(session.id)');
+    expect(changeSetBlock).toContain("() => finalizeTurnChangeSet(session.id, null, 'partial')");
     expect(changeSetBlock).toContain('anchorClientId,');
     expect(changeSetBlock).toContain('provider: session.agentKind,');
     expect(changeSetBlock).toContain('cwd: session.workDir,');
     expect(changeSetBlock).toContain('remote: session.remoteHostId !== null,');
-    const firstSeal = changeSetBlock.indexOf('await waitForTurnChangeSetSeal(session.id);');
-    const finalize = changeSetBlock.indexOf("await finalizeTurnChangeSet(session.id, null, 'partial');");
-    const secondSeal = changeSetBlock.indexOf('await waitForTurnChangeSetSeal(session.id);', firstSeal + 1);
-    const begin = changeSetBlock.indexOf('await beginTurnChangeSet({');
+    const firstSeal = changeSetBlock.indexOf('() => waitForTurnChangeSetSeal(session.id)');
+    const finalize = changeSetBlock.indexOf("() => finalizeTurnChangeSet(session.id, null, 'partial')");
+    const secondSeal = changeSetBlock.indexOf('() => waitForTurnChangeSetSeal(session.id)', firstSeal + 1);
+    const begin = changeSetBlock.indexOf('() => beginTurnChangeSet({');
     expect(firstSeal).toBeGreaterThanOrEqual(0);
     expect(finalize).toBeGreaterThan(firstSeal);
     expect(secondSeal).toBeGreaterThan(finalize);
@@ -731,7 +731,7 @@ describe('sendToSession ordering', () => {
     // The user-row write is assembled here and written in userMessageDurableWrite.ts.
     expect(makerSendCreateDbMessageBlock).toContain('createUserMessageDurableWrite({');
     expect(makerSendCreateDbMessageBlock).not.toContain('notifyAgentIslandUserPrompt(');
-    expect(userMessageDurableWriteSource).toContain('return await enqueueDurableWrite');
+    expect(userMessageDurableWriteSource).toContain("return await stage('user_write_queue', () => enqueueDurableWrite");
     expect(userMessageDurableWriteSource).not.toContain('notifyAgentIslandUserPrompt(');
     expect(source).toContain('createDbMessage: createUserMessageDurably,');
     expect(makerSendPreviewHookBlock).toContain('previewUserPrompt: (session, content, options) => {');

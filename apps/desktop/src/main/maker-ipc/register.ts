@@ -1,5 +1,8 @@
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import { rendererTurnObservationPayload } from '../performance-trace/renderer-turn-binding.js';
+import { captureTaskInputStages, captureRemoteTaskInput, bindDurableTaskTraceInput, queueTaskTraceInput, discardTaskTraceInput, traceSessionDelegation, observeTaskTraceInteraction } from '../performance-trace/task-chain.js';
+import { isScopedPeer } from '@cindy/device-link';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -1208,7 +1211,7 @@ import { validateHandoffWorkingDir } from './handoffWorkingDir.js';
 import { registerPluginEnableHandlers } from './pluginEnableHandlers.js';
 import { registerProjectPluginPolicyHandlers } from './projectPluginPolicyHandlers.js';
 import { registerLocalModelHandlers } from '../local-model-runtime/ipc.js';
-import { beginTurnChangeSetAtDispatch } from '../turn-change-set/dispatchBoundary.js';
+import { beginTurnChangeSetAtDispatch as beginSharedChangeSet, type TurnChangeSetDispatchSession } from '../turn-change-set/dispatchBoundary.js';
 import { ensureManagedOllamaReadyForSession } from '../local-model-runtime/preflight.js';
 import {
   TURN_CHANGE_SET_DETAIL_ID_LIMIT,
@@ -7253,10 +7256,12 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
   installDesktopInteractionListener(session);
   installInteractionLifecycleObserver(session, {
     onStart: (request, route) => {
+      observeTaskTraceInteraction(session, request.requestId, true);
       botGroupChatServiceHolder?.refreshPendingInteraction(session.id);
       ghostSessionTap.interactionObserver.onStart(request, route);
     },
     onEnd: (request, route) => {
+      observeTaskTraceInteraction(session, request.requestId, false);
       botGroupChatServiceHolder?.refreshPendingInteraction(session.id);
       ghostSessionTap.interactionObserver.onEnd(request, route);
     },
@@ -7273,8 +7278,11 @@ export const wireSessionToIpcExternal = wireSessionToIpc;
 
 type SessionControlInputMeta = Pick<Session, 'agentKind' | 'workDir' | 'model'> & { sdkSessionId?: string };
 
-// Shared with the Node Host (turn-change-set/dispatchBoundary.ts).
-export { beginTurnChangeSetAtDispatch };
+export async function beginTurnChangeSetAtDispatch(session: TurnChangeSetDispatchSession, anchorClientId: string): Promise<void> {
+  const stage = captureTaskInputStages(session.id, anchorClientId);
+  await stage('lineage_claim', () => bindDurableTaskTraceInput(session.id, anchorClientId));
+  await beginSharedChangeSet(session, anchorClientId, stage);
+}
 
 async function confirmReviewExternalArtifacts(
   event: IpcMainInvokeEvent,
@@ -13446,6 +13454,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       recoveryItem?: (session: Session, clientId: string) => Promise<AgentInputQueuedMessage>;
     },
   ): Promise<SessionSendResult> {
+    queueTaskTraceInput(session.id, anchorClientId);
     const sessionSource = await readSessionSource(session.id);
     assertCindyMakeSessionAvailable(sessionSource);
     const dispatchMergeTurn = prepareUpstreamMergeTurn(session.id);
@@ -17947,6 +17956,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     /** Host-only fence checked synchronously at the final enqueue boundary. */
     assertDispatchCurrent?: () => void;
   }): Promise<void> {
+    queueTaskTraceInput(params.targetSessionId, params.clientId, true);
     const queued = await buildSessionControlInputItem(params);
     if (params.expiresAtMs !== undefined) queued.expiresAtMs = params.expiresAtMs;
     // 崩溃恢复排序:确保先读回持久化队列再追加本条(见 ensureQueueRestored)。
@@ -20450,7 +20460,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
     getSessionRuntime: getSessionRuntimeForControl,
     setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
-    sendToSession: async (params, fromSessionTool) => {
+    sendToSession: async (params, fromSessionTool) => traceSessionDelegation(params.dispatcherSessionId, async () => {
       const ownerScope = captureDataOwnerBroadcastScope();
       // Device tunnels pin the task's own MCP route. SSH uses a shared bridge credential that cannot prove the sender.
       const dispatcher = fromSessionTool && params.targetSessionId && params.dispatcherSessionId && !isDeviceLinkInvoke()
@@ -20525,7 +20535,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (followUp && !sent.ok) await withPluginTaskService(service => service.abandonFollowUp(followUp.runId));
       return sent.ok && projectFromWorkingDir ? { ...sent, projectFromWorkingDir: true } : sent;
-    },
+    }),
     enableOrca: enableOrcaInternal,
     disableOrca: disableOrcaInternal,
     // MCP worker 派活必须经 OrcaTeamService，确保 running、resume idle、广播和
@@ -21108,7 +21118,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     startFallbackTurn: startSessionRuntimeFallbackTurn,
     getProviderGroupService: () => providerGroupService,
     enqueueDurableWrite, getLastAssistantTranscriptUuid, getSessionDbAgentKind, createDbMessage,
-  });
+  }, captureTaskInputStages);
 
   persistUserTurnMessage = createUserMessageDurably;
 
@@ -23152,6 +23162,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 插话并入正在运行的 turn,不开启新 turn:排队时登记的「新 turn 接管」回调不再适用,
     // 只释放登记(不运行),否则会给已在跑的 worker 另建一份 running/auto-bridge 身份。
     onSteerAccepted: async (sessionId, item) => {
+      await bindDurableTaskTraceInput(sessionId, item.clientId);
       if (!item.autoResume && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
@@ -23351,6 +23362,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       buildOrcaQueueDispatchNote(item, pendingQueue),
     // 队列项未派发即被丢弃(stop/remove/clearSession) → 释放暂存的 accepted 副作用, 防回调表泄漏。
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
+      discardTaskTraceInput(sessionId, item.clientId);
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined
@@ -23423,6 +23435,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }),
     beforeDispatchUserTurn: async (sessionId, item, signal) => {
       if (isRetiredGroupWelcomeInput(item)) throw new Error('INVALID_EXECUTION_TRIGGER');
+      const traceStage = captureTaskInputStages(sessionId, item.clientId);
       if (item.botTaskCoordination) await assertBotTaskCoordination(sessionId, item.botTaskCoordination);
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
       autoResumeBookkeeping.markReplacementDispatching(sessionId, item.clientId);
@@ -23435,7 +23448,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 才是目标续跑轮 —— 绕过 coordinator 的 turn(silent-stop 自动续跑)不走这里,
       // 结构上不可能被误认。详见 uiContinuationSignal 的模块注释。
       publishUiTurnDispatching(sessionId, item.clientId);
-      await prepareQueuedPromptSnapshot(gitSnapshotCoordinator, schedulerQueuedPromptDiscardWatchers, sessionId, item, signal);
+      await traceStage('git_baseline', () => prepareQueuedPromptSnapshot(gitSnapshotCoordinator, schedulerQueuedPromptDiscardWatchers, sessionId, item, signal));
     },
     onRetryUndispatchedUserTurn: (sessionId) => {
       // The welcome receipt still belongs to the same queued input. Only the
@@ -23444,6 +23457,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       gitSnapshotCoordinator?.onTurnAbort(sessionId);
     },
     onUndispatchedUserTurn: (sessionId, item, disposition) => {
+      discardTaskTraceInput(sessionId, item.clientId);
       welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       // 目标轮落库了却没能 dispatch(取消 / 失败): 记账该立刻还回去, 而不是等超时。
       publishUiTurnUndispatched(sessionId, item.clientId);
@@ -24272,6 +24286,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       };
       const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item));
+      const tracePeer = getDeviceLinkInvokeContext();
+      const bindRemoteTrace = captureRemoteTaskInput(opts, deviceLinkInvoke && !!tracePeer
+        && !tracePeer.sharedTask && !isScopedPeer(tracePeer.controllerDeviceId));
       // debug 日志：远程发送在被控端各阶段的耗时，不影响任何判定。
       const sendTrace = deviceLinkInvoke ? beginRemoteSendTrace(sid, parsed.clientId) : undefined;
       if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
@@ -24408,6 +24425,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+          queueTaskTraceInput(sid, input.clientId, true);
+          bindRemoteTrace(sid, input.clientId);
           return inputCoordinator.enqueue(sid, input, {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             // 本机与远控用户显式输入可放行崩溃恢复暂停，避免「继续任务」再次排进暂停队列。
@@ -24559,6 +24578,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertReviewExternalInputAllowed(sid);
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
+      const tracePeer = getDeviceLinkInvokeContext();
+      const bindRemoteTrace = captureRemoteTaskInput(opts, deviceLinkInvoke && !!tracePeer
+        && !tracePeer.sharedTask && !isScopedPeer(tracePeer.controllerDeviceId));
       const steerOpts =
         opts && typeof opts === 'object'
           ? (opts as {
@@ -24743,7 +24765,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             attachmentOwnerId,
           );
         }
-        const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
+        const runSteer = () => {
+          queueTaskTraceInput(sid, queued.clientId, true);
+          bindRemoteTrace(sid, queued.clientId);
+          return inputCoordinator.steer(sid, queued, steerOpts);
+        };
         const accepted = await (deviceLinkInvoke
           ? runSteer()
           : trustedDesktopSteerText.run(queued.text, runSteer));
@@ -24757,6 +24783,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (retained) {
             markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
           } else {
+            discardTaskTraceInput(sid, queued.clientId);
             if (attachmentOwnerId) {
               queuedAttachmentOwnership.restoreCurrentOwner(
                 sid,
@@ -24779,6 +24806,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (acceptedByCoordinator || coordinatorRetainsClientId(parsed.clientId)) {
           markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
         } else {
+          discardTaskTraceInput(sid, parsed.clientId);
           if (attachmentOwnerId) {
             queuedAttachmentOwnership.restoreCurrentOwner(
               sid,
@@ -26938,10 +26966,11 @@ function broadcastToAllWindows(
       error: err instanceof Error ? err.message : String(err),
     });
   }
+  const localPayload=channel===MAKER_PUSH.EVENT?rendererTurnObservationPayload(payload):payload;
   for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
-      if (ownerStamp === undefined) win.webContents.send(channel, payload);
-      else win.webContents.send(channel, payload, ownerStamp);
+      if (ownerStamp === undefined) win.webContents.send(channel, localPayload);
+      else win.webContents.send(channel, localPayload, ownerStamp);
     } catch (e) {
       log.warn(`broadcast to window failed: ${String(e)}`);
     }

@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-pi-message-update-batch",
+  "names": [
+    "pi.message-update.batch"
+  ],
+  "capability": "D07",
+  "module": "engine.pi",
+  "description": "pi.message-update.batch: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "firstSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "lastSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "nativeEventType": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "done",
+        "error",
+        "start",
+        "text_delta",
+        "text_end",
+        "text_start",
+        "thinking_delta",
+        "thinking_end",
+        "thinking_start",
+        "toolcall_delta",
+        "toolcall_end",
+        "toolcall_start",
+        "unknown"
+      ]
+    },
+    "progressSource": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "native-message-update"
+      ]
+    },
+    "runtimeId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "measurements": {
+    "messageUpdateCount": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/pi/event-observation.ts",
+      "symbol": "observePiEvent",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/agents/pi/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

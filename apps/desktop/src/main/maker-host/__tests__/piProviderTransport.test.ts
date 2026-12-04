@@ -17,6 +17,27 @@ const reply = [
 ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n';
 
 describe('Pi-owned transport for Cindy harnesses', () => {
+  it('observes one native adapter and its actual HTTP fetch without copying content', async () => {
+    const row = PROVIDER_MODEL_CATALOG.providers['opencode-go'].find(m => m.id === 'deepseek-v4.1-flash')!;
+    const records: { boundary: string; event: unknown }[] = [];
+    const upstream = vi.fn(async () => new Response(reply, { headers: { 'content-type': 'text/event-stream' } }));
+    const send = createPiProviderFetch({
+      row, providerId: 'opencode-go', apiKey: 'fixture-key', fetchImpl: upstream,
+      observeProviderBoundary: boundary => event => { records.push({ boundary, event }); },
+    });
+    const response = await send('https://unused.invalid', { body: JSON.stringify({
+      model: row.id, stream: true, input: [{ role: 'user', content: 'private fixture content' }],
+    }) });
+    expect(await response.text()).toContain('response.completed');
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(records).toEqual(expect.arrayContaining([
+      { boundary: 'native_http_headers', event: { phase: 'headers', status: 200 } },
+      { boundary: 'native_adapter', event: { phase: 'first-content' } },
+      { boundary: 'native_adapter', event: { phase: 'end', outcome: 'completed' } },
+    ]));
+    expect(JSON.stringify(records)).not.toMatch(/private fixture content|fixture-key|Hello/);
+  });
+
   it('drops empty thinking signatures while retaining substantive assistant output', () => {
     expect(sanitizePiAssistantContent([
       { type: 'thinking', thinking: 'stale', thinkingSignature: '' },

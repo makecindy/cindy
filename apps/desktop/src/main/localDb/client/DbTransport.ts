@@ -53,19 +53,44 @@ export function startDbRequest(state?: Int32Array): void {
 
 export interface RpcRequest {
   startState?: Int32Array;
+  collectTiming?: boolean;
+  /** Local diagnostic spans need the same clock even when continuous collection is off. */
+  monotonicTiming?: boolean;
   id: number;
   op: string;
   args?: unknown;
 }
 
 /** Epoch-aligned monotonic timestamps; never includes SQL or parameters. */
-export interface RpcTiming { startedAt: number; finishedAt: number }
+export interface RpcTiming {
+  startedAt: number;
+  finishedAt: number;
+  /** Optional v2 clock: worker_threads share the host process monotonic clock.
+   * Decimal strings avoid JSON/number precision loss; never a wall-clock join. */
+  monotonic?: { pid: number; startedNs: string; finishedNs: string };
+}
+
+/** Local worker-thread endpoints only. Refuse legacy, foreign and reversed clocks;
+ * result delivery includes serialization, enqueue and main-thread scheduling. */
+export function localWorkerDurations(timing: RpcTiming | undefined, dispatchedNs: bigint, receivedNs: bigint) {
+  const clock = timing?.monotonic;
+  if (!clock || clock.pid !== process.pid || typeof clock.startedNs !== 'string'
+    || typeof clock.finishedNs !== 'string' || !/^\d{1,24}$/.test(clock.startedNs)
+    || !/^\d{1,24}$/.test(clock.finishedNs)) return null;
+  const start = BigInt(clock.startedNs), finish = BigInt(clock.finishedNs);
+  if (start < dispatchedNs || finish < start || receivedNs < finish) return null;
+  const milliseconds = (ns: bigint) => Number(ns) / 1e6;
+  const values = { workerWait: milliseconds(start - dispatchedNs),
+    workerExecution: milliseconds(finish - start), delivery: milliseconds(receivedNs - finish) };
+  return Object.values(values).every(Number.isFinite) ? values : null;
+}
 
 export type RpcResponse = (
   | { id: number; ok: true; result: unknown }
   | { id: number; ok: false; error: { code: string; message: string; stack?: string } }) & { timing?: RpcTiming };
 
 export type WorkerEvent =
+  { event: 'rpc-transfer'; payload: { id: number; durationMs: number; origin: number } } |
   { event: 'log'; payload: LogEvent } | { event: 'vec-status'; payload: VecStatusEvent };
 
 export type WorkerMessage = RpcResponse | WorkerEvent;

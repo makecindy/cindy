@@ -1,6 +1,7 @@
 /** Desktop assembly for the shared input coordinator. No queue state lives here. */
 import { createMessage } from '../localDb/ipc/messages.js';
 import { touchUserSendInDb } from '../localDb/ipc/sessions.js';
+import { observeTaskInputQueue } from '../performance-trace/task-chain.js';
 import {
   AgentInputCoordinator as InputCoordinator,
   type AgentInputCoordinatorDeps as CoreDeps,
@@ -18,6 +19,7 @@ export class AgentInputCoordinator extends InputCoordinator {
   constructor(deps: AgentInputCoordinatorDeps) {
     super({
       ...deps,
+      observeQueueTiming: deps.observeQueueTiming ?? observeTaskInputQueue,
       createUserMessage: deps.createUserMessage ?? createMessage,
       touchUserSend: deps.touchUserSend ?? touchUserSendInDb,
     });

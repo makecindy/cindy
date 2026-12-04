@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-git-result",
+  "names": [
+    "git.result"
+  ],
+  "capability": "D12",
+  "module": "engine.work",
+  "description": "git.result: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "inputVersion": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "mode": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "async-spawn"
+      ]
+    },
+    "signature": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    }
+  },
+  "measurements": {
+    "stderrBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "stdoutBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/git-snapshot/isolatedGitExec.ts",
+      "symbol": "isolatedGitExec",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

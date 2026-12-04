@@ -25080,6 +25080,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "Aufgabenkette aufzeichnen",
+    "taskChainDescription": "Aufgaben bis zu 30 Minuten ohne CPU- oder Chromium-Profiling aufzeichnen. Nach Abschluss des Workflows stoppen.",
     "title": "Performance-Trace",
     "start": "Aufzeichnung starten",
     "stop": "Aufzeichnung stoppen",

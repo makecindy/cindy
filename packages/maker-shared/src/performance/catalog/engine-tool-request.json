@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-tool-request",
+  "names": ["tool.request"],
+  "capability": "D12",
+  "module": "engine.pi",
+  "description": "Complete native tool-call request before execution; pair exact callId with tool.result. Not a physical MCP RPC.",
+  "platforms": ["win32", "darwin", "linux"],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": ["identity", "writer"],
+  "measurements": {},
+  "attributes": {
+    "callId": {"type":"string","nullable":false,"required":true,"privacy":"public","maxLength":256,"missing":"Native call identity required."},
+    "boundary": {"type":"string","nullable":false,"required":true,"privacy":"enum","values":["native-tool-request-to-host-result"],"maxLength":256,"missing":"Boundary required."}
+  },
+  "producers": [{"file":"packages/maker-core/src/agents/pi/event-observation.ts","symbol":"observePiEvent","mode":"literal"}],
+  "validation": ["packages/maker-core/src/agents/pi/__tests__/collection.test.ts"],
+  "lifecycle": {"introduced":"journey-observations-v1"}
+}

@@ -19,6 +19,7 @@ import {
   type ProviderModelAutoRefreshTrigger,
 } from '../../shared/providerModelRefresh.js';
 import { createLogger, type Logger } from '../logger.js';
+import { measureStartupPhase } from '../startupTimeline.js';
 import { refreshModelsWithCatalog } from './provider-model-refresh.js';
 
 export const PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS = 30 * 60_000;
@@ -238,7 +239,8 @@ export function createProviderModelRefreshCoordinator(
 
     lastAttemptAt.set(providerId, now);
     const flight = Promise.resolve()
-      .then(() => deps.refreshProvider(providerId))
+      .then(() => measureStartupPhase('provider-first-model-refresh',
+        () => deps.refreshProvider(providerId)))
       .then(
         () => {
           if (

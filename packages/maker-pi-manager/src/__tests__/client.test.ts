@@ -7,7 +7,7 @@
  *   direction), which the client's `stream.on('data', …)` handler picks up.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Duplex } from "node:stream";
 import { RpcClient, RpcClientError } from "../client.js";
 import { PROTOCOL_VERSION } from "../protocol.js";
@@ -20,6 +20,7 @@ interface CapturedRequest {
   id: number;
   method: string;
   params: unknown;
+  diagnostics?: unknown;
 }
 
 interface CapturedNotification {
@@ -49,9 +50,10 @@ function makeTestStream() {
             id?: number;
             method: string;
             params: unknown;
+            diagnostics?: unknown;
           };
           if (msg.type === "request") {
-            requests.push({ id: msg.id!, method: msg.method, params: msg.params });
+            requests.push({ id: msg.id!, method: msg.method, params: msg.params, ...(msg.diagnostics ? { diagnostics: msg.diagnostics } : {}) });
           } else if (msg.type === "notification") {
             clientNotifications.push({ method: msg.method, params: msg.params });
           }
@@ -467,4 +469,62 @@ describe("RpcClient — edge cases", () => {
     expect(requests[0].params).toEqual({ protocolVersion: PROTOCOL_VERSION });
     expect(requests[0].params).not.toHaveProperty("clientId");
   });
+});
+
+// Diagnostic protocol coverage: negotiated opt-in, exact request pairing, fail-soft.
+// Existing tests cover RPC results only; minimal case is two out-of-order responses (unit).
+describe('request timing diagnostics', () => {
+  it.each([true, false])('pairs concurrent responses with capability=%s', async supported => {
+    const h = makeTestStream();
+    const rows: Array<{method: string; ok: boolean; remoteHandlerDurationMs?: number}> = [];
+    const client = new RpcClient(h.stream, { observeRequest: method => outcome => { rows.push({method, ...outcome}); } });
+    const hello = client.hello();
+    h.respond(h.lastRequest()!.id, {protocolVersion: 1, ...(supported ? {capabilities:{handlerTiming:true}} : {})});
+    await hello;
+    const a = client.request('pi/list', {}); const aid = h.lastRequest()!.id;
+    expect(h.lastRequest()!.diagnostics).toEqual(supported ? {handlerTiming:true} : undefined);
+    const b = client.request('pi/kill', {}); const bid = h.lastRequest()!.id;
+    h.stream.push(JSON.stringify({type:'response',id:bid,result:{},diagnostics:{handlerDurationMs:7}})+'\n');
+    h.stream.push(JSON.stringify({type:'response',id:aid,result:{sessions:[]},diagnostics:{handlerDurationMs:-1}})+'\n');
+    await Promise.all([a,b]);
+    expect(rows.slice(1)).toEqual([{method:'pi/kill',ok:true,...(supported?{remoteHandlerDurationMs:7}:{})},{method:'pi/list',ok:true}]);
+    client.dispose();
+  });
+  it('observer exceptions do not change a response or close rejection', async () => {
+    const h = makeTestStream(); let finishes=0;
+    const client = new RpcClient(h.stream,{observeRequest: () => () => { finishes++; throw Error('diagnostic failure'); }});
+    const hello=client.hello();h.respond(h.lastRequest()!.id,{protocolVersion:1});await hello;
+    const pending=client.request('pi/list',{});const check=expect(pending).rejects.toThrow('closed');
+    client.dispose();await check;expect(finishes).toBe(2);
+  });
+  it('ends a timed-out request once and ignores its late diagnostic response', async () => {
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    const h=makeTestStream();const outcomes: boolean[]=[];
+    const client=new RpcClient(h.stream,{requestTimeoutMs:10,observeRequest:()=>o=>{outcomes.push(o.ok);}});
+    try {
+      const hello=client.hello();h.respond(h.lastRequest()!.id,{protocolVersion:1,capabilities:{handlerTiming:true}});await hello;
+      const request=client.request('pi/list',{});const id=h.lastRequest()!.id;
+      const rejected=expect(request).rejects.toThrow('timed out');
+      await vi.advanceTimersByTimeAsync(10);await rejected;
+      h.respond(id,{sessions:[]});await Promise.resolve();
+      expect(outcomes).toEqual([true,false]);
+    } finally {client.dispose();vi.useRealTimers();}
+  });
+  it('ends serialization failure and leaves business errors unchanged if observation start throws', async () => {
+    const h=makeTestStream();const outcomes: boolean[]=[];
+    const client=new RpcClient(h.stream,{observeRequest:method=>{
+      if(method==='pi/kill')throw Error('observer unavailable');
+      return o=>{outcomes.push(o.ok);};
+    }});
+    try {
+      const hello=client.hello();h.respond(h.lastRequest()!.id,{protocolVersion:1,capabilities:{handlerTiming:true}});await hello;
+      const cycle: {self?:unknown}={};cycle.self=cycle;
+      await expect(client.request('pi/list',cycle)).rejects.toThrow('serialization failed');
+      const kill=client.request('pi/kill',{});
+      expect(h.lastRequest()!.diagnostics).toBeUndefined();
+      h.respond(h.lastRequest()!.id,{});await expect(kill).resolves.toEqual({});
+      expect(outcomes).toEqual([true,false]);
+    } finally {client.dispose();}
+  });
+
 });

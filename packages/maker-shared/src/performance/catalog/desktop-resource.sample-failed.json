@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-resource.sample-failed",
+  "names": [
+    "resource.sample-failed"
+  ],
+  "capability": "D01",
+  "module": "desktop.resources",
+  "description": "Desktop resource.sample-failed collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "sample": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/process-monitor/continuous-collection.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

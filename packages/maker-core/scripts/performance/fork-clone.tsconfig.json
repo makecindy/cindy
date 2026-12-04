@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": ["./fork-clone-claude.ts", "./fork-clone-pi.ts", "../../src/types/md-raw.d.ts"]
+}

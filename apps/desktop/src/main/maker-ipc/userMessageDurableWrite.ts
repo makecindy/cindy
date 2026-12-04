@@ -50,7 +50,8 @@ export function autoResumeAttemptTokenFromAgentMeta(agentMeta: unknown): number 
 export function createUserMessageDurableWrite({
   autoResumeBookkeeping, silentStopAutoResumeGuard, interruptedTurnAutoResumeGuard, usageLimitAutoResume, startFallbackTurn,
   getProviderGroupService, enqueueDurableWrite, getLastAssistantTranscriptUuid, getSessionDbAgentKind, createDbMessage,
-}: UserMessageDurableWritePorts): UserMessageDurableWrite {
+}: UserMessageDurableWritePorts, captureStages?: (sessionId: string, clientId: string) =>
+  <T>(stage: 'user_write_queue' | 'user_write', work: () => Promise<T>) => Promise<T>): UserMessageDurableWrite {
   return async (sessionId, message, { ownReconnectRecoverySignal, ...opts } = {}) => {
     // 真实用户消息(renderer 发送事务)→ 给两个自动续跑守卫充值额度。
     //
@@ -97,7 +98,8 @@ export function createUserMessageDurableWrite({
       }
     };
     try {
-      return await enqueueDurableWrite(`user:${sessionId}:${message.clientId}`, async (ownerScope) => {
+      const stage = captureStages?.(sessionId, message.clientId) ?? ((_name, work) => work());
+      return await stage('user_write_queue', () => enqueueDurableWrite(`user:${sessionId}:${message.clientId}`, async (ownerScope) => {
         // Coordinator accepts can stamp transcriptParentUuid early; this late FIFO
         // fallback covers makerSendTransaction/direct createDbMessage paths.
         const hasTranscriptParent =
@@ -122,12 +124,12 @@ export function createUserMessageDurableWrite({
           // next owner after the media-ref await.
           broadcastOwnerScope: ownerScope,
         };
-        return createDbMessage(
+        return stage('user_write', () => createDbMessage(
           sessionId,
           agentKind ? { ...enrichedMessage, agentKind } : enrichedMessage,
           scopedOpts,
-        );
-      });
+        ));
+      }));
     } catch (err) {
       releasePendingOutcomeOnFailure();
       throw err;

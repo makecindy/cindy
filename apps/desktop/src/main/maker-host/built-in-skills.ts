@@ -1,3 +1,4 @@
+import { observeFileRead } from '@cindy/maker-core/observability';
 import { builtInSkillsRoot, sharedBuiltInSkillsRoot, validActiveBundle } from './built-in-skill-activation';
 export { builtInSkillsRoot, sharedBuiltInSkillsRoot, canonicalBuiltInSkillActivationPath } from './built-in-skill-activation';
 import { createHash, randomUUID } from 'node:crypto';
@@ -6,6 +7,7 @@ import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentSkillCommand } from '@cindy/maker-core';
+import { observeEngineSpan, observeEngineEvent } from '@cindy/maker-core/observability';
 import {
   CINDY_LEARN_NAME,
   CINDY_SKILL_CREATOR_NAME,
@@ -404,7 +406,7 @@ function hashDirectorySync(root: string): string {
       const relative = path.relative(root, absolute).split(path.sep).join('/');
       hash.update(entry.isDirectory() ? `d\0${relative}\0` : `f\0${relative}\0`);
       if (entry.isDirectory()) visit(absolute);
-      else if (entry.isFile()) hash.update(fs.readFileSync(absolute));
+      else if (entry.isFile()) hash.update(observeFileRead('skill.verify', absolute, 'sync', () => fs.readFileSync(absolute)));
       else throw new Error(`unsupported bundled Skill entry: ${relative}`);
     }
   };
@@ -433,7 +435,7 @@ async function hashDirectory(root: string, observed?: Map<string, fs.BigIntStats
           if (!stat.isFile()) throw new Error('bundled Skill file changed');
           observed.set(absolute, stat);
         }
-        hash.update(await fsp.readFile(absolute));
+        hash.update(await observeFileRead('skill.verify', absolute, 'async', () => fsp.readFile(absolute)));
       }
       else throw new Error(`unsupported bundled Skill entry: ${relative}`);
     }
@@ -1308,7 +1310,7 @@ export async function readBuiltInSkillsBundleVersion(bundledRoot: string): Promi
  * the stable active path, then publish the whole bundle through one pointer.
  * The immutable old bundle remains available throughout the transaction.
  */
-export async function prepareBuiltInSkills(
+async function executePrepareBuiltInSkills(
   options: PrepareBuiltInSkillsOptions,
 ): Promise<PrepareBuiltInSkillsResult> {
   const root = options.appDataDir
@@ -1579,4 +1581,15 @@ export async function prepareBuiltInSkills(
     warnings,
     persistentWarnings,
   };
+}
+
+export function prepareBuiltInSkills(options: PrepareBuiltInSkillsOptions): Promise<PrepareBuiltInSkillsResult> {
+  return observeEngineSpan('skill.prepare', 'D12', 'skill.built-in-prepare', async () => {
+    const result = await executePrepareBuiltInSkills(options);
+    observeEngineEvent('skill.prepare.result', 'D12', 'skill.built-in-prepare', {
+      changed: result.changed, projectionSafe: result.projectionSafe,
+      preparationCondition: result.changed ? 'materialized-or-repaired' : 'verified-existing', osCacheState: 'unknown',
+    });
+    return result;
+  });
 }

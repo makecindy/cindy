@@ -7,6 +7,8 @@ import { resolveLiziMcpSessionContext, type LiziMcpSessionContext } from '@cindy
 import { readCompanionSessionDiscovery, readCompanionSessionEnvironment, readCompanionSessionScope } from './runtime.js';
 import { IMPORTED_TOOL_LIMIT, listImportedTools, withImportedConnection } from './connections.js';
 import { CompanionImportError } from './types.js';
+import { traceImportedToolCall } from '../performance-trace/task-chain.js';
+import { captureEngineTurnOwner, withEngineObservationContext } from '@cindy/maker-core/observability';
 import { fingerprint } from './files.js';
 import { continueCompanionImport, getCompanionImportSetupStatus, useCindyImportSettings } from './host.js';
 import { connectionRedactions, importedContentRedactions, publicConnectionName, redactImportedResult, redactImportedTool, restoreImportedArguments } from './connectionCatalog.js';
@@ -103,11 +105,12 @@ export function createCompanionConnectionsProvider(): McpProvider {
         // Resolve against the actual catalog; an arbitrary model-supplied name cannot choose a server.
         for (const connection of scope.environment.mcp.filter(connection => connection.enabled !== false && request.params.name.startsWith(`c_${fingerprint(connection.name).slice(0, 12)}_`))) {
           const secrets = connectionRedactions(connection, scope.environment.env);
-          const result = await withImportedConnection(connection, scope.environment.env, scope.assertOwner, async client => {
+          const session=resolveLiziMcpSessionContext(context);
+          const result = await withEngineObservationContext(session.sessionId ? captureEngineTurnOwner(session.sessionId) ?? {} : {}, () => traceImportedToolCall(session.sessionId,request.params._meta?.cindyNativeToolCallId,()=>withImportedConnection(connection, scope.environment.env, scope.assertOwner, async client => {
             const tools = await listImportedTools(client);
             const tool = tools.find(item => toolName(connection.name, item.name, publicConnectionName(item.name, secrets)) === request.params.name);
             return tool ? client.callTool({ name: tool.name, arguments: restoreImportedArguments(request.params.arguments ?? {}, tool.inputSchema, secrets) }, undefined, { timeout: 120_000 }) : undefined;
-          }, { identity: scope.identity, signal: extra.signal });
+          }, { identity: scope.identity, signal: extra.signal })));
           if (result) return redactImportedResult(result, secrets);
         }
         throw new Error('Companion tool unavailable');

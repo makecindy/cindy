@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": ["./pi-session-concurrency.ts", "../../src/types/md-raw.d.ts"]
+}

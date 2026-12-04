@@ -384,6 +384,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     // Agent Island (a desktop window surface): the Host has none.
     onQueueEmptied: undefined,
     previewQueuedUserTurn: undefined,
+    // Queue timing belongs to the desktop collection lifecycle; Node Host does not
+    // start that recorder or own its operation windows.
+    observeQueueTiming: undefined,
     // Dismissing an input handoff and the runtime's asynchronous questions on the owner's next
     // message: the Host's questions arrive after checkpoint 4 (askUserQuestionAsync, release table).
     onOwnerMessage: undefined,

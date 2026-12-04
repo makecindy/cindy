@@ -24449,6 +24449,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "录制任务链",
+    "taskChainDescription": "最长录制 30 分钟的任务链，不启用 CPU 或 Chromium 采样。工作流完成后停止录制。",
     "title": "性能追察",
     "start": "始录",
     "stop": "止录",

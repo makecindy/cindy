@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-request-toolset",
+  "names": [
+    "request.toolset"
+  ],
+  "capability": "D09",
+  "module": "engine.request",
+  "description": "request.toolset: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ],
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "final-request-tools"
+      ]
+    },
+    "fingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    }
+  },
+  "measurements": {
+    "toolsetUtf8Bytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/request-observation.ts",
+      "symbol": "observeRequestStructure",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

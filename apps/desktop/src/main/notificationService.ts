@@ -62,9 +62,17 @@ export function getDesktopNotificationsEnabled(): boolean {
   return desktopNotificationsEnabled;
 }
 
+// A passive packaged stdio observation must not present native task alerts on the user's primary display.
+function passiveStdioAlerts() {
+  const request=process.env.CINDY_STDIO_LEFT_REQUEST;
+  return process.platform==='win32' && app.isPackaged && !!request &&
+    app.commandLine.getSwitchValue('cindy-stdio-left-main-v1')===request &&
+    app.commandLine.getSwitchValue('cindy-benchmark-marker')==='suite-'+request;
+}
+
 /** A local protection failure can happen while the owner is away. */
 export function showPrivacyScreenNotification(title: string, body: string, openSettings: () => void): void {
-  if (!desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
+  if (passiveStdioAlerts() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
   try {
     const notification = new Notification({ title, body });
     notification.on('click', () => openSettings());
@@ -85,7 +93,7 @@ export async function showDesktopChatMessage(payload: ChatMessageNotification, c
     try { return new URL(window.webContents.getURL()).hash.split('?')[0] === `#/bots/groups/${payload.groupId}`; }
     catch { return false; }
   };
-  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
+  if (passiveStdioAlerts() || !current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const thumbnail = await Promise.race([
     companionAvatarThumbnail(payload.avatar).catch(() => undefined),
@@ -994,8 +1002,8 @@ function showDesktopToast(
 ): boolean {
   const body = previewBody ?? getSessionNotificationBody(kind);
 
-  // Never pop a local OS notification banner above an active privacy screen.
-  if (isLocalPrivacyScreenActive()) {
+  // Keep native banners off protected screens and the passive packaged benchmark desktop.
+  if (isLocalPrivacyScreenActive() || passiveStdioAlerts()) {
     interaction?.release();
     return false;
   }

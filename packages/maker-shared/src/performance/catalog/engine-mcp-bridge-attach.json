@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-mcp-bridge-attach",
+  "names": [
+    "mcp.bridge.attach"
+  ],
+  "capability": "D02",
+  "module": "engine.mcp",
+  "description": "mcp.bridge.attach: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "connectionId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "ownerSessionId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "retention": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "existing-owner-lifecycle"
+      ]
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/mcp-integrations/codexHttpBridge.ts",
+      "symbol": "dispatchToTransport",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

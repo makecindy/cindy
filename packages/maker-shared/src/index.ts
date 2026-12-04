@@ -63,6 +63,7 @@ export * from './toolLoopError.js';
 export * from './thinkingText.js';
 export * from './turnContinuation.js';
 export * from './updateChannel.js';
+export * from './performanceObservation.js';
 export * from './urlTextBoundary.js';
 export * from './workActivityProjection.js';
 export * from './worktreePaths.js';

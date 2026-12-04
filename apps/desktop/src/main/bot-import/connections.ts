@@ -2,7 +2,7 @@ import { importedProcessEnvironment } from './process.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ObservedImportedStdio } from './observed-stdio.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -54,7 +54,7 @@ async function connectImportedConnection(
   }
   const client = new Client({ name: 'cindy-companion', version: '1.0.0' });
   const transport = server.command
-    ? new StdioClientTransport({ command: server.command, args: server.args ?? [], cwd: server.cwd,
+    ? new ObservedImportedStdio({ command: server.command, args: server.args ?? [], cwd: server.cwd,
       env: importedProcessEnvironment({ ...environment, ...server.env }), stderr: 'ignore' })
     : server.transport === 'sse'
       ? new SSEClientTransport(new URL(server.url!), { requestInit: { headers: server.headers } })

@@ -42,6 +42,10 @@ export interface HistoryViewTransport<T extends HistoryMessageSource> {
   diagnostic?(event: HistoryViewDiagnostic): void;
   /** A mounted surface kept releasing and re-retaining a range; ids and counts only. */
   expansionLoop?(event: HistoryViewExpansionLoop): void;
+  /** Exact empty response accepted by this controller, never proof of DOM display.
+   * Details report only a terminal empty page after the whole range commits.
+   * Observers must be synchronous; exceptions cannot affect reading state. */
+  emptyResultAccepted?(page: HistoryViewPage<T> | HistoryDetailPage<T>): void;
 }
 
 /**
@@ -222,6 +226,12 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     for (const listener of this.listeners) listener();
   }
 
+  private observeEmptyResult(page: HistoryViewPage<T> | HistoryDetailPage<T> | undefined): void {
+    if (!page) return;
+    try { this.transport.emptyResultAccepted?.(page); }
+    catch { /* Observation must not alter an already accepted read. */ }
+  }
+
   /** Optimistic local display only. A fresh response or reset always wins over disk IO. */
   async restoreCachedView(read: () => Promise<HistoryViewSnapshot<T> | null>): Promise<void> {
     if (this.state.ready || isHistoryViewUnavailable(this.state.error)) return;
@@ -332,8 +342,14 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       const page = await this.transport.page(before);
       if (page == null) throw new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
       if (!this.active || generation !== this.generation) return;
+      // At most one exact empty result is retained, independent of page count.
+      let emptyResult = page.items.length === 0 ? page : undefined;
       const continuous = older ? page : await readContinuousHistoryPage(page, this.state,
-        (cursor) => this.transport.page(cursor), () => this.active && generation === this.generation);
+        async (cursor) => {
+          const result = await this.transport.page(cursor);
+          if (result?.items.length === 0) emptyResult = result;
+          return result;
+        }, () => this.active && generation === this.generation);
       if (!continuous) return;
       const retained = older ? continuous : retainHistoryViewPrefix(continuous, this.state);
       let items = retained.items;
@@ -374,6 +390,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         ...(older ? {} : { stale: false, readReceipt }),
         hasMore: retained.hasMore, nextCursor: retained.nextCursor }, older ? 'older' : 'latest');
       if (!older) this.latestReadOkStartedAtMs = readStartedAt;
+      this.observeEmptyResult(emptyResult);
       for (const summary of historyWorkSummaries(items)) {
         if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);
       }
@@ -590,8 +607,13 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     update({});
     token.promise = (async () => {
       try {
+        let emptyResult: HistoryDetailPage<T> | undefined;
         await readHistoryWorkDetails({
-          readPage: (cursor) => this.transport.details(workReference(summary), cursor ?? undefined),
+          readPage: async (cursor) => {
+            const result = await this.transport.details(workReference(summary), cursor ?? undefined);
+            if (!result.hasMore && result.messages.length === 0) emptyResult = result;
+            return result;
+          },
           isCurrent: current,
           onPage: (rows) => {
             const incoming = new Set(rows.map((row) => row.clientId));
@@ -599,7 +621,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
             update({});
           },
         });
-        if (current()) update({ loading: false, complete: true });
+        if (current()) {
+          update({ loading: false, complete: true });
+          this.observeEmptyResult(emptyResult);
+        }
       } catch (error) {
         if (current()) update({ loading: false, error });
       } finally {
@@ -632,13 +657,18 @@ export class HistoryViewController<T extends HistoryMessageSource> {
             && historyWorkSummaries(this.state.items).some((value) => value.key === summary.key && value.revision === summary.revision
               && value.firstMessageId === summary.firstMessageId && value.lastMessageId === summary.lastMessageId);
           const cached = this.state.details.get(summary.key);
-          let messages = cached?.complete && cached.revision === summary.revision ? [...cached.messages] : [];
+          const messages = cached?.complete && cached.revision === summary.revision ? [...cached.messages] : [];
           if (!messages.length && this.networkAvailable) {
+            let emptyResult: HistoryDetailPage<T> | undefined;
             // Search reads the bounded range without changing user expansion memory
             // or subscribing to hidden activity. Mount/collapse cannot cancel it.
             try {
               await readHistoryWorkDetails({
-                readPage: (cursor) => this.transport.details(workReference(summary), cursor ?? undefined),
+                readPage: async (cursor) => {
+                  const result = await this.transport.details(workReference(summary), cursor ?? undefined);
+                  if (!result.hasMore && result.messages.length === 0) emptyResult = result;
+                  return result;
+                },
                 isCurrent: current,
                 onPage: (rows) => { messages.push(...rows); },
               });
@@ -651,6 +681,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
             details.set(summary.key, { messages, revision: summary.revision, lastMessageId: summary.lastMessageId,
               loading: false, complete: true, error: null });
             this.publish({ details });
+            this.observeEmptyResult(emptyResult);
           }
           if (!current()) return null;
           const found = messages.find((row) => row.clientId === clientId);

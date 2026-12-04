@@ -10,6 +10,7 @@
 
 import { promisify } from 'node:util';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { observeRuntimeProcess } from '../../../runtime-observation.js';
 import { createInterface, type Interface } from 'node:readline';
 import type {
   CloseHandler,
@@ -88,6 +89,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     detached: false,
   });
   let disposeProcessRegistration: (() => void) | undefined;
+  const runtimeObservation = observeRuntimeProcess(child, 'codex');
   if (child.pid != null && child.pid > 0) {
     try {
       const dispose = opts.onProcessSpawned?.(child.pid, child);
@@ -138,6 +140,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
 
   const fireClose = (reason: string): void => {
     if (closed) return;
+    runtimeObservation.disconnect();
     closed = true;
     lineBuffer.length = 0;
     for (const cb of closeHandlers) {
@@ -269,6 +272,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     },
 
     close(reason = 'StdioTransport.close()'): Promise<void> {
+      runtimeObservation.release();
       // 首次严格关闭可以超时；迟到的真实 exit 使后续幂等检查成功。
       if (exited) {
         // Cancellation during exit → drain must win over late fatal output.

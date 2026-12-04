@@ -22,6 +22,7 @@ type LogUploadResult = import('../shared/logUpload').LogUploadResult;
 type LogUploadPreviewPayload = import('../shared/logUpload').LogUploadPreviewPayload;
 type ManualLogUploadOptions = import('../shared/logUpload').ManualLogUploadOptions;
 type StartupGateStallSnapshot = import('../shared/startupGateStall').StartupGateStallSnapshot;
+type StartupReadinessStage = import('../shared/startupReadiness').StartupReadinessStage;
 type CustomProviderUpdateOptions =
   import('../shared/customProviderUpdate').CustomProviderUpdateOptions;
 type CustomProviderUpdateResult =
@@ -1388,6 +1389,8 @@ interface ElectronAPI {
 
   /** 开屏卡住时上报一次启动门快照;main 校验字段后写进可上传的诊断日志。仅主窗 preload 提供。 */
   reportStartupGateStall?: (snapshot: StartupGateStallSnapshot) => void;
+  /** Fixed local cold-start stage; only the main-window preload provides it. */
+  reportStartupReadiness?: (stage: StartupReadinessStage) => void;
 
   cindyFiles: {
     open: (filePath: string) => Promise<import('../shared/cindyFile').CindyFileOpenResult>;
@@ -5923,6 +5926,11 @@ interface ElectronAPI {
       resetCollaborationSettings: () => Promise<unknown>;
     };
     messages: {
+      aroundObserved?: (sessionId:string,messageId:string,opts?:{radius?:number}) => Promise<{result:unknown;operationId:string|null}>;
+      aroundClientIdObserved?: (sessionId:string,clientId:string,opts?:{radius?:number}) => Promise<{result:unknown;operationId:string|null}>;
+      listObserved?: (sessionId:string,opts?:{limit?:number;before?:string;beforeTs?:number}) => Promise<{result:unknown;operationId:string|null}>;
+      workDetailsObserved?: (sessionId:string,ref:unknown,opts?:{after?:string|null}) => Promise<{result:unknown;operationId:string|null}>;
+      historyViewObserved?: (sessionId: string, opts?: { before?: string | null; lazyDetails?: boolean }) => Promise<{ result: unknown; operationId: string | null }>;
       historyView: (
         sessionId: string,
         opts?: { before?: string | null; lazyDetails?: boolean },

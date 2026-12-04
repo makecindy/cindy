@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-process.observed",
+  "names": [
+    "process.observed"
+  ],
+  "capability": "D02",
+  "module": "desktop.lifecycle",
+  "description": "Desktop process.observed collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "identityStatus": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "collected",
+        "unavailable"
+      ]
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "pidReused": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "startTimeUnixMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/process-monitor/continuous-collection.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

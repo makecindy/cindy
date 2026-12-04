@@ -1,0 +1,1284 @@
+{
+  "issues": [
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 7384,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D01",
+        "D02"
+      ],
+      "routes": "local",
+      "id": "issue-7384",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ],
+        "lifecycleCycles": [
+          20,
+          50,
+          100
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 11890,
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。 / 未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D03",
+        "D12"
+      ],
+      "routes": "local",
+      "id": "issue-11890",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "filesOrSchemaNodes": [
+          100,
+          1000,
+          10000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 11668,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D01",
+        "D03"
+      ],
+      "routes": "local",
+      "id": "issue-11668",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 5830,
+      "trigger": "三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。 / menubar面板隐藏/显示、图标不变；Windows同步子任务轮询；企业安全软件环境分层对照。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D02",
+        "D04"
+      ],
+      "routes": "local",
+      "id": "issue-5830",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "lifecycleCycles": [
+          20,
+          50,
+          100
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 8534,
+      "trigger": "三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D02"
+      ],
+      "routes": "local",
+      "id": "issue-8534",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "lifecycleCycles": [
+          20,
+          50,
+          100
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 4654,
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。 / 191/500/1000会话、14万消息、长工具链；冷启动、伙伴预览、未读统计、增量消息与任务创建。 / 400 body exceeds、413、409 operation conflict、断线、超长标题发布失败；真实UI路径对接本地网关，验证实际收到次数。 / 数万delta、反复reconnect、重复thinking、未settled、取消过程中流式输出。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D06",
+        "D07",
+        "D03",
+        "D05"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-4654",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "sessions": [
+          191,
+          500,
+          1000
+        ],
+        "messages": [
+          1000,
+          140000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 9403,
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。 / 191/500/1000会话、14万消息、长工具链；冷启动、伙伴预览、未读统计、增量消息与任务创建。 / 400 body exceeds、413、409 operation conflict、断线、超长标题发布失败；真实UI路径对接本地网关，验证实际收到次数。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D03",
+        "D05",
+        "D06"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-9403",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "sessions": [
+          191,
+          500,
+          1000
+        ],
+        "messages": [
+          1000,
+          140000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 13374,
+      "trigger": "400 body exceeds、413、409 operation conflict、断线、超长标题发布失败；真实UI路径对接本地网关，验证实际收到次数。 / 31张1–4MiB PNG；代理与Pi直连都跑；保留用户附件和新图的降级对照。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D08",
+        "D06"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-13374",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 11657,
+      "trigger": "新任务相同技能；A→B→A冷热切；群规模1/10/100；ACP与Cindy技能同名同源重复。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D09"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-11657",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 12119,
+      "trigger": "显式选模/默认链、身份卡/详情页、off被拒回退low、真实供应商小规模对照。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D10"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-12119",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 13262,
+      "trigger": "高速突发/匀速，12k–320k字符，标题/表格/HTML/Mermaid，输入滚动并行，动画开关。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D11"
+      ],
+      "routes": "local",
+      "id": "issue-13262",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 9019,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / menubar面板隐藏/显示、图标不变；Windows同步子任务轮询；企业安全软件环境分层对照。 / 高速突发/匀速，12k–320k字符，标题/表格/HTML/Mermaid，输入滚动并行，动画开关。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D04",
+        "D01",
+        "D11"
+      ],
+      "routes": "local",
+      "id": "issue-9019",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 10865,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D01",
+        "D03"
+      ],
+      "routes": "local",
+      "id": "issue-10865",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 7569,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D01"
+      ],
+      "routes": "local",
+      "id": "issue-7569",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 12505,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。 / 高速突发/匀速，12k–320k字符，标题/表格/HTML/Mermaid，输入滚动并行，动画开关。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D03",
+        "D01",
+        "D11"
+      ],
+      "routes": "local",
+      "id": "issue-12505",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 8879,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D01",
+        "D02"
+      ],
+      "routes": "local",
+      "id": "issue-8879",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ],
+        "lifecycleCycles": [
+          20,
+          50,
+          100
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 11761,
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D03"
+      ],
+      "routes": "local",
+      "id": "issue-11761",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 9426,
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D03"
+      ],
+      "routes": "local",
+      "id": "issue-9426",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 4097,
+      "trigger": "三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。 / menubar面板隐藏/显示、图标不变；Windows同步子任务轮询；企业安全软件环境分层对照。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D02",
+        "D04"
+      ],
+      "routes": "local",
+      "id": "issue-4097",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "lifecycleCycles": [
+          20,
+          50,
+          100
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 7259,
+      "trigger": "数万delta、反复reconnect、重复thinking、未settled、取消过程中流式输出。 / 未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D12",
+        "D07"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-7259",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "filesOrSchemaNodes": [
+          100,
+          1000,
+          10000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 5357,
+      "trigger": "数万delta、反复reconnect、重复thinking、未settled、取消过程中流式输出。 / 新任务相同技能；A→B→A冷热切；群规模1/10/100；ACP与Cindy技能同名同源重复。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D07",
+        "D09"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-5357",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 13271,
+      "trigger": "新任务相同技能；A→B→A冷热切；群规模1/10/100；ACP与Cindy技能同名同源重复。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D09"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-13271",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 13280,
+      "trigger": "新任务相同技能；A→B→A冷热切；群规模1/10/100；ACP与Cindy技能同名同源重复。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D09"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-13280",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 5612,
+      "trigger": "数千条消息、超长助手消息、滚动/分组/反复收发；真机平台各自验收。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D13"
+      ],
+      "routes": "local",
+      "id": "issue-5612",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "ios",
+        "android"
+      ],
+      "loadLevels": {
+        "assistantBytes": [
+          16384,
+          262144,
+          1048576
+        ],
+        "messages": [
+          100,
+          1000,
+          5000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 4964,
+      "trigger": "数千条消息、超长助手消息、滚动/分组/反复收发；真机平台各自验收。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D13"
+      ],
+      "routes": "local",
+      "id": "issue-4964",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "ios",
+        "android"
+      ],
+      "loadLevels": {
+        "assistantBytes": [
+          16384,
+          262144,
+          1048576
+        ],
+        "messages": [
+          100,
+          1000,
+          5000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 1057,
+      "trigger": "数千条消息、超长助手消息、滚动/分组/反复收发；真机平台各自验收。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D13"
+      ],
+      "routes": "local",
+      "id": "issue-1057",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "ios",
+        "android"
+      ],
+      "loadLevels": {
+        "assistantBytes": [
+          16384,
+          262144,
+          1048576
+        ],
+        "messages": [
+          100,
+          1000,
+          5000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 3679,
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。 / menubar面板隐藏/显示、图标不变；Windows同步子任务轮询；企业安全软件环境分层对照。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D04",
+        "D03"
+      ],
+      "routes": "local",
+      "id": "issue-3679",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 11418,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D01",
+        "D02"
+      ],
+      "routes": "local",
+      "id": "issue-11418",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ],
+        "lifecycleCycles": [
+          20,
+          50,
+          100
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 7323,
+      "trigger": "menubar面板隐藏/显示、图标不变；Windows同步子任务轮询；企业安全软件环境分层对照。 / 191/500/1000会话、14万消息、长工具链；冷启动、伙伴预览、未读统计、增量消息与任务创建。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D05",
+        "D04"
+      ],
+      "routes": "local",
+      "id": "issue-7323",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "sessions": [
+          191,
+          500,
+          1000
+        ],
+        "messages": [
+          1000,
+          140000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 10787,
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。 / menubar面板隐藏/显示、图标不变；Windows同步子任务轮询；企业安全软件环境分层对照。 / 未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D04",
+        "D03",
+        "D12"
+      ],
+      "routes": "local",
+      "id": "issue-10787",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "filesOrSchemaNodes": [
+          100,
+          1000,
+          10000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 10544,
+      "trigger": "400 body exceeds、413、409 operation conflict、断线、超长标题发布失败；真实UI路径对接本地网关，验证实际收到次数。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D06"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-10544",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 7349,
+      "trigger": "新任务相同技能；A→B→A冷热切；群规模1/10/100；ACP与Cindy技能同名同源重复。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D09"
+      ],
+      "routes": [
+        "pi",
+        "codex",
+        "claude",
+        "direct",
+        "proxy"
+      ],
+      "id": "issue-7349",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {}
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 6024,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。 / 设置页预热、大依赖树、编译取消、重启后子树残留。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D02",
+        "D01",
+        "D14"
+      ],
+      "routes": "local",
+      "id": "issue-6024",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ],
+        "lifecycleCycles": [
+          20,
+          50,
+          100
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 9504,
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。 / 设置页预热、大依赖树、编译取消、重启后子树残留。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D14",
+        "D01"
+      ],
+      "routes": "local",
+      "id": "issue-9504",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "controlledAllocationMiB": [
+          8,
+          32,
+          64
+        ],
+        "soakHours": [
+          8,
+          24,
+          72
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 10830,
+      "trigger": "191/500/1000会话、14万消息、长工具链；冷启动、伙伴预览、未读统计、增量消息与任务创建。 / 未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D05",
+        "D12"
+      ],
+      "routes": "local",
+      "id": "issue-10830",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "messages": [
+          1000,
+          140000
+        ],
+        "sessions": [
+          191,
+          500,
+          1000
+        ],
+        "filesOrSchemaNodes": [
+          100,
+          1000,
+          10000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 10820,
+      "trigger": "191/500/1000会话、14万消息、长工具链；冷启动、伙伴预览、未读统计、增量消息与任务创建。 / 未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D05",
+        "D12"
+      ],
+      "routes": "local",
+      "id": "issue-10820",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "messages": [
+          1000,
+          140000
+        ],
+        "sessions": [
+          191,
+          500,
+          1000
+        ],
+        "filesOrSchemaNodes": [
+          100,
+          1000,
+          10000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 10799,
+      "trigger": "未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D12"
+      ],
+      "routes": "local",
+      "id": "issue-10799",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "filesOrSchemaNodes": [
+          100,
+          1000,
+          10000
+        ]
+      }
+    },
+    {
+      "outcomes": [
+        "success",
+        "failure",
+        "cancel",
+        "idle-recovery"
+      ],
+      "issue": 10798,
+      "trigger": "未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "collectionStatus": "not-collected",
+      "triggerStatus": "not-verified",
+      "executionStatus": "not-run",
+      "capabilities": [
+        "D12"
+      ],
+      "routes": "local",
+      "id": "issue-10798",
+      "loadPolicy": "bounded local fixture first; long soak and native platforms separately verified",
+      "platform": [
+        "win32",
+        "darwin"
+      ],
+      "loadLevels": {
+        "filesOrSchemaNodes": [
+          100,
+          1000,
+          10000
+        ]
+      }
+    }
+  ],
+  "schemaVersion": "collection-scenarios-v1",
+  "scope": "Additive trigger registry; existing suite scenes remain unchanged"
+}

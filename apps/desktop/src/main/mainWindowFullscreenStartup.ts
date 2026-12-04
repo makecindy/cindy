@@ -8,6 +8,15 @@ type StartupWindow = {
 
 type Schedule = (callback: () => void) => void;
 
+/** Explicitly opt into a hidden window only for an isolated dev benchmark. */
+export function keepMainWindowHiddenForStartupBenchmark(input: {
+  isPackaged: boolean;
+  isolated: string | undefined;
+  requested: string | undefined;
+}): boolean {
+  return !input.isPackaged && input.isolated === '1' && input.requested === '1';
+}
+
 type FullscreenStateWindow = Pick<
   BrowserWindow,
   'getBounds' | 'isDestroyed' | 'isFullScreen' | 'isSimpleFullScreen' | 'on' | 'webContents'

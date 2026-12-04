@@ -83,6 +83,10 @@ export class RequestUsageTracker {
       outputTokens: (previous?.outputTokens ?? 0) + usage.outputTokens,
       cacheReadTokens: (previous?.cacheReadTokens ?? 0) + (usage.cacheReadTokens ?? 0),
       cacheCreateTokens: (previous?.cacheCreateTokens ?? 0) + (usage.cacheCreateTokens ?? 0),
+      // A provider diagnostic subset, never added to output. If any request
+      // omitted it, the cumulative value is unknown rather than a partial sum.
+      ...(usage.reasoningTokens !== undefined && (!previous || previous.reasoningTokens !== undefined)
+        ? { reasoningTokens: (previous?.reasoningTokens ?? 0) + usage.reasoningTokens } : {}),
     });
   }
 
@@ -206,7 +210,8 @@ export class UsageTracker {
             ),
           }
         : {}),
-      reasoningTokens: Math.max(existing.reasoningTokens ?? 0, usage.reasoningTokens ?? 0),
+      ...(existing.reasoningTokens !== undefined || usage.reasoningTokens !== undefined
+        ? { reasoningTokens: Math.max(existing.reasoningTokens ?? 0, usage.reasoningTokens ?? 0) } : {}),
       costUsd: Math.max(existing.costUsd ?? 0, usage.costUsd ?? 0),
       ...(existing.complete !== undefined || usage.complete !== undefined
         ? { complete: existing.complete === true || usage.complete === true }
@@ -219,6 +224,8 @@ export class UsageTracker {
       outputTokens: merged.outputTokens - existing.outputTokens,
       cacheReadTokens: (merged.cacheReadTokens ?? 0) - (existing.cacheReadTokens ?? 0),
       cacheCreateTokens: (merged.cacheCreateTokens ?? 0) - (existing.cacheCreateTokens ?? 0),
+      ...(merged.reasoningTokens !== undefined
+        ? { reasoningTokens: merged.reasoningTokens - (existing.reasoningTokens ?? 0) } : {}),
     });
     this.applyUsageDelta(
       {

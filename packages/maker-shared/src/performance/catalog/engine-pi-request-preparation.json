@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-pi-request-preparation",
+  "names": [
+    "pi.request.preparation"
+  ],
+  "capability": "D12",
+  "module": "engine.pi",
+  "description": "pi.request.preparation: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ],
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "actual-runtime-prepare-before-provider-stream",
+        "prepared-runtime-reference-before-provider-stream"
+      ]
+    },
+    "layer": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "sdk"
+      ]
+    },
+    "logicalRequestId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "parentAttemptId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "parentRetryAttemptId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "preparationSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "requestSequence": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "runtimeId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "transportAttempt": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    }
+  },
+  "measurements": {
+    "preparation": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/pi/collection-receipt.ts",
+      "symbol": "collectPiRequestReceipt",
+      "mode": "literal"
+    },
+    {
+      "file": "packages/maker-core/src/agents/pi/collection-source.ts",
+      "symbol": "installWithToolObservation",
+      "mode": "native-boundary",
+      "rationale": "Bounded native phase receipts enter collectPiRequestReceipt; prepared/stream/fetch boundaries stay distinct. collection.test.ts evaluates generated source and native executable evidence is retained separately."
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/agents/pi/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

@@ -50,7 +50,7 @@ export const PROTOCOL_VERSION = 5 as const;
  */
 // SDK 0.3 migration: explicit remote OS-env merge at the SDK boundary.
 // Existing installs must pick up this runtime change; the wire stays at v5.
-export const CC_MGR_BUNDLE_VERSION = '0.0.11' as const;
+export const CC_MGR_BUNDLE_VERSION = '0.0.12' as const;
 
 export type RpcId = number;
 
@@ -80,6 +80,8 @@ export interface RpcRequest<P = unknown> {
   id: RpcId;
   method: string;
   params: P;
+  /** Optional handler timing; only sent after capability negotiation. */
+  diagnostics?: { handlerTiming: true };
 }
 
 export interface RpcResponse<R = unknown> {
@@ -87,6 +89,7 @@ export interface RpcResponse<R = unknown> {
   id: RpcId;
   result?: R;
   error?: RpcError;
+  diagnostics?: { handlerDurationMs: number };
 }
 
 export interface RpcNotification<P = unknown> {
@@ -175,6 +178,7 @@ export interface HelloResult {
   protocolVersion: number;
   /** Manager build / git SHA, surfaced for diagnostics. */
   managerVersion?: string;
+  capabilities?: { handlerTiming: true };
 }
 
 /**

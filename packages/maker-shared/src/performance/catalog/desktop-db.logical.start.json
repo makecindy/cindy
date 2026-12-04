@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-db.logical.start",
+  "names": [
+    "db.logical.start"
+  ],
+  "capability": "D05",
+  "module": "desktop.database",
+  "description": "Desktop db.logical.start collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {},
+  "attributes": {
+    "cursor": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "cursorReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "first-page-or-no-cursor"
+      ]
+    },
+    "logicalOperationId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "maxLength": 256,
+      "missing": "preload counter or random main logical operation ID; absent when unavailable"
+    },
+    "logicalQuery": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "collection-control.synthetic-page",
+        "messages.around",
+        "messages.around-client-id",
+        "messages.list",
+        "messages.view",
+        "messages.work-details"
+      ]
+    },
+    "snapshotVersion": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/localDb/collection.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/localDb/client/__tests__/rpcTiming.test.ts",
+    "apps/desktop/scripts/performance-benchmark/collection-database-control.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

@@ -1,5 +1,10 @@
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
+import { LOCAL_COLLECTION_CONTEXT, engineObservationChildEnvironment, observeEngineEvent, observedMeasurement, currentEngineObservationContext, type EngineObservationContext } from '../../observability.js';
+import { collectPiRequestReceipt } from './collection-receipt.js';
+import { observePromptSource } from '../../work-observation.js';
+import { bindPiObservationOwner } from './event-observation.js';
+import { LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER } from '../shared/response-observation.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import { getPiExtensionUiCapability } from './extension-ui-capabilities.js';
 import { createPiCacheInputTracker } from './cache-input.js';
@@ -88,6 +93,9 @@ import {
   TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
   TurnPermissionPolicyUnsupportedError,
+  LOCAL_INPUT_CONVERSION_OBSERVER,
+  LOCAL_REQUEST_PREPARATION_OBSERVER,
+  LOCAL_INPUT_ACCEPTANCE_OBSERVER,
   type AgentDeps,
   type AgentSessionHandle,
   type AgentSessionTeardownOptions,
@@ -4044,6 +4052,9 @@ export class PiAgent extends BaseAgent {
     const promptSources: PiPromptSource[] = promptSourceEntries.flatMap(([source, text]) =>
       text ? [{ source, text }] : []);
     const appendSections = promptSources.map(({ text }) => text);
+    if (!remote) for (const [order, { source, text }] of promptSources.entries()) {
+      observePromptSource(source === 'plugins' ? 'roster' : source, source, text, order);
+    }
     const appendSystemPrompt = appendSections.join('\n\n');
 
     // 远端会话先 resolve 远端 pi 二进制路径(probe;plan-mode 扩展路径 / subagent
@@ -4364,6 +4375,12 @@ export class PiAgent extends BaseAgent {
       throw error;
     }
 
+    let requestPreparationObserver: SendOptions[typeof LOCAL_REQUEST_PREPARATION_OBSERVER];
+    let collectionOwner: EngineObservationContext = {};
+    const collectionRequests = new Map<number, EngineObservationContext>();
+    const collectionPreparations = new Map<number, EngineObservationContext>();
+    let collectionLastAttempt: string | undefined;
+    let collectionRetryParent: string | undefined;
     const queue: AsyncQueue<AgentEvent> = createAsyncQueue<AgentEvent>();
     // Reviewer context only: the agent's public text and tool calls, in the order the user sees them.
     const autoReviewAgentText = createAutoReviewAgentTextTracker();
@@ -6090,6 +6107,8 @@ export class PiAgent extends BaseAgent {
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
+        ...(!remote ? engineObservationChildEnvironment() : {}),
+        CINDY_PI_REQUEST_DIAGNOSTICS: !remote && process.env.CINDY_PI_REQUEST_DIAGNOSTICS==='1'?'1':'',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
         // 轮 40-w4-t12 HIGH-1:review-only 启动标记 —— 独立于权限文件(文件损坏/
         // 缺失时 bridge 仍保留 reviewOnly 语义, 不降级成普通 ask;见
@@ -6261,6 +6280,41 @@ export class PiAgent extends BaseAgent {
             receiveRetryHistory?.(event.message);
             return;
           }
+          if (event.type === 'auto_retry_start') collectionRetryParent = collectionLastAttempt;
+          if (!remote && event.type === 'extension_ui_request' && event.method === 'notify' &&
+              typeof event.message === 'string' && event.message.startsWith('cindy:collection:')) {
+            const prefix = `cindy:collection:${runtimeInstanceId}:`;
+            if (event.message.startsWith(prefix) && event.message.length <= prefix.length + 8192) {
+              try {
+                const receipt = JSON.parse(event.message.slice(prefix.length));
+                const preparation = receipt.preparationSequence;
+                if (receipt.phase === 'preparation-start' && Number.isSafeInteger(preparation) && preparation > 0) {
+                  if (collectionPreparations.size >= 128) collectionPreparations.delete(collectionPreparations.keys().next().value!);
+                  collectionPreparations.set(preparation, { ...collectionOwner });
+                }
+                if (receipt.phase === 'preparation-start' || receipt.phase === 'preparation-end') {
+                  const owner = collectionPreparations.get(preparation);
+                  if (owner) collectPiRequestReceipt(receipt, runtimeInstanceId, owner);
+                  if (receipt.phase === 'preparation-end' && receipt.outcome === 'failed') collectionPreparations.delete(preparation);
+                  return;
+                }
+                const sequence = receipt.requestSequence;
+                if (receipt.phase === 'request-start' && Number.isSafeInteger(sequence) && sequence > 0 && !collectionRequests.has(sequence)) {
+                  if (collectionRequests.size >= 128) collectionRequests.delete(collectionRequests.keys().next().value!);
+                  const preparedOwner = collectionPreparations.get(preparation)
+                    ?? (Number.isSafeInteger(preparation) ? { runId: null, scenarioId: null, windowId: null } : collectionOwner);
+                  collectionRequests.set(sequence, { ...preparedOwner, parentSpanId: collectionRetryParent });
+                  collectionRetryParent = undefined;
+                }
+                const owner = collectionRequests.get(sequence);
+                if (owner && receipt.phase === 'dispatch' && Number.isSafeInteger(receipt.transportAttempt)) {
+                  collectionLastAttempt = `${runtimeInstanceId}:${sequence}:${receipt.transportAttempt}`;
+                }
+                if (owner) collectPiRequestReceipt(receipt, runtimeInstanceId, owner);
+              } catch { /* Only bounded, runtime-bound allowlisted receipts reach the sink. */ }
+            }
+            return;
+          }
           if (!remote && event.type === 'extension_ui_request' && event.method === 'notify' &&
               typeof event.message === 'string' && event.message.startsWith(CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX)) {
             const prefix = `${CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX}${runtimeInstanceId}:`;
@@ -6271,6 +6325,13 @@ export class PiAgent extends BaseAgent {
                 providerTurnObservedAt ??= providerRequestObservedAt;
                 providerFirstOutputLogged = false;
                 providerRequestSequence++;
+                observeEngineEvent('pi.request.prepared', 'D12', 'pi.before-provider-request',
+                  { runtimeId: runtimeInstanceId, requestSequence: providerRequestSequence, byteBoundary: 'prepared-object-projection-not-wire' },
+                  [observedMeasurement('preparation', metadata.preparationMs, 'ms'),
+                    observedMeasurement('projectionBytes', metadata.payloadBytes, 'bytes'),
+                    observedMeasurement('observerProjection', metadata.diagnosticProjectionMs, 'ms'),
+                    observedMeasurement('toolCount', metadata.toolCount, 'count'), observedMeasurement('messageCount', metadata.messageCount, 'count')], collectionOwner);
+                try {requestPreparationObserver?.({...metadata,requestSequence:providerRequestSequence});}catch { /* Diagnostics only. */ }
                 this.deps.logger.debug('pi request stage', {
                   startupTraceId, requestSequence: providerRequestSequence,
                   stage: 'provider-request-prepared', ...metadata,
@@ -8436,6 +8497,10 @@ export class PiAgent extends BaseAgent {
       },
 
       async send(message: UserMessage, sendOpts?: SendOptions): Promise<void> {
+        collectionOwner = remote ? {} : sendOpts?.[LOCAL_COLLECTION_CONTEXT] ?? currentEngineObservationContext();
+        collectionRetryParent = collectionLastAttempt = undefined;
+        bindPiObservationOwner(ctx, collectionOwner, runtimeInstanceId);
+        requestPreparationObserver=remote?undefined:sendOpts?.[LOCAL_REQUEST_PREPARATION_OBSERVER];
         let requestedPlanTurn = !reviewMode && (sendOpts?.planMode ?? armedPlanMode);
         rejectIfCancelled(sendOpts, 'send');
         // 与 Claude Code / Codex 对齐: 一进 send 就推一条带昵称的 turn-start 文案。
@@ -8499,7 +8564,17 @@ export class PiAgent extends BaseAgent {
           if (reviewMode) {
             await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
           }
-          let { text, images } = await buildPiPrompt(message, { remote });
+          const conversionObserver = sendOpts?.[LOCAL_INPUT_CONVERSION_OBSERVER];
+          try { conversionObserver?.('start'); } catch { /* Diagnostics are fail-soft. */ }
+          let converted: Awaited<ReturnType<typeof buildPiPrompt>>;
+          try {
+            converted = await buildPiPrompt(message, { remote });
+            try { conversionObserver?.('success'); } catch { /* Diagnostics are fail-soft. */ }
+          } catch (error) {
+            try { conversionObserver?.('failure'); } catch { /* Diagnostics are fail-soft. */ }
+            throw error;
+          }
+          let { text, images } = converted;
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
           rejectIfCancelled(sendOpts, 'send');
           assertImageInputSupported(images);
@@ -8648,7 +8723,8 @@ export class PiAgent extends BaseAgent {
                 await applyRequestedPlanMode();
                 rejectIfCancelled(sendOpts, 'send');
               }
-              const pendingTurnStartToken = markPiHostTurnStartPending(ctx);
+              const pendingTurnStartToken = markPiHostTurnStartPending(ctx,
+                command.type === 'prompt' && !remote && !hosted ? sendOpts?.[LOCAL_PROVIDER_DIAGNOSTIC_OBSERVER] : undefined);
               promptRequestStarted = true;
               const firstPromptRpcStartedAt = firstPromptRpcLogged ? undefined : Date.now();
               firstPromptRpcLogged = true;
@@ -8666,6 +8742,17 @@ export class PiAgent extends BaseAgent {
                 refreshTimeoutOnEvent: (event) =>
                   PI_PROMPT_ACCEPTANCE_PROGRESS_EVENTS.has(event.type),
               }).then(response => {
+                // Only an identified prompt response confirms this RPC's outcome.
+                if (command.type === 'prompt' && response.command === 'prompt'
+                  && typeof response.id === 'string' && response.id.trim()
+                  && typeof response.success === 'boolean') {
+                  try {
+                    sendOpts?.[LOCAL_INPUT_ACCEPTANCE_OBSERVER]?.({
+                      engine: 'pi', source: 'pi-prompt-rpc-response', nativeInputId: response.id,
+                      outcome: response.success ? 'accepted' : 'rejected',
+                    });
+                  } catch { /* Diagnostics cannot change an RPC. */ }
+                }
                 logPromptResponse(response.success);
                 return response;
               }, error => {
@@ -8869,7 +8956,17 @@ export class PiAgent extends BaseAgent {
         if (reviewMode) {
           await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
         }
-        let { text, images } = await buildPiPrompt(message, { remote });
+        const conversionObserver = sendOpts?.[LOCAL_INPUT_CONVERSION_OBSERVER];
+          try { conversionObserver?.('start'); } catch { /* Diagnostics are fail-soft. */ }
+          let converted: Awaited<ReturnType<typeof buildPiPrompt>>;
+          try {
+            converted = await buildPiPrompt(message, { remote });
+            try { conversionObserver?.('success'); } catch { /* Diagnostics are fail-soft. */ }
+          } catch (error) {
+            try { conversionObserver?.('failure'); } catch { /* Diagnostics are fail-soft. */ }
+            throw error;
+          }
+          let { text, images } = converted;
         rejectIfCancelled(sendOpts, 'steer');
         rejectIfUnavailable();
         assertImageInputSupported(images);

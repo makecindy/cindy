@@ -1,3 +1,6 @@
+import {captureEngineEventObservationOwner,captureEngineTurnOwner,configureEngineObservation} from './observability.js';
+import {LOCAL_INPUT_CONVERSION_OBSERVER} from './agents/base-agent.js';
+import type {PerformanceObservation} from '@cindy/maker-shared/performance-observation';
 /**
  * Session 的 per-turn origin 打标(turnOrigin)。
  *
@@ -2416,4 +2419,35 @@ describe("Host per-turn settings refresh", () => {
       await session.close();
     }
   });
+});
+
+// Continuous SDK had no local input conversion rows unless OTel was installed.
+// Exercise Session.send's production port without a lifecycle observer; off keeps
+// the optional provider hook absent and never changes the accepted result.
+it.each([true,false])('collects native input conversion independently from OTel: %s',async enabled=>{
+  const rows:PerformanceObservation[]=[];
+  const stop=configureEngineObservation({sink:e=>rows.push(e),processInstanceId:'conversion-main',runId:'conversion-run',windowId:'conversion-window',collection:{enabled}});
+  const h=createControllableHandle({agentKind:'pi'}),session=makeSession(h.handle,'pi');
+  let hasObserver=false;
+  h.handle.send=async (_message,opts)=>{const notify=opts?.[LOCAL_INPUT_CONVERSION_OBSERVER];hasObserver=!!notify;notify?.('start');notify?.('success');};
+  try{
+    expect(await session.send('owned fixture')).toEqual({accepted:true});
+    expect(hasObserver).toBe(enabled);
+    const conversion=rows.filter(e=>e.eventName==='turn.prepare'&&e.attributes?.stage==='pi_input_conversion');
+    expect(conversion.map(e=>e.attributes?.outcome)).toEqual(enabled?['start','success']:[]);
+    if(enabled){expect(conversion[0].operationId).toBe(conversion[1].operationId);expect(conversion[0].attributes?.ownerSessionId).toBe(session.id);}
+  }finally{await session.close();stop();}
+});
+
+// Native terminal owner retires before listeners; the WeakMap snapshot must
+// survive only on that event object and must never be an enumerable payload.
+it('preserves exact terminal observation owner after active-turn retirement without exposing lifecycle context',async()=>{
+  const stop=configureEngineObservation({sink:()=>{},processInstanceId:'terminal-main',runId:'terminal-run',windowId:'terminal-window'});
+  const h=createControllableHandle({agentKind:'pi'}),session=makeSession(h.handle,'pi');
+  let captured:ReturnType<typeof captureEngineEventObservationOwner>,active:ReturnType<typeof captureEngineTurnOwner>,wire='';
+  session.onEvent(event=>{if(event.type==='done'){captured=captureEngineEventObservationOwner(event);active=captureEngineTurnOwner(session.id);wire=JSON.stringify(event);}});
+  try{await session.send('fixture');await h.emit({type:'done',source:'pi',data:{}});
+    expect(captured).toMatchObject({runId:'terminal-run',operationId:`${session.instanceId}:1`,attemptId:`${session.instanceId}:1:send`});
+    expect(active).toBeUndefined();expect(wire).not.toContain('terminal-run');expect(captureEngineEventObservationOwner({})).toBeUndefined();
+  }finally{await session.close();stop();}
 });

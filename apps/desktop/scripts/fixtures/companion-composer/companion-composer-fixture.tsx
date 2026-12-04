@@ -1,3 +1,4 @@
+import '../../ui-page/harness/scenario-locale-host';
 import { useEffect, useState, type ComponentProps } from 'react';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import type { UiPageRuntime } from '../../ui-page/harness/types';

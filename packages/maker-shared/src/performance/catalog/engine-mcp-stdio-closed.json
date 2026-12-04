@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-mcp-stdio-closed",
+  "names": [
+    "mcp.stdio.closed"
+  ],
+  "capability": "D02",
+  "module": "engine.mcp",
+  "description": "mcp.stdio.closed: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "confirmedOsExit": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "connectionId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/bot-import/observed-stdio.ts",
+      "symbol": "finishPending",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

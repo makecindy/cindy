@@ -22,9 +22,12 @@ const isRegionScreenshotEditor = urlParams.get('regionScreenshotEditor') === '1'
 const isRegionScreenshotPin = urlParams.get('regionScreenshotPin') === '1';
 const isQuotaTray = urlParams.get('quotaTray') === '1';
 
+window.electronAPI?.reportStartupReadiness?.('renderer-dispatch-evaluated');
+
 void i18nReady
-  .then(() =>
-    isCloudLoginWindow
+  .then(() => {
+    window.electronAPI?.reportStartupReadiness?.('renderer-i18n-ready');
+    return isCloudLoginWindow
       ? import('./cloud-login-entry')
       : isRecordingPreview
       ? import('./recording-preview-entry')
@@ -42,8 +45,8 @@ void i18nReady
               ? import('./region-screenshot-pin-entry')
               : isQuotaTray
                 ? import('./quota-tray-entry')
-                : import('./main-entry'),
-  )
+                : import('./main-entry');
+  })
   .catch((error: unknown) => {
     // 入口加载失败发生在 React boundary 之前，仍通过统一 renderer logger 落盘。
     window.electronAPI?.logToMain?.(

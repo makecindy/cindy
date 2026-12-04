@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-menubar.native-setters",
+  "names": [
+    "menubar.native-setters"
+  ],
+  "capability": "D04",
+  "module": "desktop.menubar",
+  "description": "Desktop menubar.native-setters collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "darwin"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "setters": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    },
+    "updates": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {
+    "nativeMonotonicMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "physicalRepaint": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "helperGeneration": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "native-appkit-property-setters-not-repaint"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/menubar/MacMenubarNativeHost.ts",
+      "symbol": "observeCollection",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "id": "platform.build.post-exit-window",
+  "names": [
+    "build.post-exit-window"
+  ],
+  "capability": "D14",
+  "module": "build.process",
+  "description": "Collection-only platform.build.post-exit-window; retained measurements are not performance verdicts.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "remainingObservedProcesses": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "requestedMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "retainedSubtree": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "tool": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/scripts/performance-benchmark/build-observation.mjs",
+      "symbol": "emit",
+      "mode": "adapter",
+      "rationale": "observeBuild emit is a local bounded adapter; exact event names occur at the same production function callsites."
+    }
+  ],
+  "validation": [
+    "apps/desktop/scripts/performance-benchmark/collection-observations.test.mjs"
+  ],
+  "lifecycle": {
+    "introduced": "collection-sdk-v1"
+  }
+}

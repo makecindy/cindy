@@ -56,7 +56,7 @@ export function pageResponse(url, bundle, context) {
 }
 
 /** Electron reads bundle files from disk through its own protocol handler (see electron.cjs). */
-async function writeBundle(dir, bundle) {
+export async function writeBundle(dir, bundle) {
   const prefix = bundlePrefix(bundle);
   for (const [key, file] of bundle.files) {
     const target = path.join(dir, key.startsWith('/assets/') ? key : `${prefix}${key}`);

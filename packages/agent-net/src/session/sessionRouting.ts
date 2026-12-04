@@ -255,6 +255,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       } else target.closeLink(dst, reason, direction);
     },
     invoke,
+    supportsTaskTraceContext: (dst) => !isScopedPeer(dst) && (links.ownsOutbound(dst)
+      ? links.supportsTaskTraceContext(dst) : target.supportsTaskTraceContext(dst)),
     isLinkReady: (dst) => (links.ownsOutbound(dst) ? links.isLinkReady(dst) : target.isLinkReady(dst)),
     // 控制方向的恢复与显式关闭只看出站：对端经会话控制本机时，本机经 Device Link 那条的状态照旧由 Device Link 报。
     needsLinkRecovery: (dst) => (links.knowsOutbound(dst) ? links.needsLinkRecovery(dst) : target.needsLinkRecovery(dst)),

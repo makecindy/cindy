@@ -10,24 +10,78 @@
  */
 
 import { createLogger } from './logger';
+import { readStartupClockAnchor, startupElapsedMs } from './startupClock';
 
 const log = createLogger('startup');
 const reached = new Set<string>();
+const measured = new Set<string>();
+const clock = readStartupClockAnchor();
+const launchId = process.env.XDT_PERF_HIDDEN_MAIN_WINDOW === '1'
+  && /^[a-f0-9-]{36}$/.test(process.env.XDT_PERF_LAUNCH_ID ?? '')
+  ? process.env.XDT_PERF_LAUNCH_ID : undefined;
+// Unavailable native creation remains useful as runtime-relative diagnostics.
+// Existing packaged t+ readers require an unqualified native-clock milestone.
+const evidenceSuffix = (clock.createdMs === null ? ' clock=runtime-uptime' : '')
+  + (launchId ? ` pid=${process.pid}` : '');
+let clockLogged = false;
+function logClockOnce(): void {
+  if (clockLogged) return;
+  clockLogged = true;
+  log.info(`clock source=${clock.createdMs === null ? 'runtime-uptime' : 'electron-creation'}`
+    + ` created=${clock.createdMs ?? 'none'} wall=${clock.wallMs} uptime=${clock.uptimeMs}`
+    + (launchId ? ` launch=${launchId} pid=${process.pid}` : ''));
+}
+
+/** Fixed, payload-free process phases. A phase is logged once per process. */
+export type StartupPhaseName =
+  | 'plugin-manager-create'
+  | 'plugin-first-sync-scan'
+  | 'plugin-first-async-scan'
+  | 'mcp-local-http-bridge-listen'
+  | 'provider-first-model-refresh';
+
+export function measureStartupPhase<T>(name: StartupPhaseName, run: () => T): T {
+  if (measured.has(name)) return run();
+  measured.add(name);
+  const startMs = msSinceProcessStart();
+  const started = performance.now();
+  const finish = (status: 'ok' | 'error') => {
+    const durationMs = Math.round(performance.now() - started);
+    logClockOnce();
+    log.info(`phase ${name} start+${startMs}ms duration=${durationMs}ms status=${status}${evidenceSuffix}`);
+  };
+  try {
+    const result = run();
+    if (result instanceof Promise) {
+      return result.then(
+        value => { finish('ok'); return value; },
+        error => { finish('error'); throw error; },
+      ) as T;
+    }
+    finish('ok');
+    return result;
+  } catch (error) {
+    finish('error');
+    throw error;
+  }
+}
 
 /** 进程启动到现在的毫秒数(整数)。 */
 export function msSinceProcessStart(): number {
-  return Math.round(process.uptime() * 1000);
+  return startupElapsedMs(clock, process.uptime() * 1000);
 }
 
 /** 记录一个启动里程碑;同名只记第一次。返回是否真的记录了。 */
 export function markStartupMilestone(name: string): boolean {
   if (reached.has(name)) return false;
   reached.add(name);
-  log.info(`milestone ${name} t+${msSinceProcessStart()}ms`);
+  logClockOnce();
+  log.info(`milestone ${name} t+${msSinceProcessStart()}ms${evidenceSuffix}`);
   return true;
 }
 
 /** 仅测试:清空已记录的里程碑。 */
 export function __resetStartupMilestonesForTests(): void {
   reached.clear();
+  measured.clear();
 }

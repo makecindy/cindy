@@ -1,3 +1,4 @@
+import { beginCompanionEntryTrace } from '@/lib/performanceTraceProbe';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
@@ -149,6 +150,7 @@ function BotSessionGateView() {
         cancelled = true;
       };
     }
+    const finishEntryTrace = beginCompanionEntryTrace();
     setGate(previous => previous.kind === 'ready' ? { ...previous, verified: false } : { kind: 'loading' });
     const lastReadAt = getBotLastReadAt(botId);
     void Promise.all([
@@ -169,6 +171,7 @@ function BotSessionGateView() {
         }),
     ])
       .then(([bot, bots]) => {
+        finishEntryTrace(cancelled || !isDataOwnerGenerationCurrent(owner) ? 'cancelled' : 'ok');
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         if (!bot || typeof bot !== 'object') {
           setGate({ kind: 'ordinary' });
@@ -202,6 +205,7 @@ function BotSessionGateView() {
         });
       })
       .catch((error: unknown) => {
+        finishEntryTrace(cancelled || !isDataOwnerGenerationCurrent(owner) ? 'cancelled' : 'error');
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         const reason = sessionEntryFailure(error);
         const denied = reason !== 'failed' || /NOT_FOUND|FORBIDDEN|PERMISSION_DENIED/.test(String(error));
@@ -211,6 +215,7 @@ function BotSessionGateView() {
       });
     return () => {
       cancelled = true;
+      finishEntryTrace('cancelled');
       clearTimeout(retry);
     };
   }, [botId, reloadVersion, sessionId]);

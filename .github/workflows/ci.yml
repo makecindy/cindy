@@ -97,6 +97,22 @@ jobs:
       - name: Check unit test hygiene
         run: pnpm check:test-hygiene
 
+      - name: Check performance collection catalog and producers
+        run: pnpm check:performance-catalog
+
+      # Source mutations run only in an isolated temporary copy. This verifies
+      # maintenance guards, not packaged-client collection or performance.
+      - name: Exercise performance SDK maintenance guards
+        run: pnpm check:performance-catalog:drill
+
+      - name: Install isolated Chromium for performance tool browser regressions
+        run: |
+          pnpm --filter desktop exec playwright-core install --with-deps chromium
+          node -e 'require("node:fs").appendFileSync(process.env.GITHUB_ENV, "CINDY_REPORT_BROWSER=" + require("playwright-core").chromium.executablePath() + "\n")'
+
+      - name: Run performance tool regressions with Node
+        run: pnpm test:performance
+
       - name: Check settings search coverage
         env:
           SETTINGS_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'HEAD^' }}

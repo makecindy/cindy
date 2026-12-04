@@ -1,3 +1,5 @@
+import { bindTaskSettlement, noteTaskReplyBroadcast, traceTaskToolEventStage } from '../performance-trace/task-chain.js';
+import { captureStreamOwnerBinding, observeStreamOwnerBinding } from '../performance-trace/stream-owner-binding.js';
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
 import { observePluginEngineEvent } from '../maker-host/claude-session-background-activity.js';
 import { observeBotLearningEvent } from './botLearningFeedback.js';
@@ -47,7 +49,8 @@ export function handleSessionEvent(
   admitUsage?: () => boolean,
   observeUnbilledUsage?: () => void,
 ): void {
-  const prepared = prepareSessionEvent(deps, session, event, admitUsage);
+  const prepared = traceTaskToolEventStage(session, event, 'prepare',
+    () => prepareSessionEvent(deps, session, event, admitUsage));
   if (!prepared) return;
   const project = projectQuietScheduledOutput;
   const projected = project(prepared.event);
@@ -59,7 +62,9 @@ export function handleSessionEvent(
     prepared.broadcastEvent = project(prepared.broadcastEvent) ?? prepared.broadcastEvent;
   }
   observeBotLearningEvent(session, prepared.attributedEvent);
-  const stream = persistSessionStreamEvent(deps, session, prepared);
+  const collectionBinding = captureStreamOwnerBinding(session, prepared.event);
+  const stream = traceTaskToolEventStage(session, event, 'persistence_submit',
+    () => persistSessionStreamEvent(deps, session, prepared));
   // The existing durable row push carries ACP input patches to all clients. Broadcasting a
   // second tool_use on the live stream would add a second card on older controllers.
   // Still feed plugin-engine background-activity tracking so late daemon/service flags
@@ -68,8 +73,12 @@ export function handleSessionEvent(
     if (session.agentKind === 'acp') observePluginEngineEvent(session.id, prepared.event);
     return;
   }
-  const delivery = deliverSessionEvent(deps, session, prepared, stream);
+  noteTaskReplyBroadcast(session, prepared.event, stream.persistId);
+  observeStreamOwnerBinding(session, collectionBinding, stream.persistId);
+  const delivery = traceTaskToolEventStage(session, event, 'delivery_submit',
+    () => deliverSessionEvent(deps, session, prepared, stream));
   const terminal = finishSessionTerminalEvent(deps, session, prepared, delivery);
+  bindTaskSettlement(session, event, terminal.turnAssistantPersistId);
   recordSessionEventSnapshots(session, prepared);
   const record = () => {
     recordSessionClaudeTurnUsage(

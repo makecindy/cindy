@@ -1,4 +1,6 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
+import { discardTaskTraceInput } from '../../performance-trace/task-chain.js';
+import { LOCAL_PRODUCT_QUEUE, configureEngineObservation } from '@cindy/maker-core';
 import { createBotModelRouteApplier } from '../botModelRouteReconciler.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
@@ -17665,6 +17667,7 @@ describe('Orca report durable recovery', () => {
     h.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
     const discardedCallback = vi.fn();
     const bindings = {
+      discardTaskTraceInput,
       settleTaskActionInput: async () => {}, notePluginTaskLifecycle: () => {},
       saveCancelledInputDelivery, log: mocks.logger, welcomeDispatchReceipts: { settle: vi.fn() },
       rollbackAgentIslandUserPrompt: () => {}, discardQueuedAttachmentOwnership: () => {},
@@ -23437,4 +23440,24 @@ describe('queue message hold (stop point)', () => {
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('b');
   });
+});
+
+it('carries the original product queue proof through real requeue and rejects JSON restoration',async()=>{
+  const restore=configureEngineObservation({sink(){},processInstanceId:'queue-product',tier:'fixture'});
+  try {
+    const h=createHarness(),sid='product-queue';
+    h.sendToAgent.mockImplementationOnce(async()=>{h.setRunning(true);return hostSendFailure('SESSION_RUNNING','busy');});
+    h.coordinator.enqueue(sid,makeItem('same','private'));
+    await flush();
+    const first=h.sendToAgent.mock.calls[0]?.[3]?.[LOCAL_PRODUCT_QUEUE];
+    expect(first).toMatchObject({ownerSessionId:sid,enqueuedAt:expect.any(Number)});
+    h.setRunning(false);h.coordinator.onTurnEvent(sid,'done');await flush();
+    expect(h.sendToAgent.mock.calls[1]?.[3]?.[LOCAL_PRODUCT_QUEUE]).toBe(first);
+    const fresh=createHarness();
+    fresh.setLoadQueueSnapshot(async()=>[makeItem('restored','private')]);
+    await fresh.coordinator.ensureQueueRestored('restored-owner');
+    fresh.coordinator.resume('restored-owner');await flush();
+    expect(fresh.sendToAgent).toHaveBeenCalledOnce();
+    for(const call of fresh.sendToAgent.mock.calls) expect(call[3]?.[LOCAL_PRODUCT_QUEUE]).toBeUndefined();
+  } finally {restore();}
 });

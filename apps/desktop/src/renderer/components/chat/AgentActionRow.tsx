@@ -2,6 +2,7 @@ import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } fr
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
+import { databaseRenderedRowRef } from '@/lib/continuousCollection';
 import { ChatVideoView } from './ChatVideoView';
 import { ChatImageView } from './ChatImageView';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -1214,7 +1215,7 @@ export function AgentActionRow({
   };
 
   return (
-    <div className="flex flex-col" data-message-client-id={message.clientId}>
+    <div ref={databaseRenderedRowRef(message)} className="flex flex-col" data-message-client-id={message.clientId}>
       <ToolActivityButton
         status={status}
         timelineState={timelineState}

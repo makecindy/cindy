@@ -29,13 +29,15 @@ export interface RpcClientOptions {
   clientId?: string;
   /** Timeout for a single request/response round trip. Default 30s. */
   requestTimeoutMs?: number;
+  /** Local recording hook: no payloads or credentials. Fail-soft. */
+  observeRequest?: (method: MethodName) => ((outcome: { ok: boolean; remoteHandlerDurationMs?: number }) => void) | undefined;
 }
 
 export class RpcClient {
   private nextId: RpcId = 1;
   private readonly pending = new Map<
     RpcId,
-    { resolve: (value: unknown) => void; reject: (err: Error) => void; timer?: NodeJS.Timeout }
+    { resolve: (value: unknown) => void; reject: (err: Error) => void; timer?: NodeJS.Timeout; finish?: (ok: boolean, duration?: number) => void }
   >();
   private readonly notificationHandlers = new Map<
     NotificationName | string,
@@ -51,6 +53,7 @@ export class RpcClient {
   });
   private readonly options: RpcClientOptions & { logger?: Pick<Console, 'warn' | 'debug'> };
   private helloDone = false;
+  private handlerTiming = false;
 
   constructor(
     private readonly stream: Duplex,
@@ -87,6 +90,7 @@ export class RpcClient {
       ...(this.options.clientId ? { clientId: this.options.clientId } : {}),
     };
     const result = await this.request<HelloResult>('protocol/hello' as MethodName, params, opts);
+    this.handlerTiming = result?.capabilities?.handlerTiming === true;
     this.helloDone = true;
     return result;
   }
@@ -108,12 +112,23 @@ export class RpcClient {
     // isRpcMessage 的 Number.isSafeInteger 拒掉。先取后增保持从 1 开始。
     const id = this.nextId;
     this.nextId = this.nextId >= Number.MAX_SAFE_INTEGER ? 1 : this.nextId + 1;
+    let observer: ReturnType<NonNullable<RpcClientOptions['observeRequest']>>;
+    try { observer = this.options.observeRequest?.(method); } catch { /* fail-soft */ }
+    let settled = false;
+    const finish = (ok: boolean, duration?: number) => {
+      if (settled) return;
+      settled = true;
+      try { observer?.({ ok, ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 && duration <= 86_400_000
+        ? { remoteHandlerDurationMs: duration } : {}) }); } catch { /* fail-soft */ }
+    };
+    const requestTiming = !!observer && this.handlerTiming;
     return new Promise<R>((resolve, reject) => {
       // timeoutMs <= 0 视为不设超时(轮 3 #3):避免调用方传 0/-1 时立刻超时。
       const timeoutMs = opts.timeoutMs ?? this.options.requestTimeoutMs ?? 30_000;
       const timer = timeoutMs > 0
         ? setTimeout(() => {
             this.pending.delete(id);
+            finish(false);
             const err = new Error(`request ${method} timed out after ${timeoutMs}ms`) as Error & { code?: string };
             err.code = 'TIMEOUT';
             reject(err);
@@ -123,13 +138,15 @@ export class RpcClient {
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
+        finish,
       });
-      const request: RpcMessage = { type: 'request', id, method, params };
+      const request: RpcMessage = { type: 'request', id, method, params, ...(requestTiming ? { diagnostics: { handlerTiming: true as const } } : {}) };
       // 编码失败(轮 3 #4):清理 pending entry, 不让 timer 空转到超时。
       try {
         this.stream.write(encodeMessage(request));
       } catch (err) {
         this.pending.delete(id);
+        finish(false);
         if (timer) clearTimeout(timer);
         reject(new Error(`request ${method} serialization failed: ${(err as Error).message}`));
       }
@@ -169,6 +186,7 @@ export class RpcClient {
     err.code = err.code ?? 'STREAM_CLOSED';
     for (const [, entry] of this.pending) {
       if (entry.timer) clearTimeout(entry.timer);
+      entry.finish?.(false);
       entry.reject(err);
     }
     this.pending.clear();
@@ -184,6 +202,7 @@ export class RpcClient {
       if (!entry) return;
       this.pending.delete(msg.id);
       clearTimeout(entry.timer);
+      entry.finish?.(!msg.error, this.handlerTiming ? msg.diagnostics?.handlerDurationMs : undefined);
       if (msg.error) {
         entry.reject(new RpcClientError(msg.error));
       } else {

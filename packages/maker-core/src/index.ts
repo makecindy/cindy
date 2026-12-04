@@ -6,6 +6,12 @@
  */
 
 export const VERSION = '0.0.0';
+export * from './observability.js';
+export { observeFileRead, observeSyncSpawn, observePromptSource } from './work-observation.js';
+export type { LocalProviderDiagnostic, LocalProviderDiagnosticObserver } from './agents/shared/response-observation.js';
+export * from './request-observation.js';
+export { LOCAL_INPUT_PROVENANCE, captureLocalInputSource, prepareLocalInputProvenance } from './input-dispatch-observation.js';
+export { LOCAL_PRODUCT_QUEUE, noteProductQueueEnqueue, productQueueOrigin, type ProductQueueOrigin } from './product-turn-observation.js';
 export { standardSpeedRequest, withFastModePolicy } from './agents/shared/fast-mode-policy.js';
 
 // types
@@ -73,6 +79,14 @@ export type {
 } from './agents/pi/transport.js';
 // pi 远端 agentHome 文件操作原语(host 经 SSH 实现)。
 export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
+export type {
+  LocalRequestPreparationObserver,
+  LocalInputAcceptanceReceipt,
+  LocalInputAcceptanceCapture,
+  NativeTurnObservation,
+  LocalToolResultObservation,
+  LocalToolResultObserver,
+} from './agents/base-agent.js';
 // 设备托管会话的链路往来快照(host 的任务隧道记录)。
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 

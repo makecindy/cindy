@@ -6,6 +6,7 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { messages, sessions } from '../../localDb/schema.js';
 import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
 import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
+import { LOCAL_PRODUCT_QUEUE, noteProductQueueEnqueue, productQueueOrigin, LOCAL_INPUT_PROVENANCE, configureEngineObservation } from '@cindy/maker-core';
 import { createHash } from 'node:crypto';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -119,6 +120,31 @@ function ordinaryUserMessage(content: string): { type: 'user'; content: string }
 }
 
 describe('local application task takeover', () => {
+  // Unit, actual transaction: fork handoff used to erase the UI request hash.
+  // Existing wire-note tests checked content, not its exact observation origin.
+  it('preserves hash-only original input provenance across real handoff composition', async () => {
+    const restore = configureEngineObservation({ sink() {}, processInstanceId: 'input-handoff', tier: 'fixture' });
+    const { deps, session } = createDeps();
+    deps.peekPendingHandoff = async () => 'PRIVATE_HANDOFF_CONTEXT';
+    const source = 'PRIVATE_USER_INPUT';
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+    try {
+      const queued={}; noteProductQueueEnqueue(queued,'session-1');
+      const queueProof=productQueueOrigin(queued);
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', source,undefined,{[LOCAL_PRODUCT_QUEUE]:queueProof});
+      const [wire, options] = vi.mocked(session.send).mock.calls[0];
+      expect(options?.[LOCAL_PRODUCT_QUEUE]).toBe(queueProof);
+      expect(queueProof).toBeDefined();
+      const content = typeof wire === 'string' ? wire : wire.content;
+      expect(typeof content).toBe('string');
+      expect(content).toContain('PRIVATE_HANDOFF_CONTEXT');
+      expect(options?.[LOCAL_INPUT_PROVENANCE]).toEqual({ ownerSessionId: 'session-1',
+        sourceInputSha256: hash(source), preparedInputSha256: hash(content as string) });
+      expect(JSON.stringify(options?.[LOCAL_INPUT_PROVENANCE])).not.toContain('PRIVATE_');
+      expect(JSON.stringify(options)).not.toContain('preparedInputSha256');
+    } finally { restore(); }
+  });
+
   // Performance contract, unit: an unselected Desktop send must neither await
   // plugin work nor extract the context-provider input. Existing selection tests
   // only cover the controller, not argument evaluation at the real send entry.

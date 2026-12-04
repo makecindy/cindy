@@ -5508,6 +5508,7 @@ describe('codex proxy host', () => {
     // The proxy chooses the route from the raw JSON before running request
     // transforms; routing must therefore resolve the same parent-aware model.
     await expect(Promise.resolve(routingTransform(rawGuardianBody, ctx))).resolves.toEqual({
+      forwardLifecycle: { onStart: expect.any(Function), onComplete: expect.any(Function), onFailure: expect.any(Function), onAttempt: expect.any(Function) },
       upstreamOverride: 'https://api.x.ai/v1',
       headerOverride: { authorization: 'Bearer xai-review-token', 'accept-encoding': 'identity' },
       headerDelete: ['chatgpt-account-id', 'openai-beta', 'originator', 'session_id'],
@@ -6097,6 +6098,7 @@ describe('codex proxy host', () => {
 
     expect(transformed).toEqual(original);
     expect(routingTransform(original, ctx)).toEqual({
+      forwardLifecycle: { onStart: expect.any(Function), onComplete: expect.any(Function), onFailure: expect.any(Function), onAttempt: expect.any(Function) },
       upstreamOverride: 'https://chatgpt.com/backend-api/codex',
     });
 
@@ -9219,6 +9221,7 @@ describe('codex proxy host', () => {
       tools: [{ type: 'web_search' }],
     });
     expect(routingTransform(current, ctx)).toEqual({
+      forwardLifecycle: { onStart: expect.any(Function), onComplete: expect.any(Function), onFailure: expect.any(Function), onAttempt: expect.any(Function) },
       headerOverride: { authorization: 'Bearer gw-key' },
     });
 

@@ -1,0 +1,199 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-runtime-lifecycle",
+  "family": {
+    "template": "runtime.{phase}",
+    "values": {
+      "phase": [
+        "create",
+        "disconnect",
+        "error",
+        "exit",
+        "pipes-closed",
+        "release-requested",
+        "birth-confirmed",
+        "birth-unavailable"
+      ]
+    }
+  },
+  "capability": "D02",
+  "module": "engine.runtime",
+  "description": "runtime.create, runtime.disconnect, runtime.error, runtime.exit, runtime.pipes-closed, runtime.release-requested: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "confirmedExit": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "engine": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "claude-code",
+        "codex",
+        "pi"
+      ]
+    },
+    "exitCode": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "runtimeId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    },
+    "signal": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "SIGABRT",
+        "SIGALRM",
+        "SIGBREAK",
+        "SIGBUS",
+        "SIGCHLD",
+        "SIGCONT",
+        "SIGFPE",
+        "SIGHUP",
+        "SIGILL",
+        "SIGINT",
+        "SIGIO",
+        "SIGIOT",
+        "SIGKILL",
+        "SIGPIPE",
+        "SIGPOLL",
+        "SIGPROF",
+        "SIGPWR",
+        "SIGQUIT",
+        "SIGSEGV",
+        "SIGSTKFLT",
+        "SIGSTOP",
+        "SIGSYS",
+        "SIGTERM",
+        "SIGTRAP",
+        "SIGTSTP",
+        "SIGTTIN",
+        "SIGTTOU",
+        "SIGUNUSED",
+        "SIGURG",
+        "SIGUSR1",
+        "SIGUSR2",
+        "SIGVTALRM",
+        "SIGWINCH",
+        "SIGXCPU",
+        "SIGXFSZ"
+      ]
+    },
+    "startTimeSource": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "node-spawn-event",
+        "os-process-creation"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "privacy": "enum",
+      "nullable": true,
+      "required": false,
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "host-unavailable",
+        "invalid-receipt",
+        "process-exited",
+        "probe-failed"
+      ]
+    },
+    "processCreationUnixMs": {
+      "type": "number",
+      "privacy": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "observedAtUnixMs": {
+      "type": "number",
+      "privacy": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-exposed-at-this-boundary"
+    }
+  },
+  "measurements": {
+    "observedLifetime": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "osStartTime": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "birthProbeLatency": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "host-process-birth-not-observed-or-clock-invalid"
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/runtime-observation.ts",
+      "symbol": "observeRuntimeProcess",
+      "mode": "bounded-family",
+      "rationale": "Finite production branches; exact expanded names below, no wildcard. Span names originate from explicit production callsites."
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

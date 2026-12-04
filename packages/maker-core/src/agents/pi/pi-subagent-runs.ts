@@ -1,4 +1,7 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawnSync as nativeSpawnSync } from 'node:child_process';
+import { observeSyncSpawn } from '../../work-observation.js';
+const spawnSync: typeof nativeSpawnSync = ((...args: Parameters<typeof nativeSpawnSync>) =>
+  observeSyncSpawn('pi.process-probe', () => nativeSpawnSync(...args))) as typeof nativeSpawnSync;
 import { randomUUID } from 'node:crypto';
 import {
   constants as fsConstants,

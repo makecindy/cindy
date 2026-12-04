@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-input.queue",
+  "names": ["input.queue"],
+  "capability": "D12",
+  "module": "desktop.legacy",
+  "description": "Actual coordinator enqueue/dequeue boundaries for one opaque input and owner; no content and no queue-length inference.",
+  "platforms": ["win32", "darwin", "linux"],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": ["identity", "writer"],
+  "measurements": {},
+  "attributes": {
+    "ownerSessionId": {"type":"string","nullable":false,"required":true,"privacy":"public","maxLength":256,"missing":"Opaque owner required."},
+    "clientId": {"type":"string","nullable":false,"required":true,"privacy":"public","maxLength":256,"missing":"Opaque input required."},
+    "phase": {"type":"string","nullable":false,"required":true,"privacy":"enum","values":["enqueued","dequeued"],"maxLength":256,"missing":"Actual mutation phase required."},
+    "boundary": {"type":"string","nullable":false,"required":true,"privacy":"enum","values":["coordinator-queue-mutation"],"maxLength":256,"missing":"Boundary required."}
+  },
+  "producers": [{"file":"apps/desktop/src/main/performance-trace/collection-input-queue.ts","symbol":"observeInputQueueTiming","mode":"literal"}],
+  "validation": ["apps/desktop/src/main/performance-trace/__tests__/collectionSdk.test.ts"],
+  "lifecycle": {"introduced":"journey-observations-v1"}
+}

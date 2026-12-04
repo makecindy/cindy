@@ -41,7 +41,7 @@ export const PROTOCOL_VERSION = 1 as const;
 // 轮 25:0.1.3 → 0.1.4 —— spawn debug 日志(排查 Unknown provider)。
 // 轮 25 CRITICAL:0.1.4 → 0.1.5 —— childEnv 用展开后值(LAZY_CREATE_FAILED
 // 真正根因: spawn env 里 PI_CODING_AGENT_DIR 是字面 $HOME, pi 找不到 models.json)。
-export const PI_MANAGER_BUNDLE_VERSION = '0.1.5' as const;
+export const PI_MANAGER_BUNDLE_VERSION = '0.1.6' as const;
 
 export type RpcId = number;
 
@@ -72,6 +72,8 @@ export interface RpcRequest<P = unknown> {
   id: RpcId;
   method: string;
   params: P;
+  /** Opt-in diagnostic extension; ignored by old daemons. */
+  diagnostics?: { handlerTiming: true };
 }
 
 export interface RpcResponse<R = unknown> {
@@ -79,6 +81,7 @@ export interface RpcResponse<R = unknown> {
   id: RpcId;
   result?: R;
   error?: RpcError;
+  diagnostics?: { handlerDurationMs: number };
 }
 
 export interface RpcNotification<P = unknown> {
@@ -126,6 +129,7 @@ export interface HelloResult {
   protocolVersion: number;
   /** Manager build / git SHA, surfaced for diagnostics. */
   managerVersion?: string;
+  capabilities?: { handlerTiming: true };
 }
 
 /**

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "platform.mobile.page-leave",
+  "names": [
+    "page-leave"
+  ],
+  "capability": "D13",
+  "module": "mobile.lifecycle",
+  "description": "Collection-only platform.mobile.page-leave; retained measurements are not performance verdicts.",
+  "platforms": [
+    "ios",
+    "android"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {},
+  "attributes": {
+    "appState": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "active",
+        "background",
+        "inactive",
+        "unknown",
+        "extension"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/mobile/src/debug/performanceObservation.ts",
+      "symbol": "emit",
+      "mode": "adapter",
+      "rationale": "Single mobile emit boundary; pageSink phase values are page-enter/page-leave; AppState source is bounded native state."
+    }
+  ],
+  "validation": [
+    "apps/desktop/scripts/performance-benchmark/collection-observations.test.mjs"
+  ],
+  "lifecycle": {
+    "introduced": "collection-sdk-v1"
+  }
+}

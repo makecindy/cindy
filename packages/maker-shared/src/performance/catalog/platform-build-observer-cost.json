@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "platform.build.observer-cost",
+  "names": [
+    "build.observer-cost"
+  ],
+  "capability": "D14",
+  "module": "build.process",
+  "description": "Collection-only platform.build.observer-cost; retained measurements are not performance verdicts.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": true,
+  "measurements": {
+    "observerBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "observerCpu": {
+      "type": "number",
+      "unit": "us",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    }
+  },
+  "attributes": {
+    "tool": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/scripts/performance-benchmark/build-observation.mjs",
+      "symbol": "emit",
+      "mode": "adapter",
+      "rationale": "observeBuild emit is a local bounded adapter; exact event names occur at the same production function callsites."
+    }
+  ],
+  "validation": [
+    "apps/desktop/scripts/performance-benchmark/collection-observations.test.mjs"
+  ],
+  "lifecycle": {
+    "introduced": "collection-sdk-v1"
+  }
+}

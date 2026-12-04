@@ -1,0 +1,416 @@
+{
+  "schemaVersion": "cindy-journey-v1",
+  "id": "fault-recovery",
+  "driver": "fault",
+  "order": 50,
+  "goal": "Recover one owned loopback provider or tool failure and finish a subsequent turn",
+  "platforms": [
+    "win32"
+  ],
+  "prerequisites": [
+    "owned dedicated candidate build",
+    "explicit isolated benchmark profile",
+    "SDK-enabled candidate",
+    "visible renderer"
+  ],
+  "entry": "owned loopback provider/temporary tool via engine driver",
+  "dataset": {
+    "id": "synthetic-project-v1",
+    "seedFromConfig": true,
+    "provisioningWindow": "warmup",
+    "privateContent": false
+  },
+  "actions": [
+    "owned-delay",
+    "request-error",
+    "owned-tool-failure",
+    "restore",
+    "recovery-success"
+  ],
+  "requiresClearConfirmation": false,
+  "requiresRecovery": true,
+  "expectedSdk": [
+    {
+      "pointId": "engine-request-failed",
+      "engines": ["codex", "claude-code"],
+      "required": true,
+      "fields": [
+        "duration",
+        "errorClass",
+        "layer"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate"
+    },
+    {
+      "pointId": "engine-pi-request-control",
+      "engines": ["pi"],
+      "eventNames": ["pi.request.failed"],
+      "required": true,
+      "fields": ["outcome", "layer", "logicalRequestId", "parentAttemptId"],
+      "roles": ["main"],
+      "clockPrefixes": ["monotonic:"],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "fieldLimitations": [
+        {"field": "duration", "kind": "pi-fetch-failure-boundary", "reason": "Native fetch failure does not emit duration; actual null/unavailable/not-exposed-at-this-boundary must be retained."},
+        {"field": "status", "kind": "pi-fetch-failure-boundary", "reason": "Native fetch rejection has no HTTP response status; actual null and exact failure branch are required, not a fabricated status code."}
+      ]
+    },
+    {
+      "pointId": "engine-turn-product-terminal",
+      "required": true,
+      "fields": [
+        "eventType",
+        "sessionInstanceId",
+        "turnGeneration"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate"
+    },
+    {
+      "pointId": "engine-request-payload",
+      "required": true,
+      "fields": [
+        "bodyBytes",
+        "encoding"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-payload",
+      "required": true,
+      "fields": [
+        "bodyBytes",
+        "byteBoundary"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    },
+    {
+      "pointId": "engine-request-cache-conditions",
+      "required": true,
+      "fields": [
+        "toolCount",
+        "markerPresent"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-structure",
+      "required": true,
+      "fields": [
+        "toolsetFingerprint",
+        "modelTransition"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ],
+      "fieldLimitations": [
+        {
+          "field": "cacheWarmth",
+          "kind": "provider-internal-unobservable",
+          "rawValue": "unknown",
+          "reason": "Provider cache warmth is not exposed at the serialized request boundary; catalog permits only unknown, never collected cache evidence."
+        }
+      ]
+    },
+    {
+      "pointId": "engine-request-reasoning",
+      "required": true,
+      "fields": [
+        "requestedReasoning",
+        "effectiveBoundary"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-reasoning",
+      "required": true,
+      "fields": [
+        "requestedReasoning",
+        "effectiveBoundary"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    },
+    {
+      "pointId": "engine-turn-native-usage",
+      "required": true,
+      "fields": [
+        "inputTokens",
+        "outputTokens"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-observer-request-cost",
+      "required": true,
+      "fields": [
+        "observerDuration"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-usage",
+      "required": true,
+      "fields": [
+        "inputTokens",
+        "outputTokens"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-observer-cost",
+      "required": true,
+      "fields": [
+        "duration"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    }
+  ],
+  "expectedTerminal": [
+    "success",
+    "cancelled",
+    "failure"
+  ],
+  "cleanup": "owned resources only; confirmed release or explicit legal residency with owner/process instance",
+  "successRule": "product receipts + trigger evidence + SDK point/identity refs + complete cleanup; four ledgers separate",
+  "defaultStep": {
+    "requiredIdentity": [
+      "runId",
+      "operationId",
+      "attemptId",
+      "processInstanceId"
+    ],
+    "associationScope": "operation",
+    "notApplicableIdentity": [],
+    "terminalRequired": true,
+    "activityRequired": true
+  },
+  "stepExpectations": {
+    "idle": {
+      "requiredIdentity": [
+        "runId",
+        "operationId",
+        "attemptId",
+        "processInstanceId"
+      ],
+      "associationScope": "operation",
+      "notApplicableIdentity": [],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "clear-request": {
+      "requiredIdentity": [
+        "runId",
+        "operationId",
+        "attemptId",
+        "processInstanceId"
+      ],
+      "associationScope": "operation",
+      "notApplicableIdentity": [],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "close-request": {
+      "requiredIdentity": [
+        "runId",
+        "operationId",
+        "attemptId",
+        "processInstanceId"
+      ],
+      "associationScope": "operation",
+      "notApplicableIdentity": [],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "native-idle": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "operationId",
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    }
+  },
+  "requiredSteps": [
+    {
+      "id": "fault-delay",
+      "rawKinds": [
+        "fault-delay"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "fault-http-error",
+      "rawKinds": [
+        "fault-http-error"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "fault-disconnect",
+      "rawKinds": [
+        "fault-disconnect"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "fault-hang",
+      "rawKinds": [
+        "fault-hang"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "tool-failure",
+      "rawKinds": [
+        "tool-failure"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "recovery-success",
+      "rawKinds": [
+        "recovery-success"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    }
+  ],
+  "requiredOrder": []
+}

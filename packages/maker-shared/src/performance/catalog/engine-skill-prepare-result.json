@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-skill-prepare-result",
+  "names": [
+    "skill.prepare.result"
+  ],
+  "capability": "D12",
+  "module": "engine.work",
+  "description": "skill.prepare.result: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "changed": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "osCacheState": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    },
+    "preparationCondition": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "materialized-or-repaired",
+        "verified-existing"
+      ]
+    },
+    "projectionSafe": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata."
+    }
+  },
+  "measurements": {},
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/maker-host/built-in-skills.ts",
+      "symbol": "prepareBuiltInSkills",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-pi-retry",
+  "family": {
+    "template": "pi.auto_retry_{phase}",
+    "values": {
+      "phase": [
+        "end",
+        "start"
+      ]
+    }
+  },
+  "capability": "D06",
+  "module": "engine.pi",
+  "description": "pi.auto_retry_end, pi.auto_retry_start: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "errorClass": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "cancelled",
+        "conflict",
+        "http-error",
+        "invalid-request",
+        "none",
+        "payload-too-large",
+        "preparation-error",
+        "rate-limit",
+        "server-error",
+        "transport-or-unknown"
+      ]
+    },
+    "errorReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "bad-request-unspecified",
+        "body-exceeds",
+        "cancelled",
+        "operation-conflict",
+        "payload-too-large",
+        "rate-limit",
+        "unspecified",
+        "upstream-5xx"
+      ]
+    },
+    "httpStatus": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "layer": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "sdk"
+      ]
+    },
+    "physicalRequests": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    },
+    "retryChainId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256
+    }
+  },
+  "measurements": {
+    "attemptOrdinal": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "plannedBackoff": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/agents/pi/event-observation.ts",
+      "symbol": "observePiEvent",
+      "mode": "bounded-family",
+      "rationale": "Finite production branches; exact expanded names below, no wildcard. Span names originate from explicit production callsites."
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/agents/pi/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

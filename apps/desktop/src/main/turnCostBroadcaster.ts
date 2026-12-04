@@ -1,3 +1,4 @@
+import { captureTaskSettlement } from './performance-trace/task-chain.js';
 import { enqueueMessageUsageWrite } from './usage/messageUsageWrite.desktop.js';
 import { patchMessageAgentMetaWithResultRow } from './localDb/messageMutations.js';
 import { messageCostDatabase } from './usage/turnUsageAdmission.js';
@@ -10,6 +11,7 @@ import { patchMessageAgentMetaWithResult, readPriorUserRoundCost } from './local
 import { bindUsageBroadcastPorts } from './usageBroadcastPorts.js';
 
 bindUsageBroadcastPorts({
+  captureTaskSettlement,
   getAllWindows: () => BrowserWindow.getAllWindows(),
   patchMessageAgentMetaWithResult: (...args) => {
     const client = messageCostDatabase.getStore();

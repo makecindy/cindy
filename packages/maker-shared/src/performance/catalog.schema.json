@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.-]+$"
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "family": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "template": {
+          "type": "string",
+          "minLength": 1
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "template",
+        "values"
+      ]
+    },
+    "capability": {
+      "type": "string",
+      "pattern": "^D(0[1-9]|1[0-5])$"
+    },
+    "module": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.-]{0,63}$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "platforms": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "renderer": {
+      "type": "boolean"
+    },
+    "essential": {
+      "type": "boolean"
+    },
+    "measurements": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "number"
+          },
+          "unit": {
+            "enum": [
+              "ms",
+              "bytes",
+              "count",
+              "us",
+              "percent-one-core",
+              "ratio",
+              "hz"
+            ]
+          },
+          "nullable": {
+            "type": "boolean"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "missing": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "type",
+          "unit",
+          "nullable",
+          "required",
+          "missing"
+        ]
+      }
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "nullable": {
+            "type": "boolean"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "privacy": {
+            "enum": [
+              "public",
+              "enum",
+              "hashed",
+              "count"
+            ]
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "maxLength": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256
+          },
+          "missing": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "type",
+          "nullable",
+          "required",
+          "privacy",
+          "missing"
+        ]
+      }
+    },
+    "producers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "symbol": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "enum": [
+              "literal",
+              "bounded-family",
+              "native-boundary",
+              "adapter"
+            ]
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "file",
+          "symbol",
+          "mode"
+        ]
+      },
+      "minItems": 1
+    },
+    "validation": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "introduced": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deprecated": {
+          "type": "string",
+          "minLength": 1
+        },
+        "removed": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "introduced"
+      ]
+    },
+    "attributeGroups": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "id",
+    "capability",
+    "module",
+    "description",
+    "platforms",
+    "renderer",
+    "essential",
+    "measurements",
+    "attributes",
+    "producers",
+    "validation",
+    "lifecycle"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "names"
+      ],
+      "not": {
+        "required": [
+          "family"
+        ]
+      }
+    },
+    {
+      "required": [
+        "family"
+      ],
+      "not": {
+        "required": [
+          "names"
+        ]
+      }
+    }
+  ]
+}

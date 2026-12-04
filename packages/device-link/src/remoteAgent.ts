@@ -1,3 +1,4 @@
+import { readTaskTraceContext, type TaskTraceContext } from './taskTraceContext';
 /**
  * 远程 Agent(同账号)：任务、项目文件与命令留在控制端(用户操作的电脑)，Agent 进程跑在
  * 被控端(提供 Agent 登录、订阅与供应商的电脑)。被控端用它自己的程序、登录与供应商配置
@@ -229,7 +230,7 @@ export type RemoteAgentRequest =
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
   | { op: 'upload'; uploadId: string; index: number; data: string }
   | { op: 'open'; runId: string; agentKind: RemoteAgentEngineKind; payload: RemoteAgentPayload }
-  | { op: 'call'; runId: string; callId: string; method: RemoteAgentMethod; payload: RemoteAgentPayload }
+  | { op: 'call'; runId: string; callId: string; method: RemoteAgentMethod; payload: RemoteAgentPayload; taskTraceContext?: TaskTraceContext }
   /**
    * waitMs：没有新数据时最多挂起多久(缺省 READ_WAIT_MS)。控制端在已有一个长等待在途时，
    * 可以再发一个 waitMs=0 的短 poll 立刻取新任务或刚触发的数据；两个 poll 返回的数据可能重叠，
@@ -811,6 +812,7 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         callId: id(v.callId),
         method: oneOf(v.method, REMOTE_AGENT_METHODS),
         payload: payload(v.payload),
+        ...(readTaskTraceContext(v.taskTraceContext) ? { taskTraceContext: readTaskTraceContext(v.taskTraceContext) } : {}),
       };
     case 'poll': {
       if (!Array.isArray(v.runs) || v.runs.length === 0 || v.runs.length > REMOTE_AGENT_MAX_POLL_RUNS) invalid();

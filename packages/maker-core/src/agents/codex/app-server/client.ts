@@ -436,7 +436,11 @@ export function detectAuthInvalidationReason(
   return 'token_invalidated';
 }
 
+/** Host-owned local RPC observation; no payload, credentials, IDs, or upstream fields. */
+export type AppServerRequestObserver = (method: string) => ((ok: boolean) => void) | undefined;
+
 export interface AppServerClientOptions {
+  observeRequest?: AppServerRequestObserver;
   /**
    * Transport 工厂; 在 start() 时调用一次, 之后由 client 独占 transport 生命周期。
    *
@@ -504,6 +508,7 @@ export class AppServerClient {
   private readonly onTransportError?: (err: Error) => void;
   private readonly onAuthInvalidated?: AppServerClientOptions['onAuthInvalidated'];
   private readonly captureCredentialGeneration?: () => string | null;
+  private readonly observeRequest?: AppServerRequestObserver;
   /** 单次 latch — 结构化鉴权失败只通知一次, 防 cloud_requirements 周期性 retry 刷屏。 */
   private authInvalidatedFired = false;
 
@@ -542,6 +547,7 @@ export class AppServerClient {
     this.onTransportError = opts.onTransportError;
     this.onAuthInvalidated = opts.onAuthInvalidated;
     this.captureCredentialGeneration = opts.captureCredentialGeneration;
+    this.observeRequest = opts.observeRequest;
   }
 
   /**
@@ -679,10 +685,18 @@ export class AppServerClient {
         new Error(`AppServerClient.request(${method}): timeoutMs must be a positive finite number`),
       );
     }
+    let observer: ReturnType<AppServerRequestObserver>;
+    try { observer = this.observeRequest?.(method); } catch { /* diagnostics fail soft */ }
+    let observed = false;
+    const finish = (ok: boolean): void => {
+      if (observed) return;
+      observed = true;
+      try { observer?.(ok); } catch { /* diagnostics never change RPC results */ }
+    };
     return new Promise<R>((resolve, reject) => {
       const pending: PendingRequest = {
-        resolve: resolve as (v: unknown) => void,
-        reject,
+        resolve: (value) => { finish(true); resolve(value as R); },
+        reject: (error) => { finish(false); reject(error); },
         method,
         credentialGeneration,
         timeoutId: null,
@@ -724,12 +738,12 @@ export class AppServerClient {
             detail = undefined;
           }
           // 没顺延过时照旧报配置的上限；顺延过报实际等了多久。
-          reject(new AppServerRequestTimeoutError(method, extended ? Date.now() - startedAt : timeoutMs, detail));
+          pending.reject(new AppServerRequestTimeoutError(method, extended ? Date.now() - startedAt : timeoutMs, detail));
         };
         pending.timeoutId = setTimeout(expire, timeoutMs);
         pending.timeoutId.unref?.();
       }
-      transport.writeLine(payload).then(undefined, (err: Error) => {
+      const rejectWrite = (err: Error): void => {
         // transport 拒绝就立刻 reject 这一 request, 不要让它在 pending 里等到 close。
         // 只有 response 尚未先到时才留 tombstone；否则迟到的 write callback 不应
         // 重新关联已经完成的 id。
@@ -737,8 +751,13 @@ export class AppServerClient {
         this.pending.delete(id);
         if (pending.timeoutId) clearTimeout(pending.timeoutId);
         this.rememberWriteFailure(id, method, credentialGeneration);
-        reject(err);
-      });
+        pending.reject(err);
+      };
+      try {
+        void transport.writeLine(payload).then(undefined, rejectWrite);
+      } catch (error) {
+        rejectWrite(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 

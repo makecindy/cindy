@@ -10,7 +10,7 @@
  * 送达只靠会话层（核心负责重传与拥塞控制），这里不确认、不重发、不因慢重置。哪个对端走这里由 sessionRouting.ts 决定。
  */
 import {
-  DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
+  TASK_TRACE_CONTEXT_CAPABILITY, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
@@ -161,6 +161,7 @@ interface PeerState {
   offers: Map<string, { capabilities: string[]; resumeOnly: boolean }>;
   pushDictionary: number | undefined;
   githubRead: boolean;
+  taskTraceContext?: boolean;
   pendingInvokes: number;
   /** 经会话来的入站请求 id：回结果走会话。 */
   requests: Set<string>;
@@ -530,6 +531,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       // 任一方向在新会话上成功恢复即推进了当前 peer.generation（证明对端在线），旧代次的替换离线义务随之作废；
       // 后续若新会话真断线将按最新 peer.generation 正常结算 offline，避免旧代次覆盖新代次被 Desktop 当过期事件忽略。
       this.clearReplaceGrace(peer);
+      peer.taskTraceContext = !isScopedPeer(dst) && Array.isArray(accept.capabilities)
+        && accept.capabilities.includes(TASK_TRACE_CONTEXT_CAPABILITY);
       peer.githubRead = Array.isArray(accept.capabilities) && accept.capabilities.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1);
       const resume = accepted as { agentNetInvokeEpoch?: unknown; agentNetResumeOnly?: unknown } | null;
       const epoch = resume?.agentNetInvokeEpoch;
@@ -696,6 +699,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       { channel: payload.channel, request: `session-${Math.round(queuedAt)}`, source: options?.diagnosticSource ?? 'client' }));
   }
 
+  supportsTaskTraceContext(dst: string): boolean {
+    return !isScopedPeer(dst) && this.isLinkReady(dst) && this.peers.get(dst)?.taskTraceContext === true;
+  }
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }
   needsLinkRecovery(dst: string): boolean { const peer = this.peers.get(dst); return !!peer && peer.outboundLost && peer.outbound !== 'open'; }
   hasPendingRequestsTo(dst: string): boolean { return (this.peers.get(dst)?.pendingInvokes ?? 0) > 0; }

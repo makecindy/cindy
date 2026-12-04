@@ -5,6 +5,8 @@ import { FeatureRetirementStore } from './featureRetirementStore.js';
 import { GhostNotificationIndex } from './ghostNotificationIndex.js';
 import { ghostUninstallStorageErrorCode } from './ghostUninstallDataCore.js';
 import { ghostDeclaredNetworkTransportRejection } from './networkOriginPolicy.js';
+import { measureStartupPhase } from '../startupTimeline.js';
+import { traceDiagnosticOperation } from '../performance-trace/otel.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -3069,7 +3071,7 @@ export class GhostManager {
 
   /** Synchronous first-frame projection; share disk reads only within this call. */
   list(): InstalledGhost[] {
-    return this.scanInstalled().ghosts;
+    return measureStartupPhase('plugin-first-sync-scan', () => this.scanInstalled().ghosts);
   }
 
   /**
@@ -3079,7 +3081,8 @@ export class GhostManager {
    * Do not call from inside runExclusiveMutation: discovery waits for that lane.
    */
   async listAsync(): Promise<InstalledGhost[]> {
-    return (await this.scanInstalledAsync()).ghosts;
+    return measureStartupPhase('plugin-first-async-scan', async () =>
+      (await this.scanInstalledAsync()).ghosts);
   }
 
   /** Topic discovery only; never use these candidates to authorize execution. */
@@ -3146,7 +3149,7 @@ export class GhostManager {
       const root = this.contentRootDir();
       const stateRoot = this.stateRootDir();
       const receipts = new GhostInstallReceiptStore(() => stateRoot);
-      const entries = await this.listContentEntriesAsync(root);
+      const entries = await traceDiagnosticOperation('plugin.discovery.enumerate', () => this.listContentEntriesAsync(root));
       assertOwner();
       if (mutations !== this.mutationTail) continue;
       const approved = new Map<string, GhostInstallReceiptReadResult>();
@@ -3155,7 +3158,7 @@ export class GhostManager {
       await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
         while (next < entries.length) {
           const { relId, dir } = entries[next++];
-          approved.set(relId, await receipts.readAsync(relId));
+          approved.set(relId, await traceDiagnosticOperation('plugin.discovery.receipt_read', () => receipts.readAsync(relId)));
           try {
             await classifyGhostDirEntry(path.join(dir, DISABLED_MARKER_FILE));
             disabled.set(dir, true);

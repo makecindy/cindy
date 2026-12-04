@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-prompt-source",
+  "names": [
+    "prompt.source"
+  ],
+  "capability": "D09",
+  "module": "engine.work",
+  "description": "prompt.source: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer",
+    "fingerprint"
+  ],
+  "attributes": {
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "assembly-input-not-final-wire"
+      ]
+    },
+    "contentFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "order": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Boundary did not expose this metadata."
+    },
+    "source": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "agent",
+        "command",
+        "context",
+        "delivery",
+        "directories",
+        "environment",
+        "fixed-prefix",
+        "host",
+        "host-section",
+        "identity",
+        "image",
+        "input",
+        "input.assistant",
+        "input.developer",
+        "input.system",
+        "input.tool",
+        "input.unknown",
+        "input.user",
+        "instructions",
+        "member-profile",
+        "memory",
+        "memoryIndex",
+        "memoryRules",
+        "messages",
+        "messages.assistant",
+        "messages.developer",
+        "messages.system",
+        "messages.tool",
+        "messages.unknown",
+        "messages.user",
+        "native",
+        "non-text-block",
+        "plugins",
+        "profile",
+        "review",
+        "roster",
+        "skill",
+        "skills",
+        "system",
+        "tool",
+        "tools",
+        "top-level",
+        "user"
+      ]
+    },
+    "sourceFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 64
+    },
+    "systemCacheHit": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    }
+  },
+  "measurements": {
+    "utf8Bytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/work-observation.ts",
+      "symbol": "observePromptSource",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

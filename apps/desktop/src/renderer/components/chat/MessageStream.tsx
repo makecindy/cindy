@@ -1,3 +1,4 @@
+import { databaseRenderedRowRef, noteDatabaseRendered } from '@/lib/continuousCollection';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -12,6 +13,7 @@ import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBound
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
+import { hasFinalReplyIngress, noteFinalReplyLayout, reportReplyRowsCommittedInViewport } from '@/lib/replyReceiptProbe';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
@@ -3232,7 +3234,7 @@ function renderWorkGroupChild(
   // 工作组里的中间过程文字不挂 assistantAvatar:折叠块里逐条画脸只会变噪音,
   // 过程区外层与最终回复各显示一次头像，展开明细不重复。
   return (
-    <div data-message-client-id={item.message.clientId}>
+    <div ref={databaseRenderedRowRef(item.message)} data-message-client-id={item.message.clientId}>
       <MessageItem
         pluginUi={props.pluginUi}
         message={item.message}
@@ -7084,6 +7086,9 @@ export function MessageStream({
     latestInlinePlanKey && visibleRenderItems.some((item) => item.key === latestInlinePlanKey),
   );
   useLayoutEffect(() => {
+    if (sessionId) { noteDatabaseRendered(scrollRef.current); reportReplyRowsCommittedInViewport(sessionId, scrollRef.current); }
+  });
+  useLayoutEffect(() => {
     if (!onInlinePlanVisibilityChange) return;
     if (!latestInlinePlanKey) {
       onInlinePlanVisibilityChange(null);
@@ -7556,6 +7561,7 @@ export function MessageStream({
                         <div
                           key={item.key}
                           data-render-item-key={item.key}
+                          ref={databaseRenderedRowRef(msg)}
                           data-message-client-id={msg.clientId}
                           className={cn('scroll-mt-20 rounded-xl', CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, highlightClass)}
                         >
@@ -7579,6 +7585,7 @@ export function MessageStream({
                       <div
                         key={item.key}
                         data-render-item-key={item.key}
+                        ref={databaseRenderedRowRef(msg)}
                         data-message-client-id={msg.clientId}
                         {...shareAttributes}
                         className={cn(
@@ -7699,6 +7706,11 @@ export function withAssistantAvatar(
       <div className="min-w-0 flex-1">{bubble}</div>
     </div>
   );
+}
+
+function FinalReplyLayoutReceipt({ sessionId, persistId }: { sessionId: string; persistId: string }) {
+  useLayoutEffect(() => { noteFinalReplyLayout(sessionId, persistId); }, [sessionId, persistId]);
+  return null;
 }
 
 const MessageItem = memo(function MessageItem({
@@ -7944,6 +7956,10 @@ const MessageItem = memo(function MessageItem({
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
             botStartedTasks={message.botStartedTasks}
           />
+          {sessionId && message.turnCompleted === true && assistantIsTurnFinal === true
+            && !message.isStreaming && sessionRunning === false && !assistantForkBlocked
+            && hasFinalReplyIngress(sessionId, message.clientId)
+            && <FinalReplyLayoutReceipt sessionId={sessionId} persistId={message.clientId} />}
         </>,
       );
     case 'tool_use':

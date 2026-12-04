@@ -20,6 +20,7 @@ import {
 	hasInteractiveTty,
 	hasIsolationIntent,
 	shouldLaunchInSystemTerminal,
+	shouldHideDevTerminalForBenchmark,
 	stripNonInteractiveAgentEnv,
 	isTrustedIsolatedAuthUserDataDir,
 	ISOLATED_AUTH_LAUNCH_PROOF_FILE,
@@ -56,6 +57,15 @@ import {
 	stopWindowsDesktopDevProcesses,
 	stopHandoffDesktop,
 } from "../restart-desktop-remote.mjs";
+
+test("only an isolated hidden benchmark starts its system terminal in the background", () => {
+	const flags = { XDT_ISOLATED: "1", XDT_PERF_HIDDEN_MAIN_WINDOW: "1" };
+	assert.equal(shouldHideDevTerminalForBenchmark(flags), true);
+	assert.equal(shouldHideDevTerminalForBenchmark({ XDT_ISOLATED: "1" }), false);
+	assert.equal(shouldHideDevTerminalForBenchmark({ XDT_PERF_HIDDEN_MAIN_WINDOW: "1" }), false);
+	assert.ok(devEnvPrefix(flags, "win32").includes('set "XDT_PERF_HIDDEN_MAIN_WINDOW=1"'));
+	assert.ok(darwinStaleDevEnvUnset({}).includes("XDT_PERF_HIDDEN_MAIN_WINDOW"));
+});
 import {
 	DESKTOP_DEV_VERDICT_PREFIX,
 	ISOLATED_RESTART_NEXT,
@@ -1038,6 +1048,15 @@ test('only a supervised fixed app with redirected output gives Forge a separate 
 	assert.deepEqual(resolve(['--isolated=smoke', '--mock', '--reuse-terminal'], supervisedEnv),
 		{ reuseTerminal: true, coldBuildTimeoutMs: 600_000 });
 	assert.deepEqual(resolve(['--shared'], supervisedEnv), { reuseTerminal: false, coldBuildTimeoutMs: null });
+});
+
+test('Windows applies the cold Forge stage only to a hidden, owned mock benchmark', () => {
+  const args = ['--mock', '--wait-ready', '--refuse-running', '--isolated=suite_1'];
+  const opts = { platform: 'win32', env: { XDT_PERF_HIDDEN_MAIN_WINDOW: '1' } };
+  assert.equal(resolveDesktopLaunchPolicy(args, opts).coldBuildTimeoutMs, 600_000);
+  for (const flag of args)
+    assert.equal(resolveDesktopLaunchPolicy(args.filter(arg => arg !== flag), opts).coldBuildTimeoutMs, null);
+  assert.equal(resolveDesktopLaunchPolicy(args, { ...opts, env: {} }).coldBuildTimeoutMs, null);
 });
 
 test('cold start waits for Forge, then bounds auth/database from the first window', async t => {

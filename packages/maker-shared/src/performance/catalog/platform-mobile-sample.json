@@ -1,0 +1,185 @@
+{
+  "schemaVersion": 1,
+  "id": "platform.mobile.sample",
+  "names": [
+    "mobile-sample"
+  ],
+  "capability": "D13",
+  "module": "mobile.resources",
+  "description": "Collection-only platform.mobile.sample; retained measurements are not performance verdicts.",
+  "platforms": [
+    "ios",
+    "android"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "frames": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "javaHeapBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "jsHeapBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "jsTimerGap": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "maxFrameIntervalMs": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "memoryWarnings": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "nativeHeapBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "pssBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "refreshHz": {
+      "type": "number",
+      "unit": "hz",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "residentBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "sampleInterval": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    },
+    "threads": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Explicit measurement status/missingReason identifies platform or trigger availability."
+    }
+  },
+  "attributes": {
+    "appState": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "active",
+        "background",
+        "inactive",
+        "unknown",
+        "extension"
+      ]
+    },
+    "exitMissingReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    },
+    "lastExitReason": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "lastExitUnixMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "nativeBuildId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    },
+    "nativePackageIncluded": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata."
+    },
+    "nativeProcessInstanceId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Absent when source does not expose this metadata.",
+      "maxLength": 256
+    },
+    "observerWallMs": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "Absent when source does not expose this metadata."
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/mobile/src/debug/performanceObservation.ts",
+      "symbol": "emit",
+      "mode": "adapter",
+      "rationale": "mobileMeasurements explicitly maps fixed native snapshot numeric fields; native bridge never supplies arbitrary event names."
+    }
+  ],
+  "validation": [
+    "apps/desktop/scripts/performance-benchmark/collection-observations.test.mjs"
+  ],
+  "lifecycle": {
+    "introduced": "collection-sdk-v1"
+  }
+}

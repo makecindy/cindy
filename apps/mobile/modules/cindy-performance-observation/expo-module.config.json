@@ -1,0 +1,1 @@
+{"platforms":["apple","android"],"apple":{"podspecPath":"./ios/CindyPerformanceObservation.podspec","modules":["CindyPerformanceObservationModule"]},"android":{"modules":["expo.modules.cindyperformance.CindyPerformanceObservationModule"]}}

@@ -1,3 +1,4 @@
+import { unknownWorkerResources, type WorkerResourceObservation } from './workerResources.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { createLogger } from '../../logger.js';
@@ -15,6 +16,8 @@ import { invalidateAgentSwitchAttributionCache } from '../agentSwitchRows.js';
 import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
 
 export interface DbClient {
+  /** Main-only optional diagnostics; no owner or database data is returned. */
+  sampleWorkerResources?(): Promise<WorkerResourceObservation>;
   /** Optional only for legacy transports; callers must preserve on absence. */
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -98,6 +101,22 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
+    sampleWorkerResources: async () => {
+      const sampledTransport = transport as DbTransport & {
+        sampleWorkerResources?: () => Promise<WorkerResourceObservation>;
+      };
+      const stillCurrent = () => !disposed && transport === sampledTransport && !unavailableError;
+      if (!stillCurrent() || !sampledTransport.sampleWorkerResources) {
+        return { data: unknownWorkerResources('no-worker'), isCurrent: stillCurrent };
+      }
+      try {
+        const observation = await sampledTransport.sampleWorkerResources();
+        const valid = () => stillCurrent() && observation.isCurrent();
+        return { data: valid() ? observation.data : unknownWorkerResources('stale', observation.data.samplingWallMs), isCurrent: valid };
+      } catch {
+        return { data: unknownWorkerResources('failed'), isCurrent: stillCurrent };
+      }
+    },
     readLocalWorktreeReferences: () =>
       withTransport('worktreeReferences', () => transport.send('worktreeReferences')),
     query: (sql, params) =>

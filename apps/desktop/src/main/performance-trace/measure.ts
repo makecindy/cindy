@@ -1,9 +1,16 @@
+import { traceDiagnosticOperation } from './otel';
 import type { PerformanceTraceEvent } from '../../shared/performanceTrace';
 
 /** Exact operations only: no caller-controlled channel names or arguments leave this boundary. */
 export const TRACE_OPERATIONS = new Set([
+  'local-db:bots:list',
+  'local-db:bots:get',
+  'local-db:bots:history',
+  'local-db:bots:search-history',
+  'local-db:bots:create-canonical-session',
   'local-db:sessions:list',
   'local-db:sessions:get',
+  'local-db:messages:create',
   'local-db:messages:list',
   'local-db:messages:view',
   'maker:list-agent-skills',
@@ -43,7 +50,7 @@ export function measureTraceOperation<T>(channel: string, run: () => T): T {
     }
   };
   try {
-    const result = run();
+    const result = traceDiagnosticOperation(channel, run);
     if (result instanceof Promise) return result.finally(finish) as T;
     finish();
     return result;

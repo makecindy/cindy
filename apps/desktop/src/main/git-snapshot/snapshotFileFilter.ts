@@ -2,6 +2,8 @@ import { promises as nativeFs } from 'node:fs';
 import { operationFileSystem } from '../utils/operationFileSystem';
 import { operationCheckpoint, operationYield } from '../utils/operationBudget';
 import path from 'node:path';
+import { engineObservationEnabled, observationFingerprint, observationHasher, observeEngineEvent, observeEngineSpan,
+  observedMeasurement } from '@cindy/maker-core/observability';
 
 import { detectSensitivePath } from '../security/sensitivePath';
 import { GitExecError } from '../worktree/gitExec';
@@ -68,6 +70,7 @@ export function checkSnapshotCaptureDeadline(deadlineAtMs?: number): void {
 interface FilePlanScan {
   gitMarkers: Map<string, boolean>;
   totalBytes: number;
+  version?: ReturnType<typeof observationHasher>;
 }
 
 /** A parsed `git status --porcelain=v1 -z` entry. */
@@ -264,6 +267,7 @@ async function scanWorktreeFileSize(
   }
 
   if (!stat.isFile()) return null;
+  scan.version?.update(JSON.stringify([gitPath, stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino]));
   if (stat.size > opts.maxFileBytes) {
     return { path: gitPath, reason: 'large-file', sizeBytes: stat.size };
   }
@@ -321,7 +325,8 @@ export async function buildSnapshotFilePlanFromEntries(
   }
   // Only this scan owns the cache: a newly created nested repository must be
   // detected on the next snapshot, including after a failed capture.
-  const scan: FilePlanScan = { gitMarkers: new Map(), totalBytes: 0 };
+  const scan: FilePlanScan = { gitMarkers: new Map(), totalBytes: 0,
+    ...(engineObservationEnabled('snapshot.scan.result') ? { version: observationHasher() } : {}) };
   const includedFiles: SnapshotIncludedFile[] = [];
   const skippedFiles: SnapshotSkippedFile[] = [];
 
@@ -341,6 +346,15 @@ export async function buildSnapshotFilePlanFromEntries(
   }
 
   checkSnapshotCaptureDeadline(options.deadlineAtMs);
+  if (engineObservationEnabled('snapshot.scan.result')) observeEngineEvent('snapshot.scan.result', 'D12', 'snapshot.file-filter',
+    { statusFingerprint: observationFingerprint(JSON.stringify(entries)), inputVersion: scan.version?.digest('hex') ?? null,
+      inputVersionKind: 'eligible-file-lstat-metadata-not-content', source: 'existing-status-and-lstat',
+      contentRead: false },
+    [observedMeasurement('statusEntries', entries.length, 'count'),
+      observedMeasurement('untrackedFiles', entries.filter(entry => entry.code === '??').length, 'count'),
+      observedMeasurement('includedFiles', includedFiles.length, 'count'),
+      observedMeasurement('skippedFiles', skippedFiles.length, 'count'),
+      observedMeasurement('eligibleFileBytes', scan.totalBytes, 'bytes')]);
   return { includedFiles, skippedFiles };
 }
 
@@ -349,8 +363,10 @@ export async function buildSnapshotFilePlan(
   repoPath: string,
   opts?: Partial<SnapshotFileFilterOptions>,
 ): Promise<SnapshotFilePlan> {
+  return observeEngineSpan('snapshot.scan', 'D12', 'snapshot.file-filter', async () => {
   checkSnapshotCaptureDeadline(opts?.deadlineAtMs);
   const { entries, truncated } = await readStatusEntries(repoPath, opts?.deadlineAtMs);
   const plan = await buildSnapshotFilePlanFromEntries(repoPath, entries, opts);
   return truncated ? { ...plan, statusTruncated: true } : plan;
+  });
 }

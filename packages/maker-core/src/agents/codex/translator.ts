@@ -1,3 +1,4 @@
+import { markProductToolExecution, copyProductToolExecution } from '../../product-turn-observation.js';
 import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 /**
  * Codex app-server v2 Notification → maker-core 语义 AgentEvent 翻译器。
@@ -12,7 +13,7 @@ import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared
  *   - 与上一版 SDK ThreadEvent 的差异 (重要):
  *     1. Reasoning 不再是单个 text, 而是 summary: string[] + content: string[]
  *     2. CommandExecution 加了 cwd / commandActions / processId / durationMs
- *        (cwd / commandActions 透传进 tool_use input; processId / durationMs 暂不用)
+ *        (cwd / commandActions 透传进 tool_use input; durationMs 作为供应商执行计时透传)
  *     3. **没有 todo_list item** — Codex v2 协议级删除, 用 Plan { id, text } 兜底
  *     4. WebSearch 多了 action: WebSearchAction (Search/OpenPage/FindInPage)
  *
@@ -63,7 +64,7 @@ import {
 } from '../shared/stream-interrupt-error.js';
 import { isRemoteCompactEncryptedContentError, REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON } from '../shared/remote-compact-encrypted-error.js';
 import { commandExecutionDisplayInput, type CommandExecutionDisplayInput } from './command-display.js';
-import { annotateSandboxInitFailure } from './sandbox-init-failure.js';
+import { annotateSandboxInitFailure, isBwrapSandboxInitFailureOutput } from './sandbox-init-failure.js';
 import { codexResponseSampledTokens } from './app-server/response-timing.js';
 import { codexErrorInfoTag } from './app-server/protocol.js';
 import {
@@ -92,6 +93,8 @@ import type {
 export interface CodexRuntimeState {
   /** Live collab identity only; never retain its prompt or agent output bodies. */
   collabToolItems: Map<string, CollabAgentToolCallItem>;
+  /** Native compaction item start, scoped to thread/turn/item; absent for completion-only notifications. */
+  compactionStartedAt: Map<string, number>;
   /** Text since the last completed tool belongs to the current sampling request. */
   samplingSegments: Map<string, { threadId: string; turnId: string; attempt: number; itemIds: Set<string> }>;
   /** item.id → reasoning 第一次 emit 'start' 的时间 (Date.now ms)。 */
@@ -187,6 +190,7 @@ export interface CodexRuntimeState {
 export function newCodexRuntimeState(): CodexRuntimeState {
   return {
     collabToolItems: new Map(),
+    compactionStartedAt: new Map(),
     samplingSegments: new Map(),
     reasoningStartedAt: new Map(),
     reasoningTextLen: new Map(),
@@ -684,8 +688,8 @@ export function translateItemNotification(
         push(event) {
           if (!attached && (event.type === 'tool_result_full' || event.type === 'tool_result')) {
             attached = true;
-            return target.push({ ...event, data: { ...(event.data as Record<string, unknown>),
-              assistantSamplingAccepted: { agentMessageIds } } });
+            return target.push(copyProductToolExecution(event, { ...event, data: { ...(event.data as Record<string, unknown>),
+              assistantSamplingAccepted: { agentMessageIds } } }));
           }
           return target.push(event);
         },
@@ -744,7 +748,7 @@ export function translateItemNotification(
       handleImageGeneration(phase, item as unknown as ImageGenerationItem, queue, notification);
       return;
     case 'contextCompaction':
-      handleContextCompaction(phase, item as unknown as ContextCompactionItem, queue, ctx);
+      handleContextCompaction(phase, item as unknown as ContextCompactionItem, queue, ctx, notification.threadId, notification.turnId);
       return;
     case 'subAgentActivity':
       handleSubAgentActivity(phase, item as unknown as SubAgentActivityItem, queue, ctx);
@@ -2079,6 +2083,8 @@ function handleCommandExecution(
   ctx: CodexTranslateContext,
 ): void {
   const input = commandExecutionInput(item);
+  // Local translator clock only; never a provider or SSH clock.
+  const diagnosticTiming = { origin: performance.timeOrigin, receivedAt: performance.now() };
 
   if (phase === 'started') {
     if (ctx.rt.emittedToolUse.has(item.id)) return;
@@ -2087,6 +2093,7 @@ function handleCommandExecution(
       type: 'tool_use',
       data: {
         toolUseId: item.id,
+        diagnosticTiming,
         toolName: 'exec',
         input,
       },
@@ -2102,6 +2109,7 @@ function handleCommandExecution(
         type: 'tool_use',
         data: {
           toolUseId: item.id,
+          diagnosticTiming,
           toolName: 'exec',
           input,
         },
@@ -2119,6 +2127,7 @@ function handleCommandExecution(
       type: 'tool_use',
       data: {
         toolUseId: item.id,
+        diagnosticTiming,
         toolName: 'exec',
         input,
       },
@@ -2126,10 +2135,11 @@ function handleCommandExecution(
     });
   }
   const isError = item.status === 'failed' || item.status === 'declined';
-  queue.push({
+  const productResult: AgentEvent = {
     type: 'tool_result_full',
     data: {
       toolUseId: item.id,
+      diagnosticTiming,
       // #3793:bwrap 沙箱初始化失败(命令从未执行)时追加宿主归因标注,
       // 模型不再盲目重试,用户在工具卡里能看到原因。健康与普通失败路径原样。
       fullText: annotateSandboxInitFailure(
@@ -2145,9 +2155,13 @@ function handleCommandExecution(
         item.command,
       ),
       isError,
+      ...(typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) && item.durationMs >= 0
+        ? { providerDurationMs: item.durationMs } : {}),
     },
     source: 'codex',
-  });
+  };
+  const execution = item.status === 'declined' ? 'not-executed' : item.status === 'completed' || (typeof item.exitCode === 'number' && !isBwrapSandboxInitFailureOutput(item.aggregatedOutput)) ? 'executed' : undefined;
+  queue.push(execution ? markProductToolExecution(productResult, execution) : productResult);
   const exitLabel = item.exitCode != null ? `Exit ${item.exitCode}` : item.status;
   queue.push({
     type: 'tool_result',
@@ -2202,11 +2216,13 @@ function handleMcpToolCall(
   } else if (item.result) {
     fullText = mcpToolCallResultToFullText(item.result);
   }
-  queue.push({
+  const productResult: AgentEvent = {
     type: 'tool_result_full',
     data: { toolUseId: item.id, fullText, isError, ...nativeToolMediaFields(item.result?.content) },
     source: 'codex',
-  });
+  };
+  const execution = item.result ? 'executed' : undefined;
+  queue.push(execution ? markProductToolExecution(productResult, execution) : productResult);
   queue.push({
     type: 'tool_result',
     data: { summary: isError ? 'failed' : item.status, toolUseIds: [item.id] },
@@ -2416,14 +2432,16 @@ function handleFileChange(
   });
   const isError = item.status === 'failed' || item.status === 'declined';
   const summary = item.changes.map((c) => `${c.kind.type} ${c.path}`).join('\n');
-  queue.push({
+  const productResult: AgentEvent = {
     type: 'tool_result_full',
     data: { toolUseId: item.id, fullText: [
       ...(isError && ctx.approvalDenialReason ? [ctx.approvalDenialReason] : []),
       summary,
     ].filter(Boolean).join('\n\n') || (isError ? 'File change failed without a reported reason.' : ''), isError },
     source: 'codex',
-  });
+  };
+  const execution = item.status === 'declined' ? 'not-executed' : item.status === 'completed' ? 'executed' : undefined;
+  queue.push(execution ? markProductToolExecution(productResult, execution) : productResult);
   queue.push({
     type: 'tool_result',
     data: {
@@ -2445,7 +2463,7 @@ function handlePlan(
   ctx: CodexTranslateContext,
 ): void {
   void ctx;
-  queue.push({
+  queue.push(markProductToolExecution({
     type: 'tool_use',
     data: {
       toolUseId: item.id,
@@ -2453,18 +2471,18 @@ function handlePlan(
       input: { text: item.text },
     },
     source: 'codex',
-  });
+  }, 'not-executed'));
   if (phase !== 'completed') return;
-  queue.push({
+  queue.push(markProductToolExecution({
     type: 'tool_result_full',
     data: { toolUseId: item.id, fullText: item.text, isError: false },
     source: 'codex',
-  });
-  queue.push({
+  }, 'not-executed'));
+  queue.push(markProductToolExecution({
     type: 'tool_result',
     data: { summary: 'plan updated', toolUseIds: [item.id] },
     source: 'codex',
-  });
+  }, 'not-executed'));
 }
 
 // ── dynamicToolCall → tool_use + tool_result_full + tool_result ──────────────
@@ -3066,7 +3084,7 @@ function handleImageGeneration(
 
 // ── contextCompaction → compact_boundary ─────────────────────────────────────
 // codex auto-compact 边界 — 协议只给 id, 没有 trigger / pre/post tokens / duration。
-// 手动请求由 adapter 标记 trigger，其他字段由原生协议决定，缺省以 0 占位。
+// 手动请求由 adapter 标记 trigger；没有成对通知时耗时保持未知。
 // 与 claude-code translator handleSystem (subtype=compact_boundary) 形状对齐。
 
 function handleContextCompaction(
@@ -3074,8 +3092,24 @@ function handleContextCompaction(
   item: ContextCompactionItem,
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
+  threadId: string,
+  turnId: string,
 ): void {
+  const key = JSON.stringify([threadId, turnId, item.id]);
+  if (phase === 'started') {
+    if (ctx.rt.compactionStartedAt.has(key)) return;
+    // Bound incomplete items so a disconnected daemon cannot retain timestamps forever.
+    if (ctx.rt.compactionStartedAt.size >= 128) {
+      const oldest = ctx.rt.compactionStartedAt.keys().next().value;
+      if (oldest !== undefined) ctx.rt.compactionStartedAt.delete(oldest);
+    }
+    ctx.rt.compactionStartedAt.set(key, performance.now());
+    return;
+  }
   if (phase !== 'completed') return;
+  const startedAt = ctx.rt.compactionStartedAt.get(key);
+  ctx.rt.compactionStartedAt.delete(key);
+  const durationMs = startedAt === undefined ? undefined : performance.now() - startedAt;
   ctx.log.info('codex ◾ contextCompaction', { id: item.id });
   queue.push({
     type: 'compact_boundary',
@@ -3085,7 +3119,7 @@ function handleContextCompaction(
       trigger: ctx.compactTrigger ?? 'auto',
       preTokens: 0,
       postTokens: 0,
-      durationMs: 0,
+      ...(durationMs !== undefined && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {}),
     },
     source: 'codex',
   });

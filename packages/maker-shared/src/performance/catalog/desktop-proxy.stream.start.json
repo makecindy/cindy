@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-proxy.stream.start",
+  "names": [
+    "proxy.stream.start"
+  ],
+  "capability": "D11",
+  "module": "desktop.stream",
+  "description": "Desktop proxy.stream.start collection boundary; scalar metadata only, not a diagnosis or physical-display claim.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "requestBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "unavailable-with-explicit-measurement-reason-or-not-applicable"
+    }
+  },
+  "attributes": {
+    "declaredStream": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "sessionFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "threadFingerprint": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "hashed",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero"
+    },
+    "turnIdentity": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "maxLength": 256,
+      "missing": "host-owned operation ID, no request body; absent when unavailable"
+    },
+    "turnIdentityReason": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "maxLength": 256,
+      "missing": "optional-at-this-boundary; absent does not imply zero",
+      "values": [
+        "no-unambiguous-host-turn-owner"
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/proxy-attempt.ts",
+      "symbol": "emit",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collection.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

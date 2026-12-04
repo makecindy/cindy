@@ -1,0 +1,1717 @@
+{
+  "kind": "cindy-unified-performance",
+  "schemaVersion": 1,
+  "protocolVersion": 1,
+  "description": "Synthetic example only. All identities, hashes and values are manufactured fixtures, not Cindy measurements or performance baselines.",
+  "inputs": [
+    {
+      "side": "baseline",
+      "sha256": "e7910bab800adb7589baabdcdb37fa7adf4ba7dee36f8c3b2f428b35408bdfb2"
+    },
+    {
+      "side": "baseline",
+      "sha256": "6731f084cb4ed3b7f0c10bca62537726855c745c57bb1e6601e8590fe50def6a"
+    },
+    {
+      "side": "baseline",
+      "sha256": "2d4f0f8f7e793fb910ab7e3b8a85150e92fd93a5add98d20895aa1511354709c"
+    },
+    {
+      "side": "baseline",
+      "sha256": "f7e01ab2966bf573770cd86fb302fca95002a4d0523964e06a4086061486aa78"
+    },
+    {
+      "side": "baseline",
+      "sha256": "b98d1f82d74c877fbfbf2ff99b07a9a1b56ac72276c0baad7b8a938c91758b23"
+    },
+    {
+      "side": "baseline",
+      "sha256": "f562992ab48bcc35f59adb5ba5bfa0034733e09ce0bd509973197f00110f1e06"
+    },
+    {
+      "side": "baseline",
+      "sha256": "18076c829600f9897d2d25df260692a654cead45174098e353353cd9b5fe34d4"
+    },
+    {
+      "side": "baseline",
+      "sha256": "b0df207bc21737d9ecc704b25c708605813de01a0e5adea2ff4132803901971a"
+    },
+    {
+      "side": "baseline",
+      "sha256": "7de48704b6a5f84472537ad5a6fcb2e14f166945e48d54c88099e1c68e07becf"
+    },
+    {
+      "side": "baseline",
+      "sha256": "cb6191812955c5bed4fb01c52fd36a5520af7f972232194402fcaf0373a42f9a"
+    },
+    {
+      "side": "baseline",
+      "sha256": "de38e27a2980ea20444679dbf196ebd372f75a565bd83157a067437a451f1501"
+    },
+    {
+      "side": "baseline",
+      "sha256": "d41a09e38bf8599c6944c735f5b34d43d49db3139357189da10294dca2770918"
+    },
+    {
+      "side": "baseline",
+      "sha256": "8d2871efdaae91d65a73b3bdc94c4ccb4b2f00853be89974856be66795588513"
+    },
+    {
+      "side": "baseline",
+      "sha256": "b146a7763af4a96e87397fde8b8db61287246a783716c16740f7de2885f5afe7"
+    },
+    {
+      "side": "baseline",
+      "sha256": "49fe76f0214d2c78b934424d6d244ae1eaee7358a08c66d71ccd6d984acf4d23"
+    },
+    {
+      "side": "baseline",
+      "sha256": "9f3ade7b623ce524ee4a4d56e184b4fc4639903497485077790fb088b2b02719"
+    },
+    {
+      "side": "baseline",
+      "sha256": "74aff6154b844bc38efb755bb050622b836e95aac42a5e5629f117e837ed2d4f"
+    },
+    {
+      "side": "baseline",
+      "sha256": "85bebe4b5124d59e224ac70757da0aea9d4c27e05ddc37215160018ee78de564"
+    }
+  ],
+  "evidence": [
+    {
+      "side": "baseline",
+      "id": "F2.routeToFirstDomMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 100.0,
+        "p95": 100.0,
+        "max": 100.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0713e16e0275265824ce2b70ef6f5d85e5562fd6cc3863c460c5644132b3e79a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "e7910bab800adb7589baabdcdb37fa7adf4ba7dee36f8c3b2f428b35408bdfb2",
+        "pointer": "/synthetic/F2.routeToFirstDomMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.responseToFirstDomMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 50.0,
+        "p95": 50.0,
+        "max": 50.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0713e16e0275265824ce2b70ef6f5d85e5562fd6cc3863c460c5644132b3e79a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "e7910bab800adb7589baabdcdb37fa7adf4ba7dee36f8c3b2f428b35408bdfb2",
+        "pointer": "/synthetic/F2.responseToFirstDomMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.rendererInvokeMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 33.333333333333336,
+        "p95": 33.333333333333336,
+        "max": 33.333333333333336
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0713e16e0275265824ce2b70ef6f5d85e5562fd6cc3863c460c5644132b3e79a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "e7910bab800adb7589baabdcdb37fa7adf4ba7dee36f8c3b2f428b35408bdfb2",
+        "pointer": "/synthetic/F2.rendererInvokeMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.mainIpcMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 25.0,
+        "p95": 25.0,
+        "max": 25.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0713e16e0275265824ce2b70ef6f5d85e5562fd6cc3863c460c5644132b3e79a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "e7910bab800adb7589baabdcdb37fa7adf4ba7dee36f8c3b2f428b35408bdfb2",
+        "pointer": "/synthetic/F2.mainIpcMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.readerMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 20.0,
+        "p95": 20.0,
+        "max": 20.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0713e16e0275265824ce2b70ef6f5d85e5562fd6cc3863c460c5644132b3e79a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "e7910bab800adb7589baabdcdb37fa7adf4ba7dee36f8c3b2f428b35408bdfb2",
+        "pointer": "/synthetic/F2.readerMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.routeToFirstDomMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 120.0,
+        "p95": 120.0,
+        "max": 120.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "df17094f1144ce8a931656774da7233b8e0332841f742f8f1978f18143ffae91",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "6731f084cb4ed3b7f0c10bca62537726855c745c57bb1e6601e8590fe50def6a",
+        "pointer": "/synthetic/F2.routeToFirstDomMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.responseToFirstDomMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 60.0,
+        "p95": 60.0,
+        "max": 60.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "df17094f1144ce8a931656774da7233b8e0332841f742f8f1978f18143ffae91",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "6731f084cb4ed3b7f0c10bca62537726855c745c57bb1e6601e8590fe50def6a",
+        "pointer": "/synthetic/F2.responseToFirstDomMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.rendererInvokeMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 40.0,
+        "p95": 40.0,
+        "max": 40.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "df17094f1144ce8a931656774da7233b8e0332841f742f8f1978f18143ffae91",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "6731f084cb4ed3b7f0c10bca62537726855c745c57bb1e6601e8590fe50def6a",
+        "pointer": "/synthetic/F2.rendererInvokeMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.mainIpcMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 30.0,
+        "p95": 30.0,
+        "max": 30.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "df17094f1144ce8a931656774da7233b8e0332841f742f8f1978f18143ffae91",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "6731f084cb4ed3b7f0c10bca62537726855c745c57bb1e6601e8590fe50def6a",
+        "pointer": "/synthetic/F2.mainIpcMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.readerMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 24.0,
+        "p95": 24.0,
+        "max": 24.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "df17094f1144ce8a931656774da7233b8e0332841f742f8f1978f18143ffae91",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "6731f084cb4ed3b7f0c10bca62537726855c745c57bb1e6601e8590fe50def6a",
+        "pointer": "/synthetic/F2.readerMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.routeToFirstDomMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 140.0,
+        "p95": 140.0,
+        "max": 140.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "aa8315b130c6e2e42e02f4b169b471036d9f73a1f76d3e549f5438a92260c03a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "2d4f0f8f7e793fb910ab7e3b8a85150e92fd93a5add98d20895aa1511354709c",
+        "pointer": "/synthetic/F2.routeToFirstDomMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.responseToFirstDomMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 70.0,
+        "p95": 70.0,
+        "max": 70.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "aa8315b130c6e2e42e02f4b169b471036d9f73a1f76d3e549f5438a92260c03a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "2d4f0f8f7e793fb910ab7e3b8a85150e92fd93a5add98d20895aa1511354709c",
+        "pointer": "/synthetic/F2.responseToFirstDomMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.rendererInvokeMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 46.666666666666664,
+        "p95": 46.666666666666664,
+        "max": 46.666666666666664
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "aa8315b130c6e2e42e02f4b169b471036d9f73a1f76d3e549f5438a92260c03a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "2d4f0f8f7e793fb910ab7e3b8a85150e92fd93a5add98d20895aa1511354709c",
+        "pointer": "/synthetic/F2.rendererInvokeMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.mainIpcMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 35.0,
+        "p95": 35.0,
+        "max": 35.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "aa8315b130c6e2e42e02f4b169b471036d9f73a1f76d3e549f5438a92260c03a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "2d4f0f8f7e793fb910ab7e3b8a85150e92fd93a5add98d20895aa1511354709c",
+        "pointer": "/synthetic/F2.mainIpcMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F2.readerMs",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 28.0,
+        "p95": 28.0,
+        "max": 28.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "shared",
+        "scenario": "id-c269b211832fa49a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "aa8315b130c6e2e42e02f4b169b471036d9f73a1f76d3e549f5438a92260c03a",
+      "eligible": true,
+      "adapter": "history-route",
+      "evidence": {
+        "sha256": "2d4f0f8f7e793fb910ab7e3b8a85150e92fd93a5add98d20895aa1511354709c",
+        "pointer": "/synthetic/F2.readerMs"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.oldestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 8,
+        "p95": 8,
+        "max": 8
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "995dfb8737e53ed5927e0fed52c73bc0734216c0d01acd6be0f3ed71d28753a4",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "f7e01ab2966bf573770cd86fb302fca95002a4d0523964e06a4086061486aa78",
+        "pointer": "/synthetic/G2.oldestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.latestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 4.0,
+        "p95": 4.0,
+        "max": 4.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "995dfb8737e53ed5927e0fed52c73bc0734216c0d01acd6be0f3ed71d28753a4",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "f7e01ab2966bf573770cd86fb302fca95002a4d0523964e06a4086061486aa78",
+        "pointer": "/synthetic/G2.latestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "B2.cadence",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 13,
+        "p95": 13,
+        "max": 13
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "995dfb8737e53ed5927e0fed52c73bc0734216c0d01acd6be0f3ed71d28753a4",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "f7e01ab2966bf573770cd86fb302fca95002a4d0523964e06a4086061486aa78",
+        "pointer": "/synthetic/B2.cadence"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.oldestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 10,
+        "p95": 10,
+        "max": 10
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "684fd6e6f9ff5cec778715dbf0c603e2647e4bd3d34f4e10ec639020a8c5a8f2",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "b98d1f82d74c877fbfbf2ff99b07a9a1b56ac72276c0baad7b8a938c91758b23",
+        "pointer": "/synthetic/G2.oldestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.latestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 5.0,
+        "p95": 5.0,
+        "max": 5.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "684fd6e6f9ff5cec778715dbf0c603e2647e4bd3d34f4e10ec639020a8c5a8f2",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "b98d1f82d74c877fbfbf2ff99b07a9a1b56ac72276c0baad7b8a938c91758b23",
+        "pointer": "/synthetic/G2.latestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "B2.cadence",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 15,
+        "p95": 15,
+        "max": 15
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "684fd6e6f9ff5cec778715dbf0c603e2647e4bd3d34f4e10ec639020a8c5a8f2",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "b98d1f82d74c877fbfbf2ff99b07a9a1b56ac72276c0baad7b8a938c91758b23",
+        "pointer": "/synthetic/B2.cadence"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.oldestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 12,
+        "p95": 12,
+        "max": 12
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "096f43619651f9d50edf7208e141e96f55b488ef98d5b4e3795a81b9987fe33e",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "f562992ab48bcc35f59adb5ba5bfa0034733e09ce0bd509973197f00110f1e06",
+        "pointer": "/synthetic/G2.oldestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.latestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 6.0,
+        "p95": 6.0,
+        "max": 6.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "096f43619651f9d50edf7208e141e96f55b488ef98d5b4e3795a81b9987fe33e",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "f562992ab48bcc35f59adb5ba5bfa0034733e09ce0bd509973197f00110f1e06",
+        "pointer": "/synthetic/G2.latestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "B2.cadence",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 17,
+        "p95": 17,
+        "max": 17
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-a76ffcbb7586b09a",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "096f43619651f9d50edf7208e141e96f55b488ef98d5b4e3795a81b9987fe33e",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "f562992ab48bcc35f59adb5ba5bfa0034733e09ce0bd509973197f00110f1e06",
+        "pointer": "/synthetic/B2.cadence"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.oldestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 18,
+        "p95": 18,
+        "max": 18
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "496a830005590df5a8fe0ca439737d785ad80ddc872d92a9e6495d7b6d386708",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "18076c829600f9897d2d25df260692a654cead45174098e353353cd9b5fe34d4",
+        "pointer": "/synthetic/G2.oldestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.latestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 9.0,
+        "p95": 9.0,
+        "max": 9.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "496a830005590df5a8fe0ca439737d785ad80ddc872d92a9e6495d7b6d386708",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "18076c829600f9897d2d25df260692a654cead45174098e353353cd9b5fe34d4",
+        "pointer": "/synthetic/G2.latestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "B2.cadence",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 23,
+        "p95": 23,
+        "max": 23
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "496a830005590df5a8fe0ca439737d785ad80ddc872d92a9e6495d7b6d386708",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "18076c829600f9897d2d25df260692a654cead45174098e353353cd9b5fe34d4",
+        "pointer": "/synthetic/B2.cadence"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.oldestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 20,
+        "p95": 20,
+        "max": 20
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "6dda85736dc3d322a269fd302e04a0294a0d055db54e77f17c491910968f1931",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "b0df207bc21737d9ecc704b25c708605813de01a0e5adea2ff4132803901971a",
+        "pointer": "/synthetic/G2.oldestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.latestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 10.0,
+        "p95": 10.0,
+        "max": 10.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "6dda85736dc3d322a269fd302e04a0294a0d055db54e77f17c491910968f1931",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "b0df207bc21737d9ecc704b25c708605813de01a0e5adea2ff4132803901971a",
+        "pointer": "/synthetic/G2.latestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "B2.cadence",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 25,
+        "p95": 25,
+        "max": 25
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "6dda85736dc3d322a269fd302e04a0294a0d055db54e77f17c491910968f1931",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "b0df207bc21737d9ecc704b25c708605813de01a0e5adea2ff4132803901971a",
+        "pointer": "/synthetic/B2.cadence"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.oldestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 22,
+        "p95": 22,
+        "max": 22
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0ea39c32ba4d95f0f63e6e0cf3d3866597a83ed505d7b135179585c6f7527c7b",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "7de48704b6a5f84472537ad5a6fcb2e14f166945e48d54c88099e1c68e07becf",
+        "pointer": "/synthetic/G2.oldestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "G2.latestAge",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 11.0,
+        "p95": 11.0,
+        "max": 11.0
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0ea39c32ba4d95f0f63e6e0cf3d3866597a83ed505d7b135179585c6f7527c7b",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "7de48704b6a5f84472537ad5a6fcb2e14f166945e48d54c88099e1c68e07becf",
+        "pointer": "/synthetic/G2.latestAge"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "B2.cadence",
+      "data": {
+        "unit": "ms",
+        "count": 1,
+        "median": 27,
+        "p95": 27,
+        "max": 27
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-d2bb1d368ad7e5d1",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0ea39c32ba4d95f0f63e6e0cf3d3866597a83ed505d7b135179585c6f7527c7b",
+      "eligible": true,
+      "adapter": "desktop-stream",
+      "evidence": {
+        "sha256": "7de48704b6a5f84472537ad5a6fcb2e14f166945e48d54c88099e1c68e07becf",
+        "pointer": "/synthetic/B2.cadence"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            2450
+          ],
+          [
+            50,
+            4900
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "34d07568c63ad1f9d8181e3740b253f7d254595f5ccc10d614fd23777385ae74",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "cb6191812955c5bed4fb01c52fd36a5520af7f972232194402fcaf0373a42f9a",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            2500
+          ],
+          [
+            50,
+            5000
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "d5c1ace1a58278a3592e009086b3f3f4eb377738bddeb031ceda802339fce002",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "de38e27a2980ea20444679dbf196ebd372f75a565bd83157a067437a451f1501",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            2550
+          ],
+          [
+            50,
+            5100
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "codex",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "0d688e0101d6903b3494bdf713d5095d2aafcfee918f0084ce9c2bf6a5e568d1",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "d41a09e38bf8599c6944c735f5b34d43d49db3139357189da10294dca2770918",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            4950
+          ],
+          [
+            50,
+            9900
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "claude",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "f8e2c5f4b14f2ca4d8bbc5b362ed410bf45cfcf933c3542ba791b944f075c3c8",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "8d2871efdaae91d65a73b3bdc94c4ccb4b2f00853be89974856be66795588513",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            5000
+          ],
+          [
+            50,
+            10000
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "claude",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "febcd836a7c0939b63443b910f21b25d2ef7510cd618c664b7ed64fb9556a47d",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "b146a7763af4a96e87397fde8b8db61287246a783716c16740f7de2885f5afe7",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            5050
+          ],
+          [
+            50,
+            10100
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "claude",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "186d09b5f980b64b49b8f2fa92c6716512e0f039bc31b1ab3b89af8c87d06276",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "49fe76f0214d2c78b934424d6d244ae1eaee7358a08c66d71ccd6d984acf4d23",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            700
+          ],
+          [
+            50,
+            1400
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "pi",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "51a60d77a371eaa725c21887d6bc534255554f5dcb7b20c3b3d16345d8114f94",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "9f3ade7b623ce524ee4a4d56e184b4fc4639903497485077790fb088b2b02719",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            750
+          ],
+          [
+            50,
+            1500
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "pi",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "5c9bc52d2b98f25838e73235e1df23bff792c588311ce6658ab8b58cedcb304c",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "74aff6154b844bc38efb755bb050622b836e95aac42a5e5629f117e837ed2d4f",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    },
+    {
+      "side": "baseline",
+      "id": "F4.nativeBytes",
+      "data": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            25,
+            800
+          ],
+          [
+            50,
+            1600
+          ]
+        ]
+      },
+      "conditions": {
+        "platform": "win32",
+        "arch": "x64",
+        "hardware": "id-e2368382fe19e62f",
+        "runtime": "id-17d5ccb1bde2ba2c",
+        "workload": "id-3f953eebd77c47d0",
+        "workloadProtocol": "id-971febc239d9466f",
+        "buildType": "fixture",
+        "scope": "fixture",
+        "cache": "warm",
+        "mode": "fixture",
+        "engine": "pi",
+        "scenario": "id-25bb4e9d91aa9ad5",
+        "viewport": "800x600",
+        "revision": "id-e9a863ae634192e5",
+        "build": "id-1eb931d05217c848"
+      },
+      "run": "3cad214870f20223b19a33cccff369c422b454e710c4949d74db83cfffbbb572",
+      "eligible": true,
+      "adapter": "native-growth",
+      "evidence": {
+        "sha256": "85bebe4b5124d59e224ac70757da0aea9d4c27e05ddc37215160018ee78de564",
+        "pointer": "/synthetic/F4.nativeBytes"
+      },
+      "protocol": 1,
+      "definitionVersion": 1
+    }
+  ]
+}

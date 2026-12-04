@@ -1,4 +1,5 @@
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
+import { remoteTaskTraceArgs } from '../performance-trace/task-chain.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
 import { promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
 import { PROVIDER_SHARE_AVAILABILITY_CAPABILITY, readShareAvailabilityCatalog } from './providerShareAvailability.js';
@@ -3224,7 +3225,17 @@ async function remoteInvokeLive(
       () => openRemoteLink(deviceId, { observed: false }),
       preSend,
     );
-    return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
+    const diagnostic = remoteTaskTraceArgs(channel, args, invokeClient.supportsTaskTraceContext(deviceId));
+    try {
+      const result = await invokeClient.invoke(deviceId, { channel, args: diagnostic.args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), {
+        ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend: () => {
+          preSend();
+          diagnostic.beforeSend(invokeClient.supportsTaskTraceContext(deviceId));
+        },
+      });
+      diagnostic.finish(result.ok);
+      return result;
+    } catch (error) { diagnostic.finish(false); throw error; }
   };
   const run = (): Promise<InvokeResultPayload> =>
     invokeWithClosedLinkRecovery(

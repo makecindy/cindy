@@ -1,3 +1,4 @@
+import { observeRemoteMethodSettlement, observeRemoteNativeTurn } from '../../performance-trace/task-chain';
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
 import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
@@ -1078,6 +1079,8 @@ export function installRemoteAgentHost(options: {
   const runsRoot = path.join(options.userDataDir, 'remote-agent');
   host = createRemoteAgentHost({
     runtimeSelectionDeviceId: getSelfDeviceId,
+    observeMethod: observeRemoteMethodSettlement,
+    observeNativeTurn: observeRemoteNativeTurn,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
     prepareImageEvent: (sessionId, event, upstream, retainForRecovery) => prepareGeneratedImageTransport(`remote:${sessionId}`, event, { upstream, retainForRecovery, invoke: remoteBackgroundInvoke }),

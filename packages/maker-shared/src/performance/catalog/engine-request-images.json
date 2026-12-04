@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-request-images",
+  "names": [
+    "request.images"
+  ],
+  "capability": "D08",
+  "module": "engine.request",
+  "description": "request.images: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "imageOrigin": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "unknown"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "agent",
+        "command",
+        "context",
+        "delivery",
+        "directories",
+        "environment",
+        "final-request-structure",
+        "fixed-prefix",
+        "host",
+        "host-section",
+        "identity",
+        "image",
+        "input",
+        "input.assistant",
+        "input.developer",
+        "input.system",
+        "input.tool",
+        "input.unknown",
+        "input.user",
+        "instructions",
+        "member-profile",
+        "memory",
+        "memoryIndex",
+        "memoryRules",
+        "messages",
+        "messages.assistant",
+        "messages.developer",
+        "messages.system",
+        "messages.tool",
+        "messages.unknown",
+        "messages.user",
+        "native",
+        "non-text-block",
+        "plugins",
+        "profile",
+        "review",
+        "roster",
+        "serialized-body-token-scan",
+        "skill",
+        "skills",
+        "system",
+        "tool",
+        "tools",
+        "top-level",
+        "user"
+      ]
+    },
+    "traversalComplete": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "Boundary did not expose this metadata."
+    }
+  },
+  "measurements": {
+    "embeddedImageCount": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "externalImageCount": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "imageBase64Bytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    },
+    "imageDecodedBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/request-observation.ts",
+      "symbol": "observeSerializedRequest",
+      "mode": "literal"
+    },
+    {
+      "file": "packages/maker-core/src/request-observation.ts",
+      "symbol": "observeRequestStructure",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-menubar.capability",
+  "names": [
+    "menubar.capability"
+  ],
+  "capability": "D04",
+  "module": "desktop.menubar",
+  "description": "Read-only actual menubar capability receipt. Null setters states capability, not a zero/native setter sample.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "measurements": {
+    "setters": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "platform-not-supported/os-version-not-supported/service-not-initialized/menubar-disabled/helper-not-ready/native-receipt-not-observed/use-native-setters-receipts"
+    }
+  },
+  "attributes": {
+    "supported": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "available": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "enabled": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "helperRunning": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "hasNativeSample": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    },
+    "physicalRepaint": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        false
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/menubar/service.ts",
+      "symbol": "observeMenubarCapability",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/menubar/__tests__/MacMenubarNativeHost.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ]
+}

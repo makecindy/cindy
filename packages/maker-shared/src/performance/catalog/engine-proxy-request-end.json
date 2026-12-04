@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-proxy-request-end",
+  "names": [
+    "proxy.request.end"
+  ],
+  "capability": "D06",
+  "module": "engine.proxy",
+  "description": "proxy.request.end: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {
+    "layer": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "transport"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "Boundary did not expose this metadata.",
+      "maxLength": 256,
+      "values": [
+        "cancelled",
+        "completed",
+        "end",
+        "error",
+        "failed",
+        "failure",
+        "fetch-threw",
+        "start",
+        "started",
+        "success",
+        "transport-error",
+        "unknown"
+      ]
+    },
+    "chunkBoundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "node-http-data-buffer-not-sse-or-text"
+      ]
+    }
+  },
+  "measurements": {
+    "chunkCount": {
+      "type": "number",
+      "unit": "count",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-proxy-boundary"
+    },
+    "responseBytes": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "not-observed-at-this-proxy-boundary"
+    },
+    "duration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "clock-error-or-missing-attempt-start"
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/maker-host/proxy-collection.ts",
+      "symbol": "onEnd",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

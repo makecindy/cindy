@@ -1,0 +1,185 @@
+{
+  "schemaVersion": "cindy-journey-v1",
+  "id": "desktop-release",
+  "driver": "desktop",
+  "order": 60,
+  "goal": "Idle, clear and close actual owners then reopen without losing tail evidence",
+  "platforms": [
+    "win32"
+  ],
+  "prerequisites": [
+    "owned dedicated candidate build",
+    "explicit isolated benchmark profile",
+    "SDK-enabled candidate",
+    "visible renderer"
+  ],
+  "entry": "runUi/onPage via existing accountOptions/collectAccountTurn",
+  "dataset": {
+    "id": "synthetic-history-v1",
+    "seedFromConfig": true,
+    "provisioningWindow": "warmup",
+    "privateContent": false
+  },
+  "actions": [
+    "activity",
+    "idle",
+    "clear-request",
+    "clear-confirm",
+    "release",
+    "close",
+    "os-exit-or-resident",
+    "reopen"
+  ],
+  "requiresClearConfirmation": true,
+  "requiresRecovery": true,
+  "expectedSdk": [
+    {
+      "pointId": "desktop-resource.sample",
+      "required": true,
+      "fields": [
+        "workingSet",
+        "cpuDelta"
+      ],
+      "roles": [
+        "Browser",
+        "Tab",
+        "GPU",
+        "Utility",
+        "Zygote",
+        "Sandbox helper",
+        "Pepper Plugin",
+        "Pepper Plugin Broker"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "process-window",
+      "requirementLevel": "journey-aggregate",
+      "producerBoundary": "createContinuousResourceCollector Electron ProcessMetric.type; Unknown role cannot confirm"
+    },
+    {
+      "pointId": "desktop-collection.stop",
+      "fields": [
+        "rendererDrained"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "run",
+      "required": true,
+      "requirementLevel": "journey-aggregate",
+      "reason": "actual Desktop final recorder close, not an engine lifecycle claim"
+    }
+  ],
+  "expectedTerminal": [
+    "success",
+    "cancelled",
+    "failure"
+  ],
+  "cleanup": "owned resources only; confirmed release or explicit legal residency with owner/process instance",
+  "successRule": "product receipts + trigger evidence + SDK point/identity refs + complete cleanup; four ledgers separate",
+  "defaultStep": {
+    "requiredIdentity": [
+      "runId",
+      "processInstanceId"
+    ],
+    "associationScope": "process-window",
+    "notApplicableIdentity": [
+      "attemptId"
+    ],
+    "terminalRequired": true,
+    "activityRequired": true
+  },
+  "stepExpectations": {
+    "idle": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "clear-request": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "close-request": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    }
+  },
+  "requiredSteps": [
+    {
+      "id": "activity",
+      "rawKinds": [
+        "activity"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "clear-confirm",
+      "rawKinds": [
+        "clear-confirm"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "release",
+      "rawKinds": [
+        "release"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "close",
+      "rawKinds": [
+        "close"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "os-exit-or-resident",
+      "rawKinds": [
+        "os-exit-or-resident"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "reopen",
+      "rawKinds": [
+        "reopen"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    }
+  ],
+  "requiredOrder": []
+}

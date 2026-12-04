@@ -1,0 +1,188 @@
+import { forbid, registerHost, subscription } from '../../ui-page/harness/host';
+import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { histories, profiles, sessions } from './data';
+import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
+
+const empty = async () => [];
+const nothing = async () => null;
+const subscribe = (name: string) => subscription(name);
+
+export function subscribeHost() {
+  registerHost({
+    restoreDisplayLanguage: async (legacy: string | null) => legacy,
+    authHasPersistedSessionHintSync: () => false,
+    onAuthStateChange: subscribe('auth-state'),
+    appearanceSettings: undefined,
+    logToMain: undefined,
+    performanceTrace: undefined,
+    gitContext: {
+      onPrStatusChanged: subscribe('pr-status'),
+      listAllPrRefs: empty,
+      onPrRefsChanged: subscribe('pr-refs'),
+      onGithubConnected: undefined,
+      listPrRefs: empty,
+      findLinkedWorktree: nothing,
+    },
+    modelAccess: undefined,
+    modelGroups: undefined,
+    cindyMakeTest: undefined,
+    getCindyMakeState: undefined,
+    onCindyMakeState: undefined,
+    osRelease: undefined,
+    providerGroup: undefined,
+    providerShare: undefined,
+    subscriptionAccounts: undefined,
+    rightSidebarWindow: undefined,
+    learn: {
+      listRuns: async () => ({ runs: [], ready: true }), onEvent: subscribe('learn'),
+      getProposalDiff: nothing, apply: forbid('learn.apply'), discard: forbid('learn.discard'), cancel: forbid('learn.cancel'),
+    },
+    voiceConversation: undefined,
+    accessibilitySupport: undefined,
+    voiceInput: {
+      onDataChanged: subscribe('voice-data'),
+      getDataSnapshot: () => ({ settings: getDefaultVoiceInputSettings('win32') }),
+      getMicrophonePermissionCached: () => ({ ok: true, status: 'denied' }),
+      onGlobalShortcutTrigger: subscribe('voice-shortcut'),
+      setGlobalShortcut: async () => ({ ok: true }),
+    },
+    skillhub: undefined,
+    binding: {
+      resolveSession: async () => ({ attached: false }),
+      listAttached: empty,
+      onChanged: subscribe('binding'),
+    },
+    workLouderCodex: undefined,
+    worktreeListProvisioning: empty,
+    onWorktreeProvisioningChanged: subscribe('worktree-provisioning'),
+    onWindowHiddenChange: subscribe('window-hidden'),
+    worktreeRestoreStatus: nothing,
+    onWorktreeChanged: subscribe('worktree'),
+    worktreeListAll: empty,
+    worktreeGetForSession: nothing,
+    onUsageSessionSpendChanged: subscribe('usage-spend'),
+    onSessionAttentionCleared: subscribe('attention-cleared'),
+    onUsageMessageTurnCost: subscribe('turn-cost'),
+    onUsageMessageModelMismatch: subscribe('message-model-mismatch'),
+    onSelectionContextMenuAddToChat: subscribe('selection-context'),
+    setClassicalReplyStyle: async () => ({ ok: true }),
+    setApplicationMenuLocale: async () => {},
+    setUpdateRelaunchTheme: async () => {},
+    localDb: {
+      projectAliases: {
+        snapshot: async () => {
+          const { dataOwnerId, generation } = getDataOwnerGeneration();
+          return { aliases: [], platform: 'win32', ownerStamp: { dataOwnerId, ownerGeneration: generation } };
+        },
+        onChanged: subscribe('project-aliases'),
+      },
+      sessionsPush: { onCreated: subscribe('session-created'), onPatched: subscribe('session-patched') },
+      recentWorkdirs: undefined,
+      taskTags: undefined,
+      rightSidebarTabs: undefined,
+      subagentRuns: { list: async () => ({ supported: true, runs: [] }), onChanged: subscribe('subagents') },
+      bots: {
+        get: async (id: string) => profiles.find(bot => bot.id === id) ?? null,
+        list: async () => profiles,
+        readState: undefined,
+        dmThread: { list: empty },
+        getModelChainSettings: nothing,
+      },
+      sessions: {
+        list: async () => sessions,
+        errorTailPending: empty,
+        get: async (id: string) => {
+          const session = sessions.find(row => row.id === id);
+          if (!session) throw new Error('Unexpected synthetic session');
+          return session;
+        },
+        update: forbid('sessions.update'),
+      },
+      messages: {
+        historyView: async (id: string) => {
+          const messages = histories.get(id);
+          if (!messages) throw new Error('Unexpected synthetic history');
+          return { version: 1, items: [{ type: 'messages', key: id, messages }], nextCursor: null, hasMore: false };
+        },
+        list: async (id: string) => histories.get(id) ?? [],
+        onCreated: subscribe('message-created'),
+        onDeleted: subscribe('message-deleted'),
+        onErrorPersisted: subscribe('message-error'),
+      },
+    },
+    maker: {
+      onAuxiliaryModelHealthChanged: subscribe('auxiliary-model-health'),
+      auxiliaryModelRouteHealthGet: empty,
+      agent: undefined,
+      input: undefined,
+      usage: undefined,
+      listPluginEngines: empty,
+      onPluginEnginesChanged: subscribe('plugin-engines'),
+      onProvidersChanged: subscribe('providers'),
+      listProviders: async () => ({ providers: [] }),
+      onSessionBackgroundActivityChanged: subscribe('background-activity'),
+      getSessionBackgroundActivity: async () => ({ active: false }),
+      listSessionBackgroundTasks: async () => ({ tasks: [] }),
+      schedule: undefined,
+      getCompanionCloudState: undefined,
+      onEvent: subscribe('maker-event'),
+      onStatusChanged: subscribe('maker-status'),
+      onInputProjection: subscribe('input-projection'),
+      onInteractionRequest: subscribe('interaction-request'),
+      onInteractionDismissed: subscribe('interaction-dismissed'),
+      onTurnChangeSetUpdated: subscribe('turn-changes'),
+      onDesktopCommandTriggered: subscribe('desktop-command'),
+      onSessionCredentialSwitchApplied: subscribe('credential-applied'),
+      onSessionCredentialSwitchFailed: subscribe('credential-failed'),
+      onPiPackagesChanged: subscribe('pi-packages'),
+      listTurnChangeSets: empty,
+      listDesktopCommands: async () => ({ success: true, commands: [] }),
+      listAgentCommands: async () => ({ success: true, commands: [] }),
+      listSideChats: empty,
+      getPendingInteractions: empty,
+      onGoalStatusChanged: subscribe('goal-status'),
+      listAvailableAgents: async () => ['codex'],
+      onAgentsChanged: subscribe('agents'),
+      syncModelVisibility: undefined,
+      silentEncryptedRetryGet: async () => ({ enabled: false }),
+      setGoal: forbid('maker.setGoal'),
+      clearGoal: forbid('maker.clearGoal'),
+      pauseGoal: forbid('maker.pauseGoal'),
+      resumeGoal: forbid('maker.resumeGoal'),
+      getGoalStatus: nothing,
+      listAgentSkills: async () => ({ success: true, skills: [] }),
+      getSessionAgentSwitchIntent: nothing,
+      send: forbid('maker.send'),
+      enqueueInput: forbid('maker.enqueueInput'),
+    },
+    agentIsland: { onSessionActivity: subscribe('activity') },
+    ghosts: {
+      listSync: () => ({ ghosts: [] }),
+      onCardUpdated: subscribe('ghost-card'),
+      onSetupNavigate: subscribe('ghost-setup'),
+      noteSessionFocused: undefined,
+      listCardsBySession: async () => ({ cards: [] }),
+      uiPrompts: empty,
+      onChanged: subscribe('ghosts-changed'),
+      onUserMessageBlocked: subscribe('user-blocked'),
+      onUserMessageRewritten: subscribe('user-rewritten'),
+      onAssistantMessageRewritten: subscribe('assistant-rewritten'),
+      onAssistantMessagePending: subscribe('assistant-pending'),
+      onHookFused: subscribe('hook-fused'),
+      onNotify: subscribe('ghost-notify'),
+      onPreviewOpen: subscribe('ghost-preview'),
+      onTaskViewOpen: subscribe('ghost-task-view'),
+    },
+    deviceLink: {
+      onDeviceDirectoryInvalidated: subscribe('device-directory'),
+      getState: async () => ({ linkStatus: 'stopped' }),
+      listDevices: async () => ({ devices: [] }),
+      onControlTargetChanged: subscribe('control-target'),
+      onRemotePush: subscribe('remote-push'),
+      onControlledState: subscribe('controlled-state'),
+      onStatusChanged: subscribe('link-status'),
+      onPresenceChanged: subscribe('link-presence'),
+    },
+    sessionReferences: { list: empty },
+  });
+}

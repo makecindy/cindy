@@ -107,6 +107,8 @@ import {
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
 import { createResponsesCallIdLimitObserver, isResponsesReplayPath, responsesCallIdLengthRule, shortenCodexCallIds, shortenOpenAiReplayCallIds } from './codex-call-id-length.js';
 import { randomUUID } from 'node:crypto';
+import { observeCodexForwardAttempt } from '../performance-trace/proxy-attempt.js';
+import { collectProxyAttempt } from './proxy-collection.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -229,6 +231,7 @@ interface CodexImageGenerationLogParams {
 }
 
 export interface CodexProxyHostPorts {
+  observeProviderBoundary?: typeof import('../performance-trace/upstream-request.js').observeProviderBoundary;
   diagnoseLocalResponsesLifecycle?: boolean;
   bearerKeyFromHeaders: typeof import('../model-access/gatewayKeyRejection.js').bearerKeyFromHeaders;
   reportCindyGatewayKeyRejected: typeof import('../model-access/gatewayKeyRejection.js').reportCindyGatewayKeyRejected;
@@ -1887,6 +1890,7 @@ function createChatBridgeDecision(
           } };
         }
         const nativeFetch = createPiProviderFetch({ row: nativeRow, providerId,
+          observeProviderBoundary: ports.observeProviderBoundary,
           // Keep the catalog adapter while honoring the host assigned to this account.
           upstream,
           copilotOAuth,
@@ -4375,6 +4379,17 @@ function recordCodexThreadUpstreamForDiagnostics(
             selectedThreadIdFromHeaders(ctx.headers),
             decision?.upstreamOverride ?? defaultUpstream(),
           );
+          const sessionId = sessionIdFromHeaders(ctx.headers);
+          const threadId = selectedThreadIdFromHeaders(ctx.headers);
+          const original = decision?.forwardLifecycle;
+          const collectionAttemptChain: { previous?: string } = {};
+          if (!sessionId || ctx.method !== 'POST' || !/^\/(?:v1\/)?responses\/?$/.test(ctx.url.split('?',1)[0] ?? '')) return decision;
+          return { ...decision, forwardLifecycle: {
+            onStart: () => original?.onStart?.(),
+            onComplete: status => original?.onComplete?.(status),
+            onFailure: (failure, status) => original?.onFailure?.(failure, status),
+            onAttempt: (bytes, stream) => collectProxyAttempt(sessionId, bytes, () => observeCodexForwardAttempt(sessionId, threadId, bytes, stream), collectionAttemptChain),
+          } };
         }
       } catch {
         // 诊断旁路:记录失败就不记,转发照常。

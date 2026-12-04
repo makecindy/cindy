@@ -25075,6 +25075,8 @@
     }
   },
   "performanceTrace": {
+    "taskChainStart": "Rekam rangkaian tugas",
+    "taskChainDescription": "Rekam tugas hingga 30 menit tanpa profil CPU atau Chromium. Hentikan rekaman setelah alur kerja selesai.",
     "title": "Pelacakan performa",
     "start": "Mulai merekam",
     "stop": "Hentikan rekaman",

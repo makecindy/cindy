@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "engine-observer-request-cost",
+  "names": [
+    "observer.request-cost"
+  ],
+  "capability": "D15",
+  "module": "engine.request",
+  "description": "observer.request-cost: production boundary metadata only; no prompt, tool content, paths, credentials or image data.",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "attributes": {},
+  "measurements": {
+    "observerDuration": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "Not exposed or bounded traversal unavailable; status/missingReason required with null."
+    }
+  },
+  "producers": [
+    {
+      "file": "packages/maker-core/src/request-observation.ts",
+      "symbol": "observeSerializedRequest",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "packages/maker-core/src/observability.test.ts"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  }
+}

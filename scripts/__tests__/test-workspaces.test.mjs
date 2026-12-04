@@ -7,6 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { createRequire } from "node:module";
+import { discoverPerformanceNodeTests, performanceTestDirectories } from '../performance-tests.mjs';
 import { fileURLToPath } from "node:url";
 import manifest, {
   desktopUnitWorkerCount,
@@ -85,6 +86,22 @@ import {
 
 import { detectHostChanges, needsHostTests } from "../ci-host-tests.mjs";
 import { classifyCiChanges, detectCiChanges } from "../ci-changes.mjs";
+
+// SDK-AUDIT-01, runner tier: native Node suites previously reached Vitest and
+// failed collection. Discover nested new tests without taking Vitest siblings.
+test('performance runner discovers Node tool suites while preserving Vitest suites', (t) => {
+  const fixture=fs.mkdtempSync(path.join(os.tmpdir(),'cindy-perf-test-discovery-'));
+  t.after(()=>fs.rmSync(fixture,{recursive:true,force:true}));
+  for(const directory of performanceTestDirectories)fs.mkdirSync(path.join(fixture,directory,'nested'),{recursive:true});
+  const desktop=performanceTestDirectories[0],core=performanceTestDirectories[1];
+  for(const [file,content] of [
+    [`${desktop}/node.test.mjs`,"import test from 'node:test';"],
+    [`${desktop}/nested/new.test.mjs`,'import { test } from "node:test";'],
+    [`${desktop}/vitest.test.mjs`,"import {it} from 'vitest';"],
+    [`${core}/core.test.mjs`,"import test from 'node:test';"],
+  ])fs.writeFileSync(path.join(fixture,file),content);
+  assert.deepEqual(discoverPerformanceNodeTests(fixture),[`${desktop}/nested/new.test.mjs`,`${desktop}/node.test.mjs`,`${core}/core.test.mjs`]);
+});
 
 // Runner tier: the experimental Host must not allocate three OS jobs for a
 // mobile/docs-only change, or silently skip shared inputs/deletions/unknown

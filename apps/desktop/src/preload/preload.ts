@@ -1,9 +1,12 @@
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
+import { createCollectionPreloadBridge } from './collectionBridge';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
-import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
+import { createSendRoundtripProbe } from './performanceTraceSend';
+import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, PERFORMANCE_TRACE_DELIVERY_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
+import { PERFORMANCE_REPLY_RECEIPT_CHANNEL, type PerformanceReplyReceipt } from '../shared/performanceReplyReceipt';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
@@ -55,6 +58,7 @@ import {
   STARTUP_GATE_STALL_CHANNEL,
   type StartupGateStallSnapshot,
 } from '../shared/startupGateStall';
+import { STARTUP_READINESS_CHANNEL, type StartupReadinessStage } from '../shared/startupReadiness';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { createRemoteReadBridge } from './remoteReadBridge';
 import { createChatFolderUpload } from './chatFolderUpload';
@@ -932,6 +936,33 @@ const fanOutHookControlWorkspaceProviderSource = createIpcFanOut(
 // ─── Maker Core 一阶段重构（新链路）── 与 cc-agent:* / codex:* 双轨并行 ─────
 const fanOutHostConnection = createIpcFanOut('host-client:connection');
 const fanOutMakerEvent = createIpcFanOut('maker:event');
+const sendRoundtripProbe = createSendRoundtripProbe(events => ipcRenderer.send(PERFORMANCE_TRACE_EVENTS_CHANNEL, events));
+let replyReceiptRecording = false;
+let replyReceiptRecordingId: string | null = null;
+const collectionBridge=createCollectionPreloadBridge(ipcRenderer);
+let collectionDbSequence = 0;
+const collectionDbListeners = new Set<(sessionId: string, operationId: string, durationMs: number) => void>();
+async function invokeCollectedMessages(channel: string, sessionId: string, opts: unknown, envelope = false, detailRef?: unknown): Promise<unknown> {
+  const withReference = channel === 'local-db:messages:work-details' || channel === 'local-db:messages:around' || channel === 'local-db:messages:around-client-id';
+  if (!collectionBridge.enabled('D05','desktop.database')) { const result = withReference ? await ipcRenderer.invoke(channel,sessionId,detailRef,opts) : await ipcRenderer.invoke(channel, sessionId, opts); return envelope ? {result,operationId:null} : result; }
+  const operationId = `db:${Math.trunc(performance.timeOrigin)}:${++collectionDbSequence}`;
+  const start = performance.now();
+  const result = withReference
+    ? await ipcRenderer.invoke(channel,sessionId,detailRef,opts,operationId)
+    : await ipcRenderer.invoke(channel, sessionId, opts, operationId);
+  for (const listener of collectionDbListeners) { try { listener(sessionId, operationId, performance.now()-start); } catch {} }
+  return envelope ? {result,operationId} : result;
+}
+ipcRenderer.on(PERFORMANCE_TRACE_STATE_CHANNEL, (_event, state: PerformanceTraceState) => {
+  sendRoundtripProbe.state(state);
+  replyReceiptRecording = state.phase === 'recording';
+  replyReceiptRecordingId = replyReceiptRecording ? state.reportId : null;
+});
+// Acknowledge receipt in isolated preload; no event contents or Renderer timestamps cross back.
+ipcRenderer.on(PERFORMANCE_TRACE_DELIVERY_CHANNEL, (_event, token: unknown) => {
+  if (typeof token === 'string' && /^[a-f0-9-]{36}$/.test(token))
+    ipcRenderer.send(PERFORMANCE_TRACE_DELIVERY_CHANNEL, token);
+});
 const fanOutMakerAgentsChanged = createIpcFanOut('maker:agents:changed');
 const fanOutMakerTurnChangeSetUpdated = createIpcFanOut('maker:turn-change-set:updated');
 const fanOutMakerStatusChanged = createIpcFanOut('maker:status-changed');
@@ -1521,6 +1552,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** 开屏卡住时上报一次启动门快照;main 校验字段后写进可上传的诊断日志。 */
   reportStartupGateStall: (snapshot: StartupGateStallSnapshot): void =>
     ipcRenderer.send(STARTUP_GATE_STALL_CHANNEL, snapshot),
+  reportStartupReadiness: (stage: StartupReadinessStage): void =>
+    ipcRenderer.send(STARTUP_READINESS_CHANNEL, stage),
 
   cindyFiles: {
     open: (filePath: string): Promise<CindyFileOpenResult> => ipcRenderer.invoke('cindy-files:open', filePath),
@@ -2635,8 +2668,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     open: (): Promise<void> => ipcRenderer.invoke(RESOURCE_USAGE_WINDOW_OPEN_CHANNEL),
   },
   performanceTrace: {
+    onDbDelivery: (listener) => { collectionDbListeners.add(listener); return () => { collectionDbListeners.delete(listener); }; },
+    ...collectionBridge.api,
     command: (command, note) => ipcRenderer.invoke(PERFORMANCE_TRACE_CHANNEL, command, note),
     events: (events) => ipcRenderer.send(PERFORMANCE_TRACE_EVENTS_CHANNEL, events),
+    replyReceipt: (receipt: PerformanceReplyReceipt): boolean => {
+      if (!replyReceiptRecording) return false;
+      ipcRenderer.send(PERFORMANCE_REPLY_RECEIPT_CHANNEL, receipt);
+      return true;
+    },
+    replyReceiptActive: (): boolean => replyReceiptRecording,
+    replyReceiptRecordingId: (): string | null => replyReceiptRecordingId,
     onState: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, state: PerformanceTraceState) => listener(state);
       ipcRenderer.on(PERFORMANCE_TRACE_STATE_CHANNEL, handler);
@@ -7207,10 +7249,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:reset'),
     },
     messages: {
+      aroundObserved: (sessionId:string,messageId:string,opts?:{radius?:number}):Promise<{result:unknown;operationId:string|null}> => invokeCollectedMessages('local-db:messages:around',sessionId,opts,true,messageId) as Promise<{result:unknown;operationId:string|null}>,
+      aroundClientIdObserved: (sessionId:string,clientId:string,opts?:{radius?:number}):Promise<{result:unknown;operationId:string|null}> => invokeCollectedMessages('local-db:messages:around-client-id',sessionId,opts,true,clientId) as Promise<{result:unknown;operationId:string|null}>,
+      listObserved: (sessionId:string,opts?:{limit?:number;before?:string;beforeTs?:number}):Promise<{result:unknown;operationId:string|null}> => invokeCollectedMessages('local-db:messages:list',sessionId,opts,true) as Promise<{result:unknown;operationId:string|null}>,
+      workDetailsObserved: (sessionId:string,ref:unknown,opts?:{after?:string|null}):Promise<{result:unknown;operationId:string|null}> => invokeCollectedMessages('local-db:messages:work-details',sessionId,opts,true,ref) as Promise<{result:unknown;operationId:string|null}>,
+      historyViewObserved: (sessionId: string, opts?: {before?:string|null;lazyDetails?:boolean}): Promise<{result:unknown;operationId:string|null}> => invokeCollectedMessages('local-db:messages:view', sessionId, opts, true) as Promise<{result:unknown;operationId:string|null}>,
       historyView: (
         sessionId: string,
         opts?: { before?: string | null; lazyDetails?: boolean },
-      ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:view', sessionId, opts),
+      ): Promise<unknown> => invokeCollectedMessages('local-db:messages:view', sessionId, opts),
       workDetails: (
         sessionId: string,
         ref: unknown,
@@ -7220,7 +7267,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       list: (
         sessionId: string,
         opts?: { limit?: number; before?: string; beforeTs?: number },
-      ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:list', sessionId, opts),
+      ): Promise<unknown> => invokeCollectedMessages('local-db:messages:list', sessionId, opts),
       estimatedSessionValue: (sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:estimatedSessionValue', sessionId, ...(options ? [options] : [])),
       around: (
@@ -7228,13 +7275,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
         messageId: string,
         opts?: { radius?: number },
       ): Promise<unknown> =>
-        ipcRenderer.invoke('local-db:messages:around', sessionId, messageId, opts),
+        invokeCollectedMessages('local-db:messages:around', sessionId, opts, false, messageId),
       aroundClientId: (
         sessionId: string,
         clientId: string,
         opts?: { radius?: number },
       ): Promise<unknown> =>
-        ipcRenderer.invoke('local-db:messages:around-client-id', sessionId, clientId, opts),
+        invokeCollectedMessages('local-db:messages:around-client-id', sessionId, opts, false, clientId),
       create: (sessionId: string, body: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:create', sessionId, body),
       updateContent: (sessionId: string, clientId: string, content: unknown): Promise<unknown> =>
@@ -8457,7 +8504,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ackInterruptedTurnOnDispatch?: boolean;
       },
     ): Promise<{ accepted: true } | { accepted: false; reason?: string }> =>
-      ipcRenderer.invoke('maker:send', sessionId, message, createOpts, sendOpts),
+      sendRoundtripProbe.invoke(() => ipcRenderer.invoke('maker:send', sessionId, message, createOpts, sendOpts)),
 
     steer: (
       sessionId: string,
@@ -9134,7 +9181,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         item: import('../shared/agentInputQueue').AgentInputQueuedMessage,
         opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
-        ipcRenderer.invoke('maker:input:enqueue', sessionId, item, opts),
+        sendRoundtripProbe.invoke(() => ipcRenderer.invoke('maker:input:enqueue', sessionId, item, opts), 'maker:input:enqueue.roundtrip'),
       compact: (
         sessionId: string,
         createOpts: import('../shared/agentInputQueue').AgentInputCreateOpts,

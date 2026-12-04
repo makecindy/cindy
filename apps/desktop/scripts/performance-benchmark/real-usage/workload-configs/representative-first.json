@@ -1,0 +1,20 @@
+{
+  "profile": "representative-first",
+  "clientProfile": "split",
+  "suite": {
+    "package-build": "ABSOLUTE_CANDIDATE_BUILD_MANIFEST",
+    "package-driver": "ABSOLUTE_MATCHING_DRIVER_MANIFEST",
+    "account-profile": "ABSOLUTE_DEDICATED_ACCOUNT_LAUNCH_RECEIPT",
+    "test-profile": "ABSOLUTE_ANONYMOUS_PROFILE_RECEIPT"
+  },
+  "dataset": {
+    "id": "owned-synthetic-v1",
+    "ownedSyntheticOnly": true,
+    "productRoute": {
+      "harness": "pi",
+      "providerId": "EXPLICIT_PROVIDER_ID",
+      "model": "EXPLICIT_MODEL_ID",
+      "route": "direct"
+    }
+  }
+}

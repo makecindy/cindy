@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
+import type { startDiagnosticSpan } from '../../performance-trace/otel';
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
@@ -70,6 +71,7 @@ function hasVolatileItem<T extends HistoryMessageSource>(
       || (item.children ? hasVolatileItem(item.children, isVolatile, liveIds) : false));
 }
 export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
+  startDiagnosticSpan?: typeof startDiagnosticSpan;
   list(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
   /** Lightweight rows sufficient for grouping, never used as message bodies. */
   outline?(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
@@ -179,6 +181,10 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
     async page(
       sessionId: string, before?: string, lazyDetails = false, options: HistoryPageOptions = {}, knownRevision?: string,
     ): Promise<HistoryViewPage<T>> {
+      const diagnostic = deps.startDiagnosticSpan?.('db.history.page');
+      let readWaitMs = 0, projectionMs = 0, hydrationMs = 0, validationMs = 0;
+      let readCalls = 0, pageItems = 0, scannedRows = 0, scannedBytes = 0;
+      const execute = async (): Promise<HistoryViewPage<T>> => {
       const outlined = lazyDetails && !!deps.outline && !!deps.hydrate;
       const batchSize = outlined ? 1000 : 100;
       const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
@@ -191,8 +197,6 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
-      let scannedRows = 0;
-      let scannedBytes = 0;
       const project = (live: T[]) => {
         const boundary = exhausted ? 0 : raw.findIndex(isHistoryPageBoundary);
         if (boundary < 0) return [];
@@ -212,6 +216,12 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           !before && deps.running(sessionId), lazyDetails,
         );
         return context ? projected.filter((item) => firstId(item) !== context.id) : projected;
+      };
+      const projectMeasured = (live: T[]) => {
+        if (!diagnostic) return project(live);
+        const started = performance.now();
+        try { return project(live); }
+        finally { projectionMs += performance.now() - started; }
       };
       const unavailable = () => throwIpcError('UNSUPPORTED_CAPABILITY', 'History view scan budget exceeded');
       const liveRows = (stored: readonly T[]) => {
@@ -236,7 +246,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         raw = chunks.slice().reverse().flat();
         live = liveRows(raw);
         options.onLiveRows?.(live.map((row) => row.id));
-        items = project(live);
+        items = projectMeasured(live);
         stale = false;
       };
       for (let scan = 0; ; scan++) {
@@ -244,7 +254,10 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         // visible items must never cost an unbounded row scan. A group that is
         // still open (no boundary) needs the raw window path instead.
         if (scannedRows >= rowBudget) { cut = true; break; }
+        const readStarted = diagnostic ? performance.now() : 0;
         const rows = await read(sessionId, { limit: batchSize, ...(cursor ? { before: cursor } : {}) }, scan > 0);
+        if (diagnostic) readWaitMs += performance.now() - readStarted;
+        readCalls++;
         for (const row of rows) {
           scannedRows++;
           scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
@@ -312,7 +325,10 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
           return rows;
         });
-        const hydrated = new Map((await deps.hydrate!(sessionId, [...new Set(ids)])).map((row) => [row.id, row]));
+        const hydrateStarted = diagnostic ? performance.now() : 0;
+        const hydratedRows = await deps.hydrate!(sessionId, [...new Set(ids)]);
+        if (diagnostic) hydrationMs += performance.now() - hydrateStarted;
+        const hydrated = new Map(hydratedRows.map((row) => [row.id, row]));
         items.splice(items.length - candidate.length, candidate.length,
           ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
       }
@@ -331,7 +347,12 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
               const from = Math.max(start, end + 1 - Math.min(take, MAX_WORK_LINE_SOURCE_ROWS));
               const tail = rows.slice(from, end + 1);
               const missing = outlined ? tail.filter((row) => !row.id.startsWith('history-live:') && !full.has(row.id)) : [];
-              if (missing.length) for (const row of await deps.hydrate!(sessionId, missing.map((row) => row.id))) full.set(row.id, row);
+              if (missing.length) {
+                const hydrateStarted = diagnostic ? performance.now() : 0;
+                const hydratedRows = await deps.hydrate!(sessionId, missing.map((row) => row.id));
+                if (diagnostic) hydrationMs += performance.now() - hydrateStarted;
+                for (const row of hydratedRows) full.set(row.id, row);
+              }
               lines = projectHistoryWorkLines(tail.map((row) => full.get(row.id) ?? row), true);
               if (lines.length >= HISTORY_WORK_LINE_LIMIT || from === start || take >= MAX_WORK_LINE_SOURCE_ROWS) break;
             }
@@ -361,8 +382,10 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const uniqueAnchors = [...new Set(anchors)];
       // Validation needs membership, not the endpoint bodies. Reuse the same
       // bounded clear/rewind-aware batch validator as detail reads.
+      const validationStarted = diagnostic ? performance.now() : 0;
       if (uniqueAnchors.length && deps.validate) await deps.validate(sessionId, uniqueAnchors);
       else await Promise.all(uniqueAnchors.map((id) => deps.anchor(sessionId, id, outlined)));
+      if (diagnostic) validationMs += performance.now() - validationStarted;
       if (fingerprints) {
         options.onShape!({
           keys: selected.map((item) => item.key),
@@ -371,8 +394,29 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           ...(outlined ? { revisionSuffix: `:${outlineRevision}` } : {}),
         });
       }
+      pageItems = selected.length;
       return { version: 1, items: selected, hasMore,
         nextCursor: hasMore && selected.length ? firstId(selected[0]) : null };
+      };
+      if (!diagnostic) return execute();
+      return diagnostic.run(async () => {
+        try {
+          const page = await execute();
+          diagnostic.end(true, {
+            'db.history.read_wait_ms': readWaitMs, 'db.history.projection_ms': projectionMs,
+            'db.history.hydration_ms': hydrationMs, 'db.history.validation_ms': validationMs,
+            'db.history.read_calls': readCalls, 'db.history.scanned_rows': scannedRows,
+            'db.history.scanned_bytes': scannedBytes, 'db.history.page_items': pageItems,
+          });
+          return page;
+        } catch (error) {
+          diagnostic.end(false, {
+            'db.history.read_calls': readCalls, 'db.history.scanned_rows': scannedRows,
+            'db.history.scanned_bytes': scannedBytes,
+          });
+          throw error;
+        }
+      });
     },
 
     async details(sessionId: string, ref: HistoryWorkReference, after?: string): Promise<HistoryDetailPage<T>> {

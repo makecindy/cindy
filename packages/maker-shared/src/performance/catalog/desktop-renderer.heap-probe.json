@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "capability": "D01",
+  "module": "desktop.renderer",
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "renderer": false,
+  "essential": false,
+  "attributeGroups": [
+    "identity",
+    "writer"
+  ],
+  "lifecycle": {
+    "introduced": "collection-v1"
+  },
+  "id": "desktop-renderer.heap-probe",
+  "names": [
+    "renderer.heap-probe"
+  ],
+  "description": "Opt-in target isolate JS used/allocated heap, backing storage and CppHeap via Runtime.getHeapUsage. Categories overlap and are not total process memory. CppHeap zero stays ambiguous; other counters independently preserve zero. No object graph, text or paths.",
+  "measurements": {
+    "embedderHeapUsedSize": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "probeWall": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "deadline": {
+      "type": "number",
+      "unit": "ms",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "usedSize": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "totalSize": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    },
+    "backingStorageSize": {
+      "type": "number",
+      "unit": "bytes",
+      "nullable": true,
+      "required": false,
+      "missing": "explicit-measurement-reason-at-this-boundary"
+    }
+  },
+  "attributes": {
+    "webContentsId": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "pid": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "processCreatedAt": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "targetGeneration": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "probeStartedAt": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "probeEndedAt": {
+      "type": "number",
+      "nullable": true,
+      "required": false,
+      "privacy": "count",
+      "missing": "not-exposed-at-this-boundary"
+    },
+    "probeId": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "public",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256
+    },
+    "boundary": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "cdp-isolate-cppgc-brief-not-all-blink-memory"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "maxLength": 256,
+      "values": [
+        "collected",
+        "zero-ambiguous",
+        "unsupported-field",
+        "invalid-value",
+        "debugger-busy",
+        "attach-failed",
+        "command-failed",
+        "deadline",
+        "target-changed",
+        "closed",
+        "late-completion",
+        "process-identity-unavailable"
+      ]
+    },
+    "lateCompletion": {
+      "type": "boolean",
+      "nullable": true,
+      "required": false,
+      "privacy": "enum",
+      "missing": "not-exposed-at-this-boundary",
+      "values": [
+        true,
+        false
+      ]
+    }
+  },
+  "producers": [
+    {
+      "file": "apps/desktop/src/main/performance-trace/collection-renderer-heap.ts",
+      "symbol": "startRendererHeapProbe",
+      "mode": "literal"
+    }
+  ],
+  "validation": [
+    "apps/desktop/src/main/performance-trace/__tests__/collectionSdk.test.ts"
+  ]
+}

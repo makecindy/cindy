@@ -3,6 +3,7 @@ import { BrowserWindow } from 'electron';
 import { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import * as broadcastTap from './device-link/broadcast-tap.js';
 import { createMessagePersistence } from './messagePersistBroadcaster.js';
+import { traceTaskMessageWrite } from './performance-trace/task-chain.js';
 import { assistantSamplingSettlements } from './assistantSamplingSettlement.js';
 import { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 export type { DeferredTurnErrorRow } from './messagePersistBroadcaster.js';
@@ -25,10 +26,10 @@ const persistence = createMessagePersistence({
   broadcastMessageDeleted: (...args) => broadcastMessageDeleted(...args),
   discardPersistedAssistantMessage: (...args) => discardPersistedAssistantMessage(...args),
   broadcastMessageAgentMetaUpdate: (...args) => broadcastMessageAgentMetaUpdate(...args),
-  createDbMessage: (...args) => createDbMessage(...args),
+  createDbMessage: (...args) => traceTaskMessageWrite('create', () => createDbMessage(...args)),
   findVisibleToolUseMessageByAliases: (...args) => findVisibleToolUseMessageByAliases(...args),
-  patchMessageAgentMetaWithResult: (...args) => patchMessageAgentMetaWithResult(...args),
-  updateDbMessageContent: (...args) => updateDbMessageContent(...args),
+  patchMessageAgentMetaWithResult: (...args) => traceTaskMessageWrite('metadata', () => patchMessageAgentMetaWithResult(...args)),
+  updateDbMessageContent: (...args) => traceTaskMessageWrite('update', () => updateDbMessageContent(...args)),
   materializeToolProcessMedia: (...args) => materializeToolProcessMedia(...args),
   onErrorPersisted(sessionId, persistId, ownerScope) {
     const ownerStamp = ownerScope ? ownerScope.ownerStamp : broadcastTap.getSafeDataOwnerPushStamp?.();

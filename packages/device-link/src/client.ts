@@ -8,6 +8,7 @@ import {
 import { InvokeScheduler } from './invokeScheduler.js';
 import { RemoteListingReadCoalescer, type ListingUnderlyingControls } from './listingReadCoalescer.js';
 import { RelayHeartbeatMeasurements, StallDiagnostics, diagnosticChannel, diagnosticOperation, diagnosticRef, shortDeviceRef } from './stallDiagnostics.js';
+import { TASK_TRACE_CONTEXT_CAPABILITY } from './taskTraceContext.js';
 import { SessionMessageReuse } from './sessionMessageReuse.js';
 import { HistoryViewDeltaCache, isHistoryViewDeltaMiss, type HistoryViewDeltaMiss } from './historyViewDelta.js';
 import {
@@ -889,6 +890,7 @@ interface PeerTransportState {
    */
   linkAcceptedInbound: boolean;
   supportsGithubRead?: boolean;
+  supportsTaskTraceContext?: boolean;
   /**
    * 本机是否已显式结束**出站**控制方向(closeLink direction='outbound')。
    * 迟到 transport-timeout 的拦截依据:只有本机不再主动控制对方时才吞帧;
@@ -1669,6 +1671,11 @@ export class DeviceLinkClient {
   isLinkReady(dst: string): boolean {
     const peer = this.peerTransport.get(dst);
     return !!peer && this.isPeerSendReady(peer) && peer.receiveReady;
+  }
+  /** Only a currently ready, same-account outbound handshake grants diagnostic extension support. */
+  supportsTaskTraceContext(dst: string): boolean {
+    return !isScopedPeer(dst) && this.isLinkReady(dst)
+      && this.peerTransport.get(dst)?.supportsTaskTraceContext === true;
   }
 
   /** Even unlinked reads queue behind a previously negotiated reliable link. */
@@ -6100,6 +6107,7 @@ export class DeviceLinkClient {
       clearTimeout(peer.outboundLinkConfirmationAck.timer);
     }
     peer.sendPhase = 'down';
+    peer.supportsTaskTraceContext = false;
     peer.receiveReady = false;
     peer.pendingLinkConfirmation = null;
     peer.outboundLinkConfirmationAck = null;
@@ -6237,6 +6245,8 @@ export class DeviceLinkClient {
     const peer = this.getPeerTransport(dst);
     this.clearSameAccountDirectGrace(dst);
     if (source === 'outbound-accept') peer.supportsGithubRead = capabilities?.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1) === true;
+    if (source === 'outbound-accept') peer.supportsTaskTraceContext = !isScopedPeer(dst)
+      && capabilities?.includes(TASK_TRACE_CONTEXT_CAPABILITY) === true;
     if (this.directNegotiator && this.opts.directRuntimeEnabled?.() !== false && capabilities?.includes(DIRECT_LINK_CAPABILITY)
       && (!isScopedPeer(dst) || (isProviderSharePeer(dst)
         && capabilities.includes(PROVIDER_SHARE_DIRECT_CAPABILITY)))) {
@@ -6284,6 +6294,7 @@ export class DeviceLinkClient {
       ? remoteBaseSeq!
       : 1;
     if (peer.remoteStreamId !== nextRemoteStreamId) {
+      if (source !== 'outbound-accept') peer.supportsTaskTraceContext = false;
       this.directNegotiator?.forget(dst);
       this.detachDirectPath(dst, 'link-closed');
       peer.receive.clear();
