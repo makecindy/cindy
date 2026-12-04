@@ -377,11 +377,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const nextResetAtMs = resetTimes.length > 0 ? Math.min(...resetTimes) : null;
     const best = children.filter((child) => (child.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
     const valued = children.filter((child) => child.value !== null).length;
-    // The outline marks the roomiest tube of a layer, as the flat view does.
-    if (best && valued > 1) {
-      best.node = { ...best.node, cell: { ...best.node.cell, emphasized: true } };
-      keep(best);
-    }
     const count = children.length;
     const countText = t(countKey, { count, n: count });
     const hasExpiring = earliestExpiringAtMs !== null && expiringPercent !== null;
@@ -606,14 +601,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
 
   const scope = (id: MenubarRoutingScopeId, label: string, built: Built[]): MenubarRoutingScope => {
     const top = built.filter((item) => (item.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
-    // One outline per layer: the roomiest tube, when there is something to compare it with.
-    for (const item of built) {
-      const emphasized = item === top && built.filter((other) => other.value !== null).length > 1;
-      if (item.node.cell.emphasized !== emphasized) {
-        item.node = { ...item.node, cell: { ...item.node.cell, emphasized } };
-        keep(item);
-      }
-    }
     const uniqueExpiring = earliestExpiringPerAccount(built.flatMap((item) => item.expiring))
       .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
     const expiringPercent = expiringLeft(uniqueExpiring);

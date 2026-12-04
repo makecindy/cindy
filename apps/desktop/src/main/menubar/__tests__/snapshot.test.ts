@@ -924,8 +924,10 @@ describe('buildMenubarView routing tree', () => {
     expect([colliding.nodes['a:alpha'].cell.name, colliding.nodes['a:beta'].cell.name]).toEqual(['alpha', 'beta']);
     // One layer down each account has its own tube, and opens the same detail as its flat tube.
     const accounts = merged.childIds.map((id) => routing.nodes[id]);
+    // No tube of the tree is singled out as the one to use, not even the roomiest of a layer
+    // (owner decision, 2026-12-05); the flat list below keeps its mark for the Windows card and the widgets.
     expect(accounts.map((node) => [node.cell.value, node.cell.level, node.cell.emphasized, node.detailId])).toEqual([
-      ['0', 'error', false, 'anthropic'], ['92', 'normal', true, 'anthropic:account:sub2'],
+      ['0', 'error', false, 'anthropic'], ['92', 'normal', false, 'anthropic:account:sub2'],
     ]);
     for (const node of accounts) expect(view.details[node.detailId!]).toBeDefined();
     // Older helpers, the Windows card and the widgets keep reading the flat list.

@@ -40,7 +40,6 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let level: String
   let fill: Double?
   let reserve: Bool
-  let emphasized: Bool
   /// A running task is drawing on this source; its liquid ripples. Optional for older main.
   let active: Bool?
   let when: String
@@ -1972,7 +1971,6 @@ struct TubeView: View {
   let fill: Double?
   let level: String
   let reserve: Bool
-  let emphasized: Bool
   /// A running task is drawing on this source: the liquid surface ripples gently.
   var active = false
   /// The pointer just came onto the tube: the liquid gives a small nudge, then settles.
@@ -2072,10 +2070,10 @@ struct TubeView: View {
         if !PanelGlass.on { GlassSheen(radius: Self.outerRadius) }
         // Kept on glass too: over a plain bright or dark backdrop the system rim alone can fade
         // into the sheet, and an empty tube must still read as a tube.
+        // Every tube has the same wall: none is singled out as the one to use (owner decision,
+        // 2026-12-05), the numbers above them already say which has the most left.
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          // The recommended tube: a quiet 1pt tertiary-gray outline so it distinguishes the
-          // roomiest source without reading as a harsh rim or selection.
-          .strokeBorder(emphasized ? Palette.ink3 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
+          .strokeBorder(Palette.ink4, lineWidth: 0.5)
       }
     }
     // A real vessel: system glass holds the liquid, and its rim and highlights replace the drawn well.
@@ -2911,15 +2909,13 @@ struct Cells: View {
   let cells: [MBCell]
 
   var body: some View {
-    let showEmphasis = cells.count > 1
     HStack(alignment: .top, spacing: cells.count > 6 ? 4 : 8) {
       ForEach(Array(cells.enumerated()), id: \.element.id) { index, cell in
         CellView(
           cell: cell,
           index: index,
           fillToken: store.fillToken,
-          tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
-          allowEmphasis: showEmphasis
+          tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104)
         ) {
           store.openDetail(cell.id)
         }
@@ -2992,8 +2988,6 @@ struct CellView: View {
   let index: Int
   let fillToken: Int
   var tubeHeight: CGFloat = 96
-  /// False when a lone flat tube stands alone so it does not outline itself as "most left".
-  var allowEmphasis = true
   /// Optional override for the caption below the tube (e.g. "Antigravity · sub1" in the expiring view).
   var displayName: String? = nil
   /// Optional tooltip override when there is no routing context.
@@ -3024,7 +3018,6 @@ struct CellView: View {
             fill: cell.kind == "payg" ? nil : (home?.fill ?? cell.fill),
             level: home?.level ?? cell.level,
             reserve: cell.reserve,
-            emphasized: home?.emphasized ?? cell.emphasized,
             active: cell.active == true,
             hovered: hovering,
             index: index,
@@ -3043,7 +3036,6 @@ struct CellView: View {
             fill: cell.kind == "payg" ? nil : cell.fill,
             level: cell.level,
             reserve: cell.reserve,
-            emphasized: allowEmphasis && cell.emphasized,
             active: cell.active == true,
             hovered: hovering,
             index: index,
@@ -3401,7 +3393,6 @@ struct RouteOrigin: Equatable {
   let dx: CGFloat
   let fill: Double?
   let level: String
-  let emphasized: Bool
   /// The number it read, which each tube pouring out of it counts on from.
   let value: Double?
 }
@@ -3659,7 +3650,6 @@ struct ExpiringLayerView: View {
               index: index,
               fillToken: store.fillToken,
               tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
-              allowEmphasis: false,
               displayName: caption,
               tooltipOverride: tooltip
             ) {
@@ -4101,7 +4091,7 @@ struct RouteLayerView: View {
                 origin: originX.map {
                   RouteOrigin(
                     dx: $0 - centers[index], fill: parent?.cell.fill, level: parent?.cell.level ?? node.cell.level,
-                    emphasized: parent?.cell.emphasized ?? false, value: parent?.cell.value.flatMap(Double.init))
+                    value: parent?.cell.value.flatMap(Double.init))
                 },
                 anchor: index == anchor,
                 collapsing: collapsing)
@@ -5762,6 +5752,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else { return }
         FileHandle.standardError.write(Data("menubar: preview window \(window.windowNumber)\n".utf8))
         if let stage { PreviewStage.show(stage, behind: window) }
+        // Glass is drawn dimmer and flatter while its window is not key. A click on the status
+        // item makes the panel key; opened from a shell it often is not, so a staged or held
+        // preview takes key itself and shows what users see.
+        if stage != nil || hold != nil {
+          NSApp.activate(ignoringOtherApps: true)
+          window.makeKeyAndOrderFront(nil)
+        }
         let shoot = {
           if let recordDir {
             Self.record(window, into: recordDir, frames: recordFrames, gap: recordGap, lead: recordLead)
@@ -5770,6 +5767,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           guard let snapshotPath else { return }
           DispatchQueue.main.asyncAfter(deadline: .now() + snapshotDelay) {
             if stage != nil {
+              if !window.isKeyWindow {
+                FileHandle.standardError.write(Data("menubar: the panel is not key, so its glass is dimmer in this capture than in use\n".utf8))
+              }
               PreviewStage.capture(window, to: snapshotPath)
             } else {
               Self.writeSnapshot(of: window, to: snapshotPath)

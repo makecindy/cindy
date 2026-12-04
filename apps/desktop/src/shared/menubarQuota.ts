@@ -82,7 +82,10 @@ export interface MenubarSourceCell {
   fill: number | null;
   /** Diagonal hatch: the window is used up but extra credits keep the account working. */
   reserve: boolean;
-  /** Outline the tube: the source with the most room left. */
+  /**
+   * The source with the most room left. The Windows card outlines its tube; the Mac panel singles
+   * none out (owner decision, 2026-12-05), so cells of the routing tree always carry `false`.
+   */
   emphasized: boolean;
   /** A running task on this computer is drawing on this source; its liquid ripples. */
   active: boolean;
