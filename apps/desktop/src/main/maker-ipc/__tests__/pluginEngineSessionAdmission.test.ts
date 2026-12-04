@@ -290,5 +290,52 @@ describe('switching an existing task onto a plugin engine', () => {
       { providerId: 'acp-plugin:_ns__local__dsh-acp:dsh@xai', model: 'grok-4.6' },
       [standaloneEngine],
     )).toThrow('does not support host model routing');
+
+    // Underlying host provider or target model disable overrides block new opens, switches, and dispatches.
+    const routedHarness: PluginHarness = {
+      ...harness({ state: 'available' }),
+      key: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    expect(() => admitWith(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [routedHarness],
+      () => [],
+      undefined,
+      undefined,
+      { disabledProviders: { xai: true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    expect(() => admitWith(
+      body({ providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'grok-4.6' }),
+      [routedHarness],
+      () => [],
+      undefined,
+      undefined,
+      { disabledModels: { 'xai:xai/grok-4.6': true } },
+    )).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@my-relay', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { 'my-relay': true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    expect(() => admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@custom:xai', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { 'custom:xai': true } },
+    )).toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+    // Disabling built-in `xai` must not block the distinct legacy `custom:xai` provider.
+    expect(admitPluginEngineSwitchTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@custom:xai', model: 'grok-4' },
+      [routedEngine],
+      { disabledProviders: { xai: true } },
+    ).model).toBe('grok-4');
+    expect(() => admitDispatchedPluginEngineTarget(
+      { providerId: 'acp-plugin:_root__grok-acp:grok@xai', model: 'xai/grok-4.6' },
+      [routedEngine],
+      { disabledModels: { 'xai:grok-4.6': true } },
+    )).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
   });
 });

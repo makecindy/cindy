@@ -9515,7 +9515,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (target.fastMode) throw new Error('Plugin engines do not support Fast');
       const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
       const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
-      const admitted = admitDispatchedPluginEngineTarget(target, engines);
+      const admitted = admitDispatchedPluginEngineTarget(
+        target,
+        engines,
+        agentDeviceId ? undefined : readModelDisableOverrides(),
+      );
       return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
     } catch (error) {
       throw Object.assign(error instanceof Error ? error : new Error('Plugin engine unavailable'), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
@@ -11783,6 +11787,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             getPluginHarnessRegistry().list(),
             pluginEngineModelsOf,
             pluginEngineSettingsOf,
+            undefined,
+            readModelDisableOverrides(),
           );
         } catch (error) {
           throwIpcError(
@@ -12397,7 +12403,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const target = { model, providerId: providerId ?? row.providerId ?? '', permissionMode: savedMode };
         const admitted = row.agentDeviceId
           ? await agentSwitchDeps.admitRemotePluginEngineTarget!(row.agentDeviceId, target)
-          : admitPluginEngineSwitchTarget(target, listPluginEngineViews());
+          : admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
         if (isScheduledBaselinePermissionMode(admitted.permissionMode)) permissionMode = admitted.permissionMode;
       } else {
         permissionMode = resolveBuiltinPermissionMode(agent, savedMode);
@@ -12560,7 +12566,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertAgentDeviceRouteUsable,
     describeAgentDevice,
     // 任务中换到插件引擎(docs/plans/acp-plugin-bridge.md)：按本机此刻提供的引擎准入。
-    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
+    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
     admitRemotePluginEngineTarget: async (deviceId, target) => {
       const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
       if (!reply.ok) {
@@ -12975,7 +12981,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const selected = { providerId: route.providerId ?? '', model: route.model, effort: route.effort };
         const admitted = route.agentDeviceId
           ? await agentSwitchDeps.admitRemotePluginEngineTarget!(route.agentDeviceId, selected)
-          : admitPluginEngineSwitchTarget(selected, listPluginEngineViews());
+          : admitPluginEngineSwitchTarget(selected, listPluginEngineViews(), readModelDisableOverrides());
         return { ...route, model: admitted.model, effort: admitted.effort as ScheduledModelSelection['effort'], fastMode: false };
       },
     });
@@ -13024,7 +13030,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
-            : admitPluginEngineSwitchTarget(target, listPluginEngineViews());
+            : admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
           return {
             agentKind: 'acp',
             agentDeviceId: deviceId,
@@ -13181,7 +13187,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const updateScheduledPreference = createUpdateScheduledPreference({ broadcastSessionRuntimeProjection });
   const updateSavedScheduledAxis = createUpdateSavedScheduledAxis({
     readUsableAgentDeviceProviders, updateScheduledPreference, getDesktopProviderService,
-    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
+    admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
     admitRemotePluginEngineTarget: (deviceId, target) =>
       agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, { ...target, providerId: target.providerId ?? '' }),
   });
@@ -15633,7 +15639,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const tuning = engine === 'acp'
               ? (picked.agentDeviceId
                 ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, target)
-                : admitPluginEngineSwitchTarget(target, listPluginEngineViews()))
+                : admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()))
               : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
             return openSession({ assertCurrent: assertOwner, body: {
               title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
@@ -15644,7 +15650,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (group?.deviceId || remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
           try {
             if (pluginSelection) {
-              const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(pluginSelection, listPluginEngineViews());
+              const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(
+                pluginSelection,
+                listPluginEngineViews(),
+                readModelDisableOverrides(),
+              );
               return await openSession({ assertCurrent: assertOwner, body: { title, projectDir,
                 workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined, agentKind: 'acp', providerId: pluginSelection.providerId,
                 model, effort, permissionMode } });
@@ -16212,9 +16222,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setSessionOpeningModelAdmission(async (body, sourceSessionId) => {
     // 插件引擎任务不在内置模型目录里：按本机此刻提供的插件引擎准入(docs/plans/acp-plugin-bridge.md)。
     if (isPluginEngineKind(body.agentKind)) {
+      const overrides = readModelDisableOverrides();
       const isRemoteDisabled = (deviceId: string, providerId: string) =>
-        isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId));
-      return admitPluginEngineSession(body, getPluginHarnessRegistry().list(), pluginEngineModelsOf, pluginEngineSettingsOf, isRemoteDisabled);
+        isProviderDisabled(overrides, remoteProviderDisableKey(deviceId, providerId));
+      return admitPluginEngineSession(body, getPluginHarnessRegistry().list(), pluginEngineModelsOf, pluginEngineSettingsOf, isRemoteDisabled, overrides);
     }
     const execution = await resolveSessionExecution({
       agentKind: body.agentKind, model: body.model, providerId: body.providerId,
@@ -16243,6 +16254,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         effort: selection.effort ?? '',
       },
       listPluginEngineViews(),
+      readModelDisableOverrides(),
     );
     return {
       agentKind: 'acp',
@@ -16333,21 +16345,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       readSessionMeta: sessionId => maker.getSessionMeta(sessionId),
       hasPendingAgentSwitch: sessionId => Boolean(agentSwitchPending.get(sessionId)),
       admitBuiltinSession: sessionId => resolveSessionExecution({}, sessionId),
-      admitPluginEngineSession: source => admitPluginEngineSession(
-        {
-          agentKind: source.agentKind as Parameters<typeof admitPluginEngineSession>[0]['agentKind'],
-          model: source.model,
-          providerId: source.providerId,
-          effort: source.effort ?? '',
-          fastMode: false,
-          remoteHostId: source.remoteHostId,
-          agentDeviceId: source.agentDeviceId,
-        },
-        getPluginHarnessRegistry().list(),
-        pluginEngineModelsOf,
-        pluginEngineSettingsOf,
-        (deviceId, providerId) => isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId)),
-      ),
+      admitPluginEngineSession: source => {
+        const overrides = readModelDisableOverrides();
+        return admitPluginEngineSession(
+          {
+            agentKind: source.agentKind as Parameters<typeof admitPluginEngineSession>[0]['agentKind'],
+            model: source.model,
+            providerId: source.providerId,
+            effort: source.effort ?? '',
+            fastMode: false,
+            remoteHostId: source.remoteHostId,
+            agentDeviceId: source.agentDeviceId,
+          },
+          getPluginHarnessRegistry().list(),
+          pluginEngineModelsOf,
+          pluginEngineSettingsOf,
+          (deviceId, providerId) => isProviderDisabled(overrides, remoteProviderDisableKey(deviceId, providerId)),
+          overrides,
+        );
+      },
     }),
     readPluginName: getInstalledGhostName,
     send: sendToSessionInternal,
