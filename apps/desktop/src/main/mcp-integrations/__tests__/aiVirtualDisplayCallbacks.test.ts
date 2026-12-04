@@ -18,9 +18,10 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-function makeBackend(createGate?: Promise<void>) {
+function makeBackend(createGate?: Promise<void>, onCreateStart?: () => void) {
   let active: ReturnType<AiVirtualDisplayBackend['getActiveDisplay']> = null;
   const createSpy = vi.fn(async (options) => {
+    onCreateStart?.();
     if (createGate) await createGate;
     active = {
       displayId: '42',
@@ -126,9 +127,15 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
   });
 
   it('blocks queued local mutations when an account switch begins while an earlier operation is in flight', async () => {
+    const createStarted = Promise.withResolvers<void>();
     const createGate = Promise.withResolvers<void>();
-    const { backend, destroySpy } = makeBackend(createGate.promise);
+    const { backend, destroySpy, routeWindowSpy } = makeBackend(
+      createGate.promise,
+      () => createStarted.resolve(),
+    );
     const service = new AiVirtualDisplayService(backend);
+    const onChanged = vi.fn();
+    service.onChanged(onChanged);
 
     let boundaryPending = false;
     let ownerScope = 'account-a';
@@ -143,30 +150,40 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
     });
 
     const startPromise = callbacks.start({ callerSessionId: 'session-1' });
-    await Promise.resolve();
+    await createStarted.promise;
+
+    const queuedRoutePromise = callbacks.routeWindow({
+      callerSessionId: 'session-1',
+      target: 'window',
+      pid: 1234,
+    });
     await Promise.resolve();
 
-    const queuedStopPromise = callbacks.stop({ callerSessionId: 'session-1' });
-    await Promise.resolve();
-
-    // Account switch starts while stop is waiting in AiVirtualDisplayService's queue.
+    // Account switch starts while create is mid-flight and routeWindow is waiting in the queue.
     boundaryPending = true;
     ownerScope = 'account-b';
     createGate.resolve();
 
-    // Start itself also fails closed on its post-completion boundary check, while queued stop never destroys.
+    // Mid-flight start rolls back its newly created display without broadcasting active status,
+    // and queued routeWindow fails closed without executing.
     expect(await startPromise).toMatchObject({ ok: false, errorCode: 'OWNER_SCOPE_CHANGED' });
-    expect(await queuedStopPromise).toMatchObject({ ok: false, errorCode: 'OWNER_SCOPE_CHANGED' });
-    expect(destroySpy).not.toHaveBeenCalled();
+    expect(await queuedRoutePromise).toMatchObject({ ok: false, errorCode: 'OWNER_SCOPE_CHANGED' });
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+    expect(routeWindowSpy).not.toHaveBeenCalled();
+    expect(service.getActiveDisplay()).toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
-  it('re-checks task-action authorization and account scope inside remote preSend before sending', async () => {
+  it('re-checks task-action authorization and account scope inside remote preSend after entering invokeRemote', async () => {
     const { backend } = makeBackend();
     const service = new AiVirtualDisplayService(backend);
 
     let actionValid = true;
     let ownerScope = 'account-a';
     const sentFrames: unknown[] = [];
+    let enteredInvoke = Promise.withResolvers<void>();
+    let releaseSend = Promise.withResolvers<void>();
+    let shouldHoldSend = true;
 
     const invokeRemote = vi.fn(
       async (
@@ -175,7 +192,10 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
         args: unknown[],
         options?: { preSend?: () => void },
       ) => {
-        await Promise.resolve();
+        enteredInvoke.resolve();
+        if (shouldHoldSend) {
+          await releaseSend.promise;
+        }
         options?.preSend?.();
         sentFrames.push({ channel, args });
         return { ok: true, op: 'destroy', destroyed: true, status: { active: false } };
@@ -196,31 +216,40 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
       captureRemoteControlTargetAccess: () => () => undefined,
     });
 
-    // Revoke task authorization after entry but before invokeRemote runs preSend.
+    // 1. Confirm invokeRemote has been entered and suspended BEFORE revoking task authorization.
     const remoteStop = callbacks.stop({ callerSessionId: 'session-1', device: 'dev-remote' });
+    await enteredInvoke.promise;
+    expect(invokeRemote).toHaveBeenCalledTimes(1);
     actionValid = false;
+    releaseSend.resolve();
     expect(await remoteStop).toMatchObject({
       ok: false,
       errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
     });
     expect(sentFrames).toHaveLength(0);
 
-    // Switch account after entry but before preSend runs.
+    // 2. Confirm invokeRemote has been entered and suspended BEFORE switching accounts.
     actionValid = true;
+    enteredInvoke = Promise.withResolvers<void>();
+    releaseSend = Promise.withResolvers<void>();
     const remoteRoute = callbacks.routeWindow({
       callerSessionId: 'session-1',
       device: 'dev-remote',
       target: 'browser',
     });
+    await enteredInvoke.promise;
+    expect(invokeRemote).toHaveBeenCalledTimes(2);
     ownerScope = 'account-b';
+    releaseSend.resolve();
     expect(await remoteRoute).toMatchObject({
       ok: false,
       errorCode: 'OWNER_SCOPE_CHANGED',
     });
     expect(sentFrames).toHaveLength(0);
 
-    // When authorization stays intact through preSend, the remote call dispatches on AI_VIRTUAL_DISPLAY_CHANNEL.
-    ownerScope = 'account-b';
+    // 3. When authorization stays intact through preSend, the remote call dispatches on AI_VIRTUAL_DISPLAY_CHANNEL.
+    shouldHoldSend = false;
+    enteredInvoke = Promise.withResolvers<void>();
     const okStop = await callbacks.stop({ callerSessionId: 'session-1', device: 'dev-remote' });
     expect(okStop).toMatchObject({ ok: true, scope: 'remote', device: 'dev-remote', destroyed: true });
     expect(sentFrames).toEqual([

@@ -166,12 +166,24 @@ export class AiVirtualDisplayService {
       const height = options.height ?? AI_VIRTUAL_DISPLAY_DEFAULT_HEIGHT;
       const label = options.label?.trim() || DEFAULT_AI_VIRTUAL_DISPLAY_LABEL;
 
-      await this.backend.create({ width, height, label }, () => {
-        log.warn('AI virtual display backend exited unexpectedly');
-        void this.getStatus().then((status) => this.emitChanged(status));
-      });
+      await this.backend.create(
+        { width, height, label },
+        () => {
+          log.warn('AI virtual display backend exited unexpectedly');
+          void this.getStatus().then((status) => this.emitChanged(status));
+        },
+        context?.assertAuthorized,
+      );
 
-      const status = await this.getStatus();
+      let status: AiVirtualDisplayStatus;
+      try {
+        context?.assertAuthorized?.();
+        status = await this.getStatus();
+        context?.assertAuthorized?.();
+      } catch (error) {
+        await this.backend.destroy().catch(() => undefined);
+        throw error;
+      }
       this.emitChanged(status);
       return { status, created: true };
     }, context);

@@ -263,11 +263,14 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   async create(
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
+    assertAuthorized?: () => void,
   ): Promise<AiVirtualDisplayInfo> {
+    assertAuthorized?.();
     if (this.activeDisplay && this.child && this.helperRpc) {
       return this.getActiveDisplay()!;
     }
     const executable = await this.resolveBinary();
+    assertAuthorized?.();
     const child = this.deps.spawnHelper(executable, []);
     const rpc = new HelperRpcClient(
       child,
@@ -302,6 +305,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         height: options.height,
         label: options.label,
       });
+      assertAuthorized?.();
       if (reply.ok !== true || typeof reply.id !== 'number' || !Number.isSafeInteger(reply.id) || reply.id <= 0) {
         const code = isAiVirtualDisplayErrorCode(reply.error)
           ? reply.error
@@ -312,6 +316,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       const displayNumericId = reply.id;
       let settled = this.findElectronDisplay(displayNumericId);
       for (let i = 0; !settled && i < ELECTRON_DISPLAY_SETTLE_ATTEMPTS; i++) {
+        assertAuthorized?.();
         if (this.closing || this.child !== child) {
           throw new AiVirtualDisplayError(
             'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -321,6 +326,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         await this.deps.sleep(ELECTRON_DISPLAY_SETTLE_INTERVAL_MS);
         settled = this.findElectronDisplay(displayNumericId);
       }
+      assertAuthorized?.();
 
       const geometry = {
         x: settled?.bounds?.x ?? (typeof reply.x === 'number' ? reply.x : 0),
@@ -340,6 +346,7 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         createdAt: this.deps.now(),
         remoteDesktopDisplayId: idStr,
       };
+      assertAuthorized?.();
       this.activeDisplay = info;
       return this.getActiveDisplay()!;
     } catch (error) {

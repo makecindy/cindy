@@ -258,11 +258,14 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   async create(
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
+    assertAuthorized?: () => void,
   ): Promise<AiVirtualDisplayInfo> {
+    assertAuthorized?.();
     if (this.activeDisplay && this.child) {
       return this.getActiveDisplay()!;
     }
     const detected = await this.detectBackend();
+    assertAuthorized?.();
     if (!detected) {
       throw new AiVirtualDisplayError(
         'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
@@ -270,9 +273,15 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       );
     }
     if (detected.kind === 'hyprland') {
-      return this.createHyprland(detected.python, detected.script, options, onUnexpectedExit);
+      return this.createHyprland(
+        detected.python,
+        detected.script,
+        options,
+        onUnexpectedExit,
+        assertAuthorized,
+      );
     }
-    return this.createXvfb(detected.xvfb, options, onUnexpectedExit);
+    return this.createXvfb(detected.xvfb, options, onUnexpectedExit, assertAuthorized);
   }
 
   private async createHyprland(
@@ -280,7 +289,9 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     script: string,
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
+    assertAuthorized?: () => void,
   ): Promise<AiVirtualDisplayInfo> {
+    assertAuthorized?.();
     const child = this.deps.spawnProcess(python, ['-I', '-u', script], { env: this.deps.env });
     const rpc = new HelperRpcClient(
       child,
@@ -314,6 +325,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         width: options.width,
         height: options.height,
       });
+      assertAuthorized?.();
       if (reply.ok !== true || typeof reply.id !== 'string' || !reply.id.startsWith('hyprland:')) {
         throw new AiVirtualDisplayError(
           'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -334,6 +346,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         createdAt: this.deps.now(),
         remoteDesktopDisplayId: reply.id,
       };
+      assertAuthorized?.();
       this.activeDisplay = info;
       return this.getActiveDisplay()!;
     } catch (error) {
@@ -362,8 +375,11 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     xvfbBin: string,
     options: AiVirtualDisplayCreateOptions,
     onUnexpectedExit: () => void,
+    assertAuthorized?: () => void,
   ): Promise<AiVirtualDisplayInfo> {
+    assertAuthorized?.();
     const displayNum = await this.allocateFreeX11DisplayNumber();
+    assertAuthorized?.();
     const displayStr = `:${displayNum}`;
     const socketPath = path.join(this.deps.x11SocketDir, `X${displayNum}`);
 
@@ -390,6 +406,13 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         'VIRTUAL_DISPLAY_UNAVAILABLE',
         `Failed to create Xauthority cookie for Xvfb display ${displayStr}. Refusing to start an unauthenticated X11 display.`,
       );
+    }
+
+    try {
+      assertAuthorized?.();
+    } catch (error) {
+      if (authDir) await this.deps.rm(authDir).catch(() => undefined);
+      throw error;
     }
 
     const args = [
@@ -433,6 +456,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     try {
       let ready = false;
       for (let i = 0; i < XVFB_READY_ATTEMPTS; i++) {
+        assertAuthorized?.();
         if (exitedEarly || this.closing || this.child !== child) {
           throw new AiVirtualDisplayError(
             'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -445,6 +469,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         }
         await this.deps.sleep(XVFB_READY_INTERVAL_MS);
       }
+      assertAuthorized?.();
       if (!ready) {
         throw new AiVirtualDisplayError(
           'VIRTUAL_DISPLAY_UNAVAILABLE',
@@ -466,6 +491,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         createdAt: this.deps.now(),
         x11Display: displayStr,
       };
+      assertAuthorized?.();
       this.activeDisplay = info;
       return this.getActiveDisplay()!;
     } catch (error) {

@@ -681,7 +681,8 @@ describe('AiVirtualDisplayService', () => {
     };
     const service = new AiVirtualDisplayService(backend);
 
-    const createPromise = service.handleRequest({ op: 'create' }, { assertAuthorized });
+    // An independent authorized create holds the serialized queue while a remote controller queues mutations.
+    const createPromise = service.handleRequest({ op: 'create' });
     await createStarted.promise;
 
     // Enqueue route-window and destroy while the controller is still authorized.
@@ -706,6 +707,184 @@ describe('AiVirtualDisplayService', () => {
     });
     expect(routeSpy).not.toHaveBeenCalled();
     expect(destroySpy).not.toHaveBeenCalled();
+  });
+
+  it('aborts and cleans up Xvfb, Hyprland, and macOS display creation when authorization is revoked mid-startup', async () => {
+    // 1. Linux Xvfb: suspend during Xauthority write, revoke authorization, release -> 0 subprocesses, auth dir removed, no active display or status broadcast.
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    const xvfbSpawn = vi.fn();
+    const removedDirs: string[] = [];
+    const xvfbBackend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      exists: async () => false,
+      mkdtemp: async () => '/tmp/cindy-xvfb-revoked',
+      writeFile: async () => {
+        writeStarted.resolve();
+        await writeGate.promise;
+      },
+      rm: async (target) => {
+        removedDirs.push(target);
+      },
+      spawnProcess: xvfbSpawn,
+      randomHex: () => 'deadbeef0123456789abcdef01234567',
+      x11SocketDir: '/tmp/.X11-unix',
+      x11LockDir: '/tmp',
+    });
+    const xvfbService = new AiVirtualDisplayService(xvfbBackend);
+    const xvfbOnChanged = vi.fn();
+    xvfbService.onChanged(xvfbOnChanged);
+
+    let xvfbAuthorized = true;
+    const xvfbCreatePromise = xvfbService.handleRequest(
+      { op: 'create' },
+      {
+        assertAuthorized: () => {
+          if (!xvfbAuthorized) {
+            throw new AiVirtualDisplayError('VIRTUAL_DISPLAY_PERMISSION_REQUIRED', 'Revoked during Xauthority write');
+          }
+        },
+      },
+    );
+    await writeStarted.promise;
+    xvfbAuthorized = false;
+    writeGate.resolve();
+
+    expect(await xvfbCreatePromise).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(xvfbSpawn).not.toHaveBeenCalled();
+    expect(removedDirs).toEqual(['/tmp/cindy-xvfb-revoked']);
+    expect(xvfbService.getActiveDisplay()).toBeNull();
+    expect(xvfbOnChanged).not.toHaveBeenCalled();
+
+    // 2. Linux Hyprland: revoke while waiting for helper create reply -> helper torn down cleanly, no active display or broadcast.
+    const hyprCmdReceived = Promise.withResolvers<void>();
+    let emitHyprReply: ((obj: unknown) => void) | undefined;
+    let hyprReqId: number | undefined;
+    let hyprEndSpy: ReturnType<typeof vi.spyOn> | undefined;
+    const hyprBackend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: { HYPRLAND_INSTANCE_SIGNATURE: 'sig-123' },
+      isPackaged: false,
+      appPath: () => path.join('app'),
+      findExecutable: async (name) =>
+        name === 'hyprctl' ? '/usr/bin/hyprctl' : name === 'python3' ? '/usr/bin/python3' : null,
+      isReadable: async () => true,
+      spawnProcess: () => {
+        const helper = createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line) as { op: string; reqId?: number };
+          if (cmd.op === 'create') {
+            emitHyprReply = emit;
+            hyprReqId = cmd.reqId;
+            hyprCmdReceived.resolve();
+          }
+        });
+        hyprEndSpy = vi.spyOn(helper.proc.stdin, 'end');
+        return helper.proc;
+      },
+    });
+    const hyprService = new AiVirtualDisplayService(hyprBackend);
+    const hyprOnChanged = vi.fn();
+    hyprService.onChanged(hyprOnChanged);
+
+    let hyprAuthorized = true;
+    const hyprCreatePromise = hyprService.handleRequest(
+      { op: 'create' },
+      {
+        assertAuthorized: () => {
+          if (!hyprAuthorized) {
+            throw new AiVirtualDisplayError('VIRTUAL_DISPLAY_PERMISSION_REQUIRED', 'Revoked during Hyprland create');
+          }
+        },
+      },
+    );
+    await hyprCmdReceived.promise;
+    hyprAuthorized = false;
+    emitHyprReply?.({
+      ok: true,
+      id: 'hyprland:CindyAI-revoked',
+      name: 'CindyAI-revoked',
+      x: 2560,
+      y: 0,
+      width: 1920,
+      height: 1080,
+      scaleFactor: 1,
+      reqId: hyprReqId,
+    });
+
+    expect(await hyprCreatePromise).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(hyprEndSpy).toHaveBeenCalledTimes(1);
+    expect(hyprService.getActiveDisplay()).toBeNull();
+    expect(hyprOnChanged).not.toHaveBeenCalled();
+
+    // 3. macOS: revoke while waiting for helper create reply -> helper torn down cleanly, no active display or broadcast.
+    const macCmdReceived = Promise.withResolvers<void>();
+    let emitMacReply: ((obj: unknown) => void) | undefined;
+    let macReqId: number | undefined;
+    let macEndSpy: ReturnType<typeof vi.spyOn> | undefined;
+    const macBackend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: true,
+      resourcesPath: () => '/Applications/Cindy.app/Contents/Resources',
+      access: async () => undefined,
+      exec: async () => ({ stdout: '{"available":true}\n', stderr: '' }),
+      spawnHelper: () => {
+        const helper = createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line) as { op: string; reqId?: number };
+          if (cmd.op === 'create') {
+            emitMacReply = emit;
+            macReqId = cmd.reqId;
+            macCmdReceived.resolve();
+          }
+        });
+        macEndSpy = vi.spyOn(helper.proc.stdin, 'end');
+        return helper.proc;
+      },
+      getAllDisplays: () => [],
+      sleep: async () => undefined,
+    });
+    const macService = new AiVirtualDisplayService(macBackend);
+    const macOnChanged = vi.fn();
+    macService.onChanged(macOnChanged);
+
+    let macAuthorized = true;
+    const macCreatePromise = macService.handleRequest(
+      { op: 'create' },
+      {
+        assertAuthorized: () => {
+          if (!macAuthorized) {
+            throw new AiVirtualDisplayError('VIRTUAL_DISPLAY_PERMISSION_REQUIRED', 'Revoked during macOS create');
+          }
+        },
+      },
+    );
+    await macCmdReceived.promise;
+    macAuthorized = false;
+    emitMacReply?.({
+      ok: true,
+      id: 99,
+      x: 1512,
+      y: 0,
+      width: 1920,
+      height: 1080,
+      scaleFactor: 1,
+      reqId: macReqId,
+    });
+
+    expect(await macCreatePromise).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(macEndSpy).toHaveBeenCalledTimes(1);
+    expect(macService.getActiveDisplay()).toBeNull();
+    expect(macOnChanged).not.toHaveBeenCalled();
   });
 
   it('routes managed browser using verified relocated real-profile port and honest Xvfb env verification', async () => {

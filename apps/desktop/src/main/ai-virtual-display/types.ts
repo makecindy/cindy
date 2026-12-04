@@ -60,7 +60,11 @@ export interface AiVirtualDisplayLaunchEnv {
 export interface AiVirtualDisplayBackend {
   readonly platform: AiVirtualDisplayPlatform;
   probe(): Promise<AiVirtualDisplayProbe>;
-  create(options: AiVirtualDisplayCreateOptions, onUnexpectedExit: () => void): Promise<AiVirtualDisplayInfo>;
+  create(
+    options: AiVirtualDisplayCreateOptions,
+    onUnexpectedExit: () => void,
+    assertAuthorized?: () => void,
+  ): Promise<AiVirtualDisplayInfo>;
   getActiveDisplay(): AiVirtualDisplayInfo | null;
   getLaunchDisplayEnv?(): AiVirtualDisplayLaunchEnv | null;
   routeWindow?(options: AiVirtualDisplayRouteWindowOptions): Promise<AiVirtualDisplayRouteResult>;
