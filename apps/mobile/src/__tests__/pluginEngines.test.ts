@@ -1070,3 +1070,42 @@ it('retries a resume re-read that failed before the link was back', async () => 
     setMobileAuthOwner(null);
   }
 });
+
+// 测试价值
+// - 生产入口与可观察结果：`invalidatePluginEnginesCache` + `loadPluginEngines` 的定次补读。
+// - Bug／规则依据：#14511 审查 P2：电脑一直离线时三次补读用尽后，尝试计数停在 cap；
+//   之后 Device Link 重连带来的新失效不会再补读，恢复草稿一直停在「读取中」。
+// - 现有覆盖缺口：相邻用例只覆盖一次补读成功，没有覆盖「预算用尽后新失效重新武装」。
+// - 最小失败输入：一共产次读全部因离线失败，其间再发生一次新的失效。
+// - tier：unit（注入 reader + fake timers）。
+it('re-arms the bounded stale-read retries for a new invalidation', async () => {
+  vi.useFakeTimers();
+  try {
+    setMobileAuthOwner('retry-rearm-owner');
+    const deviceId = 'retry-rearm-local';
+    const reader = {
+      listPluginEngines: vi.fn(async () => { throw new Error('[DEVICE_LINK_OFFLINE] link not ready'); }),
+      refreshPluginEngines: async () => undefined,
+    };
+    invalidatePluginEnginesCache(deviceId);
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    // 前三次补读把这一代次（invalidation generation）的预算用完。
+    await vi.advanceTimersByTimeAsync(1_500 + 4_000 + 8_000);
+    const usedUp = reader.listPluginEngines.mock.calls.length;
+    expect(usedUp).toBe(4);
+    // 再用完这一轮：预算耗尽后不再补读。
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp);
+    expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(false);
+
+    // 链路重连后新的失效是新一轮恢复，必须重新武装补读预算。
+    invalidatePluginEnginesCache(deviceId);
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp + 1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp + 2);
+  } finally {
+    vi.useRealTimers();
+    setMobileAuthOwner(null);
+  }
+});

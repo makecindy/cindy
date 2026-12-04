@@ -2322,15 +2322,19 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     }
     // 只有真正离开过 App(`background`)的那次回归才有推送可能丢失；`inactive`(控制中心、
     // 系统权限弹层、App 切换器)回来时目录无需作废。
-    let lastAppState = AppState.currentState;
+    // iOS 的恢复序列是 `background → inactive → active`：只看上一个事件会在 `inactive`
+    // 那步丢掉「确实离开过」这一事实，回前台时就不补读插件目录，恢复草稿仍把原引擎判成
+    // 不可用。和 `backgroundReleaseInFlightRef` 一样，标记一直留到真正 `active`。
+    let wasBackground = AppState.currentState === 'background';
     let refreshNetworkState = () => {};
     const sub = AppState.addEventListener('change', (next) => {
       // 先于下面的恢复动作记账:回前台后 rehydrate 新发的请求属于新生命周期。
       noteAppLifecycleState(next);
+      if (next === 'background') wasBackground = true;
       setMobileAppForegroundForPluginEngines(next === 'active', {
-        resumedFromBackground: next === 'active' && lastAppState === 'background',
+        resumedFromBackground: next === 'active' && wasBackground,
       });
-      lastAppState = next;
+      if (next === 'active') wasBackground = false;
       if (next === 'active') {
         refreshNetworkState();
         diagnostics.foreground();
