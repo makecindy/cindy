@@ -2549,6 +2549,34 @@ describe('PR follow watch', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：`refreshGithubPrEvents` 的批量分支；一个仓库取不到凭证时,
+  //   同批里另一个仓库的 PR 仍要读到（不能整批降级成 no-token）。
+  // - Bug／规则依据：#12767 审查 P2：按仓库取 token 后,单个仓库的 `gh auth token` 超时
+  //   只应影响它自己的条目。
+  // - 现有覆盖缺口：既有批量用例只覆盖单仓库或全部成功的路径。
+  // - 最小失败输入：两个仓库各两条 PR 事件,其中一个仓库的 `readToken` 拒绝。
+  // - tier：unit（纯内存替身）。
+  it('keeps a readable repository when the other repository has no credential', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+      readToken: async (q) => q.repo === 'available'
+        ? { ok: true, token: 'ghp_available' }
+        : { ok: false, reason: 'gh-timeout' },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const queries = [1, 2].map((n) => ({ owner: 'makecindy', repo: 'available', prNumber: n }))
+      .concat([3, 4].map((n) => ({ owner: 'makecindy', repo: 'unreadable', prNumber: n }))) as never;
+    const results = await svc.getStatuses(queries);
+    expect(results.map((r) => r.ok)).toEqual([true, true, false, false]);
+    expect(results[2]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy.mock.calls[0]?.[1].map((q) => q.repo)).toEqual(['available', 'available']);
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：PrFollowWatch.observe / notify / notifySessionIdle；验证目标会话忙时零 runNow 空转、
   //   连续 deferred 指数退避（60s→120s→240s）、会话空闲事件立即唤醒、以及已合并且已处理/超宽限期 PR 停止循环唤醒。
   // - Bug／规则依据：线上 xdt#550 / #14116 / #14119 忙态顺延每 60s 反复触发 preRunHook 烧干 GraphQL 配额。

@@ -24,6 +24,7 @@ import {
   prStatusQuery,
   prStatusKey,
   type PrIdentity,
+  type PrStatusFailureReason,
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import type { PrChecksSummary } from '@cindy/maker-shared';
@@ -655,29 +656,27 @@ export class PrStatusService {
           );
           return;
         }
-        const unreadable = items.find(({ q }) => !reads.get(repoKey(q))!.ok);
-        if (unreadable) {
-          resolveAll(items.map(({ q }) => {
-            const read = reads.get(repoKey(q))!;
-            if (read.ok) return { ok: false, ...prStatusQuery(q), reason: 'no-token' as const };
-            return {
-              ok: false,
-              ...prStatusQuery(q),
-              reason: read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
-                ? 'no-token' as const
-                : read.reason,
-            };
-          }));
+        const byToken = new Map<string, number[]>();
+        /** Only the entries whose own repository had no readable credential. */
+        const unreadable = new Map<number, PrStatusFailureReason>();
+        items.forEach(({ q }, idx) => {
+          const read = reads.get(repoKey(q))!;
+          if (!read.ok) {
+            unreadable.set(idx, read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
+              ? 'no-token'
+              : read.reason);
+            return;
+          }
+          const group = byToken.get(read.token) ?? [];
+          group.push(idx);
+          byToken.set(read.token, group);
+        });
+        if (byToken.size === 0) {
+          resolveAll(items.map(({ q }, idx) => ({
+            ok: false, ...prStatusQuery(q), reason: unreadable.get(idx) ?? 'no-token',
+          })));
           return;
         }
-
-        const byToken = new Map<string, number[]>();
-        items.forEach(({ q }, idx) => {
-          const { token } = reads.get(repoKey(q))! as { token: string };
-          const group = byToken.get(token) ?? [];
-          group.push(idx);
-          byToken.set(token, group);
-        });
         const readSource = (q: PrStatusQuery) => reads.get(repoKey(q))!.source;
         const mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }> =
           new Array(items.length);
@@ -697,6 +696,11 @@ export class PrStatusService {
             // A failing group fails only its own entries; the other accounts still read.
             for (const idx of indexes) mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
           }
+        }
+        // A repository whose credential could not be read keeps its own failure: another
+        // repository's `gh auth token` timeout must not blank a readable PR beside it.
+        for (const [idx, reason] of unreadable) {
+          mapped[idx] = { result: { ok: false, ...prStatusQuery(items[idx]!.q), reason } };
         }
 
         const hasCacheable = mapped.some(
