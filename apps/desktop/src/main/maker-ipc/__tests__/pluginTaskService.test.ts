@@ -2238,6 +2238,8 @@ describe('current plugin dispatch authority', () => {
     for (const mode of [...modes, 'unknown', undefined]) {
       expect(isPluginTaskPermissionAllowed(mode, configured)).toBe(modes.includes(mode!) && modes.indexOf(mode!) <= modes.indexOf(configured));
     }
+    // ACP tasks persist canonical ask as 'default'; rank it identically to 'ask'.
+    expect(isPluginTaskPermissionAllowed('default', configured)).toBe(modes.indexOf('ask') <= modes.indexOf(configured));
     expect(isPluginTaskPermissionAllowed('auto', undefined)).toBe(false);
   });
   it.each(['before', 'route', 'insert'])('blocks a new dispatch after revocation at %s', async point => {
