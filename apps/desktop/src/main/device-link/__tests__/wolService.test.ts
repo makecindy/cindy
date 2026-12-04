@@ -4022,4 +4022,249 @@ describe('WolService & WolRegistryStore', () => {
     });
     expect(freshReader.getDevice('global:user-1', 'peer-reregistered')?.directoryScopes).toBeUndefined();
   });
+
+  // Regression (PR #15380): per-scope grant instance tokens (`scopeVersions`) distinguish an
+  // inherited `'official'` scope from an `'official'` scope that another handle removed and later
+  // re-acquired on the SAME `registrationId`.
+  // Coverage gap: previous tests contrasted delete+re-register (new `registrationId`) against
+  // in-place refresh, but not removing and re-acquiring `'official'` while `registrationId` stayed
+  // constant on a multi-scope record (`['official', 'relay:other']`).
+  // Minimal failing input: Handle A sees `['official', 'relay:other']` and hits `renameSync EIO`
+  // while pruning `'official'`; Handle B prunes `'official'` and re-acquires `'official'` via
+  // normal upsert on device 1 while refreshing device 2 via `'relay:other'` (inheriting `'official'`).
+  // Tier: unit.
+  it('preserves a re-acquired official scope on the same registrationId while still pruning an inherited official scope after renameSync EIO recovery', () => {
+    let failRenameOnA = false;
+    let clock = 1_760_000_000_000;
+    const handleA = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      now: () => clock,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameOnA) {
+            throw Object.assign(new Error('injected handle A renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const handleB = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      now: () => clock,
+    });
+
+    // Seed both devices with `['official', 'relay:other']`.
+    for (const [id, mac] of [
+      ['peer-reacquired-official', 'A4:83:E7:EE:00:01'],
+      ['peer-inherited-official', 'A4:83:E7:EE:00:02'],
+    ] as const) {
+      expect(
+        handleB.upsertDevice(
+          'global:user-1',
+          id,
+          [{ mac, broadcastAddress: '10.0.18.255', subnetCidr: '10.0.18.0/24' }],
+          clock,
+          { directoryScope: 'official' },
+        ),
+      ).toBe(true);
+      expect(handleB.attachDirectoryScope('global:user-1', id, 'relay:other')).toBe(true);
+    }
+
+    // Handle A receives complete `'official'` omitting both, hitting `renameSync EIO`.
+    failRenameOnA = true;
+    const pruneRes = handleA.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+      tagRegisteredMembers: true,
+    });
+    expect(pruneRes.persisted).toBe(false);
+    expect(pruneRes.prunedScopeIds?.sort()).toEqual([
+      'peer-inherited-official',
+      'peer-reacquired-official',
+    ]);
+
+    // Handle B:
+    // 1. Removes `'official'` from `peer-reacquired-official` (keeping `['relay:other']` and the
+    //    same `registrationId`), then re-acquires `'official'` via normal sync with a new NIC.
+    // 2. Refreshes `peer-inherited-official` via `'relay:other'` (inheriting the old `'official'`).
+    clock += 10_000;
+    expect(
+      handleB.pruneUnregisteredDevices(
+        'global:user-1',
+        new Set(['proxy-mac', 'peer-inherited-official']),
+        'official',
+      ),
+    ).toEqual({
+      removedIds: [],
+      prunedScopeIds: ['peer-reacquired-official'],
+      persisted: true,
+    });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reacquired-official',
+        [{ mac: 'A4:83:E7:EE:11:01', broadcastAddress: '10.0.19.255', subnetCidr: '10.0.19.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-inherited-official',
+        [{ mac: 'A4:83:E7:EE:11:02', broadcastAddress: '10.0.19.255', subnetCidr: '10.0.19.0/24' }],
+        clock,
+        { directoryScope: 'relay:other' },
+      ),
+    ).toBe(true);
+
+    // Handle A recovers & flushes -> independent reader MUST see:
+    // - `peer-reacquired-official`: BOTH `['relay:other', 'official']` preserved
+    // - `peer-inherited-official`: ONLY `['relay:other']` (`'official'` stripped)
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-reacquired-official')).toMatchObject({
+      directoryScopes: ['relay:other', 'official'],
+      interfaces: [{ mac: 'A4:83:E7:EE:11:01', broadcastAddress: '10.0.19.255', subnetCidr: '10.0.19.0/24' }],
+    });
+    expect(freshReader.getDevice('global:user-1', 'peer-inherited-official')).toMatchObject({
+      directoryScopes: ['relay:other'],
+      interfaces: [{ mac: 'A4:83:E7:EE:11:02', broadcastAddress: '10.0.19.255', subnetCidr: '10.0.19.0/24' }],
+    });
+  });
+
+  // Regression (PR #15380): when a handle reads old records, then hits `statSync EIO` while
+  // receiving an authoritative directory omission, recovery `reconcile_scope` MUST only prune
+  // verified pre-failure registrations and scope grants—never deleting a brand-new registration
+  // created by another handle under the same device ID during the outage.
+  // Coverage gap: prior `statSync EIO` tests ran single-handle without another handle deleting
+  // and re-registering an `'official'`-only record under the same ID before flush recovery.
+  // Minimal failing input: Handle A reads old `['official']` records, then hits `statSync EIO`
+  // on `pruneUnregisteredDevices`; Handle B deletes & re-creates `peer-reborn-official` (`['official']`)
+  // and re-acquires `'official'` on `peer-reacquired-stat-eio` while leaving `peer-stale-official`
+  // untouched; Handle A recovers and flushes.
+  // Tier: unit.
+  it('preserves a new registration and re-acquired scope created by another handle during statSync EIO while pruning verified stale records on flush', () => {
+    let failStatOnA = false;
+    let clock = 1_760_000_000_000;
+    const handleA = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      now: () => clock,
+      fsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (failStatOnA) {
+            throw Object.assign(new Error('injected handle A statSync EIO'), { code: 'EIO' });
+          }
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+    });
+    const handleB = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      now: () => clock,
+    });
+
+    // Seed three pre-outage records via Handle B, then warm Handle A's cache by reading them.
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn-official',
+        [{ mac: 'A4:83:E7:DD:00:01', broadcastAddress: '10.0.20.255', subnetCidr: '10.0.20.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-stale-official',
+        [{ mac: 'A4:83:E7:DD:00:02', broadcastAddress: '10.0.20.255', subnetCidr: '10.0.20.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reacquired-stat-eio',
+        [{ mac: 'A4:83:E7:DD:00:03', broadcastAddress: '10.0.20.255', subnetCidr: '10.0.20.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(handleB.attachDirectoryScope('global:user-1', 'peer-reacquired-stat-eio', 'relay:other')).toBe(true);
+
+    // Handle A observes the pre-outage records cleanly before `statSync EIO`.
+    expect(handleA.getDevice('global:user-1', 'peer-reborn-official')?.directoryScopes).toEqual(['official']);
+    expect(handleA.getDevice('global:user-1', 'peer-stale-official')?.directoryScopes).toEqual(['official']);
+    expect(handleA.getDevice('global:user-1', 'peer-reacquired-stat-eio')?.directoryScopes).toEqual([
+      'official',
+      'relay:other',
+    ]);
+
+    // Handle A receives complete `'official'` omitting all three while `statSync` throws EIO.
+    failStatOnA = true;
+    expect(
+      handleA.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+        tagRegisteredMembers: true,
+      }),
+    ).toEqual({ removedIds: [], persisted: false, errorCode: 'EIO' });
+
+    // Handle B:
+    // 1. Deletes `peer-reborn-official` and creates a brand-new `'official'`-only record with same ID.
+    // 2. Prunes & re-acquires `'official'` on `peer-reacquired-stat-eio`.
+    // 3. Leaves `peer-stale-official` untouched.
+    clock += 10_000;
+    expect(handleB.removeDevice('global:user-1', 'peer-reborn-official')).toEqual({
+      removed: true,
+      persisted: true,
+    });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn-official',
+        [{ mac: 'A4:83:E7:DD:99:01', broadcastAddress: '10.0.21.255', subnetCidr: '10.0.21.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.pruneUnregisteredDevices(
+        'global:user-1',
+        new Set(['proxy-mac', 'peer-reborn-official', 'peer-stale-official']),
+        'official',
+      ),
+    ).toEqual({
+      removedIds: [],
+      prunedScopeIds: ['peer-reacquired-stat-eio'],
+      persisted: true,
+    });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reacquired-stat-eio',
+        [{ mac: 'A4:83:E7:DD:99:03', broadcastAddress: '10.0.21.255', subnetCidr: '10.0.21.0/24' }],
+        clock,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    // Handle A recovers & flushes -> independent reader MUST see:
+    // - `peer-reborn-official`: preserved intact with Handle B's brand-new `'official'` record
+    // - `peer-reacquired-stat-eio`: preserved with BOTH `['relay:other', 'official']`
+    // - `peer-stale-official`: deleted (`null`)
+    failStatOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-reborn-official')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:DD:99:01', broadcastAddress: '10.0.21.255', subnetCidr: '10.0.21.0/24' }],
+    });
+    expect(freshReader.getDevice('global:user-1', 'peer-reacquired-stat-eio')).toMatchObject({
+      directoryScopes: ['relay:other', 'official'],
+      interfaces: [{ mac: 'A4:83:E7:DD:99:03', broadcastAddress: '10.0.21.255', subnetCidr: '10.0.21.0/24' }],
+    });
+    expect(freshReader.getDevice('global:user-1', 'peer-stale-official')).toBeNull();
+  });
 });
