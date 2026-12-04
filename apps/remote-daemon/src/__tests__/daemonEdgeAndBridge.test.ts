@@ -87,18 +87,18 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     ]);
     await expect(negotiate('example-udp')).resolves.toEqual({ sdp: 'answer-sdp' });
     expect(loadDesktopVideoIce).toHaveBeenCalledExactlyOnceWith('viewer');
-    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: [udp] }));
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([udp]);
     await negotiate('example-tcp');
-    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: desktopStunServers() }));
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await negotiate('unknown');
-    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: desktopStunServers() }));
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     desktopV2 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'host', appVersion: '2.0.0', onInvoke: async () => null,
     });
     await desktopV2.connect();
     await negotiate('example-udp');
     expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
-    expect(offer).toHaveBeenLastCalledWith(expect.objectContaining({ iceServers: desktopStunServers() }));
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
   });
 
   it('keeps slow channel and action replies alive after the ordinary bridge timeout (#15119)', async () => {
@@ -255,6 +255,62 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(server.getStatus().activeRemoteDesktop).toBeNull();
     await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
   });
+
+  it.each(['disconnect', 'revoke', 'takeover', 'media-stopped'] as const)(
+    'does not restart capture when an obsolete native offer returns after %s', async (event) => {
+      const startVideoPump = vi.fn<NonNullable<PlatformDesktopAdapter['startVideoPump']>>();
+      const stopVideoPump = vi.fn();
+      const server = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, 'offer-retirement'), adapter: {
+        platform: 'linux',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+        startVideoPump,
+        stopVideoPump,
+      }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+      daemon = server;
+      await server.start();
+      const stop = vi.spyOn(NativeMediaClient.prototype, 'stop').mockResolvedValue();
+      const { lease } = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+        { op: 'start', displayId: '1' },
+      ]) as { lease: string };
+      const entered = new EventEmitter();
+      const nativeReady = once(entered, 'offer');
+      const nativeOffer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockImplementationOnce(() =>
+        new Promise((resolve) => entered.emit('offer', resolve)),
+      ).mockResolvedValue('current-answer');
+      const negotiate = (peer: string, currentLease: string) => server.routeInboundInvoke(peer, REMOTE_DESKTOP_CHANNEL, [
+        { op: 'offer', lease: currentLease, sdp: 'v=0\r\n' },
+      ]);
+      const late = negotiate('viewer', lease).catch((error: unknown) => error);
+      const [finishOffer] = await nativeReady;
+      let replacement: string | undefined;
+      if (event === 'disconnect') expect(server.remoteDesktop.stopLeaseByUser(lease)).toBe(true);
+      if (event === 'revoke') server.updateSettings({ revokedControllers: ['viewer'] });
+      if (event === 'media-stopped') {
+        await expect(negotiate('viewer', lease)).rejects.toThrow('DESKTOP_VIDEO_BUSY');
+        mediaEvents.stopped?.(lease, 'ice-failed');
+      }
+      if (event === 'takeover') {
+        const next = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+          { op: 'start', displayId: '1', takeover: true },
+        ]) as { lease: string };
+        replacement = next.lease;
+        await expect(negotiate('viewer', replacement)).resolves.toEqual({ sdp: 'current-answer' });
+      }
+      const lastStop = stop.mock.calls.length;
+      const lastPumpStop = stopVideoPump.mock.calls.length;
+      finishOffer('late-answer');
+      expect(await late).toBeInstanceOf(Error);
+      expect(startVideoPump.mock.calls.map(([current]) => current.lease)).toEqual(replacement ? [replacement] : []);
+      expect(stop.mock.calls).toHaveLength(lastStop);
+      expect(stopVideoPump.mock.calls).toHaveLength(lastPumpStop);
+      expect(nativeOffer).toHaveBeenCalledTimes(replacement ? 2 : 1);
+      if (event === 'media-stopped') {
+        await expect(negotiate('viewer', lease)).resolves.toEqual({ sdp: 'current-answer' });
+        expect(startVideoPump.mock.lastCall?.[0].lease).toBe(lease);
+      }
+    },
+  );
 
   it('waits for upstream work to finish and a full quiet period even after the caller times out', async () => {
     const rootDir = path.join(tmpRoot, 'business-upgrade');

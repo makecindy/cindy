@@ -417,17 +417,13 @@ export function createDefaultPlatformAdapter(
     },
     ...(platform === 'linux' && linuxCapture
       ? {
-          async startVideoPump(
+          startVideoPump(
             lease: RemoteDesktopLease,
             sink: ExternalVideoSink,
             settings?: RemoteDesktopVideoSettings,
             context?: ResolveVideoSourceContext,
           ) {
-            const displays =
-              lastLinuxDisplays.length > 0
-                ? lastLinuxDisplays
-                : ((await resolveDisplays()) as LinuxNativeDisplay[]);
-            const target = displays.find((d) => d.id === lease.display.id);
+            const target = lastLinuxDisplays.find((d) => d.id === lease.display.id);
             if (!target) {
               throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
             }

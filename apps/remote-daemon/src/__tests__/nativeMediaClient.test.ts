@@ -49,3 +49,26 @@ it('sends control commands behind at most one external video update and never re
     client.dispose();
   }
 });
+
+it('does not send an offer canceled while the native child starts', async () => {
+  const child = Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: null, signalCode: null, kill: vi.fn(),
+  });
+  vi.mocked(spawn).mockReturnValue(child);
+  const onCommand = vi.fn();
+  child.stdin.on('data', onCommand);
+  const client = new NativeMediaClient({ binaryPath: process.execPath });
+  try {
+    let current = true;
+    const offer = client.offer({ lease: 'lease', sdp: 'v=0' }, () => {
+      if (!current) throw new Error('DESKTOP_LEASE_EXPIRED');
+    });
+    current = false;
+    child.stdout.write('{"type":"ready"}\n');
+    await expect(offer).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(onCommand).not.toHaveBeenCalled();
+  } finally {
+    client.dispose();
+  }
+});

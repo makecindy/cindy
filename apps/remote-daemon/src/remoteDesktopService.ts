@@ -75,7 +75,7 @@ export interface PlatformDesktopAdapter {
     sink: ExternalVideoSink,
     settings?: RemoteDesktopVideoSettings,
     context?: ResolveVideoSourceContext,
-  ): Promise<void> | void;
+  ): void;
   setVideoPumpHidden?(lease: string, hidden: boolean): void;
   setVideoPumpBackground?(lease: string, background: boolean): void;
   stopVideoPump?(lease?: string): void;
@@ -93,6 +93,10 @@ export interface RemoteDesktopServiceOptions {
   mediaClient?: NativeMediaClient;
   onActivityChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   now?: () => number;
+}
+
+interface MediaOffer {
+  lease: string;
 }
 
 function isCredentialRequest(value: unknown): value is { op: 'credential'; version?: unknown; kind?: unknown } {
@@ -124,7 +128,8 @@ export class RemoteDesktopService {
   private readonly credentialProvider?: RemoteCredentialProvider;
   private readonly onActivityChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   private readonly now: () => number;
-  private mediaLease: string | null = null;
+  private pendingOffer: MediaOffer | null = null;
+  private mediaOffer: MediaOffer | null = null;
   private activeConnectedAt = 0;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
@@ -158,10 +163,11 @@ export class RemoteDesktopService {
             this.adapter.requestKeyframe?.(lease);
           },
           onStopped: (lease) => {
-            this.adapter.stopVideoPump?.(lease);
-            if (this.mediaLease === lease) {
-              this.mediaLease = null;
-            }
+            const offer = this.mediaOffer;
+            if (offer?.lease === lease) this.retireMedia(offer, false);
+          },
+          onExit: () => {
+            if (this.mediaOffer) this.retireMedia(this.mediaOffer, false);
           },
         },
       });
@@ -220,58 +226,68 @@ export class RemoteDesktopService {
         ? (isCurrent, signal) => this.adapter.lockScreen!(isCurrent, signal)
         : undefined,
       offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
+        if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
+        const offer = { lease: lease.lease };
+        this.pendingOffer = offer;
         const requireCurrentLease = () => {
-          if (!this.controller.hasLease(lease.lease) || (ice && !this.isAuthorized(ice.peerDeviceId))) {
+          if (!this.controller.hasLease(offer.lease) || this.pendingOffer !== offer ||
+            (ice && !this.isAuthorized(ice.peerDeviceId))) {
             throw new Error('DESKTOP_LEASE_EXPIRED');
           }
         };
-        const iceServers = this.adapter.loadIceServers
-          ? await this.adapter.loadIceServers()
-          : options.loadDesktopVideoIce && ice
-            ? await options.loadDesktopVideoIce(ice.peerDeviceId)
-              .then((config) => nativeDesktopIceServers(config, ice.region))
-              .catch(() => desktopStunServers())
-            : desktopStunServers();
-        requireCurrentLease();
-        const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
-        const recentlyUnlocked =
-          lastUnlockedAt !== null && this.now() - lastUnlockedAt <= RECENT_UNLOCK_WINDOW_MS;
-        const videoContext: ResolveVideoSourceContext = {
-          cursorOverlay: cursorOverlay === true,
-          postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
-        };
-        const videoSource = this.adapter.resolveVideoSource
-          ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
-          : { kind: 'external' as const };
-        requireCurrentLease();
-        this.adapter.stopVideoPump?.();
-        this.mediaLease = lease.lease;
-        const answer = await this.media.offer({
-          lease: lease.lease,
-          attemptId,
-          sdp,
-          iceServers,
-          settings,
-          cursorOverlay: cursorOverlay === true,
-          videoSource,
-        });
-        if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
-          const sink: ExternalVideoSink = {
-            pushJpegFrame: (targetLease, jpegBase64, durationMs, cursor) =>
-              this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
-            pushH264Frame: (targetLease, data, durationMs, cursor) =>
-              this.media.pushH264Frame(targetLease, data, durationMs, cursor),
-            updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+        try {
+          const iceServers = this.adapter.loadIceServers
+            ? await this.adapter.loadIceServers()
+            : options.loadDesktopVideoIce && ice
+              ? await options.loadDesktopVideoIce(ice.peerDeviceId)
+                .then((config) => nativeDesktopIceServers(config, ice.region))
+                .catch(() => desktopStunServers())
+              : desktopStunServers();
+          requireCurrentLease();
+          const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
+          const recentlyUnlocked =
+            lastUnlockedAt !== null && this.now() - lastUnlockedAt <= RECENT_UNLOCK_WINDOW_MS;
+          const videoContext: ResolveVideoSourceContext = {
+            cursorOverlay: cursorOverlay === true,
+            postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
           };
-          try {
-            await this.adapter.startVideoPump(lease, sink, settings, videoContext);
-          } catch (err) {
-            this.adapter.stopVideoPump?.(lease.lease);
-            void this.media.stop(lease.lease);
-            throw err;
+          const videoSource = this.adapter.resolveVideoSource
+            ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
+            : { kind: 'external' as const };
+          requireCurrentLease();
+          if (this.mediaOffer) this.retireMedia(this.mediaOffer, false);
+          this.mediaOffer = offer;
+          const requireCurrentMedia = () => {
+            requireCurrentLease();
+            if (this.mediaOffer !== offer) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+          };
+          const answer = await this.media.offer({
+            lease: offer.lease,
+            attemptId,
+            sdp,
+            iceServers,
+            settings,
+            cursorOverlay: cursorOverlay === true,
+            videoSource,
+          }, requireCurrentMedia);
+          requireCurrentMedia();
+          if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
+            const sink: ExternalVideoSink = {
+              pushJpegFrame: (targetLease, jpegBase64, durationMs, cursor) =>
+                this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
+              pushH264Frame: (targetLease, data, durationMs, cursor) =>
+                this.media.pushH264Frame(targetLease, data, durationMs, cursor),
+              updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+            };
+            this.adapter.startVideoPump(lease, sink, settings, videoContext);
           }
+          return answer;
+        } catch (error) {
+          this.retireMedia(offer);
+          throw error;
+        } finally {
+          if (this.pendingOffer === offer) this.pendingOffer = null;
         }
-        return answer;
       },
       ice: async (request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply> => {
         return this.media.ice({
@@ -281,12 +297,7 @@ export class RemoteDesktopService {
           after: request.after,
         });
       },
-      stopVideo: () => {
-        const lease = this.mediaLease;
-        this.mediaLease = null;
-        this.adapter.stopVideoPump?.(lease ?? undefined);
-        void this.media.stop(lease ?? undefined);
-      },
+      stopVideo: () => this.cancelVideo(),
       viewerHidden: async (lease, hidden) => {
         this.adapter.setVideoPumpHidden?.(lease, hidden);
         await this.media.setViewerHidden(lease, hidden);
@@ -438,6 +449,18 @@ export class RemoteDesktopService {
     return this.handleControllerRequest(peer, raw, source);
   }
 
+  private cancelVideo(): void {
+    this.pendingOffer = null;
+    if (this.mediaOffer) this.retireMedia(this.mediaOffer);
+  }
+
+  private retireMedia(offer: MediaOffer, stopNative = true): void {
+    if (this.mediaOffer !== offer) return;
+    this.mediaOffer = null;
+    this.adapter.stopVideoPump?.(offer.lease);
+    if (stopNative) void this.media.stop(offer.lease);
+  }
+
   hasActiveSession(): boolean {
     return this.controller.state !== null;
   }
@@ -491,7 +514,7 @@ export class RemoteDesktopService {
       this.tickTimer = null;
     }
     this.controller.stop(undefined, undefined, 'shutdown');
-    this.adapter.stopVideoPump?.();
+    this.cancelVideo();
     this.credentialProvider?.dispose();
     this.media.dispose();
   }

@@ -267,8 +267,10 @@ export class NativeMediaClient {
   private async request<T>(
     payload: Record<string, unknown>,
     timeoutMs = DEFAULT_REPLY_TIMEOUT_MS,
+    beforeSend?: () => void,
   ): Promise<T> {
     await this.ensureStarted();
+    beforeSend?.();
     const id = crypto.randomUUID();
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -295,7 +297,7 @@ export class NativeMediaClient {
     return this.request<string>({ op: 'ping' }, 5_000);
   }
 
-  async offer(params: NativeOfferParams): Promise<string> {
+  async offer(params: NativeOfferParams, beforeSend?: () => void): Promise<string> {
     return this.request<string>(
       {
         op: 'offer',
@@ -309,6 +311,7 @@ export class NativeMediaClient {
         ...(params.videoSource ? { videoSource: params.videoSource } : {}),
       },
       DEFAULT_REPLY_TIMEOUT_MS,
+      beforeSend,
     );
   }
 
