@@ -541,10 +541,11 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   }
   if (appearance === 'titlebar') {
     const view = action.view && getApprovedGhostHostUi(entry.ghost)?.views?.find(view => view.id === action.view);
-    const unavailable = !!sessionId && !!getStickySessionDeviceId(sessionId) || !!view && view.scope === 'task' && !sessionId;
+    if (view && view.scope === 'task' && !sessionId) return null;
+    const unavailable = !!sessionId && !!getStickySessionDeviceId(sessionId);
     return <ChromeIconButton aria-label={`${title} · ${entry.ghost.manifest.name}`} tooltipSide="bottom"
       disabled={pending || state?.disabled || unavailable} onClick={() => void run()} className="shrink-0">
-      <Icon size={14} />
+      <Icon size={15} />
     </ChromeIconButton>;
   }
   if (appearance === 'rail') return <SidebarIconButton icon={Icon} label={`${title} · ${entry.ghost.manifest.name}`}
