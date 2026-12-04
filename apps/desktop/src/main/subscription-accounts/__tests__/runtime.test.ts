@@ -443,6 +443,7 @@ import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/mo
 import { resolveSubscriptionPoolProvider } from '../placement.js';
 import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
 import { subscriptionPoolSources } from '../../menubar/collect.js';
+import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
@@ -3617,6 +3618,76 @@ describe('pooled Codex resets', () => {
   });
 });
 
+it.each([
+  { nextWorkspace: 'another-workspace', expected: 'warming' },
+  { nextWorkspace: 'original-workspace', expected: 'ready' },
+])('keeps Codex slot capacity only for the same verified workspace ($expected)', async ({ nextWorkspace, expected }) => {
+  h.pools.openai = { strategy: 'expiring', accounts: [account('second')] };
+  h.login.mockClear();
+  let workspace = 'original-workspace';
+  let usedPercent = 20;
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 86_400;
+  h.tokens.mockImplementation(async () => ({ chatgptAccountId: workspace, canDispatch: () => true }));
+  h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+    limitId: 'codex', updatedAt: Date.now(), primary: null,
+    secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+  } } } }));
+  await readSubscriptionPool('openai');
+
+  const store = getSubscriptionCapacityStore();
+  const accountScopeKey = codexCapacityAccountKey('second');
+  const poolKey = 'weekly';
+  store.clearAccount(accountScopeKey);
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent: 0, atMs: now - 2_000,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  store.recordTurn({ accountScopeKey, poolKey, usd: 10, tokens: 100_000, cacheReadTokens: 0, atMs: now - 1_000 });
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent, atMs: now,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe('ready');
+
+  h.login.mockImplementationOnce(async () => { workspace = nextWorkspace; usedPercent = 5; });
+  await runSubscriptionAccountCommand({
+    providerId: 'openai', action: 'login', accountId: 'second', loginKey: 'capacity-relogin',
+  });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe(expected);
+});
+
+it.each([
+  { nextWorkspace: 'another-workspace', expected: 'warming' },
+  { nextWorkspace: 'original-workspace', expected: 'ready' },
+])('applies the same verified-workspace rule to the native default Codex slot ($expected)', async ({ nextWorkspace, expected }) => {
+  h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+  h.login.mockClear();
+  let workspace = 'original-workspace';
+  let usedPercent = 20;
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 86_400;
+  h.tokens.mockImplementation(async () => ({ chatgptAccountId: workspace, canDispatch: () => true }));
+  h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+    limitId: 'codex', updatedAt: Date.now(), primary: null,
+    secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+  } } } }));
+  await readSubscriptionPool('openai');
+
+  const store = getSubscriptionCapacityStore();
+  const accountScopeKey = codexCapacityAccountKey('default');
+  const poolKey = 'weekly';
+  store.clearAccount(accountScopeKey);
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent: 0, atMs: now - 2_000,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  store.recordTurn({ accountScopeKey, poolKey, usd: 10, tokens: 100_000, cacheReadTokens: 0, atMs: now - 1_000 });
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent, atMs: now,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe('ready');
+
+  h.login.mockImplementationOnce(async () => { workspace = nextWorkspace; usedPercent = 5; });
+  await runSubscriptionAccountCommand({
+    providerId: 'openai', action: 'login', accountId: 'default', loginKey: 'capacity-relogin-default',
+  });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe(expected);
+});
+
 // Standard: explicit Claude re-login used to be a no-op for connected accounts.
 // Two independent profiles expose cross-account renewal and wrong-browser-account
 // regressions that the existing add/connect tests did not exercise.
@@ -6608,6 +6679,38 @@ describe('native account assignment on the executing computer', () => {
     await expect(runSubscriptionAccountCommand({ action: 'merge', providerId: kind, target: other! }))
       .rejects.toThrow('built-in');
     expect(await ids(kind)).toEqual(['second']);
+  });
+  // #15547, unit: two companion profiles choose the same model on different providers.
+  // A paused copy in the Team pool and a historical alias must not widen the Max selection.
+  it('dispatches the saved teammate Claude provider only, including when its Max account is paused', async () => {
+    const max = 'anthropic-sub-12345678';
+    const alias = 'anthropic-sub-87654321';
+    h.pools.anthropic = { strategy: 'order', accounts: [
+      account('default'), { ...account('second'), paused: true }, account('third'),
+    ] };
+    h.created[max] = { kind: 'anthropic', name: 'Claude Max', account: 'third' };
+    h.created[alias] = { kind: 'anthropic', name: 'Claude Max', account: 'second' };
+    h.placement['anthropic:third'] = max;
+    h.read.mockImplementation(async (_kind: string, directory: string) => ({
+      authenticated: true, identity: directory.endsWith('default') ? 'team@example.test' : 'max@example.test',
+    }));
+    const calls: string[] = [];
+    const agent = withSubscriptionAccounts({ kind: 'claude-code', startSession: async (opts: StartSessionOptions) => {
+      const directory = opts[NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir;
+      return { id: opts.sessionId, send: async () => { calls.push(directory); }, close: async () => {} };
+    } } as unknown as BaseAgent);
+    const dispatch = async (providerId: string, sessionId: string) => {
+      const handle = await agent.startSession({ model: 'claude-sonnet', providerId, sessionId } as StartSessionOptions);
+      await handle.send({ type: 'user', content: 'fixture message' });
+      await handle.close();
+    };
+    await dispatch('anthropic', 'team-first');
+    await dispatch(max, 'max-first');
+    await expect(dispatch(alias, 'paused-historical-alias')).rejects.toThrow();
+    await runSubscriptionAccountCommand({ action: 'configure', providerId: max, accountId: 'third', paused: true });
+    await expect(dispatch(max, 'max-blocked')).rejects.toThrow();
+    await dispatch('anthropic', 'team-still-ready');
+    expect(calls).toEqual(['anthropic/default', 'anthropic/third', 'anthropic/default']);
   });
   // PR #10405, unit: merging an entire multi-account provider previously pinned every old task
   // to its first account. Start and fork must keep the native history's recorded second account.
@@ -10892,4 +10995,176 @@ it('does not lock out the sole unpaused subscription account with cooling when s
   const failover = await acquireSubscriptionAccount('openai', 'gpt-6', []);
   expect(failover?.accountId).toBe('default');
   failover?.release();
+});
+
+// Unit, 2026-12-04 incident (subscription-account-pools.md):
+// 1) A live Claude pool handle or unpooled default Claude session must refuse the next send
+//    with [SUBSCRIPTION_ACCOUNT_LIMITED] as soon as plan quota hits 100% (status='allowed')
+//    or active overage (isUsingOverage=true), preventing silent Extra Usage credit burn.
+// 2) Pausing or removing a hosted subscription account must fail next send with
+//    [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] and allow canSwitchHostedSubscriptionAccount when a sibling exists.
+describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switching', () => {
+  it.each([
+    ['100% allowed window', { status: 'allowed', rateLimitType: 'five_hour', utilization: 1 }],
+    ['active overage flag', { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.9, isUsingOverage: true }],
+  ] as const)('blocks next send on a live Claude pool handle after %s without calling the CLI', async (_label, event) => {
+    const now = 1_800_000_000_000;
+    const reset = now / 1000 + 3600;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+      h.usage.mockResolvedValue({
+        claudeUsage: {
+          source: 'oauth-endpoint',
+          updatedAt: now,
+          fiveHour: { utilization: 60, resetsAt: reset },
+          sevenDay: { utilization: 20, resetsAt: reset + 86_400 },
+        },
+      });
+      const nativeSend = vi.fn(async () => undefined);
+      let capturedAccount: StartSessionOptions[typeof NATIVE_SUBSCRIPTION_ACCOUNT];
+      const agent = withSubscriptionAccounts({
+        kind: 'claude-code',
+        startSession: async (options: StartSessionOptions) => {
+          capturedAccount = options[NATIVE_SUBSCRIPTION_ACCOUNT];
+          return {
+            id: 'native-claude-extra',
+            model: options.model,
+            send: nativeSend,
+            events: () => ({ async *[Symbol.asyncIterator]() {} }),
+            close: async () => undefined,
+          };
+        },
+      } as unknown as BaseAgent);
+      const handle = await agent.startSession({
+        sessionId: 'claude-extra-live',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+      } as StartSessionOptions);
+      try {
+        await handle.send({ type: 'user', content: 'turn-1' });
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        observeSubscriptionAccountUsage(capturedAccount!, { ...event, resetsAt: reset });
+        await expect(handle.send({ type: 'user', content: 'turn-2' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_LIMITED]');
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('blocks startSession and next send on an unpooled legacy Claude subscription when cached quota is exhausted', async () => {
+    h.pools = {};
+    const now = 1_800_000_000_000;
+    const reset = now / 1000 + 3600;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      let currentSnapshot: {
+        source: 'oauth-endpoint' | 'unified-headers';
+        updatedAt: number;
+        fiveHour?: { utilization: number; resetsAt: number };
+        usingOverage?: boolean;
+      } = {
+        source: 'oauth-endpoint',
+        updatedAt: now,
+        fiveHour: { utilization: 50, resetsAt: reset },
+      };
+      const nativeSend = vi.fn(async () => undefined);
+      const nativeStart = vi.fn(async (options: StartSessionOptions) => ({
+        id: 'legacy-claude-1',
+        model: options.model,
+        send: nativeSend,
+        events: () => ({ async *[Symbol.asyncIterator]() {} }),
+        close: async () => undefined,
+      }));
+      const agent = withSubscriptionAccounts(
+        { kind: 'claude-code', startSession: nativeStart } as unknown as BaseAgent,
+        {
+          getState: async () => ({ authenticated: true }),
+          peekClaudeSubscriptionUsage: () => currentSnapshot,
+        },
+      );
+      const handle = await agent.startSession({
+        sessionId: 'legacy-claude-session',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+      } as StartSessionOptions);
+      try {
+        await handle.send({ type: 'user', content: 'turn-1' });
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        currentSnapshot = { source: 'unified-headers', updatedAt: now, usingOverage: true };
+        await expect(handle.send({ type: 'user', content: 'turn-2' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_LIMITED]');
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+      } finally {
+        await handle.close();
+      }
+      // Fresh start while exhausted is also blocked before spawning CLI.
+      await expect(agent.startSession({
+        sessionId: 'legacy-claude-new',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+      } as StartSessionOptions)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_LIMITED]');
+      expect(nativeStart).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(['paused', 'removed'] as const)(
+    'rejects live send with [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] and reports hosted switch availability when account is %s',
+    async (action) => {
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+      const nativeSend = vi.fn(async () => undefined);
+      const agent = withSubscriptionAccounts({
+        kind: 'claude-code',
+        startSession: async (options: StartSessionOptions) => ({
+          id: `native-${action}`,
+          model: options.model,
+          send: nativeSend,
+          events: () => ({ async *[Symbol.asyncIterator]() {} }),
+          close: async () => undefined,
+        }),
+      } as unknown as BaseAgent);
+      const sessionId = `hosted-${action}-task`;
+      const handle = await agent.startSession({
+        sessionId,
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+        deviceHosted: { guest: true },
+      } as StartSessionOptions);
+      try {
+        await handle.send({ type: 'user', content: 'turn-1' });
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        if (action === 'paused') {
+          h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('default'), paused: true }, account('second')] };
+        } else {
+          h.pools.anthropic = { strategy: 'order', accounts: [account('second')] };
+        }
+        await expect(handle.send({ type: 'user', content: 'turn-2' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        expect(await canSwitchHostedSubscriptionAccount('anthropic', sessionId, 'claude-sonnet-4-6')).toBe(true);
+        const accountView = () => readSubscriptionSessionAccount('anthropic', {
+          sessionId, model: 'claude-sonnet-4-6', routeProviderId: 'anthropic',
+        }, { remote: true, ownComputer: true });
+        if (action === 'removed') {
+          await expect(accountView()).resolves.toMatchObject({
+            state: 'unavailable', routeProviderId: 'anthropic', replacementProviderId: 'anthropic',
+          });
+        }
+
+        // When the remaining sibling is also paused, hosted switch availability becomes false.
+        h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('second'), paused: true }] };
+        expect(await canSwitchHostedSubscriptionAccount('anthropic', sessionId, 'claude-sonnet-4-6')).toBe(false);
+        expect((await accountView()).replacementProviderId).toBeUndefined();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 });

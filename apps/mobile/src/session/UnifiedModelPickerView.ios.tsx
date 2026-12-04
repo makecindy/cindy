@@ -679,13 +679,22 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                       label={quickEffort.hint
                         ? `${t("models.options.reasoningEffort")} (${quickEffort.hint})`
                         : t("models.options.reasoningEffort")}
-                      selection={quickEffort.effort || quickEffort.efforts[0]!}
+                      selection={quickEffort.effort || (quickEffort.customOption ? "__custom__" : quickEffort.efforts[0]!)}
                       onSelectionChange={(effort: string) => {
+                        if (effort === "__custom__") {
+                          quickEffort.customOption?.onSelect();
+                          return;
+                        }
                         if (quickEffort.efforts.includes(effort)) quickEffort.onChange(effort);
                       }}
                       modifiers={[pickerStyle("inline")]}
                       testID={`${p.testID}.modelGroup.${row.id}.quick.effort`}
                     >
+                      {quickEffort.customOption ? (
+                        <Text key="__custom__" modifiers={[tag("__custom__")]}>
+                          {quickEffort.customOption.label}
+                        </Text>
+                      ) : null}
                       {quickEffort.efforts.map((effort) => (
                         <Text key={effort} modifiers={[tag(effort)]}>
                           {effort === quickEffort.recommendedEffort
@@ -733,20 +742,31 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                       <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textTertiary)]}>
                         {item.label}
                       </Text>
-                      <Text
-                        modifiers={[
-                          font({ textStyle: "caption" }),
-                          foregroundStyle(
-                            item.level === "crit"
-                              ? colors.quotaBarCrit
-                              : item.level === "warn"
-                                ? colors.quotaBarWarn
-                                : colors.textSecondary,
-                          ),
-                        ]}
-                      >
-                        {`${item.remaining}%`}
-                      </Text>
+                      {item.statusText ? (
+                        <>
+                          <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textTertiary)]}>
+                            ·
+                          </Text>
+                          <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textTertiary)]}>
+                            {item.statusText}
+                          </Text>
+                        </>
+                      ) : (
+                        <Text
+                          modifiers={[
+                            font({ textStyle: "caption" }),
+                            foregroundStyle(
+                              item.level === "crit"
+                                ? colors.quotaBarCrit
+                                : item.level === "warn"
+                                  ? colors.quotaBarWarn
+                                  : colors.textSecondary,
+                            ),
+                          ]}
+                        >
+                          {`${item.remaining}%`}
+                        </Text>
+                      )}
                     </HStack>
                   ))}
                 </HStack>
@@ -771,17 +791,17 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                     modifiers={[
                       font({ textStyle: "caption" }),
                       foregroundStyle(
-                        group.quota.remaining === undefined && group.quota.level === "crit"
-                          ? colors.quotaBarCrit
-                          : colors.textSecondary,
+                        group.quota.statusText ? colors.textTertiary : colors.textSecondary,
                       ),
                     ]}
                   >
-                    {typeof group.quota.remaining === "number"
-                      ? `${group.quota.remaining}%`
-                      : group.quota.summary}
+                    {group.quota.statusText
+                      ? group.quota.statusText
+                      : typeof group.quota.remaining === "number"
+                        ? `${group.quota.remaining}%`
+                        : group.quota.summary}
                   </Text>
-                  {group.quota.reset ? (
+                  {!group.quota.statusText && group.quota.reset ? (
                     <HStack spacing={4}>
                       <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textSecondary)]}>
                         · {group.quota.reset.remaining}%

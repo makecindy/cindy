@@ -8,7 +8,9 @@
     "tooManyTitle": "Demasiados elementos",
     "tooManyMessage": "Puedes compartir hasta 20 elementos a la vez. Vuelve a la aplicación de origen y selecciona menos elementos.",
     "receiving": "Recibiendo contenido compartido…",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "unreadableMessage": "No se pudo leer el contenido. Si es una página web, copia el enlace y pégalo en una tarea nueva.",
+    "storageMessage": "Cindy no pudo guardar el contenido en el almacenamiento compartido."
   },
   "fr": {
     "receivedTitle": "Contenu reçu",
@@ -19,7 +21,9 @@
     "tooManyTitle": "Trop d’éléments",
     "tooManyMessage": "Vous pouvez partager jusqu’à 20 éléments à la fois. Revenez à l’application d’origine et sélectionnez moins d’éléments.",
     "receiving": "Réception du contenu partagé…",
-    "cancel": "Annuler"
+    "cancel": "Annuler",
+    "unreadableMessage": "Impossible de lire le contenu. Pour une page web, copiez le lien et collez-le dans une nouvelle tâche.",
+    "storageMessage": "Cindy n’a pas pu enregistrer le contenu dans le stockage partagé."
   },
   "de": {
     "receivedTitle": "Inhalt empfangen",
@@ -30,7 +34,9 @@
     "tooManyTitle": "Zu viele Elemente",
     "tooManyMessage": "Du kannst bis zu 20 Elemente gleichzeitig teilen. Kehre zur ursprünglichen App zurück und wähle weniger Elemente aus.",
     "receiving": "Geteilte Inhalte werden empfangen…",
-    "cancel": "Abbrechen"
+    "cancel": "Abbrechen",
+    "unreadableMessage": "Der Inhalt konnte nicht gelesen werden. Bei Webseiten kannst du den Link kopieren und in eine neue Aufgabe einfügen.",
+    "storageMessage": "Cindy konnte den Inhalt nicht im gemeinsamen Speicher sichern."
   },
   "pt-PT": {
     "receivedTitle": "Conteúdo recebido",
@@ -41,7 +47,9 @@
     "tooManyTitle": "Demasiados itens",
     "tooManyMessage": "Pode partilhar até 20 itens de cada vez. Volte à aplicação de origem e selecione menos itens.",
     "receiving": "A receber conteúdo partilhado…",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "unreadableMessage": "Não foi possível ler o conteúdo. Para uma página web, copie a ligação e cole-a numa nova tarefa.",
+    "storageMessage": "Não foi possível guardar o conteúdo no armazenamento partilhado."
   },
   "pt-BR": {
     "receivedTitle": "Conteúdo recebido",
@@ -52,7 +60,9 @@
     "tooManyTitle": "Itens demais",
     "tooManyMessage": "Você pode compartilhar até 20 itens por vez. Volte ao aplicativo de origem e selecione menos itens.",
     "receiving": "Recebendo conteúdo compartilhado…",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "unreadableMessage": "Não foi possível ler o conteúdo. Para uma página da web, copie o link e cole em uma nova tarefa.",
+    "storageMessage": "Não foi possível salvar o conteúdo no armazenamento compartilhado."
   },
   "en": {
     "receivedTitle": "Content received",
@@ -63,7 +73,9 @@
     "tooManyTitle": "Too many items",
     "tooManyMessage": "Share up to 20 items at a time. Return to the source app and select fewer items.",
     "receiving": "Receiving shared content…",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "unreadableMessage": "The source app did not provide readable content. For a web page, copy its link and paste it into a new task.",
+    "storageMessage": "Cindy could not save the content to shared storage."
   },
   "zh-Hans": {
     "receivedTitle": "内容已接收",
@@ -74,7 +86,9 @@
     "tooManyTitle": "分享内容过多",
     "tooManyMessage": "一次最多接收 20 项内容。请返回来源 App，分批选择后分享。",
     "receiving": "正在接收分享…",
-    "cancel": "取消"
+    "cancel": "取消",
+    "unreadableMessage": "未能读取原应用分享的内容。如果分享的是网页，可以复制链接并粘贴到新任务。",
+    "storageMessage": "未能将内容保存到 Cindy 的共享存储空间。"
   },
   "zh-Hant": {
     "receivedTitle": "內容已接收",
@@ -85,7 +99,9 @@
     "tooManyTitle": "分享內容過多",
     "tooManyMessage": "一次最多接收 20 項內容。請返回來源 App，分批選取後分享。",
     "receiving": "正在接收分享…",
-    "cancel": "取消"
+    "cancel": "取消",
+    "unreadableMessage": "無法讀取來源 App 分享的內容。如果分享的是網頁，可以複製連結並貼到新任務。",
+    "storageMessage": "無法將內容儲存到 Cindy 的共享儲存空間。"
   },
   "ja": {
     "receivedTitle": "共有内容を受け取りました",
@@ -96,7 +112,9 @@
     "tooManyTitle": "共有項目が多すぎます",
     "tooManyMessage": "一度に共有できるのは20項目までです。元のアプリに戻り、分けて共有してください。",
     "receiving": "共有内容を受け取り中…",
-    "cancel": "キャンセル"
+    "cancel": "キャンセル",
+    "unreadableMessage": "共有元の内容を読み取れませんでした。ウェブページの場合は、リンクをコピーして新しいタスクに貼り付けてください。",
+    "storageMessage": "共有ストレージに内容を保存できませんでした。"
   },
   "ko": {
     "receivedTitle": "공유 내용을 받았어요",
@@ -107,7 +125,9 @@
     "tooManyTitle": "공유 항목이 너무 많습니다",
     "tooManyMessage": "한 번에 최대 20개 항목을 공유할 수 있습니다. 원래 앱으로 돌아가 나누어 공유하세요.",
     "receiving": "공유 내용을 받는 중…",
-    "cancel": "취소"
+    "cancel": "취소",
+    "unreadableMessage": "원본 앱의 내용을 읽을 수 없습니다. 웹페이지라면 링크를 복사해 새 작업에 붙여넣으세요.",
+    "storageMessage": "공유 저장 공간에 내용을 저장할 수 없습니다."
   },
   "id": {
     "receivedTitle": "Konten diterima",
@@ -118,6 +138,8 @@
     "tooManyTitle": "Terlalu banyak item",
     "tooManyMessage": "Bagikan maksimal 20 item sekaligus. Kembali ke aplikasi sumber dan pilih lebih sedikit item.",
     "receiving": "Menerima konten yang dibagikan…",
-    "cancel": "Batal"
+    "cancel": "Batal",
+    "unreadableMessage": "Konten dari aplikasi asal tidak dapat dibaca. Untuk halaman web, salin tautan dan tempel ke tugas baru.",
+    "storageMessage": "Cindy tidak dapat menyimpan konten ke penyimpanan bersama."
   }
 }

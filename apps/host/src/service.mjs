@@ -29,6 +29,11 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions',
   ]),
+  // Trusted native-client pure reads (loopback Bearer + matching host instance, no Origin):
+  // allowed while held without opening them to Web cookies or remote Device Link callers.
+  trustedRead: Object.freeze([
+    '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
+  ]),
   // Stopping or interrupting the running turn.
   stop: Object.freeze(['/api/input/stop']),
   // Answering the running turn: its permission requests and questions, and its plugin prompts. An
@@ -52,6 +57,32 @@ export function createHostService(deps) {
     if (held && !ALLOWED_WHILE_HELD.has(pathname)) throw holdError(held);
     if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
       throw holdError(held);
+
+    if (
+      pathname === '/api/relaunch/blocking-activity'
+      || pathname === '/api/relaunch/blocking-summary'
+      || pathname === '/api/relaunch/status'
+    ) {
+      if (!context.trustedNativeClient) {
+        throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+      }
+      if (!deps.relaunchActivity) {
+        throwIpcError('PRECONDITION_FAILED', 'Relaunch activity service is unavailable');
+      }
+      if (pathname === '/api/relaunch/blocking-activity') {
+        return {
+          status: 200,
+          body: await deps.relaunchActivity.blockingActivity({
+            silent: body?.silent === true,
+            excludeTurns: body?.excludeTurns === true,
+          }),
+        };
+      }
+      if (pathname === '/api/relaunch/blocking-summary') {
+        return { status: 200, body: await deps.relaunchActivity.blockingSummary() };
+      }
+      return { status: 200, body: await deps.relaunchActivity.status() };
+    }
 
     for (const [action, handler] of Object.entries(HOST_BROWSER_SETTINGS_ACTIONS)) {
       if (pathname === `/api/browser-backend/${action}`)
@@ -114,7 +145,7 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/project-info/auto-icon') return { status: 200, body: await deps.resolveAutomaticProjectIcon(body) };
     if (url.pathname === '/api/project-info/image') return { status: 200, body: await deps.readProjectIconImage(body) };
-    if (url.pathname === '/api/project-info/get') return { status: 200, body: await deps.readProjectInfo() };
+    if (url.pathname === '/api/project-info/get') return { status: 200, body: await deps.readProjectInfo(body?.previewName) };
     if (pathname === '/api/project-info/desktop-set') {
       if (!context.caller?.startsWith('local-api:') || typeof body?.requestId !== 'string' || !body.requestId)
         return { status: 403, body: { error: 'desktop_project_request_required' } };

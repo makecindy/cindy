@@ -20,10 +20,19 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 }));
 vi.mock('../../ownerContext.js', () => ({ ownerScopedPath: () => paths.file }));
 
-import { modelGroupAutoSwitchOn, type ModelGroupRoute, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import {
+  MODEL_GROUP_EXPANDED_PREFIX,
+  MODEL_GROUP_LIMITS,
+  modelGroupAutoSwitchOn,
+  modelGroupsConfigForRemote,
+  normalizeModelGroupsConfig,
+  sanitizeModelGroupNote,
+  type ModelGroupRoute,
+  type ModelGroupsConfig,
+} from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
-import { readModelGroupsConfig, writeModelGroupsConfig } from '../store.js';
+import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -354,5 +363,83 @@ describe('model groups store', () => {
     expect(locations).toHaveBeenCalledTimes(2);
     expect(readModelGroupsConfig().sourceRoutes?.map((route) => route.id) ?? []).toContain('auto:antigravity');
     expect(remotePluginEngines).toHaveBeenCalledWith('share:agy-1');
+  });
+
+  // 2026-12-02 回归：自定义路由 note 支持最长 300 字与控制字符清洗，仅保留在用户自建路由（!parent）上，
+  // 并在磁盘落盘与跨端 modelGroupsConfigForRemote 中原样透传。
+  it('persists and sanitizes custom route note, strips it on merged parent routes, and forwards it remotely', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    expect(sanitizeModelGroupNote('  复杂架构\x00设计\r\n排障  ')).toBe('复杂架构设计\n排障');
+    expect(sanitizeModelGroupNote('   ')).toBeUndefined();
+    expect(sanitizeModelGroupNote('a'.repeat(400))?.length).toBe(MODEL_GROUP_LIMITS.note);
+
+    const expandedId = `${MODEL_GROUP_EXPANDED_PREFIX}auto:openai:gpt`;
+    const normalized = normalizeModelGroupsConfig({
+      routes: [
+        { ...ROUTE, id: 'expert', name: '专家', note: '  架构与评审\x07  ' },
+        {
+          ...ROUTE,
+          id: expandedId,
+          name: 'GPT',
+          parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt' },
+          note: '不应该保留在合并路由上',
+        },
+      ],
+    });
+    expect(normalized.routes.find((r) => r.id === 'expert')?.note).toBe('架构与评审');
+    expect(normalized.routes.find((r) => r.id === expandedId)?.note).toBeUndefined();
+
+    writeModelGroupsConfig({ routes: [{ ...ROUTE, id: 'expert', name: '专家', note: '复杂架构设计' }] });
+    const reread = readModelGroupsConfig();
+    expect(reread.routes[0]?.note).toBe('复杂架构设计');
+    const remote = modelGroupsConfigForRemote(reread);
+    expect(remote.routes[0]?.note).toBe('复杂架构设计');
+  });
+
+  // PR #15216: a warm but expired catalog must finish its shared refresh before lookup can
+  // declare a route missing. Startup tests only covered an empty/provisional catalog. Tier: unit.
+  it('waits for an in-flight refresh of a previously populated remote catalog', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    let clock = 200_000;
+    const locations = vi.fn(async () => ({
+      status: 'complete' as const,
+      locations: [{ agentDeviceId: 'peer-mac' }],
+    }));
+    let release!: () => void;
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    const remoteViews = vi.fn(async () => ({ views: [providerView('openai', 'gpt-old')], stale: false }))
+      .mockImplementationOnce(async () => ({ views: [providerView('openai', 'gpt-old')], stale: false }))
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => { release = resolve; started(); });
+        return { views: [providerView('openai', 'gpt-new')], stale: false };
+      });
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews: async () => [providerView('openai', 'gpt-local')],
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations,
+      remoteViews,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => clock,
+    });
+
+    await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    const models = () => readModelGroupsConfigForSelected().routes.flatMap((route) => route.candidates.map((candidate) => candidate.model));
+    expect(models()).toContain('gpt-old');
+    clock += 65_000;
+    await runtime.refreshAutoModelGroupRoutes();
+    await reading;
+    // A nearby request reuses this read rather than opening a second peer request.
+    const nextModels = runtime.refreshAutoModelGroupRoutes({ waitRemote: true }).then(models);
+    await Promise.resolve();
+    release();
+    expect(await nextModels).toContain('gpt-new');
+    expect(remoteViews).toHaveBeenCalledTimes(2);
   });
 });

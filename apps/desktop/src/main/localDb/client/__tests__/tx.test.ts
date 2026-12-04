@@ -76,6 +76,7 @@ CREATE TABLE project_aliases (
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT 'New Maker',
+  title_source TEXT,
   working_dir TEXT,
   project_dir TEXT,
   model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
@@ -102,6 +103,7 @@ CREATE TABLE sessions (
   agent_kind TEXT NOT NULL DEFAULT 'cc',
   orca_role TEXT,
   source TEXT NOT NULL DEFAULT 'desktop',
+  im_channel TEXT,
   side_chat_promoted INTEGER NOT NULL DEFAULT 0,
   side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
   extra_dirs TEXT NOT NULL DEFAULT '[]',

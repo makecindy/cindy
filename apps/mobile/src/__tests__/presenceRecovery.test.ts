@@ -122,6 +122,7 @@ describe('unavailable mirror wipe timer', () => {
       clearTimer: clearTimeout,
       wipe,
       isConfirmationInFlight: undefined as (() => boolean) | undefined,
+      isReconnectPending: undefined as (() => boolean) | undefined,
     };
     schedulePresenceWipeTimer(timers, states, 'dev-1', 5_000, deps);
     return { deps, states, timers, wipe };
@@ -245,6 +246,31 @@ describe('unavailable mirror wipe timer', () => {
 
     expect(timers.has('dev-1')).toBe(false);
     expect(wipe).toHaveBeenCalledWith('dev-1');
+    vi.useRealTimers();
+  });
+
+  // Basis: Nara #100 (2026-12-02): an Agent-Net connection drop reports the computer offline while its directory entry stays
+  // online and the socket redials it with backoff (1 s, 2 s, 4 s ...); a redial past the 5 s grace wiped the cached tasks and
+  // catalogs of a computer that was coming back. Gap: no case had a pending redial. Minimal failing input: a redial still
+  // pending at the grace deadline. Contrast: it stops deferring once the redial is no longer pending (offline in the
+  // directory, revoked, control off) and at the first-offline lifetime even while still pending. Tier: unit.
+  it('defers cleanup while the connection is being redialed, up to the first-offline lifetime', () => {
+    const { deps, wipe } = timerHarness();
+    let redialing = true;
+    deps.isReconnectPending = () => redialing;
+    vi.advanceTimersByTime(5_000);
+    expect(wipe).not.toHaveBeenCalled();
+    redialing = false;
+    vi.advanceTimersByTime(1_000);
+    expect(wipe).toHaveBeenCalledWith('dev-1');
+
+    wipe.mockClear();
+    const second = timerHarness();
+    second.deps.isReconnectPending = () => true;
+    vi.advanceTimersByTime(PRESENCE_WIPE_MAX_LIFETIME_MS - 1);
+    expect(second.wipe).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(second.wipe).toHaveBeenCalledWith('dev-1');
     vi.useRealTimers();
   });
 

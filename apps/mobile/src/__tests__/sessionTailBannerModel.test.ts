@@ -151,14 +151,14 @@ describe('resolveSessionTailBanner — error-tail', () => {
     expect((encrypted as { text: string }).text).toContain('加密');
   });
 
-  it('does not relabel a concrete compact overflow as unreadable encrypted history', () => {
+  it.each(['context-overflow', 'context_length_exceeded'])('keeps concrete overflow guidance for %s', reason => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [errorRow('overflow', '2026-01-01T00:00:02.000Z', {
         message: 'Error running remote compact task: maximum context length exceeded',
-        reason: 'context-overflow',
+        reason,
       })],
     }));
-    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t('session.tail.replyFailed'), retryable: true });
+    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t('session.tail.contextOverflow'), retryable: false });
     expect((state as { text: string }).text).not.toContain(i18n.t('session.tail.remoteCompactEncryptedContent'));
   });
 
@@ -272,6 +272,7 @@ describe('findRetryableDismissedErrorTailClientId', () => {
     ['local dismissal before it syncs', overload, new Set(['e1']), 'e1'],
     ['upstream 5xx', { message: '550 status code (no body)', dismissed: true }, new Set<string>(), 'e1'],
     ['network', { message: 'fetch failed: ECONNRESET', dismissed: true }, new Set<string>(), 'e1'],
+    ['certificate code', { message: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', dismissed: true }, new Set<string>(), 'e1'],
     ['still shown in the tail notice', overload, new Set<string>(), null],
     ['unknown failure', { message: 'process exited unexpectedly', dismissed: true }, new Set<string>(), null],
     ['app-exit marker', { message: 'interrupted', reason: APP_EXIT_INTERRUPTED_REASON, dismissed: true }, new Set<string>(), null],
@@ -285,6 +286,7 @@ describe('findRetryableDismissedErrorTailClientId', () => {
   it.each([
     ['overload', overload, 'session.tail.overloadBusyRetry'],
     ['network', { message: 'fetch failed: ECONNRESET' }, 'session.tail.networkUnreachableRetry'],
+    ['certificate', { message: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' }, 'session.tail.certificateError'],
   ])('points the %s tail notice to its Retry button', (_case, content, key) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', content)] }));
     expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t(key), retryable: true });

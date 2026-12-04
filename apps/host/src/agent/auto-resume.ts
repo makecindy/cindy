@@ -46,6 +46,8 @@ export interface HostAutoResumePorts {
   history(sessionId: string): AutoResumeHistory;
   /** The task's live runtime, if any. */
   getSession(sessionId: string): Session | null | undefined;
+  /** Explicitly closes a still-live broken ACP runtime before auto-resume rebuilds it. */
+  closeSessionForRebuild?(sessionId: string): Promise<void>;
   /** Writes a user row (the Host's message store). */
   createDbMessage: CreateDbMessage;
   /** The product-turn failure gate and finalizer of this runtime (product-turn.ts); read when used. */
@@ -181,6 +183,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         }
       : undefined,
     resumeQuotaWait: undefined,
+    resumeNetworkWait: undefined,
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
     // The Node Host does not manage local subscription-account pools.
@@ -192,6 +195,8 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     // The lease a continuation-only resume keeps on its runtime (register.ts keeps it across an
     // unexpected close). The Host does not tear the resume down when a runtime closes, so nothing reads it.
     pendingContinuationOnlyAutoResumeRebuilds: new WeakMap<Session, number>(),
+    pendingRuntimeRebuildAutoResumes: new WeakMap<Session, number>(),
+    closeSessionForRebuild: ports.closeSessionForRebuild,
     maybeApplySessionRuntimeFallback: ports.maybeApplySessionRuntimeFallback ?? (async () => UNCHANGED_ROUTE),
     pendingSessionRuntimeFallbackRebuilds,
     // Provider-group tasks are refused at admission (see above).

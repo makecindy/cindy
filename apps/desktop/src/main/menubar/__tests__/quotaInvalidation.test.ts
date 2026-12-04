@@ -23,7 +23,8 @@ const mocks = vi.hoisted(() => ({
   pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
   poolListeners: new Set<() => void>(),
   pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
-  pluginAccountListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
+  pluginAccountListeners: new Set<() => void>(), pluginQuotaModelListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
+  pluginQuotaModels: [] as string[],
   pluginUsageRead: vi.fn(),
   pluginEngineListeners: new Set<() => void>(),
   presentationListeners: new Set<() => void>(),
@@ -86,6 +87,11 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   readPluginEnginePoolView: (...args: unknown[]) => mocks.pluginPoolRead(...args),
+  readLocalPluginAccountQuotaModels: () => mocks.pluginQuotaModels,
+  onLocalPluginAccountQuotaModelsChanged: (listener: () => void) => {
+    mocks.pluginQuotaModelListeners.add(listener);
+    return () => mocks.pluginQuotaModelListeners.delete(listener);
+  },
   onPluginEngineAccountsChanged: (listener: () => void) => {
     mocks.pluginAccountListeners.add(listener);
     return () => mocks.pluginAccountListeners.delete(listener);
@@ -142,7 +148,7 @@ beforeEach(() => {
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
   mocks.openRemoteSettings.mockReset(); mocks.onHelperMessage = null;
   mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
-  mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear();
+  mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
   mocks.applyDraftRoute.mockReset();
@@ -483,6 +489,39 @@ it('removes a paused plugin account from the live overview on its pool notificat
   expect(overview.latest()?.view.sources).toEqual([]);
   stop();
   expect(mocks.pluginAccountListeners.size).toBe(0);
+});
+
+// Unit #14837: the real overview collector must repaint on evidence alone, even though
+// the reserved lease already exists and neither the task list nor usage accounting emits.
+it('coalesces plugin model evidence notifications into one overview and widget update', async () => {
+  const providerId = 'acp-plugin:agy:agy';
+  mocks.pluginEngines = [{ key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, reportsUsage: true, models: [], permissionModes: [], defaultPermissionMode: 'ask',
+    accounts: { methods: [{ id: 'login', label: 'Login', kind: 'browser' }] } }];
+  const account = { id: 'default', paused: false, limit: 1, weight: 1, directory: '', running: 1,
+    status: 'ready' as const, usage: { plugin: { updatedAt: Date.now(), windows: [
+      { label: 'Gemini Models · weekly', models: ['gemini-neon'], remainingPercent: 91, windowMinutes: 10080 },
+      { label: 'Claude and GPT models · weekly', models: ['claude-sonnet'], remainingPercent: 21, windowMinutes: 10080 },
+    ] } } };
+  mocks.pluginPoolRead.mockResolvedValue({ providerId, configured: true, strategy: 'rotate', accounts: [account] });
+  mocks.pluginQuotaModels = ['gemini-neon'];
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const stop = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(overview.latest()?.view.sources[0]).toMatchObject({ id: providerId, value: '91' });
+    const readsBefore = mocks.pluginPoolRead.mock.calls.length;
+    mocks.pluginQuotaModels = ['claude-sonnet'];
+    for (let i = 0; i < 3; i++) for (const notify of mocks.pluginQuotaModelListeners) notify();
+    await vi.advanceTimersByTimeAsync(400);
+    const view = overview.latest()?.view;
+    expect(view?.sources[0]).toMatchObject({ id: providerId, value: '21' });
+    expect(view && buildUsageWidgetSnapshot(view, Date.now(), () => null)?.sources[0]).toMatchObject({ id: providerId, value: '21' });
+    expect(mocks.pluginPoolRead).toHaveBeenCalledTimes(readsBefore + 1);
+  } finally { stop(); }
+  expect(mocks.pluginQuotaModelListeners.size).toBe(0);
 });
 
 // #10110 review, unit: real native refresh message -> overview -> collector ->
@@ -1077,4 +1116,85 @@ it('rebuilds menu bar and widget labels immediately when a subscription provider
 
   service.stop();
   expect(mocks.presentationListeners.size).toBe(0);
+});
+
+/* 测试价值：面板关闭时远端电脑与接收分享的配额缓存长达 10 分钟，撞配额横幅需要按 maxRemoteAgeMs 同时刷新两类远端读数而不重复打余额接口，且 updateShared 与并发重建期间不得丢弃 routing 快照。
+ * 真实入口：QuotaOverviewService.acquire -> isRemoteStale / fresh(timeoutMs, { maxRemoteAgeMs }) -> SharedQuotaReader + collectMenubarInputs。
+ * 可观察结果：初始读入分享后 build.routing 含 share:share-one；2 分钟后 isRemoteStale(60_000) 为 true；fresh(..., { maxRemoteAgeMs: 60_000 }) 同时刷新远端设备列表与接收分享、不重打 balanceFetch，并在有非覆盖重建进行中时仍触发覆盖刷新。
+ * 最小失败输入：开启 Device Link + 1 个有效接收分享，推进 2 分钟后分别测试空闲与重建进行中调用 fresh(2_000, { maxRemoteAgeMs: 60_000 })。tier：unit。 */
+it('refreshes stale remote peers and received shares via fresh({ maxRemoteAgeMs }) without invalidating warm balance cache and preserves routing', async () => {
+  const sharePayload = (remainingPercent: number) => ({
+    version: 1,
+    capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' },
+    usage: null,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: Date.now(),
+        balance: null,
+        windows: [{ kind: 'week', remainingPercent, resetsAt: Date.now() + 60 * 60_000, windowMinutes: 10080, label: null }],
+      }],
+    },
+  });
+  mocks.deviceLink = true;
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.balanceFetch.mockResolvedValue(creditUsageFixture('10'));
+  mocks.listDevices.mockResolvedValue({ ok: true, devices: [] });
+  mocks.sharedRead.mockResolvedValueOnce(sharePayload(80)).mockResolvedValueOnce(sharePayload(0));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({
+    ...deps,
+    readUsage: async () => null,
+    activities: () => [],
+  }));
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.listDevices).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(overview.isRemoteStale(60_000)).toBe(false);
+    expect(overview.latest()?.routing?.subscriptions).toMatchObject([
+      { id: 'share:share-one', windows: [{ usedPercent: 20 }] },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(overview.isRemoteStale(60_000)).toBe(true);
+
+    const freshPromise = overview.fresh(2_000, { maxRemoteAgeMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    const refreshed = await freshPromise;
+    expect(mocks.listDevices).toHaveBeenCalledTimes(2);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(overview.isRemoteStale(60_000)).toBe(false);
+    expect(refreshed?.routing?.subscriptions).toMatchObject([
+      { id: 'share:share-one', windows: [{ usedPercent: 100 }] },
+    ]);
+
+    // While a non-override rebuild is already in flight, fresh({ maxRemoteAgeMs }) queues an immediate follow-up override rebuild.
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    mocks.sharedRead.mockResolvedValueOnce(sharePayload(50));
+    let releaseSlowCollect!: () => void;
+    const slowCollect = new Promise<void>((resolve) => { releaseSlowCollect = resolve; });
+    mocks.collect.mockImplementationOnce(async (deps: MenubarCollectDeps) => {
+      await slowCollect;
+      return collectActual({ ...deps, readUsage: async () => null, activities: () => [] });
+    });
+    overview.rebuildSoon();
+    await vi.advanceTimersByTimeAsync(0);
+    const concurrentFresh = overview.fresh(2_000, { maxRemoteAgeMs: 60_000 });
+    releaseSlowCollect();
+    await vi.advanceTimersByTimeAsync(0);
+    const concurrentRefreshed = await concurrentFresh;
+    expect(mocks.listDevices).toHaveBeenCalledTimes(3);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(3);
+    expect(concurrentRefreshed?.routing?.subscriptions).toMatchObject([
+      { id: 'share:share-one', windows: [{ usedPercent: 50 }] },
+    ]);
+  } finally {
+    release();
+  }
 });

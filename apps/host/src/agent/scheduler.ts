@@ -18,8 +18,11 @@ import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
-import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
+import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
+import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
@@ -32,6 +35,7 @@ import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialog
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
+import { readUpdateRelaunchScheduleBusy } from '../../../desktop/src/main/updateRelaunchSafety.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
@@ -361,7 +365,20 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           });
         },
       }, {
-        ...createHostQuietRunArchive({ ...ports.quietArchive, assertOwner }),
+        ...createHostQuietRunArchive({
+          ...ports.quietArchive,
+          assertOwner,
+          isProfileHeld: () => Boolean(ports.profileHold()),
+          afterDeleteUnused: async id => {
+            await releaseCancelledScheduledWorktree(id).catch(error => {
+              ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
+                sessionId: id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+            await ports.quietArchive.afterDeleteUnused?.(id);
+          },
+        }),
         isRunSilenced: runId => isRunSilenced(runId),
         isRunQuietFailure: runId => isRunQuietFailure(runId),
         warn: (message, meta) => ports.logger.warn?.(message, meta),
@@ -466,14 +483,22 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         return { ok: false, errorCode: error.code, message: error.message };
       }
     }
-    if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [] };
     const [views, locations] = await Promise.all([
       ports.listProviders(),
-      ports.agentLocation?.locations().catch(() => undefined),
+      agent === 'acp' ? undefined : ports.agentLocation?.locations().catch(() => undefined),
     ]);
     assertOwner();
     assertActive();
-    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(views, ports.agents(), agent) };
+    await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+    assertOwner();
+    assertActive();
+    const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), { providers: views });
+    const routesPayload = {
+      ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+      ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
+    };
+    if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [], ...routesPayload };
+    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(views, ports.agents(), agent), ...routesPayload };
   };
 
   const hookScript = {
@@ -582,6 +607,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       });
     },
     beginStop() { stopping = true; },
+    hasRunningRuns(): Promise<boolean> {
+      return readUpdateRelaunchScheduleBusy(host.getScheduleStorageIfInitialized());
+    },
     async stop() {
       stopping = true;
       await host.resetScheduler({ interrupted: true });

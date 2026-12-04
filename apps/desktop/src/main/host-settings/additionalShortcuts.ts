@@ -1,3 +1,4 @@
+import { isLinuxX11Session } from '../linuxX11Session.js';
 import { getAppShortcutStore } from '../app-shortcuts/index.js';
 import { APP_SHORTCUT_IDS, getAppShortcutDefinition, isAppShortcutAvailableOnPlatform, type AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import { additionalSettingsSchemas, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
@@ -6,7 +7,7 @@ import { HostSettingsError } from './operations.js';
 
 const ids = () => APP_SHORTCUT_IDS.filter(id => {
   const definition = getAppShortcutDefinition(id);
-  return definition.rebindable && !definition.hiddenInSettings && isAppShortcutAvailableOnPlatform(id, process.platform);
+  return definition.rebindable && !definition.hiddenInSettings && isAppShortcutAvailableOnPlatform(id, process.platform, isLinuxX11Session());
 });
 const disabled = { code: null, ctrl: false, meta: false, alt: false, shift: false };
 function project(state: ReturnType<ReturnType<typeof getAppShortcutStore>['inspectHost']>) {

@@ -126,12 +126,14 @@ export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: stri
 }
 
 export function buildTaskCreationPreview(id: string, workDir: string | undefined, args: DeviceLinkCreateArgs,
-  nowIso: string, title: string | null, message: ChatMessage, files?: AttachedFile[]) {
+  nowIso: string, title: string | null, message: ChatMessage, files?: AttachedFile[],
+  kind?: 'task' | 'worktree') {
   const row = buildProvisionalRemoteSession({ sessionId: id, workDir: workDir ?? '', args, nowIso });
   const attachments = buildUserMessageAttachmentPayload(files);
   return {
     row: { ...row, projectDir: args.workingDir, title: title || row.title, userSendAt: nowIso },
     message: { ...message, images: attachments.imageAttachments, files: attachments.fileAttachments },
+    ...(kind ? { kind } : {}),
   };
 }
 

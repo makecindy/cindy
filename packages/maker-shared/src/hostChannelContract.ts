@@ -434,7 +434,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   // --- Project Aliases ---
   { desktopChannel: 'sidebar-settings:get-project-auto-icon', webPath: 'localDb.projectAliases.autoIcon', hostPath: '/api/project-info/auto-icon', body: ([input]) => input ?? {} },
   { desktopChannel: 'sidebar-settings:get-project-icon-image', webPath: 'localDb.projectAliases.iconImage', hostPath: '/api/project-info/image', body: ([input]) => input ?? {} },
-  { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: () => null },
+  { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: ([input]) => input ?? null },
   { desktopChannel: 'sidebar-settings:set-project-info', webPath: 'localDb.projectAliases.updateInfo', hostPath: '/api/project-info/set', body: ([input]) => input ?? {}, trustedRenderer: true },
   {
     desktopChannel: 'local-db:project-aliases:list',
@@ -617,6 +617,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'ghosts.resolveInstallConsent',
     hostPath: '/api/ghosts/install-consent/resolve',
     body: ([requestId, confirmed]) => requestId && typeof requestId === 'object' ? requestId : ({ requestId, confirmed }),
+  },
+  {
+    desktopChannel: 'update-relaunch:blocking-activity',
+    webPath: 'updateRelaunch.blockingActivity',
+    hostPath: '/api/relaunch/blocking-activity',
+    body: ([opts]) => (
+      opts && typeof opts === 'object' && !Array.isArray(opts) && (opts as { silent?: unknown }).silent === true
+        ? { silent: true }
+        : {}
+    ),
+    map: (response) => (response as { busy?: unknown } | null)?.busy !== false,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'update-relaunch:blocking-summary',
+    webPath: 'updateRelaunch.blockingSummary',
+    hostPath: '/api/relaunch/blocking-summary',
+    body: () => ({}),
+    trustedRenderer: true,
   },
 ];
 
