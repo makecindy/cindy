@@ -25979,7 +25979,9 @@
       "recoveryCadenceShort": "5h-Fenster füllt sich alle {{hours}}h",
       "recoveryCadenceShortTokens": "5h-Fenster füllt ca. {{tokens}} Tokens alle {{hours}}h",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Einige Quellen kalibrieren noch; Gewichtung nach Tarifstufe."
+      "weightingEstimatedNote": "Einige Quellen kalibrieren noch; Gewichtung nach Tarifstufe.",
+      "expiringTotal": "{{percent}}% insgesamt",
+      "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
     }
   },
   "projectSettings": {

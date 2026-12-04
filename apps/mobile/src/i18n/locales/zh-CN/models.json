@@ -140,7 +140,9 @@
       "recoveryCadenceShort": "5h 窗口每 {{hours}}h 自动恢复",
       "recoveryCadenceShortTokens": "5h 窗口每 {{hours}}h 恢复约 {{tokens}} tokens",
       "memberShare": "占 {{percent}}%",
-      "weightingEstimatedNote": "部分来源校准中，暂按套餐档位估算权重。"
+      "weightingEstimatedNote": "部分来源校准中，暂按套餐档位估算权重。",
+      "expiringTotal": "占总量 {{percent}}%",
+      "expiringTotalTokens": "占总量 {{percent}}% · 约 {{tokens}} tokens"
     },
     "brandTabs": "按厂商筛选"
   },

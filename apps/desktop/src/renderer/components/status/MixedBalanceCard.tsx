@@ -15,7 +15,11 @@ import type { TFunction } from 'i18next';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
-import type { QuotaRecoveryForecast } from '@cindy/maker-shared/quota-pool-math';
+import {
+  summarizePoolExpiring,
+  type QuotaRecoveryForecast,
+  type WeightedQuotaPoolResult,
+} from '@cindy/maker-shared/quota-pool-math';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { cn } from '@/lib/utils';
 
@@ -39,6 +43,8 @@ export const QUOTA_PIE_SIZE = { inline: 8, corner: 6 } as const;
  */
 export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className }: { percent: number; size?: number; className?: string }) {
   const left = Math.max(0, Math.min(100, percent));
+  // 最小可见扇角 8%，避免小号折算成池子总量 2%–4% 时在 6px/8px 图标里缩成看不见的细线。
+  const visual = left > 0 ? Math.max(8, left) : 0;
   // 用粗描边的圆画扇形：半径取外沿的一半，描边宽等于外沿半径，虚线长度就是扇形的弧长。
   const outer = 5;
   const circumference = 2 * Math.PI * (outer / 2);
@@ -46,7 +52,7 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className 
     <svg data-quota-left-pie={Math.round(left)} aria-hidden width={size} height={size} viewBox="0 0 10 10" className={cn('shrink-0', className)}>
       <circle cx="5" cy="5" r={outer} className="fill-[var(--quota-bar-track)]" />
       <circle cx="5" cy="5" r={outer / 2} fill="none" strokeWidth={outer} transform="rotate(-90 5 5)"
-        className="stroke-[var(--quota-bar-warn)]" strokeDasharray={`${(left / 100) * circumference} ${circumference}`} />
+        className="stroke-[var(--quota-bar-warn)]" strokeDasharray={`${(visual / 100) * circumference} ${circumference}`} />
     </svg>
   );
 }
@@ -60,7 +66,7 @@ export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs 
   const left = balance.left ?? 0;
   const level = remainingQuotaLevel(left);
   const [before, after = ''] = t('quotaCard.remainingPercent', { percent: '' }).split('');
-  const soon = expiringLeft(balance.resetSoon);
+  const soon = summarizePoolExpiring(balance.resetSoon, balance.pool)?.poolPercent ?? null;
   const nextWave = balance.pool?.recovery.nextWave ?? null;
   const shortThrottled = balance.pool?.shortThrottled === true;
   const showRecoveryHint =
@@ -158,7 +164,7 @@ export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance
       {balance.resetSoon.length > 0 && (
         <>
           <QuotaCardDivider />
-          <QuotaExpiringBlock items={balance.resetSoon} nowMs={nowMs} t={t} />
+          <QuotaExpiringBlock items={balance.resetSoon} nowMs={nowMs} t={t} pool={pool} />
         </>
       )}
       {hasRecovery && recovery && (
@@ -323,19 +329,43 @@ export function MixedBalanceMembers({ balance, t, className }: { balance: RouteB
  * 快过期还没用完的额度：一句话说有几份，下面列最急的几个(谁、饼图和还剩多少、多久后重置)，其余折成一句；末尾一行说明为什么要管
  * (重置后不保留)。`plain`：放在模型选择器的悬停提示里时不带卡片的内边距。
  */
-export function QuotaExpiringBlock({ items, nowMs, t, plain = false }: {
+export function QuotaExpiringBlock({ items, nowMs, t, plain = false, pool = null }: {
   items: readonly UsageCardExpiring[];
   nowMs: number;
   t: TFunction;
   plain?: boolean;
+  pool?: WeightedQuotaPoolResult | null;
 }) {
   if (items.length === 0) return null;
   const sorted = sortExpiring(items);
   const shown = sorted.slice(0, EXPIRING_ROWS);
   const more = sorted.length - shown.length;
+  const summary = summarizePoolExpiring(sorted, pool);
+  const showTotalSummary =
+    summary !== null
+    && pool !== null
+    && (pool.measuredMemberCount >= 2 || summary.tokens !== null);
+  const totalSummaryText = showTotalSummary
+    ? summary.tokens !== null
+      ? t('modelGroups.balance.expiringTotalTokens', {
+          percent: summary.poolPercent,
+          tokens: formatCapacityTokens(summary.tokens),
+        })
+      : t('modelGroups.balance.expiringTotal', { percent: summary.poolPercent })
+    : null;
   return (
     <section data-testid="quota-expiring" className={cn(!plain && 'px-4 py-2')}>
-      <div className="font-medium">{t('modelGroups.balance.expiringTitle', { count: sorted.length })}</div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="font-medium">{t('modelGroups.balance.expiringTitle', { count: sorted.length })}</span>
+        {totalSummaryText && (
+          <span
+            data-expiring-pool-total
+            className={cn('shrink-0 tabular-nums', plain ? 'text-11 opacity-75' : 'text-11 text-[var(--text-secondary)]')}
+          >
+            {totalSummaryText}
+          </span>
+        )}
+      </div>
       <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-0.5 pt-1">
         {shown.map((item) => (
           <React.Fragment key={item.key}>

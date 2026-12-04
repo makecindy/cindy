@@ -140,7 +140,9 @@
       "recoveryCadenceShort": "5h 視窗每 {{hours}}h 自動恢復",
       "recoveryCadenceShortTokens": "5h 視窗每 {{hours}}h 恢復約 {{tokens}} tokens",
       "memberShare": "佔 {{percent}}%",
-      "weightingEstimatedNote": "部分來源校準中，暫依方案等級估算權重。"
+      "weightingEstimatedNote": "部分來源校準中，暫依方案等級估算權重。",
+      "expiringTotal": "佔總量 {{percent}}%",
+      "expiringTotalTokens": "佔總量 {{percent}}% · 約 {{tokens}} tokens"
     },
     "brandTabs": "依廠商篩選"
   },

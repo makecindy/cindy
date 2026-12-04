@@ -140,7 +140,9 @@
       "recoveryCadenceShort": "5時間枠は {{hours}} 時間ごとに回復",
       "recoveryCadenceShortTokens": "5時間枠は {{hours}} 時間ごとに約 {{tokens}} tokens 回復",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "一部ソースは計測中のため、プラン帯で重み付けしています。"
+      "weightingEstimatedNote": "一部ソースは計測中のため、プラン帯で重み付けしています。",
+      "expiringTotal": "全体の {{percent}}%",
+      "expiringTotalTokens": "全体の {{percent}}% · 約 {{tokens}} tokens"
     },
     "brandTabs": "メーカーで絞り込む"
   },

@@ -140,7 +140,9 @@
       "recoveryCadenceShort": "五時窗每 {{hours}} 時自復",
       "recoveryCadenceShortTokens": "五時窗每 {{hours}} 時復約 {{tokens}} tokens",
       "memberShare": "佔 {{percent}}%",
-      "weightingEstimatedNote": "數源尚在校準，暫以等階權衡。"
+      "weightingEstimatedNote": "數源尚在校準，暫以等階權衡。",
+      "expiringTotal": "佔總額 {{percent}}%",
+      "expiringTotalTokens": "佔總額 {{percent}}% · 約 {{tokens}} tokens"
     },
     "brandTabs": "依廠家而擇"
   },

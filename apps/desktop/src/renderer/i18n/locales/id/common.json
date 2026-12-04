@@ -25962,7 +25962,9 @@
       "recoveryCadenceShort": "Jendela 5j pulih tiap {{hours}}j",
       "recoveryCadenceShortTokens": "Jendela 5j memulihkan ~{{tokens}} token tiap {{hours}}j",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Sebagian sumber masih dikalibrasi; dibobot berdasarkan tingkat paket."
+      "weightingEstimatedNote": "Sebagian sumber masih dikalibrasi; dibobot berdasarkan tingkat paket.",
+      "expiringTotal": "{{percent}}% dari total",
+      "expiringTotalTokens": "{{percent}}% dari total · ~{{tokens}} token"
     }
   },
   "projectSettings": {

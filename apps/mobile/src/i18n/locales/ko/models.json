@@ -140,7 +140,9 @@
       "recoveryCadenceShort": "5시간 창은 {{hours}}시간마다 자동 회복",
       "recoveryCadenceShortTokens": "5시간 창은 {{hours}}시간마다 약 {{tokens}} tokens 회복",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "일부 소스는 보정 중이며 플랜 등급 기준으로 가중치를 계산했습니다."
+      "weightingEstimatedNote": "일부 소스는 보정 중이며 플랜 등급 기준으로 가중치를 계산했습니다.",
+      "expiringTotal": "전체의 {{percent}}%",
+      "expiringTotalTokens": "전체의 {{percent}}% · 약 {{tokens}} tokens"
     },
     "brandTabs": "제조사별 필터"
   },

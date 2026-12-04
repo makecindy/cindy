@@ -26,7 +26,8 @@ import {
 } from "./sessionUsagePresentation";
 import { formatModelShortLabel } from "./messageActions";
 import { UsageCostDetails } from './UsageCostDetails';
-import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
+import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
+import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import type { MobileMixedBalance } from './mobileMixedBalance';
@@ -152,7 +153,17 @@ export function SessionUsageSummary({
   const recovery = mixedPool?.recovery ?? null;
   const recoveryWaves = recovery?.waves.slice(0, 2) ?? [];
   const expiring = mixed ? sortExpiring(mixed.expiring) : [];
-  const expiringPie = expiringLeft(expiring);
+  const expiringSummary = summarizePoolExpiring(expiring, mixedPool);
+  const expiringPie = expiringSummary?.poolPercent ?? null;
+  const expiringTotalText =
+    expiringSummary !== null && mixedPool !== null && (mixedPool.measuredMemberCount >= 2 || expiringSummary.tokens !== null)
+      ? expiringSummary.tokens !== null
+        ? t("models.unified.mixed.expiringTotalTokens", {
+            percent: expiringSummary.poolPercent,
+            tokens: formatCapacityTokens(expiringSummary.tokens),
+          })
+        : t("models.unified.mixed.expiringTotal", { percent: expiringSummary.poolPercent })
+      : null;
   const expiringMore = expiring.length - Math.min(expiring.length, EXPIRING_ROWS);
   const nowMs = Date.now();
   const recoveryCadenceParts: string[] = [];
@@ -237,7 +248,10 @@ export function SessionUsageSummary({
       {mixedRow}
       {mixedRow && detail && expiring.length > 0 ? (
         <View style={styles.quotaRow} testID="session.usage.mixed.expiringBlock">
-          <Text style={styles.value}>{t("models.unified.mixed.expiringTitle", { count: expiring.length })}</Text>
+          <View style={styles.row}>
+            <Text style={styles.value}>{t("models.unified.mixed.expiringTitle", { count: expiring.length })}</Text>
+            {expiringTotalText ? <Text style={styles.note}>{expiringTotalText}</Text> : null}
+          </View>
           {expiring.slice(0, EXPIRING_ROWS).map((item) => (
             <View key={item.key} style={styles.row}>
               <Text style={styles.label} numberOfLines={1}>{item.name}</Text>

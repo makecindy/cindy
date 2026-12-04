@@ -19,7 +19,8 @@ import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { ModelPickerAccountBoundary, useModelPickerAccount } from './ModelPickerAccount';
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
 import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
-import { expiringLeft, QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import { QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { useModelSourceNow } from './ModelSourceDetails';
 import { formatPluginUsageCardWindowTitle, pluginEngineUsageBalances } from '../status/pluginEngineUsageAccount';
@@ -585,7 +586,7 @@ function RailButtonView({
   ) : undefined;
   // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快过期还没用完：一个与提示点一样大的小饼图
   // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
-  const mixedExpiringLeft = mixed ? expiringLeft(mixed.resetSoon) : null;
+  const mixedExpiringLeft = mixed ? (summarizePoolExpiring(mixed.resetSoon, mixed.pool)?.poolPercent ?? null) : null;
   const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;
   const resetSoonCount = mixed ? mixed.resetSoon.length : pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);
   const warningText = pool?.warningLabel ?? pluginWarning?.label ?? null;

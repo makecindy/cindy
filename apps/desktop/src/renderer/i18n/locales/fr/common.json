@@ -26269,7 +26269,9 @@
       "recoveryCadenceShort": "Fenêtre 5h rechargée toutes les {{hours}}h",
       "recoveryCadenceShortTokens": "Fenêtre 5h recharge ~{{tokens}} tokens toutes les {{hours}}h",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Certaines sources se calibrent encore ; pondération selon le forfait."
+      "weightingEstimatedNote": "Certaines sources se calibrent encore ; pondération selon le forfait.",
+      "expiringTotal": "{{percent}}% du total",
+      "expiringTotalTokens": "{{percent}}% du total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {

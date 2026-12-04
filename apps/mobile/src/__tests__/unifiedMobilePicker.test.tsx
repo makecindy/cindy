@@ -257,13 +257,15 @@ it('a provider with several accounts shows one mixed balance, its members and th
   ]}};
   await mount();
   const quota=test.view.groups[0].quota;
-  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:70}});
+  // 2026-12-05：快过期折算为池子总量百分比：2 个等权账号中 second (70%) 占总量 0.5 × 70% = 35%。
+  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:35}});
   expect(quota.reset).toBeUndefined();
   expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
   const lines=test.view.filters.find((item:any)=>item.id==='account').quota.label.split('\n');
   expect(lines[0]).toBe('session.menu.usage.remaining · models.unified.mixed.expiringShort');
   expect(lines.slice(1,3)).toEqual(['first@example.test · 30%','second@example.test · 70%']);
-  expect(lines[3]).toBe('models.unified.mixed.expiringTitle');
+  expect(lines[3]).toContain('models.unified.mixed.expiringTitle');
+  expect(lines[3]).toContain('models.unified.mixed.expiringTotal');
   expect(lines[4]).toContain('second@example.test · 70%');
   expect(lines.at(-1)).toBe('models.unified.mixed.memberNote');
   test.balancePools={}; test.now=0;

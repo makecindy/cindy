@@ -25848,7 +25848,9 @@
       "recoveryCadenceShort": "五时窗每 {{hours}} 时自复",
       "recoveryCadenceShortTokens": "五时窗每 {{hours}} 时复约 {{tokens}} tokens",
       "memberShare": "占 {{percent}}%",
-      "weightingEstimatedNote": "数源尚在校准，暂以等阶权衡。"
+      "weightingEstimatedNote": "数源尚在校准，暂以等阶权衡。",
+      "expiringTotal": "占总额 {{percent}}%",
+      "expiringTotalTokens": "占总额 {{percent}}% · 约 {{tokens}} tokens"
     }
   },
   "projectSettings": {

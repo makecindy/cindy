@@ -8,7 +8,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { expiringLeft, QUOTA_PIE_SIZE, QuotaExpiringBlock, QuotaLeftPie, QuotaRecoveryBlock } from '@/components/status/MixedBalanceCard';
+import { QUOTA_PIE_SIZE, QuotaExpiringBlock, QuotaLeftPie, QuotaRecoveryBlock } from '@/components/status/MixedBalanceCard';
+import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { Tip } from '@/components/ui/tooltip';
 import {
@@ -120,7 +121,7 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
           </div>
         )}
       </div>
-      <QuotaExpiringBlock items={balance.resetSoon} nowMs={nowMs} t={t} plain />
+      <QuotaExpiringBlock items={balance.resetSoon} nowMs={nowMs} t={t} plain pool={pool} />
       {pool?.recovery && (
         <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} plain maxWaves={2} />
       )}
@@ -143,7 +144,7 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
 export function MixedBalanceSummary({ balance, sourceName }: { balance: RouteBalance; sourceName?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const soon = expiringLeft(balance.resetSoon);
+  const soon = summarizePoolExpiring(balance.resetSoon, balance.pool)?.poolPercent ?? null;
   return (
     <Tip
       text={<MixedBalanceDetails balance={balance} />}

@@ -26270,7 +26270,9 @@
       "recoveryCadenceShort": "Janela de 5h recarrega a cada {{hours}}h",
       "recoveryCadenceShortTokens": "Janela de 5h recarrega ~{{tokens}} tokens a cada {{hours}}h",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Algumas fontes ainda estão calibrando; peso estimado pelo plano."
+      "weightingEstimatedNote": "Algumas fontes ainda estão calibrando; peso estimado pelo plano.",
+      "expiringTotal": "{{percent}}% do total",
+      "expiringTotalTokens": "{{percent}}% do total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {

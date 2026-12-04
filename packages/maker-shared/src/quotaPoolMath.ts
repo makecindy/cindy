@@ -185,6 +185,8 @@ export interface QuotaRecoveryForecast {
 
 export interface WeightedQuotaMemberResult {
   id: string;
+  /** Deduplication identity key (`accountKey` when verified, else `id`), used to match expiring items cleanly. */
+  dedupeKey: string;
   name: string;
   usableNowPercent: number;
   cycleRemainingPercent: number;
@@ -805,6 +807,7 @@ export function computeWeightedQuotaPool(
 
     return {
       id: input.id,
+      dedupeKey: input.dedupeKey?.trim() || input.id,
       name: input.name,
       usableNowPercent: roundPercent(state.usableNowPercent),
       cycleRemainingPercent: roundPercent(state.cycleRemainingPercent),
@@ -909,5 +912,91 @@ export function computeWeightedQuotaPool(
     hasBackup,
     members: memberDetails.map(({ shortFullTokens: _st, shortFullUsd: _su, ...rest }) => rest),
     recovery,
+  };
+}
+
+export interface PoolExpiringSummary {
+  /** Total expiring quota as a % of full pool capacity (`Σ share_i * remaining_i`), 0..100. */
+  poolPercent: number;
+  /** Calibrated approximate tokens about to expire unused across expiring items, or null if incomplete. */
+  tokens: number | null;
+  /** Distinct expiring item count. */
+  count: number;
+  /** Per-item contribution to pool total (`item.key` -> rounded % of full pool). */
+  itemPoolPercent: ReadonlyMap<string, number>;
+}
+
+/**
+ * Converts per-account expiring-unused quotas into the unified full-pool percentage scale
+ * (`Σ share_i * remaining_i`, matching `usableNowPercent` and recovery `deltaPercent`).
+ *
+ * When a `WeightedQuotaPoolResult` is provided, each expiring account is weighted by its
+ * real capacity share so a tiny Pro account expiring at 80% reads as e.g. 4% of the pool
+ * rather than overshadowing a Max 20x account expiring at 50% (48% of the pool), and multiple
+ * expiring accounts add up instead of averaging flat. Falls back to unweighted average only
+ * when no pool breakdown is available.
+ */
+export function summarizePoolExpiring(
+  items: readonly { key: string; name?: string; remaining: number }[],
+  pool?: WeightedQuotaPoolResult | null,
+): PoolExpiringSummary | null {
+  if (items.length === 0) return null;
+  const itemPoolPercent = new Map<string, number>();
+
+  if (pool && pool.members.length > 0) {
+    const byDedupeKey = new Map<string, WeightedQuotaMemberResult>();
+    const byId = new Map<string, WeightedQuotaMemberResult>();
+    const byName = new Map<string, WeightedQuotaMemberResult>();
+    for (const member of pool.members) {
+      byDedupeKey.set(member.dedupeKey, member);
+      byId.set(member.id, member);
+      if (member.name) byName.set(member.name, member);
+    }
+    const fallbackShare = 1 / Math.max(pool.measuredMemberCount, items.length, 1);
+
+    let sumPercent = 0;
+    let sumTokens = 0;
+    let allHaveTokens = true;
+
+    for (const item of items) {
+      const rem = clampPercent(item.remaining);
+      const matched =
+        byDedupeKey.get(item.key) ??
+        byId.get(item.key) ??
+        (item.name ? byName.get(item.name) : undefined);
+      const share = matched ? matched.share : fallbackShare;
+      const contrib = share * rem;
+      sumPercent += contrib;
+      itemPoolPercent.set(item.key, Math.round(contrib));
+
+      if (matched && matched.fullTokens !== null) {
+        sumTokens += Math.round(matched.fullTokens * (rem / 100));
+      } else {
+        allHaveTokens = false;
+      }
+    }
+
+    const rawPercent = sumPercent > 0 ? Math.max(1, Math.round(sumPercent)) : 0;
+    const cap =
+      pool.cycleRemainingPercent !== null
+        ? Math.max(rawPercent > 0 ? 1 : 0, pool.cycleRemainingPercent)
+        : 100;
+    return {
+      poolPercent: Math.min(100, cap, rawPercent),
+      tokens: allHaveTokens ? sumTokens : null,
+      count: items.length,
+      itemPoolPercent,
+    };
+  }
+
+  const avg = Math.round(items.reduce((sum, item) => sum + clampPercent(item.remaining), 0) / items.length);
+  for (const item of items) {
+    itemPoolPercent.set(item.key, Math.round(clampPercent(item.remaining) / items.length));
+  }
+  return {
+    poolPercent: clampPercent(avg),
+    tokens: null,
+    count: items.length,
+    itemPoolPercent,
   };
 }

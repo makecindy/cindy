@@ -25977,7 +25977,9 @@
       "recoveryCadenceShort": "5h window refills every {{hours}}h",
       "recoveryCadenceShortTokens": "5h window refills ~{{tokens}} tokens every {{hours}}h",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Some sources are still calibrating; weighted by plan tier."
+      "weightingEstimatedNote": "Some sources are still calibrating; weighted by plan tier.",
+      "expiringTotal": "{{percent}}% of total",
+      "expiringTotalTokens": "{{percent}}% of total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {

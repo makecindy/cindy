@@ -12,6 +12,8 @@ export const QUOTA_PIE_SIZE = 8;
 export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE, testID }: { percent: number; size?: number; testID?: string }) {
   const { colors } = useTheme();
   const left = Math.max(0, Math.min(100, percent));
+  // 最小可见扇角 8%，避免小号折算成池子总量 2%–4% 时在 8pt 图标里缩成看不见的细线。
+  const visual = left > 0 ? Math.max(8, left) : 0;
   // 用粗描边的圆画扇形：半径取外沿的一半，描边宽等于外沿半径，虚线长度就是扇形的弧长。
   const outer = 5;
   const circumference = 2 * Math.PI * (outer / 2);
@@ -25,7 +27,7 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE, testID }: { perce
         fill="none"
         stroke={colors.quotaBarWarn}
         strokeWidth={outer}
-        strokeDasharray={[(left / 100) * circumference, circumference]}
+        strokeDasharray={[(visual / 100) * circumference, circumference]}
         transform="rotate(-90 5 5)"
       />
     </Svg>

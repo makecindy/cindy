@@ -1,5 +1,7 @@
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
-import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
+import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
+import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
+import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { modelNeedsReselection } from './modelReselection';
 import { mobileProviderAccountTitle } from "./mobileModelRowPresentation";
 import { mobileCostMarks } from "./mobileModelRowPresentation";
@@ -2251,7 +2253,8 @@ export function UnifiedModelPickerSheet(
     const balance = mixedBalances.get(providerId);
     if (!balance || balance.left === null) return undefined;
     const summary = t("session.menu.usage.remaining", { percent: balance.left });
-    const soon = expiringLeft(balance.expiring);
+    const expiringSummary = summarizePoolExpiring(balance.expiring, balance.pool);
+    const soon = expiringSummary?.poolPercent ?? null;
     const sorted = sortExpiring(balance.expiring);
     const more = sorted.length - Math.min(sorted.length, EXPIRING_ROWS);
     const used = balance.members.filter((member) => !member.off && member.left !== null);
@@ -2261,7 +2264,19 @@ export function UnifiedModelPickerSheet(
         name: member.name,
         note: t(member.off ? "models.unified.mixed.off" : "models.unified.mixed.unreadable"),
       }));
-    const expiringTitle = sorted.length ? t("models.unified.mixed.expiringTitle", { count: sorted.length }) : undefined;
+    const expiringBaseTitle = sorted.length ? t("models.unified.mixed.expiringTitle", { count: sorted.length }) : undefined;
+    const expiringTotalSuffix =
+      expiringSummary !== null && balance.pool && (balance.pool.measuredMemberCount >= 2 || expiringSummary.tokens !== null)
+        ? expiringSummary.tokens !== null
+          ? t("models.unified.mixed.expiringTotalTokens", {
+              percent: expiringSummary.poolPercent,
+              tokens: formatCapacityTokens(expiringSummary.tokens),
+            })
+          : t("models.unified.mixed.expiringTotal", { percent: expiringSummary.poolPercent })
+        : null;
+    const expiringTitle = expiringBaseTitle && expiringTotalSuffix
+      ? `${expiringBaseTitle} · ${expiringTotalSuffix}`
+      : expiringBaseTitle;
     const cycleRemaining =
       balance.pool?.cycleRemainingPercent != null && balance.pool.cycleRemainingPercent > balance.left + 1
         ? balance.pool.cycleRemainingPercent

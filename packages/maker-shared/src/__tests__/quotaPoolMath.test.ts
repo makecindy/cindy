@@ -23,7 +23,7 @@ import {
   type SubscriptionCapacityEstimate,
   type SubscriptionCapacityPoolRecord,
 } from '../subscriptionCapacity';
-import { computeWeightedQuotaPool, extractAccountQuotaState } from '../quotaPoolMath';
+import { computeWeightedQuotaPool, extractAccountQuotaState, summarizePoolExpiring } from '../quotaPoolMath';
 import { willLeaveQuotaUnused } from '../quotaLevel';
 
 const NOW = Date.UTC(2026, 11, 5, 9, 30, 0);
@@ -374,5 +374,54 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     );
     expect(state?.usableNowPercent).toBe(85);
     expect(state?.cycleRemainingPercent).toBe(85);
+  });
+
+  it('converts expiring-unused accounts into pool-total percentage and calibrated tokens', () => {
+    const proEst = readyEst({ fullUsd: 70, fullTokens: 140_000_000 });
+    const maxEst = readyEst({ fullUsd: 1330, fullTokens: 2_660_000_000 });
+    const pool = computeWeightedQuotaPool(
+      [
+        {
+          id: 'pro',
+          dedupeKey: 'claude:pro',
+          name: 'Pro',
+          family: 'claude',
+          plan: 'Pro',
+          usage: { claude: { sevenDay: { utilization: 20, resetsAt: (NOW + 4 * HOUR) / 1000 } } },
+          capacity: [proEst],
+        },
+        {
+          id: 'max20',
+          dedupeKey: 'claude:max20',
+          name: 'Max 20x',
+          family: 'claude',
+          plan: 'Max 20x',
+          usage: { claude: { sevenDay: { utilization: 50, resetsAt: (NOW + 5 * HOUR) / 1000 } } },
+          capacity: [maxEst],
+        },
+      ],
+      NOW,
+    );
+
+    // Pro has 5% share and 80% remaining -> 4% of full pool (112M tokens).
+    const proOnly = summarizePoolExpiring([{ key: 'claude:pro', name: 'Pro', remaining: 80 }], pool);
+    expect(proOnly?.poolPercent).toBe(4);
+    expect(proOnly?.tokens).toBe(112_000_000);
+
+    // Max 20x has 95% share and 50% remaining -> 48% of full pool (1.33B tokens).
+    const maxOnly = summarizePoolExpiring([{ key: 'claude:max20', name: 'Max 20x', remaining: 50 }], pool);
+    expect(maxOnly?.poolPercent).toBe(48);
+    expect(maxOnly?.tokens).toBe(1_330_000_000);
+
+    // Both expiring together sum cleanly: 4% + 47.5% = 51.5% -> 52% (capped at cycleRemainingPercent=52%).
+    const both = summarizePoolExpiring(
+      [
+        { key: 'claude:pro', name: 'Pro', remaining: 80 },
+        { key: 'claude:max20', name: 'Max 20x', remaining: 50 },
+      ],
+      pool,
+    );
+    expect(both?.poolPercent).toBe(52);
+    expect(both?.tokens).toBe(1_442_000_000);
   });
 });

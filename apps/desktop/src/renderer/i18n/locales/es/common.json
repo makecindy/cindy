@@ -26269,7 +26269,9 @@
       "recoveryCadenceShort": "La ventana de 5h se recarga cada {{hours}}h",
       "recoveryCadenceShortTokens": "La ventana de 5h recarga ~{{tokens}} tokens cada {{hours}}h",
       "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Algunas fuentes siguen calibrando; ponderadas por nivel de plan."
+      "weightingEstimatedNote": "Algunas fuentes siguen calibrando; ponderadas por nivel de plan.",
+      "expiringTotal": "{{percent}}% del total",
+      "expiringTotalTokens": "{{percent}}% del total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {
