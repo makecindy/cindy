@@ -2516,10 +2516,12 @@ export class LibraryVault {
       const fileBytes = Number(st.size);
       this.accountFileUsageChange(src.usageTarget, fileBytes, null);
       this.accountFileUsageChange(dst.usageTarget, prior?.isFile() ? prior.size : null, fileBytes);
+      // 账本落盘可能经历 Win32 退避;期间源祖先乃至库根本身若被换成库外链接,沿旧路径剪枝会删到
+      // 库外空目录。库根整体被换时重新解析的路径字符串不变,边界复验识别不了,故先记下
+      // 库根到源父目录整条链的物理身份;剪枝前两者都复验,不通过就跳过(剪枝只是整理,跳过无害)。
+      const isPruneChainCurrent = await captureWin32DirChainSnapshot(toRetryAnchorChain(this.root, src.target));
       await this.recordUsageMutationUnlocked(req.assertCurrent);
-      // 账本落盘可能经历 Win32 退避;期间源祖先若被换成库外链接,沿旧路径剪枝会删到
-      // 库外空目录。剪枝前复验源边界,不通过就跳过(剪枝只是整理,跳过无害)。
-      if (!(await this.isTargetBoundaryCurrent(boundaries[0]))) {
+      if (!(await isPruneChainCurrent()) || !(await this.isTargetBoundaryCurrent(boundaries[0]))) {
         return { ok: true as const, from, to };
       }
       // 源空目录剪枝(rename 腾出的父目录不残留)。

@@ -859,7 +859,9 @@ export class LibraryStagingStore {
         }
         : {}),
     });
-    if (confirmState.failure) return { failure: confirmState.failure, libraryUnconfirmed: true };
+    // 复核只在原件删除前有意义：删除成功后账本落盘的退避也会调用同一复核，此时原件已不在，
+    // 撤回释放标记会留下没有 blob 的 manifest，故只在删除未成功时按复核失败处理。
+    if (confirmState.failure && !blob.ok) return { failure: confirmState.failure, libraryUnconfirmed: true };
     return { failure: await this.finishReleaseMetadataUnlocked(stagingId, blob), libraryUnconfirmed: false };
   }
 

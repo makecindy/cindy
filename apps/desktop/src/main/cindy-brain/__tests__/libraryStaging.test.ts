@@ -712,6 +712,60 @@ describe('LibraryStagingStore 故障恢复', () => {
     }
   });
 
+  it('win32 release 原件已删除后账本落盘退避期间 Library 正本复核失败时，不撤回释放标记，新 Store 照常可用', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-after-unlink-ledger', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    let libraryPresent = true;
+    let ledgerLocked = false;
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      await realUnlink(target);
+      if (String(target) === blobAbs(root, stagingId)) {
+        // 让这次删除恰好触发每 32 次一落盘的账本写入。
+        (store as unknown as { vault: { usage: { mutations: number } } }).vault.usage.mutations = 31;
+      }
+    });
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!ledgerLocked && path.basename(String(to)) === 'usage.json' && !fs.existsSync(blobAbs(root, stagingId))) {
+        // 原件删除成功后账本 rename 遇锁；退避期间 Library 正本复核暂时失败。
+        ledgerLocked = true;
+        libraryPresent = false;
+        throw Object.assign(new Error('usage locked'), { code: 'EBUSY' });
+      }
+      await realRename(from, to);
+    });
+    const confirmLibrary = () => (libraryPresent
+      ? null
+      : { ok: false as const, errorCode: 'ACK_MISMATCH' as const, message: 'Library 正本暂不可确认' });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary,
+      }));
+      expect(ledgerLocked).toBe(true);
+      expect(res).toEqual({ ok: true, stagingId, released: true });
+      expect(fs.existsSync(blobAbs(root, stagingId))).toBe(false);
+      expect(fs.existsSync(manifestAbs(root, stagingId))).toBe(false);
+      expect(fs.existsSync(intentAbs(root, stagingId))).toBe(false);
+    } finally {
+      await store.dispose();
+      unlinkSpy.mockRestore();
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+    const reopened = makeStore(root);
+    try {
+      const listed = await reopened.list({ ghostId });
+      expect(listed).toMatchObject({ ok: true, items: [] });
+    } finally {
+      await reopened.dispose();
+    }
+  });
+
   it('有效 tombstone+残留 blob/manifest:新 Store 成功清理后立即归还全部 bytes,不得把已删除 leftover 计入 orphan', async () => {
     const root = path.join(tmp, 'tombstone-quota', ghostId);
     const maxTotalBytes = 40;
