@@ -970,6 +970,7 @@
     "hint": "點擊擇視窗或元素，拖曳框選 · 滾輪易範圍 · 空白鍵擇全窗 · C 錄顏色 · Esc 終",
     "hintWithLast": "點擊擇視窗或元素，拖曳框選 · 滾輪易範圍 · 空白鍵擇全窗 · R 前次區域 · C 錄顏色 · Esc 終",
     "copy": "錄之",
+    "composerEntry": "截圖…",
     "cancel": "終截圖",
     "captureFailed": "不能擷取螢幕",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "問 {{appName}}",
+      "attach": "附於書牘框",
       "translate": "譯之",
       "explain": "釋之",
       "extract": "擷文字"
