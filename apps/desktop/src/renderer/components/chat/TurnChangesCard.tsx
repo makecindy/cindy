@@ -56,7 +56,7 @@ function TurnChangeFileRow({
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
       ? async () => {
-          if (!(await shouldOpenTextLightboxForOrigin(sessionFileContext, absolutePath))) return;
+          if (!(await shouldOpenTextLightboxForOrigin(sessionFileContext, absolutePath, { skipPluginOpener: true }))) return;
           setSourcePreviewOpen(true);
         }
       : undefined,

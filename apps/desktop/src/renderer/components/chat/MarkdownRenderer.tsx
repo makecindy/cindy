@@ -1107,7 +1107,7 @@ function FileTargetChip({
   localKind: MarkdownLocalKind;
   line?: number;
   column?: number;
-  onOpen: () => void | Promise<void>;
+  onOpen: (options?: { skipPluginOpener?: boolean }) => void | Promise<void>;
   title?: string;
   children: ReactNode;
   /** 当前会话 id;就位时 html 文件左键弹"打开方式"菜单(侧边栏浏览器项需要它)。 */
@@ -1146,7 +1146,7 @@ function FileTargetChip({
     canOpenInBrowser: localKind !== 'directory' && isBrowserOpenablePath(resolvedAbsPath),
     sidebarFileBrowserKind: localKind === 'directory' ? 'directory' : 'file',
     sidebarOpenSessionId: htmlWithSession,
-    onViewSource: htmlWithSession ? onOpen : undefined,
+    onViewSource: htmlWithSession ? () => onOpen({ skipPluginOpener: true }) : undefined,
   });
 
   const activate = (event: React.MouseEvent<HTMLElement>) => {
@@ -1242,7 +1242,7 @@ function ResolvedLocalLink({
   line?: number;
   column?: number;
   href: string;
-  onOpen: () => void | Promise<void>;
+  onOpen: (options?: { skipPluginOpener?: boolean }) => void | Promise<void>;
   anchorProps: Record<string, unknown>;
   children: ReactNode;
   /** 当前会话 id;就位时 html 文件左键弹"打开方式"菜单(同 FileTargetChip)。 */
@@ -1263,7 +1263,7 @@ function ResolvedLocalLink({
     canOpenInBrowser: localKind !== 'directory' && isBrowserOpenablePath(resolvedAbsPath),
     sidebarFileBrowserKind: localKind === 'directory' ? 'directory' : 'file',
     sidebarOpenSessionId: htmlWithSession,
-    onViewSource: htmlWithSession ? onOpen : undefined,
+    onViewSource: htmlWithSession ? () => onOpen({ skipPluginOpener: true }) : undefined,
   });
 
   const activate = (event: React.MouseEvent<HTMLElement>) => ctxMenu.onActivate(event, async () => {
@@ -1482,11 +1482,13 @@ async function activateResolvedLocalTarget(
     origin: SessionFileOrigin;
     workingDir: string;
     sessionId?: string;
+    localConfirmed?: boolean;
     sidebarTargetSessionId?: string;
   },
   setLightboxSrc: (src: string) => void,
   setTextLightboxFile: (file: { path: string; name: string; line?: number } | null) => void,
   setModelLightboxPath: (absPath: string | null) => void,
+  options?: { skipPluginOpener?: boolean },
 ): Promise<void> {
   const remoteOrigin = isRemoteFileOrigin(ctx.origin) ? ctx.origin : null;
   // 目录 chip:定位进侧边栏文件浏览器(远程零特判——file-browser plugin 自身
@@ -1545,7 +1547,7 @@ async function activateResolvedLocalTarget(
     setModelLightboxPath(target.absPath);
     return;
   }
-  if (!(await shouldOpenTextLightboxForOrigin(ctx, target.absPath))) return;
+  if (!(await shouldOpenTextLightboxForOrigin(ctx, target.absPath, options))) return;
   setTextLightboxFile({
     path: target.absPath,
     name: basename(target.absPath),
@@ -1760,13 +1762,14 @@ function MarkdownTargetLink({
   //   - unresolved authored links remain underlined and resolve again on click.
   //   - automatically detected paths still require a verified target.
   if (target.kind === 'resolved-local') {
-    const openResolvedTarget = () =>
+    const openResolvedTarget = (options?: { skipPluginOpener?: boolean }) =>
       activateResolvedLocalTarget(
         target,
         { ...fileCtx, sidebarTargetSessionId },
         setLightboxSrc,
         setTextLightboxFile,
         setModelLightboxPath,
+        options,
       );
     // 正文裸写的路径:一律走下划线链接形态,不进等宽 chip 分支。它的未点亮态是普通
     // 正文,套上等宽会让同一句里点亮/未点亮的两条路径在字体、底色、下划线三处齐变
@@ -1920,13 +1923,14 @@ function InlineCodeWithTarget({
       line={target.line}
       column={target.column}
       title={target.absPath}
-      onOpen={() =>
+      onOpen={(options) =>
         activateResolvedLocalTarget(
           target,
           { ...fileCtx, sidebarTargetSessionId },
           setLightboxSrc,
           setTextLightboxFile,
           setModelLightboxPath,
+          options,
         )
       }
       sessionId={sessionId}

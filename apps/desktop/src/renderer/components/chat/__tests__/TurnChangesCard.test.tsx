@@ -145,6 +145,7 @@ describe('TurnChangesCard file actions', () => {
     expect(mocks.shouldOpenTextLightboxForOrigin).toHaveBeenCalledWith(
       expect.objectContaining({ origin: { kind: 'local' } }),
       'C:\\repo\\web\\page.html',
+      { skipPluginOpener: true },
     );
     expect(screen.getByTestId('text-lightbox').textContent).toBe(
       'page.html:C:\\repo\\web\\page.html',

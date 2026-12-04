@@ -366,20 +366,36 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   Host receipt 的 `approvedHarnesses`（只来自确认里显示过的这一行；服务端默认安装与随包种子视为已批准），
   旧 receipt 缺字段 = 未批准但插件照常可用，Host 认识该字段之前声明的引擎不随升级静默生效，下一次更新按新增
   权限复核；已装快照里不合新规则的声明只丢弃，不让插件失效。见下文[任务执行引擎](#任务执行引擎harnesses新增能力尚未发布)。
-- `fileOpener`（插件接管打开的文件类型，2026-11-24，未发布）是 v3 顶层字段：`{ extensions: [".docx", …] }`，
-  1–32 个小写带点扩展名，必须同时声明 `node`（插件会拿到用户所开文件的宿主绝对路径，与 `pick` 同一边界）。
-  解析器只在协议包 `pluginFileOpener.ts` 一份，Desktop 镜像复用；已存 Release 与已装快照里不合规的历史值只丢弃。
+- `fileOpener`（插件接管打开的文件类型，2026-11-24，未发布）是 v3 顶层字段：`{ extensions: [".docx", …], view?: "view-id" }`，
+  1–32 个小写带点扩展名，必须同时声明 `node`（插件会拿到用户所开文件的宿主绝对路径，与 `pick` 同一边界）；
+  可选 `view` 为 1–64 字符的非空字符串，且必须指向同一 manifest 的 `mcpApps.host.views[]` 中已声明的具名视图 ID。
+  解析与校验只在协议包 `pluginFileOpener.ts`／`manifest.ts` 一份，Desktop 镜像 `shared/ghost.ts` 复用；
+  新包校验不合规直接拒装，已存 Release 与已装快照里不合规的历史值只丢弃（历史快照里仅 `view` 不合规或目标视图不存在时，
+  仅剥离 `view` 字段并完整保留已批准的 `extensions`，不让存量插件失效）。
   安装／更新确认单列 `file-opener` 权限项并列出扩展名，新增该能力或扩展名即「权限变多」；市场真实包的扩展名只能
   是审核清单的子集。Host 在安装批准记录中保存已确认的扩展名，旧版仅保存过声明的插件须经更新确认后才可接管。
   同源更新保留仍在清单中的已批准扩展名，换源不继承。启动完成后，投递前再次核对安装批准与开关。
   用户在插件详情「配置」区可关掉，偏好存 owner 作用域的 `plugin-file-openers.json`，只表示「不再交给它」，不是批准事实。
-  运行时只在 Main 的 `shell:open-path` 入口、经 `assertTrustedAppRendererEvent` 与 `isPathAllowed` 之后生效：
-  仅本机原件（排除 `cindy-media://`、远程文件缓存与聊天附件缓存、文件夹）会以 `open-file` 事件交给第一个已启用、
-  声明 node 与该扩展名、未被用户关掉的插件；回执 `file-open-result` 只认被问的同一实例（发送方由 Main 反查），
-  15 秒内未回执、回 `ok:false`、投递失败均回落系统默认应用，插件不可用不能让文件打不开。右键「打开方式」、
-  媒体「用默认应用打开」与远程／手机端不经此路径。实现见 `cindy-brain/fileOpenerSlot.ts`、`fileOpenerPrefs.ts`，
-  作者手册 §4.25（`plugin-file-opener.md`）；回归见协议包 `manifest.test.ts`、Desktop `ghost.test.ts`、
-  `fileOpenerSlot.test.ts` 与 `shellOpenPath.test.ts`。
+  运行时存在两条经 Main 守门的路径，均只对已确认本机原件生效（排除 `cindy-media://`、远程文件缓存、聊天附件缓存与文件夹）：
+  1. **系统默认应用打开（`shell:open-path`）**：在 Main 的 `shell:open-path` 入口、经 `assertTrustedAppRendererEvent`
+     与 `isPathAllowed` 之后生效，仅本机原件会以 `open-file` 事件交给第一个已启用、声明 `node` 与该已批准扩展名、
+     未被用户关掉的插件；回执 `file-open-result` 只认被问的同一实例（发送方由 Main 反查），15 秒内未回执、回 `ok:false`、
+     投递失败均回落系统默认应用，插件不可用不能让文件打不开。右键「打开方式」、媒体「用默认应用打开」与远程／手机端不经此路径。
+  2. **聊天内本地文件点击转右侧边栏视图（`ghosts:file-opener:resolve-preview`）**：仅对聊天内已显式确认本机归属
+     （`origin.kind === 'local'` 且 `localConfirmed === true`，排除远程会话）的文件链接与文件卡片生效，并跳过右键
+     「查看源码（View Source）」等明确要求源码预览的操作。Renderer 不得把未校验路径直接交给插件，必须先经 Main IPC
+     `ghosts:file-opener:resolve-preview`（受 `assertTrustedAppRendererEvent` 保护），复用与 `shell:open-path` 相同的
+     `resolveShellOpenPathTarget` + `isPathAllowed` + `resolveLocalOriginalForPluginOpen`（realpath、stat 排除目录、
+     排除缓存根）校验规范化路径，并在会话边界未切换、当前 owner 未变化时按已装顺序筛选已启用、已批准、声明 `node`、
+     已批准扩展名匹配规范化路径、已批准 `mcpApps.host.views` 含该 `view`（`scope === 'task'` 时要求存在 `sessionId`）
+     且未被 `plugin-file-openers.json` 关闭的候选列表，连同 `ownerStamp` 与各候选 `approvalToken` 返回。Renderer 收到结果后
+     须再次校验打开代次未取消、会话非远程、`dataOwnerGeneration` 与 `ownerStamp` 仍为当前 owner，并对每个候选按实时安装列表
+     复核启用态、`approvalToken`、`fileOpener.view`、已批准扩展名与视图 scope 后，才经 `openPluginUiView` 传入 `{ path, filePath }`；
+     分离侧栏命令返回 `queued` 视为已接管（避免先回退原生预览后队列重放重复打开）；IPC 不可用（fail-closed）、路径校验失败、
+     owner／批准变更或全部候选打开失败时均无缝回落 Cindy 原生预览，插件不可用不能让文件打不开。
+  实现见 `cindy-brain/fileOpenerSlot.ts`、`fileOpenerPrefs.ts`、`bootstrap-electron.ts`、`features/right-sidebar/lib/openPluginFilePreview.ts`
+  与 `lib/filePreview.ts`，作者手册 §4.25（`plugin-file-opener.md`）；回归见协议包 `manifest.test.ts`、Desktop `ghost.test.ts`、
+  `fileOpenerSlot.test.ts`、`shellOpenPath.test.ts`、`openPluginFilePreview.test.ts` 与 `openPluginTaskTab.test.ts`。
 - **Agent 在途调用不需要重复登记具体操作。** 插件工具是否执行由当前
   `ghost_call` 的 Cindy Agent 授权决定；普通网络和当前工作目录操作使用主机
   下发且仍在途的 `callId`。随包代码与 CLI 继续使用已有 Node 工作进程，顶层
