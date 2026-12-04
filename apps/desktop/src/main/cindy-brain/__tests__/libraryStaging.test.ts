@@ -819,6 +819,54 @@ describe('LibraryStagingStore 故障恢复', () => {
     }
   });
 
+  it('win32 release 写释放标记后账本落盘退避期间 staging 根被换成库外链接时，不删库外同名原件与元数据', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-tombstone-root-swap', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    const outside = path.join(tmp, 'outside-staging-root-tombstone');
+    const outsideTask = path.join(outside, 'tasks', stagingId);
+    await fs.promises.mkdir(outsideTask, { recursive: true });
+    const names = ['blob.bin', 'manifest.json', 'intent.json', 'tombstone.json'];
+    for (const name of names) {
+      await fs.promises.writeFile(path.join(outsideTask, name), `outside-${name}`);
+    }
+    // 让释放标记的写入恰好触发每 32 次一落盘的账本写入。
+    (store as unknown as { vault: { usage: { mutations: number } } }).vault.usage.mutations = 31;
+    let ledgerLocked = false;
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!ledgerLocked && path.basename(String(to)) === 'usage.json') {
+        // 写释放标记后账本 rename 遇锁；退避期间整个 staging 根被换成库外链接。
+        ledgerLocked = true;
+        await realRename(root, `${root}-old`);
+        await fs.promises.symlink(outside, root, 'junction');
+        throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+      }
+      await realRename(from, to);
+    });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary: () => null,
+      }));
+      expect(ledgerLocked).toBe(true);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      for (const name of names) {
+        expect(await fs.promises.readFile(path.join(outsideTask, name), 'utf8')).toBe(`outside-${name}`);
+      }
+      // 原目录里原件与释放标记都在，供下次加载续删。
+      const oldTask = path.join(`${root}-old`, 'tasks', stagingId);
+      expect(await fs.promises.readFile(path.join(oldTask, 'blob.bin'), 'utf8')).toBe(body);
+      expect(fs.existsSync(path.join(oldTask, 'tombstone.json'))).toBe(true);
+    } finally {
+      await store.dispose();
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('有效 tombstone+残留 blob/manifest:新 Store 成功清理后立即归还全部 bytes,不得把已删除 leftover 计入 orphan', async () => {
     const root = path.join(tmp, 'tombstone-quota', ghostId);
     const maxTotalBytes = 40;

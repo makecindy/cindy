@@ -840,17 +840,28 @@ export class LibraryStagingStore {
     return { error: null };
   }
 
-  private async finishReleaseUnlocked(
-    stagingId: string,
-    confirmLibrary?: () => Promise<LibraryStagingFailure | null>,
-  ): Promise<{ failure: LibraryStagingFailure | null; libraryUnconfirmed: boolean }> {
-    // 删原件后的账本落盘可能在 win32 上退避；等待期间 staging 根若被换成库外链接，续删元数据会按新根
-    // 解析、删到库外。先锚定 staging 根到任务目录的目录链，续删每一项前复验。
-    const isTaskChainCurrent = await captureWin32RetryAnchors([
+  /**
+   * 锚定 staging 根 → tasks → 任务目录这条链。库操作后的账本落盘可能在 win32 上退避，等待期间
+   * staging 根若被换成库外链接，后续删除会按新根解析、删到库外；删除前用返回的函数复验。
+   */
+  private captureTaskChain(stagingId: string): Promise<() => Promise<boolean>> {
+    return captureWin32RetryAnchors([
       this.deps.rootDir,
       path.join(this.deps.rootDir, 'tasks'),
       path.join(this.deps.rootDir, 'tasks', stagingId),
     ]);
+  }
+
+  private async finishReleaseUnlocked(
+    stagingId: string,
+    confirmLibrary?: () => Promise<LibraryStagingFailure | null>,
+    anchoredChain?: () => Promise<boolean>,
+  ): Promise<{ failure: LibraryStagingFailure | null; libraryUnconfirmed: boolean }> {
+    // 调用方在写释放标记前已锚定时沿用那份锚点（写标记后的账本等待也要覆盖），否则此处锚定。
+    const isTaskChainCurrent = anchoredChain ?? await this.captureTaskChain(stagingId);
+    if (!(await isTaskChainCurrent())) {
+      return { failure: fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理'), libraryUnconfirmed: false };
+    }
     // win32 删原件遇锁会退避重试：每次重试前重新确认 Library 正本，等待期间正本被删或被改时不再删原件。
     const confirmState: { failure: LibraryStagingFailure | null } = { failure: null };
     const blob = await this.vault.delete({
@@ -1245,7 +1256,12 @@ export class LibraryStagingStore {
         if (owner) return owner;
         return (await req.confirmLibrary?.()) ?? null;
       };
+      // 写释放标记本身也可能触发账本落盘退避：在写之前锚定目录链，撤回标记与后续清理都复验它。
+      let isTaskChainCurrent: (() => Promise<boolean>) | undefined;
       const rollbackTombstone = async (): Promise<LibraryStagingFailure | null> => {
+        if (isTaskChainCurrent && !(await isTaskChainCurrent())) {
+          return fail('LIBRARY_UNAVAILABLE', 'staging 目录在等待期间已变更，已停止清理');
+        }
         const deleted = await this.vault.delete({ path: tombstonePath(stagingId) });
         if (!deleted.ok && deleted.errorCode !== 'NOT_FOUND') return vaultFail(deleted);
         return null;
@@ -1271,6 +1287,7 @@ export class LibraryStagingStore {
       }
       const blocked = await confirm();
       if (blocked) return blocked;
+      isTaskChainCurrent = await this.captureTaskChain(stagingId);
       const stone = await this.vault.write({
         path: tombstonePath(stagingId),
         content: JSON.stringify({ version: 1, stagingId, released: true }),
@@ -1289,7 +1306,7 @@ export class LibraryStagingStore {
       if (blockedAfterSync) {
         return await rollbackTombstone() ?? blockedAfterSync;
       }
-      const cleaned = await this.finishReleaseUnlocked(stagingId, confirm);
+      const cleaned = await this.finishReleaseUnlocked(stagingId, confirm, isTaskChainCurrent);
       if (cleaned.libraryUnconfirmed && cleaned.failure) {
         return await rollbackTombstone() ?? cleaned.failure;
       }
