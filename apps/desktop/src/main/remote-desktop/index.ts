@@ -113,6 +113,7 @@ import {
 import { LinuxDesktopMute, supportsLinuxMute } from './linuxMute';
 import { readLinuxX11PrivacyInputSupport } from './privacyInput';
 import { PrivacyScreen } from './privacyScreen';
+import { getLocalPrivacyScreenEpoch } from './privacyScreenPresence';
 import {
   coverDesktopLockFailure,
   coverRemoteDesktopExit,
@@ -296,10 +297,12 @@ function warnIfXWaylandCapture(): void {
 let privacyExcluded: number[] = [];
 let overlayExcluded: number[] = [];
 let awayExcluded: number[] = [];
+let privacyCoverToggleEpoch = 0;
 const applyExcludedWindows = () =>
   nativeCapture.setExcludedWindows([...privacyExcluded, ...overlayExcluded, ...awayExcluded]);
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
+  privacyCoverToggleEpoch += 1;
   applyExcludedWindows();
 }
 async function linuxInputSupported(): Promise<boolean> {
@@ -317,6 +320,7 @@ const pauseInputForPrivacy = (): Promise<() => Promise<void>> =>
 const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
+    privacyCoverToggleEpoch += 1;
     applyExcludedWindows();
   },
   () => {
@@ -1131,7 +1135,9 @@ let pendingInteractionCountReader: (() => number) | null = null;
 
 function readDesktopCaptureEpoch(): string {
   const handoffEpoch = getInputHandoffService()?.sensitiveEpoch?.() ?? 0;
-  return `desktop:${sessionTransition}:${handoffEpoch}`;
+  const coverEpoch =
+    getLocalPrivacyScreenEpoch() + linuxPrivacy.transitionEpoch + privacyCoverToggleEpoch;
+  return `desktop:${sessionTransition}:${handoffEpoch}:${coverEpoch}`;
 }
 
 const thumbnailHandler = createRemoteDesktopThumbnailHandler({
@@ -1258,6 +1264,7 @@ function handoffWindowDeps(): Pick<
 }
 
 async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promise<void> {
+  privacyCoverToggleEpoch += 1;
   if (
     enabled &&
     (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&

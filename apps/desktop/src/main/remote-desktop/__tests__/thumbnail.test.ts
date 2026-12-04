@@ -25,6 +25,12 @@ import {
   encodeThumbnailImage,
   type ThumbnailImageLike,
 } from '../thumbnail';
+import {
+  getLocalPrivacyScreenEpoch,
+  isLocalPrivacyScreenActive,
+  resetLocalPrivacyScreenPresenceForTests,
+  setLocalPrivacyScreenActive,
+} from '../privacyScreenPresence';
 
 function fakeImage(width: number, height: number, bytesPerPixel = 0.2): ThumbnailImageLike {
   const make = (w: number, h: number): ThumbnailImageLike => ({
@@ -378,6 +384,48 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     });
     expect(res3.status).toBe('unavailable');
     expect('dataBase64' in res3).toBe(false);
+
+    // 4) Privacy/away cover turns ON and back OFF completely inside await captureDisplay():
+    // instantaneous isPrivacyCovered() is false before & after, yet monotonic cover epoch
+    // advanced so the frame is discarded with zero pixels.
+    resetLocalPrivacyScreenPresenceForTests();
+    const coverOwner = {};
+    try {
+      const toggleInsideCaptureHandler = createRemoteDesktopThumbnailHandler({
+        readSettings: () => ({
+          remoteControlEnabled: true,
+          remoteDesktopEnabled: true,
+          revokedControllers: [],
+        }),
+        isPrivacyCovered: () => isLocalPrivacyScreenActive(),
+        readLockState: async () => 'unlocked',
+        readScreenPermission: async () => 'granted',
+        readCaptureEpoch: () => `desktop:0:0:${getLocalPrivacyScreenEpoch()}`,
+        captureDisplay: async () => {
+          const originEpoch = `desktop:0:0:${getLocalPrivacyScreenEpoch()}`;
+          // Cover turns on AND turns back off while native capture is in flight.
+          setLocalPrivacyScreenActive(coverOwner, true);
+          setLocalPrivacyScreenActive(coverOwner, false);
+          expect(isLocalPrivacyScreenActive()).toBe(false);
+          return {
+            image: fakeImage(640, 360, 0.05),
+            displayId: 'display-1',
+            displayCount: 1,
+            captureEpoch: originEpoch,
+          };
+        },
+        now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+      });
+      const res4 = await toggleInsideCaptureHandler('peer-1', {
+        version: 1,
+        displayId: 'display-1',
+      });
+      expect(res4.status).toBe('unavailable');
+      expect('dataBase64' in res4).toBe(false);
+      expect(getLocalPrivacyScreenEpoch()).toBe(2);
+    } finally {
+      resetLocalPrivacyScreenPresenceForTests();
+    }
   });
 });
 

@@ -6,9 +6,15 @@
  */
 const activeOwners = new Set<object>();
 const listeners = new Set<(active: boolean) => void>();
+let transitionEpoch = 0;
 
 export function isLocalPrivacyScreenActive(): boolean {
   return activeOwners.size > 0;
+}
+
+/** Monotonically incremented whenever local privacy/away-cover presence toggles on or off. */
+export function getLocalPrivacyScreenEpoch(): number {
+  return transitionEpoch;
 }
 
 export function setLocalPrivacyScreenActive(owner: object, active: boolean): void {
@@ -17,6 +23,7 @@ export function setLocalPrivacyScreenActive(owner: object, active: boolean): voi
   else activeOwners.delete(owner);
   const nowActive = activeOwners.size > 0;
   if (wasActive === nowActive) return;
+  transitionEpoch += 1;
   for (const listener of [...listeners]) {
     try {
       listener(nowActive);
@@ -37,4 +44,5 @@ export function onLocalPrivacyScreenChange(listener: (active: boolean) => void):
 export function resetLocalPrivacyScreenPresenceForTests(): void {
   activeOwners.clear();
   listeners.clear();
+  transitionEpoch = 0;
 }

@@ -4929,6 +4929,33 @@ export function RemoteDesktopSession({
           }}
         />
       )}
+      {screenPlugin &&
+      sessionId &&
+      frameReady &&
+      auth.user?.id &&
+      !keyboard &&
+      !operations ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.liveScreenAiBar,
+            { bottom: Math.max(spacing.md, insets.bottom + spacing.sm) },
+          ]}
+        >
+          <RemoteDesktopAiActionBar
+            deviceId={deviceId}
+            sessionId={sessionId}
+            accountKey={`${auth.user.id}:${auth.accountGeneration}`}
+            ready={frameReady}
+            active={focused}
+            frameCaptureSupported={false}
+            sensitiveHandoffActive={Boolean(handoff)}
+            invoke={link.invoke}
+            onReturnToTask={onBack}
+            onNotice={(message) => Alert.alert(message)}
+          />
+        </View>
+      ) : null}
     </RemoteKeyboardLayout>
   );
 }
@@ -4945,6 +4972,12 @@ const makeStyles = (colors: ThemeColors) =>
     },
     back: {
       position: "absolute",
+    },
+    liveScreenAiBar: {
+      position: "absolute",
+      left: spacing.md,
+      right: spacing.md,
+      alignItems: "center",
     },
     connectionStatus: {
       position: "absolute",
