@@ -11645,6 +11645,7 @@
     "modelWeeklyLabel": "{{model}} weekly",
     "usedPercent": "Used {{percent}}%",
     "remainingPercent": "Remaining {{percent}}%",
+    "exhausted": "Limit reached",
     "resetIn": "Resets in {{duration}}",
     "resetPending": "Awaiting reset update",
     "resetAt": "Resets {{at}}",
@@ -19135,12 +19136,14 @@
         "flat": "Flat list",
         "device": "Device",
         "dialogue": "Chat",
-        "automation": "Automation"
+        "automation": "Automation",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Outermost",
         "dialogue": "Sessions without a project",
-        "automation": "Automation runs"
+        "automation": "Automation runs",
+        "im": "Tasks from IM channels"
       },
       "filterGroupByDeviceManualTip": "Group by device is unavailable while sorting manually",
       "deviceGroup": {
@@ -19200,7 +19203,8 @@
       "hideOptions": {
         "automations": "Automation tasks",
         "taskCreated": "Tasks from other tasks",
-        "teammates": "Buddy tasks"
+        "teammates": "Buddy tasks",
+        "im": "IM tasks"
       },
       "filterCreatorsNone": "Hide all",
       "filterSelectedCreators": "{{count}} selected",
@@ -19560,7 +19564,8 @@
         "project": "Project",
         "dialogue": "Chat",
         "automation": "Automation",
-        "device": "Device"
+        "device": "Device",
+        "im": "IM"
       },
       "taskStatusHeading": "Session status",
       "taskStatus": {
@@ -23104,6 +23109,64 @@
           "contact": "Contact person",
           "phone": "Phone number",
           "email": "Email"
+        },
+        "selfService": {
+          "subtitle": "Enter your invoice details to submit a request automatically.",
+          "orderSummaryLabel": "Order summary",
+          "titleTypeLabel": "Invoice title type",
+          "personalTab": "Individual",
+          "companyTab": "Company",
+          "titlePlaceholder": "Your name or “Individual”",
+          "deliveryEmail": "Delivery email",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contact (optional)",
+          "contactPlaceholder": "Contact name",
+          "phoneOptional": "Phone (optional)",
+          "phonePlaceholder": "Phone number",
+          "holdHint": "Requests are sent to finance 7 days after payment, and the invoice will be emailed once issued.",
+          "companyMailHint": "Send the stamped reimbursement statement and order details to",
+          "submitAction": "Submit Request",
+          "submitting": "Submitting…",
+          "detailTitle": "Invoice Status",
+          "statusLabel": "Status",
+          "invoiceNumber": "Invoice number",
+          "copyNumber": "Copy invoice number",
+          "issuedAt": "Issue date",
+          "cancelAction": "Withdraw Request",
+          "canceling": "Withdrawing…",
+          "statuses": {
+            "REQUESTED": "Pending",
+            "SENT": "Issuing",
+            "ISSUED": "Invoiced",
+            "VOID_REQUESTED": "Voiding",
+            "VOIDED": "Voided",
+            "REJECTED": "Rejected",
+            "CANCELED": "Withdrawn"
+          },
+          "statusHints": {
+            "REQUESTED": "Will be submitted to finance 7 days after payment. You can withdraw it before then.",
+            "SENT": "Submitted to finance. The invoice will be emailed to you once issued.",
+            "ISSUED": "Your invoice has been issued and sent to the delivery email.",
+            "VOID_REQUESTED": "Waiting for finance to void this invoice.",
+            "VOIDED": "This invoice has been voided.",
+            "REJECTED": "This request was declined. You may submit a new request.",
+            "CANCELED": "This request was withdrawn. You may submit a new request."
+          },
+          "toasts": {
+            "submitted": "Invoice request submitted",
+            "canceled": "Invoice request withdrawn",
+            "numberCopied": "Invoice number copied",
+            "numberCopyFailed": "Couldn’t copy the invoice number. Try again."
+          },
+          "errors": {
+            "titleRequired": "Enter an invoice title.",
+            "emailInvalid": "Enter a valid delivery email.",
+            "invalidParams": "Check the invoice title and email, then try again.",
+            "notAvailable": "An invoice cannot be requested for this order right now.",
+            "submitFailed": "Couldn’t submit the invoice request. Try again later.",
+            "cancelNotAllowed": "This request is already with finance and can no longer be withdrawn.",
+            "cancelFailed": "Couldn’t withdraw the invoice request. Refresh and try again."
+          }
         }
       },
       "states": {

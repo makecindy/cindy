@@ -11646,6 +11646,7 @@
     "modelWeeklyLabel": "{{model}} wöchentlich",
     "usedPercent": "{{percent}} % genutzt",
     "remainingPercent": "{{percent}} % verbleibend",
+    "exhausted": "Aufgebraucht",
     "resetIn": "Zurücksetzung in {{duration}}",
     "resetPending": "Warten auf Aktualisierung der Zurücksetzung",
     "resetAt": "Zurücksetzung {{at}}",
@@ -19137,12 +19138,14 @@
         "flat": "Flache Liste",
         "device": "Gerät",
         "dialogue": "Chat",
-        "automation": "Automatisierung"
+        "automation": "Automatisierung",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Äußerste Ebene",
         "dialogue": "Sitzungen ohne Projekt",
-        "automation": "Automatisierungsläufe"
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
       },
       "filterGroupByDeviceManualTip": "Bei manueller Sortierung ist die Gruppierung nach Gerät nicht verfügbar",
       "deviceGroup": {
@@ -19202,7 +19205,8 @@
       "hideOptions": {
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
-        "teammates": "Aufgaben von Freunden"
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
       },
       "filterCreatorsNone": "Alle ausblenden",
       "filterSelectedCreators": "{{count}} ausgewählt",
@@ -19562,7 +19566,8 @@
         "project": "Projekt",
         "dialogue": "Chat",
         "automation": "Automatisierung",
-        "device": "Gerät"
+        "device": "Gerät",
+        "im": "IM"
       },
       "taskStatusHeading": "Sitzungsstatus",
       "taskStatus": {
@@ -23106,6 +23111,64 @@
           "contact": "Kontaktperson",
           "phone": "Telefonnummer",
           "email": "E-Mail"
+        },
+        "selfService": {
+          "subtitle": "Geben Sie Ihre Rechnungsdaten ein, um die Anfrage automatisch einzureichen.",
+          "orderSummaryLabel": "Bestellübersicht",
+          "titleTypeLabel": "Rechnungsempfänger",
+          "personalTab": "Privatperson",
+          "companyTab": "Unternehmen",
+          "titlePlaceholder": "Ihr Name oder „Privat“",
+          "deliveryEmail": "E-Mail für Zustellung",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Kontakt (optional)",
+          "contactPlaceholder": "Kontaktname",
+          "phoneOptional": "Telefon (optional)",
+          "phonePlaceholder": "Telefonnummer",
+          "holdHint": "Anfragen werden 7 Tage nach Zahlung an die Buchhaltung gesendet und nach Ausstellung per E-Mail zugestellt.",
+          "companyMailHint": "Senden Sie den gestempelten Kostenerstattungsnachweis und die Bestelldaten an",
+          "submitAction": "Anfrage senden",
+          "submitting": "Wird gesendet…",
+          "detailTitle": "Rechnungsstatus",
+          "statusLabel": "Status",
+          "invoiceNumber": "Rechnungsnummer",
+          "copyNumber": "Rechnungsnummer kopieren",
+          "issuedAt": "Ausstellungsdatum",
+          "cancelAction": "Anfrage zurückziehen",
+          "canceling": "Wird zurückgezogen…",
+          "statuses": {
+            "REQUESTED": "Ausstehend",
+            "SENT": "In Bearbeitung",
+            "ISSUED": "Ausgestellt",
+            "VOID_REQUESTED": "Stornierung läuft",
+            "VOIDED": "Storniert",
+            "REJECTED": "Abgelehnt",
+            "CANCELED": "Zurückgezogen"
+          },
+          "statusHints": {
+            "REQUESTED": "Wird 7 Tage nach Zahlung an die Buchhaltung übermittelt. Bis dahin können Sie die Anfrage zurückziehen.",
+            "SENT": "An die Buchhaltung übermittelt. Nach Ausstellung erhalten Sie die Rechnung per E-Mail.",
+            "ISSUED": "Ihre Rechnung wurde ausgestellt und per E-Mail gesendet.",
+            "VOID_REQUESTED": "Wartet auf Stornierung durch die Buchhaltung.",
+            "VOIDED": "Diese Rechnung wurde storniert.",
+            "REJECTED": "Diese Anfrage wurde abgelehnt. Sie können eine neue Anfrage stellen.",
+            "CANCELED": "Diese Anfrage wurde zurückgezogen. Sie können eine neue Anfrage stellen."
+          },
+          "toasts": {
+            "submitted": "Rechnungsanfrage gesendet",
+            "canceled": "Rechnungsanfrage zurückgezogen",
+            "numberCopied": "Rechnungsnummer kopiert",
+            "numberCopyFailed": "Rechnungsnummer konnte nicht kopiert werden"
+          },
+          "errors": {
+            "titleRequired": "Bitte geben Sie einen Rechnungsempfänger ein.",
+            "emailInvalid": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
+            "invalidParams": "Bitte prüfen Sie Rechnungsempfänger und E-Mail-Adresse.",
+            "notAvailable": "Für diese Bestellung kann derzeit keine Rechnung angefordert werden.",
+            "submitFailed": "Rechnungsanfrage fehlgeschlagen. Bitte versuchen Sie es später erneut.",
+            "cancelNotAllowed": "Diese Anfrage wird bereits bearbeitet und kann nicht mehr zurückgezogen werden.",
+            "cancelFailed": "Zurückziehen fehlgeschlagen. Bitte aktualisieren und erneut versuchen."
+          }
         }
       },
       "states": {

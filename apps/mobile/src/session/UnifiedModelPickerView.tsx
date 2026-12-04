@@ -1448,18 +1448,25 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             <View key={item.id} style={styles.pluginQuotaPart}>
               {index > 0 ? <Text style={styles.quotaText}>·</Text> : null}
               <Text style={styles.quotaText}>{item.label}</Text>
-              <Text
-                style={[
-                  styles.quotaText,
-                  item.level === "crit"
-                    ? styles.quotaResetCrit
-                    : item.level === "warn"
-                      ? styles.quotaResetWarn
-                      : null,
-                ]}
-              >
-                {`${item.remaining}%`}
-              </Text>
+              {item.statusText ? (
+                <>
+                  <Text style={styles.quotaText}>·</Text>
+                  <Text style={styles.quotaText}>{item.statusText}</Text>
+                </>
+              ) : (
+                <Text
+                  style={[
+                    styles.quotaText,
+                    item.level === "crit"
+                      ? styles.quotaResetCrit
+                      : item.level === "warn"
+                        ? styles.quotaResetWarn
+                        : null,
+                  ]}
+                >
+                  {`${item.remaining}%`}
+                </Text>
+              )}
             </View>
           ))}
         </Pressable>
@@ -1479,19 +1486,14 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             gap: 4,
           }}
         >
-          <Text
-            style={[
-              styles.quotaText,
-              group.quota.remaining === undefined && group.quota.level === "crit"
-                ? styles.quotaResetCrit
-                : null,
-            ]}
-          >
-            {typeof group.quota.remaining === "number"
-              ? `${group.quota.remaining}%`
-              : group.quota.summary}
+          <Text style={styles.quotaText}>
+            {group.quota.statusText
+              ? group.quota.statusText
+              : typeof group.quota.remaining === "number"
+                ? `${group.quota.remaining}%`
+                : group.quota.summary}
           </Text>
-          {group.quota.reset ? (
+          {!group.quota.statusText && group.quota.reset ? (
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
               <Text style={styles.quotaText}>· {group.quota.reset.remaining}%</Text>
               {!!group.quota.resetParts?.[0] && (
@@ -1798,7 +1800,10 @@ function makeStyles(colors: ThemeColors) {
     pluginQuotaPart: {
       alignItems: "center",
       flexDirection: "row",
+      flexShrink: 1,
+      flexWrap: "wrap",
       gap: spacing.xs,
+      justifyContent: "flex-end",
     },
     groupLabel: {
       color: colors.textTertiary,

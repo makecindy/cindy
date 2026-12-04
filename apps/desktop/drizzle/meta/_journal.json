@@ -1212,6 +1212,13 @@
       "when": 1796369247765,
       "tag": "0172_goal_network_recovery_budget",
       "breakpoints": true
+    },
+    {
+      "idx": 173,
+      "version": "6",
+      "when": 1796385758218,
+      "tag": "0173_session_im_channel",
+      "breakpoints": true
     }
   ]
 }
