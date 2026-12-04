@@ -123,6 +123,19 @@ describe('installSessionTurnObserver provider precheck', () => {
     await expect(rerouted.start()).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 
+  // BYOK v3 (docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md): a task already bound to a
+  // supplier model that the upstream has since locked is stopped at send with apply-upstream wording,
+  // not the payment wording, before any turn starts.
+  it('stops a send to a supplier model that requires an upstream application', async () => {
+    h.verdict.mockResolvedValue({ kind: 'reject', reason: 'upstream-application-required' });
+    const rejected = setup({});
+    await expect(rejected.start()).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+      message: expect.stringContaining('apply for access'),
+    });
+    expect(rejected.deps.sessionTurnLeaseTracker.markTurnStarted).not.toHaveBeenCalled();
+  });
+
   it('lets a shared-provider run send even when this account marks the model requires_payment', async () => {
     // 回归（PR #5689 review）：受邀者（免费账号）使用分享者的付费订阅供应商时，受邀者本机目录
     // 把同名模型标为 requires_payment；请求记在分享者账上，不得用受邀者自己的标记拦发送。

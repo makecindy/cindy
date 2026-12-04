@@ -13,7 +13,11 @@ import path from 'node:path';
 
 import type { EngineKind, Maker } from '@cindy/maker-core';
 
-import { builtInSkillDescriptorsAsync } from '../../../desktop/src/main/maker-host/built-in-skills.ts';
+import {
+  readBuiltInSkillDescriptorsInRequestScope,
+  runWithManagedSkillsRequestScope,
+} from '../../../desktop/src/main/maker-host/managedSkillsCore.ts';
+import { withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.ts';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 
@@ -39,14 +43,23 @@ export function createHostAgentSkillList(ports: HostAgentSkillListPorts) {
     if (input.sessionId && !stored?.found) throw new Error('session not found');
     const workingDir = stored?.workDir || input.workingDir || undefined;
     if (workingDir && !path.isAbsolute(workingDir)) throw new Error('workingDir must be absolute');
-    if (kind !== 'codex' && !ports.isProfileHeld()) await ports.ensureSharedGlobalSkills();
-    // The desktop's readActivation: the verified built-in descriptors, then the disabled paths.
-    const readDisabled = async () => readDisabledSkillPaths(await builtInSkillDescriptorsAsync(getUserDataDir(), getAppDataDir()));
-    const result = await maker.listAgentSkills(kind, {
-      ...(workingDir ? { workingDir } : {}),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      ...(kind === 'pi' && input.forceReload === true && !ports.isProfileHeld() ? { forceReload: true } : {}),
-    }, readDisabled);
-    return { success: true, skills: result.skills ?? [] };
+    return runWithManagedSkillsRequestScope(async () => {
+      if (kind !== 'codex' && !ports.isProfileHeld()) await ports.ensureSharedGlobalSkills();
+      // The desktop's readActivation: the verified built-in descriptors, then the disabled paths.
+      const readDisabled = async () => {
+        const userDisabledPaths = readDisabledSkillPaths(
+          await readBuiltInSkillDescriptorsInRequestScope(getUserDataDir(), getAppDataDir()),
+        );
+        return kind === 'claude-code' || kind === 'codex'
+          ? withHostSuppressedSkillPaths(userDisabledPaths)
+          : userDisabledPaths;
+      };
+      const result = await maker.listAgentSkills(kind, {
+        ...(workingDir ? { workingDir } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(kind === 'pi' && input.forceReload === true && !ports.isProfileHeld() ? { forceReload: true } : {}),
+      }, readDisabled);
+      return { success: true, skills: result.skills ?? [] };
+    });
   };
 }

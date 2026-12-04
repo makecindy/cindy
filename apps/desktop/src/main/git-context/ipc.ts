@@ -10,9 +10,11 @@ import {
   onAppSessionInvalidated,
 } from '../appSessionState.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import { GITHUB_READ_CHANNEL } from '../../shared/githubReadInvoke.js';
 import { fetchGitlabMrStatus } from './gitlabPrSummary';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
 import { setGithubReadRuntime } from './githubReadRuntime';
+import { handleGithubReadInvoke } from './githubToolRouting';
 import { manageSessionPrs } from './manageSessionPrs';
 /**
  * git-context IPC 装配层 — 单例组装 + handler 注册 + renderer 广播。
@@ -36,6 +38,8 @@ import { manageSessionPrs } from './manageSessionPrs';
  */
 
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { isScopedPeer } from '@cindy/device-link';
+import { getDeviceId } from '../authManager';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { GithubClient } from '@cindy/github-client';
 import { prStatusKey, isPrHost, parseSessionPrUrl, sessionPrUrl } from '@cindy/maker-shared';
@@ -48,14 +52,16 @@ import { realpath } from 'node:fs/promises';
 import { getMakerIfReady } from '../maker-host/index.js';
 
 import { createLogger } from '../logger.js';
-import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current';
+import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema.js';
 import {
   createGithubReadService,
+  githubGraphqlRaw,
   githubReadScope,
   githubStatusFetch,
   githubTransport,
   resolveGithubItem,
+  shouldPreferGithubRest,
 } from './githubReadHost';
 import type { GithubReadService } from './githubReadService';
 import type { GithubReadMethod } from '@cindy/maker-shared';
@@ -68,17 +74,20 @@ import {
   resolveSessionGitDirLive,
 } from './sessionDirResolver.js';
 import {
+  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
 } from './remoteSessionDirResolver.js';
+import { findSshDraftProjectRows } from './sshDraftProjectLookup.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
-import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   ensurePrRefsBackfill,
   listAllPrRefs,
+  listGithubPrSessions,
   listPrRefs,
   managePrRefs,
   setPrRefsChangedListener,
@@ -93,12 +102,21 @@ import {
   type PrRemoteState,
 } from './prStatusService.js';
 
-import { fetchPrRemoteWithFallback } from './prSummary';
+import {
+  fetchPrRemoteBatchWithFallback,
+  fetchPrRemoteRest,
+  fetchPrRemoteWithFallback,
+} from './prSummary';
 import { changesBetween, PrFollowWatch } from './prFollowWatch';
 import { PrMergedAutoSync } from './prMergedAutoSync.js';
 import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
+import {
+  isSessionInTurn,
+  isSessionTurnPendingCompletion,
+  onSessionDispatchIdle,
+} from '../maker-ipc/register.js';
 
 const gitlabSetupSubscriptions: Array<() => void> = [];
 const log = createLogger('git-context/ipc');
@@ -106,6 +124,7 @@ const log = createLogger('git-context/ipc');
 export const GIT_CONTEXT_INVOKE = {
   GET: 'git-context:get',
   GET_FOR_SESSION: 'git-context:get-for-session',
+  GET_FOR_SSH_DRAFT: 'git-context:get-for-ssh-draft',
   FIND_LINKED_WORKTREE: 'git-context:find-linked-worktree',
   WATCH: 'git-context:watch',
   UNWATCH: 'git-context:unwatch',
@@ -152,21 +171,47 @@ async function fetchPrRemote(token: string, q: PrStatusQuery): Promise<PrRemoteS
     repo: q.repo,
     fetchImpl: githubStatusFetch(token),
   });
-  return fetchPrRemoteWithFallback(client, q, log);
+  return fetchPrRemoteWithFallback(client, q, {
+    log,
+    shouldPreferRest: () => shouldPreferGithubRest(token),
+  });
+}
+
+async function fetchPrRemoteBatch(token: string, queries: readonly PrStatusQuery[]) {
+  const fetchImpl = githubStatusFetch(token);
+  return fetchPrRemoteBatchWithFallback(queries, {
+    executeGraphql: (query, variables) => githubGraphqlRaw(token, query, variables),
+    fetchRest: (q) =>
+      fetchPrRemoteRest(
+        new GithubClient({ token, owner: q.owner, repo: q.repo, fetchImpl }),
+        q,
+      ),
+    shouldPreferRest: () => shouldPreferGithubRest(token),
+    log,
+  });
 }
 
 let gitContextService: GitContextService | null = null;
 let prStatusService: PrStatusService | null = null;
 let githubReadService: GithubReadService | null = null;
+// The runner restores the input queue before checking it. The watch only
+// parks a wakeup on an actual turn, whose completion can wake it immediately.
+const isPrWatchTargetInTurn = (sessionId: string) =>
+  isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId);
 /** Runs the schedules that follow a PR as soon as a status refresh sees that PR change. */
 const prFollowWatch = new PrFollowWatch({
-  // A passive instance (dev beside a release build on the same data) never starts runs by itself.
-  autoRunAllowed: () => getSchedulerIfInitialized()?.isPassive() === false,
+  // A passive instance (dev beside a release build on the same data) never starts runs by itself,
+  // and a stopping scheduler (app quit / account switch) must not take status events as new runs.
+  autoRunAllowed: () => {
+    const scheduler = getSchedulerIfInitialized();
+    return scheduler?.isPassive() === false && !scheduler.isStopping();
+  },
   listActive: async () => (await getSchedulerIfInitialized()?.list({ status: 'active' })) ?? [],
   hasSuccessfulPrRunSince: async (id, since) => (await getScheduleStorageIfInitialized()?.hasSuccessfulPrRunSince(id, since)) ?? false,
   lastSuccessfulMrObservation: async id => (await getScheduleStorageIfInitialized()?.lastSuccessfulMrObservation(id)) ?? null,
   inflight: (id) => getSchedulerIfInitialized()?.getInflightCount(id) ?? 0,
   hasCapacity: () => getSchedulerIfInitialized()?.hasFreeSlot() ?? false,
+  isSessionBusy: isPrWatchTargetInTurn,
   runNow: async (id, trigger, expectedSchedule, mrObservation) => {
     const scheduler = getSchedulerIfInitialized();
     if (!scheduler) return null;
@@ -246,7 +291,7 @@ const prMergedAutoSync = new PrMergedAutoSync({
   log,
 });
 /** Re-read current facts before running the existing follow-up gate. No new agent task. */
-export async function refreshSchedulePr(url: string, schedule?: Schedule): Promise<void> {
+export async function refreshSchedulePr(url: string, schedule?: Schedule): Promise<number | null> {
   if (!prStatusService) throw new Error('HOST_NOT_READY');
   // GitHub PR or GitLab MR: the same host-qualified identity the status reader and follow watcher use.
   const ref = parseSessionPrUrl(url);
@@ -269,6 +314,35 @@ export async function refreshSchedulePr(url: string, schedule?: Schedule): Promi
   if (schedule && ref.provider === 'gitlab' && !changesBetween(before, prFollowWatch.observedSignature(ref), ref.provider).length) {
     await prFollowWatch.reconcileInitialMrWork(schedule, result);
   }
+  return prMergedAt(result);
+}
+
+/** Merge time of a followed PR/MR, read through the shared status cache; null while open or unknown. */
+export async function readPrMergedAt(url: string): Promise<number | null> {
+  if (!prStatusService) return null;
+  const ref = parseSessionPrUrl(url);
+  if (!ref) return null;
+  const { url: link, ...query } = ref;
+  void link;
+  const [result] = await prStatusService.getStatuses([query]);
+  return prMergedAt(result);
+}
+
+/** Zero-network cache-only merge time check for pr-status watch wakeups. */
+export async function readCachedPrMergedAt(url: string): Promise<number | null> {
+  if (!prStatusService) return null;
+  const ref = parseSessionPrUrl(url);
+  if (!ref) return null;
+  const { url: link, ...query } = ref;
+  void link;
+  const [result] = await prStatusService.cachedStatuses([query]);
+  return prMergedAt(result);
+}
+
+function prMergedAt(result: PrStatusResult | undefined): number | null {
+  if (!result?.ok || result.status !== 'merged') return null;
+  const mergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
+  return Number.isFinite(mergedAt) ? mergedAt : null;
 }
 
 export async function githubPrHeads(urls: readonly string[]): Promise<Record<string, string>> {
@@ -286,6 +360,7 @@ export async function manageGithubPrs(
   sessionId: string,
   args: Record<string, unknown>,
   origin = 'same-account-remote',
+  assertCurrent?: () => void,
 ): Promise<Record<string, unknown>> {
   if (!prStatusService) throw new Error('HOST_NOT_READY');
   return manageSessionPrs(
@@ -296,6 +371,7 @@ export async function manageGithubPrs(
       if (!status?.ok) throw new Error('PR_VERIFICATION_FAILED');
     },
     origin,
+    assertCurrent,
   );
 }
 export async function readGithub(
@@ -331,6 +407,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     invalidateGitlabTokenFailures: () => gitlabTokens.invalidateNegativeCache(),
     scope: githubReadScope,
     fetchPr: fetchPrRemote,
+    fetchPrBatch: fetchPrRemoteBatch,
     // The renderer keeps its last value while awaiting fresh counts; no delayed second tick.
     staleTtlMs: 0,
     eventCacheTtlMs: query => query.provider !== 'gitlab' && getScheduleWebhookHost()?.githubEventsHealthy(sessionPrUrl(query))
@@ -358,6 +435,16 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       prStatusService?.invalidate();
       githubTransport.invalidate();
     }),
+    onSessionDispatchIdle((sessionId) => {
+      // Defer one tick so sessionEventDelivery's synchronous onExternalTurnSettled() drains
+      // any queued user turn first; only wake deferred PR follow-ups when truly idle.
+      setImmediate(() => {
+        if (!prStatusService) return;
+        if (!isPrWatchTargetInTurn(sessionId)) {
+          prFollowWatch.notifySessionIdle(sessionId);
+        }
+      });
+    }),
   );
   const gitlabId = 'cindy-gitlab';
   const namespacedId = pluginInstallStoragePart(pluginNewInstallRelId(createPluginLogicalIdentity(null, gitlabId)));
@@ -372,7 +459,11 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     prStatusService?.invalidateGitlabAuthFailures();
   });
   githubReadService = createGithubReadService(prStatusService);
-  setGithubReadRuntime({ read: readGithub, manage: manageGithubPrs });
+  setGithubReadRuntime({
+    read: readGithub,
+    manage: manageGithubPrs,
+    find: (args, remote) => listGithubPrSessions(args, getDeviceId(), remote),
+  });
   registerGithubSetupIpc(() => {
     prStatusService?.invalidate();
     githubTransport.invalidate();
@@ -383,16 +474,17 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     if (typeof repository !== 'string' || typeof number !== 'number') throwIpcError('INVALID_PARAMS', 'repository and number are required');
     return resolveGithubItem(repository, number);
   });
-  ipcMain.handle('git-context:github-read', async (event, payload: unknown) => {
-    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
-    const input = payload as { method?: unknown; args?: unknown };
-    if (input?.method === 'manage_session_prs') {
-      const args = input.args as Record<string, unknown>;
-      return manageGithubPrs(requireString(args?.session_id, 'session_id'), args);
-    }
-    if (!['get_pr_status', 'get_pr_changes', 'get_pr_details'].includes(String(input?.method)))
-      throwIpcError('INVALID_PARAMS', 'Unknown GitHub read method');
-    return readGithub(input.method as GithubReadMethod, input.args);
+  ipcMain.handle(GITHUB_READ_CHANNEL, async (event, payload: unknown) => {
+    const remote = getDeviceLinkInvokeContext();
+    if (!remote) assertTrustedAppRendererEvent(event);
+    const source = remote
+      ? (remote.sharedTask || isScopedPeer(remote.controllerDeviceId) ? 'scoped' : 'same-account')
+      : 'local';
+    const owner = getCurrentDbClientSnapshot();
+    return handleGithubReadInvoke(payload, source, () => {
+      if (!owner || isAppSessionBoundaryPending() || owner !== getCurrentDbClientSnapshot())
+        throwIpcError('PERMISSION_DENIED', 'Account changed');
+    }, remote?.assertGithubPluginWriteAccess);
   });
   setPrRefsChangedListener((sessionId) => {
     broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
@@ -494,6 +586,29 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     const obj = payload as { sessionId?: unknown };
     const sessionId = requireString(obj?.sessionId, 'sessionId');
     return findLiveLinkedWorktreeLive(sessionId);
+  });
+
+  // Local-only display read. The renderer pair selects a saved project in the
+  // current account's DB. Direct reads use the saved cwd. Grouped project
+  // roots must also be confirmed by Git from the saved cwd.
+  ipcMain.handle(GIT_CONTEXT_INVOKE.GET_FOR_SSH_DRAFT, async (event, payload: unknown) => {
+    if (isDeviceLinkInvoke()) return null;
+    assertTrustedAppRendererEvent(event);
+    const owner = getCurrentDbClientSnapshot();
+    if (!owner) return null;
+
+    try {
+      return await readSshDraftGitHead(payload, {
+        isCurrentOwner: () =>
+          !isAppSessionBoundaryPending() && owner === getCurrentDbClientSnapshot(),
+        findProjects: (hostId, workingDir) =>
+          findSshDraftProjectRows(owner.client.drizzle, hostId, workingDir),
+        getHost: (hostId) => getRemoteSshPool().get(hostId),
+      });
+    } catch {
+      // This optional label should disappear if the project or DB is unavailable.
+      return null;
+    }
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (_e, workdir: unknown) => {

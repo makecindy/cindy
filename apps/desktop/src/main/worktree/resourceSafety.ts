@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 
 import { gitExec } from './gitExec';
@@ -7,28 +8,57 @@ import { physicalWorktreeKey } from './resourceLock';
 import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths';
 import type { WorktreeMeta } from './types';
 
-export interface DirectoryIdentityParts {
-  dev: string;
-  ino: string;
+interface DirectoryIdentityParts {
+  dev: bigint;
+  ino: bigint;
   birthtimeMs: number;
+  birthtimeNs?: bigint;
 }
 
-export function formatDirectoryIdentity(stat: {
-  dev: number | bigint;
-  ino: number | bigint;
-  birthtimeMs: number;
-}): string {
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+const maxSafeId = BigInt(Number.MAX_SAFE_INTEGER);
+const nsPerSecond = 1_000_000_000n;
+
+function birthtimeMilliseconds(ns: bigint): number {
+  // Use the same conversion as the old Node Stats, including fractional milliseconds.
+  return Number(ns / nsPerSecond) * 1000 + Number(ns % nsPerSecond) / 1_000_000;
 }
 
-export function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
+export function formatDirectoryIdentity(stat: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>): string {
+  const { dev, ino, birthtimeNs } = stat;
+  if (dev <= maxSafeId && ino <= maxSafeId) {
+    return `${dev}:${ino}:${birthtimeMilliseconds(birthtimeNs)}`;
+  }
+  return `bigint:${dev}:${ino}:${birthtimeNs}`;
+}
+
+export function formatLegacyDirectoryIdentity(stat: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>): string {
+  return `${Number(stat.dev)}:${Number(stat.ino)}:${birthtimeMilliseconds(stat.birthtimeNs)}`;
+}
+
+export function isUnprovableLegacyDirectoryIdentity(value: string): boolean {
   const parts = value.split(':');
+  if (parts.length !== 3) return false;
+  return parts.slice(0, 2).some(part => /^\d+$/.test(part) && BigInt(part) > maxSafeId);
+}
+
+function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
+  const exact = value.startsWith('bigint:');
+  const parts = (exact ? value.slice('bigint:'.length) : value).split(':');
   if (parts.length !== 3) return null;
-  const [dev, ino, rawBirth] = parts;
-  if (!dev || !ino || !rawBirth) return null;
+  const [rawDev, rawIno, rawBirth] = parts;
+  if (!/^\d+$/.test(rawDev) || !/^\d+$/.test(rawIno)) return null;
+  const dev = BigInt(rawDev);
+  const ino = BigInt(rawIno);
+  if (ino === 0n) return null;
+  if (exact) {
+    if (!/^\d+$/.test(rawBirth)) return null;
+    const birthtimeNs = BigInt(rawBirth);
+    return birthtimeNs > 0n ? { dev, ino, birthtimeNs, birthtimeMs: birthtimeMilliseconds(birthtimeNs) } : null;
+  }
+  // An old numeric ID outside the safe range cannot prove which directory was recorded.
+  if (dev > maxSafeId || ino > maxSafeId) return null;
   const birthtimeMs = Number(rawBirth);
-  if (!Number.isFinite(birthtimeMs) || birthtimeMs <= 0) return null;
-  return { dev, ino, birthtimeMs };
+  return Number.isFinite(birthtimeMs) && birthtimeMs > 0 ? { dev, ino, birthtimeMs } : null;
 }
 
 /**
@@ -41,16 +71,17 @@ export async function isSameDirectoryIdentity(
   current: string,
   baseRepo: string,
 ): Promise<boolean> {
-  if (recorded === current) return true;
+  if (recorded === current) return !isUnprovableLegacyDirectoryIdentity(recorded);
   const prev = parseDirectoryIdentity(recorded);
   const next = parseDirectoryIdentity(current);
   if (!prev || !next) return false;
   if (prev.dev === next.dev) return false;
-  if (prev.ino === '0' || prev.ino !== next.ino) return false;
-  if (Math.abs(prev.birthtimeMs - next.birthtimeMs) >= 1) return false;
+  if (prev.ino !== next.ino) return false;
+  if (prev.birthtimeNs !== undefined && next.birthtimeNs !== undefined
+    ? prev.birthtimeNs !== next.birthtimeNs : Math.abs(prev.birthtimeMs - next.birthtimeMs) >= 1) return false;
   try {
-    const baseStat = await fs.stat(baseRepo);
-    return String(baseStat.dev) === next.dev;
+    const baseStat = await fs.stat(baseRepo, { bigint: true });
+    return baseStat.dev === next.dev;
   } catch {
     return false;
   }
@@ -74,12 +105,66 @@ export async function assertManagedResourceLocation(meta: WorktreeMeta, register
   if (realParent !== expectedParent) throw new Error('redirected worktree parent');
 }
 
+/** Worktree contains initialized submodule data or files that parent-only snapshots cannot preserve. */
+export class WorktreeSubmoduleError extends Error {
+  readonly code = 'WORKTREE_SUBMODULE_UNSUPPORTED';
+  constructor(message = 'submodule recovery is not supported; preserving worktree') {
+    super(message);
+    this.name = 'WorktreeSubmoduleError';
+  }
+}
+
 async function assertAbsent(file: string): Promise<void> {
   try { await fs.lstat(file); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
   throw new Error('worktree is locked or explicitly kept');
+}
+
+async function assertNoSubmoduleMetadata(gitDir: string): Promise<void> {
+  try { await fs.lstat(path.join(gitDir, 'modules')); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  throw new WorktreeSubmoduleError();
+}
+
+/**
+ * Uninitialized submodules leave either no directory (for example under sparse-checkout or after
+ * partial removal) or an empty regular placeholder directory, so parent-only snapshots lose no
+ * submodule objects, index, or files. Any symlink, non-directory, nested file, or `.git` entry
+ * stops recycling immediately.
+ */
+async function assertUninitializedSubmodulePath(worktreePath: string, relativePosixPath: string): Promise<void> {
+  const segments = relativePosixPath.split('/');
+  if (!relativePosixPath || segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.includes('\\'))) {
+    throw new WorktreeSubmoduleError();
+  }
+  let current = worktreePath;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    let stat;
+    try {
+      stat = await fs.lstat(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new WorktreeSubmoduleError();
+    }
+  }
+  let entries: string[];
+  try {
+    entries = await fs.readdir(current);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (entries.length > 0) {
+    throw new WorktreeSubmoduleError();
+  }
 }
 
 /** A `.git` file whose metadata directory was already deleted cannot answer Git queries. */
@@ -120,11 +205,18 @@ export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<voi
   const metadataRoot = path.join(await physicalWorktreeKey(common.trim()), 'worktrees');
   if (path.dirname(await physicalWorktreeKey(gitDir.trim())) !== metadataRoot) throw new Error('Git worktree metadata mismatch');
   for (const name of ['locked', 'index.lock', 'HEAD.lock']) await assertAbsent(path.join(gitDir.trim(), name));
-  // A parent snapshot preserves gitlink OIDs, not the submodule's objects/index.
+  // A parent snapshot preserves gitlink OIDs, not an initialized submodule's objects, index, or files.
   // worktree remove --force deletes modules/ too, including child-only commits.
-  await assertAbsent(path.join(gitDir.trim(), 'modules'));
+  await assertNoSubmoduleMetadata(gitDir.trim());
   const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, { maxBuffer: GIT_LISTING_MAX_BUFFER });
-  if (entries.split('\0').some((entry) => entry.startsWith('160000 '))) {
-    throw new Error('submodule recovery is not supported; preserving worktree');
+  const submodulePaths = new Set<string>();
+  for (const entry of entries.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const tab = entry.indexOf('\t');
+    if (tab === -1) throw new WorktreeSubmoduleError();
+    submodulePaths.add(entry.slice(tab + 1));
+  }
+  for (const submodulePath of submodulePaths) {
+    await assertUninitializedSubmodulePath(meta.path, submodulePath);
   }
 }

@@ -60,6 +60,7 @@ import { captureProviderShareGroupRecovery } from '../../device-link/providerSha
 import { pruneProviderGroupBindings } from '../bindings.desktop';
 import { readProviderGroup, writeProviderGroup } from '../store';
 import { broadcast } from '../../device-link/index';
+import { setBroadcastTapListener } from '../../device-link/broadcast-tap';
 import { createProviderGroupDirectory } from '../directory';
 import { connectTestMaintenanceGate, disconnectTestMaintenanceGate } from '../../instance-runtime/__tests__/maintenanceGateFixture';
 import type { ProviderView } from '@cindy/model-providers';
@@ -825,9 +826,15 @@ describe('executeProviderGroupCommand save', () => {
 
 describe('provider management receiver account boundary', () => {
   it('invalidates the local model catalog when a subscription group changes', () => {
+    const tap = vi.fn();
+    setBroadcastTapListener(tap);
+    onTestFinished(() => setBroadcastTapListener(null));
     vi.mocked(broadcast).mockClear();
     createProviderGroupCommandDeps().changed('openai');
     expect(broadcast).toHaveBeenCalledWith('maker:provider:changed', {});
+    expect(tap.mock.calls.map(([channel, payload]) => [channel, payload])).toEqual([
+      ['provider-group:changed', { refreshProviders: true }],
+    ]);
     vi.mocked(broadcast).mockClear();
     createProviderGroupCommandDeps().changed('xai');
     expect(broadcast).not.toHaveBeenCalledWith('maker:provider:changed', {});

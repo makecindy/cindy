@@ -3,7 +3,8 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, scrollToEnd: vi.fn() }));
+const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 // Keep site-video's native surface out of this Node message-rendering test.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
@@ -43,6 +44,7 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
     StyleSheet: { create: (s: any) => s, flatten: (s: any) => s, hairlineWidth: 1 },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     AccessibilityInfo: { isReduceMotionEnabled: () => Promise.resolve(true), addEventListener: () => ({ remove() {} }) }, Alert: {}, Linking: {}, StatusBar: {},
     Dimensions: { get: () => window, addEventListener: () => ({ remove() {} }) },
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
@@ -52,7 +54,7 @@ vi.mock('@legendapp/list/react-native', () => ({
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     viewportHarness.renders += 1;
     viewportHarness.list = { ...props, data };
-    useImperativeHandle(ref, () => ({ scrollToEnd() {}, scrollToOffset() {}, getState() { return undefined; } }));
+    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex() {}, scrollToOffset() {}, getState() { return undefined; } }));
     return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
   },
   useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
@@ -80,10 +82,10 @@ vi.mock('@/theme', async () => {
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, MAX_FONT_SIZE_MULTIPLIER: 2 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
-vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: () => ({}), useSessionPluginResource: () => ({ title: 'Art' }) }));
+vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: cardHarness.read, useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
-vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: () => [viewportHarness.expanded, vi.fn()] }));
+vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: vi.fn(() => [viewportHarness.expanded, vi.fn()]) }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
@@ -100,10 +102,33 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
+import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
+import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
+
+// #14908, unit: run the production normalizer/model/renderer with a root-only
+// history anchor. Previous content tests already knew each card ID and missed
+// the child mount. Discovery/data lifecycle are covered by usePluginResultCard.
+it.each([false, true])('renders discovered action results once (child already anchored=%s)', anchored => {
+  cardHarness.read.mockImplementation((...args: unknown[]) => args[2] === 'card-root'
+    ? { blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'Parent card' }], spawnCallIds: ['card-root::sp1'] }
+    : { blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'Action result' }], spawnCallIds: [] });
+  try {
+    const items = buildMobileMessageRenderItems([
+      msg('call', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call' }),
+      msg('result', 'tool_result', JSON.stringify({ xdt_card_id: 'card-root', ...(anchored ? { xdt_anchor_card_id: 'card-root::sp1' } : {}) }), { toolUseId: 'call' }),
+    ]);
+    const html = renderToStaticMarkup(<MessageRenderer items={items} />);
+    expect(html).toContain('Parent card');
+    expect(html).toContain('Action result');
+    expect(html.split('Action result')).toHaveLength(2);
+    expect(html.indexOf('Parent card')).toBeLessThan(html.indexOf('Action result'));
+  } finally { cardHarness.read.mockImplementation(() => ({})); }
+});
 
 function render(companion = false, settled = false, withCall = true, kind: 'file' | 'image' = 'file') {
   const messages = [msg('u', 'user', JSON.stringify(kind === 'file' ? { text: '', files: [{ name: 'sample.txt', path: '/tmp/sample.txt' }] } : { text: '', images: [{ url: 'https://example.com/sample.png', originalName: 'sample.png', mimeType: 'image/png' }] }))];
@@ -194,6 +219,59 @@ describe('partner work feedback', () => {
     expect(completed).not.toContain('Saving memory…');
     expect(completed).toContain('message.workGroupToggle');
   });
+
+  // Row-storm regression (Android: each teammate step re-rendered every visible row). LegendList
+  // re-runs renderItem for all visible rows when extraData changes, so a new progress label must
+  // update the running row without a new extraData. Minimal failure: label A -> B. Tier: unit/jsdom.
+  it('updates the live work title without invalidating every row', () => {
+    const messages = [msg('u', 'user', 'Remember this'), msg('c', 'tool_use', {
+      toolName: 'bot_memory', toolUseId: 'c', input: { action: 'write' },
+    }, { toolUseId: 'c' })];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    const { act } = require('react') as typeof import('react');
+    const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Saving memory…"
+      onCopyMessageLink={() => {}} />));
+    const before = viewportHarness.list.extraData;
+    expect(host.innerHTML).toContain('Expand Saving memory…');
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Reading memory…"
+      onCopyMessageLink={() => {}} />));
+    expect(host.innerHTML).toContain('Expand Reading memory…');
+    expect(host.innerHTML).not.toContain('Saving memory…');
+    expect(viewportHarness.list.extraData).toBe(before);
+    act(() => root.unmount());
+  });
+});
+
+describe('settled Markdown body reuse', () => {
+  // Reopen/scroll regression (Android: ~108 full parses per 30 s for 371 messages). Production rows
+  // remount on every task reopen; a settled body must reuse its parse, a streaming one must not be
+  // kept. Minimal failure: mount the same settled reply twice. Tier: unit/jsdom.
+  it('parses a settled reply once across remounts and does not keep streaming text', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const metrics = await import('@/session/mobileMarkdownRenderMetrics');
+    const { clearMobileMarkdownDocumentCache } = await import('@/session/messageMarkdown');
+    clearMobileMarkdownDocumentCache();
+    setMobileDebugSink(() => {});
+    try {
+      const settled = buildMobileMessageRenderItems([msg('a', 'assistant', 'Settled **reply** body')], { isSessionStreaming: false });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={settled} />);
+      renderClient(<MessageRenderer items={settled} />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 1, cacheHitCount: 1 });
+      const streaming = buildMobileMessageRenderItems([msg('b', 'assistant', 'Streaming **reply** so far', { agentMeta: { isStreaming: true } })], { isSessionStreaming: true });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 2, cacheHitCount: 0 });
+    } finally {
+      setMobileDebugSink(undefined);
+      clearMobileMarkdownDocumentCache();
+    }
+  });
 });
 
 describe('running work group expansion', () => {
@@ -250,6 +328,72 @@ describe('running work group expansion', () => {
     const loaded = render(false);
     expect(loaded).not.toContain('message.workLine');
     expect(loaded).toContain('pnpm test');
+  });
+
+  // P4-2, unit: production normalizer/model/renderer. Before, a running turn listed every
+  // finished group and its narration, and the current group drew a second Working header.
+  // Minimal failing input: finished group -> narration -> running group.
+  it('folds finished phases under one header with a rhythm bar and a headless current group', () => {
+    const messages = [msg('u', 'user', 'Fix the build'),
+      msg('c1', 'tool_use', { toolName: 'Bash', toolUseId: 'c1', input: { command: 'pnpm build' } }, { toolUseId: 'c1' }),
+      msg('r1', 'tool_result', 'Error: exit code 2', { toolUseId: 'c1' }),
+      msg('a1', 'assistant', 'The build fails; checking the config.'),
+      msg('c2', 'tool_use', { toolName: 'Bash', toolUseId: 'c2', input: { command: 'pnpm test' } }, { toolUseId: 'c2' })];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    expect(items.map((item) => item.type)).toEqual(['message', 'work_group']);
+    const toggles = (html: string) => html.split('data-testid="message.workGroupToggle"').length - 1;
+    const folded = renderClient(<MessageRenderer items={items} isSessionStreaming />);
+    expect(toggles(folded)).toBe(1);
+    expect(folded).toContain('message.workFoldTail');
+    expect(folded).toContain('message.workStep.running.live');
+    expect(folded.split('message.workRhythm.error').length - 1).toBe(1);
+    viewportHarness.expanded = true;
+    try {
+      // Opened: both inner groups keep their own headers inside the summary.
+      expect(toggles(renderClient(<MessageRenderer items={items} isSessionStreaming />))).toBe(3);
+    } finally {
+      viewportHarness.expanded = false;
+    }
+  });
+
+  it('opens the current Host details when pressing a preview under a collapsed summary', async () => {
+    const [{ createRoot }, memory] = await Promise.all([
+      import('react-dom/client'),
+      vi.importActual<typeof import('@/session/expandedBlockMemory')>('@/session/expandedBlockMemory'),
+    ]);
+    const setVisible = vi.fn();
+    const [summary] = buildMobileMessageRenderItems([
+      msg('prior', 'thinking', { text: 'Earlier thought' }),
+      msg('phase', 'assistant', 'Moving on'),
+      msg('current', 'thinking', { text: 'Full current thought' }),
+    ], { isSessionStreaming: true });
+    if (summary?.type !== 'work_group' || !summary.openTail) throw new Error('Expected a running work summary');
+    const items = [{ ...summary, children: summary.children.map((child, index) =>
+      child.type === 'work_group' && index === summary.children.length - 1 ? { ...child, deferred: {
+        owner: {}, key: child.key, expanded: false, loading: false, failed: false,
+        lines: [{ kind: 'thinking' as const, key: 'current-preview', text: 'Short Host preview' }],
+        setVisible, toggle: vi.fn(), retry: vi.fn(),
+      } } : child) }];
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const expansion = vi.mocked(useFoldableExpandedState);
+    expansion.mockImplementation(memory.useFoldableExpandedState);
+    try {
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      act(() => root.render(<MessageRenderer items={items} isSessionStreaming />));
+      expect(host.querySelectorAll('[data-testid="message.workGroupToggle"]')).toHaveLength(1);
+      expect(setVisible).toHaveBeenLastCalledWith(false, true);
+      const preview = host.querySelector('[data-testid="message.workFoldTail"] [data-testid="message.workLine"]');
+      expect(preview?.textContent).toContain('Short Host preview');
+      act(() => preview!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(setVisible).toHaveBeenLastCalledWith(true, true);
+      expect(host.textContent).toContain('Full current thought');
+      expect(host.querySelector('[data-testid="message.workFoldTail"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      expansion.mockReset();
+      memory.__test_internals.reset();
+    }
   });
 });
 
@@ -471,6 +615,85 @@ it('copies a kept row with the attachment prefix of the current UI language', as
     act(() => root.unmount());
     await i18n.changeLanguage(previous);
     vi.mocked(copyMessageText).mockReset();
+  }
+});
+
+// Unit regression #14561: mount once, deactivate and reactivate the same
+// LegendList. Remount-based tests cannot exercise this native viewport path.
+it.each([
+  'newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'user took over',
+  'native scroll', 'layout scroll', 'initial seek', 'raw refocus',
+] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const dev = 'bookmark-test-device';
+  const session = `retained-${outcome}`;
+  const old = msg('old', 'user', 'Earlier');
+  const next = msg('new', 'assistant', 'Latest');
+  const items = buildMobileMessageRenderItems([old]);
+  const render = (active: boolean, messages = items, focusedItemKey?: string,
+    readingTailFresh: boolean | (() => boolean) = true) => act(async () => {
+    root.render(<MessageHistoryActive.Provider value={active}>
+      <MessageHistoryPositioning.Provider value={active}>
+        <MessageRenderer items={messages} remoteDeviceId={dev} scrollResetKey={session} focusedItemKey={focusedItemKey}
+          readingTail={{ clientId: messages === items ? old.clientId : next.clientId }} readingTailFresh={readingTailFresh} />
+      </MessageHistoryPositioning.Provider>
+    </MessageHistoryActive.Provider>);
+  });
+  const bookmark = messageReadingPosition(dev, session);
+  bookmark.write({ anchor: { key: items[0].key, viewportOffset: 12 }, atEnd: false, readingTail: { clientId: old.clientId } });
+  try {
+    const latest = buildMobileMessageRenderItems([old, next]);
+    const nativeScroll = outcome === 'native scroll' || outcome === 'layout scroll' || outcome === 'initial seek';
+    const cachedEntry = outcome === 'cached entry' || outcome === 'user took over' || nativeScroll;
+    const rawRefocus = outcome === 'raw refocus';
+    let detailGeneration = 1;
+    const firstVisitFresh = () => detailGeneration === 1;
+    if (nativeScroll) vi.useFakeTimers();
+    await render(true, items, undefined, rawRefocus ? firstVisitFresh : !cachedEntry);
+    if (outcome === 'before leaving') await render(true, latest);
+    if (!cachedEntry) await render(false);
+    if (outcome === 'user took over') await act(async () => viewportHarness.list.onScrollBeginDrag({
+      nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
+    }));
+    if (nativeScroll) {
+      // A controller changes the native offset without any touch or drag callbacks.
+      const scroll = (y: number, height = 1600) => viewportHarness.list.onScroll({
+        nativeEvent: { contentSize: { height }, layoutMeasurement: { height: 400 }, contentOffset: { y } },
+      });
+      await act(async () => scroll(250));
+      if (outcome !== 'initial seek') await act(async () => vi.advanceTimersByTime(1100));
+      if (outcome === 'layout scroll') await act(async () => viewportHarness.list.onContentSizeChange(400, 1500));
+      await act(async () => scroll(150, outcome === 'layout scroll' ? 1500 : 1600));
+    }
+    viewportHarness.scrollToEnd.mockClear();
+    if (cachedEntry) {
+      await render(true, latest, undefined, false);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+    }
+    if (rawRefocus) {
+      // On refocus the retained list can still see the first route's props.
+      detailGeneration += 1;
+      await render(true, items, undefined, firstVisitFresh);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+      expect(bookmark.read()?.atEnd).toBe(false);
+    }
+    await render(true, outcome === 'unchanged' ? items : latest, outcome === 'focused' ? items[0].key : undefined);
+    const advanced = rawRefocus || outcome === 'newer' || outcome === 'cached entry'
+      || outcome === 'layout scroll' || outcome === 'initial seek';
+    expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(advanced ? 1 : 0);
+    expect(bookmark.read()?.atEnd).toBe(advanced);
+    if (outcome === 'before leaving') expect(bookmark.read()?.readingTail?.clientId).toBe(next.clientId);
+    if (outcome === 'unchanged') {
+      await render(true, latest);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+    }
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+    clearMessageReadingPositions(dev, session);
+    viewportHarness.scrollToEnd.mockClear();
   }
 });
 

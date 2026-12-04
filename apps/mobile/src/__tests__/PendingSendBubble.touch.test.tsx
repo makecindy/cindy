@@ -668,3 +668,29 @@ it('forwards a short body as non-long text through the real bubble plain path', 
   expect(renderText).toHaveBeenCalledExactlyOnceWith('hello', 0, false);
   expect(host.querySelector('[data-long-message="true"]')).toBeNull();
 });
+
+// Android row-storm regression (2026-12 emulator: the page rebuilt queue callbacks ~118x per
+// teammate turn and every message row received a new `pendingSend`, defeating row memo).
+// Entry: the production hook. New callback identities keep the object; calls reach the latest
+// callbacks; displayed state still yields a new object. Tier: unit/jsdom.
+it('keeps the row action object across callback rebuilds and calls the latest callbacks', () => {
+  const seen: PendingSendBubbleActions[] = [];
+  function Probe({ generation, selected }: { generation: number; selected: string | null }) {
+    seen.push(usePendingSendActions({
+      sessionId: 'task', queueBusy: false, queueSelectedClientId: selected,
+      setQueueSelectedClientId: () => {}, beginQueueEdit: () => {}, steerQueueItem: () => {},
+      removeQueueItem: (clientId) => removed.push(`${generation}:${clientId}`),
+      moveQueueItem: () => {}, retryOutboxItem: () => {}, removeOutboxItem: () => {},
+    }));
+    return null;
+  }
+  const removed: string[] = [];
+  act(() => root.render(<Probe generation={1} selected={null} />));
+  act(() => root.render(<Probe generation={2} selected={null} />));
+  expect(seen.at(-1)).toBe(seen[0]);
+  seen.at(-1)!.onRemove('a');
+  expect(removed).toEqual(['2:a']);
+  act(() => root.render(<Probe generation={2} selected="a" />));
+  expect(seen.at(-1)).not.toBe(seen[0]);
+  expect(seen.at(-1)!.selectedClientId).toBe('a');
+});

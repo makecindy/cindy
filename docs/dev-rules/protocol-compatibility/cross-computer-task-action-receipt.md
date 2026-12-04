@@ -171,3 +171,45 @@ Host 在此阶段仍不声明 Worker 执行能力。共享任务访客不获准�
 - `get_subscription_usage(device)`（Agent 工具、插件与自动化脚本 `usage.get_subscription_usage` 共用）复用既有白名单通道 `maker:subscription-accounts` 新增只读 `action: 'usage'`（仅同账号电脑 `isOwnComputerContext`，拒绝共享访客与供应商分享受邀者），在目标电脑直接执行 `readSubscriptionUsage` 返回已脱敏白名单投影（敏感字段永不上网线），旧端报 `INVALID_PARAMS` / `CHANNEL_NOT_ALLOWED` 时映射为 `REMOTE_UNSUPPORTED`。
 - `get_task_digest` 跨电脑摘要复用既有的 `local-db:sessions:get`（`runtimeGeneration`）与 `maker:input:get-projection`。后者可选请求 `{ summary: true }`，新版接收端只返回 `queuedCount` 与 `queuePaused`，不在共享连接上传排队正文；旧端忽略选项并返回完整投影，发送端仍能从 `pendingQueue.length` 读取队列数。读取失败时优雅回退为 `null` / 省略。无新增 channel、relay kind 或自建中转改动。
 - 无新增 Device Link channel、relay kind、allowlist 变更、服务端变更或数据库 migration；自建中转继续透传既有加密 invoke，无需升级。
+
+### 无图形 Linux 云主机接收端（2026-11-30）
+
+Node Host 把同一份 `SessionControlService` 接入 `maker:session:handoff`，只有十个既有动作全部装配后才声明
+`sessionControlVersion: 1`：`get-runtime`、`set-runtime`、`stop-turn`、`control-session`、`list-queue`、
+`steer`、`queue-update`、`queue-cancel`、`queue-steer`、`queue-move`。普通任务和实际在 Host 上执行的
+Orca Worker 均以目标设备限定 ID 进入发送端，接收端只接受本机任务 ID；不代理转发到第三台电脑。
+同账号 Device Link、控制端授权代次、账号和资料占用代次仍逐次核验；共享访客和供应商共享对端没有此权限。
+已有 Worker 代理行不能当成本机执行任务，即使任务自身没有远端设备标记。
+
+资料被桌面占用时，Host 继续响应 `get-runtime` 与 `list-queue`，仍核对账号和控制端授权。
+八项写操作在占用期间仍拒绝。读取一律不触发恢复，未被占用的冷会话也一样。
+没有可用的内存队列时，从持久快照投影，排除清空前、已落库以及不再恢复的 V1 伙伴私信和委派指令，
+保留有效的委派完成回执。读取不触发快照修复或消费。
+`get-runtime` 使用桌面已有的 `routeSource` 字段。有效模型由本机提供时，在能够证明账号绑定时返回
+`accountId`。设备名取本机名称或同账号链路已知名称，分享来源或未知名称为 `null`。
+`managedBy` 优先报告现有模型组绑定，其次是供应商组绑定，没有绑定时为 `null`。
+云端定时任务的模型组装配随 [#13934](https://github.com/makecindy/cindy/pull/13934) 接入，
+此前由这条路径生成的任务暂缺模型组绑定。已有绑定的任务可直接读回这项数据。
+
+Host 的模型回读复用与桌面相同的运行时投影：已有控制覆盖优先于当前有效资料；写入沿用
+`expectedGeneration` 比较交换，目标 Host 自身设备号归一为本机。`control-session: compact` 只能调用
+当前引擎实际支持的原生压缩能力，冷任务须先恢复该引擎；不支持时明确返回
+`UNSUPPORTED_CAPABILITY`，不以队列文字模拟压缩。Host 没有桌面窗口的交互面，运行时设置若需要
+窗口确认，沿用现有明确拒绝而不静默采用。Host 本机 Agent 的 `cindy_helper` 也使用同一服务执行
+`get_session_runtime` / `set_session_runtime`，不借远程控制端身份提升权限。
+
+旧 Host 不声明 v1，新桌面在探测阶段继续给出 `REMOTE_UNSUPPORTED` 和现有更新提示，不发写请求。
+写请求已发而回包不明时，发送端按原任务 ID、队列消息 ID、轮次和运行代次读回对账，不自动重放。
+本次不增 wire 字段、通道、中转 payload 或数据库 migration；自建中转仍透传原有加密 invoke。
+
+### 来源电脑的反向验票准入
+
+跨任务发送（`send_to_session`）、实时插话（`steer`）和修改排队消息正文（`queue-update`）需要
+来源电脑开启「允许同账号设备控制本机」，以便 Desktop 或 Node Host 被控端通过既有 Device Link
+反向复核。两端仍按同账号准入、设备撤权和票据绑定检查；来源关闭入站时，已被明确拒绝的操作不写入。
+移动、撤回和转插话的队列操作继续使用各自现有的队列归属和投递检查。
+
+新版被控端在首次验票明确收到反向 `REMOTE_DISABLED` 时，沿用 `UNSUPPORTED_CAPABILITY`，说明
+发起电脑关闭了远程控制，并指引用户直接在目标任务操作。旧发送端照常读取该错误正文，旧被控端仍可能
+显示笼统的授权过期。撤权、验票结果为否、入队后的复核和结果不明处理均沿用现有约定。没有新增
+能力位、通道、报文字段或中转改动。回归见 `apps/host/src/device-link.test.mjs` 的来源入站关闭用例。

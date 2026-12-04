@@ -10,7 +10,7 @@
  *     一律先过 parseHookMessage, 坏帧记日志丢弃(规则 9)。
  *   - 生命周期: open -> 发 hello -> 等 welcome(此后状态才算 connected) ->
  *     心跳(定期 ping + 空闲看门狗); 断开按指数退避重连(1s -> 30s 封顶, 带向下
- *     抖动), welcome 到达后退避归零。
+ *     抖动)。连接稳定满 30 秒或收到有效业务帧后，下次重连从首档开始。
  *   - ping 自动回 pong 在本层处理(纯协议行为); 其余消息透传给上层
  *     (manager 决定业务响应, 如 dispatch 的 stub ack)。
  */
@@ -122,6 +122,21 @@ const STANDBY_RETRY_MS = 30_000;
 const PING_INTERVAL_MS = 25_000;
 /** 空闲看门狗: 超过该时长没收到任何帧视为死链, 主动断开触发重连。 */
 const IDLE_TIMEOUT_MS = 65_000;
+const STABLE_CONNECTION_MS = 30_000;
+// Binding and preference snapshots are part of startup and can arrive on
+// every short-lived connection. Only work or its responses prove recovery.
+const BUSINESS_MESSAGE_TYPES = new Set<HookMessage['type']>([
+  'task.dispatch',
+  'task.cancel',
+  'query.request',
+  'session.archive',
+  'interaction.decision',
+  'group.message',
+  'tool.response',
+  'msg.op.result',
+  'turn.delivery',
+  'x.media.result',
+]);
 
 export function createHookTransport(opts: HookTransportOpts, ports: HookTransportPorts): HookTransport {
   const { url, getAuthToken, refreshAuthToken, buildHello, onMessage, onStatus, log } = opts;
@@ -272,6 +287,8 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
       return;
     }
     ws = socket;
+    let welcomedAt: number | null = null;
+    let receivedBusinessMessage = false;
 
     socket.on('unexpected-response', (_req, response) => {
       if (stopped) return;
@@ -311,7 +328,7 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
       if (msg.type === 'pong') return;
       if (msg.type === 'welcome') {
         standby = false;
-        retry.reset();
+        welcomedAt ??= performance.now();
         authRefreshAttempted = false;
         lastError = null;
         log.info(`handshake complete with ${msg.payload.serverName}`);
@@ -320,6 +337,7 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
         setStatus('connected');
         return;
       }
+      if (welcomedAt !== null && BUSINESS_MESSAGE_TYPES.has(msg.type)) receivedBusinessMessage = true;
       onMessage(msg, send);
     });
 
@@ -338,6 +356,12 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
       }
       ws = null;
       if (stopped) return;
+
+      // The next retry is the only reader of this state. Check at close so
+      // each socket has its own proof and needs no extra timer.
+      if (welcomedAt !== null && (receivedBusinessMessage || performance.now() - welcomedAt >= STABLE_CONNECTION_MS)) {
+        retry.reset();
+      }
 
       const reasonText = reason.toString('utf-8');
       if (code === DUPLICATE_DEVICE_CLOSE_CODE && reasonText === DUPLICATE_DEVICE_CLOSE_REASON) {

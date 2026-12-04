@@ -1,6 +1,10 @@
-import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import {
+  confirmRemoteSessionDeletion, DeviceLinkError, isRemoteSessionDeletionUnknown,
+  remoteSessionDeleteTargetRefusal, SESSION_DELETE_STATUS_CHANNEL, unwrapSessionDeletionInvoke, type InvokeResultPayload,
+} from '@cindy/device-link';
 import type { ArchiveSessionsDeps, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../localDb/archiveBusyGuard.js';
 
 type Failure = { errorCode: string; message: string };
 export { failure as remoteSessionMutationFailure };
@@ -39,6 +43,10 @@ function failure(code: string, message: string, beforeSend = false): Failure {
     case 'INVALID_PARAMS':
       return { errorCode: 'INVALID_ARGS', message: '目标电脑拒绝了任务状态参数。' };
     case 'PRECONDITION_FAILED':
+      if (message.includes(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`)
+          || (code === 'PRECONDITION_FAILED' && message.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE))) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务仍在运行或准备运行，无法归档。' };
+      }
       if (message.includes('[PRECONDITION_FAILED] 已删除的任务不能恢复或归档') ||
           message.includes('[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls')) {
         return { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除或由专属生命周期管理，不能通过此工具恢复或归档。' };
@@ -58,6 +66,7 @@ function failure(code: string, message: string, beforeSend = false): Failure {
 
 type RemoteInvokeDeps = {
   captureAccess(): () => void;
+  captureTargetAccess?(deviceId: string): () => void;
   invoke(
     deviceId: string,
     channel: string,
@@ -68,7 +77,7 @@ type RemoteInvokeDeps = {
 type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null };
 type RemoteItem = { sessionId: string; title: string | null; workingDir: string | null };
 
-/** Reuse the remote UI's narrow patch-meta service; no new channel, DB writes or retries. */
+/** Reuse the remote UI's narrow patch-meta service and read-back rule. */
 export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
   const patch = createRemoteSessionsPatcher(deps);
   return async ({ deviceId, sessionIds, status }: {
@@ -109,6 +118,7 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
       failedSessionId: sessionIds[index],
       remainingSessionIds: sessionIds.slice(index + 1),
     });
+    const assertTargetCurrent = status === 'deleted' ? deps.captureTargetAccess?.(deviceId) : undefined;
     let assertCurrent: () => void;
     try {
       assertCurrent = deps.captureAccess();
@@ -140,6 +150,7 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
         const options = {
           preSend: () => {
             assertCurrent();
+            assertTargetCurrent?.();
             try { assertActionCurrent?.(); } catch (error) {
               actionExpiredBeforeSend = true;
               throw error;
@@ -165,8 +176,24 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
           }
           promoted = status === 'deleted' && task.sideChatPromoted === true;
         }
-        response = await deps.invoke(deviceId, 'local-db:sessions:patch-meta',
+        const write = () => deps.invoke(deviceId, 'local-db:sessions:patch-meta',
           [sessionId, promoted ? { status, deleteTarget: 'task' } : change], options);
+        if (status === 'deleted') {
+          const assertDeletionCurrent = () => {
+            assertCurrent();
+            assertTargetCurrent?.();
+            assertActionCurrent?.();
+          };
+          const receipt = await confirmRemoteSessionDeletion(sessionId, {
+            write: async () => unwrapSessionDeletionInvoke(await write()),
+            readStatus: async () => unwrapSessionDeletionInvoke(await deps.invoke(deviceId,
+              SESSION_DELETE_STATUS_CHANNEL, [sessionId], { preSend: assertDeletionCurrent })),
+            assertCurrent: assertDeletionCurrent,
+          });
+          response = { ok: true, result: receipt };
+        } else {
+          response = await write();
+        }
       } catch (error) {
         if (actionExpiredBeforeSend) {
           changed.forEach((item) => { item.title = null; item.workingDir = null; });
@@ -178,6 +205,11 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
         try { assertCurrent(); } catch {
           changed.forEach((item) => { item.title = null; item.workingDir = null; });
         }
+        if (isRemoteSessionDeletionUnknown(error)) return fail(index, {
+          errorCode: 'REMOTE_RESULT_UNKNOWN', message: '暂未确认删除。',
+        });
+        const deleteTargetRefusal = status === 'deleted' ? remoteSessionDeleteTargetRefusal(error) : undefined;
+        if (deleteTargetRefusal) return fail(index, { errorCode: 'PRECONDITION_FAILED', message: deleteTargetRefusal });
         const reason = error instanceof DeviceLinkError
           ? (error.inFlight ? unknownOutcome() : failure(error.code, error.message, true))
           : failure('IPC_ERROR', error instanceof Error ? error.message : '');

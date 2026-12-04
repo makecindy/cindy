@@ -37,6 +37,7 @@ export interface FeishuScopeOptions {
   guests?: boolean | ((chatId: string) => boolean);
   /** Runtime ownership is independent of the owner's saved announcement preference. */
   shouldAnnounceLifecycle?: () => boolean;
+  redactRestErrors?: boolean;
 }
 
 export interface FeishuScope {
@@ -47,6 +48,7 @@ export interface FeishuScope {
   /** 这个群里非主人的 @ 能否进业务层。 */
   guestsFor(chatId: string): boolean;
   readonly shouldAnnounceLifecycle?: () => boolean;
+  readonly redactRestErrors?: boolean;
   readonly events: FeishuEventBus;
   /** 各模块的实例状态(scopeSlot 按 symbol 懒建)。 */
   readonly slots: Map<symbol, unknown>;
@@ -71,6 +73,7 @@ export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
       }
     },
     shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
+    redactRestErrors: options.redactRestErrors,
     events: new FeishuEventBus(),
     slots: new Map(),
   };

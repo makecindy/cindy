@@ -207,3 +207,31 @@ export function playVoiceInputEndCue(): void {
     delay: 0.14,
   });
 }
+
+/**
+ * Distinct descending two-tone alert played when a live voice call disconnects
+ * or starts reconnecting, so the user hears the drop even when looking away.
+ */
+export function playVoiceDisconnectCue(): void {
+  void playVoiceInputCue({
+    fromFrequency: 659.25,
+    toFrequency: 587.33,
+    rampAt: 0.04,
+    duration: 0.14,
+    volume: 0.22,
+    bodyVolume: 0.09,
+    decayAt: 0.055,
+    attack: 0.008,
+  });
+  void playVoiceInputCue({
+    fromFrequency: 493.88,
+    toFrequency: 440,
+    rampAt: 0.045,
+    duration: 0.19,
+    volume: 0.22,
+    bodyVolume: 0.09,
+    decayAt: 0.075,
+    attack: 0.008,
+    delay: 0.16,
+  });
+}

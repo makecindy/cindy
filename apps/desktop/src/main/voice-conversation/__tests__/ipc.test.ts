@@ -23,9 +23,18 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: h.trusted,
+  guardTrustedAppRendererIpcOnEvent: (event: unknown) => {
+    try {
+      h.trusted(event);
+      return true;
+    } catch {
+      return false;
+    }
+  },
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
+  getXdGatewayModels: () => [],
   getActiveCatalog: () => h.catalog ?? ({
     providers: [
       {
@@ -55,6 +64,7 @@ vi.mock('../../appCapabilities.js', () => ({
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'test-owner',
   isAppSessionBoundaryPending: () => h.boundary,
+  onAppSessionInvalidated: vi.fn(() => () => {}),
 }));
 vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotRemoteResourceSource: async () => ({ hiddenAt: null, canonicalSessionId: 'canonical' }),
@@ -340,6 +350,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
       protocol: 'openai-realtime',
       protocolLocked: true,
     }),
+    expect.objectContaining({
+      id: 'cindy/realtime-pro',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
   ]);
   const aliasSelection = {
     mode: 'realtime',
@@ -352,6 +368,18 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
   expect(await call('preference', 'buddy')).toMatchObject({
     selection: null,
     realtimeSelection: aliasSelection,
+  });
+  const proSelection = {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime-pro',
+    protocol: 'openai-realtime',
+    voice: 'cedar',
+  };
+  await call('set-realtime-preference', 'buddy', proSelection);
+  expect(await call('preference', 'buddy')).toMatchObject({
+    selection: null,
+    realtimeSelection: proSelection,
   });
 
   h.catalog = {
@@ -371,6 +399,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
   expect(listed).toEqual([
     expect.objectContaining({
       id: 'cindy/realtime',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
+    expect.objectContaining({
+      id: 'cindy/realtime-pro',
       providerId: 'xd',
       protocol: 'openai-realtime',
       protocolLocked: true,

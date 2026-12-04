@@ -1,11 +1,12 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
-import { isExplicitRemoteNotFoundError } from "./newSessionWorktree";
+import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
   createDurableOutbox,
   isDurableOutboxHandedOff,
   isDurableOutboxSettled,
   isDurableOutboxUnsent,
+  isInterruptedCreationDraft,
   needsHostCreation,
   type DurableOutboxRecord,
   type DurableUpload,
@@ -21,7 +22,6 @@ export type DeliveryProjection = InputProjection &
   InputDeliveryProjection & {
     clearBoundaryMs?: number | null;
     queueSnapshot?: { dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
-    withdrawnQueueClientIds?: string[];
     continuationInFlightClientId?: string | null;
   };
 export type OutboxSessionPolicy = 'deliver' | 'discard' | 'wait';
@@ -29,6 +29,7 @@ export interface DurableOutboxDeliveryDeps {
   store: ReturnType<typeof createDurableOutbox>;
   isCurrent(): boolean;
   canRun(record: DurableOutboxRecord): boolean;
+  observeCreationStatus?(record: DurableOutboxRecord): () => boolean;
   createMissingDialogue?(record: DurableOutboxRecord): Promise<boolean>;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
@@ -51,11 +52,13 @@ export interface DurableOutboxDeliveryDeps {
     record: DurableOutboxRecord,
     upload: DurableUpload,
   ): Promise<RemoteSerializedAttachment>;
-  enqueue(record: DurableOutboxRecord, preSend?: () => void): Promise<InputProjection>;
+  enqueue(record: DurableOutboxRecord, preSend?: () => void, onRequestWritten?: () => void): Promise<InputProjection>;
   /** Recheck resource ownership before recording that an external write has started. */
   validateResource?(record: DurableOutboxRecord, ref: NonNullable<DurableOutboxRecord["resourceRef"]>): Promise<void>;
   onHandedOff?(record: DurableOutboxRecord): void;
-  cancel(record: DurableOutboxRecord): Promise<boolean>;
+  cancel(record: DurableOutboxRecord, unsentGeneration?: string): Promise<boolean>;
+  /** A live view can trigger a read for a locally unconfirmed input. */
+  retainedInView?(record: DurableOutboxRecord): boolean;
   history(record: DurableOutboxRecord, fresh?: boolean): Promise<boolean>;
   /** Positive, in-memory user row for this task and original client ID. Never treats absence as a miss. */
   observedHistory?(record: DurableOutboxRecord): boolean;
@@ -140,6 +143,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const hasHistory = async (record: DurableOutboxRecord) => await readHistory(record) === 'found';
   async function deliver(initial: DurableOutboxRecord) {
     let record = initial;
+    const creationStatusCurrent = record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
     let retryWithDurableDelivery = false;
     // The upload in progress when an attempt throws is the image that did not get through.
@@ -171,6 +175,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       due.delete(id(record));
       attempts.delete(id(record));
       requireProjection.delete(id(record));
+    };
+    const settleRetained = async (projection: DeliveryProjection) => {
+      const retained = projection.unsentInputs?.find(({ item }) => item.clientId === record.item.clientId);
+      if (!retained || !current(record)) return false;
+      // The host has the original body and attachments. Leave a single failed
+      // row in the timeline and release the phone's outbox slot.
+      const cancelled = record.cancelRequested && await deps.cancel(record, retained.generation);
+      await deps.accepted?.(record);
+      await finish(cancelled === true);
+      return true;
     };
     const finishHistory = async (alreadyCached = false) => {
       if (!current(record)) return;
@@ -227,25 +241,38 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const confirmMissing = async () => {
       confirmationEpoch = deps.connectionEpoch?.(record.deviceId);
       if (await confirmHistory(true) !== 'missing' || !confirmationIsCurrent()) return;
+      const apply = deps.bindProjection(record);
       const projection = await deps.projection(record, true);
       if (confirmationIsCurrent() && projection?.sessionId === record.item.sessionId
-        && Array.isArray(projection.pendingQueue) && !projectionContainsInput(projection, record.item.clientId)) {
-        return projection;
+        && Array.isArray(projection.pendingQueue)) {
+        if (projection.unsentInputs?.some(({ item }) => item.clientId === record.item.clientId)) {
+          apply(projection);
+          await settleRetained(projection);
+        } else if (!projectionContainsInput(projection, record.item.clientId)) return projection;
       }
     };
     try {
-      if (needsHostCreation(record)) {
+      const recreateDialogue = needsHostCreation(record);
+      if (recreateDialogue || isInterruptedCreationDraft(record)) {
         // Only a submitted, unclaimed first send can create a missing host task.
         // Probe first: a previous create may have committed before the process died.
         let found;
         try {
           found = await deps.session(record);
+          // Only the row-specific IPC error proves absence for editor recovery.
+          if (!recreateDialogue && !found) return;
         } catch (error) {
           if (!isExplicitRemoteNotFoundError(error)) throw error;
+          // Other NOT_FOUND replies may hide a resource or an unavailable handler.
+          if (!recreateDialogue && !isMissingRemoteSessionRow(error)) throw error;
           found = null;
         }
         if (!current(record) || !deps.canRun(record)) return;
         if (found === null) {
+          if (!recreateDialogue) {
+            await update({ suspended: true, state: 'failed', error: undefined, creation: { ...record.creation!, editReady: true } });
+            return;
+          }
           if (!await deps.createMissingDialogue?.(record)) return;
         } else if (found?.id !== record.item.sessionId) {
           return;
@@ -255,7 +282,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           deps.onHostSessionReady?.(record, found);
         }
         if (!current(record)) return;
-        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true } });
+        const archived = found?.status === 'archived';
+        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+          ...(archived ? { state: 'failed', error: undefined } : {}) });
+        // Preserve the unsent input for explicit retry in its archived task.
+        if (archived) return;
       }
       if (deps.sessionPolicy && !isDurableOutboxSettled(record)) {
         const policy = await deps.sessionPolicy(record);
@@ -274,7 +305,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         record = reconciled;
       }
       stage('draftHandoff');
-      if (record.historyConfirmation === 'unconfirmed') {
+      if (record.historyConfirmation === 'unconfirmed' && !deps.retainedInView?.(record)) {
         // An uncertain write must never be replayed by the background runner.
         // A later history push may nevertheless prove that the original ID was
         // accepted. Persist the history view when possible; otherwise mark
@@ -373,6 +404,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (!current(record)) return;
       applyFetchedProjection?.(projection);
       stage('projection');
+      if (projection.unsentInputs?.length && await settleRetained(projection)) return;
+      if (record.historyConfirmation === 'unconfirmed') return;
       const receipt = projection.deliveryReceipts?.find(
         (r) => r.clientId === record.item.clientId,
       );
@@ -559,10 +592,29 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       preparation = undefined;
       const applyEnqueueProjection = deps.bindProjection(record);
       let result: InputProjection;
-      try {
+      let blockedByStatus = false;
+      let requestWritten = false;
+      const preSend = () => {
+        if (creationStatusCurrent && !creationStatusCurrent()) {
+          blockedByStatus = true;
+          throw new Error('OUTBOX_CREATION_STATUS_CHANGED');
+        }
         if (resending) assertResendCurrent();
-        result = await (resending ? deps.enqueue(record, assertResendCurrent) : deps.enqueue(record));
+      };
+      try {
+        preSend();
+        if (creationStatusCurrent) {
+          result = await deps.enqueue(record, preSend, () => { requestWritten = true; });
+        } else {
+          result = await (resending ? deps.enqueue(record, preSend) : deps.enqueue(record));
+        }
       } catch (error) {
+        if (blockedByStatus && current(record)) {
+          // This attempt never left the phone. Leave its input available for an explicit retry.
+          if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
+          await update({ state: 'failed', enqueueStarted: false, error: undefined });
+          return;
+        }
         // The host refused the known boundary before accepting anything. Undo
         // only that local preparation and ask the host once, like the first send
         // would have; a second refusal follows the ordinary cleared-task path.

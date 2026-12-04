@@ -17,6 +17,9 @@ const toastError = vi.hoisted(() => vi.fn());
 const getSessionDeviceId = vi.hoisted(() => vi.fn());
 const refreshRemoteDeviceSessions = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
+const confirmThree = vi.hoisted(() => vi.fn());
+const getForkCapabilities = vi.hoisted(() => vi.fn());
+const requestFork = vi.hoisted(() => vi.fn());
 
 vi.mock('react-router-dom', () => ({
   useNavigate: () => navigate,
@@ -45,8 +48,9 @@ vi.mock('@/lib/httpClient', () => ({
 }));
 
 vi.mock('@/lib/sessionService', () => ({
-  forkAtMessage,
+  forkAtMessage, getForkCapabilities, requestFork,
 }));
+vi.mock('../components/chat/ForkTargetPicker', () => ({ ForkTargetPicker: () => null }));
 
 vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft,
@@ -57,7 +61,7 @@ vi.mock('@/lib/sessionsBus', () => ({
 }));
 
 vi.mock('@/lib/toast', () => ({
-  toast: { error: toastError },
+  toast: { error: toastError, success: vi.fn() },
 }));
 
 vi.mock('@/lib/logger', () => ({
@@ -73,7 +77,7 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
-  useConfirmDialog: () => ({ confirm }),
+  useConfirmDialog: () => ({ confirm, confirmThree }),
 }));
 
 import { useForkAtMessage } from '../components/chat/useForkAtMessage';
@@ -83,9 +87,213 @@ import { ApiError } from '@/lib/httpClient';
 describe('useForkAtMessage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    requestFork.mockReset();
+    confirm.mockReset();
+    confirmThree.mockReset();
+    localStorage.clear();
     forkAtMessage.mockResolvedValue({ id: 'forked-session' });
     getSessionDeviceId.mockReturnValue(undefined);
     confirm.mockResolvedValue(true);
+    getForkCapabilities.mockResolvedValue({});
+    confirmThree.mockResolvedValue('cancel');
+  });
+
+  // Lost replies previously left callers with only a failure toast and an unsafe
+  // second fork. These unit cases mount the real hook and observe creation IDs,
+  // explicit selection, navigation and stale-result rejection.
+  // Review 6108147671: unit, real action hook. A terminal receipt followed by
+  // cancel/reopen was absent from the pending/unknown navigation cases.
+  it.each(['failed', 'not-sent'])('forgets %s before cancel so the anchor can fork again', async state => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockResolvedValueOnce({ state }).mockResolvedValueOnce({ state: 'complete', session: { id: 'fresh' } });
+    const first = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await first.result.current(); });
+    const initial = requestFork.mock.calls[0]![0];
+    expect(localStorage.length).toBe(0);
+    first.unmount();
+    const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await reopened.result.current(); });
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(initial.requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/fresh');
+  });
+  it('drops a failed handoff selection on cancel and returns to ordinary native fork', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockResolvedValueOnce({ state: 'failed' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'native' } });
+    confirmThree.mockResolvedValueOnce('tertiary').mockResolvedValueOnce('cancel');
+    const target = { agentKind: 'pi', model: 'chosen', providerId: null, agentDeviceId: null };
+    confirm.mockImplementation(async options => { options.content?.props.onChange(target); return true; });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[1]![0].target).toEqual(target);
+    expect(requestFork.mock.calls[2]![0].target).toBeUndefined();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/native');
+  });
+  it('keeps a refused write recoverable with its original ID instead of assuming no child exists', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1 });
+    requestFork.mockRejectedValueOnce(new ApiError('PERMISSION_DENIED', 0, 'access changed'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'committed-before-refusal' } });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(result.current()).rejects.toThrow('access changed'); });
+    expect(JSON.parse(localStorage.getItem(localStorage.key(0)!)!).action).toBe('status');
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[1]![0]).toEqual({ ...requestFork.mock.calls[0]![0], action: 'status' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/committed-before-refusal');
+  });
+  it('resets an old refused handoff after status confirms failure, so ordinary retry is native', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockRejectedValueOnce(new ApiError('PERMISSION_DENIED', 0, 'target refused'))
+      .mockResolvedValueOnce({ state: 'failed' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'native' } });
+    confirmThree.mockResolvedValueOnce('tertiary').mockResolvedValueOnce('confirm');
+    const target = { agentKind: 'pi', model: 'chosen', providerId: null, agentDeviceId: null };
+    confirm.mockImplementation(async options => { options.content?.props.onChange(target); return true; });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(result.current()).rejects.toThrow('target refused'); });
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[2]![0]).toEqual({ ...requestFork.mock.calls[1]![0], action: 'status' });
+    expect(requestFork.mock.calls[3]![0].target).toBeUndefined();
+    expect(requestFork.mock.calls[3]![0].requestId).not.toBe(requestFork.mock.calls[1]![0].requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/native');
+  });
+  it('finds a pending fork with the same request and navigates once', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockResolvedValueOnce({ state: 'pending' })
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'found-child' }, outcome: 'native' });
+    confirmThree.mockResolvedValueOnce('confirm');
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    const [create, status] = requestFork.mock.calls.map(call => call[0]);
+    expect(create.action).toBe('create');
+    expect(status).toEqual({ ...create, action: 'status' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/found-child');
+    expect(forkAtMessage).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit model choice before recovering an unavailable history', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'handoff-child' }, outcome: 'history-handoff' });
+    confirmThree.mockResolvedValueOnce('tertiary');
+    const target = { agentKind: 'pi', model: 'model-c', providerId: 'provider-c', agentDeviceId: null };
+    confirm.mockImplementation(async options => {
+      if (options.content) options.content.props.onChange(target);
+      return true;
+    });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    const [native, recovery] = requestFork.mock.calls.map(call => call[0]);
+    expect(native.target).toBeUndefined();
+    expect(recovery.target).toEqual(target);
+    expect(recovery.requestId).not.toBe(native.requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/handoff-child');
+  });
+
+  it('keeps the committed request when remote navigation preparation fails', async () => {
+    // The host already committed; a list-read failure is not a second create.
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1 });
+    getSessionDeviceId.mockReturnValue('task-computer');
+    requestFork.mockResolvedValue({ state: 'complete', session: { id: 'existing-child' }, outcome: 'native' });
+    refreshRemoteDeviceSessions.mockRejectedValueOnce(new Error('list response lost'));
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(result.current()).rejects.toThrow('list response lost'); });
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[1]![0].requestId).toBe(requestFork.mock.calls[0]![0].requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/existing-child');
+  });
+
+  it('ignores a reply after switching the source task', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1 });
+    let finish!: (value: unknown) => void;
+    requestFork.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result, rerender } = renderHook(({ id }) => useForkAtMessage({ sessionId: id, messageClientId: 'anchor' }),
+      { initialProps: { id: 'first' } });
+    let running!: Promise<void>;
+    await act(async () => { running = result.current(); });
+    rerender({ id: 'second' });
+    await act(async () => { finish({ state: 'complete', session: { id: 'old-child' } }); await running; });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(saveDraft).not.toHaveBeenCalled();
+  });
+  it('reuses the pending request ID after reopening the source task', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockResolvedValueOnce({ state: 'unknown' })
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'found-after-reopen' }, outcome: 'native' });
+    const first = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await first.result.current(); });
+    const initial = requestFork.mock.calls[0]![0];
+    first.unmount();
+    const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await reopened.result.current(); });
+    expect(requestFork.mock.calls[1]![0].requestId).toBe(initial.requestId);
+    expect(requestFork.mock.calls[1]![0].action).toBe('status');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/found-after-reopen');
+  });
+  // Review 6112060686 (P1-1, P1-3): real Desktop hook + storage, unit tier.
+  // Existing cases did not cover local v1 Codex rejection localization/retry,
+  // a deleted completed child returning NOT_FOUND on status, or immediate fresh
+  // retry after an offline remote refusal.
+  it('shows localized Codex preparation error on v1 and releases the request for native retry', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockRejectedValueOnce(new ApiError('CODEX_FORK_STATE_UNAVAILABLE', 0, CODEX_RESUME_NOT_READY_WIRE_MESSAGE))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'retried-native' }, outcome: 'native' });
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(result.current()).rejects.toThrow(CODEX_RESUME_NOT_READY_WIRE_MESSAGE); });
+    expect(toastError).toHaveBeenCalledWith('chat.errorBanner.codexResumeNotReady');
+    expect(confirmThree).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+    await act(async () => { await result.current(); });
+    expect(requestFork.mock.calls[1]![0].action).toBe('create');
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(requestFork.mock.calls[0]![0].requestId);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/retried-native');
+  });
+  it('clears saved status when the completed child was deleted (NOT_FOUND) so the next click forks fresh', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockResolvedValueOnce({ state: 'unknown' })
+      .mockRejectedValueOnce(new ApiError('NOT_FOUND', 0, 'Fork result is unavailable'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'recreated' }, outcome: 'native' });
+    const first = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await first.result.current(); });
+    const initialId = requestFork.mock.calls[0]![0].requestId;
+    first.unmount();
+    const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await expect(reopened.result.current()).rejects.toThrow('Fork result is unavailable'); });
+    expect(requestFork.mock.calls[1]![0]).toMatchObject({ requestId: initialId, action: 'status' });
+    expect(localStorage.length).toBe(0);
+    await act(async () => { await reopened.result.current(); });
+    expect(requestFork.mock.calls[2]![0].action).toBe('create');
+    expect(requestFork.mock.calls[2]![0].requestId).not.toBe(initialId);
+    expect(requestFork.mock.calls[2]![0].target).toBeUndefined();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/recreated');
+  });
+  it('releases a confirmed remote-unavailable failure so retry starts a fresh create without polling status', async () => {
+    getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockRejectedValueOnce(new ApiError('PRECONDITION_FAILED', 0, '[REMOTE_AGENT_UNAVAILABLE] offline'))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'native-after-retry' }, outcome: 'native' });
+    confirmThree.mockResolvedValueOnce('confirm');
+    const { result } = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await result.current(); });
+    expect(requestFork).toHaveBeenCalledTimes(2);
+    expect(requestFork.mock.calls[1]![0].action).toBe('create');
+    expect(requestFork.mock.calls[1]![0].requestId).not.toBe(requestFork.mock.calls[0]![0].requestId);
+    expect(confirmThree).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/native-after-retry');
+  });
+  it('keeps a saved uncertain request when the task computer no longer supports v1', async () => {
+    getForkCapabilities.mockResolvedValueOnce({ forkRequestVersion: 1 }).mockResolvedValueOnce({});
+    requestFork.mockResolvedValueOnce({ state: 'unknown' });
+    const first = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await first.result.current(); });
+    first.unmount();
+    const reopened = renderHook(() => useForkAtMessage({ sessionId: 'source', messageClientId: 'anchor' }));
+    await act(async () => { await reopened.result.current(); });
+    expect(forkAtMessage).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(1);
+    expect(toastError).toHaveBeenCalledWith('chat.forkRecovery.update');
   });
 
   it('forks when the target history message is stable', async () => {
@@ -271,6 +479,115 @@ describe('useForkAtMessage', () => {
     expect(toastError).not.toHaveBeenCalledWith(
       'chat.userMessage.forkErrors.codexStateUnavailable',
     );
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // Unit: shared-task capacity/rate recovery errors wrap [REMOTE_AGENT_BUSY] for
+  // wire compatibility; useForkAtMessage must surface sharedTaskRecovery copy
+  // rather than telling guests to end tasks on another computer, while preserving
+  // plain single-host REMOTE_AGENT_BUSY and DEVICE_LIMIT/TOTAL_LIMIT copy.
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_rate] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.rate',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] per-device limit reached',
+      'chat.remoteError.REMOTE_AGENT_DEVICE_LIMIT',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] too many running tasks',
+      'chat.remoteError.REMOTE_AGENT_BUSY',
+    ],
+  ])('maps fork status failure %s to %s', async (wireError, expectedKey) => {
+    getForkCapabilities.mockResolvedValueOnce({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockResolvedValueOnce({ state: 'pending' })
+      .mockRejectedValueOnce(new Error(wireError));
+    confirmThree.mockResolvedValueOnce('confirm');
+    const { result } = renderHook(() =>
+      useForkAtMessage({
+        sessionId: 'source-session',
+        messageClientId: 'message-1',
+      }),
+    );
+
+    await act(async () => {
+      await expect(result.current()).rejects.toThrow(wireError);
+    });
+
+    expect(toastError).toHaveBeenCalledWith(expectedKey);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // Unit: v1 create and legacy forkAtMessage catch blocks must also surface
+  // sharedTaskRecovery / limit copy instead of generic unavailable or update prompts.
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_rate] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.rate',
+    ],
+    [
+      '[REMOTE_AGENT_UNAVAILABLE] offline',
+      'chat.forkRecovery.unavailableDescription',
+    ],
+  ])('shows %s recovery reason in v1 create confirm dialog (%s)', async (wireError, expectedDescription) => {
+    getForkCapabilities.mockResolvedValueOnce({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockRejectedValueOnce(new Error(wireError));
+    confirmThree.mockResolvedValueOnce('cancel');
+    const { result } = renderHook(() =>
+      useForkAtMessage({
+        sessionId: 'source-session',
+        messageClientId: 'message-1',
+      }),
+    );
+
+    await act(async () => {
+      await result.current();
+    });
+
+    expect(confirmThree).toHaveBeenCalledWith(expect.objectContaining({
+      description: expectedDescription,
+    }));
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] too many running tasks',
+      'chat.remoteError.REMOTE_AGENT_BUSY',
+    ],
+    [
+      '[REMOTE_AGENT_PEER_TOO_OLD] update host',
+      'chat.forkRecovery.update',
+    ],
+  ])('maps legacy forkAtMessage failure %s to %s', async (wireError, expectedToast) => {
+    getForkCapabilities.mockResolvedValueOnce({});
+    forkAtMessage.mockRejectedValueOnce(new Error(wireError));
+    const { result } = renderHook(() =>
+      useForkAtMessage({
+        sessionId: 'source-session',
+        messageClientId: 'message-1',
+      }),
+    );
+
+    await act(async () => {
+      await result.current();
+    });
+
+    expect(toastError).toHaveBeenCalledWith(expectedToast);
     expect(navigate).not.toHaveBeenCalled();
   });
 });

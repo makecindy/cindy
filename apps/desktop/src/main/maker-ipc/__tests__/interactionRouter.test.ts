@@ -132,15 +132,20 @@ describe('session interaction router', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('resolves questions and plan reviews for an unattended scheduled turn instead of opening a card', async () => {
+  it('dismisses blocking questions and plan reviews for an unattended scheduled turn while allowing async questions', async () => {
     const host = makeSession();
-    const desktop = vi.fn<InteractionHandler>(async (): Promise<InteractionDecision> => ({
-      kind: 'permission', behavior: 'allow',
-    }));
+    const onAsyncQuestion = vi.fn();
+    const desktop = vi.fn<InteractionHandler>(async (request): Promise<InteractionDecision> => {
+      if (request.kind === 'ask_user_question') {
+        return { kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } };
+      }
+      return { kind: 'permission', behavior: 'allow' };
+    });
     installDesktopInteractionHandler(host.session, desktop);
-    const release = beginUnattendedTurn(host.session.id);
+    const release = beginUnattendedTurn(host.session.id, { onAsyncQuestion });
     try {
-      await expect(requestHostInteraction(host.session, ask('ask-1'), new AbortController().signal))
+      // Blocking questions still dismiss immediately so the scheduled turn never stalls.
+      await expect(requestHostInteraction(host.session, ask('ask-blocking'), new AbortController().signal))
         .resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
       await expect(requestHostInteraction(
         host.session,
@@ -153,10 +158,25 @@ describe('session interaction router', () => {
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(1);
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(0);
       expect(desktop).not.toHaveBeenCalled();
+      expect(onAsyncQuestion).not.toHaveBeenCalled();
+
+      // Non-blocking async questions surface to the user and trigger the run's unsilence hook.
+      const asyncQuestion: InteractionRequest = {
+        kind: 'ask_user_question',
+        requestId: 'ask-async-1',
+        delivery: 'async',
+        questions: [{ question: 'Keep slim bundle?' }],
+      };
+      await expect(requestHostInteraction(host.session, asyncQuestion, new AbortController().signal))
+        .resolves.toEqual({ kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } });
+      expect(desktop).toHaveBeenCalledTimes(1);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
+
       // Permissions keep their own card and timeout semantics.
       await expect(requestHostInteraction(host.session, permission('perm-1'), new AbortController().signal))
         .resolves.toMatchObject({ kind: 'permission', behavior: 'allow' });
-      expect(desktop).toHaveBeenCalledOnce();
+      expect(desktop).toHaveBeenCalledTimes(2);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
     } finally {
       release();
     }

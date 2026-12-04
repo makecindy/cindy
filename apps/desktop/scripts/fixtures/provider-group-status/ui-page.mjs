@@ -9,6 +9,7 @@ export default {
   cases: {
     default: { about: 'Idle, busy, quota exhausted with known/unknown reset, and generic cooldown' },
     remote: { about: 'The same collapsed statuses in the same-account read-only list' },
+    'add-computer': { about: 'Scroll a long candidate list and add the last computer' },
     narrow: { about: 'Long translated quota status wraps alongside the existing controls', viewport: { width: 540, height: 900 } },
     // 2026-11-28 user decision: the order of the computers is set on the provider page (it used to be set only in
     // Smart routing, with up and down arrows). Rule: docs/product-rules/provider-groups.md "电脑的先后".
@@ -20,6 +21,31 @@ export default {
     await page.getByText('XD-1254678', { exact: true }).waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'add-computer') {
+      await page.getByRole('button', { name: await ui.t('providerGroup.section.addComputer'), exact: true }).click();
+      const dialog = page.getByTestId('provider-group-add-dialog');
+      const candidates = dialog.getByTestId('provider-group-candidate');
+      await candidates.first().hover();
+      await page.mouse.wheel(0, 3000);
+      const last = candidates.last();
+      if (ui.role === 'before') {
+        await ui.capture('after-wheel');
+        return;
+      }
+      // Checking via click alone would let Playwright scroll even an overflow-hidden list.
+      await page.waitForFunction(() => {
+        const row = document.querySelectorAll('[data-testid="provider-group-candidate"]').item(29);
+        if (!row) return false;
+        const rect = row.getBoundingClientRect();
+        return row.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      });
+      await last.click();
+      await ui.capture('after-wheel');
+      await dialog.getByRole('button', { name: await ui.t('providerGroup.add.confirm'), exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(await page.evaluate(() => window.groupStatusFixture.saved.at(-1)?.at(-1)), 'device:available-30:openai');
+      return;
+    }
     const rows = page.getByTestId(ui.case === 'remote' ? 'remote-provider-group-member' : 'provider-group-member');
     assert.equal(await rows.count(), 5);
     const exhausted = await ui.t('providerGroup.member.status.quotaExhausted');

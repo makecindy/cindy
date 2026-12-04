@@ -118,6 +118,7 @@ const SESSION_SOURCES = [
   'side-chat',
   'shared',
   'plugin',
+  'plugin-page',
   'bot',
   'cindy-make',
   'cindy-make-merge',
@@ -128,6 +129,12 @@ export const sessions = sqliteTable(
   {
     id: text('id').primaryKey(),
     title: text('title').notNull().default('New Maker'),
+    /**
+     * 标题来源：'default' = 草稿占位，'auto' = 首轮自动起名或 mode='auto' 自动改名，
+     * 'user' = 用户显式改名（侧边栏重命名、远程改名、批量改名或显式 set_current_session_title）。
+     * NULL 表示迁移前的历史行。宿主在 mode='auto' 自动改名时以本列与标签联合守门。
+     */
+    titleSource: text('title_source', { enum: ['default', 'auto', 'user'] }),
     workingDir: text('working_dir'),
     /** Explicit project membership; null retains the legacy cwd-based grouping. */
     projectDir: text('project_dir'),
@@ -142,6 +149,7 @@ export const sessions = sqliteTable(
     model: text('model').notNull().default('claude-sonnet-4-6'),
     /** Owner's selection while an automation temporarily uses another runtime. */
     scheduledModelBaseline: text('scheduled_model_baseline'),
+    pendingModelChoice: text('pending_model_choice'),
     effort: text('effort', {
       enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     })
@@ -1030,7 +1038,7 @@ export const subagentRuns = sqliteTable(
     sessionId: text('session_id')
       .notNull()
       .references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
-    provider: text('provider', { enum: ['claude-code', 'codex', 'pi'] }).notNull(),
+    provider: text('provider', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),
     logicalAgentId: text('logical_agent_id').notNull(),
     parentToolUseId: text('parent_tool_use_id'),
     /** JSON string[] containing task/tool aliases observed for this logical child. */
@@ -1084,6 +1092,18 @@ export const subagentRuns = sqliteTable(
   }),
 );
 
+/** Ordered public events owned by one visible generation of one child run. */
+export const subagentTranscriptEntries = sqliteTable('subagent_transcript_entries', {
+  sequence: integer('sequence').primaryKey({ autoIncrement: true }),
+  runId: text('run_id').notNull().references(() => subagentRuns.id, { onDelete: 'cascade' }),
+  eventId: text('event_id').notNull(),
+  revision: integer('revision').notNull(),
+  entry: text('entry').notNull(),
+}, t => [
+  uniqueIndex('subagent_transcript_event_idx').on(t.runId, t.eventId),
+  index('subagent_transcript_page_idx').on(t.runId, t.revision),
+]);
+
 /**
  * Indexed identity projection for Subagent observations.
  *
@@ -1100,7 +1120,7 @@ export const subagentRunAliases = sqliteTable(
     sessionId: text('session_id')
       .notNull()
       .references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
-    provider: text('provider', { enum: ['claude-code', 'codex', 'pi'] }).notNull(),
+    provider: text('provider', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),
     alias: text('alias').notNull(),
     runId: text('run_id')
       .notNull()
@@ -1673,6 +1693,10 @@ export const sessionGoals = sqliteTable(
     noProgressStreak: integer('no_progress_streak').notNull().default(0),
     /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
     usageResetAt: integer('usage_reset_at'),
+    /** 断网恢复预算的首次失败时刻(unix ms)；仅在断网等待期间非 null，跨重启保留。 */
+    networkFirstFailedAt: integer('network_first_failed_at'),
+    /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零，跨重启保留。 */
+    networkOnlineAttempts: integer('network_online_attempts').notNull().default(0),
     lastReason: text('last_reason'),
     /** 'acp' = 插件引擎任务的目标(2026-11-25；列无 CHECK 约束，只放宽 TS 枚举，无需迁移)。 */
     agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),
@@ -2603,7 +2627,7 @@ export const pluginTaskRequests = sqliteTable('plugin_task_requests', {
   pluginId: text('plugin_id').notNull(),
   // imPermission: a looser IM-project permission the user allowed in Cindy (TypeScript-only enum).
   // followUp: a task a plugin run's turn opened, whose word back becomes a follow-up run (targetId = that task).
-  operation: text('operation', { enum: ['create', 'send', 'target', 'imPermission', 'followUp'] }).notNull(),
+  operation: text('operation', { enum: ['create', 'createPage', 'send', 'target', 'imPermission', 'followUp'] }).notNull(),
   targetId: text('target_id').notNull(),
   requestKey: text('request_key').notNull(),
   fingerprint: text('fingerprint').notNull(),

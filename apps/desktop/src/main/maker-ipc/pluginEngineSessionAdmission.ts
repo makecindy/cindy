@@ -11,14 +11,18 @@
  * tasks never reach this function.
  */
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../localDb/sessionOpening.js';
 import { SessionModelUnavailableError } from './sessionExecutionSelection.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
   isPluginEngineEffort,
+  parseOfferedPluginEngines,
   pluginEngineKeyFromProviderId,
   type PluginEngineEffort,
   type PluginEngineModel,
@@ -55,13 +59,16 @@ export function admitPluginEngineSession(
     disabledModels?: readonly string[];
     modelEfforts?: PluginEngineView['modelEfforts'];
   },
+  isRemoteDisabled?: (deviceId: string, providerId: string) => boolean,
 ): SessionOpenBody {
   const key = pluginEngineKeyFromProviderId(body.providerId);
   if (!key) throw new Error('插件引擎任务缺少引擎标识。请在新建任务时重新选择插件引擎。');
   if (body.remoteHostId) {
     throw new Error('插件引擎不能在 SSH 工作区里运行。请在新建任务时选择本机或你的另一台电脑。');
   }
-  if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) return admitPluginEngineSessionElsewhere(body);
+  if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) {
+    return admitPluginEngineSessionElsewhere(body, isRemoteDisabled);
+  }
   // A provider taken out of an engine (`<engine>~<suffix>`) runs that engine with its own settings
   // (turning off, model switches); its own accounts are checked when the runtime starts
   // (plugin-engine-accounts).
@@ -97,9 +104,20 @@ export function isDisallowedPluginEngineDeviceId(deviceId: string | null | undef
   return Boolean(deviceId && (isSharedTaskPeer(deviceId) || parseProviderSharePeer(deviceId)));
 }
 
-function admitPluginEngineSessionElsewhere(body: SessionOpenBody): SessionOpenBody {
+function admitPluginEngineSessionElsewhere(
+  body: SessionOpenBody,
+  isRemoteDisabled?: (deviceId: string, providerId: string) => boolean,
+): SessionOpenBody {
   if (typeof body.agentDeviceId === 'string' && isDisallowedPluginEngineDeviceId(body.agentDeviceId)) {
     throw new Error('无效的插件引擎运行位置。请重新选择插件引擎。');
+  }
+  if (
+    typeof body.agentDeviceId === 'string'
+    && typeof body.providerId === 'string'
+    && !isProviderShareAgentDeviceId(body.agentDeviceId)
+    && isRemoteDisabled?.(body.agentDeviceId, body.providerId)
+  ) {
+    throw new SessionModelUnavailableError(pluginEngineSuspendedMessage('该插件引擎'));
   }
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   return { ...body, model, effort: isPluginEngineEffort(body.effort) ? body.effort : '', fastMode: false };
@@ -136,6 +154,39 @@ export function admitDispatchedPluginEngineTarget(
  * that engine starts in. Full access is offered by every engine, so it is kept only when the task
  * already had it.
  */
+/**
+ * Admit a plugin-engine target on another computer of the account. Not reaching that computer
+ * (Device Link circuit open, offline, timeout) is a network failure, never an unavailable model:
+ * callers keep the saved choice instead of treating it as gone (#15218).
+ */
+export async function admitRemotePluginEngineSwitchTarget(
+  deps: {
+    /** Reads the plugin engines the other computer offers. */
+    listEngines(deviceId: string): Promise<{ ok: boolean; result?: unknown }>;
+    /** Device Link controllers keep the older wire code. */
+    unreachableCode: 'PRECONDITION_FAILED' | 'REMOTE_AGENT_DEVICE_UNREACHABLE';
+    /**
+     * Reads which remote engines the user turned off here. Called after the other computer
+     * answers, so a setting saved while waiting still applies.
+     */
+    readSuspended?(): (engine: PluginEngineView) => boolean;
+  },
+  deviceId: string,
+  target: Parameters<typeof admitPluginEngineSwitchTarget>[0],
+): Promise<PluginEngineSwitchTarget> {
+  let reply: { ok: boolean; result?: unknown };
+  try {
+    reply = await deps.listEngines(deviceId);
+  } catch {
+    reply = { ok: false };
+  }
+  if (!reply.ok) throwIpcError(deps.unreachableCode, 'could not check the plugin engines on the selected computer');
+  const suspended = deps.readSuspended?.();
+  const engines = parseOfferedPluginEngines(reply.result)
+    .map((engine) => suspended?.(engine) ? { ...engine, suspended: true as const } : engine);
+  return admitPluginEngineSwitchTarget(target, engines);
+}
+
 export function admitPluginEngineSwitchTarget(
   target: { providerId: string | null | undefined; model: string; effort?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
@@ -164,5 +215,5 @@ export function admitPluginEngineSwitchTarget(
     engine.permissionModes.map((mode) => mode.id),
     engine.defaultPermissionMode,
   ) as PluginEnginePermissionModeId;
-  return { model, effort, permissionMode, engineName: engine.name };
+  return { model, effort, permissionMode, engineName: pluginEngineHarnessName(engine) };
 }

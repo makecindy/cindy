@@ -26,7 +26,8 @@ vi.mock('@cindy/maker-core', async () => {
   };
 });
 
-import { BOT_PROJECT_MEMORY_GITIGNORE, ensureTeammateProjectIgnored, prepareBotProjectWorkspace, readWorkspaceRepositoryStatus } from '../botProjectMode.js';
+import { BOT_PROJECT_MEMORY_GITIGNORE, ensureTeammateProjectIgnored, readWorkspaceRepositoryStatus } from '../botProjectMode.js';
+import { prepareBotProjectWorkspace } from '../botProjectMode.desktop.js';
 import { BOT_PROJECT_GITIGNORE } from '../botProjectGitignore.js';
 import { legacyTeammateProjectMemoryDir, teammateProjectMemoryDir, teammateWorkspaceDir } from '../botProjectMemory.js';
 import { gitExec } from '../../worktree/gitExec.js';

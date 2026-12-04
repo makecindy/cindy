@@ -95,12 +95,13 @@ import {
   restartDeviceLinkForRelayChange,
   setKeepAwakeEnabled,
 } from './index.js';
-import { AGENT_NET_SWITCH_CHANNEL, PEER_APP_UPDATE_CHANNEL } from '@cindy/device-link';
+import { AGENT_NET_SWITCH_CHANNEL, normalizeAgentNetReportedName, PEER_APP_UPDATE_CHANNEL } from '@cindy/device-link';
 import { createAgentNetRemoteSwitch, type AgentNetRemoteSwitch } from './agentNetRemoteSwitch.js';
 import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
+import { forgetAgentNetSharingRelay } from './agentNetSharing.js';
 import {
   activeRelayOrigin,
   activeSelfHostedRelay,
@@ -300,7 +301,7 @@ function ownerInitArgs(relayId: string, secrets: RelaySecrets, name: string) {
     relayId,
     ownerUserId: authManager.getCurrentUserId() ?? '',
     ownerDeviceId,
-    ownerDeviceName: deviceName().slice(0, 64) || 'Cindy',
+    ownerDeviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
     ownerCredentialHash: hashSecret(secrets.credential),
     ownerPublicKey,
     ownerCert: issueRelayDeviceCert(crypto, secrets.seed, {
@@ -336,6 +337,17 @@ async function stopHost(retire: boolean): Promise<void> {
   if (current) await current.close({ retire }).catch((error) => log.warn('relay host close failed', String(error)));
 }
 
+/** 删掉本机在这个中转上的秘密，同时清理 sharing-v2/v3 中该自建中转的宿主路由，
+ * 避免切回官方或其他中转后残留无效源持续阻塞审批与列表完整度。 */
+function removeRelayIdentity(relayId: string): void {
+  deleteRelaySecrets(relayId);
+  try {
+    forgetAgentNetSharingRelay(relayId);
+  } catch (error) {
+    log.warn('failed to forget sharing routes for removed relay', String(error));
+  }
+}
+
 /**
  * 准备本机中转的数据目录与主人身份。主人秘密丢失(钥匙串被清)或数据来自旧版本时重建中转,
  * 已加入的设备需要重新加入。返回中转 ID。
@@ -349,13 +361,13 @@ async function prepareHostData(dataDir: string, config: RelayConfig): Promise<st
   fs.rmSync(dataDir, { recursive: true, force: true });
   if (existingId) {
     const wasActive = readRelayConfig().active?.relayId === existingId;
-    deleteRelaySecrets(existingId);
+    removeRelayIdentity(existingId);
     // Missing secrets switch the routing source to official immediately.
     if (wasActive) restartDeviceLinkForRelayChange();
   }
   const relayId = randomUUID();
   const secrets = createOwnerSecrets(relayId);
-  await initializeRelay({ dataDir, ...ownerInitArgs(relayId, secrets, deviceName().slice(0, 64) || 'Cindy') });
+  await initializeRelay({ dataDir, ...ownerInitArgs(relayId, secrets, normalizeAgentNetReportedName(deviceName(), 'Cindy')) });
   assertOwner();
   writeRelayConfig({ ...readRelayConfig(), host: { ...config.host, relayId } });
   return relayId;
@@ -390,7 +402,7 @@ async function startHost(config: RelayConfig): Promise<void> {
     if (useAgentNet) {
       let agentNet: Awaited<ReturnType<typeof startAgentNetRelay>> | null = null;
       try {
-        const bootstrap = ensureOwnerAgentNetBootstrap(readRelayConfig().host.relayId!, deviceName().slice(0, 64) || 'Cindy');
+        const bootstrap = ensureOwnerAgentNetBootstrap(readRelayConfig().host.relayId!, normalizeAgentNetReportedName(deviceName(), 'Cindy'));
         agentNet = await startAgentNetRelay({ bootstrap, dataDir: relayDataPath('agent-net', 'host'),
           notify: await createNotificationBridge(readHostNotificationBridgeConfig(), { fetch: outboundFetch }),
           host: '127.0.0.1', port: 0, udpHost: config.host.listenAll ? '0.0.0.0' : '127.0.0.1', udpPort: config.host.port,
@@ -855,7 +867,7 @@ async function leaveMemberRelay(): Promise<void> {
     log.info('could not notify the relay before leaving; switching locally');
   }
   assertOwner();
-  deleteRelaySecrets(relay.relayId);
+  removeRelayIdentity(relay.relayId);
   // Retire the old connection before the caller resumes on the official route.
   restartDeviceLinkForRelayChange();
 }
@@ -1009,7 +1021,7 @@ function startJoin(source: JoinSource): CommandResult {
       }
       const identity = createRelayJoinIdentity(crypto, link, info.relayId, deviceId, presetKey);
       const agentIdentity = link.agentNetCode ? memberAgentNetIdentity(info.relayId, identity.seed, deviceId) : null;
-      const v2Request = agentIdentity ? createJoinRequest(agentIdentity, 'private:' + info.relayId, link.agentNetCode!, deviceName().slice(0, 64), link.pairSecret) : null;
+      const v2Request = agentIdentity ? createJoinRequest(agentIdentity, 'private:' + info.relayId, link.agentNetCode!, normalizeAgentNetReportedName(deviceName(), 'Cindy'), link.pairSecret) : null;
       const v2Poll = v2Request ? await submitJoin(link.baseUrl, v2Request, { ownerPinnedHttp: true, fetch: outboundFetch }) : null;
       assertOwner(); if (abort.signal.aborted) return;
       const request = await submitRelayPairRequest(
@@ -1017,7 +1029,7 @@ function startJoin(source: JoinSource): CommandResult {
         link,
         {
           deviceId,
-          deviceName: deviceName(),
+          deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
           platform: process.platform,
           appVersion: app.getVersion(),
           accountUserId: accountUserId ?? '',
@@ -1107,7 +1119,7 @@ async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: Abort
   try {
     const request = createAgentNetTenantRequest(networkId, seed, {
       name,
-      accountName: (authManager.getCurrentMembershipDisplayName() ?? deviceName()).trim().slice(0, 64) || 'Cindy',
+      accountName: (authManager.getCurrentMembershipDisplayName() ?? normalizeAgentNetReportedName(deviceName(), 'Cindy')).trim().slice(0, 64) || 'Cindy',
       inviteCode: link.tenantCode,
       pairingSecret: link.pairSecret,
     });
@@ -1145,7 +1157,7 @@ async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: Abort
     log.info('joined a relay shared by another account');
     restartDeviceLinkForRelayChange();
   } finally {
-    if (!adopted) deleteRelaySecrets(networkId);
+    if (!adopted) removeRelayIdentity(networkId);
   }
 }
 
@@ -1164,7 +1176,7 @@ async function joinAgentNetOnly(input: {
   const name = input.name.trim().slice(0, 64) || 'Cindy';
   const seed = input.presetKey?.seed ?? createRelaySigningKey(crypto).seed;
   const identity = memberAgentNetIdentity(relayId, seed, deviceId);
-  const request = createJoinRequest(identity, 'private:' + relayId, link.agentNetCode, deviceName().slice(0, 64) || 'Cindy', link.pairSecret);
+  const request = createJoinRequest(identity, 'private:' + relayId, link.agentNetCode, normalizeAgentNetReportedName(deviceName(), 'Cindy'), link.pairSecret);
   const submitted = await submitJoin(link.baseUrl, request, agentNetTransport).catch(agentNetSubmitError);
   assertOwner();
   if (abort.signal.aborted) return;
@@ -1244,7 +1256,7 @@ function currentOffer(): Omit<RelayAccountOffer, 'ownerDeviceId' | 'updatedAt'> 
   if (origin === 'join') {
     const shared = readRelayConfig().active?.shared;
     return shared ? {
-      ownerDeviceName: deviceName().slice(0, 64) || 'Cindy', relayId: relay.relayId, name: relay.name, baseUrl: relay.baseUrl,
+      ownerDeviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'), relayId: relay.relayId, name: relay.name, baseUrl: relay.baseUrl,
       ownerPublicKey: relay.ownerPublicKey, kind: 'shared', sharedBy: shared.ownerName,
     } : null;
   }
@@ -1252,7 +1264,7 @@ function currentOffer(): Omit<RelayAccountOffer, 'ownerDeviceId' | 'updatedAt'> 
   const baseUrl = origin === 'host' ? (host ? hostJoinBaseUrl(readRelayConfig()) : null) : relay.baseUrl;
   if (!baseUrl) return null;
   return {
-    ownerDeviceName: deviceName().slice(0, 64) || 'Cindy',
+    ownerDeviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
     relayId: relay.relayId,
     name: relay.name,
     baseUrl,
@@ -1400,7 +1412,7 @@ async function requestAccountInvite(
   try {
     await edit((board) => {
       board.requests[deviceId] = {
-        requestId, deviceId, deviceName: deviceName().slice(0, 128) || 'Cindy', platform: process.platform,
+        requestId, deviceId, deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'), platform: process.platform,
         relayId: offer.relayId, ownerDeviceId: offer.ownerDeviceId, publicKey: key.publicKey, createdAt: Date.now(),
       };
       delete board.invites[deviceId];
@@ -1616,7 +1628,7 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
         stopPairing();
         config.active = null;
       }
-      deleteRelaySecrets(old.relayId);
+      removeRelayIdentity(old.relayId);
     }
     if (!reuse) writeRelaySecrets(relayId, secrets);
     // 升级沿用原记录:失败时服务器上仍是这一份中转,那一行照常显示,可以重试。
@@ -1695,7 +1707,7 @@ function forgetDeploymentLocally(deployment: RelayDeployment, removeIdentity: bo
   const config = readRelayConfig();
   const wasActive = config.active?.relayId === deployment.relayId;
   if (wasActive) stopPairing();
-  if (removeIdentity) deleteRelaySecrets(deployment.relayId);
+  if (removeIdentity) removeRelayIdentity(deployment.relayId);
   writeRelayConfig({
     ...config,
     active: wasActive ? null : config.active,

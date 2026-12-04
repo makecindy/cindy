@@ -397,6 +397,12 @@ export function ScheduleChip({
     update(patch);
   };
 
+  // 点浮层里的空白收起：两卡之间的间隙与右卡下方的空白都属于承载两卡的横排，
+  // 与外层的空白判定一致(Issue 15195)。卡内的点击不收起。
+  const closeOnBlankPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.target === e.currentTarget) setOpen(false);
+  };
+
   return (
     <Popover open={open} onOpenChange={(v) => !disabled && setOpen(v)}>
       <PopoverTrigger asChild>
@@ -411,9 +417,7 @@ export function ScheduleChip({
       >
         <div
           className="flex flex-col gap-2"
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
+          onPointerDown={closeOnBlankPointerDown}
         >
           <div className="rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
             <SegmentedControl
@@ -434,7 +438,10 @@ export function ScheduleChip({
               )}
             </p>
           </div>
-          <div className="flex items-start gap-2">
+          <div
+            className="flex items-start gap-2"
+            onPointerDown={closeOnBlankPointerDown}
+          >
             <div className="w-[260px] shrink-0 rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
               <div className="flex flex-col gap-0.5">
                 {availableModes.map((mode) => {
@@ -1180,12 +1187,14 @@ export function ModelEffortChip({
         : null,
       effortValue ? effortLabel(effortValue) : null,
     ].filter(Boolean).join(' · ')
-    : [agentLabel, modelLabel, effectiveEffort ? effortLabel(effectiveEffort as EffortValue) : null,
+    : [modelLabel, effectiveEffort ? effortLabel(effectiveEffort as EffortValue) : null,
       effectiveId && fastMode ? '⚡' : null].filter(Boolean).join(' · ');
+  // 胶囊上的 Harness 只画图标(model-selector-unified §1.1 两种按钮同序)，名字留在悬停与读屏里。
+  const displayTitle = followModel?.active || followsSessionModel ? display : `${agentLabel} · ${display}`;
 
   const vendorKey = agentKind === 'claude-code' ? 'cc' : agentKind;
-  // This label starts with the Agent identity; its icon must identify that same
-  // Agent. Model/source branding remains in the model picker.
+  // The leading icon is the Agent identity (its name stays in the title); model/source
+  // branding remains in the model picker.
   const agentIcon = !followsSessionModel ? (
     <VendorIcon vendor={agentKindToVendor(agentKind)} size={14} colorClassName="text-current" />
   ) : undefined;
@@ -1252,7 +1261,9 @@ export function ModelEffortChip({
             ? (activeEngineDeviceId ? <RemoteSourceMark markSize={14}>{engineIcon}</RemoteSourceMark> : engineIcon)
             : agentDeviceId && agentIcon ? <RemoteSourceMark markSize={14}>{agentIcon}</RemoteSourceMark> : agentIcon}
           label={engineDisplay ?? display}
-          title={engineTitle ?? (agentDeviceTitle ? `${display} · ${agentDeviceTitle}` : undefined)}
+          // 胶囊上只画 Harness 图标，读屏名仍从 Harness 名字读起。
+          aria-label={engineDisplay ? undefined : displayTitle}
+          title={engineTitle ?? (agentDeviceTitle ? `${displayTitle} · ${agentDeviceTitle}` : displayTitle)}
           active={open}
           disabled={disabled}
           className="[&>span:last-of-type]:min-w-[106px] max-w-[240px] px-2"
@@ -1278,6 +1289,7 @@ export function ModelEffortChip({
         {/* 直接复用聊天的下拉内容本体(唯一真源:聊天选择器改了这里跟着变)。
             来源轨 / 模型分组 / 搜索 / effort / 空态全套自带;followSession 行为 opt-in。 */}
         <ModelRouteSelectorContent
+          purpose="task-config"
           hostOnly={hostOnly}
           agentDeviceId={agentDeviceId || null}
           fastModeConfigurable={['codex', 'pi']}
@@ -1304,7 +1316,6 @@ export function ModelEffortChip({
           onNavigateToProviders={onNavigateToProviders}
           // An explicit selection always pins the connection, including the native default.
           reselectEmitsChange
-          selectedRowClickOpensConfiguration
           overlayContentClassName="z-modal-popover-nested"
           discoveringModels={discovery.pending}
           {...(pluginEngines ? { pluginEngines } : {})}

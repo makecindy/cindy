@@ -17,8 +17,10 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getActiveCatalog,
   getXdGatewayModelAccessSnapshot,
   markXdGatewayModelAccessUnknown,
+  setActiveCatalogChangedListener,
   setXdGatewayModels,
   type XdGatewayModelInfo,
 } from '../../maker-host/active-catalog.js';
@@ -81,6 +83,7 @@ function harness(options: {
 }
 
 afterEach(() => {
+  setActiveCatalogChangedListener(null);
   setXdGatewayModels([], { authoritative: false });
 });
 
@@ -198,14 +201,36 @@ describe('silent Cindy AI engine switch on send', () => {
     expect(h.switchAgent).toHaveBeenCalledTimes(2);
   });
 
-  it('defers the decision while the directory is not authoritative', async () => {
+  it('withdraws the published preview while the directory is not authoritative and restores it on success', async () => {
     const h = harness();
+    const projectedModel = () => getActiveCatalog().providers.find(provider => provider.id === 'xd')
+      ?.models.pi?.find(model => model.id === AUTO.id);
+    // Populate the same cached model projection the composer reads before the refresh starts.
+    expect(projectedModel()?.silentSwitch).toBe(true);
+    const onCatalogChanged = vi.fn(() => projectedModel());
+    setActiveCatalogChangedListener(onCatalogChanged);
+
     markXdGatewayModelAccessUnknown();
+    markXdGatewayModelAccessUnknown();
+    expect(onCatalogChanged).toHaveBeenCalledOnce();
+    expect(onCatalogChanged.mock.results[0]?.value?.id).toBe(AUTO.id);
+    expect(onCatalogChanged.mock.results[0]?.value?.silentSwitch).toBeUndefined();
     await h.send('task-1');
     expect(h.getSessionRow).not.toHaveBeenCalled();
     expect(h.switchAgent).not.toHaveBeenCalled();
+
     setXdGatewayModels([AUTO], { authoritative: true });
+    expect(onCatalogChanged.mock.results[1]?.value?.silentSwitch).toBe(true);
     await h.send('task-1');
     expect(h.switchAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish an extra directory update when the account has no silent switch preview', () => {
+    harness({ models: [{ ...AUTO, silentSwitch: undefined }] });
+    const onCatalogChanged = vi.fn();
+    setActiveCatalogChangedListener(onCatalogChanged);
+    markXdGatewayModelAccessUnknown();
+    expect(getXdGatewayModelAccessSnapshot().authoritative).toBe(false);
+    expect(onCatalogChanged).not.toHaveBeenCalled();
   });
 });

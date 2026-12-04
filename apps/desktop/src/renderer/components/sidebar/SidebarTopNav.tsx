@@ -43,12 +43,16 @@ import { matchPath, useLocation, useNavigate, useMatch, useNavigation } from 're
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
 import { useAnyGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
+import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
@@ -91,7 +95,7 @@ import {
 
 /** 列表行通用样式 —— 各行同款 pill 行。 */
 const ROW_CLASS =
-  'flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
+  'relative flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
 /** 命中当前视图（自动任务 / Plugin 与 Skill 管理）时的高亮 —— 与下方会话列表
  *  选中行同款反相胶囊(sidebar-item-active 族;2026-07-21 用户裁决,替代原 chat-input-chip
  *  灰 chip,顶部导航选中态与对话选中样式统一)。hover:bg-sidebar-item-active 抵消
@@ -284,7 +288,8 @@ function SidebarNavigationMoreMenu({
                 onSelect={() => {
                   const openDetails = openDetailsRef.current;
                   openDetailsRef.current = false;
-                  navigate(openDetails ? `/settings?tab=ghosts&ghost=${ghostId}` : `/apps/${ghostId}`);
+                  if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
+                  else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
                 }}
                 className="group/more-app gap-2.5"
               >
@@ -486,6 +491,17 @@ export function SidebarTopNav({
 
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
+  const newTaskShortcut = useAppShortcutDisplay('new-maker');
+
+  useEffect(() => {
+    if (!showScrollable) return;
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'search-tasks') return false;
+      setShowHiddenSearch(true);
+      setSearchOpenSignal((signal) => signal + 1);
+      return true;
+    });
+  }, [showScrollable]);
   const pinSearch = section === 'scrollable' && search.query.trim().length > 0;
   const searchRowRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -537,6 +553,7 @@ export function SidebarTopNav({
         onMouseEnter={action.onIntent}
         onFocus={action.onIntent}
         className={cn(ROW_CLASS, action.active && ROW_ACTIVE_CLASS)}
+        {...themeDecorRowProps(action.active)}
         aria-label={action.label}
         aria-current={action.active ? 'page' : undefined}
         aria-description={action.count?.value ? action.count.label : undefined}
@@ -599,6 +616,7 @@ export function SidebarTopNav({
           type="button"
           // Keep the row lit while the pointer is over its menu.
           className={cn(ROW_CLASS, 'data-[state=open]:bg-sidebar-item-hover')}
+          {...themeDecorRowProps(false)}
           aria-label={entries.unseen.size > 0
             ? `${t('sidebar.navigation.more')} · ${t('sidebar.navigation.new')}`
             : t('sidebar.navigation.more')}
@@ -687,7 +705,8 @@ export function SidebarTopNav({
             onContextMenu={newTaskMenu.onContextMenu}
             onKeyDown={newTaskMenu.onKeyDown}
             aria-haspopup="menu"
-            className={cn(ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+            className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+            {...themeDecorRowProps(false)}
             aria-label={t('ccAgent.layout.new')}
           >
             <CirclePlus
@@ -696,6 +715,14 @@ export function SidebarTopNav({
               className="shrink-0 text-[var(--sidebar-nav-text)]"
             />
             <span className="leading-none">{t('ccAgent.layout.new')}</span>
+            {newTaskShortcut ? (
+              <span
+                aria-hidden="true"
+                className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+              >
+                {newTaskShortcut}
+              </span>
+            ) : null}
           </button>
           {newTaskMenu.contextMenu}
         </>

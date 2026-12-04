@@ -68,6 +68,8 @@ export interface FeishuIMOptions {
   guests?: boolean | ((chatId: string) => boolean);
   /** Process-local notice ownership; secondary hosts may chat without announcing global presence. */
   shouldAnnounceLifecycle?: () => boolean;
+  /** Remove credentials and platform text from REST SDK failures before they escape. */
+  redactRestErrors?: boolean;
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
@@ -108,6 +110,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       ipc: options.ipc !== false,
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
+      redactRestErrors: options.redactRestErrors,
     });
     // 设置页那份(无前缀、带 IPC)就是默认作用域: 单测直接调模块函数、Electron IPC 进来
     // 没有作用域时都落在它上面。
@@ -410,6 +413,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.error(`init threw: ${msg}`);
     }
+  }
+
+  /** Stop the socket while retaining this instance's message subscriptions. */
+  async pause(): Promise<void> {
+    await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
   }
 
   async dispose(): Promise<void> {

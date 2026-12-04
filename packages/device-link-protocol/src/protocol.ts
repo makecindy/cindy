@@ -30,9 +30,9 @@ export const WS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 export type EnvelopeKind =
   // —— 连接层(client ↔ server)——
-  | 'hello' // client→server: 上线注册 { deviceName, platform, appVersion, remoteControlEnabled, busy, deviceInfo? }
+  | 'hello' // client→server: 上线注册 { deviceName, platform, appVersion, remoteControlEnabled, remoteDesktopEnabled?, busy, deviceInfo? }
   | 'hello-ack' // server→client: { serverProtocolVersion, deviceId, userId, capabilities? }
-  | 'presence-set' // client→server: 部分更新 { remoteControlEnabled?, busy? }
+  | 'presence-set' // client→server: 部分更新 { remoteControlEnabled?, remoteDesktopEnabled?, busy? }
   | 'presence-changed' // server→同账号在线设备广播: 单设备 presence 快照
   | 'ping' // client→server: 应用层心跳(20s),server 借此刷 lastSeenAt / route TTL
   | 'pong' // server→client
@@ -112,6 +112,8 @@ export interface HelloPayload {
   app?: string;
   appVersion: string;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/relays. */
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
   deviceInfo?: DeviceInfo;
   /** Optional endpoint capabilities; sharedTask peers require explicit bilateral support. */
@@ -137,6 +139,8 @@ export const SERVER_CAPABILITY_NOTIFY = 'notify';
 /** presence-set 帧 payload(client→server,部分更新) */
 export interface PresenceSetPayload {
   remoteControlEnabled?: boolean;
+  /** Optional remote desktop switch; ignored by older relays. */
+  remoteDesktopEnabled?: boolean;
   busy?: boolean;
 }
 
@@ -249,5 +253,7 @@ export interface PresenceSnapshot {
   /** unix ms */
   lastSeenAt: number;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/relays. */
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
 }

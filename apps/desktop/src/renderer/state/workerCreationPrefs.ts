@@ -40,8 +40,9 @@ export interface WorkerCreationPrefs {
   codex: WorkerAgentPrefs;
   'claude-code': WorkerAgentPrefs;
   pi: WorkerAgentPrefs;
-  /** 新 Worker 的默认权限；UI 与 Orca tool 共用。 */
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  /** 从旧版读取的权限偏好；新选择只写当前账号。 */
+  workerPermissionMode: OrcaWorkerPermissionMode | null;
+  workerPermissionOverrideByOwner?: Record<string, OrcaWorkerPermissionMode | null>;
   /** 按账号与任务所在电脑隔离（JSON 二元组）；缺项时继续跟随 Lead 的位置。 */
   modelSelectionByHost?: Record<string, WorkerModelSelection>;
   /** 角色预设的记忆，按账号隔离（key 见 workerRoleOwnerKey）：任务文字是用户内容，不带到另一个账号。 */
@@ -102,6 +103,22 @@ function scopedOwner(ownerId: string | null): [string, string | null] {
 
 export function workerRoleOwnerKey(ownerId: string | null): string {
   return JSON.stringify(scopedOwner(ownerId));
+}
+
+export function workerPermissionOverride(
+  prefs: WorkerCreationPrefs, ownerId: string | null,
+): OrcaWorkerPermissionMode | null {
+  const override = prefs.workerPermissionOverrideByOwner?.[workerRoleOwnerKey(ownerId)];
+  return override === undefined ? prefs.workerPermissionMode : override;
+}
+
+export function withWorkerPermissionOverride(
+  prefs: WorkerCreationPrefs, ownerId: string | null, mode: OrcaWorkerPermissionMode | null,
+): WorkerCreationPrefs {
+  return {
+    ...prefs,
+    workerPermissionOverrideByOwner: { ...prefs.workerPermissionOverrideByOwner, [workerRoleOwnerKey(ownerId)]: mode },
+  };
 }
 
 /** Versioned account scope shared by local and remote model-selection memories. */
@@ -254,7 +271,7 @@ export function toRemoteWorkerRoles(
     }),
     defaults: {
       agent: prefs.lastAgent,
-      permission: prefs.workerPermissionMode,
+      permission: resolveOrcaWorkerPermissionMode(workerPermissionOverride(prefs, ownerId)),
       agents: { codex: prefs.codex, 'claude-code': prefs['claude-code'], pi: prefs.pi },
       ...(route ? { model: route } : {}),
     },
@@ -322,13 +339,13 @@ export function applyWorkerRolesMutation(
     else delete next[scope];
     modelSelectionByHost = next;
   }
-  return {
+  const updated = {
     ...remembered,
     lastAgent: choice.agent,
-    ...(mutation.permission ? { workerPermissionMode: mutation.permission } : {}),
     ...(choice.agentModel ? { [choice.agent]: choice.agentModel } : {}),
     ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
   };
+  return mutation.permission ? withWorkerPermissionOverride(updated, ownerId, mutation.permission) : updated;
 }
 
 // 首次默认值与手机端共用(@cindy/maker-shared/orca-team)。
@@ -337,7 +354,7 @@ export const DEFAULT_WORKER_CREATION_PREFS: WorkerCreationPrefs = {
   codex: { model: DEFAULT_ORCA_WORKER_MODELS.codex, effort: DEFAULT_ORCA_WORKER_EFFORT as Effort, fast: false, providerId: null },
   'claude-code': { model: DEFAULT_ORCA_WORKER_MODELS['claude-code'], effort: DEFAULT_ORCA_WORKER_EFFORT as Effort, fast: false, providerId: null },
   pi: { model: DEFAULT_ORCA_WORKER_MODELS.pi, effort: DEFAULT_ORCA_WORKER_EFFORT as Effort, fast: false, providerId: null },
-  workerPermissionMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE,
+  workerPermissionMode: null,
 };
 
 function defaultPrefs(): WorkerCreationPrefs {
@@ -419,6 +436,10 @@ function migrateStoredScopesReady<T extends Partial<WorkerCreationPrefs>>(
 }
 
 function normalizeWorkerCreationPrefs(parsed: Partial<WorkerCreationPrefs>): WorkerCreationPrefs {
+  const overrides = parsed.workerPermissionOverrideByOwner;
+  const entries = overrides && typeof overrides === 'object' && !Array.isArray(overrides)
+    ? Object.entries(overrides).filter(([, mode]) => mode === null || isOrcaWorkerPermissionMode(mode))
+    : [];
   const agentPrefs = (agent: WorkerAgentKind): WorkerAgentPrefs => {
     const fallback = DEFAULT_WORKER_CREATION_PREFS[agent];
     const value = parsed[agent];
@@ -442,7 +463,8 @@ function normalizeWorkerCreationPrefs(parsed: Partial<WorkerCreationPrefs>): Wor
     codex: agentPrefs('codex'),
     'claude-code': agentPrefs('claude-code'),
     pi: agentPrefs('pi'),
-    workerPermissionMode: resolveOrcaWorkerPermissionMode(parsed.workerPermissionMode),
+    workerPermissionMode: isOrcaWorkerPermissionMode(parsed.workerPermissionMode) ? parsed.workerPermissionMode : null,
+    ...(entries.length ? { workerPermissionOverrideByOwner: Object.fromEntries(entries) } : {}),
     modelSelectionByHost: readModelSelections(parsed.modelSelectionByHost),
     ...readRolesByOwner(parsed.rolesByOwner),
   };
@@ -547,10 +569,19 @@ export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
   }
 }
 
-export function setWorkerPermissionModePreference(mode: OrcaWorkerPermissionMode): void {
+export function setWorkerPermissionModePreference(mode: OrcaWorkerPermissionMode | null, ownerId: string | null): void {
   const prefs = readWorkerCreationPrefs();
-  if (prefs.workerPermissionMode === mode) return;
-  writeWorkerCreationPrefs({ ...prefs, workerPermissionMode: mode });
+  if (workerPermissionOverride(prefs, ownerId) === mode) return;
+  writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, mode));
+}
+
+export function restoreWorkerPermissionModePreference(ownerId: string | null, confirmedFullAccess: boolean): void {
+  const prefs = readWorkerCreationPrefs();
+  const override = workerPermissionOverride(prefs, ownerId);
+  if (override === null) return;
+  if (DEFAULT_ORCA_WORKER_PERMISSION_MODE === 'bypassPermissions' &&
+    !confirmedFullAccess && override !== 'bypassPermissions') return;
+  writeWorkerCreationPrefs(withWorkerPermissionOverride(prefs, ownerId, null));
 }
 
 export function subscribeWorkerCreationPrefs(listener: () => void): () => void {

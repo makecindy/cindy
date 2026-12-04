@@ -2,7 +2,7 @@ import { FORWARDED_REQUEST_RECEIPT, type AgentRequestReceipt } from '../../share
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, defusePluginEngineWireEnvelope } from '@cindy/maker-core';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from './autoReviewUserIntent.js';
-import { type MainOwnedSendContext } from '@cindy/maker-core';
+import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
@@ -294,6 +294,10 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         agentKind: sess.agentKind,
         error: messageText,
       });
+      if (err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large') {
+        // The coordinator needs proof of non-delivery to restore the queued images.
+        throw err;
+      }
       throwIpcError('INTERNAL', messageText);
     }
   };

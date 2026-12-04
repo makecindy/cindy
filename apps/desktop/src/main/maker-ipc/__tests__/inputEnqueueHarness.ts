@@ -8,8 +8,8 @@ import { isAutomaticInputOriginKind, type AgentInputCreateOpts, type AgentInputP
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
+import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
-import { readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
@@ -42,7 +42,8 @@ const compiledGroupFallback = transpileModule(
 ).outputText;
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
-  const fallback = new Function(...Object.keys(bindings), compiledGroupFallback)(...Object.values(bindings)) as UsageLimitAutoResume['onTurnError'];
+  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
+  const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   // These fixtures exercise the ordinary scheduler/group quota route, not the
   // account-pool-specific replay fence. Leave the host port replaceable.
   const ports = { mixedProviderCanRetryTurn: () => true, workerInputs: new WeakSet<object>(), ...bindings, waitForUsageLimitAfterGroup: fallback };
@@ -197,7 +198,6 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     } : null,
     parseOrcaRemoteLead,
     isMobileControllerInvoke: () => mobile,
-    readDeviceLinkModelSelectionOrigin,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
       : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },

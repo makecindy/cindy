@@ -10,8 +10,32 @@ export const VERSION = '0.0.0';
 export { setTransportTextResolver } from './transportText.js';
 export type { TransportTextResolver, TransportTextVars } from './transportText.js';
 export { UnsupportedInboundMediaError } from './inboundKind.js';
-export { GROUP_HISTORY_NOTE, QUOTE_AS_REQUEST_NOTE, buildInboundMessageFacts, quotedMessageNote } from './inboundFacts.js';
+export {
+  GROUP_HISTORY_NOTE,
+  SHARED_BOT_GROUP_IDENTITY_NOTE,
+  QUOTE_AS_REQUEST_NOTE,
+  buildInboundMessageFacts,
+  quotedMessageNote,
+} from './inboundFacts.js';
 export type { InboundMessageFacts } from './inboundFacts.js';
+export {
+  sanitizeSharedBotOwnerName,
+  formatSharedBotPlainSignature,
+  formatSharedBotMarkdownSignature,
+  formatSharedBotHtmlSignature,
+  hasTrailingSharedBotSignature,
+  extractOwnerFromTrailingSignature,
+  stripTrailingSharedBotSignature,
+  closeUnclosedCodeFence,
+  appendTelegramGroupMarkdownSignature,
+  appendTelegramGroupPlainSignature,
+  appendTelegramGroupHtmlSignature,
+  isBareCindyBotAuthor,
+  parseCindyBotAuthor,
+  normalizeSharedBotStoredAuthor,
+  formatSharedBotGroupAuthor,
+} from './sharedBotAttribution.js';
+export type { ParsedCindyBotAuthor } from './sharedBotAttribution.js';
 
 export { BaseIM } from './BaseIM.js';
 export { createIM } from './createIM.js';
@@ -22,6 +46,7 @@ export type {
   RichChannelIM,
   ImFinalOutput,
   ImOutputDriver,
+  OutboundTurnToken,
 } from './channelIM.js';
 
 export type { Logger } from './logger.js';
@@ -48,6 +73,15 @@ export { FeishuIM, createFeishuIM } from './feishu/index.js';
 export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';
+export {
+  requestAppRegistration as requestFeishuAppRegistration,
+  pollAppRegistration as pollFeishuAppRegistration,
+} from './feishu/appRegistration.js';
+export type {
+  AppRegistrationBeginResult as FeishuAppRegistrationBegin,
+  AppRegistrationPollResult as FeishuAppRegistrationPoll,
+  AppRegistrationSuccessResult as FeishuAppRegistrationSuccess,
+} from './feishu/appRegistration.js';
 export {
   decodeLaneUserId as decodeFeishuLaneUserId,
   encodeLaneUserId as encodeFeishuLaneUserId,

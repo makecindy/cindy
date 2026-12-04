@@ -170,20 +170,24 @@ describe('Feishu WebSocket conflict handling', () => {
     }
   });
 
-  it.each(['recover', 'stop', 'auth'])('handles exhausted SDK retries: %s', async (outcome) => {
+  it.each(['recover', 'stop', 'auth', 'system-busy', 'forbidden'])('handles exhausted SDK retries: %s', async (outcome) => {
     vi.useFakeTimers();
     try {
       const connecting = wsClient.start(credentials, { announceLifecycle: false });
       const client = latestClient();
-      client.options.onError?.(new Error(outcome === 'auth'
-        ? 'pullConnectConfig failed: code=514, msg=invalid credentials'
-        : 'WebSocket reconnect exhausted after 3 attempts'));
-      if (outcome !== 'auth') client.options.onError?.(new Error('socket closed'));
+      client.options.onError?.(new Error(
+        outcome === 'auth' ? 'pullConnectConfig failed: code=514, msg=invalid credentials'
+          : outcome === 'system-busy' ? 'pullConnectConfig failed: code=1, msg=system busy'
+            : outcome === 'forbidden' ? 'pullConnectConfig failed: code=403, msg=forbidden'
+              : 'WebSocket reconnect exhausted after 3 attempts'));
+      // A later socket error is itself retryable. Keep platform error cases
+      // isolated so this signal cannot hide a missing code=403 retry.
+      if (outcome === 'recover' || outcome === 'stop') client.options.onError?.(new Error('socket closed'));
       await connecting;
       if (outcome === 'stop') await wsClient.stop({ announceOffline: false });
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(mocks.start).toHaveBeenCalledTimes(outcome === 'recover' ? 2 : 1);
-      if (outcome === 'recover') {
+      expect(mocks.start).toHaveBeenCalledTimes(['recover', 'system-busy', 'forbidden'].includes(outcome) ? 2 : 1);
+      if (['recover', 'system-busy', 'forbidden'].includes(outcome)) {
         client.options.onReady?.();
         expect(wsClient.getCurrentStatus()).toBe('connected');
       }

@@ -577,6 +577,8 @@ export interface UnifiedModelEntry {
   icon?: string;
   /** 服务端 v5 下发的个人模型可用性；requires_payment 只展示，不可作为新路由。 */
   availability?: CatalogModel['availability'];
+  /** 组织供应商的上游要求成员本人申请(BYOK v3)；与 requires_payment 同锁，只换文案与点击动作。 */
+  upstreamAccess?: CatalogModel['upstreamAccess'];
   /** 候选引擎,按 `UNIFIED_AGENT_PRIORITY` 序。恒 ≥1。 */
   candidates: AgentKind[];
   /** 推荐引擎,恒 ∈ candidates。 */
@@ -883,6 +885,7 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
       ...(display?.sortOrder !== undefined ? { sortOrder: display.sortOrder } : {}),
       ...(display?.icon !== undefined ? { icon: display.icon } : {}),
       ...(display?.availability !== undefined ? { availability: display.availability } : {}),
+      ...(display?.upstreamAccess !== undefined ? { upstreamAccess: display.upstreamAccess } : {}),
       candidates,
       recommended,
       nativeAgent: nativeAgentForProviderModel(provider, draft.keyModelId),

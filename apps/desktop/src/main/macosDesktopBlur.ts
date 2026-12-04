@@ -18,6 +18,7 @@ interface NativeDesktopBlur {
   apply(handle: Buffer, radius: number): boolean;
   setSidebar(handle: Buffer, width: number, dark: boolean): boolean;
   inspectFullscreen?(handle: Buffer): MacWindowFullscreenInspection | null;
+  configurePrivacyMask?(handle: Buffer, lowered: boolean): boolean;
 }
 const log = createLogger('macosDesktopBlur');
 const requireNative = createRequire(__filename);
@@ -57,6 +58,28 @@ export function inspectMacWindowFullscreen(
     return inspect(win.getNativeWindowHandle()) ?? null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Configures a macOS privacy-screen BrowserWindow to stay stationary across
+ * Mission Control / Exposé and sit at CGShieldingWindowLevel() above banners
+ * and Live Activities (or popUpMenu + 1 when lowered for system verification).
+ * Bypasses blur/GPU gates because it only sets AppKit window behavior & level.
+ */
+export function configureMacPrivacyMask(
+  win: BrowserWindow,
+  lowered: boolean,
+  getNative: () => NativeDesktopBlur | null = loadRawAddon,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'darwin' || win.isDestroyed()) return false;
+  try {
+    const configure = getNative()?.configurePrivacyMask;
+    if (typeof configure !== 'function') return false;
+    return configure(win.getNativeWindowHandle(), lowered) === true;
+  } catch {
+    return false;
   }
 }
 

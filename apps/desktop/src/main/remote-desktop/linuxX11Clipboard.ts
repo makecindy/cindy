@@ -3,7 +3,7 @@ import type { RemoteClipboardContent } from '@cindy/device-link';
 import { CLIPBOARD_IMAGE_BYTES, CLIPBOARD_IMAGE_PIXELS } from './clipboardLimits';
 import { supportsLinuxLock } from './linuxDesktop';
 import { linuxDisplaySocket, openLinuxX11Socket } from './linuxDisplay';
-import { isLogindSessionUnlocked } from './linuxSessionLock';
+import { isLogindSessionUnlocked, resolveLinuxGraphicalSession } from './linuxSessionLock';
 import { isWaylandDesktop } from './waylandCapture';
 
 interface X11LockOptions {
@@ -42,13 +42,23 @@ async function openClipboard(checkLock: boolean) {
   if (loginSession && !supportsLinuxLock()) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
   try {
     const display = await openLinuxX11Socket();
+    const original = checkLock ? await resolveLinuxGraphicalSession() : null;
     return async () => {
       if (!isX11Clipboard() || !(await display.current()))
         throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
       if (!checkLock) return;
       if (isIdleMonitorLocked()) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
       if (hasLoginSession() !== loginSession) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
-      if (loginSession && !(await isLogindSessionUnlocked()))
+      const resolved = await resolveLinuxGraphicalSession();
+      if (
+        resolved.kind === 'unavailable' ||
+        original?.kind !== resolved.kind ||
+        (original.kind === 'session' &&
+          resolved.kind === 'session' &&
+          original.id !== resolved.id) ||
+        (resolved.kind === 'session' &&
+          !(await isLogindSessionUnlocked({ XDG_SESSION_ID: resolved.id })))
+      )
         throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
     };
   } catch {
@@ -58,7 +68,9 @@ async function openClipboard(checkLock: boolean) {
 
 export async function supportsX11Clipboard(): Promise<boolean> {
   try {
-    await (await openClipboard(false))();
+    await (
+      await openClipboard(false)
+    )();
     return true;
   } catch {
     return false;

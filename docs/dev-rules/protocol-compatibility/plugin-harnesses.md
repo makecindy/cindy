@@ -27,8 +27,9 @@ ACP `thought_level` 取值映射的集合相同）：非数组、非字符串或
 （新插件在旧 Host 上不丢模型），按低→高重排并去重，`defaultEffort` 不在 `efforts` 里则丢弃。旧 Host 丢弃这两个字段；旧插件不发，模型没有可选档位。
 `modes` / `defaultMode`（2026-11-19）是 Agent 自己的工作模式，用 Cindy 权限档 id（`default`、`acceptEdits`、`auto`、`plan`；
 ACP `mode` 配置项取值忽略大小写与 `-` / `_` 后与之相同才算，与 maker-core `mapModeValues` 同一规则）：校验方式同 `efforts`，保持 Agent 的顺序。
-Host 把它们列进权限菜单，末尾固定加 Cindy 的 `bypassPermissions`；切换时引擎层用 `session/set_config_option` 切 Agent 的模式。
-在 `auto` 档（非计划模式）下，`session/request_permission` 与宿主侧权限复核（`reviewHostPermissionAction`）均接入 Cindy 统一自动审批，必要时再由用户确认。其余非 `bypassPermissions` 档位的普通权限请求仍逐个由用户确认；普通会话中已挂载的第一方 MCP 工具在各非 `bypassPermissions` 档位遵循审批策略（`getMcpToolApprovalPolicy` / `getMcpToolApprovalEvidence`），其中 `auto-approve` 可直接放行。旧 Host 丢弃这两个字段；不发的插件提供与内置引擎统一的「默认权限 / 完全访问」，`ask` 与 `default` 跨引擎等价识别。任务行的 `permission_mode` 仍只存 Cindy 已有的取值。
+Host 把它们列进权限菜单，可用时补入 Cindy 的 `auto`（位于 `plan` 之前，否则位于末尾 `bypassPermissions` 之前），末尾固定加 Cindy 的 `bypassPermissions`；切换时引擎层用 `session/set_config_option` 切 Agent 的模式（Agent 未声明自有 `auto` 时切回其 `default`/`ask` 模式，由 Cindy 接管自动审批）。
+在 `auto` 档（非计划模式）下，`session/request_permission` 与宿主侧权限复核（`reviewHostPermissionAction`）均接入 Cindy 统一自动审批，必要时再由用户确认。其余非 `bypassPermissions` 档位的普通权限请求仍逐个由用户确认；普通会话中已挂载的第一方 MCP 工具在各非 `bypassPermissions` 档位遵循审批策略（`getMcpToolApprovalPolicy` / `getMcpToolApprovalEvidence`），其中 `auto-approve` 可直接放行。旧 Host 丢弃这两个字段；不发的插件提供与内置引擎统一的「默认权限 / 自动审批 / 完全访问」，`ask` 与 `default` 跨引擎等价识别（包括 `Session.setPermissionMode` 与插件任务权限校验）。任务行的 `permission_mode` 仍只存 Cindy 已有的取值。
+Agent 声明 `plan` 或 `acceptEdits` 时，须有原生 `auto` 或 `default`／`ask` 档才能使用自动审批。远程 ACP 会话的权限列表以执行端协商结果为准；旧执行端未上报 `auto` 时，控制端不补报该档位。会话快照和持久化保留调用方请求的权限 ID，仅调用引擎时解析 `ask` 与 `default` 别名。
 
 刷新（Host → 插件逻辑页，经既有 `ghost-pipe:message` / `cindy.onHostMessage`）：打开模型选择器时 Host 发
 `{ type: 'harnesses-refresh-requested' }`，同一插件 10 分钟内最多一次，逻辑页不在线不发；插件不回复，重新 `PUT /harnesses`。
@@ -54,6 +55,8 @@ Renderer 读到的字段相同；图标数据 URL 单个最多 64 KiB、一次�
 按需读取。旧被控端没有这两条准入 → `CHANNEL_NOT_ALLOWED`，控制端按「没有插件引擎」隐藏入口；旧控制端不调用。走既有 invoke 帧，
 自建中转无需改动。桌面控制端按账号和引擎所在电脑共享目录：任务列表存在该电脑的插件引擎任务或打开插件任务／模型选择器时共用一次 `maker:list-plugin-engines` 读取，断线保留已缓存图标、重连刷新、撤权或移除时驱逐（见 `usePluginEngines.ts`、`useDeviceLinkRemoteProjects.ts` 与 `pluginEngineVendorIcon.test.tsx`）。
 伙伴和协同 Worker 的目录与派发准入仅需要模型信息，调用同一接口时可传一个可选对象 `{ includeIcons: false }`。新版被控端在发送前省略所有 `iconDataUrl`，其余字段不变。旧被控端忽略参数并照常返回，旧控制端及界面选择器不传参数，仍获得原图标。自建中转透明传递现有 invoke 参数，无需改动或升级。
+列表条目可选带 `harnessBrand`（仅 `antigravity`），供新版桌面与手机在供应商名称／图标已投影为 Google Gemini 后仍能展示 Antigravity 任务引擎。
+新版读取旧端目录时仍按稳定 ID 或旧引擎名称识别，旧客户端忽略此字段；不影响插件批准、任务路由或中转。
 同引擎模型变更沿用 `maker:set-model`，按稳定设备归属发往被控端并使用该端的任务变更推送回显。引擎提供的模型标识在 256 字符
 以内原样缓存，超限项目不进入目录，展示名称另行限长。
 
@@ -204,10 +207,16 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
    - 既有 `usage` 追加可选参数 `accountDir`（只发给声明了登录方式的引擎；旧插件收不到，避免把原有登录的用量当成每个账号的用量）；
      窗口追加可选 `windowMinutes`（1–527040，窗口长度，用于按急迫度排序）与 `models`（该窗口只约束这些模型，缺省约束全部模型）。
 4. **错误类型**：入口在 `session/new`、`session/load`、`session/resume`、`session/prompt` 的 JSON-RPC 错误里可带
-   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded', resetsAt?: 毫秒, model?: string }`。maker-core 把会话打开时的分类映射为
+   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error', resetsAt?: 毫秒, model?: string, proxy?: string }`。maker-core 把会话打开时的账号分类映射为
    `AcpAccountError`（消息用 Cindy 稳定码 `[SUBSCRIPTION_ACCOUNT_LIMITED]` / `[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]`，并立即结束这个入口进程，让账号池能换下一个账号），
-   运行中的分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`。既有 `-32000` 仍按需要重新登录处理；
+   运行中的账号分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`；
+   `network-error`（2026-12-04 追加，`proxy` 可选且只保留脱敏后的 `host:port` 或不含凭证的代理地址）用于上游或出站代理不可达：会话打开与恢复时映射为 `AcpNetworkError`（不触发账号冷却、不把 `session/resume` 误报为 `AcpResumeUnavailableError`，并过滤可能误触发账号冷却或含代理凭证的原始文本），运行中以 `acp-request-failed` 透传且保证消息带标准网络不可达特征以便自愈与错误横幅识别。旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误统一包成 `AcpResumeUnavailableError`，因此兼容旧宿主的插件应优先在 `session/new` 与 `session/prompt` 返回 `network-error`（或通过 `minCindyVersion` 隔离）。另外，新建会话显式指定了非 `default` 模型但 `session/new` 未返回任何可用模型选项且无当前默认模型时，maker-core 以 `AcpModelCatalogUnavailableError` 快速失败并保留已选模型（不静默放行到 `session/prompt`）；单模型插件若不在 `session/new` 返回 `model` 配置项，应继续不发布 `models` 列表而使用 `default`。既有 `-32000` 仍按需要重新登录处理；
    不认识的 `kind` 按普通错误处理；旧 Cindy 忽略 `data`。插件给的 `resetsAt` 是普通任务等重置后自动继续的唯一时间来源，不解析插件错误原文。
+   例外（2026-12-02，Slack 用户反馈）：agy 对没有产品许可的 Google 账号不报 JSON-RPC 错误，而是以 `end_turn` 回一句
+   「⚠ You do not have a valid license of this product. … (#3501)」（Google 的 `SUBSCRIPTION_REQUIRED`，2026-09 起上游反复出现）。
+   回合只含这句锚定警告（以 ⚠ 开头、`(#3501)` 结尾）时，maker-core 改按账号失败结束：reason `acp-auth-required`，消息
+   `The Google account has no valid license for this product.`；账号池照常冷却并改派，电脑和手机按这条消息说明管理员分配许可或个人账号更新后重新登录，
+   仍保留「重新登录」入口。引用这句警告的普通回答不受影响；旧客户端按 `acp-auth-required` 显示通用的重新登录文案。
 5. **拿出的单独供应商**：`providerId` 为 `acp-plugin:<插件实例>:<引擎 id>~<8 位小写字母数字>`。引擎 id 不含 `~`，maker-core
    `acpHarnessKeyFromProviderId` 与新版注册表据此拆出引擎；旧端按引擎键查不到而判为不可用，不会落到其他引擎或账号。
    `maker:list-plugin-engines` 把它列为一项：`key` 为 `<引擎键>~<后缀>`，追加可选 `accountProviderOf`（所属引擎键），沿用引擎的模型与模式，
@@ -480,3 +489,76 @@ ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.ci
 每日小组件快照沿用版本 1 和原有三个金额槽、实际支出 `paid`。新增可选 `acpEstimate`
 （当前币种的已知 ACP 估值之和，含零）和 `acpMissingPrice`（有用量未计入估值）。
 旧读取方可以忽略两项，新读取方收到只有 ACP token 的旧快照时显示暂无估值。自建中转透明传递快照。
+
+## ACP 逐请求生成速度上报（2026-11-30）
+
+插件引擎无需新增扩展即可通过 `agent_message_chunk`、`agent_thought_chunk`、`tool_call` / `tool_call_update` 与回合末 `PromptResponse.usage` 获得实时生成速度与轮次结束后的消息级速度曲线（口径见 [live-generation-speed.md](live-generation-speed.md)）。
+
+能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`（亦兼容 `reasoningTokens` 别名）、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。当中间步骤未提供逐请求 `thoughtTokens` 或存在未配对工具步时，若回合末 `PromptResponse.usage` 上报了整轮 `thoughtTokens`（或 `reasoningTokens`），宿主将其写入可选的 `GenerationTrace.reportedThinkingTokens` 与 `reportedOutputTokens` 以展示整轮推理占比，且不在 `marks` 上伪造逐次推理笔画。
+
+- **旧 Host 兼容**：旧版 Host 的 `usage_update` 处理只读取 `used`/`size`/`cost`，忽略 `_meta`，缺 `used`/`size` 时直接返回且不改变后台活跃态，无任何副作用。
+- **旧插件 / 无扩展引擎兼容**：不上报 `_meta.cindy.requestUsage` 时，新 Host 按标准 ACP 流式增量与 `PromptResponse.usage` 测速，含未流式工具步骤的混合回合对 `durationMs` fail-closed，不虚高速度。自建中转透明透传既有 `status.data.tokenSpeed` 与 `turnUsageDetails`。
+
+## 子代理对话
+
+Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发
+`subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
+`session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
+同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
+
+## 远端插件引擎目录失效推送（`maker:plugin-engines:changed`，2026-11-30）
+
+此前插件执行引擎的新增、模型上报、账号登录完成、改名／停用／隐藏、模型开关或「允许被远程调用」变更仅向本机窗口广播完整列表 `maker:plugin-engines-changed`（含图标与仅本机设置页字段），不向同账号远端控制端推送失效信号，导致另一台电脑、手机、Web 控制端与 Orca Lead 需等待重新打开选择器或重连才感知变化。
+
+- **新增推送通道**：`@cindy/device-link` 导出 `PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed'`（本机源变更）与 `CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed'`（任务电脑转发的不可再转发路由失效），均加入 `PUSH_FORWARD_ALLOWLIST`、`ACCOUNT_CHANNELS`（归入 `sessions` topic）与 `BACKGROUND_CATALOG_CHANNELS`（仅用于后台链路投递与独立有界队列 `pendingPluginCatalog`，不驱逐内置共享供应商缓存，也不介入内置 Orca 审批证明队列 `pendingCatalog`）。任务电脑收到同账号来源电脑的 `maker:plugin-engines:changed` 后，在 `tapRemoteModelCatalogChange` 中沿 `maker:controlled-plugin-engines:changed` 向同账号路由控制端转发 `{ sourceDeviceId }`（仅携带同账号来源设备 ID，排除来源设备回声、禁止二次转发以防多桌面成环、也不放大为 `maker:model-catalog:changed` 以免误清内置供应商与能力快照；在背压队列键数达上限时退化为空 `{}`）。
+- **载荷与去重**：`maker:plugin-engines:changed` 固定空对象 `{}`，`maker:controlled-plugin-engines:changed` 仅含可选 `{ sourceDeviceId }`（绝不含图标、本地路径、分享对端 ID 或仅本机设置页字段）；本机完整广播 `maker:plugin-engines-changed` 继续留在本地、永不进入 `PUSH_FORWARD_ALLOWLIST`。`pluginEnginesIpc` 仅在 `remotePluginEngineViews(engines, true)` 相对上次发生变化时回调 `notifyRemoteChanged`（`reportedModelDetails` 等本地实时详情变化不触发），桌面（`register.ts`）与 Node Host（`apps/host/src/plugins/plugin-engines.ts` + `device-link.ts`）统一接线。
+- **控制端消费**：收到 `maker:plugin-engines:changed` 或 `maker:controlled-plugin-engines:changed` 后，桌面端全局立即标记对应直连／路由插件目录失效（带 `sourceDeviceId` 时仅失效该路由来源，含选择器关闭态；本机作为来源经远端任务电脑路由时同步按去除 `reportedModelDetails` 后的远端投影变化触发重读）并保留 60 秒刷新冷却；仅在窗口可见（同时尊重 `document.visibilityState` 与主进程 `onWindowHiddenChange`）且存在活跃消费方时按 250ms 首截止时间有界合并后单飞重读 `maker:list-plugin-engines`。手机端按来源与被控电脑精确分目标记录失效代次（带 `sourceDeviceId` 时仅失效该路由来源，保留旧主机空目录按需重试，250ms 合并窗口内累积全部受影响任务电脑）、保留 60 秒刷新冷却，并由所有插件引擎 hook 统一检查 `AppState === 'active'` 与页面焦点。
+- **兼容与中转**：
+  - 新被控端 → 旧控制端：旧控制端不认识 `maker:plugin-engines:changed` 时直接忽略，零回归，沿用既有的按需读取。
+  - 旧被控端 → 新控制端：收不到该推送，继续沿用既有的打开选择器重读与冷却刷新逻辑。
+  - 官方与自建中转：沿用既有 `push` 帧与 `sessions` topic，payload 为 `{}`，不改变 envelope、握手或中转路由协议，无需升级或修改 `packages/device-link-relay`。
+
+实现见 `packages/device-link/src/{topics,allowlist}.ts`、`apps/desktop/src/main/maker-ipc/{pluginEnginesIpc,register}.ts`、`apps/desktop/src/main/device-link/{dispatch,broadcastTapCore,orcaCatalogAuthority}.ts`、`apps/desktop/src/renderer/{hooks/usePluginEngines,hooks/useControlledModelLocations,features/device-link/useDeviceLinkRemoteProjects}.ts`、`apps/host/src/{plugins/plugin-engines,device-link}.ts` 与 `apps/mobile/src/{device-link/DeviceLinkContext,session/pluginEngines}.ts`。
+
+## 添加供应商的官方模型插件名单（2026-12-03）
+
+沿用 plugin-server 的 `GET /api/plugins/catalog`，可选请求参数
+`filter=official-model-engines` 要求 `scope=public` 且省略 `sort`。服务端先沿用可见性、
+审核、上架、存储可用性和客户端版本选择，再从实际交付的 v3 Manifest 的 `harnesses`
+匹配 `protocol=acp`，并要求发布者归属为服务端 `official`。筛选在分页累积之前执行。
+v2 同名扩展字段不具有 Host 引擎语义。该名单仅用于发现，进入详情后仍检查安装资格与能力。
+
+筛选页明确回显 `filterApplied: 'official-model-engines'`，`counts=null`，客户端通过
+`nextCursor` 翻页。两仓本地 parser 接受可选确认字段，并拒绝不认识的确认值或混入非官方／
+非公开条目的确认页。客户端 API 适配层还校验确认字段与原请求筛选一致，普通目录
+请求收到意外筛选确认时返回协议错误。无筛选请求沿用原目录契约。
+
+- 新客户端连接旧服务端时，旧端可忽略未知参数。缺失确认字段时，客户端沿现有详情读取与
+  release digest 能力缓存识别引擎。只有确认字段精确匹配时跳过逐项详情读取。
+  网络、鉴权与服务器错误按失败处理，不能据此断定旧端不支持筛选。
+- 筛选游标绑定筛选、关键词及客户端版本。跨筛选、关键词或版本复用返回
+  `400 INVALID_PARAMS`。客户端续页收到该错误时映射 `PLUGIN_LIST_CHANGED`，丢弃当前
+  批次并从首页重取一次，首页失败时保留错误，避免无限重试。
+- 旧客户端连接新服务端时继续请求普通目录。建议先发布服务端，再发布客户端。
+  任一端回滚时，缺失确认字段可回退至详情识别，失效续页游标按上述方式恢复。
+- 客户端名单为按 owner 代次与语言隔离的五分钟内存缓存。安装状态、批准与权限继续从
+  详情入口读取。云端向导关闭该发现能力时跳过本机插件桥接。
+  重连与未结束的请求重叠时合并为一次待恢复读取，旧请求失败后再执行。窗口通过文档
+  与原生隐藏状态共同判定可见，隐藏期间保留失效状态，恢复显示后按需读取。
+
+客户端实现为 `packages/plugin-protocol/src/catalog.ts`、
+`apps/desktop/src/main/plugin-market/{api,service}.ts` 与
+`apps/desktop/src/renderer/components/settings/useOfficialModelPlugins.ts`。
+服务端配套 PR 为 [cindy-server #1865](https://github.com/xindong/cindy-server/pull/1865)，
+契约记录在服务端 `docs/plugin-server.md`。
+回归入口为两仓 `packages/plugin-protocol/src/__tests__/delivery.test.ts`、客户端
+`plugin-market/__tests__/{api,service}.test.ts`、`useOfficialModelPlugins.test.tsx`、
+云端设置 `cloud-provider-setup.test.tsx` 与服务端 `pluginCatalog.integration.test.ts`。
+本能力使用现有 HTTP 目录接口，自建中转沿既有链路工作，无新增 Device Link payload 或中转适配。
+
+## 分享插件引擎的账号失效交接（2026-12-02）
+
+受邀方在直连分享的插件引擎（`agentKind = 'acp'`、`agentDeviceId = share:<id>`）上续接旧原生会话或向活跃会话派发／运行回合时，若分享方已移除、暂停、移至私密子供应商、模型不再提供、登出或耗尽该会话原绑定的账号槽位，但同一公开分享供应商下仍有健康替代账号，分享方执行端在 `startRun` 确认启动未生效（`AgentStartupStoppedError` / `AgentNotAuthenticatedError`）或活跃会话经 `deliverAccountFailure` 收到账号终态／发送前拒绝后只读干跑 `canSwitchHostedPluginEngineAccount`（绝不暴露账号身份、目录或私密子供应商，且不进入内置供应商组中转），沿既有 `state` 帧下发一次性 `providerGroupSwitch` 凭证；受邀方控制端凭该凭证经 `relocateForFreshStart(..., { sharedRelocation: true })` 或 `guestFailover` 持久化上下文交接摘要、清空旧 `sdkSessionId`，并在同一次发送／重试内携带 `groupSwitchToken` 无 `resumeSessionId` 重开全新会话，由执行端按公开分享供应商重选健康账号（同轮次受既有 10 分钟轮次上限约束，回合正常完成后重置）。
+
+- **旧端兼容**：不新增 channel、wire 字段、能力位或中转帧。新控制端仅在直连分享（`share:<id>`）的插件引擎 `open` 载荷携带既有可选 `acceptsGroupSwitch: true`（绝不携带 `groupAssigned`，自有电脑远程插件引擎继续省略两者），旧执行端忽略该字段并按原路径执行；旧控制端不发 `acceptsGroupSwitch: true`，新执行端不下发切换凭证，保持原错误与历史不变。官方与自建中转按既有 `maker:remote-agent:v1` 透传，无需同步修改。
+- **实现与回归**：`apps/desktop/src/main/plugin-engine-accounts/{runtime,agent}.ts`、`apps/desktop/src/main/remote-agent/host/{runHost,service}.ts`、`apps/desktop/src/main/remote-agent/controller/{service,startRemote}.ts`、`apps/desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts`；回归见 `plugin-engine-accounts/__tests__/runtime.test.ts`、`remote-agent/__tests__/roundtrip.test.ts` 与 `maker-ipc/__tests__/sessionAgentSwitchHandler.test.ts`。

@@ -64,12 +64,12 @@ function props(groupDevice: boolean): ProjectsSectionProps {
       creators: 'all', creatorOptions: [], toggleCreator: vi.fn(), setCreatorsAll: vi.fn(), setCreatorsNone: vi.fn(),
       hideAutomations: false, setHideAutomations: vi.fn(),
       hideTaskCreated: false, setHideTaskCreated: vi.fn(),
-      groupBy: 'project', groupDialogue: true, groupAutomation: false, groupDevice, sortBy: 'recency',
+      groupBy: 'project', groupDialogue: true, groupAutomation: false, groupPlugin: true, groupDevice, sortBy: 'recency',
       pinnedSortBy: 'manual', setPinnedSortBy: vi.fn(),
       projectOrder: 'activity', manualProjectOrder: [], projects: 'all', status: 'active', isFilterActive: false,
       projectsAsSet: null, isSessionContentFiltered: false, vendor: 'all', lastActivity: 'all', manualPinnedOrder: [],
       setStatus: vi.fn(), toggleProject: vi.fn(), ensureProjectIncluded: vi.fn(), setProjectsAll: vi.fn(), gc: vi.fn(),
-      setVendor: vi.fn(), toggleVendor: vi.fn(), setLastActivity: vi.fn(), setGroupBy: vi.fn(), setGroupDialogue: vi.fn(), setGroupAutomation: vi.fn(), setGroupDevice: vi.fn(),
+      setVendor: vi.fn(), toggleVendor: vi.fn(), setLastActivity: vi.fn(), setGroupBy: vi.fn(), setGroupDialogue: vi.fn(), setGroupAutomation: vi.fn(), setGroupPlugin: vi.fn(), setGroupDevice: vi.fn(),
       setSortBy: vi.fn(), setProjectOrder: vi.fn(), resetContentFilters: vi.fn(), setManualProjectOrder: vi.fn(),
       setManualPinnedOrder: vi.fn(), promotePin: vi.fn(), removePin: vi.fn(),
     },
@@ -356,10 +356,10 @@ describe('Sidebar group context menus', () => {
     p.allKnownProjects = p.projects;
     p.allProjectKeysForOrder = p.projects.map((project) => project.projectKey);
     const onSidebarContextMenu = vi.fn();
-    render(<div onContextMenu={onSidebarContextMenu}>
+    render(<ConfirmDialogProvider><div onContextMenu={onSidebarContextMenu}>
       <ProjectsSection {...p} />
       <span>Sidebar blank area</span>
-    </div>);
+    </div></ConfirmDialogProvider>);
     const header = screen.getByText('settings.cindyMake.title').closest<HTMLElement>('[role="button"]')!;
     const event = createEvent.contextMenu(header);
     fireEvent(header, event);

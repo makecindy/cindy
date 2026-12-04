@@ -49,9 +49,16 @@ function fixture(conversationChanges?: (from: number, to: number) => Promise<boo
 }
 afterEach(() => vi.useRealTimers());
 describe('content-free change checks', () => {
-  it.each(['empty', 'revoked', 'timeout'] as const)(
-    'bounds existing-tool checks and revalidates their caller: %s',
-    async mode => {
+  it.each([
+    ['gmail', 'empty'],
+    ['gmail', 'revoked'],
+    ['gmail', 'timeout'],
+    ['gmail_run', 'empty'],
+    ['gmail_run', 'revoked'],
+    ['gmail_run', 'timeout'],
+  ] as const)(
+    'bounds existing-tool checks and revalidates their caller: %s (%s)',
+    async (mailTool, mode) => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2026-11-09T01:00:00Z'));
       const f = fixture();
@@ -59,7 +66,7 @@ describe('content-free change checks', () => {
         enabled: true,
         namespace: null,
         approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
-        manifest: { id: 'google-gmail', name: 'Gmail', tools: [{ name: 'gmail_accounts' }, { name: 'gmail_run' }] },
+        manifest: { id: 'google-gmail', name: 'Gmail', tools: [{ name: 'gmail_accounts' }, { name: mailTool }] },
       } as InstalledGhost;
       f.ghosts.push(source);
       let release: (() => void) | undefined;
@@ -68,7 +75,9 @@ describe('content-free change checks', () => {
         if (mode === 'revoked') f.ghosts[0].checksCapabilityApproved = undefined;
         return { ok: true, result: tool === 'gmail_accounts'
           ? { accounts: [{ id: 'fixture', status: 'connected' }] }
-          : { messages: [], nextPageToken: '' } };
+          : mailTool === 'gmail'
+            ? { messages: [], next_page_token: '' }
+            : { messages: [], nextPageToken: '' } };
       });
       const slot = new GhostChangeChecksSlot({ owner: () => 'owner-a', list: () => f.ghosts,
         wake: async () => {}, send: () => false, readTool: read });
@@ -80,6 +89,7 @@ describe('content-free change checks', () => {
       release?.();
       await vi.runAllTimersAsync();
       expect(read).toHaveBeenCalledTimes(mode === 'empty' ? 3 : 1);
+      if (mode === 'empty') expect(read.mock.calls[1]?.[1]).toBe(mailTool);
       slot.dispose();
     },
   );

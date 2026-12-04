@@ -5,14 +5,18 @@ export default {
   real: 'QuotaTray, its settings/detail/usage pages, shared presentation contract and buildMenubarView',
   notCovered: 'OS tray hover, native window positioning, persisted user settings and Swift rendering',
   cases: {
+    'usage-money': { about: 'Full currency amounts in the usage range, day and task rows', viewport: { width: 320, height: 700 } },
     default: { about: 'Eight unread tasks, default clipping, settings, provider details and usage navigation' },
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
+    'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
+    if (ui.case === 'usage-money') return checkUsageMoney(page, ui);
     if (ui.case === 'crowded') return checkCrowdedRow(page, ui);
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
+    if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -21,6 +25,7 @@ export default {
       throw new Error('Default overview needs scrolling');
     }
     if (!await page.locator('.open-app svg').isVisible()) throw new Error('Missing footer brand mark');
+    const cny = value => new Intl.NumberFormat(ui.locale, { style: 'currency', currency: 'CNY' }).format(value);
     const recorded = await ui.t('menubar.usage.recordedSpend', { amount: '¥2.00' });
     const estimated = await ui.t('menubar.usage.subscriptionEstimate', { amount: '¥1.00' });
     const month = await page.locator('.usage.tile').innerText();
@@ -51,19 +56,19 @@ export default {
     await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
     await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
-    if (await page.locator('.usage-total').innerText() !== '¥1.00' ||
-        !(await page.locator('.usage-page').innerText()).includes(recorded)) {
+    if (await page.locator('.usage-total').innerText() !== cny(1) ||
+        !(await page.locator('.usage-page').innerText()).includes(await ui.t('menubar.usage.recordedSpend', { amount: cny(2) }))) {
       throw new Error('Expanded usage must show the subscription estimate and recorded spend separately');
     }
-    const byHarness = await ui.t('menubar.ui.harnessAmountTotal', { amount: '¥3.00' });
+    const byHarness = await ui.t('menubar.ui.harnessAmountTotal', { amount: cny(3) });
     const chartHeading = page.getByRole('heading', { name: byHarness, exact: true });
     if (!await chartHeading.isVisible()) throw new Error('Missing chart and engine total: ' + byHarness);
     const harnessAmounts = await page.locator('.usage-page .tile .setting b').allTextContents();
-    if (harnessAmounts.join(',') !== '¥2,¥1,¥0') throw new Error('Unexpected engine breakdown: ' + harnessAmounts);
+    if (harnessAmounts.join(',') !== [2, 1, 0].map(cny).join(',')) throw new Error('Unexpected engine breakdown: ' + harnessAmounts);
     await ui.capture('usage');
     await page.locator('.usage-page .chart').hover({ position: { x: 1, y: 10 } });
     if (await page.locator('.usage-total').innerText() !== '—' ||
-        !(await page.locator('.usage-page').innerText()).includes(await ui.t('menubar.usage.recordedSpend', { amount: '¥0.00' }))) {
+        !(await page.locator('.usage-page').innerText()).includes(await ui.t('menubar.usage.recordedSpend', { amount: cny(0) }))) {
       throw new Error('Day without priced subscription should separate missing estimate from zero spend');
     }
     await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
@@ -146,6 +151,28 @@ export default {
   },
 };
 
+// #14329: the default fixture navigates here but does not check values across the 10,000 cutoff.
+async function checkUsageMoney(page, ui) {
+  const amount = (value, currency = 'CNY') => new Intl.NumberFormat(ui.locale, { style: 'currency', currency }).format(value);
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
+  const usage = page.locator('.usage-page');
+  const total = usage.locator('.usage-total');
+  if (await total.innerText() !== amount(16220.17)) throw new Error('Range total lost currency precision: ' + await total.innerText());
+  for (const value of [9999.99, 10000, 6221.18, 100.01]) await usage.getByText(amount(value), { exact: true }).waitFor();
+  await usage.locator('small').filter({ hasText: amount(16220.17 / 7) }).first().waitFor();
+  await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
+  await ui.capture('usage-range');
+  const chart = await usage.locator('.chart').boundingBox();
+  await page.mouse.move(chart.x + chart.width - 1, chart.y + chart.height / 2);
+  await usage.locator('small').filter({ hasText: amount(16220.17) }).first().waitFor();
+  if (await total.innerText() !== amount(16220.17)) throw new Error('Selected day lost currency precision');
+  await ui.capture('usage-day');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
+  await usage.getByText(amount(26221.17, 'USD'), { exact: true }).waitFor();
+  await ui.capture('usage-task');
+}
+
 /**
  * Regression (Windows screenshot, 2026-11-22): with nine sources each column is about 34px, and
  * the 22px values wrapped ("100" over "%"), dropping that column's tube and labels, or ran into
@@ -218,4 +245,27 @@ function crowdedRowIssues(settled) {
     }
   }
   return settled ? issues.length === 0 : issues;
+}
+
+async function checkCapacityPlans(page, ui) {
+  await page.locator('.source').first().click();
+  await page.locator('.rings').waitFor();
+  const capacityFact = page.locator('.fact-card').first();
+  await capacityFact.waitFor();
+  await capacityFact.click();
+  await page.locator('.fact-detail').first().waitFor();
+  await ui.capture('detail-capacity');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  const plansTab = page.getByRole('button', { name: await ui.t('menubar.ui.listPlans'), exact: true });
+  await plansTab.click();
+  const rows = page.locator('.plan-row');
+  if (await rows.count() !== 4) throw new Error(`Expected 4 plan capacity rows, got ${await rows.count()}`);
+  await ui.capture('usage-plans');
+  await rows.first().click();
+  await page.locator('.rings').waitFor();
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.locator('.source').nth(1).click();
+  await page.locator('.detail-segments').waitFor();
+  await ui.capture('detail-antigravity');
 }

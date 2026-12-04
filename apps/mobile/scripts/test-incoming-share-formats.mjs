@@ -62,6 +62,7 @@ struct SharePayload { let type: ShareType; let value: String; let mimeType: Stri
 final class Adapter {
   var requireProviderCallback = false
   func parse(_ provider: NSItemProvider) async -> SharePayload? { await parseProvider(provider) }
+  func isAuxiliaryUnsupported(_ provider: NSItemProvider) -> Bool { isAuxiliaryUnsupportedProvider(provider) }
   func copyRegular(from url: URL, to dest: URL) throws -> Bool { try Self.copyRegularFile(from: url, to: dest) }
   func streamCopy(from src: URL, to dest: URL) throws { try Self.streamCopyFile(from: src, to: dest) }
   func copyAndProcessFile(url: URL, type: ShareType) -> SharePayload? {
@@ -317,9 +318,25 @@ final class Adapter {
     }
     // Unreadable loadItem(public.file-url) must fall back to loadFileRepresentation(public.file-url)
     // and classify the recovered file accurately (.image vs .file).
+    // 测试价值
+    // - 生产入口与可观察结果：parseProvider -> loadFileRepresentation(public.file-url)
+    //   -> fileShareType(恢复副本)；分享最终按 .image 走图片转换，或按 .file 原样保存。
+    // - Bug／规则依据：#10997 的评审意见「恢复的图片跳过转换」；#13935 吸收修复后，
+    //   fileShareType 仍必须按恢复副本自身分类，不能用不可读源 URL 的类型。
+    // - 现有覆盖缺口：#13935 的矩阵只有一个 PNG；HEIC/TIFF/BMP 与无扩展名原图都没覆盖，
+    //   而它们的类型只能由恢复副本的文件名／图片头得出。
+    // - 最小失败输入：恢复副本 photo.heic；若 fileShareType 只认 PNG（漏掉 HEIC/TIFF/BMP
+    //   与无扩展名原图），该行 fatalError；已用该变异做过先红后绿验证。
+    // - tier：integration（真实 NSItemProvider + swiftc 编译生产 Swift）；复用现有表驱动
+    //   矩阵，不新增文件。
+    // - 实测耗时：node scripts/test-incoming-share-formats.mjs 约 4.8s（含两次 swiftc 编译）。
     do {
       for (name, bytes, expectedKind) in [("wechat.pdf", Data("%PDF-wechat".utf8), ShareType.file),
-                                          ("wechat.png", png, ShareType.image)] {
+                                          ("wechat.png", png, ShareType.image),
+                                          ("photo.heic", png, ShareType.image),
+                                          ("scan.tiff", png, ShareType.image),
+                                          ("bitmap.bmp", png, ShareType.image),
+                                          ("extensionless-image", png, ShareType.image)] {
         let fallback = root.appendingPathComponent("fallback-" + name)
         try! bytes.write(to: fallback)
         let provider = UnreadableFileURLProvider()
@@ -389,6 +406,55 @@ final class Adapter {
       try! adapter.streamCopy(from: realTarget, to: streamedDest)
       precondition(try! Data(contentsOf: streamedDest) == largeBytes)
       print("PASS: bare path file-url, plain-text file URL, public.data file over text preview, and symlink/stream copy")
+    }
+    // Safari preprocessing envelope with missing URL must fall back to UTType.url
+    // instead of saving a .plist file attachment.
+    do {
+      let emptySafari = NSItemProvider()
+      emptySafari.registerItem(forTypeIdentifier: UTType.propertyList.identifier, loadHandler: { done, _, _ in
+        done?([NSExtensionJavaScriptPreprocessingResultsKey: ["title": "Fallback Page", "url": ""]] as NSDictionary, nil)
+      })
+      emptySafari.registerItem(forTypeIdentifier: UTType.url.identifier, loadHandler: { done, _, _ in
+        done?(NSURL(string: "https://example.com/fallback-url")!, nil)
+      })
+      guard let fallback = await adapter.parse(emptySafari) else { fatalError("Empty Safari envelope failed to fall back") }
+      precondition(fallback.type == .url && fallback.value == "https://example.com/fallback-url", "Safari envelope turned into plist attachment")
+
+      // Rich-text preview (RTF/HTML) paired with plain-text stays text; standalone HTML stays a file.
+      let richNote = NSItemProvider()
+      richNote.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { done in
+        done(Data("{\\\\rtf1 Note preview}".utf8), nil); return nil
+      }
+      richNote.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { done in
+        done(Data("<p>Note preview</p>".utf8), nil); return nil
+      }
+      richNote.registerItem(forTypeIdentifier: UTType.plainText.identifier, loadHandler: { done, _, _ in
+        done?("Plain note body" as NSString, nil)
+      })
+      guard let notePayload = await adapter.parse(richNote) else { fatalError("Rich note failed") }
+      precondition(notePayload.type == .text && notePayload.value == "Plain note body", "Rich text preview turned plain note into file")
+
+      let standaloneHtml = NSItemProvider()
+      standaloneHtml.suggestedName = "report.html"
+      standaloneHtml.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { done in
+        done(Data("<h1>Report</h1>".utf8), nil); return nil
+      }
+      guard let htmlPayload = await adapter.parse(standaloneHtml), htmlPayload.type == .file else {
+        fatalError("Standalone HTML should remain a file")
+      }
+
+      // Auxiliary private metadata provider with no exportable UTI is recognized as skippable.
+      let aux = NSItemProvider()
+      aux.registerItem(forTypeIdentifier: "com.example.private-link-metadata", loadHandler: { done, _, _ in
+        done?(nil, nil)
+      })
+      precondition(adapter.isAuxiliaryUnsupported(aux), "Private non-exportable metadata should be classified as auxiliary")
+      let realMedia = NSItemProvider()
+      realMedia.registerDataRepresentation(forTypeIdentifier: UTType.mpeg4Movie.identifier, visibility: .all) { done in
+        done(nil, nil); return nil
+      }
+      precondition(!adapter.isAuxiliaryUnsupported(realMedia), "Exportable media provider must not be classified as auxiliary")
+      print("PASS: Safari empty-URL fallback, rich-text preview filtering, and auxiliary provider classification")
     }
     print("PASS: concrete Markdown/source files and plain text previews")
   }

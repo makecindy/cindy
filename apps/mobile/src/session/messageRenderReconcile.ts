@@ -1,3 +1,4 @@
+import { botStartedTasksEqual } from '@/session/companionStartedTasks';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type {
   MobileMessageRenderItem,
@@ -139,6 +140,7 @@ function reconcileRenderItem(
         && prior.durationMs === next.durationMs
         && prior.isStreaming === next.isStreaming
         && prior.startedAtMs === next.startedAtMs
+        && prior.openTail === next.openTail
         && sameDeferred(prior.deferred, next.deferred)
       ) {
         return prior;
@@ -167,6 +169,10 @@ function reconcileRenderItem(
         && prior.forkedAtMessageId === next.forkedAtMessageId
         ? prior
         : next;
+    }
+    case 'bot_started_tasks': {
+      const prior = previous as Extract<ReconciledRenderItem, { type: 'bot_started_tasks' }>;
+      return botStartedTasksEqual(prior.tasks, next.tasks) ? prior : next;
     }
     default:
       // 防御未来新增 render item 类型:即使类型联合扩展后遗漏分支,也不能把
@@ -223,6 +229,7 @@ function normalizedMessageEqual(
     && previous.toolSettled === next.toolSettled
     && previous.isTurnFinalAssistant === next.isTurnFinalAssistant
     && previous.isSyntheticTrigger === next.isSyntheticTrigger
+    && botStartedTasksEqual(previous.botStartedTasks, next.botStartedTasks)
     && remoteMessageEqual(previous.source, next.source);
 }
 

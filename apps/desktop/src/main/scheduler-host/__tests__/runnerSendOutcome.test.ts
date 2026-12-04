@@ -92,6 +92,9 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
     id: 'scheduler-session',
     agentKind: 'codex',
     send,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     onEvent(listener: (event: AgentEvent) => void) {
       listeners.push(listener);
       return off;
@@ -179,6 +182,7 @@ function createRunnerHarness(
   };
   const maker = {
     createSession: vi.fn(async () => session),
+    getSession: vi.fn((id: string) => session.id === id ? session : undefined),
     getSessionMeta: vi.fn(async () => null),
     isSessionAlive: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),
@@ -854,6 +858,33 @@ describe('MakerScheduleRunner send outcome policy', () => {
       await flushScheduledBillingWrites();
       vi.restoreAllMocks();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #14021 / unit: capture the failed run through fire(), including its terminal-event origin.
+  it.each([
+    ['pi', 'peer', '404 status code (no body)', true],
+    ['pi', null, '404 status code (no body)', false],
+    ['pi', 'peer', '429 status code (no body)', false],
+    ['codex', 'peer', '404 status code (no body)', false],
+  ] as const)('records remote Pi context selectively (%s, %s, %s)', async (agentKind, agentDeviceId, message, addHint) => {
+    const h = createSessionHarness(async (_input, opts) => {
+      await opts?.onAccepted?.();
+      h.emit({ type: 'error', data: { message, isTerminal: true } });
+      return { accepted: true };
+    });
+    Object.assign(h.session, { agentKind, agentDeviceId });
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      resolveModelSelection: async selection => selection,
+    });
+    const schedule = baseSchedule({ agentKind, modelAgentDeviceId: agentDeviceId ?? '' });
+    await expect(runner.fire(schedule, createFireContext())).rejects.toThrow(message);
+    const run = latestNotifiedRun(notifier);
+    expect(run.status).toBe('failed');
+    if (addHint) {
+      expect(run.errorMsg).toMatch(/^404 status code \(no body\)\nThe Pi session on the selected remote computer/);
+    } else {
+      expect(run.errorMsg).toBe(message);
     }
   });
 

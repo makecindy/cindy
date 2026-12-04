@@ -42,7 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
-import { readCodexThreadMcpServerTools, readCodexThreadMcpServersTools } from './mcp-server-tools.js';
+import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh } from './app-server/account-rate-limits.js';
 
 import {
@@ -60,6 +60,8 @@ import {
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchRejectedError,
   type AgentSessionHandle,
+  type AppliedRemoteRuntimeSelection,
+  type RemoteRuntimeAxes,
   type AgentDeps,
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
@@ -92,7 +94,7 @@ import type {
   InteractionResolver,
   UsageSnapshot,
 } from '../../types/events.js';
-import { isTurnWatchdogLivenessEvent } from '../../types/events.js';
+import { isTerminalAgentErrorEvent, isTurnWatchdogLivenessEvent } from '../../types/events.js';
 import type { AuthState, Effort, PermissionMode, UserMessage } from '../../types/common.js';
 import type {
   AgentBuiltinCommand,
@@ -141,12 +143,13 @@ import {
   formatPermissionDenial,
   isPermissionConfirmationTimeoutReason,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   withAutoReviewContext,
   toolAutoReviewAction,
   type AutoReviewDecision,
 } from '../shared/auto-review-decision.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
-import { UsageTracker } from '../shared/usage-tracker.js';
+import { UsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { formatManagedImageReferences } from '../shared/managed-image-reference.js';
@@ -336,6 +339,7 @@ import {
   type ThreadTurnsListResponse,
   type ThreadResumeParams,
   type ThreadResumeResponse,
+  type ThreadSettings,
   type ThreadSettingsUpdateParams,
   type ThreadSettingsUpdateResponse,
   type ThreadStartParams,
@@ -416,7 +420,7 @@ function statusTextForItem(item: { type?: string; command?: string; tool?: strin
  * 把 minimal 收敛到 low。max / ultra 直接透传，不再静默降级为 xhigh(issue #352)。
  * 某模型是否真支持某档位由目录 efforts 与 UI/reconcile 门控保证。
  */
-function clampEffortForCodex(model: string, e: Effort): CodexEffort | undefined {
+function clampEffortForCodex(model: string, e: Effort | null): CodexEffort | undefined {
   // Desktop's persisted no-effort sentinel is an empty string, not a Codex enum.
   // Keep it in session state, but let app-server use its default on the wire.
   if (!e) return undefined;
@@ -441,9 +445,9 @@ function isStoredCodexEffort(value: unknown): value is Effort {
 }
 
 function reconcileMutableEffortFromThreadSettings(
-  current: Effort,
+  current: Effort | null,
   reported: unknown,
-): Effort {
+): Effort | null {
   // null / '' / 'none' / anything outside the stored levels: keep the task's level.
   if (!isStoredCodexEffort(reported)) return current;
   // A persisted no-effort choice stays empty; a server default must not fill it.
@@ -918,6 +922,16 @@ function fastModeFromServiceTier(serviceTier: ServiceTier | null | undefined): b
   return serviceTier === 'ultrafast' ? 'ultrafast' : normalizeServiceTier(serviceTier) === 'fast';
 }
 
+function readNativeRuntimeSelection(
+  model: unknown, effort: unknown, serviceTier: unknown,
+): AppliedRemoteRuntimeSelection | undefined {
+  if (typeof model !== 'string' || !model) return;
+  if (effort !== null && effort !== 'none' && !isStoredCodexEffort(effort)) return;
+  if (serviceTier !== null && serviceTier !== 'default' && serviceTier !== 'fast'
+    && serviceTier !== 'priority' && serviceTier !== 'flex' && serviceTier !== 'ultrafast') return;
+  return { model, effort: effort === 'none' ? null : effort, fastMode: fastModeFromServiceTier(serviceTier) };
+}
+
 function skillDescription(skill: SkillMetadata): string | undefined {
   return (
     skill.interface?.shortDescription?.trim() ||
@@ -990,7 +1004,11 @@ function isExactUnloadedThreadReadError(error: unknown, threadId: string): boole
 /** A native refusal proves no writer was loaded, and the selected route is active. */
 function isSavedModelProviderMismatch(error: unknown, selectedProvider: string | undefined): boolean {
   if (!selectedProvider || typeof error !== 'object' || error === null) return false;
-  const { code, data } = error as { code?: unknown; data?: Record<string, unknown> };
+  const { code, data, message } = error as { code?: unknown; data?: Record<string, unknown>; message?: unknown };
+  if (data === undefined && typeof message === 'string') {
+    const match = /^codex app-server thread\/resume error -32600: failed to load configuration: Cannot change this thread's model provider from `([\w.-]+)` to `([\w.-]+)` on resume\.$/.exec(message);
+    return code === -32600 && match?.[2] === selectedProvider && match[1] !== selectedProvider;
+  }
   return code === -32600 && data?.type === 'modelProviderMismatch'
     && data.currentModelProvider === selectedProvider
     && typeof data.modelProvider === 'string' && data.modelProvider.length > 0
@@ -1766,6 +1784,200 @@ function composeTurnDiffBlocks(
 
 const isLikelyValidThreadId = (id: string | undefined): id is string =>
   typeof id === 'string' && id.length > 0 && !id.startsWith('<') && /^[0-9a-fA-F-]+$/.test(id);
+
+export interface CodexUsageSegmentCounts extends Pick<UsageSegment, 'requestBoundaryUnknown'> {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreateTokens: number;
+  reasoningTokens: number;
+}
+
+function nonNegUsageCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function cloneCodexUsageBreakdown(breakdown: TokenUsageBreakdown): TokenUsageBreakdown {
+  return {
+    totalTokens: nonNegUsageCount(breakdown.totalTokens),
+    inputTokens: nonNegUsageCount(breakdown.inputTokens),
+    cachedInputTokens: nonNegUsageCount(breakdown.cachedInputTokens),
+    ...(breakdown.cacheWriteInputTokens !== undefined
+      ? { cacheWriteInputTokens: nonNegUsageCount(breakdown.cacheWriteInputTokens) }
+      : {}),
+    outputTokens: nonNegUsageCount(breakdown.outputTokens),
+    reasoningOutputTokens: nonNegUsageCount(breakdown.reasoningOutputTokens),
+  };
+}
+
+/**
+ * Reconcile a Codex `thread/tokenUsage/updated` frame (`total` + `last`) against
+ * the thread's monotonic cumulative cursor.
+ *
+ * - On the first frame (`previous === undefined`), `total` may include inherited
+ *   history from `thread/resume` or `thread/fork`, so only `last` is billed and
+ *   `total` anchors the cursor.
+ * - On subsequent frames, compute component-wise deltas from `previous` to `total`:
+ *   - Normal single-step (`delta === last`): emit `[last]` to preserve exact
+ *     per-request boundaries for long-context pricing.
+ *   - Dropped/out-of-order intermediate frame (`delta > last`): emit `[gap, last]`
+ *     with an unknown request boundary on the gap; only `last` updates the context gauge.
+ *   - Duplicate/stale frame (`delta === 0` and `totalTokens <= previous.totalTokens`):
+ *     ignore without double-counting.
+ */
+export function reconcileCodexUsageBreakdown(
+  previous: TokenUsageBreakdown | undefined,
+  cumulativeTotal: TokenUsageBreakdown,
+  last: TokenUsageBreakdown | undefined,
+): { segments: CodexUsageSegmentCounts[]; nextCursor: TokenUsageBreakdown | null } {
+  const lastInputTotal = nonNegUsageCount(last?.inputTokens);
+  const lastCached = nonNegUsageCount(last?.cachedInputTokens);
+  const lastCacheWrite = nonNegUsageCount(last?.cacheWriteInputTokens);
+  const lastUncached = Math.max(0, lastInputTotal - lastCached - lastCacheWrite);
+  const lastOutput = nonNegUsageCount(last?.outputTokens);
+  const lastReasoning = nonNegUsageCount(last?.reasoningOutputTokens);
+  const hasBillableLast =
+    lastInputTotal > 0 ||
+    lastCached > 0 ||
+    lastCacheWrite > 0 ||
+    lastOutput > 0 ||
+    lastReasoning > 0;
+  const lastSegment: CodexUsageSegmentCounts = {
+    inputTokens: lastUncached,
+    outputTokens: lastOutput,
+    cacheReadTokens: lastCached,
+    cacheCreateTokens: lastCacheWrite,
+    reasoningTokens: lastReasoning,
+  };
+
+  const totalTokens = nonNegUsageCount(cumulativeTotal.totalTokens);
+  const totalInputTotal = nonNegUsageCount(cumulativeTotal.inputTokens);
+  const totalCached = nonNegUsageCount(cumulativeTotal.cachedInputTokens);
+  const totalCacheWrite = nonNegUsageCount(cumulativeTotal.cacheWriteInputTokens);
+  const totalOutput = nonNegUsageCount(cumulativeTotal.outputTokens);
+  const totalReasoning = nonNegUsageCount(cumulativeTotal.reasoningOutputTokens);
+  const hasAnyTotal =
+    totalTokens > 0 ||
+    totalInputTotal > 0 ||
+    totalCached > 0 ||
+    totalCacheWrite > 0 ||
+    totalOutput > 0 ||
+    totalReasoning > 0;
+
+  if (!previous) {
+    if (!hasBillableLast || !hasAnyTotal) return { segments: [], nextCursor: null };
+    return {
+      segments: [lastSegment],
+      nextCursor: cloneCodexUsageBreakdown(cumulativeTotal),
+    };
+  }
+
+  const prevTokens = nonNegUsageCount(previous.totalTokens);
+  const prevInputTotal = nonNegUsageCount(previous.inputTokens);
+  const prevCached = nonNegUsageCount(previous.cachedInputTokens);
+  const prevCacheWrite = nonNegUsageCount(previous.cacheWriteInputTokens);
+  const prevOutput = nonNegUsageCount(previous.outputTokens);
+  const prevReasoning = nonNegUsageCount(previous.reasoningOutputTokens);
+
+  const deltaInputTotal = Math.max(0, totalInputTotal - prevInputTotal);
+  const deltaCached = Math.max(0, totalCached - prevCached);
+  const deltaCacheWrite = Math.max(0, totalCacheWrite - prevCacheWrite);
+  const deltaUncached = Math.max(0, deltaInputTotal - deltaCached - deltaCacheWrite);
+  const deltaOutput = Math.max(0, totalOutput - prevOutput);
+  const deltaReasoning = Math.max(0, totalReasoning - prevReasoning);
+  const deltaBillableSum = deltaUncached + deltaOutput + deltaCached + deltaCacheWrite;
+  const hasComponentAdvance =
+    deltaInputTotal > 0 ||
+    deltaCached > 0 ||
+    deltaCacheWrite > 0 ||
+    deltaOutput > 0 ||
+    deltaReasoning > 0;
+  const hasTotalAdvance = totalTokens > prevTokens;
+
+  if (!hasComponentAdvance && !hasTotalAdvance) {
+    return { segments: [], nextCursor: null };
+  }
+
+  const nextCursor: TokenUsageBreakdown = {
+    totalTokens: Math.max(prevTokens, totalTokens),
+    inputTokens: Math.max(prevInputTotal, totalInputTotal),
+    cachedInputTokens: Math.max(prevCached, totalCached),
+    ...(previous.cacheWriteInputTokens !== undefined || cumulativeTotal.cacheWriteInputTokens !== undefined
+      ? { cacheWriteInputTokens: Math.max(prevCacheWrite, totalCacheWrite) }
+      : {}),
+    outputTokens: Math.max(prevOutput, totalOutput),
+    reasoningOutputTokens: Math.max(prevReasoning, totalReasoning),
+  };
+
+  if (deltaBillableSum > 0) {
+    if (hasBillableLast) {
+      if (
+        deltaUncached === lastUncached &&
+        deltaOutput === lastOutput &&
+        deltaCached === lastCached &&
+        deltaCacheWrite === lastCacheWrite
+      ) {
+        return { segments: [lastSegment], nextCursor };
+      }
+      if (
+        deltaUncached >= lastUncached &&
+        deltaOutput >= lastOutput &&
+        deltaCached >= lastCached &&
+        deltaCacheWrite >= lastCacheWrite
+      ) {
+        const gapSegment: CodexUsageSegmentCounts = {
+          requestBoundaryUnknown: true,
+          inputTokens: deltaUncached - lastUncached,
+          outputTokens: deltaOutput - lastOutput,
+          cacheReadTokens: deltaCached - lastCached,
+          cacheCreateTokens: deltaCacheWrite - lastCacheWrite,
+          reasoningTokens: Math.max(0, deltaReasoning - lastReasoning),
+        };
+        const hasGap =
+          gapSegment.inputTokens > 0 ||
+          gapSegment.outputTokens > 0 ||
+          gapSegment.cacheReadTokens > 0 ||
+          gapSegment.cacheCreateTokens > 0 ||
+          gapSegment.reasoningTokens > 0;
+        return {
+          segments: hasGap ? [gapSegment, lastSegment] : [lastSegment],
+          nextCursor,
+        };
+      }
+    }
+    return {
+      segments: [{
+        requestBoundaryUnknown: true,
+        inputTokens: deltaUncached,
+        outputTokens: deltaOutput,
+        cacheReadTokens: deltaCached,
+        cacheCreateTokens: deltaCacheWrite,
+        reasoningTokens: deltaReasoning,
+      }],
+      nextCursor,
+    };
+  }
+
+  if (deltaReasoning > 0) {
+    return {
+      segments: [{
+        requestBoundaryUnknown: true,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        reasoningTokens: deltaReasoning,
+      }],
+      nextCursor,
+    };
+  }
+
+  if (hasTotalAdvance && hasBillableLast) {
+    return { segments: [lastSegment], nextCursor };
+  }
+
+  return { segments: [], nextCursor: null };
+}
 
 export class CodexAgent extends BaseAgent {
   readonly kind = 'codex' as const;
@@ -3079,21 +3291,6 @@ assertRouteCurrent();
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
   ): Promise<AppServerHost> {
-    const seq = (this.createHostSeqByKey.get(key) ?? 0) + 1;
-    this.createHostSeqByKey.set(key, seq);
-    // 诊断日志: 正常每次 dispose 之间 seq 只应该出现一次。出现 seq>=2 或 hadHost=true
-    // = in-flight 去重失效, 多个 codex app-server 子进程被 spawn, 前面的会变孤儿。
-    // 正常路径走 info, 异常路径才升级到 error, 避免首次启动刷 ERROR 误导排查。
-    const hadHost = this.hosts.has(key);
-    const abnormal = seq > 1 || hadHost;
-    const level = abnormal ? 'error' : 'info';
-    this.deps.logger[level]('codex createHost: spawning app-server', {
-      seq,
-      hadHost,
-      key,
-      credentialMode: credentialMode ?? 'fallback',
-      generation,
-    });
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
       if ((this.hostGenerations.get(key) ?? 0) === generation) return;
@@ -3377,6 +3574,11 @@ assertRouteCurrent();
         };
       }
     }
+    const prepareCatalog = this.deps.prepareCodexNativeRequestCatalog;
+    const prepareNativeRequestCatalog = !remoteHostId && !nativeStorageOnly
+      && (!hostPurpose || hostPurpose === 'custom-context') && env.CODEX_HOME && prepareCatalog
+      ? () => prepareCatalog(env.CODEX_HOME, extraArgs)
+      : undefined;
     if (baseExtraArgs.length > 0) {
       this.deps.logger.info('Codex plugin runtime disabled for local app-server', {
         plugins: false,
@@ -3399,7 +3601,7 @@ assertRouteCurrent();
     // 改由 desktop 侧在 session start 前置完成 (remote-ssh/codex-remote-mcp.ts):
     // 往远端 config.toml 写 mcp_servers 段, daemon 经 SSH remote-forward 直连
     // 本机 HTTP bridge, tool call 按 params._meta.threadId 路由(与本地一致)。
-    let createTransport: (modelProvider?: string) => import('./app-server/transport.js').Transport;
+    let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3410,12 +3612,12 @@ assertRouteCurrent();
       createTransport = () => provider(remoteHostId);
     } else {
       const binaryPath = this.deps.binaryPath;
-      createTransport = (modelProvider) => createStdioTransport({
+      createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         binaryPath,
         env,
         extraArgs: modelProvider
-          ? [...extraArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
-          : extraArgs,
+          ? [...catalogArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
+          : catalogArgs,
         // 必须把注销函数交回 transport：进程退出后登记要随之移除，
         // 退出回收（codex-tool-tree-reaper）据此认领 PID，残留登记遇 PID 复用会误杀。
         onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
@@ -3430,6 +3632,7 @@ assertRouteCurrent();
 
     const host = new AppServerHost({
       createTransport,
+      prepareNativeRequestCatalog,
       supportsModelProviderSelection: codexProxyActive && !remoteHostId,
       defaultModelProviderId,
       externalAuth,
@@ -3506,6 +3709,21 @@ assertRouteCurrent();
       await host.retire('CodexAgent host creation superseded');
       throw error;
     }
+    const seq = (this.createHostSeqByKey.get(key) ?? 0) + 1;
+    this.createHostSeqByKey.set(key, seq);
+    // 诊断日志: 正常每次 dispose 之间 seq 只应该出现一次。出现 seq>=2 或 hadHost=true
+    // = in-flight 去重失效, 多个 codex app-server 子进程被 spawn, 前面的会变孤儿。
+    // 放在鉴权/前置准备与代次校验之后登记，避免前置失败重试污染计数并误报 ERROR。
+    const hadHost = this.hosts.has(key);
+    const abnormal = seq > 1 || hadHost;
+    const level = abnormal ? 'error' : 'info';
+    this.deps.logger[level]('codex createHost: spawning app-server', {
+      seq,
+      hadHost,
+      key,
+      credentialMode: credentialMode ?? 'fallback',
+      generation,
+    });
     this.hosts.set(key, host);
     if (nativeSubscriptionAccount) this.subscriptionAccountHosts.add(host);
     // 登记超集归一化后的实际 spawn 形态,供后续复用仲裁。
@@ -4618,16 +4836,114 @@ assertRouteCurrent();
     // 真正前进时，last 才代表一条新的可计费用量 segment。daemon 重启后
     // thread/resume 会开启新的累计代次；旧代次的高水位不能继续挡住新进程的真实用量。
     let usageExecutionGeneration = 0;
+    let codexUsageReceiptSeq = 0;
+    const settledTurnSegmentIds = new Set<string>();
     const acceptedUsageTotalByThread = new Map<
       string,
       { generation: number; total: TokenUsageBreakdown }
     >();
+    const descendantUsageStateByThread = new Map<
+      string,
+      { generation: number; observedLiveTurnIds: Set<string>; cursor?: TokenUsageBreakdown }
+    >();
     const resetAcceptedUsageCursors = (reason: string): void => {
       usageExecutionGeneration += 1;
       acceptedUsageTotalByThread.clear();
+      descendantUsageStateByThread.clear();
       log.info('resetting Codex usage cursors for a new app-server execution generation', {
         generation: usageExecutionGeneration,
         reason,
+      });
+    };
+    const nextCodexUsageReceiptId = (prefix: 'codex' | 'codex-child'): string =>
+      `${prefix}:${usageExecutionGeneration}:${++codexUsageReceiptSeq}`;
+    const buildCodexReceiptUsagePayload = (
+      segments: UsageSegment[],
+      executionModel: string | undefined,
+      turnId: string | undefined,
+    ) => {
+      if (segments.length === 0) return undefined;
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let reasoningTokens = 0;
+      let cachedTokens = 0;
+      let cacheCreationTokens = 0;
+      for (const segment of segments) {
+        promptTokens += segment.inputTokens;
+        completionTokens += segment.outputTokens;
+        reasoningTokens += segment.reasoningTokens ?? 0;
+        cachedTokens += segment.cacheReadTokens ?? 0;
+        cacheCreationTokens += segment.cacheCreateTokens ?? 0;
+      }
+      if (
+        promptTokens === 0 &&
+        completionTokens === 0 &&
+        reasoningTokens === 0 &&
+        cachedTokens === 0 &&
+        cacheCreationTokens === 0
+      ) {
+        return undefined;
+      }
+      const turnOrigin = turnId ? turnOriginByTurnId.get(turnId) : undefined;
+      return {
+        ...(!opts.remoteHostId ? {
+          execution: {
+            ...(turnOrigin?.usageRoute ?? activeUsageRoute()),
+            ...(executionModel ? { model: executionModel } : {}),
+          },
+        } : {}),
+        promptTokens,
+        completionTokens,
+        reasoningTokens,
+        cachedTokens,
+        cacheCreationTokens,
+        segments,
+      };
+    };
+    const emitCodexUsageReceipt = (
+      segments: UsageSegment[],
+      executionModel: string | undefined,
+      turnId: string | undefined,
+      isSubagent: boolean,
+    ): void => {
+      const usage = buildCodexReceiptUsagePayload(segments, executionModel, turnId);
+      if (!usage) return;
+      eventQueue.push({
+        type: 'account_usage',
+        source: 'codex',
+        data: {
+          type: 'codex/usage_receipt',
+          ...(isSubagent ? { isSubagent: true } : {}),
+          usage,
+        },
+      });
+    };
+    const takeUnsettledTurnUsage = (turnId?: string, segmentsOverride?: UsageSegment[]) => {
+      const sourceSegments = segmentsOverride ?? usageTracker.getTurnUsageSegments();
+      const unsettled = sourceSegments.filter(
+        (segment) => !segment.id || !settledTurnSegmentIds.has(segment.id),
+      );
+      if (unsettled.length === 0) return undefined;
+      for (const segment of unsettled) {
+        if (segment.id) settledTurnSegmentIds.add(segment.id);
+      }
+      const turnOrigin = turnId ? turnOriginByTurnId.get(turnId) : undefined;
+      return buildCodexReceiptUsagePayload(
+        unsettled,
+        turnOrigin?.model ?? activeTurnModel ?? mutableModel,
+        turnId,
+      );
+    };
+    const flushUnsettledTurnUsageReceipt = (turnId?: string, segmentsOverride?: UsageSegment[]): void => {
+      const usage = takeUnsettledTurnUsage(turnId, segmentsOverride);
+      if (!usage) return;
+      eventQueue.push({
+        type: 'account_usage',
+        source: 'codex',
+        data: {
+          type: 'codex/usage_receipt',
+          usage,
+        },
       });
     };
     /**
@@ -4655,6 +4971,16 @@ assertRouteCurrent();
       if ((item as { type?: unknown } | undefined)?.type !== 'contextCompaction') normalModelWorkTurnIds.add(turnId);
     };
     const SUMMARY_RECOVERY = 'remote-compaction-summary';
+    const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY = 'unsupported_persisted_item_context';
+    const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
+      /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
+    const isUnsupportedPersistedItemContextError = (
+      error: { message?: string; additionalDetails?: unknown } | null | undefined,
+    ): boolean => {
+      const message = typeof error?.message === 'string' ? error.message : '';
+      const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
+      return UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE.test(details ? `${message}\n${details}` : message);
+    };
     /**
      * 服务过载退避重投状态。`retry` 由 send() 每轮登记，闭包持有该 turn 的
      * turnParams 与响应处理逻辑，因此重投投递的是同一条用户消息、同一套策略，
@@ -4921,7 +5247,9 @@ assertRouteCurrent();
       resetUpstreamIdleForTurnEnd();
       clearReconnectStall();
       translatorRt.tokenSpeed.stop();
+      flushUnsettledTurnUsageReceipt(operation.turnId ?? undefined);
       usageTracker.endTurn();
+      settledTurnSegmentIds.clear();
       eventQueue.push({ type: 'status', data: { status: 'Done', ...usageTracker.snapshot(), isRunning: false }, source: 'codex' });
       if (error) operation.reject(error);
       else operation.resolve(operation.boundarySeen ? {
@@ -5167,11 +5495,11 @@ assertRouteCurrent();
         : undefined);
     // Authorization belongs to the accepted input, not the foreground policy's lifetime.
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext>;
-    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(autoReviewContext() ?? null) ? currentAutoReviewIntent : '';
+    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
     // A synthetic continuation is not new user input, so it must not move the reply the user answered.
     const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(source.authority ?? null));
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
       if (newUserInput) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
@@ -5217,7 +5545,9 @@ assertRouteCurrent();
     // is registered onto this thread's smart subagent routes, which would
     // override a subagent's own low and make "never stored" look chosen.
     let hasSelectedEffort = opts.effort !== undefined;
-    let mutableEffort: Effort = opts.effort ?? 'high';
+    let mutableEffort: Effort | null = opts.effort ?? 'high';
+    const currentWireEffort = () =>
+      clampEffortForCodex(hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel, mutableEffort);
     let mutablePermissionMode: PermissionMode =
       reviewMode ? 'ask' : opts.permissionMode ?? 'ask';
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
@@ -5634,6 +5964,7 @@ assertRouteCurrent();
     }
 
     let initResp: Awaited<ReturnType<AppServerHost['ensureStarted']>>;
+    let refreshedSkills: Awaited<ReturnType<CodexAgent['listSkillsForHost']>> | undefined;
     try {
       assertCurrentHost('initialize');
       await host.selectModelProvider?.(threadModelProvider);
@@ -5650,6 +5981,7 @@ assertRouteCurrent();
         // app-server outlives threads; refreshing files alone leaves its cached
         // catalog available to the next thread after a plugin is disabled.
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
+        refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
           const unscopedError = refreshed.errors.find(error => !error.path);
           if (unscopedError) throw new Error(unscopedError.message);
@@ -5778,12 +6110,18 @@ assertRouteCurrent();
           );
         };
         assertCurrentSkillDiscoveryHost();
-        const { skills, errors } = await this.listSkillsForHost(
-          skillDiscoveryHost,
-          opts.workingDir,
-          false,
-          CRITICAL_THREAD_RPC_TIMEOUT_MS,
-        );
+        // Reuse the force-reloaded catalog just fetched on this same host and
+        // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
+        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
+        const { skills, errors } =
+          !useLocalSkillDiscoveryHost && refreshedSkills
+            ? refreshedSkills
+            : await this.listSkillsForHost(
+                skillDiscoveryHost,
+                opts.workingDir,
+                false,
+                CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              );
         assertCurrentSkillDiscoveryHost();
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
@@ -5939,7 +6277,8 @@ assertRouteCurrent();
       { 'skills.config': hostSkillPaths.map((skillPath) => ({ path: skillPath, enabled: true })) });
     // 受邀者(另一个账号)不读本机用户的技能停用偏好(本机技能在上面已整体关闭)。
     const disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-      ? [] : [...(this.deps.getDisabledSkillPaths?.() ?? [])];
+      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
+    assertCurrentHost('Local Skill configuration');
     // 任务所在电脑提供了托管技能(已作为项目技能放在影子目录)：共用 CODEX_HOME 里本机的那份对这个线程停用。
     if (hosted?.controllerManagedSkills && !hostedGuest && !reviewMode) {
       for (const skill of await this.deps.getManagedSkills?.() ?? []) if (skill.path) disabledSkillPaths.push(skill.path);
@@ -6375,6 +6714,10 @@ assertRouteCurrent();
             logicalSubagentId: update.taskId,
             parentToolUseId: update.taskId,
           },
+          ...(update.subagentTranscript ? {
+            subagentTranscript: update.subagentTranscript,
+            subagentTranscriptChildren: [...new Set(update.subagentTranscript.map(entry => entry.childId))],
+          } : {}),
           ...(update.agentPath ? { title: update.agentPath } : {}),
           ...(update.model !== undefined ? { model: update.model } : {}),
           ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),
@@ -6583,6 +6926,107 @@ assertRouteCurrent();
         }
       }
 
+      // Descendant thread token usage accounting: mirror the fork/resume baseline guard
+      // from subagent-live-cards.ts so inherited parent history is never double-billed,
+      // reconcile total-based deltas against dropped/reordered frames, update cumulative
+      // request metering (without touching parent contextTokens), and emit an incremental
+      // Codex usage receipt so subagent tokens reach the daily/session ledger.
+      let descendantUsageState = descendantUsageStateByThread.get(childThreadId);
+      if (!descendantUsageState || descendantUsageState.generation !== usageExecutionGeneration) {
+        descendantUsageState = {
+          generation: usageExecutionGeneration,
+          observedLiveTurnIds: new Set<string>(),
+        };
+        descendantUsageStateByThread.set(childThreadId, descendantUsageState);
+      }
+      if ((method === 'turn/started' || isItemNotification) && turnId && descendantUsageState.cursor === undefined) {
+        descendantUsageState.observedLiveTurnIds.add(turnId);
+        if (descendantUsageState.observedLiveTurnIds.size > 32) {
+          const oldest = descendantUsageState.observedLiveTurnIds.values().next().value;
+          if (oldest !== undefined) descendantUsageState.observedLiveTurnIds.delete(oldest);
+        }
+      } else if (method === 'thread/tokenUsage/updated') {
+        const usageParams = params as {
+          turnId?: unknown;
+          tokenUsage?: {
+            total?: TokenUsageBreakdown;
+            last?: TokenUsageBreakdown;
+          };
+        } | null;
+        const cumulativeTotal = usageParams?.tokenUsage?.total;
+        const last = usageParams?.tokenUsage?.last;
+        const usageTurnId = typeof usageParams?.turnId === 'string' && usageParams.turnId
+          ? usageParams.turnId
+          : undefined;
+        if (cumulativeTotal) {
+          if (
+            descendantUsageState.cursor === undefined &&
+            usageTurnId &&
+            !descendantUsageState.observedLiveTurnIds.has(usageTurnId)
+          ) {
+            // Fork/resume replay frame before the child's first live turn: anchor the
+            // per-field baseline without billing inherited parent history again.
+            descendantUsageState.cursor = cloneCodexUsageBreakdown(cumulativeTotal);
+            descendantUsageState.observedLiveTurnIds.clear();
+          } else {
+            const reconciled = reconcileCodexUsageBreakdown(
+              descendantUsageState.cursor,
+              cumulativeTotal,
+              last,
+            );
+            if (reconciled.nextCursor) {
+              descendantUsageState.cursor = reconciled.nextCursor;
+              descendantUsageState.observedLiveTurnIds.clear();
+            }
+            if (reconciled.segments.length > 0) {
+              const rootTurnId = rootTurnIdByDescendantThreadId.get(childThreadId);
+              const rootTurnOrigin = rootTurnId ? turnOriginByTurnId.get(rootTurnId) : undefined;
+              const turnServiceTier = rootTurnOrigin?.serviceTier;
+              const lastInputTotal = last?.inputTokens ?? 0;
+              const lastCached = last?.cachedInputTokens ?? 0;
+              const observed = opts.resolveUsagePriceVariant?.({
+                threadId: childThreadId,
+                inputTokens: lastInputTotal,
+                outputTokens: last?.outputTokens ?? 0,
+                cacheReadTokens: lastCached,
+              });
+              const trackedModel = subagentLiveCards.getThreadModel(childThreadId);
+              const observedProxyModel = typeof observed === 'object' ? observed.model : undefined;
+              const childModel =
+                observedProxyModel ??
+                observedIdentity?.model ??
+                trackedModel?.model ??
+                rootTurnOrigin?.model ??
+                activeTurnModel ??
+                mutableModel;
+              const childModelConfirmed = Boolean(
+                observedProxyModel?.trim() ||
+                observedIdentity?.model?.trim() ||
+                trackedModel?.confirmed,
+              );
+              const priceVariant =
+                (typeof observed === 'object' ? observed.priceVariant : observed) ??
+                ((turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value) === 'ultrafast'
+                  ? 'ultrafast'
+                  : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
+                    ? 'priority'
+                    : 'standard');
+              const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
+                id: nextCodexUsageReceiptId('codex-child'),
+                ...seg,
+                ...(childModel ? { model: childModel } : {}),
+                modelConfirmed: childModelConfirmed,
+                priceVariant,
+              }));
+              for (const seg of childSegments) {
+                usageTracker.ingestRequestMeteringOnly(seg);
+              }
+              emitCodexUsageReceipt(childSegments, childModel, rootTurnId, true);
+            }
+          }
+        }
+      }
+
       if (method === 'turn/completed') {
         const status = record?.turn && typeof record.turn === 'object'
           ? (record.turn as Record<string, unknown>).status
@@ -6685,6 +7129,7 @@ assertRouteCurrent();
       descendantParentThreadByThreadId.clear();
       rootTurnIdByDescendantThreadId.clear();
       terminalDescendantTurnIds.clear();
+      descendantUsageStateByThread.clear();
       // 与 close() 同规:handle 被终止后子代理卡不会再有消费者。同样先收终态再清 ——
       // 这条路径(thread cleanup failure / 强制 retire)恰恰是最容易留下永久转圈卡的。
       for (const update of subagentLiveCards.drainRunningForShutdown()) emitSubagentCardUpdate(update);
@@ -6697,6 +7142,7 @@ assertRouteCurrent();
       try { stopActiveRolloutPlanFallback(); } catch (e) { log.warn('stop rollout plan fallback threw', { error: String(e) }); }
       try { discardOverloadRetry(reason); } catch (e) { log.warn('cancel overload retry threw', { error: String(e) }); }
       subscription = null;
+      flushUnsettledTurnUsageReceipt(currentTurnId ?? undefined);
       try { eventQueue.end(); } catch (e) { log.warn('eventQueue.end threw', { error: String(e) }); }
     };
     const retireCapturedHostAfterThreadCleanupFailure = async (
@@ -6920,13 +7366,14 @@ assertRouteCurrent();
     };
     let threadReleaseProof: Promise<void> | undefined;
     startup.whenThreadReleased = () => threadReleaseProof ??= host.whenThreadOwnerReleased(threadOwner);
-    function criticalThreadRpcOptions(): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
+    function criticalThreadRpcOptions(method?: typeof Method.TurnStart): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
       const linkActivity = hosted?.linkActivity;
       if (!linkActivity) return { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS };
       return {
         timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
         extendWhileProgress: {
           lastProgressAt: () => linkActivity().lastActivityAt,
+          ...(method === Method.TurnStart ? { lastApprovalAt: () => linkActivity().lastWalkApprovalAt } : {}),
           idleMs: HOSTED_THREAD_RPC_IDLE_MS,
           maxMs: HOSTED_THREAD_RPC_MAX_MS,
           describe: () => describeDeviceHostedLinkActivity(linkActivity()),
@@ -6960,6 +7407,9 @@ assertRouteCurrent();
         ...(reviewMode ? {} : readSessionMcpConfig()),
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
+        ...(opts.confirmHostedRuntimeSelection ? {
+          model_reasoning_effort: clampEffortForCodex(mutableCatalogModel ?? mutableModel, opts.effort ?? null) ?? 'none',
+        } : {}),
         // Install while the thread is created/resumed: a later switch to Auto
         // changes the turn reviewer without rebuilding this thread config.
         ...nativeContinuationConfig,
@@ -7145,7 +7595,7 @@ assertRouteCurrent();
           mode: 'plan',
           settings: {
             model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            reasoning_effort: currentWireEffort() ?? null,
             developer_instructions: null,
           },
         };
@@ -7156,7 +7606,7 @@ assertRouteCurrent();
           mode: 'default',
           settings: {
             model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            reasoning_effort: currentWireEffort() ?? null,
             developer_instructions: developerInstructions,
           },
         };
@@ -7363,7 +7813,7 @@ assertRouteCurrent();
         ...(smartSubagentRoutes
           ? {
               smartSubagentRoutes,
-              ...(hasSelectedEffort ? { reasoningEffort: mutableEffort } : {}),
+              ...(hasSelectedEffort ? { reasoningEffort: mutableEffort ?? undefined } : {}),
             }
           : {}),
       });
@@ -7459,14 +7909,16 @@ assertRouteCurrent();
     let expectedMcpNeedsRecheck = false;
     let mcpRecoveryAttempts = 0;
     let mcpRecoveryNotBefore = 0;
+    let orcaProbeNotBefore = 0;
     let mcpRecoveryAbort: AbortController | undefined;
     let mcpRecoveryPending: Promise<void> | null = null;
     let reportedHelperState: string | undefined;
-    const expectedGatewayNames = ['cindy_helper', 'cindy'];
+    const expectedGatewayNames = ['cindy_helper', 'cindy', 'cindy_orca'];
     const expectedRuntimeMcpConfig = (): Record<string, unknown> | null => {
       const config = currentThreadWorkspaceConfig().config;
       if (!config || reviewMode) return null;
-      const expected = expectedGatewayNames.filter(name => config[`mcp_servers.${name}.enabled`] !== false
+      const expected = expectedGatewayNames.filter(name => (name !== 'cindy_orca' || vo.orcaRole === 'lead')
+        && config[`mcp_servers.${name}.enabled`] !== false
         && ['url', 'command'].some(key => {
           const value = config[`mcp_servers.${name}.${key}`];
           return typeof value === 'string' && value.trim().length > 0;
@@ -7474,10 +7926,16 @@ assertRouteCurrent();
       if (!expected.length) return null;
       return Object.fromEntries(Object.entries(config).filter(([key]) => expected.some(name => key.startsWith(`mcp_servers.${name}.`))));
     };
-    const readExpectedMcpTools = (config: Record<string, unknown>) => readCodexThreadMcpServersTools(
-      (method, params, requestOpts) => host.request(method, params, requestOpts), threadId,
-      expectedGatewayNames.filter(name => Object.keys(config).some(key => key.startsWith(`mcp_servers.${name}.`))),
-    );
+    const readExpectedMcpTools = async (config: Record<string, unknown>, respectOrcaBackoff = false) => {
+      const expected = expectedGatewayNames.filter(name => Object.keys(config).some(key => key.startsWith(`mcp_servers.${name}.`)));
+      const deadline = Date.now() + 5_000;
+      const reports = await Promise.all(expected.map(async name => [name,
+        respectOrcaBackoff && name === 'cindy_orca' && Date.now() < orcaProbeNotBefore ? null : await readCodexThreadMcpServerTools(
+          (method, params, requestOpts) => host.request(method, params, requestOpts), threadId, name, deadline - Date.now(),
+        ).catch(() => undefined),
+      ] as const));
+      return new Map(reports);
+    };
     const reportExpectedRuntimeMcpAvailability = async (
       knownReports?: Awaited<ReturnType<typeof readExpectedMcpTools>>, signal?: AbortSignal,
     ): Promise<void> => {
@@ -7494,7 +7952,10 @@ assertRouteCurrent();
       }
       if (closed || threadId !== checkedThreadId || !isCurrentHost()
         || JSON.stringify(expectedRuntimeMcpConfig()) !== JSON.stringify(mcpConfig)) return;
-      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => report.state === 'failed' || report.state === 'pending');
+      if (reports?.has('cindy_orca') && reports.get('cindy_orca') === undefined) {
+        orcaProbeNotBefore = Date.now() + 30_000;
+      }
+      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => !report || report.state === 'failed' || report.state === 'pending');
       // A healthy helper does not prove that the plugin gateway initialized.
       // Keep its independently failed client eligible for the same cold resume.
       const helperExpected = Object.keys(mcpConfig).some(key => key.startsWith('mcp_servers.cindy_helper.'));
@@ -7521,11 +7982,59 @@ assertRouteCurrent();
       eventQueue.push({ type: 'text', data: { code, text: message, isFinal: true }, standaloneText: true, source: 'codex' });
     };
 
+    let hostedThreadModelCatalog: unknown;
+    const canDispatchHostedTier = async (
+      model: string, provider: string, speed: AppliedRemoteRuntimeSelection['fastMode'],
+    ): Promise<boolean> => {
+      if (!speed) return true;
+      const readTier = this.deps.supportsCodexNativeRequestTier;
+      if (!sessionCodexHome || !readTier) return false;
+      const checkedThread = threadId;
+      const checkedWriter = host.writerCandidate;
+      const catalog = host.getNativeRequestCatalog();
+      if (catalog.kind === 'unconfirmed') return false;
+      const pinnedCatalogPath = catalog.kind === 'pinned' ? catalog.catalogPath : undefined;
+      try {
+        // config/read only reads this local app-server's effective configuration.
+        // model/list can refresh the live supplier catalog, so never use it here.
+        const { config } = await host.request<{ config?: Record<string, unknown> }>(
+          Method.ConfigRead, { includeLayers: false, cwd: opts.workingDir }, { timeoutMs: 5_000 },
+        );
+        if (!config || (config.model_provider ?? 'openai') !== provider) return false;
+        // Config reads can see changes made after process launch. Only trust a
+        // custom catalog passed to the process at spawn, never the current file.
+        if ((config.model_catalog_json ?? undefined) !== pinnedCatalogPath
+          || (hostedThreadModelCatalog != null && hostedThreadModelCatalog !== pinnedCatalogPath)) return false;
+        const supported = await readTier({
+          codexHome: sessionCodexHome,
+          model,
+          ...(pinnedCatalogPath ? { pinnedCatalogPath } : {}),
+          tier: speed === 'ultrafast' ? 'ultrafast' : 'priority',
+        });
+        return supported && threadId === checkedThread && host.writerCandidate === checkedWriter && isCurrentHost();
+      } catch {
+        return false;
+      }
+    };
+    let appliedHostedStartupSelection: AppliedRemoteRuntimeSelection | undefined;
+    const captureHostedStartupSelection = async (reply: ThreadStartResponse | ThreadResumeResponse) => {
+      if (!opts.confirmHostedRuntimeSelection) return;
+      appliedHostedStartupSelection = reply.modelProvider && (!threadModelProvider || reply.modelProvider === threadModelProvider)
+        ? readNativeRuntimeSelection(reply.model, reply.reasoningEffort, reply.serviceTier)
+        : undefined;
+      if (appliedHostedStartupSelection && !await canDispatchHostedTier(
+        appliedHostedStartupSelection.model, reply.modelProvider, appliedHostedStartupSelection.fastMode,
+      )) appliedHostedStartupSelection = undefined;
+      if (appliedHostedStartupSelection) {
+        mutableModel = appliedHostedStartupSelection.model;
+        mutableEffort = appliedHostedStartupSelection.effort;
+        hasSelectedEffort = mutableEffort !== null;
+      }
+    };
     /**
      * Start a replacement thread after the exact provider proof that the
-     * persisted thread has no rollout. This is intentionally narrower than a
-     * generic resume retry: historical threads must continue to resume, while
-     * a thread/start id created before its first accepted turn is not resumable.
+     * persisted thread has no rollout. A thread/start id created before its
+     * first accepted turn is not resumable.
      */
     const startFreshThread = async (): Promise<void> => {
       const params: ThreadStartParams = {
@@ -7542,16 +8051,21 @@ assertRouteCurrent();
       // Codex answers thread/start only after its own startup work, including an
       // upstream warm-up request; keep the wait visible apart from host start-up.
       const threadStartBeganAt = Date.now();
-      const resp = await withMcpDiscoveryContext(() => {
-          assertCurrentHost('thread/start dispatch');
-          return host.request<ThreadStartResponse>(Method.ThreadStart, params, {
-            ...criticalThreadRpcOptions(), threadOwner,
-            beforeDispatch: () => {
-              assertCurrentHost('thread/start write');
-              startup.threadDispatched = true;
-            },
-          });
+      const resp = await withMcpDiscoveryContext(async () => {
+        assertCurrentHost('thread/start dispatch');
+        const response = await host.request<ThreadStartResponse>(Method.ThreadStart, params, {
+          ...criticalThreadRpcOptions(), threadOwner,
+          beforeDispatch: () => {
+            assertCurrentHost('thread/start write');
+            startup.threadDispatched = true;
+          },
         });
+        assertCurrentHost('thread/start');
+        threadId = response.thread.id;
+        // A mounted server may initialize immediately after the lease ends.
+        registerRootCodexMcpContext();
+        return response;
+      });
       assertCurrentHost('thread/start');
       if (Object.hasOwn(resp, 'serviceTier')) {
         serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -7560,7 +8074,8 @@ assertRouteCurrent();
         mutableModel = resp.model;
         mutableCatalogModel = resp.model;
       }
-      threadId = resp.thread.id;
+      hostedThreadModelCatalog = params.config?.model_catalog_json;
+      await captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
@@ -7609,6 +8124,53 @@ assertRouteCurrent();
      * 返回本次入队任务的 promise；队列本身恢复后续任务，不吞必须执行的失败。
      */
     let settingsUpdateChain: Promise<void> = Promise.resolve();
+    let hostedSettingsConfirmation: ((threadId: string, settings: ThreadSettings | undefined) => void) | undefined;
+    let unconfirmedHostedSettingsWrite = false;
+    const applyHostedThreadSettings = (patch: Omit<ThreadSettingsUpdateParams, 'threadId'>) => {
+      const operation = settingsUpdateChain.then(async () => {
+        const selectedThread = threadId;
+        if (!selectedThread || closed || !codexThreadModelProviderId || unconfirmedHostedSettingsWrite
+          || isTurnStartPending || handle.isTurnRunning?.()) {
+          throw new Error('Codex cannot confirm settings on the current native thread');
+        }
+        const nativeProvider = codexThreadModelProviderId;
+        const confirmation = Promise.withResolvers<ThreadSettings | undefined>();
+        let rejectedTier = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await host.request<ThreadSettingsUpdateResponse>(Method.ThreadSettingsUpdate, { threadId: selectedThread, ...patch }, {
+            timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+            beforeDispatch: () => {
+              assertCurrentHost('hosted thread/settings/update');
+              if (closed || threadId !== selectedThread) throw new Error('Codex native thread changed');
+              hostedSettingsConfirmation = (id, settings) => {
+                if (id !== selectedThread) return;
+                if (!settings) rejectedTier = true;
+                confirmation.resolve(settings);
+              };
+            },
+          });
+          // The RPC acknowledges submission. Only the native thread snapshot
+          // proves application. Older engines may ACK without emitting one.
+          timer = setTimeout(() => confirmation.resolve(undefined), 2_000);
+          const settings = await confirmation.promise;
+          assertCurrentHost('hosted thread/settings/updated');
+          const applied = settings?.modelProvider === nativeProvider && nativeProvider === codexThreadModelProviderId
+            ? readNativeRuntimeSelection(settings.model, settings.effort, settings.serviceTier)
+            : undefined;
+          if (!applied || !await canDispatchHostedTier(applied.model, nativeProvider, applied.fastMode)
+            || rejectedTier || closed || threadId !== selectedThread || isTurnStartPending || handle.isTurnRunning?.()) {
+            throw new Error('Codex did not confirm the requested native settings');
+          }
+          return applied;
+        } finally {
+          hostedSettingsConfirmation = undefined;
+          clearTimeout(timer);
+        }
+      });
+      settingsUpdateChain = operation.then(() => undefined, () => undefined);
+      return operation;
+    };
     const pushThreadSettings = (patch: Omit<ThreadSettingsUpdateParams, 'threadId'>, requireApplied = false): Promise<void> => {
       if (!threadId || closed) return Promise.resolve();
       const run = settingsUpdateChain.then(async () => {
@@ -7616,6 +8178,9 @@ assertRouteCurrent();
         if (skipIfStaleHost('thread/settings/update')) return;
         try {
           const effectivePatch = opts.fastModePolicy?.isAllowed() === false ? { ...patch, serviceTier: null } : patch;
+          // This ACK-only legacy write may still emit an untagged notification.
+          // Future confirmed changes must use a fresh native thread binding.
+          if (hosted) unconfirmedHostedSettingsWrite = true;
           await host.request<ThreadSettingsUpdateResponse>(Method.ThreadSettingsUpdate, { threadId, ...effectivePatch });
         } catch (e) {
           const mustApplyNative = requireApplied && !hostUsesCodexProxy;
@@ -7777,6 +8342,8 @@ assertRouteCurrent();
           }
         }
         threadId = resp.thread.id;
+        hostedThreadModelCatalog = params.config?.model_catalog_json;
+        await captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         refreshCodexAutoReviewerRoute(threadId);
@@ -8314,12 +8881,17 @@ assertRouteCurrent();
           assertRecoveryCurrent();
           let reports;
           try {
-            reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!), recoverySignal);
+            reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!, true), recoverySignal);
           } catch { assertRecoveryCurrent(); return; }
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(reports, recoverySignal);
           assertRecoveryCurrent();
-          if (![...reports.values()].some(report => report.state === 'failed')) return;
+          if (![...reports.values()].some(report => report?.state === 'failed')) {
+            const onlyOrcaNeedsRecheck = reports.has('cindy_orca') && !reports.get('cindy_orca')
+              && [...reports].every(([name, report]) => name === 'cindy_orca' || (report && report.state !== 'pending'));
+            if (onlyOrcaNeedsRecheck) mcpRecoveryNotBefore = orcaProbeNotBefore;
+            return;
+          }
           // Unloading a thread also stops native children/terminals. Leave those
           // intact, and unknown background state is busy, just as idle cleanup.
           if (await awaitCodexRouteSelection(handle.hasLiveBackgroundWork!().catch(() => true), recoverySignal)) return;
@@ -8328,7 +8900,7 @@ assertRouteCurrent();
           mcpRecoveryNotBefore = Date.now() + 30_000 * mcpRecoveryAttempts;
           log.info('recovering failed Codex task MCP', {
             threadId, attempt: mcpRecoveryAttempts,
-            servers: [...reports].filter(([, report]) => report.state === 'failed').map(([name]) => name),
+            servers: [...reports].filter(([, report]) => report?.state === 'failed').map(([name]) => name),
           });
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();
@@ -8480,7 +9052,7 @@ assertRouteCurrent();
     }>();
     const liveAskUserByRequestId = new Map<string, LiveAskUserRequest>();
     const asyncQuestionItemsByTurn = new Map<string, Set<string>>();
-    registerRootCodexMcpContext();
+    if (registeredRootCodexThreadId !== threadId) registerRootCodexMcpContext();
     let mcpElicitationSeq = 0;
 
     const codexSessionApprovalSuggestions = () =>
@@ -9669,17 +10241,19 @@ assertRouteCurrent();
         codexErrorInfo?: unknown;
       } | null | undefined;
       const message = typeof data?.message === 'string' ? data.message : null;
-      const reconnectAttempt =
+      const isNonTerminalRetryError =
         event.type === 'error' &&
         data?.isTerminal !== true &&
-        data?.willRetry !== false &&
-        message !== null ? parseReconnectAttemptMessage(message) : null;
-      if (reconnectAttempt) {
-        const isCapacityNotice =
-          data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded';
+        data?.willRetry !== false;
+      const reconnectAttempt =
+        isNonTerminalRetryError && message !== null ? parseReconnectAttemptMessage(message) : null;
+      const isCapacityNotice =
+        isNonTerminalRetryError &&
+        (data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded');
+      if (reconnectAttempt || isCapacityNotice) {
         if (isCapacityNotice && !reconnectStallCapacitySignal) {
           reconnectStallCapacitySignal = {
-            code: 'server_is_overloaded',
+            code: 'server_overloaded',
             ...(typeof data?.errorStatus === 'number' ? { status: data.errorStatus } : {}),
             observedAt: Date.now(),
           };
@@ -9693,7 +10267,7 @@ assertRouteCurrent();
         // The queue probe sees only accepted root-turn events. Keep the latest
         // known gateway status within this retry episode; progress clears it.
         if (reconnectStallTurnId) {
-          reconnectStallAttempt = reconnectAttempt;
+          if (reconnectAttempt) reconnectStallAttempt = reconnectAttempt;
           if (data?.errorStatus === 502 || data?.errorStatus === 503 || data?.errorStatus === 504) {
             reconnectStallErrorStatus = data.errorStatus;
           }
@@ -9795,9 +10369,14 @@ assertRouteCurrent();
             ? finishCodexSamplingTurn(translatorRt, threadId, turnId, 'failed', opts?.modelRejectionError)
             : undefined;
           if (assistantAttemptFailure && turnId) assistantReplyByTurn.delete(turnId);
+          const unsettledUsage = takeUnsettledTurnUsage(turnId ?? undefined);
           eventQueue.push({
             type: 'error',
-            data: { ...timeoutData, ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}) },
+            data: {
+              ...timeoutData,
+              ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
+              ...(unsettledUsage ? { usage: unsettledUsage } : {}),
+            },
             source: 'codex',
           });
         }
@@ -11585,9 +12164,10 @@ assertRouteCurrent();
     };
 
     /**
-     * Continue one logical send after its authoritative failed terminal. HTTP body
-     * recovery may replay only zero-output turns. Summary recovery preserves the
-     * native history and uses empty input after model/tool output, avoiding replay.
+     * Continue one logical send after its authoritative failed terminal. Ordinary HTTP
+     * body recovery may replay only zero-output turns. Summary recovery and Rustponses
+     * `unsupported_persisted_item_context` (`previous_response_id`) recovery preserve
+     * the native history and use empty input after model/tool output, avoiding replay.
      */
     const retryTurnAfterAutomaticRecovery = (deadTurnId: string, reason: string): boolean => {
       const state = overloadRetry;
@@ -11595,9 +12175,24 @@ assertRouteCurrent();
       const origin = turnOriginByTurnId.get(deadTurnId);
       if (origin?.sendGen !== state.sendGen) return false;
       const summaryRecovery = reason === SUMMARY_RECOVERY;
-      const continueHistory = summaryRecovery && normalModelWorkTurnIds.has(deadTurnId);
-      if (!summaryRecovery && producedOutputTurnIds.has(deadTurnId)) {
+      const persistedContextRecovery = reason === UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY;
+      const hasProducedOutput = producedOutputTurnIds.has(deadTurnId);
+      const continueHistory = (summaryRecovery && normalModelWorkTurnIds.has(deadTurnId))
+        || (persistedContextRecovery && (hasProducedOutput || state.inputAcceptedInNativeHistory));
+      if (!summaryRecovery && !persistedContextRecovery && hasProducedOutput) {
         log.info('codex WS body recovery error after partial output — not auto-retrying', {
+          threadId,
+          deadTurnId,
+          reason,
+        });
+        return false;
+      }
+      if (
+        persistedContextRecovery
+        && hasProducedOutput
+        && (activeYieldContinuationClaim() !== null || cellsForCompletedTurn(deadTurnId).length > 0)
+      ) {
+        log.info('codex persisted-context continuation skipped while yield continuation is pending', {
           threadId,
           deadTurnId,
           reason,
@@ -11827,6 +12422,11 @@ assertRouteCurrent();
       if (isCodexAccessRejectedError(error, downshiftRejection)) return false;
       const state = overloadRetry;
       const summaryRecovery = canRecoverRemoteCompaction(deadTurnId, error);
+      const hasProducedOutput = producedOutputTurnIds.has(deadTurnId);
+      const persistedContextRecovery = !summaryRecovery
+        && isUnsupportedPersistedItemContextError(error)
+        && (!hasProducedOutput
+          || (activeYieldContinuationClaim() === null && cellsForCompletedTurn(deadTurnId).length === 0));
       if (
         !deadTurnId
         || !state
@@ -11835,7 +12435,7 @@ assertRouteCurrent();
         || state.isCancelled()
         || state.timer !== null
         || state.deferredCapacityFailure !== null
-        || (!summaryRecovery && producedOutputTurnIds.has(deadTurnId))
+        || (!summaryRecovery && !persistedContextRecovery && hasProducedOutput)
       ) {
         return false;
       }
@@ -11862,6 +12462,9 @@ assertRouteCurrent();
 
       const reason = summaryRecovery ? SUMMARY_RECOVERY : armHttpRecoveryForError(error);
       if (!reason) return false;
+      if (hasProducedOutput && !summaryRecovery && reason !== UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RECOVERY) {
+        return false;
+      }
       state.pendingAutomaticRecovery = {
         deadTurnId,
         reason,
@@ -12104,10 +12707,14 @@ assertRouteCurrent();
           : {}),
         ...(codexGenerationTrace ? { generationTrace: codexGenerationTrace } : {}),
       };
+      const unsettledBeforeEndTurn = realTurnUsageSegments.filter(
+        (segment) => !segment.id || !settledTurnSegmentIds.has(segment.id),
+      );
       usageTracker.endTurn({
         inputTokens: lastSnap.contextTokens ?? 0,
         outputTokens: 0,
       });
+      settledTurnSegmentIds.clear();
 
       const endSnap = usageTracker.snapshot();
       const sessionCacheStats = usageTracker.getCacheStats().session;
@@ -12142,6 +12749,14 @@ assertRouteCurrent();
       });
 
       if (suppressTerminalUi) {
+        if (unsettledBeforeEndTurn.length > 0) {
+          emitCodexUsageReceipt(
+            unsettledBeforeEndTurn,
+            turnOriginByTurnId.get(turn.id)?.model ?? activeTurnModel ?? mutableModel,
+            turn.id,
+            false,
+          );
+        }
         latestPlanByTurn.delete(turn.id);
         flushDeferredTerminalTurnCompletionsIfIdle();
         return;
@@ -12167,6 +12782,14 @@ assertRouteCurrent();
             retrySendGen: overloadRetry?.sendGen ?? null,
             threadId,
           });
+          if (unsettledBeforeEndTurn.length > 0) {
+            emitCodexUsageReceipt(
+              unsettledBeforeEndTurn,
+              turnOriginByTurnId.get(turn.id)?.model ?? activeTurnModel ?? mutableModel,
+              turn.id,
+              false,
+            );
+          }
           latestPlanByTurn.delete(turn.id);
           flushDeferredTerminalTurnCompletionsIfIdle();
           return;
@@ -12299,6 +12922,14 @@ assertRouteCurrent();
             planCycleActive = false;
           }
         }
+      }
+      if (suppressSuccessfulYieldBoundary && unsettledBeforeEndTurn.length > 0) {
+        emitCodexUsageReceipt(
+          unsettledBeforeEndTurn,
+          turnOriginByTurnId.get(turn.id)?.model ?? activeTurnModel ?? mutableModel,
+          turn.id,
+          false,
+        );
       }
       if (!suppressSuccessfulYieldBoundary) {
         if (interactionContinuation && interactionCanFinish(interactionContinuation)) {
@@ -13135,14 +13766,17 @@ assertRouteCurrent();
         descendantParentThreadByThreadId.clear();
         rootTurnIdByDescendantThreadId.clear();
         terminalDescendantTurnIds.clear();
+        descendantUsageStateByThread.clear();
         stopActiveRolloutPlanFallback();
         resetUpstreamIdleForTurnEnd();
+        const retiredTurnId = currentTurnId ?? undefined;
         if (currentTurnId) terminalErroredTurnIds.add(currentTurnId);
         currentTurnId = null;
         isTurnInFlight = false;
         isTurnStartPending = false;
         currentTurnPlanModeActive = false;
         pendingTurnStartPlanMode = null;
+        const retiredUnsettledUsage = takeUnsettledTurnUsage(retiredTurnId);
 
         eventQueue.push({
           type: 'error',
@@ -13151,6 +13785,7 @@ assertRouteCurrent();
             isTerminal: true,
             willRetry: false,
             reason: 'app-server-force-retired',
+            ...(retiredUnsettledUsage ? { usage: retiredUnsettledUsage } : {}),
           },
           source: 'codex',
         });
@@ -13322,6 +13957,62 @@ assertRouteCurrent();
       },
       tokenUsageUpdated: (params) => {
         if (enqueueIfBufferedTurn(params.turnId, () => handlers.tokenUsageUpdated?.(params))) return;
+        const isSettledTurnLateUsage = Boolean(
+          params.turnId &&
+          !isTurnInFlight &&
+          !isTurnStartPending &&
+          !bufferedOrphanTurnIds.has(params.turnId) &&
+          !terminalErroredTurnIds.has(params.turnId) &&
+          completedTurnIds.has(params.turnId),
+        );
+        if (isSettledTurnLateUsage) {
+          const cumulativeTotal = params.tokenUsage?.total;
+          const last = params.tokenUsage?.last;
+          if (!cumulativeTotal) return;
+          const previousCursor = acceptedUsageTotalByThread.get(params.threadId);
+          const previousTotal =
+            previousCursor?.generation === usageExecutionGeneration ? previousCursor.total : undefined;
+          const reconciled = reconcileCodexUsageBreakdown(previousTotal, cumulativeTotal, last);
+          if (reconciled.nextCursor) {
+            acceptedUsageTotalByThread.set(params.threadId, {
+              generation: usageExecutionGeneration,
+              total: reconciled.nextCursor,
+            });
+          }
+          if (reconciled.segments.length > 0) {
+            const turnOrigin = turnOriginByTurnId.get(params.turnId);
+            const turnServiceTier = turnOrigin?.serviceTier;
+            const observed = opts.resolveUsagePriceVariant?.({
+              threadId: params.threadId,
+              inputTokens: last?.inputTokens ?? 0,
+              outputTokens: last?.outputTokens ?? 0,
+              cacheReadTokens: last?.cachedInputTokens ?? 0,
+            });
+            const resolvedModel =
+              (typeof observed === 'object' ? observed.model : undefined)
+              ?? turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+            const modelConfirmed = typeof observed === 'object' && Boolean(observed.model?.trim());
+            const priceVariant =
+              (typeof observed === 'object' ? observed.priceVariant : observed) ??
+              ((turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value) === 'ultrafast'
+                ? 'ultrafast'
+                : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
+                  ? 'priority'
+                  : 'standard');
+            const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
+              id: nextCodexUsageReceiptId('codex'),
+              ...seg,
+              ...(resolvedModel ? { model: resolvedModel } : {}),
+              modelConfirmed,
+              priceVariant,
+            }));
+            for (const seg of lateSegments) {
+              usageTracker.ingestRequestMeteringOnly(seg);
+            }
+            emitCodexUsageReceipt(lateSegments, turnOrigin?.model ?? activeTurnModel ?? resolvedModel, params.turnId, false);
+          }
+          return;
+        }
         if (shouldIgnoreStaleTurnEvent(params.turnId)) return;
         const reportedWindow = params.tokenUsage?.modelContextWindow;
         if (typeof reportedWindow === 'number' && Number.isFinite(reportedWindow) && reportedWindow > 0) {
@@ -13335,7 +14026,6 @@ assertRouteCurrent();
         const cached = last.cachedInputTokens ?? 0;
         const cacheWrite = last.cacheWriteInputTokens ?? 0;
         const totalInput = last.inputTokens ?? 0;
-        const uncachedInput = Math.max(0, totalInput - cached - cacheWrite);
         const cumulativeTotal = params.tokenUsage?.total;
         if (!cumulativeTotal) return;
         const previousCursor = acceptedUsageTotalByThread.get(params.threadId);
@@ -13355,21 +14045,16 @@ assertRouteCurrent();
           manualCompact!.estimatedTokensAfter = last.totalTokens;
           usageTracker.setContextTokensAfterCompact(last.totalTokens);
         }
-        // A lower cursor can be an out-of-order frame, so it is not sufficient
-        // evidence of a new execution generation. A genuinely new thread gets
-        // a distinct threadId and therefore a fresh map entry. Same-thread
-        // resets need an explicit host/process generation before they can be
-        // accepted safely; guessing here would double-charge delayed frames.
-        const isNewUsageSegment =
-          hasBillableLast &&
-          Number.isFinite(cumulativeTotal.totalTokens) &&
-          cumulativeTotal.totalTokens > 0 &&
-          (previousTotal === undefined || cumulativeTotal.totalTokens > previousTotal.totalTokens);
-        if (isNewUsageSegment) {
-          const turnServiceTier = turnOriginByTurnId.get(params.turnId)?.serviceTier;
+        // Reconcile against the monotonic cumulative total cursor so dropped or
+        // out-of-order notifications never permanently lose tokens, while normal
+        // single-step frames preserve exact per-request boundaries for pricing.
+        const reconciled = reconcileCodexUsageBreakdown(previousTotal, cumulativeTotal, last);
+        if (reconciled.segments.length > 0 && reconciled.nextCursor) {
+          const turnOrigin = turnOriginByTurnId.get(params.turnId);
+          const turnServiceTier = turnOrigin?.serviceTier;
           acceptedUsageTotalByThread.set(params.threadId, {
             generation: usageExecutionGeneration,
-            total: { ...cumulativeTotal },
+            total: reconciled.nextCursor,
           });
           const observed = opts.resolveUsagePriceVariant?.({
             threadId: params.threadId,
@@ -13377,23 +14062,31 @@ assertRouteCurrent();
             outputTokens: last.outputTokens ?? 0,
             cacheReadTokens: cached,
           });
-          usageTracker.ingestApiCallUsage({
-            inputTokens: uncachedInput,
-            // outputTokens already includes the reasoning subset. Adding
-            // reasoningOutputTokens again double-counts completion usage.
-            outputTokens: last.outputTokens ?? 0,
-            cacheReadTokens: cached,
-            cacheCreateTokens: cacheWrite,
-            reasoningTokens: last.reasoningOutputTokens ?? 0,
-            model: (typeof observed === 'object' ? observed.model : undefined)
-              ?? turnOriginByTurnId.get(params.turnId)?.model ?? activeTurnModel ?? mutableModel,
-            modelConfirmed: typeof observed === 'object' && Boolean(observed.model?.trim()),
-            priceVariant: (typeof observed === 'object' ? observed.priceVariant : observed) ?? ((turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value) === 'ultrafast'
+          const resolvedModel =
+            (typeof observed === 'object' ? observed.model : undefined)
+            ?? turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+          const modelConfirmed = typeof observed === 'object' && Boolean(observed.model?.trim());
+          const priceVariant =
+            (typeof observed === 'object' ? observed.priceVariant : observed) ??
+            ((turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value) === 'ultrafast'
               ? 'ultrafast'
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
-                : 'standard'),
-          });
+                : 'standard');
+          const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
+            id: nextCodexUsageReceiptId('codex'),
+            ...seg,
+            ...(resolvedModel ? { model: resolvedModel } : {}),
+            modelConfirmed,
+            priceVariant,
+          }));
+          // Gap segment (if any) precedes `last` so `usageTracker.lastApi` reflects
+          // the true latest request context size while turn totals match `delta`.
+          // Root foreground segments settle at turn boundary (`done`, terminal `error`,
+          // or non-done flush) rather than emitting an extra event per intermediate frame.
+          for (const seg of acceptedSegments) {
+            usageTracker.ingestApiCallUsage(seg);
+          }
           // Input/cache-only segments still belong in the ledger, but cannot
           // pair already reported output with a later generation denominator.
           let settledReading = false;
@@ -13821,6 +14514,7 @@ assertRouteCurrent();
         // 时 server 会把它降级, 这里第一时间感知, getFastMode() 立刻反映正确值, 不必等
         // 某个 turn 的响应推断。通知恒带完整 ThreadSettings, 故 serviceTier 总是 present。
         const s = params.threadSettings;
+        hostedSettingsConfirmation?.(params.threadId, s);
         const before = serviceTierState.value ?? null;
         const beforeModel = mutableModel;
         serviceTierState.value = normalizeServiceTier(s.serviceTier) ?? null;
@@ -13877,6 +14571,11 @@ assertRouteCurrent();
         log.warn('Codex Guardian warning', { threadId: params.threadId, message: params.message });
       },
       warning: (params) => {
+        // App-server can keep the configured tier in its snapshot while
+        // explicitly dropping it from requests for an unsupported model.
+        if (params.threadId && /^Configured service tier .+ will be omitted from requests\.$/.test(params.message)) {
+          hostedSettingsConfirmation?.(params.threadId, undefined);
+        }
         if (params.message.startsWith(CODEX_HTTPS_FALLBACK_WARNING_PREFIX)) {
           log.info('codex fell back to HTTPS transport; reconnect deadline cleared', { threadId });
           clearReconnectStall();
@@ -14171,11 +14870,38 @@ assertRouteCurrent();
         // 服务过载(模型容量不足)时接管重投：translator 命中 capacity 才回调，
         // 拿到进度就把错误透成非终止状态，本函数随后跳过 Done 收口。
         let turnReplayRetryScheduled = false;
-        translateErrorNotification(effectiveParams, eventQueue, {
+        const errorEventQueue = {
+          ...eventQueue,
+          push(ev: AgentEvent): boolean {
+            if (ev.type === 'error' && isTerminalAgentErrorEvent(ev)) {
+              const unsettledUsage = takeUnsettledTurnUsage(effectiveParams.turnId || currentTurnId || undefined);
+              if (unsettledUsage && ev.data && typeof ev.data === 'object') {
+                return eventQueue.push({
+                  ...ev,
+                  data: { ...(ev.data as Record<string, unknown>), usage: unsettledUsage },
+                });
+              }
+            }
+            return eventQueue.push(ev);
+          },
+        } as AsyncQueue<AgentEvent>;
+        translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
+          onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {
+            if (!reconnectStallCapacitySignal) {
+              handleObservedUpstreamCapacity(
+                {
+                  code: 'server_overloaded',
+                  ...(errorStatus !== undefined ? { status: errorStatus } : {}),
+                  observedAt: Date.now(),
+                },
+                { turnId: retryTurnId ?? currentTurnId, emitNotice: false },
+              );
+            }
+          },
           tryTakeOverOverload: () => {
             // 只接管 app-server 本来就不重试的容量拒绝(原始 willRetry !== true)。
             // TurnRetryTracker 把持续 retry 升级成终态的那条路径不接管：那说明
@@ -14309,6 +15035,7 @@ assertRouteCurrent();
       descendantParentThreadByThreadId.clear();
       rootTurnIdByDescendantThreadId.clear();
       terminalDescendantTurnIds.clear();
+      descendantUsageStateByThread.clear();
       // 会话收口后子代理卡不再有消费者。清状态**之前**必须先把仍在跑的卡收成终态:
       // 之后后代通知永远不会再到,只清内部状态会让渲染端一直留着最后一帧 running,卡片
       // 永久转圈(review)。
@@ -14334,6 +15061,7 @@ assertRouteCurrent();
         retireHostOnFailure: opts.retireHostOnCleanupFailure ?? true,
         closeHandleOnFailure: false,
       });
+      flushUnsettledTurnUsageReceipt(currentTurnId ?? undefined);
       try { eventQueue.end(); } catch (e) { log.warn('eventQueue.end threw', { error: String(e) }); }
       if (!released) throw new Error('Codex task cleanup remains unconfirmed');
     }
@@ -14365,6 +15093,29 @@ assertRouteCurrent();
       get id() { return sdkSessionId ?? '<pending>'; },
       agentKind: 'codex',
       get model() { return mutableModel; },
+      get appliedHostedStartupSelection() { return appliedHostedStartupSelection; },
+      async applyHostedRuntimeSelection(model, { providerId, effort, fastMode }) {
+        if (reviewMode || manualCompact || (fastMode && opts.fastModePolicy?.isAllowed() === false)
+          || await modelSwitchRequiresRebuild(model, { providerId })) {
+          throw new Error('Codex cannot apply the selection on the current native thread');
+        }
+        const nativeEffort = effort === null ? undefined : clampEffortForCodex(model, effort);
+        if (effort !== null && nativeEffort !== effort) throw new Error('Codex cannot apply the requested effort');
+        const applied = await applyHostedThreadSettings({
+          model,
+          effort: nativeEffort ?? 'none',
+          serviceTier: fastMode === 'ultrafast' ? 'ultrafast' : fastMode ? 'fast' : null,
+        });
+        if (applied.effort === effort && applied.fastMode === fastMode) {
+          mutableCatalogModel = model;
+          mutableProviderId = providerId;
+          mutableModel = applied.model;
+          mutableEffort = applied.effort;
+          hasSelectedEffort = applied.effort !== null;
+          refreshCodexAutoReviewerRoute(threadId);
+        }
+        return applied;
+      },
       get codexProxyActive() { return hostUsesCodexProxy; },
       get codexHostKey() { return currentHostKey; },
       get codexThreadModelProviderId() { return codexThreadModelProviderId; },
@@ -14441,6 +15192,7 @@ assertRouteCurrent();
         isTurnStartPending = true;
         if (!isContinuation) resetCodexSpeed(translatorRt);
         usageTracker.beginTurn();
+        settledTurnSegmentIds.clear();
         log.debug('send ▶ user message', {
           model: mutableModel,
           effort: mutableEffort,
@@ -14583,7 +15335,7 @@ assertRouteCurrent();
           threadId,
           input: turnInput,
           ...turnWorkspaceConfig,
-          effort: clampEffortForCodex(mutableModel, mutableEffort),
+          effort: currentWireEffort(),
           // 强制 reasoning summary='auto' — 不依赖用户 ~/.codex/config.toml 写没写
           // model_reasoning_summary, 让 thinking 文本在所有用户机器上一致流式出。
           // (v2.rs:5801-5803 turn/start 的 summary 会 override server config)
@@ -14858,7 +15610,7 @@ assertRouteCurrent();
               // 且无人可解（review #844 codex P1）。与正常 turn/start 同款边界。
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               // **发出后再复检**：RPC 在途期间 Stop / close / 撤单都拦不住它——
               // 计时器早已清空，cancelOverloadRetry 无从取消；abort() 又因为
@@ -14959,7 +15711,7 @@ assertRouteCurrent();
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-            ...criticalThreadRpcOptions(),
+            ...criticalThreadRpcOptions(Method.TurnStart),
           });
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -15022,7 +15774,7 @@ assertRouteCurrent();
               } else if (resumeServiceTierGeneration !== serviceTierMutationGeneration) {
                 void pushThreadSettings({ serviceTier: serviceTierState.value ?? null });
               }
-              turnParams.effort = clampEffortForCodex(mutableModel, mutableEffort);
+              turnParams.effort = currentWireEffort();
               if (mutableModel && mutableModel !== 'gpt-5') {
                 turnParams.model = mutableModel;
               } else {
@@ -15043,7 +15795,7 @@ assertRouteCurrent();
               if (turnParams.collaborationMode) {
                 turnParams.collaborationMode.settings.model = mutableModel;
                 turnParams.collaborationMode.settings.reasoning_effort =
-                  clampEffortForCodex(mutableModel, mutableEffort) ?? null;
+                  currentWireEffort() ?? null;
               }
               workspacePermissionProfileActive = 'permissions' in turnThreadWorkspaceConfig;
               workspacePermissionProfileFingerprint = workspacePermissionProfileActive
@@ -15064,7 +15816,7 @@ assertRouteCurrent();
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -15570,7 +16322,10 @@ assertRouteCurrent();
         interactionResolver = resolver;
       },
 
-      requiresModelSwitchRebuild: modelSwitchRequiresRebuild,
+      async requiresModelSwitchRebuild(model, target?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes }) {
+        return (target?.remoteRuntimeAxes !== undefined && unconfirmedHostedSettingsWrite)
+          || modelSwitchRequiresRebuild(model, target);
+      },
 
       // ── Phase 3: 运行时切换 (下一 turn 才生效, 内部已是 mutable 闭包) ──
       async setModel(
@@ -15843,6 +16598,7 @@ assertRouteCurrent();
       async setVendorOptions(patch: Record<string, unknown>) {
         // Keep the same vendorOptions object so active MCP handlers and the
         // host bridge see runtime Orca role/workflow updates by reference.
+        if (patch.orcaRole === 'lead' && vo.orcaRole !== 'lead') expectedMcpNeedsRecheck = true;
         Object.assign(vo, patch);
         registerRootCodexMcpContext();
         for (const descendantThreadId of descendantMcpThreadIds) {
@@ -16042,6 +16798,7 @@ assertRouteCurrent();
         discardOverloadRetry('manual compact');
         compactionStormTracker.reset();
         usageTracker.beginTurn();
+        settledTurnSegmentIds.clear();
         const result = new Promise<ManualCompactResult>((resolve, reject) => {
           manualCompact = {
             turnId: null, boundarySeen: false, cancelled: false, resolve, reject,
@@ -16217,12 +16974,15 @@ assertRouteCurrent();
       const hosts = new Map([...this.hosts].filter(([key]) => key.startsWith('local')));
       const generations = new Map([...this.hostGenerations].filter(([key]) => key.startsWith('local')));
       const writerCandidates = new Map([...hosts.values()].map((host) => [host, host.writerCandidate]));
+      const threadSubscribed = new Map([...hosts.values()].map((host) => [host, host.hasThreadSubscription(opts.threadId)]));
       for (const host of hosts.values()) observedHosts.add(host);
       const registryCurrent = () => {
         const currentHosts = [...this.hosts].filter(([key]) => key.startsWith('local'));
         const currentGenerations = [...this.hostGenerations].filter(([key]) => key.startsWith('local'));
         return currentHosts.length === hosts.size && currentGenerations.length === generations.size
-          && currentHosts.every(([key, host]) => hosts.get(key) === host && writerCandidates.get(host) === host.writerCandidate)
+          && currentHosts.every(([key, host]) => hosts.get(key) === host
+            && writerCandidates.get(host) === host.writerCandidate
+            && threadSubscribed.get(host) === host.hasThreadSubscription(opts.threadId))
           && currentGenerations.every(([key, generation]) => generations.get(key) === generation);
       };
       const settleRetirements = async () => {
@@ -16247,18 +17007,27 @@ assertRouteCurrent();
       // it runs on; without it a session's own host looked like another writer and every explicit
       // route apply closed and relinked an unchanged session.
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
-      const targetKey = localSessionHostIdentity({
+      const baseIdentity = {
         sessionId: opts.sessionId ?? '', accountProviderId,
         accountSessionHost: subscriptionAccount !== undefined || accountProviderId !== undefined
           || this.deps.isolateCodexAccountSessions === true,
         reviewMode: opts.reviewMode === true,
         customContext: typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0,
-        storage, policy: selection.policy, environmentIdentity: companionEnvironment?.identity,
-      }) + (subscriptionAccount ? `:subscription:${subscriptionAccount.id}` : '');
+        policy: selection.policy, environmentIdentity: companionEnvironment?.identity,
+      };
+      const subscriptionSuffix = subscriptionAccount ? `:subscription:${subscriptionAccount.id}` : '';
+      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage }) + subscriptionSuffix;
+      const freshLiveKey = storage ? localSessionHostIdentity(baseIdentity) + subscriptionSuffix : targetKey;
       if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
       for (const [key, host] of hosts) {
         if (!registryCurrent()) break;
         if (key === targetKey || !host.writerCandidate) continue;
+        // A session created via thread/start (without resumeSessionId) runs on the un-suffixed
+        // host key, then indexes its rollout location. While that same host still holds the live
+        // subscription for opts.threadId, an unchanged route stays on this host instead of closing
+        // and relinking it; once unsubscribed/closed, the next resume opens targetKey (with
+        // `:storage:...`), so a retained writer still requires transfer.
+        if (key === freshLiveKey && threadSubscribed.get(host)) continue;
         let cursor: string | null = null;
         do {
           const result: { data: string[]; nextCursor?: string | null } | null = await awaitCodexRouteSelection(
@@ -16413,6 +17182,9 @@ assertRouteCurrent();
             releaseForkLease = leased.release;
             forkHost = host;
             stage = 'host-start';
+            const customProvider = guestCodexHome || forkAccountId || nativeSubscriptionAccount || opts.remoteHostId
+              ? null : host.getCustomProviderModelProviderId?.(opts.providerId, opts.model);
+            if (customProvider) await host.selectModelProvider(customProvider);
             const initResp = await host.ensureStarted();
             // Child rollout discovery scans this.codexHome. The fork host may be
             // the first host started by this process, so hydrate it here.
@@ -16468,6 +17240,7 @@ assertRouteCurrent();
             }
             const params: ThreadForkParams = {
               threadId: opts.sourceSdkSessionId,
+              ...(customProvider ? { modelProvider: customProvider } : {}),
               ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
               ...(!usedNativeForkAnchor ? { persistExtendedHistory: true } : {}),
               ...(usedNativeForkAnchor ? { lastTurnId } : {}),

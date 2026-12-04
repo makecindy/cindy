@@ -31,9 +31,25 @@ export interface ProfilePanel {
   placeholder?: RemoteText;
 }
 export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[] }
+export interface CompanionModelGroupCandidateEffort {
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+  providerId: string;
+  model: string;
+  agentDeviceId?: string;
+  effort: string;
+  mergedId?: string;
+  mergedModel?: string;
+}
+
 /** One model group on the host: picked by the host, which fills the saved model on save (model-groups.md §6.2). */
 export interface CompanionModelGroup {
   id: string; name: string; sources: number; effort?: string;
+  /** True when enabled sources have differing custom efforts (or an older host omitted route.effort with non-uniform sources). */
+  mixedEffort?: boolean;
+  /** Host route-level default effort (used as fallback for per-source candidate matching on settled sessions). */
+  routeEffort?: string;
+  /** Enabled candidate-level effort overrides for matching a settled running session's per-source default. */
+  candidateEfforts?: CompanionModelGroupCandidateEffort[];
   /** The host's pick strategy; absent when this app does not know it (the host still picks, only the label is left out). */
   strategy?: CompanionModelGroupStrategy;
   /** The group's first enabled source: the saved model of a new entry until the host fills its current pick on save. */
@@ -41,6 +57,16 @@ export interface CompanionModelGroup {
 }
 const GROUP_STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'] as const;
 export type CompanionModelGroupStrategy = (typeof GROUP_STRATEGIES)[number];
+const GROUP_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+function sanitizeGroupEffort(value: unknown): string | undefined {
+  if (!string(value, 32)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (GROUP_EFFORTS.has(trimmed)) return trimmed;
+  if (trimmed === 'minimal') return 'low';
+  if (trimmed === 'ultra') return 'max';
+  return undefined;
+}
 /** Bounded like the host's own config (32 groups); only what the picker displays is kept. */
 export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[] | undefined {
   const routes = record(value)?.routes;
@@ -53,14 +79,43 @@ export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[]
     if (!string(id, 64) || !id || !string(name, 40) || !name.trim()) return [];
     const candidates = Array.isArray(route?.candidates) ? route.candidates.slice(0, 16) : [];
     const enabled = candidates.flatMap(item => (record(item) && record(item)!.off !== true ? [record(item)!] : []));
-    const first = enabled[0];
+    const first = enabled.find(item => item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi');
     const harness: 'claude' | 'codex' | 'pi' | null = first?.agentKind === 'cc' ? 'claude' : first?.agentKind === 'codex' ? 'codex' : first?.agentKind === 'pi' ? 'pi' : null;
     const fallback = first && harness && string(first.model, 256) && first.model && string(first.providerId, 256) && first.providerId
       ? { harness, model: first.model, providerId: first.providerId,
           ...(string(first.agentDeviceId, 256) && first.agentDeviceId ? { agentDeviceId: first.agentDeviceId } : {}) }
       : undefined;
+    const routeEffort = sanitizeGroupEffort(route?.effort);
+    const candidateEfforts: CompanionModelGroupCandidateEffort[] = [];
+    const effectiveEfforts: Array<string | undefined> = [];
+    for (const item of enabled) {
+      const candEffort = sanitizeGroupEffort(item.effort);
+      effectiveEfforts.push(candEffort ?? routeEffort);
+      const kind = item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi' || item.agentKind === 'acp'
+        ? item.agentKind : null;
+      if (candEffort && kind && string(item.providerId, 256) && item.providerId && string(item.model, 256) && item.model) {
+        const merged = record(item.merged);
+        const mergedId = merged && string(merged.id, 64) && merged.id ? merged.id : undefined;
+        const mergedModel = merged && string(merged.model, 256) && merged.model ? merged.model : undefined;
+        candidateEfforts.push({
+          agentKind: kind,
+          providerId: item.providerId,
+          model: item.model,
+          ...(string(item.agentDeviceId, 256) && item.agentDeviceId ? { agentDeviceId: item.agentDeviceId } : {}),
+          effort: candEffort,
+          ...(mergedId && mergedModel ? { mergedId, mergedModel } : {}),
+        });
+      }
+    }
+    const uniformEffort = enabled.length === 0
+      ? routeEffort
+      : (effectiveEfforts[0] && effectiveEfforts.every(item => item === effectiveEfforts[0]) ? effectiveEfforts[0] : undefined);
+    const mixedEffort = !uniformEffort && (enabled.length > 0 || !routeEffort);
     return [{ id, name: name.trim(), ...(strategy ? { strategy } : {}), sources: enabled.length,
-      ...(string(route?.effort, 32) && route.effort ? { effort: route.effort } : {}),
+      ...(uniformEffort ? { effort: uniformEffort } : {}),
+      ...(mixedEffort ? { mixedEffort: true } : {}),
+      ...(routeEffort ? { routeEffort } : {}),
+      ...(candidateEfforts.length > 0 ? { candidateEfforts } : {}),
       ...(fallback ? { fallback } : {}) }];
   });
 }

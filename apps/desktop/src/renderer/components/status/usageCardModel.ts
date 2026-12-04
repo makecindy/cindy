@@ -1,4 +1,6 @@
+import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
+import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
@@ -7,6 +9,7 @@ import type { XaiRateLimitSnapshot } from '@/hooks/useXaiRateLimit';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { selectCodexCapacityWindow } from '@cindy/maker-shared/subscription-capacity';
 import type {
   DeepSeekAccountUsageSnapshot,
   ZhipuCodingPlanQuotaSnapshot,
@@ -37,10 +40,16 @@ export interface UsageCardWindow {
   };
   /** Only set when the provider supplies a known duration and observation time. */
   paceWindowMinutes?: number;
+  capacityWindow?: { poolKey: string; windowMinutes: number } | null;
+  /** Ready-only local API-equivalent capacity line rendered under the calibrated window in popovers. */
+  capacityNote?: string;
   detail?: string;
   /** Composition of this window, not independently enforceable quota windows. */
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
 }
+
+/** 一份快过期、照现在的速度还用不完的额度：是谁的、还剩多少、什么时候重置(epoch 秒)、有多急。 */
+export interface UsageCardExpiring { key: string; name: string; remaining: number; resetsAt: number; level: 'warn' | 'crit' }
 
 export interface UsageCardAccount {
   title?: string;
@@ -49,6 +58,8 @@ export interface UsageCardAccount {
   windows: UsageCardWindow[];
   details?: string[];
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
+  /** 这张卡片说的这几个成员里，快过期还没用完的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
+  expiring?: UsageCardExpiring[];
   emptyText?: string;
   updatedAt?: number | null;
   /** Optional recovery for a failed read; counters and other usage stay intact. */
@@ -262,6 +273,7 @@ export function buildCodexUsageCard(
   locale?: string,
 ): UsageCardAccount {
   const windows: UsageCardWindow[] = [];
+  const capacityWindow = selectCodexCapacityWindow(snapshot, nowMs);
   for (const key of ['primary', 'secondary'] as const) {
     const window = snapshot?.[key];
     if (!window || !Number.isFinite(window.usedPercent)) continue;
@@ -271,6 +283,7 @@ export function buildCodexUsageCard(
       showRemaining: true,
       window: { utilization: window.usedPercent, resetsAt: window.resetsAt },
       paceWindowMinutes: window.windowMinutes === 10_080 ? 10_080 : undefined,
+      capacityWindow: capacityWindow?.slot === key ? capacityWindow : null,
     });
   }
   const details: string[] = [];
@@ -448,5 +461,46 @@ export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | nul
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
     notices: snapshot?.windows.some(window => window.limited) ? [{ text: t('quotaCard.limitRejected'), tone: 'crit' }] : [],
+  };
+}
+
+/** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
+export function buildCommandCodeUsageCard(
+  snapshot: CommandCodeUsageSnapshot | null,
+  t: TFunction,
+): UsageCardAccount {
+  const labels = {
+    fiveHour: 'providerAccountUsage.kimi.limit_5h',
+    weekly: 'providerAccountUsage.kimi.limit_7d',
+    monthly: 'providerAccountUsage.kimi.limit_month_total',
+  } as const;
+  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+    key: window.id,
+    title: t(labels[window.id]),
+    showRemaining: true,
+    window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
+  })) ?? [];
+  return {
+    title: 'Command Code',
+    planLabel: snapshot?.planId ? snapshot.planId.toUpperCase() : undefined,
+    windows,
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnapshot | null, t: TFunction): UsageCardAccount {
+  const current = snapshot && (snapshot.resetsAt === null || snapshot.resetsAt > Date.now()) ? snapshot : null;
+  return {
+    title: t('providerAccountUsage.bailian.title'),
+    windows: current ? [{
+      key: 'bailian-monthly',
+      title: t('providerAccountUsage.kimi.limit_month_total'),
+      showRemaining: true,
+      window: { utilization: current.usedPercent, resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000 },
+    }] : [],
+    updatedAt: current?.fetchedAt,
+    emptyText: current ? undefined : t('quotaCard.waiting'),
   };
 }

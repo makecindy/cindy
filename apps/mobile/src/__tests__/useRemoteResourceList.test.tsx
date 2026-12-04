@@ -7,7 +7,7 @@ import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResource
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, focused: true,
   link: { connectionEpoch: 1, status: 'online', presenceVersion: 1, getPresenceAvailability: vi.fn((_deviceId: string) => true as boolean | null),
-    getSubscriptionIdentity: vi.fn(() => 1 as number | null), invoke: vi.fn(), openLink: vi.fn(), onRemoteResourceChanged: vi.fn((_listener: (deviceId: string, payload: { collectionId: string }) => void) => () => {}), subscribe: vi.fn(), unsubscribe: vi.fn() },
+    getSubscriptionIdentity: vi.fn(() => 1 as number | null), invoke: vi.fn(), openLink: vi.fn(), onRemoteResourceChanged: vi.fn((_listener: (deviceId: string, payload: { collectionId: string }) => void) => () => {}), subscribe: vi.fn(async () => undefined), unsubscribe: vi.fn(async () => undefined) },
   app: { currentState: 'active', listeners: new Set<(state: string) => void>() },
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
   list: vi.fn(), cached: [] as HostedRemoteCollectionItem[], persist: vi.fn(), snapshot: vi.fn(),
@@ -19,7 +19,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => h.translation }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
 vi.mock('@/device-link/remoteStatus', async () => ({ ...await vi.importActual<typeof import('@/device-link/remoteStatus')>('@/device-link/remoteStatus'), formatRemoteError: (error: unknown) => String(error) }));
-vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
 vi.mock('@/device-link/remoteResourceCache', () => ({
   readRemoteResourceSnapshot: h.snapshot, cacheRemoteResourceItems: h.persist,
   peekRemoteResourceSnapshot: () => undefined,
@@ -32,14 +31,20 @@ vi.mock('@/device-link/remoteResources', async (original) => ({
   ...await original<typeof import('@/device-link/remoteResources')>(), listRemoteCollection: h.list,
 }));
 import { useRemoteResourceList } from '@/session/useRemoteResourceList';
+import { botGroupViewTopic } from '@cindy/device-link';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const targets = [{ deviceId: 'mac', deviceName: 'Mac' }, { deviceId: 'pc', deviceName: 'PC' }];
 const item = (id: string) => ({ ref: { collectionId: 'teammates', kind: 'bot', id }, display: { title: id, preview: 'Last real reply', lastReplyAt: 200 }, revision: '1', links: [] });
 const cached = (host: RemoteResourceHostTarget, id: string): HostedRemoteCollectionItem => ({ key: `${host.deviceId}:${id}`, host, item: item(id) });
 let root: Root | undefined;
 let result: ReturnType<typeof useRemoteResourceList>;
-function Probe({ enabled = true }: { enabled?: boolean }) { result = useRemoteResourceList('teammates', targets, enabled); return null; }
-async function render(enabled = true) { root ??= createRoot(document.createElement('div')); await act(async () => root!.render(createElement(Probe, { enabled }))); }
+function Probe({ enabled, collectionId }: { enabled: boolean; collectionId: string }) {
+  result = useRemoteResourceList(collectionId, targets, enabled); return null;
+}
+async function render(enabled = true, collectionId = 'teammates') {
+  root ??= createRoot(document.createElement('div'));
+  await act(async () => root!.render(createElement(Probe, { enabled, collectionId })));
+}
 beforeEach(() => {
   vi.clearAllMocks(); h.app.currentState = 'active'; h.app.listeners.clear(); h.auth.accountGeneration = 1; h.auth.user.id = 'owner'; h.cached = []; h.focused = true;
   h.link.getSubscriptionIdentity.mockReturnValue(1); h.link.status = 'online'; h.link.connectionEpoch = 1; h.link.getPresenceAvailability.mockReturnValue(true);
@@ -48,6 +53,21 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 describe('shared real resource list', () => {
+  it('holds group list interest only during a focused foreground interval', async () => {
+    vi.useFakeTimers();
+    await render(true, 'bot-groups');
+    const topic = botGroupViewTopic();
+    const groupCalls = (calls: unknown[][]) => calls.filter(call => (call[2] as string[]).includes(topic));
+    expect(groupCalls(h.link.subscribe.mock.calls).map(call => call[1])).toEqual(['mac', 'pc']);
+    const reads = h.list.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+    expect(h.list).toHaveBeenCalledTimes(reads);
+    await act(async () => { h.app.currentState = 'background'; h.app.listeners.forEach(fn => fn('background')); });
+    expect(groupCalls(h.link.unsubscribe.mock.calls).map(call => call[1])).toEqual(['mac', 'pc']);
+    h.focused = false; await render(true, 'bot-groups');
+    await act(async () => { h.app.currentState = 'active'; h.app.listeners.forEach(fn => fn('active')); });
+    expect(groupCalls(h.link.subscribe.mock.calls)).toHaveLength(2);
+  });
   it('fills a slow disk shard after another computer replied, without reviving its deleted rows', async () => {
     vi.useFakeTimers();
     let finish!: (snapshot: unknown) => void;
@@ -90,6 +110,19 @@ describe('shared real resource list', () => {
     expect(result.error).toContain('host unavailable');
     expect(h.persist).toHaveBeenCalledWith('owner', 'teammates', result.items);
   });
+  // Regression: a legacy host's CHANNEL_NOT_ALLOWED appeared as the selected empty host's error.
+  // Unit: real roster hook; one empty success and one distinct failed transport peer.
+  it('attributes a partial resource-list failure to its source device', async () => {
+    h.list.mockImplementation(async (_invoke, host) => {
+      if (host.deviceId === 'pc') throw new Error('[CHANNEL_NOT_ALLOWED] legacy host');
+      return { items: [] };
+    });
+    await render();
+    expect(result.items).toEqual([]);
+    expect(result.error).toContain('CHANNEL_NOT_ALLOWED');
+    expect(result.errorForDevice('mac')).toBeNull();
+    expect(result.errorForDevice('pc')).toContain('CHANNEL_NOT_ALLOWED');
+  });
   it('bounds cache hydration and never resurrects stale entries when a late cache arrives after live deletion', async () => {
     vi.useFakeTimers();
     let finish!: (snapshot: unknown) => void;
@@ -108,6 +141,7 @@ describe('shared real resource list', () => {
     expect(h.list).not.toHaveBeenCalled();
     expect(result.loading).toBe(false);
     expect(result.error).toContain('devices.resources.hostOffline');
+    expect(result.errorForDevice('mac')).toContain('devices.resources.hostOffline');
   });
   it('does not treat a malformed response as authoritative deletion', async () => {
     h.cached = [cached(targets[0], 'keep')]; h.list.mockResolvedValue({ unexpected: true });
@@ -268,8 +302,35 @@ it('keeps current-epoch evidence through a failed refresh, retries only failures
   await act(async () => vi.advanceTimersByTimeAsync(900));
   expect(h.list.mock.calls.slice(before).map(([, host]) => host.deviceId)).toEqual(['mac']);
   expect(result.items.map(row => row.item.ref.id)).toEqual(['recovered', 'fresh-pc']);
+  expect(result.errorForDevice('mac')).toBeNull();
+  expect(result.error).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(60000));
   expect(h.list).toHaveBeenCalledTimes(before + 1);
+});
+
+// Regression: a retry of one transient peer must not erase an unrelated old peer's refusal.
+// Unit: real roster hook, one non-retryable error and one retryable timeout.
+it('retains an unselected computer error across a retry of another computer', async () => {
+  vi.useFakeTimers();
+  await render();
+  h.list.mockImplementation(async (_invoke, host) => {
+    throw new Error(host.deviceId === 'mac' ? 'CHANNEL_NOT_ALLOWED' : 'INVOKE_TIMEOUT');
+  });
+  await act(async () => { void result.refresh(); });
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  h.list.mockImplementation(async (_invoke, host) => host.deviceId === 'pc'
+    ? { items: [item('recovered-pc')] } : Promise.reject(new Error('CHANNEL_NOT_ALLOWED')));
+  await act(async () => vi.advanceTimersByTimeAsync(900));
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(2);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc').length).toBeGreaterThan(2);
+  expect(result.errorForDevice('mac')).toContain('CHANNEL_NOT_ALLOWED');
+  expect(result.error).toContain('CHANNEL_NOT_ALLOWED');
+  expect(result.errorForDevice('pc')).toBeNull();
+  // The retry reached only PC. A later focus must recheck the still-failed Mac.
+  const macReads = h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac').length;
+  await render(false);
+  await render(true);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac').length).toBeGreaterThan(macReads);
 });
 
 it('does not authorize an old epoch while a new read is pending and cancels retry when hidden', async () => {

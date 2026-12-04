@@ -54,7 +54,7 @@ export interface GhostKvStore {
 
 /**
  * 不要求清除私有状态的旧日志和对账路径用此兼容清理，只记录失败。
- * 显式卸载直接调用 `remove`，失败仍完成卸载并保留日志供启动恢复。
+ * 显式卸载直接调用 `remove`，失败仍完成卸载并保留日志供启动或重装时续跑。
  */
 export function removeGhostKvBestEffort(
   store: Pick<GhostKvStore, 'remove'>,

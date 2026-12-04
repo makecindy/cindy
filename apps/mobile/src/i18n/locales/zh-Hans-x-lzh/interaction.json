@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "纳",
+    "installSourceUnverified": "此机未示此自订之坊之库，不能自手机纳之。可先于彼机更新 Cindy 并刷新此坊，再令 Agent 试之；此处唯可却之，欲纳请于电脑定之。",
     "mcpComplete": "已毕",
     "mcpCancel": "罢",
     "mode": {
@@ -44,6 +45,8 @@
     "exit": "出谋划式"
   },
   "panel": {
+    "recommended": "所荐",
+    "recommendedOption": "{{label}}（所荐）",
     "questionUnanswered": "未答",
     "questionWithdrawn": "无须再答",
     "withdrawnDraft": "此问无须再答。\n{{reason}}\n草稿尚存，可另作补充发送。",
@@ -119,7 +122,22 @@
       "tooShort": "所填须足 {{count}} 字。",
       "tooLong": "所填勿逾 {{count}} 字。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已略",
+    "answeredByCollaborator": "他员已答",
+    "answeredByCollaboratorNamed": "{{name}} 已答",
+    "partiallyAnswered": "已答其半（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "补答",
+    "cancelFollowUp": "罢",
+    "sendFollowUp": "遣补答",
+    "followUpDisclaimer": "原问已逾时，呈后将附原题作新讯遣出，由 Agent 核察其尚合宜否。",
+    "answeredByOwner": "主人已答",
+    "closeAllAsync": "尽闭",
+    "jumpToSourceImages": "观对应之图",
+    "jumpToSourceContext": "寻原处",
+    "followedUpBelow": "下方已补答",
+    "followUpSending": "方遣补答…",
+    "addFollowUp": "续补"
   },
   "kinds": {
     "permission": {
@@ -195,6 +213,17 @@
     "fromWorkerNamed": "Worker「{{role}}」之讯",
     "fromWorker": "Worker 之讯",
     "fromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 所报凡 {{count}}",
+      "task": "他差事",
+      "autoDone": "Worker 事毕，自动回报",
+      "autoFailed": "Worker 中辍 · 自动回报",
+      "openTask": "启此差事",
+      "expand": "展全文",
+      "collapse": "收之"
+    },
     "emptyMessageBody": "（空讯）"
   },
   "contextSheet": {
@@ -206,7 +235,8 @@
       "complete": "已毕",
       "budgetLimited": "已至上限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候网络复通"
     },
     "goalLabel": "鹄",
     "goalObjectiveAccessibility": "鹄之所在",
@@ -231,7 +261,8 @@
     "enablePhotoPermission": "启照片权柄",
     "enable": "往启",
     "icloudTimeout": "图犹自 iCloud 取下，候之逾时。请察网络，稍后再试。",
-    "photoNotReadable": "此图暂不可读（或未自 iCloud 取下完毕），请稍后再试。"
+    "photoNotReadable": "此图暂不可读（或未自 iCloud 取下完毕），请稍后再试。",
+    "goalNetworkHint": "络道暂阻，待其复通自续其志"
   },
   "pluginSetup": {
     "remoteDesktop": "启桌面",

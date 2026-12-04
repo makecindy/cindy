@@ -37,6 +37,7 @@ import { DatabaseSizeWarningBanner } from './DatabaseSizeWarningBanner';
 import { NativeBuildBanner } from './NativeBuildBanner';
 import { LocalNetworkBanner } from './LocalNetworkBanner';
 import { UserInfoSection } from './UserInfoSection';
+import { THEME_DECOR_PANE_PROPS } from '@/themes/decorationHooks';
 
 /** 折叠态 rail 宽度（px）——78px 与 ContentHeader 的红绿灯让位(pl-[78px])对齐:
  *  macOS 三个窗口控制点(traffic lights)整簇约 70px,rail 必须 ≥ 它才能完整容纳,
@@ -166,6 +167,7 @@ export function Sidebar({
   return (
     <aside
       ref={sidebarRef}
+      {...THEME_DECOR_PANE_PROPS}
       {...(isPeek ? peekDrawerProps : undefined)}
       aria-label={t('sidebar.ariaLabel')}
       aria-hidden={isCollapsed && !isPeek}
@@ -258,7 +260,7 @@ export function Sidebar({
           (CCAgentSidebarUpper 的结果 overlay)这两个兄弟子树的共同祖先处,只实例化一次
           会话搜索状态,经 context 共享。外壳本身仍不感知搜索细节,只负责放置 Provider。 */}
         {shouldMountFeatureContent && (
-          <ConversationSearchProvider>
+          <ConversationSearchProvider isRail={isRail} isHidden={isCollapsed && !isPeek}>
             {/* 顶部常驻动作/导航列表(新建 / 自动任务 / Skill / 搜索)。
               取代原 HorizontalTabbar:同级等权列表行,无单独项目 Tab。
               rail（收窄）态放不下,隐藏——rail 自身承担入口;展开后回归。

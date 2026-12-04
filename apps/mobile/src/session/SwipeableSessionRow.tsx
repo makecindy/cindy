@@ -103,6 +103,8 @@ export interface SwipeableSessionRowProps {
   inboxMode?: boolean;
   /** Row sits in the pinned section: its options sheet leaves out the inbox actions. */
   pinnedSection?: boolean;
+  /** Suppresses the trailing left-swipe panel and full left-swipe trigger (e.g. inbox working section). */
+  hideRightActions?: boolean;
   /** 目标会话:id 作互斥 key,pinnedAt 决定右滑按钮图标(Pin/PinOff)与动作方向。 */
   session: RemoteSession;
   registry: SwipeRowRegistry;
@@ -135,12 +137,13 @@ function SwipeableSessionRowInner({
   onComplete,
   inboxMode = false,
   pinnedSection = false,
+  hideRightActions = false,
   testID,
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
   // Inbox: archive becomes a one-tap Done (button and full swipe alike).
-  const completeAction = inboxMode && session.status !== 'archived' && onComplete !== undefined;
+  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   // The same task may appear in its project and in the fixed inbox at once.
   const instanceId = useId();
@@ -161,6 +164,7 @@ function SwipeableSessionRowInner({
   const armedRef = useRef(false);
   const armedProgress = useRef(new Animated.Value(0)).current;
   const previousRowKeyRef = useRef(rowKey);
+  const previousHideRightActionsRef = useRef(hideRightActions);
   const [mountedActionRowKey, setMountedActionRowKey] = useState<string | null>(null);
   const actionsMounted = mountedActionRowKey === rowKey;
 
@@ -184,6 +188,13 @@ function SwipeableSessionRowInner({
     setMountedActionRowKey(null);
     previousRowKeyRef.current = rowKey;
   }, [rowKey, stopActionAnimation]);
+
+  useEffect(() => {
+    if (!previousHideRightActionsRef.current && hideRightActions) {
+      methodsRef.current?.close();
+    }
+    previousHideRightActionsRef.current = hideRightActions;
+  }, [hideRightActions]);
 
   // 行卸载(归档/删除后随数据消失、列表虚拟化回收)时注销;registry 内部只清
   // 「当前记录仍是自己」的条目,不会误伤已经接管的新行。
@@ -247,10 +258,11 @@ function SwipeableSessionRowInner({
       onMarkRead(session);
       return;
     }
+    if (hideRightActions) return;
     if (-releaseTranslation < fullSwipeThreshold) return;
     // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
     onArchive(session);
-  }, [fullSwipeThreshold, close, onMarkRead, onArchive, readReleaseTranslation, session]);
+  }, [fullSwipeThreshold, hideRightActions, close, onMarkRead, onArchive, readReleaseTranslation, session]);
 
   const handleReadPress = useCallback(() => {
     close();
@@ -262,7 +274,7 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = inboxMode && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
@@ -370,7 +382,7 @@ function SwipeableSessionRowInner({
       onSwipeableOpenStartDrag={handleOpenStartDrag}
       onSwipeableWillOpen={handleWillOpen}
       renderLeftActions={renderLeftActions}
-      renderRightActions={renderRightActions}
+      renderRightActions={hideRightActions ? undefined : renderRightActions}
       testID={testID}
     >
       <View onLayout={onRowLayout}>{children}</View>

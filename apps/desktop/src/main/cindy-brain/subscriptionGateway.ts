@@ -42,6 +42,7 @@ import {
   type GhostActivityEventName,
   type GhostControlPointData,
   type GhostControlPointFailureAction,
+  type GhostOptimizingFailureAction,
   type GhostControlPointId,
   type GhostRuntimeControlPointResult,
   type GhostModelRoute,
@@ -165,6 +166,8 @@ export interface GhostSubscriptionGatewayDeps {
   ownerScope?: GhostOwnerScope;
   /** hookId 生成(测试注入固定序列;缺省 randomUUID)。 */
   newHookId?(): string;
+  /** Optional observation for an isolated Forge replay. No reply data is exposed. */
+  onControlPointFailure?(kind: 'timeout' | 'rejected'): void;
   resolveMessageHookContext?(sessionId: string): MessageHookContext | Promise<MessageHookContext>;
   log?: {
     info(msg: string, meta?: Record<string, unknown>): void;
@@ -632,7 +635,7 @@ export class GhostSubscriptionGateway {
   async screenControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
     timeoutMs?: number,
   ): Promise<RuntimePluginControlResult> {
     const ownerScope = this.captureOwnerScope();
@@ -647,6 +650,7 @@ export class GhostSubscriptionGateway {
       : findInstalledGhostByInstanceId(this.deps.listGhosts(), target.pluginId);
     const ghost = findTarget();
     const failed = (ghostId: string, ghostName: string, why: string): GhostRuntimeControlPointResult => {
+      this.deps.onControlPointFailure?.('rejected');
       this.deps.log?.warn('control point unanswered', { ghostId, point, onFailure: target.onFailure, why });
       if (target.onFailure === 'allow') return { action: 'allow' };
       return { action: target.onFailure, ghostId, ghostName, reason: '', failure: true };
@@ -722,6 +726,7 @@ export class GhostSubscriptionGateway {
     }
     if (runtimePoint && verdict.action !== 'allow') return failed(ghostId, ghost.manifest.name, 'invalid-verdict');
     // Legacy points retain their fail-open handling of unsupported answers.
+    if (verdict.action !== 'allow') this.deps.onControlPointFailure?.('rejected');
     return checked({ action: 'allow' });
   }
 
@@ -758,7 +763,10 @@ export class GhostSubscriptionGateway {
     this.pendingHooks.set(hookId, { ghostId, resolve: resolveVerdict });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
     const timer = setTimeout(() => {
-      if (this.pendingHooks.delete(hookId)) resolveVerdict(null);
+      if (this.pendingHooks.delete(hookId)) {
+        this.deps.onControlPointFailure?.('timeout');
+        resolveVerdict(null);
+      }
     }, timeoutMs);
     timer.unref?.();
     let deliverFailure: string | null = null;
@@ -1004,6 +1012,21 @@ export function isGhostSessionSwitchEligibleRow(row: {
   return (
     (row.source === 'desktop' || row.source === 'shared' || row.source === 'plugin') &&
     (row.orcaRole == null || row.orcaRole === 'lead')
+  );
+}
+
+/**
+ * PR 发布漏卡兜底资格的行级判定：覆盖桌面主会话以及 Orca Worker / Lead 会话
+ * （Worker 需自主发 PR 并开启跟进；IM、scheduler、learn、review 等仍排除）。
+ * 与插件订阅投递资格（isGhostEligibleSessionRow）解耦，不向插件订阅广播 Orca 噪音。
+ */
+export function isPrPublishFallbackEligibleRow(row: {
+  source: string | null | undefined;
+  orcaRole: string | null | undefined;
+}): boolean {
+  return (
+    (row.source === 'desktop' || row.source === 'shared' || row.source === 'plugin') &&
+    (row.orcaRole == null || row.orcaRole === 'worker' || row.orcaRole === 'lead')
   );
 }
 

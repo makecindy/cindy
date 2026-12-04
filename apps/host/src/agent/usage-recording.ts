@@ -14,6 +14,7 @@ import {
 } from '../../../desktop/src/main/turnCostBroadcasterCore.ts';
 import { recordModelMismatchOnMessage } from '../../../desktop/src/main/modelMismatchBroadcasterCore.ts';
 import { recordCodexTurnUsage, recordModelTurnUsage, recordTurnSpend } from '../../../desktop/src/main/usageBroadcasterCore.ts';
+import { recordSessionAcpTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionAcpTurnUsageCore.ts';
 import { recordSessionClaudeTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionClaudeTurnUsageCore.ts';
 import { recordSessionCodexTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionCodexTurnUsageCore.ts';
 import { recordSessionPiTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionPiTurnUsageCore.ts';
@@ -194,6 +195,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     triggerCodexAccountUsageRefresh: () => {},
     triggerXaiSubscriptionUsageRefresh: () => {},
     recordProviderAccountActivity: () => {},
+    recordSubscriptionCapacityTurn: () => false,
   });
 
   // The desktop's per-task usage tables (register.ts :4229–4284, :4802–4804), cleared on close (:6064–6070).
@@ -312,6 +314,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         recordSessionClaudeTurnUsage(recorderDeps, session, event, persistId, completedTurnWallClockMs, isContinuationBoundary);
         recordSessionCodexTurnUsage(recorderDeps, session, event, persistId);
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
+        recordSessionAcpTurnUsage(session, event, persistId);
       });
     },
 

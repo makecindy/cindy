@@ -146,10 +146,19 @@ describe('dingtalk teammate-owned connection', () => {
     const personal = buildDingTalkAdapter(im, CONFIG);
     const ownerEvent = { messageId: 'm1', speaker: { id: 'owner-1', name: 'Owner', isOwner: true } } as unknown as IMMessageEvent;
     const guestEvent = { messageId: 'm2', speaker: { id: 'g', name: 'Guest', isOwner: false } } as unknown as IMMessageEvent;
+    const companionGuestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
+    const personalOwnerPolicy = personal.turnPermissionPolicyFor?.(ownerEvent);
+    const personalGuestPolicy = personal.turnPermissionPolicyFor?.(guestEvent);
     expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
-    expect(adapter.turnPermissionPolicyFor?.(guestEvent)).toBeDefined();
-    expect(personal.turnPermissionPolicyFor?.(ownerEvent)).toBeDefined();
+    expect(companionGuestPolicy).toBeDefined();
+    expect(personalOwnerPolicy).toBeDefined();
+    expect(personalGuestPolicy).toBeDefined();
     expect(adapter.turnPermissionPolicyFor?.({ messageId: 'dm' } as IMMessageEvent)).toBeUndefined();
+    // P1 regression: bypassPermissions only exempts verified owner policies, never guest group turns.
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalOwnerPolicy!)).toBe(true);
+    expect(personal.turnPolicyOptionalForMode?.('auto', personalOwnerPolicy!)).toBe(false);
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!)).toBe(false);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!)).toBe(false);
   });
 });
 

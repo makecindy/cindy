@@ -6,6 +6,7 @@ import {
   HOST_APP_SDK_PATH,
   CINDY_VIEW_STATE_SDK_PATH,
   CINDY_VIEW_STATE_REACT_SDK_PATH,
+  MCP_APP_RESOURCE_PRESENTED_SCRIPT,
   type McpAppDocument,
 } from "@cindy/maker-shared/mcp-apps";
 import native from "../../modules/cindy-html-preview/src/CindyHtmlPreviewModule";
@@ -191,6 +192,7 @@ export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><
 export async function prepareMcpAppNativeDocument(
   document: McpAppDocument,
   bridgeKey: string,
+  isPageSession = false,
 ): Promise<McpAppNativeDocument> {
   if (!native?.appHostAvailable || !native.startApp) throw new Error("MCP_APP_NATIVE_UPDATE_REQUIRED");
   const server = native;
@@ -266,7 +268,9 @@ export async function prepareMcpAppNativeDocument(
     const html = (await import("@cindy/maker-shared/mcp-app-sdk")).withHostAppSdk(
       document.html, new URL(HOST_APP_SDK_PATH, resourceUrl).href,
       addon ? { coreUrl: new URL(CINDY_VIEW_STATE_SDK_PATH, resourceUrl).href, reactUrl: new URL(CINDY_VIEW_STATE_REACT_SDK_PATH, resourceUrl).href } : undefined,
-      MCP_APP_FOCUS_SCRIPT + (Platform.OS === "ios" ? IOS_INLINE_SCROLL : ""),
+      MCP_APP_FOCUS_SCRIPT + (isPageSession
+        ? (document.readyWhen === 'document-load' ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : "")
+        : Platform.OS === "ios" ? IOS_INLINE_SCROLL : ""),
     );
     resource.writeSync(html);
     const resourceOrigin = new URL(resourceUrl).origin;
