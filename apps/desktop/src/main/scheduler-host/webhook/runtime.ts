@@ -5,14 +5,13 @@ import type { Scheduler } from '@cindy/maker-scheduler';
 import { ScheduleWebhookHost, type ScheduleWebhookReceiver } from './index.js';
 import type { RemoteWebhookQuota } from './remote.js';
 import { deviceName } from '../../device-link/deviceName.js';
+import { showLocalDesktopNotification } from '../../localDesktopNotification.js';
 
 type Logger = ConstructorParameters<typeof ScheduleWebhookHost>[1];
 
 let host: ScheduleWebhookHost | null = null;
 let generation = 0;
 let stopWatchingAuth: (() => void) | null = null;
-/** 持有引用，否则通知对象被回收后点击事件不会触发。 */
-let quotaNotification: Notification | null = null;
 
 /** 本机接收服务只给开发联调：正式版没有这个入口，使用 Webhook 必须有 Cindy 账号。 */
 function localIngressEnabled(): boolean {
@@ -31,20 +30,13 @@ async function notifyQuotaExhausted({ limit, resetAt }: RemoteWebhookQuota): Pro
     .replaceAll('{{limit}}', String(limit))
     .replaceAll('{{time}}', new Date(resetAt).toLocaleString());
   const notification = new Notification({ title: t('scheduler.webhook.quotaNotifyTitle'), body });
-  quotaNotification = notification;
-  const release = () => {
-    if (quotaNotification === notification) quotaNotification = null;
-  };
   notification.on('click', () => {
     const window = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
     if (window?.isMinimized()) window.restore();
     window?.show();
     window?.focus();
-    release();
   });
-  notification.on('close', release);
-  notification.on('failed', release);
-  notification.show();
+  showLocalDesktopNotification(notification);
 }
 
 export async function startScheduleWebhooks(scheduler: Scheduler, logger: Logger): Promise<void> {

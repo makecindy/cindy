@@ -7,6 +7,7 @@
 import { Notification, dialog, type BrowserWindow } from 'electron';
 
 import { t } from '../i18n.desktop.js';
+import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 import type { SetupTransferPrompt } from './transfer.js';
 
@@ -70,7 +71,7 @@ export async function confirmSetupTransfer(
           title: t('setupMigration.transfer.prompt.title'),
           body: `${message} (${prompt.code})`,
         });
-        notice.show();
+        showLocalDesktopNotification(notice);
       }
     } catch {
       // Best-effort attention cue; the modal confirmation dialog still governs approval.

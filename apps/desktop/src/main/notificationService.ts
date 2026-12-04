@@ -40,10 +40,8 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
-import {
-  isLocalPrivacyScreenActive,
-  onLocalPrivacyScreenChange,
-} from './remote-desktop/privacyScreenPresence';
+import { isLocalPrivacyScreenActive } from './remote-desktop/privacyScreenPresence';
+import { dismissLocalDesktopNotification, showLocalDesktopNotification } from './localDesktopNotification';
 import {
   getNotificationImageLabel,
   getSessionExternalNotificationText,
@@ -58,19 +56,6 @@ export type { SessionEventKind } from './sessionNotificationCopy';
 const log = createLogger('notificationService');
 let desktopNotificationsEnabled = true;
 let shouldSilenceTaskNotification: (kind: SessionEventKind) => boolean = () => false;
-let stopPrivacyNotificationWatch: (() => void) | null = null;
-
-/** Dismisses active local OS notification banners (e.g. when a privacy screen covers this Mac). */
-export function dismissLiveDesktopNotifications(): void {
-  for (const notification of [...liveNotifications]) {
-    liveNotifications.delete(notification);
-    try {
-      notification.close();
-    } catch {
-      // Ignore already-closed native notifications.
-    }
-  }
-}
 
 /** Renderer owns persistence; main keeps the current value for scheduler-originated toasts. */
 export function getDesktopNotificationsEnabled(): boolean {
@@ -79,21 +64,12 @@ export function getDesktopNotificationsEnabled(): boolean {
 
 /** A local protection failure can happen while the owner is away. */
 export function showPrivacyScreenNotification(title: string, body: string, openSettings: () => void): void {
-  if (!desktopNotificationsEnabled || !Notification.isSupported()) return;
-  let notification: Notification | undefined;
-  const release = () => { if (notification) liveNotifications.delete(notification); };
+  if (!desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
   try {
-    notification = new Notification({ title, body });
-    liveNotifications.add(notification);
-    notification.on('click', () => {
-      release();
-      openSettings();
-    });
-    notification.on('close', release);
-    notification.on('failed', release);
-    notification.show();
+    const notification = new Notification({ title, body });
+    notification.on('click', () => openSettings());
+    showLocalDesktopNotification(notification);
   } catch (error) {
-    release();
     log.warn('Could not show privacy screen notification', error);
   }
 }
@@ -121,18 +97,13 @@ export async function showDesktopChatMessage(payload: ChatMessageNotification, c
     body: payload.conversationKind === 'direct' ? payload.preview : [payload.senderName,payload.preview].filter(Boolean).join(': '),
     ...(icon && !icon.isEmpty() ? { icon } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notification);
-  const release = () => { liveNotifications.delete(notification); };
   notification.on('click', () => {
-    release();
     if (current()) {
       if (payload.conversationKind === 'direct') openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId, 'direct');
       else openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId);
     }
   });
-  notification.on('close', release);
-  notification.on('failed', release);
-  notification.show();
+  showLocalDesktopNotification(notification);
 }
 
 // dev 下 electron.exe / Electron.app 自带的是默认图标，notification toast 没有
@@ -187,10 +158,6 @@ interface ShowSessionEventPayload {
  * 不能只依赖 Windows AUMID / macOS bundle 元数据标识来源：不同系统和通知中心
  * 展示的 app 元数据并不一致，只显示任务名时容易被误认成同名插件主动发出的通知。
  */
-// 防 GC：Electron Notification 实例如果不持引用，JS 引擎可能在 toast 还在显示
-// 时就回收掉，导致 click handler 丢失甚至触发异常事件。用 Set 持引用，等
-// close/click 后再 release。
-const liveNotifications = new Set<Notification>();
 // Completed replies replace one another. Action requests are tracked separately
 // until handled; errors retain their independent lifecycle.
 interface ReplyNotificationScope {
@@ -660,10 +627,6 @@ export interface NotificationServiceDeps {
 export function initNotificationService(deps: NotificationServiceDeps): void {
   const { getWindow, feishuIm } = deps;
   shouldSilenceTaskNotification = deps.shouldSilenceTaskNotification ?? (() => false);
-  stopPrivacyNotificationWatch?.();
-  stopPrivacyNotificationWatch = onLocalPrivacyScreenChange((active) => {
-    if (active) dismissLiveDesktopNotifications();
-  });
 
   ipcMain.handle('notification:set-desktop-enabled', (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') {
@@ -1053,7 +1016,6 @@ function showDesktopToast(
     silent: !keepSystemSound && shouldSilenceTaskNotification(kind),
     ...(avatar && !avatar.isEmpty() ? { icon: avatar } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notif);
   const replyScope = replyKey ? replyNotificationScopes.get(replyKey) ?? {
     active: new Set<Notification>(), nextOrder: 0, shownOrder: 0,
   } as ReplyNotificationScope : undefined;
@@ -1064,7 +1026,6 @@ function showDesktopToast(
   }
 
   const release = () => {
-    liveNotifications.delete(notif);
     interaction?.release();
     // A dismissed predecessor can emit close/failed after its successor is shown.
     if (replyScope && replyKey) {
@@ -1076,20 +1037,16 @@ function showDesktopToast(
     }
   };
   const dismiss = () => {
-    try { notif.close(); }
+    try { dismissLocalDesktopNotification(notif); }
     catch (error) { log.warn('[notification] failed to dismiss notification:', error); }
-    finally { release(); } // Electron does not guarantee a close event.
   };
 
   notif.on('click', () => {
-    release();
     onClick();
   });
-  notif.on('close', release);
   notif.on('failed', (_e, error) => {
     // 通知发不出去时主动留痕，方便定位 AUMID / 系统通知开关 / Focus Assist 类问题。
     log.warn('[notification] failed to show:', error);
-    release();
   });
   if (interaction) {
     interaction.dismiss = dismiss;
@@ -1111,9 +1068,7 @@ function showDesktopToast(
       if (previous?.notification !== notif) previous?.dismiss();
     });
   }
-  try { notif.show(); }
-  catch (error) { release(); throw error; }
-  return true;
+  return showLocalDesktopNotification(notif, release);
 }
 
 /**

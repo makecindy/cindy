@@ -10,6 +10,7 @@
 
 import { app, Notification } from 'electron';
 import { QUOTA_PANEL_DESIGN } from '../../shared/quotaPanelDesign.js';
+import { dismissLocalDesktopNotification, showLocalDesktopNotification } from '../localDesktopNotification.js';
 import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 
 import type {
@@ -205,8 +206,7 @@ export class QuotaPanelController {
     this.overview.setInteractive(false);
     this.lastView = null;
     this.viewOwnerId = null;
-    this.lowNotification?.close();
-    this.lowNotification = null;
+    if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
   }
 
   /** Remote activity updates the indicator immediately, independently of usage collection. */
@@ -323,8 +323,7 @@ export class QuotaPanelController {
     const previous = this.wasLow;
     this.wasLow = low;
     if (!low) {
-      this.lowNotification?.close();
-      this.lowNotification = null;
+      if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
       return;
     }
     if (previous !== false || !this.overview.settings.lowAlert || !getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive()) return;
@@ -338,15 +337,12 @@ export class QuotaPanelController {
       if (this.lowNotification === notification) this.lowNotification = null;
     };
     notification.on('click', () => {
-      release();
       if (this.started) this.presenter.open();
     });
-    notification.on('close', release);
     notification.on('failed', (_event, error) => {
       log.warn('quota low alert failed', { error: String(error) });
-      release();
     });
-    notification.show();
+    showLocalDesktopNotification(notification, release);
   }
 
   private async runDetailAction(sourceId: string): Promise<void> {
