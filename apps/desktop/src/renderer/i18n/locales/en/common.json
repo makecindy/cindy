@@ -1636,6 +1636,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Everything is used up",
+      "unread": "Quota not read yet",
+      "empty": "Nothing with a quota yet",
+      "low": "{{n}} accounts are running low",
+      "usedOne": "{{name}} is used up",
+      "usedMany": "{{n}} accounts are used up",
+      "fineOne": "{{name}} has room",
+      "fineBoth": "Both accounts have room",
+      "fineAll": "All {{n}} accounts have room",
+      "count": "{{n}} accounts"
+    },
+    "pool": {
+      "lowAll": "All running low",
+      "low": "{{n}} running low",
+      "usedAll": "All used up",
+      "used": "{{n}} used up",
+      "nextReset": "first reset"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1790,7 +1809,8 @@
       "deviceSynced": "{{name}} (synced {{date}})",
       "deviceNotSynced": "{{name}} (not synced yet)",
       "deviceJoiner": " + ",
-      "allDevices": "All devices = {{list}}."
+      "allDevices": "All devices = {{list}}.",
+      "spendLine": "{{spent}} spent · {{value}} subscription value"
     },
     "manage": {
       "balance": "Balance · doesn't refill on its own",
@@ -1888,7 +1908,14 @@
       "showSource": "Show {{name}} in the menu",
       "reorderHint": "Drag, or use the actions menu to reorder",
       "moveUp": "Move up",
-      "moveDown": "Move down"
+      "moveDown": "Move down",
+      "needsInput_one": "{{n}} task needs your input",
+      "needsInput_other": "{{n}} tasks need your input",
+      "unreadCount_one": "{{n}} unread",
+      "unreadCount_other": "{{n}} unread",
+      "moreRunning": "+{{n}} running",
+      "runningCount_one": "{{n}} running",
+      "runningCount_other": "{{n}} running"
     }
   },
   "settings": {
@@ -1923,7 +1950,7 @@
       "usage": "Usage history",
       "personalization": "Personalization",
       "apiKeys": "Tool Keys",
-      "voiceInput": "Voice Input",
+      "voiceInput": "Voice",
       "shortcuts": "Keyboard Shortcuts",
       "agentIsland": "Dynamic Island",
       "import": "Session Import",
@@ -1966,7 +1993,7 @@
       "linkOpen": "Open Links",
       "streamFade": "Reply Animation",
       "compatMode": "Tips",
-      "voiceInput": "Voice input",
+      "voiceInput": "Voice",
       "import": "Session Import",
       "providers": "Providers",
       "remote": "Remote machines",
@@ -3204,8 +3231,8 @@
       "hideKey": "Hide key"
     },
     "voiceInput": {
-      "title": "Voice input",
-      "description": "Set language, microphone, shortcut, refinement, and muting during voice input.",
+      "title": "Voice",
+      "description": "Configure global voice conversation, shared recognition capabilities (microphone, language, voiceprint, dictionary), and dictation preferences.",
       "saveFailed": "Could not save voice input settings: {{message}}",
       "sections": {
         "serviceSource": "Service source",
@@ -3214,7 +3241,11 @@
         "preferences": "Preferences",
         "usageData": "Usage",
         "speakerFilter": "Voiceprint filter",
-        "offlineAsr": "Offline recognition"
+        "offlineAsr": "Offline recognition",
+        "conversation": "Voice conversation",
+        "shared": "Shared recognition & audio",
+        "dictionary": "Personal voice dictionary",
+        "dictation": "Voice dictation"
       },
       "serviceSource": {
         "label": "Voice service",
@@ -3369,7 +3400,7 @@
       },
       "interactionSound": {
         "label": "Sound cues",
-        "hint": "Play short cues when voice input starts and ends.",
+        "hint": "Play short sound cues for voice input and voice call start, drop, and recovery.",
         "ariaLabel": "Toggle sound cues"
       },
       "fastActivation": {
@@ -3398,7 +3429,7 @@
         },
         "dictionary": {
           "label": "Custom dictionary",
-          "hint": "Add names, product terms, jargon, or common misrecognitions for refinement to prioritize.",
+          "hint": "Add names, product terms, jargon, or frequent misrecognitions for voice conversation and dictation refinement to prioritize.",
           "ariaLabel": "Custom dictionary",
           "autoLearning": {
             "label": "Auto-learning",
@@ -3631,6 +3662,41 @@
             "unavailable": "The recognition model isn’t available right now. Try again later."
           }
         }
+      },
+      "conversation": {
+        "caption": "Applies to voice mode and message read-aloud across all tasks. Buddies inherit these settings by default and can override mode or voice individually.",
+        "mode": {
+          "label": "Default conversation mode",
+          "hint": "Realtime voice uses low-latency full-duplex audio; speech synthesis uses the task chat model with TTS playback.",
+          "realtime": "Realtime voice",
+          "speech": "Speech synthesis"
+        },
+        "realtimeModel": {
+          "label": "Realtime voice model",
+          "hint": "Used for full-duplex realtime voice calls."
+        },
+        "speechModel": {
+          "label": "Speech synthesis model",
+          "hint": "Used for speech synthesis voice calls and message read-aloud."
+        },
+        "voice": {
+          "label": "Default voice",
+          "hint": "Preview voices directly from the picker menu."
+        },
+        "sentencePlayback": {
+          "label": "Sentence-by-sentence playback"
+        },
+        "openingGreeting": {
+          "label": "Opening greeting",
+          "hint": "After the entry cue finishes, play a brief spoken greeting so you know recording is ready."
+        },
+        "byok": {
+          "label": "Manage model providers (BYOK)"
+        },
+        "secondarySpeechTitle": "Fallback: Speech synthesis & read-aloud",
+        "secondarySpeechHint": "Used for message read-aloud and buddies overridden to speech synthesis.",
+        "secondaryRealtimeTitle": "Fallback: Realtime voice model & voice",
+        "secondaryRealtimeHint": "Used for buddies overridden to realtime voice."
       }
     },
     "sessionImport": {
@@ -4743,7 +4809,22 @@
         },
         "retryPlugin": "Retry",
         "officialModelPlugins": "Official model plugins",
-        "moreLocal": "More local servers"
+        "moreLocal": "More local servers",
+        "googleGeminiSubscription": {
+          "subtitle": "Connect your Google Gemini subscription via the official Antigravity plugin, no API key needed.",
+          "preparing": "Preparing the Antigravity plugin…",
+          "enabling": "Enabling the Antigravity plugin…",
+          "installing": "Installing the Antigravity plugin…",
+          "awaitingConsent": "Confirm the Antigravity plugin installation in the permission dialog.",
+          "cancelledNote": "Install the Antigravity plugin to connect your Google Gemini subscription.",
+          "installAction": "Install Antigravity plugin",
+          "detecting": "Checking the Google Gemini runtime…",
+          "connectedHeading": "Connected Google accounts",
+          "signInWithGoogle": "Sign in with Google",
+          "addAnotherAccount": "Sign in to another Google account",
+          "signingInHint": "Complete Google sign-in in the browser window that opens.",
+          "cliSetupHint": "Install the local Antigravity CLI below to continue to Google sign-in automatically."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -14414,11 +14495,15 @@
         "add": "Add realtime audio models",
         "off": "Use text to speech",
         "proTitle": "Realtime Voice Pro",
-        "proCostHint": "Pro tier offers stronger spoken understanding and instruction following at a higher usage rate billed to your account.",
+        "standardCostHint": "Standard tier offers fast responses at lower cost, typically ~{{price}}/min (billed by actual token usage; varies with speech density and call length).",
+        "proCostHint": "Pro tier offers stronger spoken understanding and instruction following, typically ~{{price}}/min (billed by actual token usage at a higher rate than Standard; varies with speech density and call length).",
+        "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
+        "proOptionHint": "~{{price}}/min · Pro tier, stronger understanding, billed by usage",
         "byokHint": "You can also bring your own API key (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, or compatible proxies).",
         "manageByok": "Bring Your Own Key"
       },
       "openConversation": "Open conversation",
+      "dragFloatingBar": "Drag to move, double-click to reset",
       "inCallWith": "In a call with {{name}}",
       "showDetails": "Show call transcript",
       "hideDetails": "Hide call transcript",
@@ -14438,6 +14523,9 @@
       },
       "settingsTitle": "Voice",
       "openSettings": "Voice settings",
+      "expand": "Expand",
+      "collapse": "Collapse",
+      "tapForMoreHint": "Click for transcript & settings",
       "startConversation": "Start voice conversation",
       "settingsHint": "When calls use speech synthesis, calls and message playback share the model and voice below.",
       "previewNeedsChat": "Start a conversation with this companion to preview a voice.",
@@ -14534,6 +14622,20 @@
       "callHistoryTitle": "Voice Call",
       "you": "You",
       "companion": "Companion",
+      "companionOverride": {
+        "globalSummaryTitle": "Current global voice settings",
+        "globalUnconfigured": "No voice model configured",
+        "openGlobalSettings": "Edit global voice settings",
+        "modeLabel": "Conversation mode",
+        "modeHint": "Follows global settings by default. Override here to pin this buddy to realtime voice or speech synthesis.",
+        "followGlobalMode": "Follow global ({{mode}})",
+        "voiceLabel": "Buddy voice",
+        "followGlobalVoice": "Follow global ({{voice}})",
+        "voiceFallbackNotice": "The saved custom voice is incompatible with the current global model and fell back to the global voice. Choose a new voice below.",
+        "modeModelUnavailable": "No model is configured for this conversation mode. Configure one in global Voice settings.",
+        "resetToGlobal": "Restore follow global",
+        "footerHint": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in Settings → Voice."
+      },
       "callInProgress": "In call",
       "callSendFailed": "Could not send. Your words have been kept.",
       "handoff": {
@@ -14546,7 +14648,15 @@
       "taskFromCall": "Work from this call",
       "viewTaskProgress": "View progress",
       "liveDraft": "Transcribing",
-      "questionDraft": "Awaiting confirmation"
+      "questionDraft": "Awaiting confirmation",
+      "refreshModels": "Refresh voice models",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "New reply",
@@ -17089,6 +17199,7 @@
     "prevMessageJump": "Jump to previous prompt: {{preview}}",
     "sessionLoading": "Loading task",
     "askUserQuestion": {
+      "recommended": "Recommended",
       "unanswered": "Unanswered",
       "withdrawn": "No longer needs an answer",
       "withdrawnDraft": "This question no longer needs an answer.\n{{reason}}\nYour draft is kept; you can send it as additional information.",
@@ -18038,6 +18149,7 @@
       "botSentNamed": "Sent by buddy “{{name}}”",
       "groupThreadSent": "Sent by “{{name}}” in a thread of “{{group}}”",
       "groupRequestSent": "From group “{{group}}” · {{name}}",
+      "groupViewChat": "View group chat",
       "orcaFromLead": "Message from Lead",
       "orcaFromWorker": "Message from Worker",
       "orcaFromWorkerBatch": "System report: {{count}} Worker results",

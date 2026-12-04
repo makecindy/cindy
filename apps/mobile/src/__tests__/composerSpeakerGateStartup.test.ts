@@ -26,7 +26,7 @@ function readStart(page: string) {
 
 describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page => {
   const start = readStart(page);
-  function setup(pendingStart = false) {
+  function setup(pendingStart = false, callActive = false) {
     let finishGate!: (gate: object | undefined) => void;
     const pendingGate = new Promise<object | undefined>(resolve => { finishGate = resolve; });
     const createGate = vi.fn(() => pendingGate);
@@ -41,6 +41,10 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     const setVoiceError = vi.fn();
     const bindings: Record<string, unknown> = {
       voiceState: 'idle', voiceIsProcessing: false,
+      mobileVoiceCallStore: {
+        getState: () => ({ callActive }),
+        isActiveOrVisible: (state: { callActive: boolean }) => state.callActive,
+      },
       voicePermissionRequestInFlightRef: { current: false },
       voicePermissionRequestSeqRef: { current: 0 }, voicePermissionRequestAbortRef: { current: null },
       voiceStartupInFlightRef: { current: false }, voiceStartupSeqRef: startupSeq,
@@ -54,7 +58,6 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       deviceId: 'fixture-host', selectedDeviceId: 'fixture-host',
       setVoiceError, setVoiceState: vi.fn(), setVoiceReleaseToSendActive: vi.fn(),
       clearVoiceSpeakerFiltered: vi.fn(), showVoiceSpeakerFiltered: vi.fn(),
-      dismissVoiceRefinementUndo: vi.fn(),
       isMobileRealtimeAudioAvailable: () => true,
       AppState: { currentState: 'active' },
       getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn(),
@@ -100,6 +103,15 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     expect(test.controller.cancel).toHaveBeenCalledOnce();
     expect(test.setVoiceError).toHaveBeenCalledExactlyOnceWith(null);
   });
+
+  if (page === '[sessionId].tsx') {
+    it('leaves microphone capture with the active voice call', async () => {
+      const test = setup(false, true);
+      await test.run();
+      expect(test.createGate).not.toHaveBeenCalled();
+      expect(test.createController).not.toHaveBeenCalled();
+    });
+  }
 
   it('still records when the gate is disabled or unavailable', async () => {
     const test = setup();

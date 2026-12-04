@@ -373,6 +373,8 @@ describe('AskUserQuestionPrompt action labels', () => {
 
   it('renders partial 1-of-4 history accurately with collaborator attribution and safe inline follow-up', async () => {
     const onFollowUp = vi.fn(async () => true);
+    const keep = '[Recommended] Keep';
+    const custom = 'My decision (Recommended)';
     const view = render(
       createElement(AskUserQuestionBubble, {
         sessionId: 'shared-1',
@@ -385,12 +387,12 @@ describe('AskUserQuestionPrompt action labels', () => {
           askUserStatus: 'answered',
           askUserAnsweredBy: { kind: 'shared_member', displayName: 'Fico' },
           askUserQuestions: [
-            { id: 'q1', question: 'First?' },
-            { id: 'q2', question: 'Second?', options: [{ label: 'Keep' }, { label: 'Drop' }] },
+            { id: 'q1', question: 'First?', multiSelect: true, options: [{ label: 'Done（推荐）' }] },
+            { id: 'q2', question: 'Second?', options: [{ label: keep }, { label: 'Drop' }] },
             { id: 'q3', question: 'Third?' },
             { id: 'q4', question: 'Fourth?' },
           ],
-          askUserAnswers: { q1: 'Done' },
+          askUserAnswers: { q1: JSON.stringify(['Done（推荐）', custom]) },
         },
         onFollowUp,
       }),
@@ -401,15 +403,19 @@ describe('AskUserQuestionPrompt action labels', () => {
     // Unanswered sub-questions must show Unanswered, never Skipped.
     expect(view.getAllByText('Unanswered')).toHaveLength(3);
     expect(view.queryByText('Skipped')).toBeNull();
+    // P3-3: only an offered answer is projected in history; a literal custom answer survives.
+    expect(view.getByText('Done')).toBeTruthy();
+    expect(view.getByText('Recommended', { exact: true })).toBeTruthy();
+    expect(view.getByText(custom)).toBeTruthy();
 
     // Inline follow-up answers unanswered sub-questions without faking live RPC approval.
     fireEvent.click(view.getByTestId('ask-user-followup-toggle'));
-    fireEvent.click(view.getByRole('button', { name: 'Keep' }));
+    fireEvent.click(view.getByRole('button', { name: 'Keep Recommended' }));
     fireEvent.click(view.getByTestId('ask-user-followup-submit'));
     await waitFor(() =>
       expect(onFollowUp).toHaveBeenCalledWith(
-        [{ id: 'q2', question: 'Second?', options: [{ label: 'Keep' }, { label: 'Drop' }] }],
-        { q2: 'Keep' },
+        [{ id: 'q2', question: 'Second?', options: [{ label: keep }, { label: 'Drop' }] }],
+        { q2: keep },
       ),
     );
   });

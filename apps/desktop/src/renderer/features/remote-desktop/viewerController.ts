@@ -411,11 +411,13 @@ export class DesktopViewerController {
   private updateScope(scope: RemoteViewerState): void {
     if (this.disposed || scope.generation < this.scope.generation) return;
     if (scope.generation === this.scope.generation && scope.active === this.scope.active) {
-      if (
+      const target = this.state.target;
+      const nameChanged = Boolean(target && scope.target && target.name !== scope.target.name);
+      const sessionChanged =
         scope.sessionBindingGen !== this.scope.sessionBindingGen ||
         scope.target?.sessionId !== this.scope.target?.sessionId ||
-        scope.target?.sessionTitle !== this.scope.target?.sessionTitle
-      ) {
+        scope.target?.sessionTitle !== this.scope.target?.sessionTitle;
+      if (nameChanged || sessionChanged) {
         this.scope = scope;
         this.publish({ target: scope.target });
       }

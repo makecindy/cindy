@@ -127,7 +127,7 @@ type Entry = {
   inputCaptured: boolean;
 };
 
-/** Reuses the existing auxiliary-window lifecycle. One window per target plus
+/** Reuses the existing auxiliary-window lifecycle. One window per remote computer plus
  * one unbound prewarmed shell; no capture, link or input during prewarming.
  */
 export class RemoteDesktopViewerWindows {
@@ -161,12 +161,12 @@ export class RemoteDesktopViewerWindows {
       isAppSessionBoundaryPending()
     )
       throwIpcError('PERMISSION_DENIED', 'Remote desktop unavailable');
+    const deviceId = typeof target?.deviceId === 'string' ? target.deviceId.trim() : '';
     if (
       !target ||
-      typeof target.deviceId !== 'string' ||
-      !target.deviceId.trim() ||
+      !deviceId ||
       target.deviceId.length > 256 ||
-      target.deviceId === getSelfDeviceId() ||
+      deviceId === getSelfDeviceId() ||
       typeof target.name !== 'string' ||
       target.name.length > 256 ||
       (target.handoff !== undefined &&
@@ -204,33 +204,40 @@ export class RemoteDesktopViewerWindows {
           ...(target.screen.name !== undefined ? { name: target.screen.name } : {}),
         }
       : undefined;
-    const normalizedScope = {
-      deviceId: target.deviceId,
-      ...(target.handoff ? { handoff: target.handoff } : {}),
-      ...(normalizedScreen ? { screen: normalizedScreen } : {}),
-    };
-    // Match full viewer scope (device + handoff + plugin screen/identity) so a plugin live-screen
-    // window is never reused for a different plugin screen or a whole-desktop viewer.
-    let entry = [...this.entries].find(
-      (e) => e.connection.target !== null && sameViewerScope(e.connection.target, normalizedScope),
-    );
-    if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
     const nextSessionId = target.sessionId?.trim() || undefined;
     const nextSessionTitle = target.sessionTitle || undefined;
-    if (!entry.connection.active) {
-      entry.connection.bind({
-        deviceId: target.deviceId,
-        name: target.name,
-        ...(target.handoff ? { handoff: target.handoff } : {}),
-        ...(normalizedScreen ? { screen: normalizedScreen } : {}),
-        ...(nextSessionId ? { sessionId: nextSessionId } : {}),
-        ...(nextSessionTitle ? { sessionTitle: nextSessionTitle } : {}),
-      });
-    } else if (entry.connection.rebindSession(nextSessionId, nextSessionTitle)) {
-      const win = entry.window;
-      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-        win.webContents.send(REMOTE_VIEWER.ACTIVE, entry.connection.snapshot());
+    const normalized: RemoteViewerTarget = {
+      deviceId,
+      name: target.name,
+      ...(target.handoff ? { handoff: target.handoff } : {}),
+      ...(normalizedScreen ? { screen: normalizedScreen } : {}),
+      ...(nextSessionId ? { sessionId: nextSessionId } : {}),
+      ...(nextSessionTitle ? { sessionTitle: nextSessionTitle } : {}),
+    };
+    // Plugin live-screen windows stay isolated by full viewer scope (device + screen/pluginIdentity)
+    // so Task B never reuses Task A's plugin screen or whole-desktop viewer. Whole-desktop and
+    // handoff views share one viewer window per controlled computer.
+    let entry = normalizedScreen
+      ? [...this.entries].find(
+          (e) => e.connection.target !== null && sameViewerScope(e.connection.target, normalized),
+        )
+      : [...this.entries].find(
+          (e) => e.connection.target?.deviceId === deviceId && !e.connection.target.screen,
+        );
+    if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
+    const current = entry.connection.target;
+    const isLive = entry.connection.active && entry.connection.isCurrentOwner();
+    const keepActiveWholeDesktop =
+      isLive && current?.deviceId === deviceId && !current.handoff && !current.screen && !normalized.screen;
+    const sameActiveScope = isLive && current !== null && sameViewerScope(current, normalized);
+    if (!keepActiveWholeDesktop && !sameActiveScope) {
+      this.setInputCaptured(entry, false);
+      entry.connection.bind(normalized);
+    } else {
+      if (current && normalized.name.trim() && current.name !== normalized.name) {
+        entry.connection.updateTargetName(normalized.name);
       }
+      entry.connection.rebindSession(nextSessionId, nextSessionTitle);
     }
     entry.controller.open(sender);
     // The spare shell is created off the next click path, never connects to a peer.

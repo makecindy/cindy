@@ -197,17 +197,17 @@ export function RemoteDesktopViewerWindow() {
       setState(snapshot);
     });
     const off = api.onActive((value) => {
-      if (value.generation !== generation.current || !value.active) setCloseGeneration(null);
-      generation.current = value.generation;
-      if (typeof value.sessionBindingGen === 'number') {
-        sessionBindingGen.current = value.sessionBindingGen;
-      }
-      if (!value.active) {
+      if (value.generation !== generation.current || !value.active) {
+        setCloseGeneration(null);
         setSettings(null);
         setSelectOpen(false);
         setNotice(null);
         setModes([]);
-        (document.activeElement as HTMLElement | null)?.blur();
+        if (!value.active) (document.activeElement as HTMLElement | null)?.blur();
+      }
+      generation.current = value.generation;
+      if (typeof value.sessionBindingGen === 'number') {
+        sessionBindingGen.current = value.sessionBindingGen;
       }
     });
     const locale = api.onLocale((value) => {
