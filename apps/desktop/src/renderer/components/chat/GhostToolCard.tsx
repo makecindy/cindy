@@ -54,8 +54,8 @@ import { registerMedia } from '@/lib/mediaPlaybackBus';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
@@ -1188,20 +1188,7 @@ function GhostCardCanvas({
       {/* ── 卡内图片右键菜单(宿主交互面;fixed 定位到换算后的视口坐标)── */}
       {imgMenu ? (
         <DropdownMenu open onOpenChange={(open) => { if (!open) setImgMenu(null); }}>
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: imgMenu.x,
-                top: imgMenu.y,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={imgMenu.x} y={imgMenu.y} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DownloadImageMenuItem src={imgMenu.src} />
             <DropdownMenuItem onClick={() => void copyMenuImage()}>
@@ -1219,20 +1206,7 @@ function GhostCardCanvas({
       {/* ── 卡内音频插槽右键菜单(打开音频所在目录;cindy-media 地址直用)── */}
       {audioMenu ? (
         <DropdownMenu open onOpenChange={(open) => { if (!open) setAudioMenu(null); }}>
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: audioMenu.x,
-                top: audioMenu.y,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={audioMenu.x} y={audioMenu.y} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DropdownMenuItem
               onClick={() => {
