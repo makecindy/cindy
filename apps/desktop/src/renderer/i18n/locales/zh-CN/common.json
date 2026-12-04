@@ -1137,6 +1137,19 @@
   "appBadge": {
     "attentionCount": "需要关注的任务：{{count}}"
   },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "打不开终端",
+    "ended": "SSH 连接已结束",
+    "disconnected": "连接已断开（退出码 {{code}}）",
+    "reconnect": "重新连接",
+    "retry": "重试",
+    "errors": {
+      "SSH_NOT_READY": "这台设备的 SSH 还没准备好",
+      "SSH_NOT_FOUND": "这台电脑上没有找到 ssh 命令",
+      "SPAWN_FAILED": "终端没能启动"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "锁屏控制",
     "windowsready": "已为本次运行的 Cindy 开启。重新启动 Cindy 后需要再次由管理员授权。",

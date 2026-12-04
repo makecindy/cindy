@@ -1149,6 +1149,19 @@
   "appBadge": {
     "attentionCount": "Aufgaben, die Aufmerksamkeit benötigen: {{count}}"
   },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Terminal konnte nicht geöffnet werden",
+    "ended": "SSH-Verbindung beendet",
+    "disconnected": "Verbindung getrennt (Exit-Code {{code}})",
+    "reconnect": "Neu verbinden",
+    "retry": "Erneut versuchen",
+    "errors": {
+      "SSH_NOT_READY": "SSH für dieses Gerät ist noch nicht bereit",
+      "SSH_NOT_FOUND": "Auf diesem Computer wurde kein ssh-Befehl gefunden",
+      "SPAWN_FAILED": "Das Terminal konnte nicht gestartet werden"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
     "windowsready": "Für diesen Cindy-Prozess aktiviert. Für den Neustart von Cindy ist erneut eine Administratorberechtigung erforderlich.",

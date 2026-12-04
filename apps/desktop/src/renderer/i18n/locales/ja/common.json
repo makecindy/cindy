@@ -1137,6 +1137,19 @@
   "appBadge": {
     "attentionCount": "対応が必要なセッション：{{count}}"
   },
+  "deviceTerminal": {
+    "title": "ターミナル",
+    "openFailed": "ターミナルを開けませんでした",
+    "ended": "SSH 接続が終了しました",
+    "disconnected": "切断されました (終了コード {{code}})",
+    "reconnect": "再接続",
+    "retry": "再試行",
+    "errors": {
+      "SSH_NOT_READY": "このデバイスの SSH はまだ準備ができていません",
+      "SSH_NOT_FOUND": "このコンピューターに ssh コマンドが見つかりません",
+      "SPAWN_FAILED": "ターミナルを起動できませんでした"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "ロック画面の操作",
     "windowsready": "現在の Cindy で有効です。Cindy を再起動すると管理者の再承認が必要です。",

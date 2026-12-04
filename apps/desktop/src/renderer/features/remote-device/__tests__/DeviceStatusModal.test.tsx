@@ -5,7 +5,8 @@
  * 要先选中才看得到删除，设置页详情接在整个列表下方，也不该弹出包含全部设备的管理弹窗）。
  * 覆盖缺口：卡片网格在线/离线分组、点击卡片展开详情抽屉并即时切换授权胶囊、从菜单重命名、
  * 右键菜单里删除只对离线设备可用、云电脑操作并入同一菜单且不给目录删除、设置页点卡片弹出只含
- * 这台设备的详情弹窗（不在列表下方展开、不打开全部设备的管理弹窗），以及 NewDeviceArrivalNotice 点击「查看设备」后确认基线并打开定位弹窗。
+ * 这台设备的详情弹窗（不在列表下方展开、不打开全部设备的管理弹窗），以及 NewDeviceArrivalNotice 点击「查看设备」后确认基线并打开定位弹窗；
+ * 「终端」入口只在这台设备的 ssh 别名可用且在线时出现，打开时只交出设备 ID 与名字（别名由 main 查）。
  * 最小失败输入：1 台在线设备 + 1 台离线设备，右键离线卡片选择删除；设置页点击任一卡片。
  * tier: unit
  */
@@ -109,6 +110,7 @@ import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
 import { __resetControlledBannerForTests } from '../ControlledBanner';
 import { DeviceConnectionIndicator } from '../DeviceConnectionIndicator';
+import type { SshDeviceHostView } from '../../../../shared/sshAccess';
 import { DeviceManagementCards } from '../DeviceManagementCards';
 import { DeviceStatusModal } from '../DeviceStatusModal';
 import {
@@ -202,6 +204,7 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       configurable: true,
       value: {
         openRemoteDesktop: vi.fn(async () => undefined),
+        openDeviceTerminal: vi.fn(async () => undefined),
         deviceLink: {
           setPeerPathPreference: vi.fn(async () => undefined),
         },
@@ -294,6 +297,43 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     const input = screen.getByRole('textbox') as HTMLInputElement;
     expect(input.value).toBe('Studio Mac');
     expect(screen.queryByRole('button', { name: 'settings.devices.actions.settingsAria' })).toBeNull();
+  });
+
+  it('offers 终端 beside remote desktop only for an online device whose ssh alias is ready', () => {
+    const s = makeSettings([
+      makeDevice('mac-online', 'Studio Mac'),
+      makeDevice('mac-pending', 'Pending Mac'),
+      makeDevice('mac-offline', 'Old Mac', { online: false }),
+    ]);
+    const host = (deviceId: string, state: SshDeviceHostView['state']): [string, SshDeviceHostView] => [
+      deviceId,
+      { deviceId, alias: `cindy-${deviceId}`, hostId: state === 'ready' ? `cindy-${deviceId}` : null, state, reason: null, blocked: null },
+    ];
+    const sshHosts = {
+      hosts: new Map([host('mac-online', 'ready'), host('mac-pending', 'pending'), host('mac-offline', 'ready')]),
+      restore: vi.fn(async () => undefined),
+    };
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" sshHosts={sshHosts} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(cardOf('mac-pending'));
+    expect(screen.queryByRole('button', { name: 'deviceTerminal.title' })).toBeNull();
+    fireEvent.contextMenu(cardOf('mac-offline'));
+    expect(screen.queryByRole('menuitem', { name: 'deviceTerminal.title' })).toBeNull();
+    fireEvent.keyDown(screen.getAllByRole('menuitem')[0], { key: 'Escape' });
+
+    fireEvent.click(cardOf('mac-online'));
+    expect(screen.getByRole('button', { name: 'remoteDesktop.title' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'deviceTerminal.title' }));
+    expect(window.electronAPI.openDeviceTerminal).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'mac-online',
+      name: 'Studio Mac',
+    });
+    fireEvent.contextMenu(cardOf('mac-online'));
+    expect(screen.getByRole('menuitem', { name: 'deviceTerminal.title' })).toBeTruthy();
   });
 
   it('offers delete from the right-click menu only while the device is offline', () => {
