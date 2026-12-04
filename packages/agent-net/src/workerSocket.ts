@@ -6,7 +6,8 @@ import { delegationVisibleTo, type DeviceCertificate, type DeviceView, type Dele
 import { DatagramSendQueue, verifyDelegation } from '@cindy/agent-net-relay';
 import { delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
-import { shortDeviceRef } from '@cindy/device-link';
+import { shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
+import { isWsWireGuardAuthorized } from './portableSocket.js';
 import type { AgentNetSocketOptions } from './socket.js';
 import type { PeerRule } from './socketPorts.js';
 import { DRAIN_LOW_WATER_BYTES, type PathPreference, type RelayRoute, type UdpRebindReason } from './types.js';
@@ -15,7 +16,7 @@ import { WorkerSessions } from './session/workerSessions.js';
 import { createAgentNetRtcHost } from './webrtcBridge.js';
 
 export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
-  'send' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
+  'send' | 'sendGuarded' | 'scrubUnauthorizedPending' | 'close' | 'terminate' | 'bufferedAmount' | 'onDrain' | 'deviceId' |
   'replaceClient' | 'supports' | 'knowsPeer' | 'certificateFor' | 'scopedPeerTarget' | 'pathTo' | 'peerSnapshot'> & {
     /** Session requests to a relayed peer timed out (AgentNetWorkerSocket.relayStalled). */
     relayStalled?(deviceId?: string): void;
@@ -539,11 +540,39 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     return routes;
   }
   send(frame: string): void {
+    this.postFrame(frame);
+  }
+  sendGuarded(frame: string, wireGuard: WsWireGuard): void {
+    this.postFrame(frame, wireGuard);
+  }
+  scrubUnauthorizedPending(): void {
+    if (this.closed) return;
     this.options.assertCurrent?.();
+    this.worker.postMessage({ type: 'scrub-pending' });
+  }
+  private postFrame(frame: string, wireGuard?: WsWireGuard): void {
+    this.options.assertCurrent?.();
+    let handoffOnClose = false;
+    if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
+      if (wireGuard.replacement === null) return;
+      frame = wireGuard.replacement;
+      wireGuard = undefined;
+      handoffOnClose = true;
+    }
     const bytes = Buffer.byteLength(frame);
     if (this.closed) throw new Error('AGENT_NET_SOCKET_CLOSED');
     if (bytes > 2 * 1024 * 1024 || this.queued + bytes > 8 * 1024 * 1024) throw new Error('BACKPRESSURE');
-    this.queued += bytes; this.worker.postMessage({ type: 'frame', frame, bytes });
+    this.queued += bytes;
+    const transferGuard = wireGuard?.epochs?.length
+      ? { epochs: wireGuard.epochs, replacement: wireGuard.replacement }
+      : undefined;
+    this.worker.postMessage({
+      type: 'frame',
+      frame,
+      bytes,
+      ...(transferGuard ? { wireGuard: transferGuard } : {}),
+      ...(handoffOnClose ? { handoffOnClose: true } : {}),
+    });
     if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true;
   }
   replaceClient(next: AgentNetClient): Promise<void> {

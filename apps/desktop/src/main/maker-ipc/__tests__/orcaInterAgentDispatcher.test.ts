@@ -623,6 +623,13 @@ describe('sender-chosen steering into an active turn', () => {
     expect(h.deps.hasSavedModelChoice).not.toHaveBeenCalled();
     expect(h.steer).toHaveBeenCalledOnce();
   });
+  it('queues a silent report as its own turn instead of muting the active Lead turn', async () => {
+    const h = setup();
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...steerReport, silent: true }))
+      .toMatchObject({ ok: true, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED' });
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(vi.mocked(h.deps.enqueueQueuedMessage).mock.calls[0]?.[1]).toMatchObject({ silent: true });
+  });
   it('dispatches directly to an idle target without a fallback reason', async () => {
     const h = setup();
     h.live.isTurnRunning.mockReturnValue(false);
@@ -2509,5 +2516,29 @@ describe('Orca reports in general next-turn batching', () => {
     expect(sentText(h.sent[0]!.message)).not.toContain('[Auto-bridged batch');
     expect(sentText(h.sent[0]!.message)).toContain('TAIL_SENTINEL');
     expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual(['r2']);
+  });
+
+  // Unit: silent Orca reports must queue through the coordinator (stamping queued.silent = true)
+  // rather than taking the direct send path that bumps list activity via onDirectInputDispatched.
+  it('queues silent Orca worker reports with silent=true and skips direct activity bump', async () => {
+    const onDirectInputDispatched = vi.fn();
+    const h = createHarness({
+      onDirectInputDispatched,
+      shouldQueueNewTurn: vi.fn(() => false),
+    });
+    const res = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'routine status ok',
+      source: 'worker',
+      senderLabel: 'Worker',
+      workerId: 'worker-1',
+      silent: true,
+      meta: { source: 'orca', context: 'silent-report-test' },
+    });
+    expect(res).toMatchObject({ ok: true, mode: 'queued' });
+    expect(h.queuedItems).toHaveLength(1);
+    expect(h.queuedItems[0]).toMatchObject({ silent: true });
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(onDirectInputDispatched).not.toHaveBeenCalled();
   });
 });

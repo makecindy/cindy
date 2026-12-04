@@ -109,6 +109,7 @@ import {
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
+  setRemoteTerminalEnabled,
   setRemotePowerControlEnabled,
   setWolTrustedProxyDevice,
   getSelfDeviceId,
@@ -236,6 +237,7 @@ export interface DeviceLinkIpcDeps {
   /** 远程连接拓扑:持久化并立即应用单台设备的 Agent-Net 选路偏好 */
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void>;
+  setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
   onDevicesListed?(
@@ -305,6 +307,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       const s = readDeviceLinkSettings();
       return {
         remoteControlEnabled: s.remoteControlEnabled,
+        remoteTerminalEnabled: s.remoteTerminalEnabled,
         keepAwake: s.keepAwake,
         ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
         linkStatus: getDeviceLinkStatus(),
@@ -324,6 +327,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       setAgentNetPeerPathPreference(deviceId, preference);
     },
     setEnabled: setRemoteControlEnabled,
+    setRemoteTerminalEnabled,
     setKeepAwake: setKeepAwakeEnabled,
     setRemotePowerControlEnabled: (enabled: boolean) => setRemotePowerControlEnabled(enabled),
     onDevicesListed: (devices, meta) => {
@@ -446,6 +450,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
   // account-scoped Device Link state from signed-out/local sessions.
   return {
     remoteControlEnabled: false,
+    remoteTerminalEnabled: false,
     keepAwake: state.keepAwake,
     ...(state.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     linkStatus: 'stopped',
@@ -468,6 +473,20 @@ export async function handleSetEnabled(
   }
   await deps.setEnabled(enabled);
   return { remoteControlEnabled: enabled };
+}
+
+export async function handleSetRemoteTerminalEnabled(
+  deps: DeviceLinkIpcDeps,
+  enabled: unknown,
+): Promise<{ remoteTerminalEnabled: boolean }> {
+  if (typeof enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  if (!deps.setRemoteTerminalEnabled) {
+    throwIpcError('INTERNAL', 'remote terminal setting unavailable');
+  }
+  await deps.setRemoteTerminalEnabled(enabled);
+  return { remoteTerminalEnabled: enabled };
 }
 
 export async function handleSetKeepAwake(
@@ -2085,11 +2104,12 @@ function sanitizeInboundProjectAliases(
   scanState: SessionListScanState,
 ): { projectAliases?: CachedProjectAliases; chargedBytes: number } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { chargedBytes: 0 };
-  const source = raw as { platform?: unknown; aliases?: unknown };
+  const source = raw as { platform?: unknown; aliases?: unknown; mutedProjects?: unknown };
   if (
     typeof source.platform !== 'string'
     || source.platform.length > 64
     || !Array.isArray(source.aliases)
+    || (source.mutedProjects !== undefined && !Array.isArray(source.mutedProjects))
   ) {
     return { chargedBytes: 0 };
   }
@@ -2098,7 +2118,9 @@ function sanitizeInboundProjectAliases(
     return { chargedBytes: 0 };
   }
   const structural = measureStructuralBudget(
-    source.aliases,
+    source.mutedProjects !== undefined
+      ? { aliases: source.aliases, mutedProjects: source.mutedProjects }
+      : source.aliases,
     MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
   );
   const structuralWork = structuralWorkBytes(
@@ -2114,7 +2136,11 @@ function sanitizeInboundProjectAliases(
   if (!reserveScanBudget(scanState, structuralWork)) {
     return { chargedBytes: 0 };
   }
-  const parsed = cachedProjectAliases({ platform: source.platform, aliases: source.aliases });
+  const parsed = cachedProjectAliases({
+    platform: source.platform,
+    aliases: source.aliases,
+    ...(source.mutedProjects !== undefined ? { mutedProjects: source.mutedProjects } : {}),
+  });
   if (!parsed) return { chargedBytes: structuralWork };
   let bytes: number;
   try {
@@ -2653,6 +2679,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     // a compromised app renderer.
     assertTrustedAppRendererEvent(e);
     return gated(handleSetEnabled)(deps, enabled);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_REMOTE_TERMINAL_ENABLED, (e, enabled: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return gated(handleSetRemoteTerminalEnabled)(deps, enabled);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (_e, enabled: unknown) =>
     handleSetKeepAwake(deps, enabled),

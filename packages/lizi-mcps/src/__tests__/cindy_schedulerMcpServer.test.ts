@@ -2692,6 +2692,62 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     }
   });
 
+  // 回归依据：schedule_create({ dedicatedSession, modelGroup }) 此前未把 modelGroup 及兜底路由上下文交给
+  // provisionDedicatedSession，导致新建的独立任务既不走模型路由也不绑定 modelGroup。tier: unit。
+  it('forwards modelGroup and fallback modelRoute context to provisionDedicatedSession', async () => {
+    const commit = vi.fn();
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-dedicated-mg',
+      title: 'PR #648 follow',
+      worktreeStatus: 'ready' as const,
+      worktreePath: '/repo/.cindy-worktrees/pr-648',
+      commit,
+      rollback: vi.fn().mockResolvedValue(undefined),
+    });
+    const h = await makeHarness({ provisionDedicatedSession });
+    try {
+      const res = await h.hostTools.call('schedule_create', {
+        name: 'PR #648 follow',
+        prompt: 'Follow PR #648',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-a',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        modelAgentDeviceId: '',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+        dedicatedSession: {
+          sourceSessionId: 'sess-source',
+          title: 'PR #648 follow',
+          useWorktree: 'auto',
+        },
+      });
+      const parsed = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(parsed.ok).toBe(true);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith({
+        sourceSessionId: 'sess-source',
+        title: 'PR #648 follow',
+        useWorktree: 'auto',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+        modelRoute: {
+          agentKind: 'codex',
+          model: 'gpt-6.2-sol',
+          providerId: 'openai-a',
+          effort: 'xhigh',
+          fastMode: 'ultrafast',
+          agentDeviceId: '',
+        },
+      });
+      expect(commit).toHaveBeenCalledOnce();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('defaults agent caller sourceSessionId to current session and rejects cross-session spoofing', async () => {
     const provisionDedicatedSession = vi.fn().mockResolvedValue({
       sessionId: 'sess-dedicated-2',

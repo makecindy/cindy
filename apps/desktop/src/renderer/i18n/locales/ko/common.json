@@ -1263,6 +1263,7 @@
     "packetLoss": "패킷 손실 {{value}}",
     "shortcut": {
       "open": "원격 데스크톱 열기",
+      "label": "데스크톱",
       "checking": "원격 데스크톱 확인 중…",
       "opening": "원격 데스크톱 여는 중…",
       "unavailable": "원격 데스크톱에 연결할 수 없습니다: {{reason}}",
@@ -1625,24 +1626,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "모두 다 썼어요",
-      "unread": "남은 양을 아직 읽지 못했어요",
-      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
-      "low": "계정 {{n}}개 곧 소진",
-      "usedOne": "{{name}} 다 썼어요",
-      "usedMany": "계정 {{n}}개 다 썼어요",
-      "fineOne": "{{name}} 여유 있어요",
-      "fineBoth": "두 계정 모두 여유 있어요",
-      "fineAll": "계정 {{n}}개 모두 여유 있어요",
-      "count": "계정 {{n}}개"
+    "routing": {
+      "scopeMerged": "제공자",
+      "scopeRoutes": "스마트 라우팅",
+      "left": "{{name}}에 {{n}}% 남았어요.",
+      "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
+      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "곧 만료",
+      "expiringBadge_other": "{{count}}개 곧 만료",
+      "accounts_other": "계정 {{count}}개",
+      "sources_other": "소스 {{count}}개",
+      "models_other": "모델 {{count}}개",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "읽지 못함",
+      "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
     },
-    "pool": {
-      "lowAll": "모두 곧 소진",
-      "low": "{{n}}개 곧 소진",
-      "usedAll": "모두 다 씀",
+    "alert": {
+      "none": "모두 다 썼어요",
       "used": "{{n}}개 다 씀",
-      "nextReset": "가장 빠른 초기화"
+      "usedOne": "{{name}} 다 썼어요"
     },
     "cell": {
       "payg": "종량",
@@ -1899,6 +1901,9 @@
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
       "moveDown": "아래로 이동",
+      "routingScope": "남은 양 보기 범위",
+      "routingManage": "스마트 라우팅 관리",
+      "routingOpenLayer": "{{name}} 구성 보기",
       "needsInput_other": "작업 {{n}}개 확인 대기",
       "unreadCount_other": "읽지 않음 {{n}}개",
       "moreRunning": "+{{n}}개 실행 중",
@@ -3877,6 +3882,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}}개 실행 중",
+          "awaiting_other": "{{count}}개 응답 대기",
+          "error_other": "{{count}}개 오류",
+          "idle_other": "{{count}}개 작업에서 사용 중",
+          "awaitingAtLeast": "{{amount}}+개 응답 대기",
+          "errorAtLeast": "{{amount}}+개 오류",
+          "idleAtLeast": "{{amount}}+개 작업에서 사용 중"
+        },
+        "status": {
+          "running": "실행 중",
+          "awaiting": "응답 대기",
+          "error": "오류",
+          "idle": "유휴"
+        },
+        "close": "닫기",
+        "title": "{{provider}} 사용 중인 작업",
+        "total_other": "총 {{count}}개",
+        "menu": "사용 중인 작업",
+        "activeGroup_other": "활성 <qty>{{count}}</qty>개",
+        "idleGroup_other": "유휴 <qty>{{count}}</qty>개",
+        "tip_other": "이 제공자를 사용하는 작업은 {{count}}개입니다. 클릭하여 보기",
+        "tipRunning_other": "이 제공자를 사용하는 작업 {{count}}개 중 {{running}}개 실행 중입니다. 클릭하여 보기",
+        "allShown_other": "전체 {{count}}개 표시됨",
+        "smartRouting": "스마트 라우팅",
+        "hint": "이 제공자의 사용을 줄이려면 작업을 열고 모델을 변경하세요. ‘스마트 라우팅’ 작업은 라우팅에서 조정하는 편이 더 효과적입니다.",
+        "totalAtLeast": "총 {{amount}}+개",
+        "activeGroupAtLeast": "활성 <qty>{{amount}}+</qty>개",
+        "idleGroupAtLeast": "유휴 <qty>{{amount}}+</qty>개",
+        "tipAtLeast": "이 제공자를 사용하는 작업은 {{amount}}+개입니다. 클릭하여 보기",
+        "tipRunningAtLeast": "이 제공자를 사용하는 작업 {{amount}}+개 중 {{running}}개 실행 중입니다. 클릭하여 보기",
+        "recentShown_other": "최근 활성 작업 {{count}}개 표시됨"
+      },
       "llamacpp": {
         "ownedElsewhere": "다른 Cindy 인스턴스에서 모델 서비스가 실행 중입니다. 해당 인스턴스에서 모델을 다운로드하거나 컨텍스트를 변경하거나, 먼저 서비스를 중지하세요.",
         "primaryPick": "우선 선택 · 먼저 사용",
@@ -11164,6 +11203,60 @@
         "openAria": "이 기기의 상세 설정(원격 데스크톱, SSH, 연결 경로) 열기",
         "controlOff": "제어 꺼짐"
       }
+    },
+    "iconEditor": {
+      "title": "기기 아이콘 편집",
+      "edit": "아이콘 편집",
+      "sectionLabel": "아이콘",
+      "default": "기본값으로 복원",
+      "defaultPlatformHint": "기본값(OS 플랫폼)",
+      "defaultCloudHint": "기본값(Cindy 클라우드)",
+      "ownImage": "사용자 지정 이미지",
+      "imageError": "이미지를 읽을 수 없습니다. PNG, JPG 또는 WebP 파일을 선택하세요.",
+      "cancel": "취소",
+      "save": "저장",
+      "presets": {
+        "cindy": "Cindy 클라우드",
+        "laptop": "노트북",
+        "desktop": "데스크톱",
+        "pc-case": "워크스테이션",
+        "server": "서버",
+        "cloud": "클라우드",
+        "smartphone": "휴대폰",
+        "tablet": "태블릿",
+        "terminal": "터미널",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "집",
+        "building": "사무실",
+        "briefcase": "업무",
+        "globe": "해외 리전",
+        "sparkles": "주 기기",
+        "rocket": "빌드 및 배포",
+        "wrench": "개발 및 디버그",
+        "shield": "보안 전용",
+        "bot": "AI 호스트",
+        "gamepad": "테스트 기기",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "미니 PC",
+        "handheld": "핸드헬드"
+      },
+      "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
     }
   },
   "accountDeletion": {
@@ -14667,6 +14760,7 @@
         "busy": "다른 통화, 읽어주기, 미리 듣기 또는 받아쓰기에서 음성을 사용 중입니다. 종료한 후 다시 시도하세요.",
         "connection": "음성 연결이 끊겼습니다. 전송되지 않은 텍스트는 유지됩니다.",
         "microphone": "마이크가 중지되었습니다. 권한과 연결을 확인한 후 계속하세요.",
+        "quota": "할당량 또는 잔액이 부족합니다. 제공자 계정을 확인하거나 다른 모델로 전환하세요.",
         "send": "메시지가 접수되지 않았습니다. 텍스트는 유지됩니다.",
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다"
@@ -17473,6 +17567,7 @@
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
       "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "messageNotSent": "메시지를 보내지 못했습니다.",
+      "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
       "replyFailed": "답변을 완료하지 못했습니다",
       "queuedSendRecovery": "이전 메시지가 전송되지 않았습니다. ‘다시 시도’를 누르면 그대로 보낼 수 있습니다. 새 메시지를 보내면 이전 메시지를 대체합니다.",
       "retryTitle": "마지막 메시지 다시 보내기",
@@ -19018,7 +19113,7 @@
         "tasksLoadFailed": "지금은 {{device}}의 세션을 불러올 수 없습니다. 자동으로 다시 시도 중…",
         "tasksPartiallyFailed": "지금은 {{device}}의 세션을 불러올 수 없습니다. 자동으로 다시 시도 중이며 불러온 내용만 표시합니다",
         "devicesLoading": "원격 기기를 불러오는 중…",
-        "remoteSettings": "원격 연결 설정",
+        "manageDevices": "기기 관리",
         "multiSelect": "다중 선택",
         "deselect": "선택 해제",
         "menuTrigger": "세션 범위",
@@ -19171,8 +19266,11 @@
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
         "harness": "Harness 아이콘",
-        "project": "프로젝트 아이콘 및 이름",
+        "project": "프로젝트 아이콘",
+        "projectName": "프로젝트 이름",
+        "automation": "자동화 아이콘",
         "teammate": "동반자 아바타",
+        "remote": "원격 기기 아이콘",
         "time": "시간",
         "pr": "PR 상태",
         "worktree": "worktree",
@@ -19442,7 +19540,8 @@
         "compactResumeFirst": "먼저 메시지를 보내 작업을 재개한 다음 컨텍스트를 압축하세요.",
         "compactNothing": "아직 압축할 내용이 없습니다",
         "sessionBranches": "세션 분기",
-        "copySessionLink": "세션 링크 복사"
+        "copySessionLink": "세션 링크 복사",
+        "mutedByProject": "프로젝트 따름"
       },
       "sessionBranches": {
         "title": "세션 분기",
@@ -25824,7 +25923,13 @@
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",
     "chooseExistingFolder": "기존 폴더 선택",
-    "changeMainDirectory": "변경"
+    "changeMainDirectory": "변경",
+    "muteNotifications": "알림 끄기",
+    "muteNotificationsHint": "이 프로젝트의 작업은 기본적으로 조용히 완료됩니다. 정상 완료 시 알림과 읽지 않음 표시를 띄우지 않으며 대기함에도 들어가지 않습니다. 오류나 확인 요청은 평소대로 알려줍니다.",
+    "mutedToast": "이 프로젝트의 알림을 껐습니다",
+    "unmutedToast": "이 프로젝트의 알림을 켰습니다",
+    "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+    "alreadyMutedByProject": "소속 프로젝트의 알림이 꺼져 있습니다. 프로젝트 설정에서 해제해 주세요."
   },
   "taskManagement": {
     "scope": "이 컴퓨터의 현재 계정에만 적용됩니다.",
@@ -26039,5 +26144,10 @@
         "restoreDetail": "기기가 온라인으로 돌아오면 모든 서비스가 자동으로 재개됩니다."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "원격 터미널 허용",
+    "allowHint": "같은 계정의 기기에서 현재 시스템 사용자 권한으로 이 컴퓨터의 대화형 셸을 열도록 허용합니다. 공유 작업 게스트에게는 절대 허용되지 않으며, 끄면 활성 원격 터미널이 즉시 종료됩니다.",
+    "saveError": "원격 터미널 설정을 업데이트할 수 없습니다. 다시 시도해 주세요."
   }
 }

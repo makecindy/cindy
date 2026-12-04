@@ -422,6 +422,7 @@ export interface MakerScheduleRunnerDeps {
     signal?: AbortSignal,
     selection?: ScheduledModelSelection,
     scheduledModelOverride?: boolean,
+    assertModelCurrent?: () => void,
   ) => Promise<(() => void) | ScheduledModelSelectionLease>;
   prepareModelPreferences?: (sessionId: string, override: boolean) => Promise<void>;
   onModelDispatched?: (sessionId: string, clientId: string) => void;
@@ -728,6 +729,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : this.deps.maker.createSession(options);
   }
 
+  private setScheduledModel(live: NonNullable<ReturnType<Maker['getSession']>>, model: string, ctx: FireContext) {
+    if (!live.agentDeviceId) return live.setModel(model);
+    return live.setModel(model, { assertScheduledModelCurrent: () => {
+      assertModelFireCurrent(ctx);
+      if (this.deps.maker.getSession(live.id) !== live) {
+        throw new Error('Scheduled model selection is no longer current');
+      }
+    } });
+  }
+
   /** Keep the normal completion/cancellation path while enqueueing the user's
    * already prepared Continue input (same clientId and device provenance). */
   async fireManualContinuation(
@@ -764,11 +775,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ? schedule.agentKind : undefined);
     if (schedule.executionMode === 'script' || !agentKind || !schedule.model?.trim()) return;
     const routeKeys = ['executionMode', 'targetSessionId', 'agentKind', 'agentDeviceId', 'modelAgentDeviceId',
-      'modelAgentKind', 'model', 'providerId'] as const;
+      'modelAgentKind', 'model', 'providerId', 'modelGroup'] as const;
     const explicitLocation = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
     const axesChanged = this.deps.validateRemoteScheduleAxes && explicitLocation && previous &&
       (schedule.effort !== previous.effort || schedule.fastMode !== previous.fastMode);
     if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
+    // 选着模式时新建任务由模式选来源，存下的具体模型只是兜底：模式此刻能选出可用来源就放行(只看不提交)，
+    // 选不出来才要求兜底模型可用（含兜底恰好是插件引擎 ACP 的情况）。
+    const groupId = schedule.modelGroup?.trim();
+    if (groupId && this.deps.modelGroupStart) {
+      const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
+        .catch(() => false);
+      if (usable) return;
+    }
     if (agentKind === 'acp') {
       // 插件引擎在保存时就确认本机或目标电脑此刻提供它(停用 / 卸载 / 不可用 / 离线都明确拒绝)。
       const target = schedule.targetSessionId
@@ -782,14 +801,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
         : schedule.modelAgentDeviceId || null;
       await this.admitScheduledPluginEngine(schedule, agentDeviceId);
       return;
-    }
-    // 选着模式时新建任务由模式选来源，存下的具体模型只是兜底：模式此刻能选出可用来源就放行(只看不提交)，
-    // 选不出来才要求兜底模型可用。
-    const groupId = schedule.modelGroup?.trim();
-    if (groupId && this.deps.modelGroupStart) {
-      const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
-        .catch(() => false);
-      if (usable) return;
     }
     const target = schedule.targetSessionId
       ? await this.runtime.getSessionRowSnapshot(schedule.targetSessionId) : null;
@@ -1283,10 +1294,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
         fastMode: undefined, modelAgentKind: undefined, modelAgentDeviceId: undefined };
     }
     if (groupApplies && startsNewTask) {
+      const routeContext = schedule.effort || schedule.fastMode
+        ? {
+            ...(schedule.effort ? { effort: schedule.effort } : {}),
+            ...(schedule.fastMode ? { fastMode: schedule.fastMode } : {}),
+          }
+        : undefined;
       const prepared = await this.deps.modelGroupStart!.prepare(groupId!, {
         scheduled: true,
         keptModelName: schedule.model?.trim() || schedule.modelAgentKind || schedule.agentKind,
         localOnly: !!schedule.primaryHostKey?.trim(),
+        ...(routeContext ? { context: routeContext } : {}),
       }).catch((error: unknown) => {
         this.deps.logger.warn?.('[runner] model group pick failed; using the saved model', {
           scheduleId: schedule.id,
@@ -1300,7 +1318,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const routedAgentKind: EngineKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
         schedule = {
           ...schedule,
-          fastMode: false,
+          fastMode: routedAgentKind === 'acp' ? false : (route.fastMode ?? false),
           ...(routedAgentKind === 'acp' ? { agentKind: 'acp' } : {}),
           modelAgentKind: routedAgentKind,
           model: route.model, providerId: route.providerId, effort: route.effort,
@@ -1661,7 +1679,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       try {
         const lease = await (selection
-          ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection)
+          ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection, undefined, () => assertModelFireCurrent(ctx))
           : schedule.model?.trim()
           ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, undefined, true)
           : this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal));
@@ -1911,7 +1929,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (selection && !resolvedSelection) {
           let reacquired: ScheduledModelSelection | undefined;
           try {
-            const lease = await this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection);
+            const lease = await this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection, undefined, () => assertModelFireCurrent(ctx));
             holder.releaseAgentSwitchLock = typeof lease === 'function' ? lease : lease?.release;
             if (!lease || typeof lease === 'function') {
               throw new Error('Scheduled model selection was not resolved');
@@ -2588,7 +2606,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }, ctx.signal, holder.assertOwner);
           }
         } else {
-          await session.setModel(model);
+          await this.setScheduledModel(session, model, ctx);
         }
       } catch (err) {
         if (err instanceof ScheduledFireDeferredError) throw err;
@@ -3878,7 +3896,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
           assertQueuedRoute(live, routingBaseline,
             routingBaseline.resolvedSelection ? getSessionProvider(sessionId) : null, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
-          await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
+          await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, ctx, preparedPiRoute);
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
           const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
@@ -4433,6 +4451,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
+    ctx: FireContext,
     preparedPiRoute: { model: string; providerId: string | null } | null = null,
   ): Promise<void> {
     if (schedule.targetSessionId && (baseline.agentKind === 'acp' || live.agentKind === 'acp')) {
@@ -4636,7 +4655,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (mustSyncPiNativeRoute) {
           await live.setModel(targetModel, { providerId: nextProviderId });
         } else {
-          await live.setModel(targetModel);
+          await this.setScheduledModel(live, targetModel, ctx);
         }
       } catch (err) {
         modelApplied = false;
@@ -4836,6 +4855,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       firedAt: ctx.firedAt,
       finishedAt: Date.now(),
       status: runError ? 'failed' : 'success',
+      ...(this.scheduler?.isRunCompletionNotificationRequested?.(ctx.runId)
+        ? { completionNotificationRequested: true } : {}),
       errorMsg: runError,
       // 仅 success 时落库 — 失败 run 的部分输出意义不大,errorMsg 已经覆盖原因
       resultText,
@@ -5530,6 +5551,12 @@ type FireAbortStage =
 
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+}
+
+function assertModelFireCurrent(ctx: FireContext): void {
+  ctx.signal.throwIfAborted();
+  ctx.assertFireContext?.();
+  if (ctx.canDispatch?.() === false) throw new Error('Scheduled model selection is no longer current');
 }
 
 function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {

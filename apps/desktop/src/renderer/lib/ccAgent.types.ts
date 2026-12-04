@@ -342,6 +342,13 @@ export interface CcMeta {
   botTaskCoordination?: boolean;
   /** Turn of a Bot's hidden group-chat lane; the group chat surfaces its result and failures. */
   botGroupLane?: boolean;
+  /** Host-stamped marker on a user input dispatched as a preset-silent turn. */
+  silentInput?: boolean;
+  /** Host-stamped marker on a terminal `done` event whose turn completed silently. */
+  silentCompletion?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  /** Host-stamped marker when a quiet silent task is being auto-archived immediately after `done`. */
+  quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   /** Market opening: starter choices rendered as buttons below the message until the user speaks. */
   botStarterOptions?: string[];

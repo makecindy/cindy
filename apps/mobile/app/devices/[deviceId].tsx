@@ -203,10 +203,12 @@ function DeviceDetailScreenContent() {
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
   );
-  const hasLocalPluginTasks = sessions.some((session) => session.deviceLinkDeviceId === deviceId
+  const hasLocalPluginTasks = sessions.some((session) =>
+    (session.deviceLinkDeviceId === deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId))
     && session.status === 'active' && isPluginEngineSessionKind(session.agentKind) && !session.agentDeviceId);
   const remotePluginAgentIdsKey = [...new Set(sessions
-    .filter((session) => session.deviceLinkDeviceId === deviceId
+    .filter((session) =>
+      (session.deviceLinkDeviceId === deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId))
       && session.status === 'active'
       && isPluginEngineSessionKind(session.agentKind)
       && !!session.agentDeviceId

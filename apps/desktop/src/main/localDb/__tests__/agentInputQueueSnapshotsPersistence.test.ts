@@ -505,6 +505,8 @@ describe('agent input queue snapshot durability boundary', () => {
       CREATE TABLE messages (
         session_id TEXT NOT NULL,
         client_id TEXT NOT NULL,
+        role TEXT DEFAULT 'user',
+        rewind_at INTEGER,
         UNIQUE(session_id, client_id)
       );
     `);

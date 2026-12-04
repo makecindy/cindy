@@ -844,11 +844,20 @@ export interface MobileMakerTransport {
     enable(leadSessionId: string, options: MobileOrcaEnableOptions): Promise<MobileOrcaEnableResult>;
     disable(leadSessionId: string): Promise<unknown>;
     createWorker(input: MobileOrcaCreateWorkerInput): Promise<MobileOrcaCreateWorkerResult>;
+    dispatchUiAssignment(
+      leadSessionId: string,
+      workerSessionId: string,
+      initialTask: string,
+      snapshotBeforeMs: number,
+      waitForLeadHistory?: boolean,
+    ): Promise<unknown>;
     listWorkers(leadSessionId: string): Promise<unknown>;
     getTeamByWorkerSession(workerSessionId: string): Promise<unknown>;
     switchFocus(leadSessionId: string, workerIdOrLabel: string): Promise<unknown>;
+    idleWorker(leadSessionId: string, workerId: string): Promise<unknown>;
     acknowledgeDone(leadSessionId: string, workerId: string): Promise<unknown>;
     archiveWorker(leadSessionId: string, workerId: string): Promise<unknown>;
+    updateWorker(input: MobileOrcaUpdateWorkerInput): Promise<unknown>;
     getCollaborationSettings(): Promise<unknown>;
     /**
      * 创建 Worker 的角色清单与每个角色记的任务、权限、模型：只存在任务所在的电脑上，手机不留副本。
@@ -1056,6 +1065,8 @@ export interface MobileOrcaEnableOptions {
   executionDeviceId?: string;
   workingDir?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
@@ -1079,6 +1090,8 @@ export interface MobileOrcaCreateWorkerInput {
   fast?: boolean | 'ultrafast';
   providerId?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   initialTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
@@ -1091,6 +1104,14 @@ export interface MobileOrcaCreateWorkerResult {
   workerId?: string;
   workerSessionId?: string;
   softLimitExceeded?: boolean;
+}
+
+/** `maker:worker:update` 的 body：只传实际改过的字段，避免覆盖 Lead 期间做的修改。 */
+export interface MobileOrcaUpdateWorkerInput {
+  leadSessionId: string;
+  workerId: string;
+  role?: string;
+  label?: string;
 }
 
 export type SessionMetaPatch = Partial<
@@ -1618,16 +1639,33 @@ export function createMobileMakerTransport({
         call("maker:session:enable-orca", [leadSessionId, options]),
       disable: (leadSessionId) => call("maker:session:disable-orca", [leadSessionId]),
       createWorker: (input) => call("maker:worker:create", [input]),
+      dispatchUiAssignment: (
+        leadSessionId,
+        workerSessionId,
+        initialTask,
+        snapshotBeforeMs,
+        waitForLeadHistory = false,
+      ) =>
+        call("maker:worker:dispatch-ui-assignment", [
+          leadSessionId,
+          workerSessionId,
+          initialTask,
+          snapshotBeforeMs,
+          waitForLeadHistory,
+        ]),
       listWorkers: (leadSessionId) =>
         call("local-db:orca-workflows:list-workers-by-lead", [leadSessionId]),
       getTeamByWorkerSession: (workerSessionId) =>
         call("local-db:orca-workflows:get-by-worker-session", [workerSessionId]),
       switchFocus: (leadSessionId, workerIdOrLabel) =>
         call("maker:worker:switch-focus", [{ leadSessionId, workerIdOrLabel }]),
+      idleWorker: (leadSessionId, workerId) =>
+        call("maker:worker:idle", [{ leadSessionId, workerId }]),
       acknowledgeDone: (leadSessionId, workerId) =>
         call("maker:worker:acknowledge-done", [{ leadSessionId, workerId }]),
       archiveWorker: (leadSessionId, workerId) =>
         call("maker:worker:archive", [{ leadSessionId, workerId }]),
+      updateWorker: (input) => call("maker:worker:update", [input]),
       getCollaborationSettings: () => call("maker:collaboration-settings:get"),
       getWorkerRoles: () => call(ORCA_WORKER_ROLES_GET),
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),

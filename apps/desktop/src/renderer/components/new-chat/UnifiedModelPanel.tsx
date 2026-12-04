@@ -2839,7 +2839,9 @@ function UnifiedModelPanelContent({
                 role="status"
                 className="flex items-center justify-center gap-1.5 px-3 py-6 text-13 text-[var(--text-tertiary)]"
               >
-                <Loader2 size={13} className="shrink-0 animate-spinner motion-reduce:animate-none" />
+                <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                  <Loader2 size={13} />
+                </span>
                 {t('newChat.modelSelector.unified.remoteLoading')}
               </div>
             )

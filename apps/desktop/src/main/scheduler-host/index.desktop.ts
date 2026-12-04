@@ -127,13 +127,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       }),
       resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: (sessionId, selection, scheduledModelOverride, preSendPolicy) =>
+      acquirePendingAgentSwitch: (sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) =>
         acquirePendingAgentSwitchForDirectSend(
-          sessionId,
-          selection,
-          scheduledModelOverride,
-          preSendPolicy,
-          { scheduled: true },
+          sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
