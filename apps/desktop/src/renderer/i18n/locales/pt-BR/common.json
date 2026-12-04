@@ -1627,6 +1627,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Tudo esgotado",
+      "unread": "Cota ainda não consultada",
+      "empty": "Ainda não há fontes com cota",
+      "low": "{{n}} contas estão acabando",
+      "usedOne": "{{name}} se esgotou",
+      "usedMany": "{{n}} contas se esgotaram",
+      "fineOne": "{{name}} tem folga",
+      "fineBoth": "As duas contas têm folga",
+      "fineAll": "As {{n}} contas têm folga",
+      "count": "{{n}} contas"
+    },
+    "pool": {
+      "lowAll": "Todas estão acabando",
+      "low": "{{n}} estão acabando",
+      "usedAll": "Todas esgotadas",
+      "used": "{{n}} esgotadas",
+      "nextReset": "primeira renovação"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plano",
@@ -1786,7 +1805,8 @@
       "deviceSynced": "{{name}} (sincronizado {{date}})",
       "deviceNotSynced": "{{name}} (ainda não sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos os dispositivos = {{list}}."
+      "allDevices": "Todos os dispositivos = {{list}}.",
+      "spendLine": "{{spent}} gasto · valor da assinatura {{value}}"
     },
     "manage": {
       "balance": "Saldo · não é reposto automaticamente",
@@ -1890,7 +1910,17 @@
       "updatedDays_many": "Atualizado há {{n}} dias",
       "moreTasks_many": "Mais {{n}} tarefas",
       "wideCaptionMoney_many": "Últimos {{n}} dias · Valor da assinatura",
-      "listModels_many": "Modelos · {{n}} dias"
+      "listModels_many": "Modelos · {{n}} dias",
+      "needsInput_one": "{{n}} tarefa precisa da sua resposta",
+      "needsInput_other": "{{n}} tarefas precisam da sua resposta",
+      "needsInput_many": "{{n}} tarefas precisam da sua resposta",
+      "unreadCount_one": "{{n}} não lida",
+      "unreadCount_other": "{{n}} não lidas",
+      "unreadCount_many": "{{n}} não lidas",
+      "moreRunning": "+{{n}} em execução",
+      "runningCount_one": "{{n}} em execução",
+      "runningCount_other": "{{n}} em execução",
+      "runningCount_many": "{{n}} em execução"
     }
   },
   "settings": {
@@ -4802,7 +4832,22 @@
         },
         "retryPlugin": "Tentar novamente",
         "officialModelPlugins": "Plugins oficiais de modelos",
-        "moreLocal": "Mais servidores locais"
+        "moreLocal": "Mais servidores locais",
+        "googleGeminiSubscription": {
+          "subtitle": "Conecte sua assinatura do Google Gemini pelo plugin oficial do Antigravity, sem API key.",
+          "preparing": "Preparando o plugin Antigravity…",
+          "enabling": "Ativando o plugin Antigravity…",
+          "installing": "Instalando o plugin Antigravity…",
+          "awaitingConsent": "Confirme a instalação do plugin Antigravity na caixa de permissão.",
+          "cancelledNote": "Instale o plugin Antigravity para conectar sua assinatura do Google Gemini.",
+          "installAction": "Instalar plugin Antigravity",
+          "detecting": "Verificando o ambiente do Google Gemini…",
+          "connectedHeading": "Contas Google conectadas",
+          "signInWithGoogle": "Entrar com o Google",
+          "addAnotherAccount": "Entrar em outra conta Google",
+          "signingInHint": "Conclua o login do Google na janela do navegador aberta.",
+          "cliSetupHint": "Instale a CLI local do Antigravity abaixo para continuar automaticamente para o login do Google."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -11788,7 +11833,6 @@
     "historyForwardUnavailable": "Nenhuma próxima tarefa",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
-
     "restore": "Restaurar",
     "close": "Fechar",
     "menuItems": {
@@ -17226,6 +17270,7 @@
     "prevMessageJump": "Ir para o prompt anterior: {{preview}}",
     "sessionLoading": "Carregando tarefa",
     "askUserQuestion": {
+      "recommended": "Recomendado",
       "unanswered": "Sem resposta",
       "withdrawn": "Não precisa mais de resposta",
       "withdrawnDraft": "Esta pergunta não precisa mais de resposta.\n{{reason}}\nSeu rascunho foi mantido e pode ser enviado como complemento.",
@@ -18200,6 +18245,7 @@
       "botSentNamed": "Enviado pelo amigo “{{name}}”",
       "groupThreadSent": "Enviado por “{{name}}” em um tópico de “{{group}}”",
       "groupRequestSent": "Do grupo “{{group}}” · {{name}}",
+      "groupViewChat": "Ver conversa em grupo",
       "orcaFromLead": "Mensagem do Lead",
       "orcaFromWorker": "Mensagem do Worker",
       "orcaFromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
@@ -25542,8 +25588,11 @@
       "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
-      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
-      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
+      "taskEffortHint": "Só esta tarefa",
+      "draftEffortHint": "Só esta tarefa",
+      "routeSettings": "Configurar rota",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Voltar ao personalizado"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
@@ -25608,8 +25657,7 @@
       "moreStrategies": "Mais opções",
       "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
-      "effortUnset": "Não definido",
-      "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
+      "effortHint": "Padrão para fontes que seguem a rota; se o modelo não oferecer suporte ao nível, usa o nível compatível mais próximo.",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
       "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",

@@ -145,7 +145,7 @@ import {
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
-import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, useBotGroupSummary } from './botGroupStore';
+import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
@@ -522,6 +522,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
           cacheDetail(cachedGroup);
+          syncBotGroupSummaryFromDetail(cachedGroup);
           setState({ kind: 'ready', group: cachedGroup, older: [], olderPlans: [], olderHasMore: cachedGroup.hasMoreBefore, readToken: 0 });
         }).catch(() => undefined);
         const shown = displayed.kind === 'ready' && displayed.readToken > 0 && displayed.group.id === groupId;
@@ -551,6 +552,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           hasTimeline = true;
           const nextGroup = applyBufferedAttachmentsToGroup(result.group, readAttachmentSeq);
           cacheDetail(nextGroup);
+          syncBotGroupSummaryFromDetail(nextGroup);
           if (nextGroup.metadataRetryAt) retryRead(owner, additionalSources, changedIds, nextGroup.metadataRetryAt);
           readOwner.current = owner;
           settleReactions(nextGroup.messages);

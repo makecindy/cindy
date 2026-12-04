@@ -1600,6 +1600,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Alles ist aufgebraucht",
+      "unread": "Kontingent noch nicht abgerufen",
+      "empty": "Noch nichts mit Kontingent vorhanden",
+      "low": "{{n}} Konten gehen zur Neige",
+      "usedOne": "{{name}} ist aufgebraucht",
+      "usedMany": "{{n}} Konten sind aufgebraucht",
+      "fineOne": "{{name}} hat genug übrig",
+      "fineBoth": "Beide Konten haben genug übrig",
+      "fineAll": "Alle {{n}} Konten haben genug übrig",
+      "count": "{{n}} Konten"
+    },
+    "pool": {
+      "lowAll": "Alle gehen zur Neige",
+      "low": "{{n}} gehen zur Neige",
+      "usedAll": "Alle aufgebraucht",
+      "used": "{{n}} aufgebraucht",
+      "nextReset": "erste Zurücksetzung"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1754,7 +1773,8 @@
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
       "deviceNotSynced": "{{name}} (noch nicht synchronisiert)",
       "deviceJoiner": " + ",
-      "allDevices": "Alle Geräte = {{list}}."
+      "allDevices": "Alle Geräte = {{list}}.",
+      "spendLine": "{{spent}} ausgegeben · {{value}} Abo-Wert"
     },
     "manage": {
       "balance": "Guthaben · füllt sich nicht von selbst auf",
@@ -1852,7 +1872,14 @@
       "showSource": "{{name}} im Menü anzeigen",
       "reorderHint": "Zum Neuordnen ziehen oder das Aktionsmenü verwenden",
       "moveUp": "Nach oben verschieben",
-      "moveDown": "Nach unten verschieben"
+      "moveDown": "Nach unten verschieben",
+      "needsInput_one": "{{n}} Aufgabe braucht deine Eingabe",
+      "needsInput_other": "{{n}} Aufgaben brauchen deine Eingabe",
+      "unreadCount_one": "{{n}} ungelesen",
+      "unreadCount_other": "{{n}} ungelesen",
+      "moreRunning": "+{{n}} laufen",
+      "runningCount_one": "{{n}} läuft",
+      "runningCount_other": "{{n}} laufen"
     }
   },
   "settings": {
@@ -4746,7 +4773,22 @@
         },
         "retryPlugin": "Erneut versuchen",
         "officialModelPlugins": "Offizielle Modell-Plugins",
-        "moreLocal": "Weitere lokale Server"
+        "moreLocal": "Weitere lokale Server",
+        "googleGeminiSubscription": {
+          "subtitle": "Google Gemini-Abonnement über das offizielle Antigravity-Plugin verbinden, ohne API key.",
+          "preparing": "Antigravity-Plugin wird vorbereitet…",
+          "enabling": "Antigravity-Plugin wird aktiviert…",
+          "installing": "Antigravity-Plugin wird installiert…",
+          "awaitingConsent": "Bestätige die Installation des Antigravity-Plugins im Berechtigungsdialog.",
+          "cancelledNote": "Installiere das Antigravity-Plugin, um dein Google Gemini-Abonnement zu verbinden.",
+          "installAction": "Antigravity-Plugin installieren",
+          "detecting": "Google Gemini-Laufzeitumgebung wird geprüft…",
+          "connectedHeading": "Verbundene Google-Konten",
+          "signInWithGoogle": "Mit Google anmelden",
+          "addAnotherAccount": "Weiteres Google-Konto anmelden",
+          "signingInHint": "Schließe die Google-Anmeldung im geöffneten Browserfenster ab.",
+          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -11707,7 +11749,6 @@
     "historyForwardUnavailable": "Keine nächste Aufgabe",
     "minimize": "Minimieren",
     "maximize": "Maximieren",
-
     "restore": "Wiederherstellen",
     "close": "Schließen",
     "menuItems": {
@@ -17086,6 +17127,7 @@
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",
     "askUserQuestion": {
+      "recommended": "Empfohlen",
       "unanswered": "Unbeantwortet",
       "withdrawn": "Keine Antwort mehr nötig",
       "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nDein Entwurf bleibt erhalten. Du kannst ihn als Ergänzung senden.",
@@ -18035,6 +18077,7 @@
       "botSentNamed": "Von Freund „{{name}}“ gesendet",
       "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
       "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+      "groupViewChat": "Gruppenchat anzeigen",
       "orcaFromLead": "Nachricht vom Lead",
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
@@ -25281,8 +25324,11 @@
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Auto",
       "routeDefault": "Routenstandard",
-      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
-      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
+      "taskEffortHint": "Nur diese Aufgabe",
+      "draftEffortHint": "Nur diese Aufgabe",
+      "routeSettings": "Routing-Einstellungen",
+      "customEffort": "Benutzerdefiniert",
+      "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
@@ -25347,8 +25393,7 @@
       "moreStrategies": "Weitere Optionen",
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
-      "effortUnset": "Nicht festgelegt",
-      "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
+      "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
