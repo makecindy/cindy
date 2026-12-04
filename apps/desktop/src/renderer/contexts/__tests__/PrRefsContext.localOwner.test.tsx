@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { EventEmitter } from 'node:events';
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'local-v1' as string | null,
   listAllPrRefs: vi.fn(),
   onPrRefsChanged: vi.fn(() => () => undefined),
+  log: { warn: vi.fn(), debug: vi.fn() },
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -15,13 +17,15 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }),
+  createLogger: () => mocks.log,
 }));
 
 import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@/lib/prStatus';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
+import { createRemoteReadBridge } from '../../../preload/remoteReadBridge';
 
 function RefCount() {
   return <div>{usePrRefsForSession('session-local').length}</div>;
@@ -1088,4 +1092,71 @@ it('only escalates expired configured GitLab credentials (including fallback no-
     }),
   );
   view.unmount();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：PrRefsProvider 的远程任务行注册与聚焦刷新，deviceLink.invoke 走真实 preload
+//   `createRemoteReadBridge`；观察发往 main 的 device-link:invoke 次数、PrRefsContext 告警、行的失败标记与归档资格。
+// - Bug／规则依据：2026-12-04 Mac Studio 单日 108 组 `[WARN] [r:PrRefsContext] remote pr refs fetch failed` +
+//   main `[ERROR] Error occurred in handler for 'device-link:invoke'`，对端是没有 git-context handler 的 Cindy Host；
+//   remote-and-mobile-adaptation.md「桌面后台只读通道的缺失回执」。
+// - 现有覆盖缺口：相邻用例只用 fake invoke 模拟超时，未覆盖对端明确不支持时的重复发送与告警，
+//   也未确认此时任务保持失败标记、不会被判为可归档。
+// - 最小失败输入：同一 Host 上两个任务，聚焦刷新三轮，对端每次答 `channel 'git-context:pr-refs:list' not allowed remotely`；
+//   修复前发出 8 次、告警 8 次。
+// - tier：unit（jsdom + 进程内 EventEmitter 代替 ipcRenderer）。
+it('asks a Host without PR references once per link, keeps its tasks unarchivable and quiet, and still retries transient failures', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  mocks.dataOwnerId = 'host-owner';
+  mocks.log.warn.mockClear();
+  const ipcEvents = new EventEmitter();
+  const ref = (sessionId: string) => ({ id: `pr-${sessionId}`, sessionId, owner: 'a', repo: 'b', prNumber: 1,
+    url: 'https://github.com/a/b/pull/1', firstSeenAt: 1, lastSeenAt: 1 });
+  let peer: 'host' | 'flaky' | 'upgraded' = 'host';
+  const fail = (message: string) => new Error(`Error invoking remote method 'device-link:invoke': Error: ${message}`);
+  const ipcInvoke = vi.fn(async (_method: string, request: { channel: string; args: unknown[] }) => {
+    if (peer === 'host') throw fail(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${request.channel}' not allowed remotely`);
+    if (peer === 'flaky') throw fail('[DEVICE_LINK_TIMEOUT] no result within 30000ms');
+    const query = request.args[0] as { sessionId: string } | string;
+    return request.channel === 'git-context:pr-refs:list'
+      ? [ref(query as string)]
+      : [{ ...ref((query as { sessionId: string }).sessionId), ok: true, status: 'merged' }];
+  });
+  const bridge = createRemoteReadBridge({ invoke: ipcInvoke, on: ipcEvents.on.bind(ipcEvents) });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: async () => [], onPrRefsChanged: () => () => {} },
+    deviceLink: { invoke: bridge.invoke },
+  } as unknown as typeof window.electronAPI;
+  function Row({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer } = usePrActions();
+    const { refreshError } = usePrStatuses(sessionId);
+    const { eligible } = useTaskPrArchiveEligibility(sessionId);
+    useEffect(() => registerPrConsumer(sessionId, 'host-device'), [registerPrConsumer, sessionId]);
+    return <span>{sessionId}:{refreshError ? 'stale' : 'fresh'}:{eligible ? 'archivable' : 'kept'}</span>;
+  }
+  const refsWarnings = () => mocks.log.warn.mock.calls.filter(([message]) => message === 'remote pr refs fetch failed');
+  const refocus = () => act(async () => window.dispatchEvent(new Event('focus')));
+  const { unmount } = render(<PrRefsProvider><Row sessionId="a" /><Row sessionId="b" /></PrRefsProvider>);
+  try {
+    await act(async () => {});
+    for (let round = 0; round < 3; round++) await refocus();
+    expect(ipcInvoke).toHaveBeenCalledOnce();
+    expect(refsWarnings()).toHaveLength(0);
+    expect(screen.getByText('a:stale:kept')).toBeTruthy();
+    expect(screen.getByText('b:stale:kept')).toBeTruthy();
+
+    // 重连后的瞬态失败照常告警并在下一次触发时重试。
+    ipcEvents.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'host-device' });
+    peer = 'flaky';
+    await refocus();
+    expect(ipcInvoke).toHaveBeenCalledTimes(3);
+    expect(refsWarnings()).toHaveLength(2);
+    peer = 'upgraded';
+    await refocus();
+    expect(await screen.findByText('a:fresh:archivable')).toBeTruthy();
+    expect(screen.getByText('b:fresh:archivable')).toBeTruthy();
+  } finally {
+    unmount();
+    focus.mockRestore();
+  }
 });

@@ -61,8 +61,21 @@ import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteP
 import { createDeviceLanes } from '@/lib/deviceLane';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { createLogger } from '@/lib/logger';
+import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 const log = createLogger('PrRefsContext');
+
+/**
+ * 对端明确不提供这条只读通道（如 Cindy Host 没有 git-context handler）。preload `remoteReadBridge`
+ * 已按链路代次记住、不再发出；这里只免掉每轮刷新的告警，失败标记照旧写入，归档判定保持 fail-closed。
+ */
+function logRemoteReadFailure(message: string, error: unknown, channel: string): void {
+  if (extractRemoteOptionalReadMiss(error, channel, { allowMissingHandler: false })) {
+    log.debug(message, 'channel unsupported by peer', channel);
+    return;
+  }
+  log.warn(message, redactSensitiveText(String(error)));
+}
 
 const EMPTY_REFS: SessionPrRef[] = [];
 const EMPTY_STATUSES: ReadonlyMap<string, PrStatusResult> = new Map();
@@ -614,7 +627,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                       ? window.electronAPI.deviceLink.invoke(deviceId, channel, args)
                       : Promise.resolve([]),
                   (error) =>
-                    log.warn('remote MR statuses fetch failed', redactSensitiveText(String(error))),
+                    logRemoteReadFailure('remote MR statuses fetch failed', error, 'git-context:mr-status'),
                 );
               })
             : await window.electronAPI.gitContext.getPrStatuses(batch);
@@ -640,7 +653,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
       } catch (err) {
         if (gen === ownerGenRef.current) store.setRefreshError(sessionId, 'statuses', true);
-        log.warn('pr statuses fetch failed', String(err));
+        logRemoteReadFailure('pr statuses fetch failed', err, 'git-context:pr-status');
       } finally {
         // 身份匹配释放:标记可能已被新代请求覆盖,旧请求 settle 不得误删。
         if (inFlightSessions.current.get(sessionId) === gen) {
@@ -703,11 +716,12 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           fetchStatusesForRefs(sessionId, refs);
         }
       } catch (err) {
-        // 断链/超时:不写时间戳,下个刷新周期(或行重挂载)立即重试。
+        // 断链/超时:不写时间戳,下个刷新周期(或行重挂载)立即重试。对端明确不支持时
+        // 重试由 preload 本地短路,不再发帧;失败标记同样保留。
         if (gen === ownerGenRef.current && !remoteRefsInvalidated.current.has(sessionId)) {
           store.setRefreshError(sessionId, 'refs', true);
         }
-        log.warn('remote pr refs fetch failed', String(err));
+        logRemoteReadFailure('remote pr refs fetch failed', err, 'git-context:pr-refs:list');
       } finally {
         // 身份匹配释放(同 inFlightSessions):旧代请求 settle 不得误删新代标记。
         if (remoteRefsInFlight.current.get(sessionId) === gen) {
@@ -841,7 +855,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                     ? window.electronAPI.deviceLink.invoke(targetDeviceId, channel, args)
                     : Promise.resolve([]),
                 (error) =>
-                  log.warn('remote hover MR status fetch failed', redactSensitiveText(String(error))),
+                  logRemoteReadFailure('remote hover MR status fetch failed', error, 'git-context:mr-status'),
               );
             })
           : await window.electronAPI.gitContext.getPrStatuses([query]);
@@ -854,7 +868,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
         if (results.length > 0) store.applyStatuses(sessionId, results, startSeq);
       } catch (err) {
-        log.warn('hover pr status fetch failed', String(err));
+        logRemoteReadFailure('hover pr status fetch failed', err, 'git-context:pr-status');
       } finally {
         if (hoverStatusInFlight.current.get(cacheKey) === gen) {
           hoverStatusInFlight.current.delete(cacheKey);
