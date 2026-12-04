@@ -398,6 +398,7 @@ import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
 import { createAutomaticContinueEligibility } from '../../maker-ipc/automaticContinueEligibility.js';
+import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { createOrcaTeamService, rebaseRestoredWorkerTerminal, type OrcaTeamServiceDeps, type OrcaWorkerRecordSnapshot, type WorkerTerminalTurnParams } from '../../maker-ipc/orcaTeamService.js';
 import { createProviderGroupHeldWorkerTerminals } from '../../provider-group/heldWorkerTerminals.js';
 import { createProviderGroupHeldRecovery } from '../../provider-group/heldTurnErrors.js';
@@ -1561,7 +1562,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
       expect(probe).toHaveBeenCalledWith(id, expect.objectContaining(row), expect.any(Function));
     } finally { clearAllSessionRuntimeControlStates(); }
   });
-  it.each(['agent', 'fallback', 'unchanged', 'deferred', 'unavailable', 'cancelled', 'owner-changed'] as const)(
+  it.each(['agent', 'fallback', 'unchanged', 'deferred', 'unavailable', 'cancelled', 'owner-changed', 'worker', 'worker-retry'] as const)(
     'preserves native ownership and dispatches the queue head once (%s)', async mode => {
       const id = 'accepted-route';
       clearAllSessionRuntimeControlStates();
@@ -1575,9 +1576,11 @@ describe('accepted subscription route handoff before queued dispatch', () => {
         model: 'claude-model', sdkSessionId: 'old-native' as string | null, clearedAt: null, remoteHostId: null,
         agentDeviceId: null, contextTokens: 10, contextWindow: 200_000, workingDir: '/synthetic/work' };
       const profile = { agentKind: 'claude-code' as const, providerId: target, model: row.model, effort: null, fastMode: false };
-      if (mode !== 'unchanged') acceptSessionRuntimeMutation({ sessionId: id,
+      const worker = mode === 'worker' || mode === 'worker-retry';
+      const unavailable = mode === 'unavailable' || mode === 'worker-retry';
+      if (mode !== 'unchanged' && !worker) acceptSessionRuntimeMutation({ sessionId: id,
         source: mode === 'agent' ? 'agent' : 'fallback', profile, deferred: mode === 'deferred' });
-      if (mode === 'unavailable') h.pools.anthropic.accounts[1]!.paused = true;
+      if (unavailable) h.pools.anthropic.accounts[1]!.paused = true;
       let handoff: string | null = null;
       let live: Session | undefined;
       let endEvents!: () => void;
@@ -1625,7 +1628,22 @@ describe('accepted subscription route handoff before queued dispatch', () => {
             logger });
         },
       });
+      const pendingSwitches = createPendingAgentSwitchRegistry();
+      const switchDeps = {
+        pendingSwitches,
+        getLiveSession: () => live,
+        selectSameAgentModel: async () => {
+          acceptSessionRuntimeMutation({ sessionId: id, source: 'agent', profile, deferred: false });
+          return {};
+        },
+        bootstrapSwitchedSession: async () => {
+          await agent.startSession({ sessionId: id, providerId: target, model: row.model,
+            workingDir: row.workingDir, resumeSessionId: row.sdkSessionId ?? undefined } as StartSessionOptions);
+        },
+        log: logger,
+      } as unknown as MakerSessionAgentSwitchHandlerDeps;
       const transaction = sharedAccountSendTransaction({ ...wiring,
+        applyPendingAgentSwitch: taskId => applyPendingAgentSwitchIfIdle(switchDeps, taskId),
         getSession: () => live, prepareUnhealthySession: taskId => rollover.prepareUnhealthySession(taskId),
         readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
         peekPendingHandoff: async () => handoff, consumePendingHandoff: () => { handoff = null; },
@@ -1643,8 +1661,35 @@ describe('accepted subscription route handoff before queued dispatch', () => {
         emitProjection() {},
       });
       try {
-        const text = 'Continue remaining work';
-        coordinator.enqueue(id, { clientId: 'head-once', text, persistedContent: text,
+        const text = worker ? 'ORCA-15609-UNIQUE' : 'Continue remaining work';
+        // #15609 / unit: concrete local choices live in the pending registry, outside
+        // #14699's saved group choice. Deliver a unique Lead input through Orca and
+        // assert its account, history and single native write after the real queue drains.
+        if (worker) {
+          await pendingSwitches.set(id, { sameAgentSelection: true, runtimeSource: 'agent',
+            targetAgentKind: 'claude-code', model: row.model, providerId: target });
+          const createOpts = { agentKind: 'claude-code' as const, workingDir: row.workingDir,
+            model: row.model, permissionMode: 'bypassPermissions' as const, orcaRole: 'worker' as const };
+          const dispatcher = createOrcaInterAgentDispatcher({
+            createId: () => 'head-once', getSessionMeta: async () => createOpts,
+            getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+            getLiveSession: () => live, hasSavedModelChoice: async () => false,
+            hasPendingSameAgentSelection: taskId => pendingSwitches.get(taskId)?.sameAgentSelection === true,
+            hasPendingAgentSwitch: taskId => !!pendingSwitches.get(taskId),
+            applyPendingAgentSwitch: taskId => applyPendingAgentSwitchIfIdle(switchDeps, taskId, { bootstrapAfterSwitch: true }),
+            shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+            buildCreateOptsForQueuedSession: async () => createOpts,
+            enqueueQueuedMessage: (taskId, item) => { coordinator.enqueue(taskId, item); },
+            reserveNextQueuedMessage: vi.fn(), sendToSessionInternal: vi.fn(),
+            createDbMessage: persisted, beginDirectTurnChangeSet: vi.fn(), abortDirectTurnChangeSet: vi.fn(),
+            resolveWorkerSenderLabel: async (_id, fallback) => fallback, isSessionRunningError: () => false,
+            log: logger,
+          });
+          expect(await dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+            targetSessionId: id, rawContent: text, source: 'lead', senderLabel: 'Lead', workerId: 'w1',
+            meta: { source: 'orca', context: 'worker-account-handoff' },
+          })).toMatchObject({ ok: true, mode: 'queued', clientId: 'head-once' });
+        } else coordinator.enqueue(id, { clientId: 'head-once', text, persistedContent: text,
           model: row.model, effort: 'medium', workingDir: row.workingDir, permissionMode: 'bypassPermissions',
           createOpts: { agentKind: 'claude-code', model: row.model, providerId: row.providerId,
             workingDir: row.workingDir, permissionMode: 'bypassPermissions' },
@@ -1652,15 +1697,15 @@ describe('accepted subscription route handoff before queued dispatch', () => {
         }, { manualUiSend: true });
         await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
         const outcome = await send.mock.results[0]!.value.catch((error: Error) => error);
-        if (['unavailable', 'cancelled', 'owner-changed'].includes(mode)) {
+        if (unavailable || mode === 'cancelled' || mode === 'owner-changed') {
           expect(outcome).toBeInstanceOf(Error);
-          expect((outcome as Error).message).toMatch(mode === 'unavailable' ? /No subscription account/
+          expect((outcome as Error).message).toMatch(unavailable ? /No subscription account/
             : mode === 'cancelled' ? /aborted/ : /owner changed/);
           expect(nativeStart).not.toHaveBeenCalled();
           expect(commits).not.toHaveBeenCalled();
           expect(sent).not.toHaveBeenCalled();
           expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(['head-once']);
-          if (mode === 'unavailable') {
+          if (unavailable) {
             h.pools.anthropic.accounts[1]!.paused = false;
             await coordinator.retryLastError(id);
             await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
@@ -1670,6 +1715,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
             expect(nativeStart.mock.calls[0]![0].resumeSessionId).toBeUndefined();
             expect(commits).toHaveBeenCalledOnce();
             expect(sent).toHaveBeenCalledOnce();
+            expect(JSON.stringify(sent.mock.calls)).toContain(text);
             expect(persisted).toHaveBeenCalledOnce();
             expect(persisted.mock.calls[0]).toEqual(expect.arrayContaining([
               id, expect.objectContaining({ clientId: 'head-once' }),
@@ -1678,7 +1724,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
           }
         } else {
           expect(nativeStart, JSON.stringify(outcome)).toHaveBeenCalledOnce();
-          const switched = mode === 'agent' || mode === 'fallback';
+          const switched = mode === 'agent' || mode === 'fallback' || worker;
           expect(commits).toHaveBeenCalledTimes(switched ? 1 : 0);
           expect(nativeStart.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir)
             .toBe(switched ? 'anthropic/second' : 'anthropic/default');
