@@ -441,12 +441,15 @@ export function createWolService(ports: WolServicePorts) {
   interface ActiveSyncEntry {
     invalidationScope: string;
     bucketKey: string;
+    confirmedPersistScope?: string;
   }
 
   const peerSyncedAtByScope = new Map<string, number>();
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
   const anyScopePruneGeneration = new Map<string, number>();
+  let nextProfileSyncSeq = 0;
+  const lastAcceptedProfileSeqByPeer = new Map<string, number>();
   // Per-request unique entry objects / tokens prevent an exiting pre-switch request from clearing
   // a new account's registration for the same deviceId, while separating invalidation scope from
   // partial vs complete dedup/cooldown buckets.
@@ -543,6 +546,7 @@ export function createWolService(ports: WolServicePorts) {
       deviceGeneration.clear();
       deviceScopeGeneration.clear();
       anyScopePruneGeneration.clear();
+      lastAcceptedProfileSeqByPeer.clear();
       activeSyncEntriesByPeer.clear();
       activeWakeTokensByTarget.clear();
       rateLimiter.reset();
@@ -560,6 +564,7 @@ export function createWolService(ports: WolServicePorts) {
     const id = deviceId.trim();
     if (!id) return;
     clearPeerSyncTimestampsForDevice(id);
+    lastAcceptedProfileSeqByPeer.delete(id);
     deviceGeneration.set(id, getDeviceGeneration(id) + 1);
     const removeResult = registry.removeDevice(accountScope, id);
     if (!removeResult.persisted) {
@@ -602,14 +607,28 @@ export function createWolService(ports: WolServicePorts) {
     allowFallbackDisabled: boolean,
   ): void {
     const registeredIds = new Set(devices.map((d) => d.deviceId));
-    const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds, directoryScope);
+    // Reconcile membership atomically: stamp `directoryScope` onto existing cached records for
+    // confirmed members (covering offline peers or peers whose 2nd RPC later times out, while
+    // preserving independent other-relay scopes) AND prune absent records owned by `directoryScope`.
+    const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds, directoryScope, {
+      tagRegisteredMembers: true,
+    });
     // Directory absence ONLY invalidates syncs, cooldowns, and wakes bound to THIS `directoryScope`.
     // Global `deviceGeneration` is reserved for explicit cross-scope revocations (`forgetDevice`,
     // online-disabled, `WOL_PROFILE_FORBIDDEN`) so removing a device from directory A never drops
     // an in-flight profile sync or active wake belonging to directory B.
     const invalidatedInScope = new Set<string>(pruned.prunedScopeIds ?? pruned.removedIds);
     for (const [activePeerId, entries] of activeSyncEntriesByPeer.entries()) {
-      if (registeredIds.has(activePeerId)) continue;
+      if (registeredIds.has(activePeerId)) {
+        // Also propagate confirmed membership onto any in-flight same-source partial sync so a
+        // late-arriving profile reply still records `directoryScope` on disk.
+        for (const entry of entries) {
+          if (entry.invalidationScope === directoryScope) {
+            entry.confirmedPersistScope = directoryScope;
+          }
+        }
+        continue;
+      }
       for (const entry of entries) {
         if (entry.invalidationScope === directoryScope || entry.invalidationScope === '') {
           invalidatedInScope.add(activePeerId);
@@ -1185,19 +1204,29 @@ export function createWolService(ports: WolServicePorts) {
           try {
             peerSyncedAtByScope.set(scopedPeerKey(syncBucket, peer.deviceId), now());
             try {
+              const rpcSeq = ++nextProfileSyncSeq;
               const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
               if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
                 return;
               }
               const parsed = parseWolProfileReply(raw);
               if (parsed && parsed.interfaces.length > 0) {
-                registry.upsertDevice(
-                  accountScope,
-                  peer.deviceId,
-                  parsed.interfaces,
-                  now(),
-                  persistScope ? { directoryScope: persistScope } : undefined,
-                );
+                const finalPersistScope = persistScope ?? syncEntry.confirmedPersistScope;
+                const lastAcceptedSeq = lastAcceptedProfileSeqByPeer.get(peer.deviceId) ?? 0;
+                if (rpcSeq >= lastAcceptedSeq) {
+                  lastAcceptedProfileSeqByPeer.set(peer.deviceId, rpcSeq);
+                  registry.upsertDevice(
+                    accountScope,
+                    peer.deviceId,
+                    parsed.interfaces,
+                    now(),
+                    finalPersistScope ? { directoryScope: finalPersistScope } : undefined,
+                  );
+                } else if (finalPersistScope) {
+                  // Newer profile RPC already persisted fresher NIC/subnet data; preserve those
+                  // interfaces while still recording this confirmed directory scope if needed.
+                  registry.attachDirectoryScope(accountScope, peer.deviceId, finalPersistScope);
+                }
               }
             } catch (error) {
               // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
@@ -1542,6 +1571,7 @@ export function createWolService(ports: WolServicePorts) {
     deviceGeneration.clear();
     deviceScopeGeneration.clear();
     anyScopePruneGeneration.clear();
+    lastAcceptedProfileSeqByPeer.clear();
     activeSyncEntriesByPeer.clear();
     activeWakeTokensByTarget.clear();
     rateLimiter.reset();

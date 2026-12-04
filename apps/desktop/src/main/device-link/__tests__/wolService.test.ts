@@ -2431,24 +2431,39 @@ describe('WolService & WolRegistryStore', () => {
     expect(invokeCountByPeer.get('peer-timing-b')).toBe(2);
     expect(invokeCountByPeer.get('peer-timing-b-dual')).toBe(2);
 
-    // Complete official replies resolve FIRST, stamping `'official'`.
+    // Complete official replies resolve FIRST with NEWER MAC & subnet, stamping `'official'`.
     const partialBResolver = pendingByPeer.get('peer-timing-b')!.shift()!;
     const completeBResolver = pendingByPeer.get('peer-timing-b')!.shift()!;
     const partialDualResolver = pendingByPeer.get('peer-timing-b-dual')!.shift()!;
     const completeDualResolver = pendingByPeer.get('peer-timing-b-dual')!.shift()!;
 
-    completeBResolver(macReply('A4:83:E7:22:00:01'));
-    completeDualResolver(macReply('A4:83:E7:22:00:02'));
+    completeBResolver({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:99:00:01', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+      remotePowerEnabled: false,
+    });
+    completeDualResolver({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:99:00:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+      remotePowerEnabled: false,
+    });
     await completeB;
     expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b')?.directoryScopes).toEqual(['official']);
     expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b-dual')?.directoryScopes).toEqual(['relay:other', 'official']);
 
-    // Partial sync replies finish LATE -> MUST NOT erase `'official'` tag.
+    // Partial sync replies finish LATE with OLDER MAC & subnet -> MUST NOT overwrite newer MAC/subnet
+    // AND MUST NOT erase `'official'` tag.
     partialBResolver(macReply('A4:83:E7:22:00:01'));
     partialDualResolver(macReply('A4:83:E7:22:00:02'));
     await partialB;
-    expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b')?.directoryScopes).toEqual(['official']);
-    expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b-dual')?.directoryScopes).toEqual(['relay:other', 'official']);
+    expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:99:00:01', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b-dual')).toMatchObject({
+      directoryScopes: ['relay:other', 'official'],
+      interfaces: [{ mac: 'A4:83:E7:99:00:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
 
     // Subsequent complete official directory removes both -> peer-timing-b is deleted from disk,
     // while peer-timing-b-dual & relay-other-pc retain their independent `'relay:other'` scope.
@@ -2458,7 +2473,75 @@ describe('WolService & WolRegistryStore', () => {
       devices: [selfRow],
     });
     expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b')).toBeNull();
-    expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b-dual')?.directoryScopes).toEqual(['relay:other']);
+    expect(h.registryStore.getDevice('global:user-1', 'peer-timing-b-dual')).toMatchObject({
+      directoryScopes: ['relay:other'],
+      interfaces: [{ mac: 'A4:83:E7:99:00:02', broadcastAddress: '10.0.2.255', subnetCidr: '10.0.2.0/24' }],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'relay-other-pc')?.directoryScopes).toEqual(['relay:other']);
+
+    // --- Timing C: partial sync finishes -> target sleeps (offline) -> complete official confirms ---
+    // --- Timing D: partial sync still in flight -> complete official confirms (offline) -> partial finishes late ---
+    // --- Timing E: partial sync finishes -> complete official 2nd RPC times out -> official removes ---
+    const partialC = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'official',
+      pruneAuthoritative: false,
+      devices: [selfRow, makeOnlinePeer('peer-offline-after-partial'), makeOnlinePeer('peer-timeout-complete')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    pendingByPeer.get('peer-offline-after-partial')!.shift()!(macReply('A4:83:E7:33:00:01'));
+    pendingByPeer.get('peer-timeout-complete')!.shift()!(macReply('A4:83:E7:33:00:02'));
+    await partialC;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-offline-after-partial')?.directoryScopes).toBeUndefined();
+    expect(h.registryStore.getDevice('global:user-1', 'peer-timeout-complete')?.directoryScopes).toBeUndefined();
+
+    // Start in-flight partial sync for peer-late-after-offline-confirm (no disk record yet).
+    const partialD = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'official',
+      pruneAuthoritative: false,
+      devices: [selfRow, makeOnlinePeer('peer-late-after-offline-confirm')],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Complete official directory lists peer-offline-after-partial & peer-late-after-offline-confirm as OFFLINE,
+    // and peer-timeout-complete as ONLINE (whose 2nd profile RPC fails/times out), plus relay-other-pc is absent.
+    const completeCDE = h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [
+        selfRow,
+        { ...makeOnlinePeer('peer-offline-after-partial'), online: false },
+        { ...makeOnlinePeer('peer-late-after-offline-confirm'), online: false },
+        makeOnlinePeer('peer-timeout-complete'),
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Simulate 2nd profile RPC failing/timing out for peer-timeout-complete (returns invalid/null reply).
+    pendingByPeer.get('peer-timeout-complete')!.shift()!(null);
+    await completeCDE;
+
+    // Existing disk records for offline and timed-out confirmed members MUST already have `'official'`.
+    expect(h.registryStore.getDevice('global:user-1', 'peer-offline-after-partial')?.directoryScopes).toEqual(['official']);
+    expect(h.registryStore.getDevice('global:user-1', 'peer-timeout-complete')?.directoryScopes).toEqual(['official']);
+
+    // Late partial reply for peer-late-after-offline-confirm now lands -> MUST ALSO inherit `'official'`.
+    pendingByPeer.get('peer-late-after-offline-confirm')!.shift()!(macReply('A4:83:E7:33:00:03'));
+    await partialD;
+    expect(h.registryStore.getDevice('global:user-1', 'peer-late-after-offline-confirm')?.directoryScopes).toEqual(['official']);
+
+    // Complete official directory removes all three -> ALL three MUST be deleted from disk while relay-other-pc stays.
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'peer-offline-after-partial')).toBeNull();
+    expect(h.registryStore.getDevice('global:user-1', 'peer-timeout-complete')).toBeNull();
+    expect(h.registryStore.getDevice('global:user-1', 'peer-late-after-offline-confirm')).toBeNull();
     expect(h.registryStore.getDevice('global:user-1', 'relay-other-pc')?.directoryScopes).toEqual(['relay:other']);
   });
 });
