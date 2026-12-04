@@ -1812,7 +1812,19 @@
       "resetCount_many": "{{n}} renovações",
       "full": "Cheio",
       "notStarted": "Inicia ao usar",
-      "fromDevice": "De {{name}}"
+      "fromDevice": "De {{name}}",
+      "weeklyCapacity": "Capacidade sem. est.",
+      "monthlyCapacity": "Capacidade mens. est.",
+      "windowCapacity": "Capacidade est.",
+      "capacitySub": "{{remaining}} restantes · ~{{tokens}} tokens",
+      "capacityTokensOnly": "~{{tokens}} tokens",
+      "capacityLeftOnly": "{{remaining}} restantes",
+      "capacityLocalOnly": "Estimativa local",
+      "capacityDetail": "Estimado localmente a partir de {{samples}} variações de cota ({{delta}}% no total) com preços públicos de API. O uso em outros dispositivos é excluído da calibração.",
+      "capacityDetailCache": "Estimado localmente a partir de {{samples}} variações de cota ({{delta}}% no total, {{cache}}% leitura de cache) com preços públicos de API. O uso em outros dispositivos é excluído da calibração.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% medidos",
+      "capacityWarmingEmpty": "Calibrando com uso local",
+      "capacityWarmingDetail": "As estimativas aparecem após observar {{target}}% de uso local de cota nesta janela."
     },
     "action": {
       "newTask": "Iniciar uma tarefa com {{name}}",
@@ -1961,7 +1973,13 @@
       "moreRunning": "+{{n}} em execução",
       "runningCount_one": "{{n}} em execução",
       "runningCount_other": "{{n}} em execução",
-      "runningCount_many": "{{n}} em execução"
+      "runningCount_many": "{{n}} em execução",
+      "listPlans": "Planos",
+      "plansNote": "Estimado localmente com preços públicos de API e variações de cota observadas neste computador."
+    },
+    "plans": {
+      "meta": "{{remaining}} restantes · ~{{tokens}} tokens · {{percent}}%",
+      "metaNoTokens": "{{remaining}} restantes · {{percent}}%"
     }
   },
   "settings": {
@@ -11711,6 +11729,7 @@
     "modelWeeklyLabel": "{{model}} semanal",
     "usedPercent": "{{percent}}% usados",
     "remainingPercent": "{{percent}}% restantes",
+    "exhausted": "Esgotado",
     "resetIn": "Renova em {{duration}}",
     "resetPending": "Aguardando atualização da redefinição",
     "resetAt": "Redefine em {{at}}",
@@ -11733,7 +11752,9 @@
     "paceTrendFast": "Tendência rápida no ritmo médio atual (estimativa aproximada)",
     "paceTrendNormal": "Tendência normal no ritmo médio atual (estimativa aproximada)",
     "paceTrendSlow": "Tendência lenta no ritmo médio atual (estimativa aproximada)",
-    "includedLabel": "Incluindo {{name}}"
+    "includedLabel": "Incluindo {{name}}",
+    "capacityLine": "{{remaining}} restantes / {{full}} total (~{{tokens}} tokens)",
+    "capacityLineNoTokens": "{{remaining}} restantes / {{full}} total"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -18371,6 +18392,18 @@
       "orcaFromWorker": "Mensagem do Worker",
       "orcaFromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
       "orcaFromWorkerNamed": "Mensagem do Worker “{{role}}”",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} relatórios de Worker",
+        "task": "Outra tarefa",
+        "autoDone": "Devolvido automaticamente quando o Worker terminou",
+        "autoFailed": "O Worker parou com um erro · devolvido automaticamente",
+        "openWorker": "Ver no painel de colaboração",
+        "openTask": "Abrir tarefa",
+        "expand": "Ver mensagem completa",
+        "collapse": "Recolher"
+      },
       "hookChannelFrom": "De {{channel}}",
       "deviceSentMobileNamed": "Enviado do celular “{{name}}”",
       "deviceSentMobile": "Enviado do celular",
@@ -19289,12 +19322,14 @@
         "flat": "Lista simples",
         "device": "Dispositivo",
         "dialogue": "Conversa",
-        "automation": "Automação"
+        "automation": "Automação",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Nível externo",
         "dialogue": "Sessões sem projeto",
-        "automation": "Execuções de automações"
+        "automation": "Execuções de automações",
+        "im": "Tarefas de canais de IM"
       },
       "filterGroupByDeviceManualTip": "Agrupar por dispositivo não está disponível durante a ordenação manual",
       "deviceGroup": {
@@ -19354,7 +19389,8 @@
       "hideOptions": {
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
-        "teammates": "Tarefas de amigos"
+        "teammates": "Tarefas de amigos",
+        "im": "Tarefas de IM"
       },
       "filterCreatorsNone": "Ocultar tudo",
       "filterSelectedCreators": "{{count}} selecionadas",
@@ -19723,7 +19759,8 @@
         "project": "Projeto",
         "dialogue": "Conversa",
         "automation": "Automação",
-        "device": "Dispositivo"
+        "device": "Dispositivo",
+        "im": "IM"
       },
       "taskStatusHeading": "Status da sessão",
       "taskStatus": {
@@ -23297,6 +23334,64 @@
           "contact": "Pessoa de contato",
           "phone": "Telefone",
           "email": "E-mail"
+        },
+        "selfService": {
+          "subtitle": "Informe os dados da nota fiscal para enviar a solicitação automaticamente.",
+          "orderSummaryLabel": "Resumo do pedido",
+          "titleTypeLabel": "Tipo de titular",
+          "personalTab": "Pessoa física",
+          "companyTab": "Empresa",
+          "titlePlaceholder": "Seu nome ou “Individual”",
+          "deliveryEmail": "E-mail de entrega",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contato (opcional)",
+          "contactPlaceholder": "Nome do contato",
+          "phoneOptional": "Telefone (opcional)",
+          "phonePlaceholder": "Número de telefone",
+          "holdHint": "A solicitação é enviada ao financeiro 7 dias após o pagamento e a nota fiscal será enviada por e-mail assim que emitida.",
+          "companyMailHint": "Envie a declaração de reembolso carimbada pela empresa e os dados do pedido para",
+          "submitAction": "Enviar solicitação",
+          "submitting": "Enviando…",
+          "detailTitle": "Status da nota fiscal",
+          "statusLabel": "Status",
+          "invoiceNumber": "Número da nota",
+          "copyNumber": "Copiar número da nota",
+          "issuedAt": "Data de emissão",
+          "cancelAction": "Retirar solicitação",
+          "canceling": "Retirando…",
+          "statuses": {
+            "REQUESTED": "Pendente",
+            "SENT": "Em emissão",
+            "ISSUED": "Emitida",
+            "VOID_REQUESTED": "Cancelando",
+            "VOIDED": "Cancelada",
+            "REJECTED": "Recusada",
+            "CANCELED": "Retirada"
+          },
+          "statusHints": {
+            "REQUESTED": "Será enviada ao financeiro 7 dias após o pagamento. Você pode retirá-la antes disso.",
+            "SENT": "Enviada ao financeiro. A nota será enviada por e-mail assim que emitida.",
+            "ISSUED": "Sua nota fiscal foi emitida e enviada ao e-mail informado.",
+            "VOID_REQUESTED": "Aguardando cancelamento pelo financeiro.",
+            "VOIDED": "Esta nota fiscal foi cancelada.",
+            "REJECTED": "Esta solicitação foi recusada. Você pode enviar uma nova.",
+            "CANCELED": "Esta solicitação foi retirada. Você pode enviar uma nova."
+          },
+          "toasts": {
+            "submitted": "Solicitação de nota fiscal enviada",
+            "canceled": "Solicitação retirada",
+            "numberCopied": "Número da nota copiado",
+            "numberCopyFailed": "Não foi possível copiar o número da nota"
+          },
+          "errors": {
+            "titleRequired": "Informe o titular da nota fiscal.",
+            "emailInvalid": "Informe um e-mail válido.",
+            "invalidParams": "Verifique o titular e o e-mail e tente novamente.",
+            "notAvailable": "Não é possível solicitar nota fiscal para este pedido no momento.",
+            "submitFailed": "Falha ao enviar a solicitação. Tente novamente mais tarde.",
+            "cancelNotAllowed": "A solicitação já está com o financeiro e não pode ser retirada.",
+            "cancelFailed": "Falha ao retirar a solicitação. Atualize e tente novamente."
+          }
         }
       },
       "states": {
@@ -25615,7 +25710,19 @@
     "quotaUpdating": "Cota aguardando atualização",
     "quotaResetSoon": "Redefinição em breve",
     "quotaAverageHint": "Cota semanal · Peso igual por conta",
-    "quotaResetHint": "No ritmo atual, pode restar cota na redefinição: amarelo em até 24 horas, vermelho em até 6 horas."
+    "quotaResetHint": "No ritmo atual, pode restar cota na redefinição: amarelo em até 24 horas, vermelho em até 6 horas.",
+    "capacity": {
+      "weeklyLabel": "Capacidade semanal est.",
+      "monthlyLabel": "Capacidade mensal est.",
+      "readyFull": "{{full}} ({{remaining}} restantes · ~{{tokens}} tokens)",
+      "readyTokens": "{{full}} (~{{tokens}} tokens)",
+      "readyRemaining": "{{full}} ({{remaining}} restantes)",
+      "warmingProgress": "Calibrando ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Calibrando com uso local",
+      "provenance": "Estimado localmente com {{samples}} variações de cota ({{delta}}% no total) usando preços públicos de API. O total real de tokens varia conforme modelo e cache.",
+      "provenanceCache": "Estimado localmente com {{samples}} variações de cota ({{delta}}% no total, {{cache}}% leitura de cache) usando preços públicos de API. O total real de tokens varia conforme modelo e cache.",
+      "warmingDetail": "As estimativas aparecem após observar {{target}}% de uso local de cota neste computador."
+    }
   },
   "sessionNotify": {
     "finished": "Esta tarefa concluiu o turno. Resposta final:",

@@ -52,6 +52,8 @@ import { useClaudeSessionRoute } from '@/hooks/useClaudeSessionRoute';
 import { useSessionUsageMoney, type SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
+import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
+import { codexLimitBucketKey, GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
 import { UsageCostDetails } from './UsageCostDetails';
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import {
@@ -1322,6 +1324,31 @@ export function TodaySpendChip({
     if (quotaPopoverOpen) refreshRemoteCodex();
   }, [quotaPopoverOpen, refreshRemoteCodex]);
   const costDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const capacityProviderId =
+    providerId ??
+    (usesCodexQuotaForm
+      ? 'openai'
+      : usesXaiQuotaForm
+        ? 'xai'
+        : isClaudeSubscription
+          ? 'anthropic'
+          : null);
+  const localSubscriptionCapacity = useSubscriptionCapacity({
+    providerId: capacityProviderId,
+    sessionId,
+    enabled:
+      quotaPopoverOpen &&
+      !isAnyRemoteSession &&
+      !remoteHostId &&
+      !mixed &&
+      !usesDeepSeekAccountForm &&
+      (usesCodexQuotaForm ||
+        usesXaiQuotaForm ||
+        isClaudeSubscription ||
+        usesKimiCodingForm ||
+        usesOpenCodeGoForm ||
+        usesZhipuCodingPlanForm),
+  });
   // 浮层宿主：紧跟触发器之后（见 popover.tsx 的 portalContainer 注释）。portal 到 body
   // 末尾时，键盘焦点一旦进卡就再也 Tab 不回底栏（用户实测）。
   const [quotaPopoverPortalHost, setQuotaPopoverPortalHost] = React.useState<HTMLDivElement | null>(
@@ -1944,6 +1971,16 @@ export function TodaySpendChip({
           : usesCodexQuotaForm
             ? identityProvider?.openAiAccount?.identity
             : identityProvider?.subscriptionAccount?.identity;
+      }
+      if (!isAnyRemoteSession && !mixed && !usesDeepSeekAccountForm && localSubscriptionCapacity.length > 0
+        && (!usesCodexQuotaForm || GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(accountUsage)))) {
+        account = attachCapacityNotesToCard(
+          account,
+          localSubscriptionCapacity,
+          DEFAULT_USAGE_CURRENCY,
+          formatterLocale,
+          t,
+        );
       }
     }
   } else {

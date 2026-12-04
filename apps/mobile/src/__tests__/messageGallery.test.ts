@@ -616,14 +616,17 @@ describe('message gallery', () => {
       expect(lightboxImagesForPayload(gallery, entry.payload, entry.groupKey).map((image) => image.url)).toEqual(later);
     }
 
-    // 查看器打开期间回合结束重组:流式时记下的来源 key 在结束后的图集里已不存在,
-    // 仍按 url 找回同一组,不退化单图(review P1)。
+    // 运行中已按完成态的结构边跑边折,查看器打开期间回合结束,流式时记下的来源 key 仍在。
     const streamingGallery = collectMobileMessageGalleryImages(buildMobileMessageRenderItems(rows, { isSessionStreaming: true }));
     const streamingKey = streamingGallery.find((image) => image.url === later[0])!.groupKey!;
     const settledGallery = collectMobileMessageGalleryImages(buildMobileMessageRenderItems(rows, { isSessionStreaming: false }));
-    expect(settledGallery.some((image) => image.groupKey === streamingKey)).toBe(false);
+    expect(settledGallery.some((image) => image.groupKey === streamingKey)).toBe(true);
     const settled = settledGallery.find((image) => image.url === later[0])!;
     expect(lightboxImagesForPayload(settledGallery, settled.payload, streamingKey).map((image) => image.url)).toEqual(later);
+    // 来源 key 已不在图集里(重组换了 key)时仍按 url 找回同一组,不退化单图(review P1)。
+    const goneKey = 'work-regrouped-away';
+    expect(settledGallery.some((image) => image.groupKey === goneKey)).toBe(false);
+    expect(lightboxImagesForPayload(settledGallery, settled.payload, goneKey).map((image) => image.url)).toEqual(later);
   });
 
   it('收同一条消息里的视频,与图片一起翻页', () => {
