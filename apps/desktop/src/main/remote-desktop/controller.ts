@@ -396,6 +396,9 @@ export class RemoteDesktopController {
   get displayId(): string | null {
     return this.active?.display.id ?? null;
   }
+  get leaseId(): string | null {
+    return this.active?.lease ?? null;
+  }
   /** Expected mirror events must not end the lease while its new geometry is prepared. */
   get changingDisplay(): boolean {
     return this.displayChanging;

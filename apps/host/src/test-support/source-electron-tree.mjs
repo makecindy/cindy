@@ -16,7 +16,7 @@ export function createSourceElectronTree(root) {
     fs.copyFileSync(path.join(repo, file), path.join(root, file));
   }
   fs.cpSync(path.join(repo, 'apps/host/src'), path.join(host, 'src'), { recursive: true });
-  for (const dir of ['node_modules', 'packages', 'config', 'apps/desktop/src', 'apps/desktop/resources']) {
+  for (const dir of ['node_modules', 'packages', 'config', 'apps/desktop/src', 'apps/desktop/resources', 'apps/remote-daemon']) {
     fs.symlinkSync(path.join(repo, dir), path.join(root, dir), 'junction');
   }
   fs.symlinkSync(electron, path.join(host, 'node_modules', 'electron'), 'junction');

@@ -6,6 +6,7 @@ import { getPluginHarnessRegistry, type PluginHarness } from '../cindy-brain/plu
 import {
   isPluginEngineModelDisabled,
   PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   pluginEngineProviderId,
 } from '../../shared/pluginEngines.js';
@@ -63,6 +64,9 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
 
   /** The engine named by a task `providerId` can run a task of another computer right now. */
   function isPluginEngineOfferedRemotely(providerId: string | null | undefined): boolean {
+    // Host-routed harnesses pair with a local Cindy model provider/account pool and are local-only
+    // (remote execution would require dual authorization and dual revocation across both providers).
+    if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
     const key = pluginEngineKeyFromProviderId(providerId);
     if (!key) return false;
     const harness = getPluginHarnessRegistry().list().find((item) => item.key === key);
@@ -74,6 +78,7 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
    * listed, not unavailable, remote use enabled, and `guestWorkspace` published by the plugin.
    */
   function isPluginEngineOfferedToGuests(providerId: string | null | undefined): boolean {
+    if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
     const key = pluginEngineKeyFromProviderId(providerId);
     if (!key) return false;
     const harness = getPluginHarnessRegistry().list().find((item) => item.key === key);
