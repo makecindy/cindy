@@ -5931,10 +5931,16 @@
     "composer": {
       "title": "메시지 입력",
       "sendShortcut": {
-        "label": "{{shortcut}}로 보내기",
+        "label": "전송 단축키",
         "hint": "Enter로 전송하고 Shift+Enter로 줄을 바꿉니다.",
-        "ariaLabel": "{{shortcut}}로 메시지 보내기",
-        "hintModifierEnter": "{{shortcut}}로 전송하고 Enter로 줄을 바꿉니다."
+        "hintSmart": "한 줄일 때는 Enter로 전송하고, 여러 줄일 때는 {{shortcut}}로 전송하며 Enter로 줄을 바꿉니다.",
+        "ariaLabel": "메시지 전송 단축키",
+        "hintModifierEnter": "{{shortcut}}로 전송하고 Enter로 줄을 바꿉니다.",
+        "options": {
+          "enter": "Enter",
+          "smart": "스마트",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "실행 중 전송 방식",

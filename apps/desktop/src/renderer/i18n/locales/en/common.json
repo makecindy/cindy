@@ -5976,10 +5976,16 @@
     "composer": {
       "title": "Message input",
       "sendShortcut": {
-        "label": "Use {{shortcut}} to send",
+        "label": "Send shortcut",
         "hint": "Enter sends. Shift+Enter inserts a new line.",
-        "ariaLabel": "Use {{shortcut}} to send messages",
-        "hintModifierEnter": "{{shortcut}} sends. Enter inserts a new line."
+        "hintSmart": "Enter sends single lines. {{shortcut}} sends multi-line messages; Enter inserts a new line.",
+        "ariaLabel": "Message send shortcut",
+        "hintModifierEnter": "{{shortcut}} sends. Enter inserts a new line.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Smart",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "While a task is running",

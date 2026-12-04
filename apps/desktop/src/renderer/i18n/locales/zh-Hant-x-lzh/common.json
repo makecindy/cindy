@@ -5896,10 +5896,16 @@
     "composer": {
       "title": "書訊",
       "sendShortcut": {
-        "label": "以 {{shortcut}} 遣之",
+        "label": "遣訊捷鍵",
         "hint": "Enter 則遣，Shift+Enter 則換行。",
-        "ariaLabel": "以 {{shortcut}} 遣訊",
-        "hintModifierEnter": "{{shortcut}} 則遣，Enter 則換行。"
+        "hintSmart": "單行 Enter 則遣；多行 {{shortcut}} 則遣，Enter 則換行。",
+        "ariaLabel": "遣訊捷鍵",
+        "hintModifierEnter": "{{shortcut}} 則遣，Enter 則換行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "靈變",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "行中遣訊之法",

@@ -5896,10 +5896,16 @@
     "composer": {
       "title": "訊息輸入",
       "sendShortcut": {
-        "label": "使用 {{shortcut}} 傳送",
+        "label": "傳送快速鍵",
         "hint": "按 Enter 傳送，Shift+Enter 換行。",
-        "ariaLabel": "使用 {{shortcut}} 傳送訊息",
-        "hintModifierEnter": "按 {{shortcut}} 傳送，Enter 換行。"
+        "hintSmart": "單行按 Enter 傳送；多行按 {{shortcut}} 傳送，Enter 換行。",
+        "ariaLabel": "傳送訊息快速鍵",
+        "hintModifierEnter": "按 {{shortcut}} 傳送，Enter 換行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "智慧",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "執行中傳送方式",

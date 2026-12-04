@@ -6038,10 +6038,16 @@
     "composer": {
       "title": "Saisie des messages",
       "sendShortcut": {
-        "label": "Utiliser {{shortcut}} pour envoyer",
+        "label": "Raccourci d'envoi",
         "hint": "Enter envoie le message. Shift+Enter insère un saut de ligne.",
-        "ariaLabel": "Utiliser {{shortcut}} pour envoyer les messages",
-        "hintModifierEnter": "{{shortcut}} envoie le message. Enter insère un saut de ligne."
+        "hintSmart": "Enter envoie les messages d'une ligne. {{shortcut}} envoie les messages multilignes ; Enter insère un saut de ligne.",
+        "ariaLabel": "Raccourci pour envoyer les messages",
+        "hintModifierEnter": "{{shortcut}} envoie le message. Enter insère un saut de ligne.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Intelligent",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envoi pendant l'exécution",

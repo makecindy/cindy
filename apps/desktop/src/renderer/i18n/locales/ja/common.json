@@ -5931,10 +5931,16 @@
     "composer": {
       "title": "メッセージ入力",
       "sendShortcut": {
-        "label": "{{shortcut}}で送信",
+        "label": "送信ショートカット",
         "hint": "Enterで送信、Shift+Enterで改行します。",
-        "ariaLabel": "{{shortcut}}でメッセージを送信",
-        "hintModifierEnter": "{{shortcut}}で送信、Enterで改行します。"
+        "hintSmart": "1行のときはEnterで送信、複数行のときは{{shortcut}}で送信し、Enterで改行します。",
+        "ariaLabel": "メッセージ送信ショートカット",
+        "hintModifierEnter": "{{shortcut}}で送信、Enterで改行します。",
+        "options": {
+          "enter": "Enter",
+          "smart": "スマート",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "実行中の送信方法",

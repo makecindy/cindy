@@ -5896,10 +5896,16 @@
     "composer": {
       "title": "书讯",
       "sendShortcut": {
-        "label": "以 {{shortcut}} 遣之",
+        "label": "遣讯捷键",
         "hint": "Enter 则遣，Shift+Enter 则换行。",
-        "ariaLabel": "以 {{shortcut}} 遣讯",
-        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。"
+        "hintSmart": "单行 Enter 则遣；多行 {{shortcut}} 则遣，Enter 则换行。",
+        "ariaLabel": "遣讯捷键",
+        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "灵变",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "行中遣讯之法",

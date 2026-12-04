@@ -5977,10 +5977,16 @@
     "composer": {
       "title": "Nachrichteneingabe",
       "sendShortcut": {
-        "label": "Mit {{shortcut}} senden",
+        "label": "Senden-Kurzbefehl",
         "hint": "Enter sendet. Shift+Enter fügt einen Zeilenumbruch ein.",
-        "ariaLabel": "Mit {{shortcut}} Nachrichten senden",
-        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein."
+        "hintSmart": "Einzelne Zeilen werden mit Enter gesendet. Mehrzeilige Nachrichten mit {{shortcut}}; Enter fügt einen Zeilenumbruch ein.",
+        "ariaLabel": "Kurzbefehl zum Senden von Nachrichten",
+        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Smart",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Senden während der Ausführung",
