@@ -13,6 +13,30 @@
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import {
+  DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  databaseSizeWarningIpcBindings,
+  type DatabaseSizeWarningDeps,
+} from './database-size-warning.js';
+import {
+  MAKER_COMPACTION_RESULT_FIELDS,
+  makerCompactionIpcBindings,
+  type MakerCompactionDeps,
+} from './maker-compaction.js';
+import {
+  MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
+  makerContextWindowIpcBindings,
+  type MakerContextWindowDeps,
+} from './maker-context-window.js';
+import {
+  MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  makerCoreSettingsIpcBindings,
+  type MakerCoreSettingsDeps,
+} from './maker-core-settings.js';
+import {
+  MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
+  makerSessionBackgroundActivityIpcBindings,
+} from './maker-session-background-activity.js';
+import {
   MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   makerSessionBackgroundTasksIpcBindings,
   type MakerSessionBackgroundTasksDeps,
@@ -39,15 +63,30 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  ...MAKER_COMPACTION_RESULT_FIELDS,
+  ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
+  ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  ...MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
 };
 
-export type HostIpcBindingsDeps = MakerSessionBackgroundTasksDeps;
+export type HostIpcBindingsDeps =
+  & DatabaseSizeWarningDeps
+  & MakerCompactionDeps
+  & MakerContextWindowDeps
+  & MakerCoreSettingsDeps
+  & MakerSessionBackgroundTasksDeps;
 
-/** Bindings per registry family, keyed by family name. */
+/** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
   return {
+    'database-size-warning': databaseSizeWarningIpcBindings(deps),
+    'maker-compaction': makerCompactionIpcBindings(deps),
+    'maker-context-window': makerContextWindowIpcBindings(deps),
+    'maker-core-settings': makerCoreSettingsIpcBindings(deps),
+    'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
   };

@@ -28,6 +28,11 @@
  * automatically replayed by the desktop proxy after a lost connection.
  */
 
+import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
+import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
+import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 
@@ -72,7 +77,7 @@ export type HostIpcSchema = (
   | { readonly type: 'array'; readonly items: HostIpcSchema; readonly maxItems?: number }
   | { readonly type: 'object'; readonly properties: Readonly<Record<string, HostIpcSchema>> }
 ) & {
-  /** Object property only: may be absent (JSON drops `undefined`). */
+  /** Object property or trailing positional param: may be absent (JSON drops `undefined`; proxy trims trailing `undefined`). */
   readonly optional?: boolean;
   /** When true, `null` is accepted in addition to the declared type. */
   readonly nullable?: boolean;
@@ -134,6 +139,11 @@ export interface HostIpcManifest {
 
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'maker-compaction': MAKER_COMPACTION_IPC,
+  'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
+  'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
 };
@@ -233,12 +243,20 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
   }
 }
 
-/** Positional arguments: exactly the declared count, each matching its schema. */
+/** Positional arguments: required prefix plus any optional trailing parameters, each matching its schema. */
 export function checkHostIpcArgs(entry: HostIpcEntry, args: unknown): string | null {
   if (!Array.isArray(args)) return 'args must be an array';
-  if (args.length !== entry.params.length) return `expected ${entry.params.length} argument(s), got ${args.length}`;
+  let minArgs = entry.params.length;
+  while (minArgs > 0 && entry.params[minArgs - 1]!.optional) minArgs -= 1;
+  if (args.length < minArgs || args.length > entry.params.length) {
+    return minArgs === entry.params.length
+      ? `expected ${entry.params.length} argument(s), got ${args.length}`
+      : `expected ${minArgs}..${entry.params.length} argument(s), got ${args.length}`;
+  }
   for (let index = 0; index < args.length; index += 1) {
-    const problem = checkHostIpcValue(entry.params[index]!, args[index], `argument ${index + 1}`);
+    const schema = entry.params[index]!;
+    if (schema.optional && args[index] === undefined) continue;
+    const problem = checkHostIpcValue(schema, args[index], `argument ${index + 1}`);
     if (problem) return problem;
   }
   return null;

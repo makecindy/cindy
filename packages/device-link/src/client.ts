@@ -5,6 +5,7 @@ import {
   resolveInvokePriority,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
+import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import { InvokeScheduler } from './invokeScheduler.js';
 import { RemoteListingReadCoalescer, type ListingUnderlyingControls } from './listingReadCoalescer.js';
 import { RelayHeartbeatMeasurements, StallDiagnostics, diagnosticChannel, diagnosticOperation, diagnosticRef, shortDeviceRef } from './stallDiagnostics.js';
@@ -767,6 +768,11 @@ export interface DeviceLinkPeerTransportReset {
  */
 // A local transport can confirm revocation before it has a socket to emit 4410.
 export class DeviceLinkRegistrationRemovedError extends Error {}
+
+/** Private proof that expiry replaced the original reliable sequence before its first write. */
+class RetiredUnwrittenRequest extends DeviceLinkError {}
+
+const SCHEDULED_MODEL_RETRY_DELAY_MS = 350;
 
 export { DeviceLinkUnsentInvokeError } from './protocol.js';
 
@@ -2463,6 +2469,8 @@ export class DeviceLinkClient {
        * refused by `preSend`, the queue or the route, or expired before writing. A handshake's writes never count.
        */
       onRequestWritten?: () => void;
+      /** Opt in one scheduled setModel call. Checked again immediately before writing its replacement. */
+      assertScheduledModelCurrent?: () => void;
       /**
        * Allow sending on an unlinked/legacy Device Link transport even when this peer's old Device Link
        * was explicitly closed, used by `routeSessionPeers` only while the peer's active control link is
@@ -2519,6 +2527,21 @@ export class DeviceLinkClient {
         try { options?.onRequestWritten?.(); } catch (error) { this.log.debug('device-link onRequestWritten callback failed', error); }
       };
       const sentAt = this.monotonicNow();
+      const sentWallAt = Date.now();
+      const command = wirePayload.args?.[0] as { op?: string; method?: string } | undefined;
+      const scheduledGuard = wirePayload.channel === REMOTE_AGENT_CHANNEL && command?.op === 'call' && command.method === 'setModel'
+        ? options?.assertScheduledModelCurrent : undefined;
+      const epoch = this.connEpoch;
+      const transport = this.peerTransport.get(dst);
+      const generation = transport?.linkGeneration;
+      const checkModelRetry = () => {
+        if (this.stopped || epoch !== this.connEpoch || !transport?.reliable
+          || transport !== this.peerTransport.get(dst) || generation !== transport.linkGeneration) {
+          throw new Error('Link changed during scheduled model selection');
+        }
+        options?.preSend?.();
+        scheduledGuard?.();
+      };
       const attempt = async (id: string, fullHistory: boolean, timeout: number | undefined): Promise<InvokeAttempt> => {
         const reuse = this.messageReuse.prepare(dst, wirePayload);
         const delta = isScopedPeer(dst) ? null : this.historyViewDelta.prepare(dst, reuse.payload, fullHistory);
@@ -2545,6 +2568,7 @@ export class DeviceLinkClient {
             onCreatedControls: hooks.setUnderlyingControls,
             ...(options?.preSend ? { preSend: hooks.checkBeforeSend } : {}),
             ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
+            beforeFirstWrite: id === requestId ? scheduledGuard : scheduledGuard && checkModelRetry,
             allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
           },
         );
@@ -2566,7 +2590,23 @@ export class DeviceLinkClient {
           return { retry: 'full-timeout', error };
         }
       };
-      let outcome = await attempt(requestId, false, wireTimeoutMs);
+      let outcome: InvokeAttempt;
+      try {
+        outcome = await attempt(requestId, false, wireTimeoutMs);
+      } catch (error) {
+        if (!(error instanceof RetiredUnwrittenRequest) || !scheduledGuard) throw error;
+        await new Promise<void>(resolve => setTimeout(resolve, SCHEDULED_MODEL_RETRY_DELAY_MS));
+        const elapsed = Math.max(this.monotonicNow() - sentAt, Date.now() - sentWallAt);
+        const remaining = Math.floor(effectiveSlotBudgetMs - elapsed);
+        if (remaining <= 0) throw error;
+        checkModelRetry();
+        sentId = createRequestId();
+        this.stallDiagnostics.record('send', {
+          outcome: 'retry-retired-before-write', operation: 'call:setModel', dst: diagnosticRef(dst),
+          previousRequest: diagnosticRef(requestId), request: diagnosticRef(sentId), backoffMs: SCHEDULED_MODEL_RETRY_DELAY_MS,
+        });
+        outcome = await attempt(sentId, false, remaining);
+      }
       // 增量还原失败时基准已丢弃，同一次调用里不带基准重发一次（不会再成循环）。重发前与首次发送
       // 一样复核调用方（preSend）：它抛错时调用方拿到这个错误，不再重发。手机把对端误标为不可用
       // （链路其实还通）时这次读取会失败，下一次读取恢复。预算按来源分：
@@ -2928,6 +2968,7 @@ export class DeviceLinkClient {
     canRerouteBeforeWrite?: () => boolean,
     /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
     lifecycle?: {
+      beforeFirstWrite?: () => void;
       onFirstWrite?: () => void;
       onCreatedControls?: (controls: ListingUnderlyingControls) => void;
       preSend?: () => void;
@@ -2991,7 +3032,7 @@ export class DeviceLinkClient {
     };
 
     return new Promise<Envelope>((resolve, reject) => {
-      const expire = () => {
+      const expire = (cancelled = false) => {
         if (!this.pending.delete(id)) return;
         // Retirement replaces the original frame with a small skip and may send
         // it immediately. Preserve the causal evidence before that mutation.
@@ -3001,16 +3042,19 @@ export class DeviceLinkClient {
         if (env.kind === 'invoke' && firstWriteAt === undefined) {
           this.stallDiagnostics.countRelayTraffic(backlogLabel(env), 'beforeWriteTimeouts');
         }
+        let retired: { seq: number; gate: string } | undefined;
         if (env.dst && env.kind === 'invoke') {
-          this.dropReliablePendingForRequest(env.dst, id);
+          retired = this.dropReliablePendingForRequest(env.dst, id);
           if (firstWriteAt !== undefined && !isScopedPeer(env.dst) && invokePayload && isPeerResetRetryableReadChannel(invokePayload.channel)) {
             this.retiredReadInvokes.note(env.dst, id);
           }
         }
+        if (retired && transportSnapshot) transportSnapshot.retired = retired;
         logFinished('timeout', undefined, undefined, transportSnapshot);
         // No physical write is local backpressure, not evidence against the peer.
+        const BeforeWriteError = retired && !cancelled ? RetiredUnwrittenRequest : DeviceLinkError;
         const err = firstWriteAt === undefined
-          ? new DeviceLinkError('BACKPRESSURE', `request expired before socket write within ${sendWaitMs}ms`)
+          ? new BeforeWriteError('BACKPRESSURE', `request expired before socket write within ${sendWaitMs}ms`)
           : new DeviceLinkError('INVOKE_TIMEOUT', `no ${expectKind} within ${timeout}ms after first socket write`);
         err.inFlight = firstWriteAt !== undefined;
         reject(err);
@@ -3019,6 +3063,19 @@ export class DeviceLinkClient {
 
       const pendingRequest: PendingRequest = {
         expireIfOverdue: () => {
+          if (firstWriteAt === undefined && lifecycle?.beforeFirstWrite) {
+            try { lifecycle.beforeFirstWrite(); } catch (error) {
+              if (this.pending.delete(id)) {
+                clearTimeout(timer);
+                if (env.dst) {
+                  this.settleOutboundRouteAttemptsForId(env.dst, id);
+                  this.dropReliablePendingForRequest(env.dst, id);
+                }
+                reject(error);
+              }
+              return true;
+            }
+          }
           // Some native monotonic clocks pause in deep sleep. Either elapsed
           // clock reaching the budget retires this request: wall time covers
           // suspension, monotonic time covers wall-clock rollback. A forward
@@ -3108,7 +3165,7 @@ export class DeviceLinkClient {
       }
       lifecycle?.onCreatedControls?.({
         cancel: () => {
-          if (this.pending.get(id) === pendingRequest) expire();
+          if (this.pending.get(id) === pendingRequest) expire(true);
         },
         isInFlight: () => firstWriteAt !== undefined,
       });
@@ -3330,11 +3387,13 @@ export class DeviceLinkClient {
     this.ws?.scrubUnauthorizedPending?.();
   }
 
-  private dropReliablePendingForRequest(dst: string, requestId: string): void {
+  private dropReliablePendingForRequest(dst: string, requestId: string): { seq: number; gate: string } | undefined {
     const peer = this.peerTransport.get(dst);
     if (!peer) return;
     for (const [seq, pending] of peer.pending) {
       if (pending.envelope.id !== requestId) continue;
+      const retired = pending.writtenPreviously || pending.sent || isTransportSkipPayload(pending.envelope.payload)
+        ? undefined : { seq, gate: pending.lastBlockedBy ?? 'none' };
       this.replacePendingWithSkip(peer, seq, pending);
       // **定向**发这一帧,不借道 retryPending:后者从队头遍历,skip 前面若压着超过预算的
       // pending,预算会在到达它之前用完 —— 注释说的「立刻发」就没发生,而接收端正等这个
@@ -3342,7 +3401,7 @@ export class DeviceLinkClient {
       // 其余 pending 照旧由定时趟次按预算推进。生成 skip 不证明对端可达,所以这里也不顺带
       // 触发无预算重放。
       this.sendSkipPlaceholderNow(dst, peer, pending);
-      return;
+      return retired;
     }
   }
 
