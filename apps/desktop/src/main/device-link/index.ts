@@ -772,9 +772,8 @@ const externalSettingsPoller = createExternalSettingsPoller({
   forgetControllerInvokeState,
   handleControllerOffline,
   purgeRevokedController,
-  onControllerGone: (deviceId) => remoteControlConsent.peerGone(deviceId),
-  expireConsentBeforeRevocation: (deviceId, minVersion) =>
-    remoteControlConsent.expirePeerBeforeVersion(deviceId, minVersion),
+  onControllerGone: (deviceId) => remoteControlConsent.peerRevoked(deviceId),
+  reconcileConsentAuth: () => remoteControlConsent.reconcileAuth(),
   invalidatePluginSync: (deviceId) => pluginSyncAccess.invalidate(deviceId),
   broadcastControlEnabledChanged: (remoteControlEnabled) =>
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled }),
@@ -1027,7 +1026,13 @@ async function readSshAccessDeviceDirectory(): Promise<readonly string[] | null>
 const remoteControlConsent = new RemoteControlConsent({
   scope: activeOwnerScopeKey,
   app: getControllerApp,
-  peerVersion: (peer) => effectiveControllerRevocationVersion(readDeviceLinkSettings(), peer),
+  authVersion: (peer) => {
+    const settings = readDeviceLinkSettings();
+    return {
+      control: settings.remoteControlRevocationVersion ?? 0,
+      device: effectiveControllerRevocationVersion(settings, peer),
+    };
+  },
   eligible: peer => !!client && client.getStatus() === 'online' && !isAppSessionBoundaryPending() &&
     !isScopedPeer(peer) && peer !== client.getSelfDeviceId() && !isDeviceRevoked(peer) && !revokedByRemote.has(peer) &&
     presenceOnlineByDevice.get(peer) === true && !isMobilePlatform(getControllerPlatform(peer)),
@@ -1943,6 +1948,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
         revokedByRemote.add(env.src);
+        remoteControlConsent.peerRevoked(env.src);
         linkedShareUpgrade?.cancelPeer(env.src);
         openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         // That device's SSH host here stays listed but is marked unavailable.
@@ -2695,9 +2701,10 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   // can resume after the permission change.
   syncRemoteControlAccessGeneration();
   client?.sendPresence({ remoteControlEnabled: enabled });
-  if (!enabled && client) {
+  if (!enabled) {
+    remoteControlConsent.reconcileAuth();
     // 开关关闭立即踢断所有在控链路(server 侧此后也拒转发,双保险)
-    dropAllControllers(client, 'toggle-off');
+    if (client) dropAllControllers(client, 'toggle-off');
   }
   // 末尾再 poll 一次(而非仅刷新基线):写锁释放到这里之间,别的实例可能已插入
   // 新授权变更,仅刷新基线会把它静默记为已生效、永不 enforce;poll 是幂等的,
@@ -2777,7 +2784,7 @@ export async function revokeController(deviceId: string): Promise<void> {
     forgetControllerInvokeState(deviceId);
     // 踢掉它的订阅 registry + 重算转发/横幅(复用对等下线的单设备清理路径)。
     handleControllerOffline(deviceId);
-    remoteControlConsent.peerGone(deviceId);
+    remoteControlConsent.peerRevoked(deviceId);
     purgeRevokedController(deviceId);
     // 末尾再 poll 一次(而非仅刷新基线):写锁释放到这里之间,别的实例可能已插入
     // 新授权变更,仅刷新基线会把它静默记为已生效、永不 enforce;poll 是幂等的,

@@ -59,7 +59,7 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
   handleControllerOffline: (deviceId: string) => void;
   purgeRevokedController: (deviceId: string) => void;
   onControllerGone?: (deviceId: string) => void;
-  expireConsentBeforeRevocation?: (deviceId: string, minDeviceRevocationVersion: number) => void;
+  reconcileConsentAuth?: () => void;
   invalidatePluginSync?: (deviceId: string) => void;
   broadcastControlEnabledChanged?: (remoteControlEnabled: boolean) => void;
   onTaskActivityShareChanged?: () => void;
@@ -223,12 +223,8 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
         bumpedDeviceIds,
       );
       const droppedSet = new Set(droppedPerDevice);
-      for (const [deviceId, currentVersion] of bumpedDeviceVersions) {
-        // Expire any pre-revocation remote-control consent dialog/request for this peer even when
-        // it has no tracked dispatch link or invoke yet, while preserving post-restore requests.
-        if (deps.expireConsentBeforeRevocation) {
-          deps.expireConsentBeforeRevocation(deviceId, currentVersion);
-        } else if (droppedSet.has(deviceId) || !trackedIds.has(deviceId)) {
+      for (const [deviceId] of bumpedDeviceVersions) {
+        if (!deps.reconcileConsentAuth && (droppedSet.has(deviceId) || !trackedIds.has(deviceId))) {
           deps.onControllerGone?.(deviceId);
         }
         if (droppedSet.has(deviceId)) {
@@ -243,6 +239,16 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
           deps.log?.info(`access revoked and restored externally for controller ${ref(deviceId)}`);
         }
       }
+    }
+
+    // Reconcile independent remote-control consent state across ALL revocation version bumps
+    // (global remoteControlRevocationVersion, per-device versions, and evicted-table floor),
+    // including peers with no dispatch link or invoke yet.
+    const globalRevocationBumped =
+      current.remoteControlRevocationVersion > prev.remoteControlRevocationVersion;
+    const floorBumped = current.controllerRevocationFloor > prev.controllerRevocationFloor;
+    if (globalRevocationBumped || floorBumped || bumpedDeviceVersions.size > 0) {
+      deps.reconcileConsentAuth?.();
     }
 
     const restored = prev.revokedControllers.filter(
