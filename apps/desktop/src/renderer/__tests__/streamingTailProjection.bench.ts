@@ -4,12 +4,16 @@
  * new `messages` array whose last row grew. Plain assistant text already has a
  * fast path; this bench also covers a streaming thinking tail (extended
  * thinking / Codex reasoning), which is the common shape of long agent turns.
+ * The last group measures the composer's pinned plan capsule, which receives
+ * the same live list on every flush.
  *
  * Run: pnpm --dir apps/desktop exec vitest bench --run src/renderer/__tests__/streamingTailProjection.bench.ts
  */
+import { getLatestMessageTodoState, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import { bench, describe } from 'vitest';
 
 import { buildCachedRenderItems } from '@/components/chat/MessageStream';
+import { createPinnedPlanStateProjection } from '@/components/new-chat/PinnedPlanPanel';
 import {
   createStreamingMessageProjection,
   createStreamingWorkGroupProjection,
@@ -68,5 +72,67 @@ for (const turns of [50, 200]) {
     const thinkingFrame = pipeline(turns, 'thinking');
     bench('assistant text tail', () => { assistantFrame(); });
     bench('thinking tail', () => { thinkingFrame(); });
+  });
+}
+
+/**
+ * Same history where each turn plans with Claude Code's Task tools: two
+ * TaskCreate calls (session-wide increasing ids) and a TaskUpdate completing
+ * the first, each with its result row.
+ */
+function planHistory(turns: number): ChatMessage[] {
+  const rows: ChatMessage[] = [];
+  let nextTaskId = 1;
+  for (const row of history(turns, 'assistant')) {
+    rows.push(row);
+    if (!row.clientId.endsWith('-p')) continue;
+    const id = row.clientId.slice(0, -2);
+    const first = nextTaskId;
+    const calls = [
+      { toolName: 'TaskCreate', input: { subject: `Step ${first}` }, result: `Task #${first} created successfully: Step ${first}` },
+      { toolName: 'TaskCreate', input: { subject: `Step ${first + 1}` }, result: `Task #${first + 1} created successfully: Step ${first + 1}` },
+      { toolName: 'TaskUpdate', input: { taskId: String(first), status: 'completed' }, result: `Updated task #${first} status` },
+    ];
+    nextTaskId += 2;
+    for (const [index, call] of calls.entries()) {
+      const toolUseId = `${id}-task-${index}`;
+      rows.push({
+        clientId: `${toolUseId}-use`, role: 'tool_use', content: '', createdAt: row.createdAt, toolUseId,
+        toolName: call.toolName, toolInput: call.input,
+      });
+      rows.push({ clientId: `${toolUseId}-result`, role: 'tool_result', createdAt: row.createdAt, toolUseId, content: call.result });
+    }
+  }
+  return rows;
+}
+
+/** What PinnedPlanPanel derived on every render before the projection existed. */
+function derivePlanEveryFlush(messages: readonly ChatMessage[]) {
+  let boundary = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (isPlanUserBoundary(messages[index])) { boundary = index; break; }
+  }
+  return { todoState: getLatestMessageTodoState(messages, { taskHistoryMayBeIncomplete: false }), boundary };
+}
+
+for (const [name, rows] of [
+  ['200 turns without plans', () => history(200, 'assistant')],
+  ['200 turns with Task plans', () => planHistory(200)],
+] as const) {
+  describe(`pinned plan state, ${name}, one answer flush`, () => {
+    const flusher = () => {
+      let messages = rows();
+      return () => {
+        const tail = messages[messages.length - 1];
+        messages = [...messages.slice(0, -1), { ...tail, content: `${tail.content} next` }];
+        return messages;
+      };
+    };
+    const everyFlush = flusher();
+    const projectedFlush = flusher();
+    const projection = createPinnedPlanStateProjection();
+    projection(projectedFlush(), false);
+    bench('derive every flush (previous PinnedPlanPanel)', () => { derivePlanEveryFlush(everyFlush()); });
+    bench('createPinnedPlanStateProjection', () => { projection(projectedFlush(), false); });
   });
 }
