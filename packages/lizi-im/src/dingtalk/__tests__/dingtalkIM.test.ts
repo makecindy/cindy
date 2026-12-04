@@ -262,6 +262,154 @@ describe("DingTalk connection recovery", () => {
     }
   });
 
+  // Issue #15314, queued case: while the replacement client is still being
+  // validated, the lane queue can start the next accepted file envelope. It
+  // must use the API that accepted it, not `this.api`, which is null in that
+  // same-generation reconnect window.
+  it("runs a queued file download on the API that accepted it during a reconnect window", async () => {
+    vi.useFakeTimers();
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fileBytes = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: fileBytes,
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    let staged = 0;
+    const stage = vi.fn(async () => {
+      staged += 1;
+      return {
+        absPath: `/staging/quote-${staged}.xlsx`,
+        discard: async () => {},
+      };
+    });
+    host.files = { stage };
+
+    let calls = 0;
+    let releaseSignedUrl!: (response: Response) => void;
+    let releaseReconnectToken!: (response: Response) => void;
+    const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      calls += 1;
+      if (calls === 1)
+        return new Response(
+          JSON.stringify({ accessToken: "token", expireIn: 7200 }),
+        );
+      if (calls === 2) {
+        // 第一条文件消息的签名 URL 挂起，覆盖第二条消息的排队窗口。
+        return await new Promise<Response>((resolve, reject) => {
+          releaseSignedUrl = resolve;
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("signed url request aborted")),
+            { once: true },
+          );
+        });
+      }
+      if (calls === 3) {
+        // 同代重连卡在凭证校验：旧 API 槽位已被清空，替代客户端还没装上。
+        return await new Promise<Response>((resolve) => {
+          releaseReconnectToken = resolve;
+        });
+      }
+      // 排队中的第二条消息继续用被绑定旧 API 的已缓存令牌取签名链接。
+      return new Response(
+        JSON.stringify({
+          downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+        }),
+      );
+    });
+
+    const clients: FakeClient[] = [];
+    const im = new DingTalkIM(host, {
+      clientFactory: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+      fetcher,
+    });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    try {
+      await im.init();
+      clients[0].emit(
+        directMessage({
+          msgId: "queued-file-1",
+          msgtype: "file",
+          content: { downloadCode: "download-file-1", fileName: "quote.xlsx" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // 第一条还在下载时，同 lane 第二条已经排队并被旧 API 接受。
+      clients[0].emit(
+        directMessage({
+          msgId: "queued-file-2",
+          msgtype: "file",
+          content: { downloadCode: "download-file-2", fileName: "quote.xlsx" },
+        }),
+      );
+
+      clients[0].connected = false;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(clients).toHaveLength(1);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+
+      // 在替代客户端装好前放行第一条；完成后 lane 立即启动第二条。
+      releaseSignedUrl(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(received).toHaveLength(2);
+      expect(fetcher).toHaveBeenCalledTimes(4);
+
+      releaseReconnectToken(
+        new Response(JSON.stringify({ accessToken: "token-2", expireIn: 7200 })),
+      );
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(clients).toHaveLength(2);
+      expect(im.getStatus().kind).toBe("connected");
+
+      expect(received.map((event) => event.messageId)).toEqual([
+        "queued-file-1",
+        "queued-file-2",
+      ]);
+      expect(received.map((event) => event.unsupported)).toEqual([[], []]);
+      expect(received.map((event) => event.attachments)).toEqual([
+        [
+          expect.objectContaining({
+            kind: "file",
+            absPath: "/staging/quote-1.xlsx",
+            originalName: "quote.xlsx",
+          }),
+        ],
+        [
+          expect.objectContaining({
+            kind: "file",
+            absPath: "/staging/quote-2.xlsx",
+            originalName: "quote.xlsx",
+          }),
+        ],
+      ]);
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not open a socket when disposed during credential validation", async () => {
     const { host } = makeHost();
     let resolve!: (response: Response) => void;

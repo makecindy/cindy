@@ -602,9 +602,13 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     client.registerCallbackListener(TOPIC_ROBOT, (message) => {
       this.ackDownstream(client, message);
       if (version !== this.connectionVersion || this.client !== client) return;
+      // 在同步回调里绑定本条消息的 API：同一 lane 的后续 envelope 排队期间可能
+      // 跨过同代重连（this.api 短暂为 null），下载仍应使用消息被接受时的旧 API。
+      const api = this.api;
+      if (!api) return;
       const accountToken = this.host.accountScope?.capture();
       if (this.host.accountScope && accountToken === null) return;
-      void this.acceptDownstream(message, version, accountToken);
+      void this.acceptDownstream(message, version, accountToken, api);
     });
     try {
       await client.connect();
@@ -649,9 +653,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       // 换代：旧客户端连同在途下载一起收掉（连接级信号已经中止过作用域）。
       api?.close();
     }
-    // 同代重连：旧客户端留给在途下载跑完。入站作用域由连接级信号控制，
-    // 同代重连不中止这个信号，所以在途链仍然有效；旧客户端此后没有调用方，
-    // 随在途链结束被回收。
+    // 同代重连：旧客户端与旧 API 都不 close，留给已接受消息的下载跑完。
+    // 入站作用域由连接级信号控制，同代重连不中止这个信号，所以在途链仍然有效。
+    // this.api 槽位仍要清空，避免重连窗口里的新出站流量落到旧客户端；排队中的
+    // envelope 已在同步回调里绑定旧 API，随各自下载链结束后一起回收。
     client?.disconnect();
     if (resetRetry) {
       this.targetByUserId.clear();
@@ -708,6 +713,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     message: DWClientDownStream,
     connectionVersion: number,
     accountToken: unknown,
+    api: DingTalkApiClient,
   ): Promise<void> {
     let raw: unknown;
     try {
@@ -730,7 +736,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       .catch(() => undefined)
       .then(() =>
         this.runInCapturedAccountScope(accountToken, () =>
-          this.processEnvelope(userId, envelope, connectionVersion),
+          this.processEnvelope(userId, envelope, connectionVersion, api),
         ),
       )
       .catch((error) => {
@@ -750,6 +756,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     userId: string,
     envelope: DingTalkInboundEnvelope,
     connectionVersion: number,
+    api: DingTalkApiClient,
   ): Promise<void> {
     if (connectionVersion !== this.connectionVersion) return;
     const isGroup = envelope.conversationType === "2";
@@ -781,6 +788,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       const attachment = await this.resolveImage(
         downloadCode,
         connectionVersion,
+        api,
       ).catch((error) => {
         // 连接已换：下载是被主动中止的，不是下载失败，不必报警。
         if (connectionVersion === this.connectionVersion) {
@@ -794,22 +802,24 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       else unsupported.push({ type: "picture", label: "图片（下载失败）" });
     }
     for (const file of content.files) {
-      const resolution = await this.resolveFile(file, connectionVersion).catch(
-        (error) => {
-          if (connectionVersion === this.connectionVersion) {
-            this.log.warn(
-              `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-          return {
-            attachment: null,
-            unsupported: {
-              type: file.kind === "video" ? "video" : "file",
-              label: `${file.fileName}（下载失败）`,
-            },
-          } satisfies DingTalkFileResolution;
-        },
-      );
+      const resolution = await this.resolveFile(
+        file,
+        connectionVersion,
+        api,
+      ).catch((error) => {
+        if (connectionVersion === this.connectionVersion) {
+          this.log.warn(
+            `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        return {
+          attachment: null,
+          unsupported: {
+            type: file.kind === "video" ? "video" : "file",
+            label: `${file.fileName}（下载失败）`,
+          },
+        } satisfies DingTalkFileResolution;
+      });
       if (resolution.attachment) attachments.push(resolution.attachment);
       else if (resolution.unsupported) unsupported.push(resolution.unsupported);
     }
@@ -851,7 +861,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async resolveImage(downloadCode: string, connectionVersion: number) {
+  private async resolveImage(
+    downloadCode: string,
+    connectionVersion: number,
+    api: DingTalkApiClient,
+  ) {
     if (connectionVersion !== this.connectionVersion) return null;
     const media = this.host.media;
     if (!media?.cacheImage) return null;
@@ -872,7 +886,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       ? (url: string, maxBytes: number) =>
           media.fetchRemoteImage!(url, maxBytes, { signal })
       : undefined;
-    const downloaded = await this.requireApi().downloadImage(
+    const downloaded = await api.downloadImage(
       downloadCode,
       mediaFetcher,
     );
@@ -939,6 +953,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   private async resolveFile(
     file: DingTalkInboundFile,
     connectionVersion: number,
+    api: DingTalkApiClient,
   ): Promise<DingTalkFileResolution> {
     if (connectionVersion !== this.connectionVersion)
       return { attachment: null };
@@ -967,7 +982,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
             signal,
           })
       : undefined;
-    const downloaded = await this.requireApi().downloadFile(
+    const downloaded = await api.downloadFile(
       file.downloadCode,
       mediaFetcher,
     );

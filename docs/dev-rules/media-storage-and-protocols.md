@@ -62,7 +62,8 @@
   `staging: true`，消息落库时 pin 为用户附件，未落库的仍可回收。群图片不与群文件一起
   排除，只是保留时机与私聊图片一致。钉钉私聊的文件／视频消息同样以 `staging: true`
   写入（与上面四个渠道同一口径），换代或断开时按 `connectionVersion` 回滚并中止在途下载；
-  同代自动重连不换连接代次，在途下载继续跑完。微信暂未接入上述分流，由 `im/wechat/mediaStaging.ts` 在已知任务后直接 `ingestMedia` 媒体，
+  同代自动重连不换连接代次，在途下载与已接受但仍在 lane 队列里的消息继续跑完
+  （消息在入站回调时绑定接受它的 API 客户端）。微信暂未接入上述分流，由 `im/wechat/mediaStaging.ts` 在已知任务后直接 `ingestMedia` 媒体，
   并把文件写入同一棵 `im-attachments/wechat/sessions/<任务ID>/`。任务删除时，所有渠道统一由
   `removeImSessionAttachmentDirs` 清理附件目录；迁移既有路径前先对齐本条规则。
 - 插件经 `cindy.tasks.send` / `cindy.targets.send` 转进任务的附件（例如微信群插件转发的照片、视频、文件）
