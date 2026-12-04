@@ -1001,8 +1001,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     });
   }
 
-  /** (connectionId, requestId) -> 已回放的 ack(快速幂等表, 进程内)。 */
-  const ackHistory = new Map<string, TaskAckPayload>();
+  /** (connectionId, requestId) -> 可回放的 ack；null 表示在回 ack 前已取消，重投静默忽略。 */
+  const ackHistory = new Map<string, TaskAckPayload | null>();
   /** 幂等表容量上限: 超出淘汰最老条目(Map 迭代序即插入序), 防长驻进程无界增长。 */
   const MAX_ACK_HISTORY = 2000;
   /** 正在处理(尚未回 ack)的请求 —— 同 requestId 在此窗口内重投直接忽略,
@@ -1744,14 +1744,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     log.warn(`turn.end buffered (connection offline): ${connectionId}`);
   }
 
-  function cacheAck(connectionId: string, ack: TaskAckPayload): void {
-    const key = ackKey(connectionId, ack.requestId);
+  function rememberAck(key: string, ack: TaskAckPayload | null): void {
     ackHistory.set(key, ack);
-    inflightRequests.delete(key);
     if (ackHistory.size > MAX_ACK_HISTORY) {
       const oldest = ackHistory.keys().next().value;
       if (oldest !== undefined) ackHistory.delete(oldest);
     }
+  }
+
+  function cacheAck(connectionId: string, ack: TaskAckPayload): void {
+    const key = ackKey(connectionId, ack.requestId);
+    rememberAck(key, ack);
+    inflightRequests.delete(key);
   }
 
   /**
@@ -2648,6 +2652,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         return { reject: 'disabled' };
       }
       const target = await deps.resolveCompanionTarget(config.companionBotId, payload.externalKey, payload.source.userText, provider);
+      if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)
         || getConnection(connectionId)?.companionBotId !== config.companionBotId) {
         return { reject: 'disabled' };
@@ -2709,14 +2714,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     ) => {
       if (sessionId !== namespacedBound || !deps.restoreArchivedSession) return runner.inspect(sessionId);
       const canRestoreIn = (dir: string | null) =>
-        isCurrentGeneration(generation) && getConnection(connectionId)?.enabled === true && dirAllowed(dir);
+        !signal?.aborted && isCurrentGeneration(generation) && getConnection(connectionId)?.enabled === true && dirAllowed(dir);
       // Done cleanup holds this same lock until its directory reclamation finishes.
       // Inspect and restore together so a pre-cleanup stat cannot revive a removed worktree.
       return withSessionRouteLock(sessionId, async () => {
+        if (signal?.aborted) return null;
         const info = await runner.inspect(sessionId, canRestoreIn);
         if (info?.companionOwned || !info?.resumableArchive || !canRestoreIn(info.workingDir)) return info;
         await deps.restoreArchivedSession!(sessionId, { routeLockHeld: true });
-        return isCurrentGeneration(generation) ? runner.inspect(sessionId) : null;
+        return !signal?.aborted && isCurrentGeneration(generation) ? runner.inspect(sessionId) : null;
       });
     };
     const trackedReplacement = staleTakeoverReplacements.get(laneKey);
@@ -2728,6 +2734,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     // 接管路径: server 显式指定已有 session(对话会话同样可接管)
     if (payload.sessionId !== null) {
       const info = await inspectForMessage(payload.sessionId, (dir) => inWhitelistNow(dir) || inDialogueRoot(dir));
+      if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       if (info?.companionOwned) return { reject: 'workspace_not_allowed' };
       if (info !== null) awaitingPersist.delete(payload.sessionId);
@@ -2907,6 +2914,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     };
     if ((!forceNew || reusesTrackedReplacement) && bound) {
       const info = await inspectForMessage(bound, inRequestedProject);
+      if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       // 查得到 = 已落库, 此后一律走映射校验
       /**
@@ -3229,10 +3237,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
 
-    // 幂等: 已回过 ack 的重投只回放, 不重跑
+    // 幂等: 已回过 ack 的重投只回放；回 ack 前已取消的重投静默忽略。
     const replay = ackHistory.get(rKey);
-    if (replay) {
-      send(makeTaskAck(replay));
+    if (replay !== undefined) {
+      if (replay !== null) send(makeTaskAck(replay));
       return;
     }
     // in-flight 窗口(首条还没回 ack)内的重投直接忽略 —— 首条处理完的 ack
@@ -3864,6 +3872,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const admission = inflightAdmissions.get(requestKey);
       if (admission !== undefined && admission.connectionId === connectionId) {
         admission.cancelled = true;
+        rememberAck(requestKey, null);
         admission.controller.abort(new Error('hook task cancelled'));
         log.info(`hook task ${requestId} cancelled while preparing`);
         return;

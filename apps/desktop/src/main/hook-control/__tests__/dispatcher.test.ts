@@ -1715,6 +1715,35 @@ describe('dispatcher 核心语义', () => {
   });
 
   it.each([
+    { sessionId: 'takeover', resumableArchive: false },
+    { sessionId: null, resumableArchive: true },
+  ])('等待会话检查时取消，不接管或恢复任务（指定任务 $sessionId）', async ({ sessionId, resumableArchive }) => {
+    const message = telegramDispatch({ sessionId });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', message.externalKey, 'previous');
+    const fr = fakeRunner();
+    const info = { workingDir: WS_DIR, usable: !resumableArchive, resumableArchive };
+    let finishInspect!: (value: typeof info) => void;
+    const inspect = vi.fn(() => new Promise<typeof info>((resolve) => { finishInspect = resolve; }));
+    const restoreArchivedSession = vi.fn(async () => { info.usable = true; });
+    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings, restoreArchivedSession });
+    const c = collector();
+
+    d.handleDispatch('conn-1', message, c.send);
+    await tick();
+    expect(inspect).toHaveBeenCalledTimes(1);
+    d.cancel('conn-1', message.requestId);
+    finishInspect(info);
+    await tick();
+
+    expect(bindings.get('conn-1', message.externalKey)).toBe('previous');
+    expect(restoreArchivedSession).not.toHaveBeenCalled();
+    expect(fr.calls).toHaveLength(0);
+    expect(c.ofType('task.ack')).toEqual([]);
+    d.dispose();
+  });
+
+  it.each([
     { sessionId: 'other-task', workingDir: WS_DIR },
     { sessionId: null, workingDir: path.resolve('/outside-the-project') },
   ])('未绑定或已移出项目的归档任务保持归档 ($sessionId)', async ({ sessionId, workingDir }) => {
@@ -4122,6 +4151,16 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     expect(fr.calls).toHaveLength(0);
     expect(lateCleanup).toHaveBeenCalledTimes(1);
     expect(bindings.get('conn-1', 'feishu:chat-1:msg-1')).toBeNull();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-hung', externalKey: 'feishu:chat-1:msg-1' }),
+      c.send,
+    );
+    await tick();
+    expect(calls).toBe(1);
+    expect(c.ofType('task.ack')).toEqual([]);
+    expect(fr.calls).toHaveLength(0);
 
     // 后续新任务不被 worktreeChain 堵死，可正常拿到新 worktree
     d.handleDispatch(
