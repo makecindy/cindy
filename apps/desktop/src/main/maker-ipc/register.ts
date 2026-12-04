@@ -1,3 +1,4 @@
+import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -22962,9 +22963,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
         return result.outcome;
       } catch (err) {
-        await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(
-          sessionId,
-          sendOpts.persistUserMessage?.clientId,
+        const ids = queuedSendClientIds(sendOpts);
+        for (const id of ids.reverse()) await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(
+          sessionId, id, retainQueuedBatchCallbacks(sendOpts, err),
         );
         throw err;
       }

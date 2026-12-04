@@ -5398,17 +5398,61 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : routeFocusedItemKey && routeFocusKey
         ? `route:${routeFocusKey}`
         : null;
-  const askUserFollowUpIndex = useMemo(
-    () => buildAskUserFollowUpIndex(
+  const prevAskUserFollowUpIndexRef = useRef<ReturnType<typeof buildAskUserFollowUpIndex>>(new Map());
+  const askUserFollowUpIndex = useMemo(() => {
+    const next = buildAskUserFollowUpIndex(
       projectedMessages,
       inputProjection.pendingQueue.map((entry) => entry.clientId),
-    ),
-    [projectedMessages, inputProjection.pendingQueue],
+    );
+    const prev = prevAskUserFollowUpIndexRef.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const [key, entry] of next) {
+        const existing = prev.get(key);
+        if (!existing || existing.status !== entry.status || existing.clientId !== entry.clientId) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    prevAskUserFollowUpIndexRef.current = next;
+    return next;
+  }, [projectedMessages, inputProjection.pendingQueue]);
+  const hasPendingAskUserQuestion = useMemo(
+    () => pending.some((item) => item.request.kind === 'ask_user_question'),
+    [pending],
   );
-  const askUserContextMessages = useMemo(
-    () => toMobileAskQuestionContextMessages(projectedMessages),
-    [projectedMessages],
-  );
+  const prevAskUserContextMessagesRef = useRef<ReturnType<typeof toMobileAskQuestionContextMessages>>([]);
+  const askUserContextMessages = useMemo(() => {
+    // Only project context descriptors when the session actually contains an ask_user
+    // card or a pending ask_user_question. Ignore trailing streaming-only assistant
+    // deltas when no pending question is active so streaming flushes do not break
+    // MessageRenderer's `actions` memo and force all visible history rows to re-render.
+    let lastAskUserIndex = -1;
+    for (let i = projectedMessages.length - 1; i >= 0; i -= 1) {
+      if (projectedMessages[i]?.role === 'ask_user') {
+        lastAskUserIndex = i;
+        break;
+      }
+    }
+    const prev = prevAskUserContextMessagesRef.current;
+    if (lastAskUserIndex === -1 && !hasPendingAskUserQuestion) {
+      if (prev.length === 0) return prev;
+      const empty: ReturnType<typeof toMobileAskQuestionContextMessages> = [];
+      prevAskUserContextMessagesRef.current = empty;
+      return empty;
+    }
+    const relevantMessages = hasPendingAskUserQuestion
+      ? projectedMessages
+      : projectedMessages.slice(0, lastAskUserIndex + 1);
+    const next = toMobileAskQuestionContextMessages(relevantMessages);
+    if (prev.length === next.length && prev.every((entry, idx) => entry === next[idx])) {
+      return prev;
+    }
+    prevAskUserContextMessagesRef.current = next;
+    return next;
+  }, [projectedMessages, hasPendingAskUserQuestion]);
   const getPendingAskSourceTarget = useCallback(
     (item: PendingInteraction) => {
       if (item.request.kind !== 'ask_user_question') return null;
@@ -8274,6 +8318,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
+    playHaptic('commit');
     setStopPending(true);
     void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
@@ -9372,6 +9417,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (queueAvailabilityReason) return;
     void runQueueAction(() => maker.input.cancelUsageLimitWait(sessionId));
   };
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const quickSendText = useCallback(
+    async (text: string) => (await sendRef.current({ independentText: text })) === true,
+    [],
+  );
 
   const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission): Promise<boolean> => {
     if (!sessionId || !canUseComposer) return false;
@@ -12550,7 +12602,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
                 <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
                 <SessionGestureLockProvider value={setAnswerGestureLock}>
-                <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
+                <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
