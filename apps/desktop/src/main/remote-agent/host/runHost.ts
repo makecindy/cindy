@@ -131,6 +131,7 @@ import {
 import {
   isRemoteExecMcpUnreadyError,
   REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
@@ -2458,6 +2459,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           });
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
           throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+        }
+        const skippedServers = skippedStartupMcpServerCount(handshakes);
+        if (skippedServers) {
+          // 答复了错误的服务由引擎单独跳过，不拦整个任务；记个数便于排查。
+          deps.log?.info('remote agent: plugin engine started; MCP servers that answered with errors are skipped', {
+            runId: run.id,
+            skippedServers,
+            attemptedServers: Object.keys(handshakes).length,
+          });
         }
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;

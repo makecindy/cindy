@@ -154,7 +154,9 @@ import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissErrorMessage, rebroadcastAgentSwitchBoundary } from './messages';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
-import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { parseSessionStatusIds, SESSION_STATUS_PROJECTION, type PluginSessionStatus } from '../../../shared/pluginObserve.js';
+import { isScopedPeer } from '@cindy/device-link';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
@@ -252,6 +254,7 @@ export interface SessionRecycleScope {
 export interface RegisterSessionIpcOpts {
   isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
+  readSessionStatuses?: (ids: string[]) => Promise<PluginSessionStatus[]>;
   localPluginWorktrees?: UserSessionCreatePorts['localPluginWorktrees'];
   /** Use the same live catalog as runtime usage, without writing during reads. */
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
@@ -1069,6 +1072,17 @@ let _onUserTitleWritten: UserTitleListener | null = null;
  * 智能标题会把他刚保存的名字覆盖掉(PR #510 review P1)。`sessions` 表没有「谁写的」
  * 这一列,所以由改名出口显式说一声,自动起名据此收手。
  */
+type StartupAutoResumeSummaryReader = () => Promise<{
+  mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+  count: number;
+}>;
+let startupAutoResumeSummaryReader: StartupAutoResumeSummaryReader | null = null;
+
+/** Inject the main-process startup interrupted-task auto-resume summary reader without circular imports. */
+export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSummaryReader | null): void {
+  startupAutoResumeSummaryReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1462,6 +1476,15 @@ export function registerSessionIpc(
     }));
   });
 
+  // 启动期无人值守中断任务自动恢复结果（在线已自动错峰继续 / 离线已挂网络恢复等待 / 总开关关闭）。
+  ipcMain.handle('local-db:sessions:startup-auto-resume-summary', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    if (!startupAutoResumeSummaryReader) {
+      return { mode: 'none' as const, count: 0 };
+    }
+    return startupAutoResumeSummaryReader();
+  });
+
   // 「尾部停在未 dismissed 错误行」的 active 会话 id —— 红点派生的周期性重算源。
   // 与中断腿不同,这条判定与 turn 是否在跑无关(turn 一跑起来就会插入新的 user 行,
   // error 行不再是尾行,自然不命中),因此可以在每个收敛触发点安全重跑。
@@ -1567,6 +1590,15 @@ export function registerSessionIpc(
   // Omitted rows mean missing or remotely hidden; the tunnel filters visibility.
   ipcMain.handle('local-db:sessions:get-many', async (event, value: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    // A tagged first argument makes older hosts reject this read before loading any message preview.
+    if (value && typeof value === 'object' && 'projection' in value && value.projection === SESSION_STATUS_PROJECTION) {
+      const peer = getDeviceLinkInvokeContext();
+      if (peer?.sharedTask || isScopedPeer(peer?.controllerDeviceId)) throwIpcError('PERMISSION_DENIED', 'An account-owned link is required');
+      const ids = parseSessionStatusIds('ids' in value ? value.ids : undefined);
+      if (!ids) throwIpcError('INVALID_PARAMS', 'Invalid session status ids');
+      if (!opts.readSessionStatuses) throwIpcError('UNSUPPORTED_CAPABILITY', 'Sidebar status is unavailable');
+      return { sessions: await opts.readSessionStatuses(ids) };
+    }
     if (!Array.isArray(value) || value.length > SESSION_READ_BATCH_LIMIT) {
       throwIpcError(
         'INVALID_PARAMS',

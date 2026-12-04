@@ -927,7 +927,11 @@ function GoalResumedCard({ data }: { data?: { kind?: string } }) {
   //     假恢复通知, 紧接着又是一次容量失败(review #844 codex P1)。
   // 存档里的 kind 仍是 'capacity-resumed'(已落库的卡片按这个值渲染), 只有文案改。
   const label =
-    data?.kind === 'capacity-resumed' ? t('goal.capacityRetryNotice') : t('goal.usageResumeNotice');
+    data?.kind === 'capacity-resumed'
+      ? t('goal.capacityRetryNotice')
+      : data?.kind === 'network-resumed'
+        ? t('goal.networkResumeNotice')
+        : t('goal.usageResumeNotice');
   return (
     <div
       className="flex w-full items-center gap-3 py-2 select-none"
@@ -1017,11 +1021,12 @@ function AutoResumeActionRow({
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  // 用量上限重置后的自动继续不是重连：不展示「第几次重试 / 累计重连」。
+  // 用量上限重置或断网恢复后的自动继续不是重连：不展示「第几次重试 / 累计重连」。
   const usageLimitReset = info.usageLimitReset === true;
+  const networkRecovery = info.networkRecovery === true;
   const hasProgress =
-    !usageLimitReset && info.attempt !== undefined && info.maxAttempts !== undefined;
-  const showSessionTotal = !usageLimitReset && info.sessionTotal !== undefined;
+    !usageLimitReset && !networkRecovery && info.attempt !== undefined && info.maxAttempts !== undefined;
+  const showSessionTotal = !usageLimitReset && !networkRecovery && info.sessionTotal !== undefined;
   // **转圈的判据是"此刻真的有 turn 在跑",不是"是不是 ephemeral 行"。**
   //
   // 一次中断的进行中状态跨两种载体:退避那 3–20 秒是 ephemeral 行(state='live'),续跑
@@ -1053,6 +1058,8 @@ function AutoResumeActionRow({
     ? t('chat.geminiRateLimit.retried')
     : usageLimitReset
     ? t('chat.systemCard.autoResume.labelUsageReset')
+    : networkRecovery
+    ? t('chat.systemCard.autoResume.labelNetworkRecovered')
     : live
     ? hasProgress
       ? t(

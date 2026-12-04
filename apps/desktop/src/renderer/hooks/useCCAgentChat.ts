@@ -226,6 +226,7 @@ interface UseCCAgentChatReturn {
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   /** 账号限额等待:错误横幅附「将于 X 自动继续 · 取消」。 */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /** 已离队、正在 coordinator dispatch/turn 边界内的 Continue clientId。 */
   continuationInFlightClientId: string | null;
   /** 当前 vendor turn 的续跑发起项 clientId，steer 后及 Renderer 重载仍保持。 */
@@ -964,6 +965,7 @@ export function useCCAgentChat(
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,
+    networkRecoveryWait: lightState.error ? (lightState.networkRecoveryWait ?? null) : null,
     continuationInFlightClientId: lightState.continuationInFlightClientId,
     continuationTurnClientId: lightState.continuationTurnClientId,
     continuationInFlightProjectionCapability: lightState.continuationInFlightProjectionCapability,
