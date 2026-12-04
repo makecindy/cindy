@@ -554,22 +554,24 @@ export function openOutboundLinkViaRemoteDaemon(
   targetDeviceId: string,
   payload: LinkOpenPayload,
   timeoutMs?: number,
+  options?: { preSend?: () => void },
 ): Promise<LinkAcceptPayload> {
   if (!activeClient || !activeClient.isConnected) {
     return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
   }
-  return activeClient.openOutboundLink(targetDeviceId, payload, timeoutMs);
+  return activeClient.openOutboundLink(targetDeviceId, payload, timeoutMs, options);
 }
 
 export function invokeOutboundViaRemoteDaemon(
   targetDeviceId: string,
   payload: InvokePayload,
   timeoutMs?: number,
+  options?: { preSend?: () => void },
 ): Promise<InvokeResultPayload> {
   if (!activeClient || !activeClient.isConnected) {
     return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
   }
-  return activeClient.invokeOutbound(targetDeviceId, payload, timeoutMs);
+  return activeClient.invokeOutbound(targetDeviceId, payload, timeoutMs, options);
 }
 
 export function closeOutboundLinkViaRemoteDaemon(

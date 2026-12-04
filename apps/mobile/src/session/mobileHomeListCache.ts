@@ -362,7 +362,9 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   // Project aliases distinguish a host's local directory from its SSH workspaces.
   // Keep that identity in the cold-start list too; otherwise an SSH row can borrow a local alias.
   if (typeof item.remoteHostId === 'string') session.remoteHostId = item.remoteHostId;
-  if (typeof item.source === 'string') session.source = item.source;
+  // source === null means a confirmed ordinary task; dropping null to undefined forces
+  // CindyMakeSessionGate to re-verify against the host on cold start.
+  if (typeof item.source === 'string' || item.source === null) session.source = item.source;
   if (item.sideChatPromoted === true) session.sideChatPromoted = true;
   session.companion = parseTaskCompanion(item.companion);
   session.taskTeammate = parseTaskTeammate(item.taskTeammate);

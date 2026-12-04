@@ -25,7 +25,9 @@ describe('weekly account-pool overview', () => {
     expect(subscriptionQuotaOverview(accounts,now+6*3600000)).toMatchObject({average:null,resetSoonCount:0});
   });
   it.each([
-    [30,24,true], [29,6,true], [80,24+1/3600,false], [80,0,false], [0,6,false], [10,24,false], [10,6,true],
+    [30,24,true], [29,6,true], [80,24+1/3600,false], [80,0,false], [0,6,false], [10,24,false],
+    // Under 10 points left at the reset at this pace is as good as used up (owner decision 2026-12-04).
+    [10,6,false], [12,6,false], [15,6,true],
   ])('uses weekly consumption pace for reminders within 24h (%s%%, %sh)', (remaining,hours,expected) => {
     expect(subscriptionQuotaOverview([{remaining,resetsAt:reset(hours)}],now).resetSoonCount).toBe(expected?1:0);
   });

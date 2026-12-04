@@ -85,7 +85,8 @@ export async function runSideChatCreation(child: RemoteSession, device: Device, 
   } catch (error) {
     if (!isMobileAuthOwnerCurrent(owner)) return;
     // The host list may already have confirmed this child while its creation reply was in transit.
-    const mirrored = remoteSessionStore.getSessions().find(row => row.id === child.id && row.deviceLinkDeviceId === deviceId);
+    const mirrored = remoteSessionStore.getSessions().find(row => row.id === child.id
+      && (row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId));
     if (!mirrored || mirrored.pendingLocalCreation) {
       remoteSessionStore.upsertDeviceSession(deviceId, deviceName, { ...pending, sideChatCreationError: sideChatErrorKey(error) });
       return;
@@ -95,6 +96,65 @@ export async function runSideChatCreation(child: RemoteSession, device: Device, 
   }
   // A missed cleanup is reconciled against the host list when the picker opens.
   await updateSaved(key, rows => rows.filter(row => row.id !== child.id)).catch(() => {});
+}
+
+export type SideChatMenuAction = 'create' | 'picker';
+
+export interface PendingSideChatMenuState {
+  pending: boolean;
+}
+
+/**
+ * Resolve what tapping the session menu's side-chat entry should do:
+ * - Active main tasks jump straight into a new side chat; existing follow-ups
+ *   already have their own summary bar above the composer.
+ * - Inside a side chat or on a non-active task, open the picker so the user
+ *   can switch between sibling follow-ups or inspect archived history.
+ */
+export function resolveSideChatMenuAction(
+  session: Pick<RemoteSession, 'source' | 'status'> | null | undefined,
+): SideChatMenuAction {
+  return session && session.source !== 'side-chat' && session.status === 'active'
+    ? 'create'
+    : 'picker';
+}
+
+/**
+ * Consume a pending side-chat menu tap once the menu sheet finishes dismissing.
+ * Clearing the flag atomically prevents duplicate native dismissal callbacks
+ * from creating two follow-ups, while re-evaluating against live task state
+ * avoids starting a doomed fork if the task became archived or ineligible.
+ */
+export function consumePendingSideChatMenuAction(
+  state: PendingSideChatMenuState,
+  input: {
+    canUseSideChats: boolean;
+    usePickerFallback: boolean;
+    session: Pick<RemoteSession, 'source' | 'status'> | null | undefined;
+  },
+): SideChatMenuAction | null {
+  if (!state.pending) return null;
+  state.pending = false;
+  if (!input.canUseSideChats) return null;
+  if (input.usePickerFallback) return 'picker';
+  return resolveSideChatMenuAction(input.session);
+}
+
+/** Read unfinished draft IDs saved for this parent so the summary bar stays discoverable after restart. */
+export async function readPendingSideChatIds(
+  deviceId: string,
+  parentId: string,
+  hostIds?: ReadonlySet<string>,
+): Promise<string[]> {
+  const owner = getMobileAuthOwner();
+  const key = storageKey(owner, deviceId, parentId);
+  await writes.get(key)?.catch(() => {});
+  const saved = await readSaved(key).catch((): SavedChild[] => []);
+  if (!isMobileAuthOwnerCurrent(owner)) return [];
+  if (hostIds && saved.some(row => hostIds.has(row.id))) {
+    void updateSaved(key, rows => rows.filter(row => !hostIds.has(row.id))).catch(() => {});
+  }
+  return saved.filter(row => !hostIds?.has(row.id)).map(row => row.id);
 }
 
 /** Restore unfinished drafts to the picker, including after an app restart.
@@ -113,7 +173,7 @@ export async function readPendingSideChats(parent: RemoteSession, deviceId: stri
     if (!hostIds.has(row.id)) children.set(row.id, { ...preview(parent, row), sideChatCreationError: 'session.sideChat.createFailed' });
   }
   for (const row of remoteSessionStore.getSessions()) {
-    if (row.deviceLinkDeviceId === deviceId && row.parentSessionId === parent.id
+    if ((row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId) && row.parentSessionId === parent.id
       && row.source === 'side-chat' && row.pendingLocalCreation && !hostIds.has(row.id)) children.set(row.id, row);
   }
   return [...children.values()];

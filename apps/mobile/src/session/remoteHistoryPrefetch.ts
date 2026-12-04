@@ -9,6 +9,7 @@ import {
   readContinuousHistoryPage,
 } from '@cindy/maker-shared/message-window';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { fitsHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
 import {
@@ -57,6 +58,8 @@ export async function prefetchRemoteHistories(
         {
           limit: request.recent ? undefined : 0, targets: request.targets,
           eligible: (session) => session.status === 'active' && session.pendingLocalCreation !== true
+            && session.source !== 'plugin-page'
+            && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))
             && remoteSessionStore.getSessionRetention(session.id) === 'regular'
             && !isRemoteHistoryViewMounted(deviceId, session.id),
           prefetchedAt: (sessionId) => {

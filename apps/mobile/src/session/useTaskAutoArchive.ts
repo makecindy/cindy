@@ -198,7 +198,8 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   owner: ReturnType<typeof getMobileAuthOwner>;
 }): Promise<'waiting' | void> {
   const sessionId = session.id;
-  const current = () => remoteSessionStore.getSessions().find((s) => s.id === sessionId && s.deviceLinkDeviceId === deviceId);
+  const current = () => remoteSessionStore.getSessions().find((s) => s.id === sessionId
+    && (s.deviceLinkDeviceId === deviceId || (s.source !== 'plugin-page' && s.canonicalDeviceId === deviceId)));
   // 用户又回到了这个任务(任务页重新登记),或换了账号:不在眼前收走它。
   const stillAway = () => visitCurrent() && isMobileAuthOwnerCurrent(owner);
   // A filtered list can omit a live task. Only a known non-active row stops the check.
