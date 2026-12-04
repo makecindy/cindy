@@ -3,7 +3,7 @@
   to { opacity: 1; transform: translateY(0); }
 }
 .provider-task-number {
-  animation: provider-task-number-in 160ms ease-out;
+  animation: provider-task-number-in var(--motion-fast) var(--motion-ease-out);
 }
 @media (prefers-reduced-motion: reduce) {
   .provider-task-number { animation: none; }
