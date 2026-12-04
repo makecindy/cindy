@@ -404,7 +404,7 @@ import {
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import {
-  TaskPluginRecommendationContext, TaskPluginRecommendationSlot, useTaskPluginRecommendationBatch,
+  TaskPluginRecommendationContext, TaskPluginRecommendationSlot, useTaskPluginRecommendations,
 } from './TaskPluginRecommendationCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
@@ -3478,12 +3478,9 @@ export function MessageStream({
   // (见 sessionImageSrcs 处注释)。
   const sessionFileValue = useChatSessionFileValue(sessionId, workingDir, remoteHostId, ownerDeviceId);
   const recommendationDevice = ownerDeviceId && !isSharedTaskPeer(ownerDeviceId) ? ownerDeviceId : undefined;
-  const pluginRecommendation = useTaskPluginRecommendationBatch(
+  const pluginRecommendationContext = useTaskPluginRecommendations(
     readOnly || remoteHostId || (ownerDeviceId && !recommendationDevice) ? undefined : sessionId,
     recommendationDevice,
-  );
-  const pluginRecommendationContext = useMemo(
-    () => ({ batch: pluginRecommendation, deviceId: recommendationDevice }), [pluginRecommendation, recommendationDevice],
   );
 
   /** 分享选择模式:只驱动整列缩进(低频)。逐条的选中态由每个复选框自己订阅。 */

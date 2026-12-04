@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download, EyeOff, Ghost } from 'lucide-react';
 import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
@@ -17,13 +17,16 @@ import { PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, type TaskPluginRecommendation, 
 import { GhostTaskCardFrame, GhostTaskCardPanel } from './GhostSummonCard';
 import { installRemoteTaskPluginRecommendation, readRemoteTaskPluginRecommendation } from './remoteTaskPluginRecommendation';
 
-export const TaskPluginRecommendationContext = createContext<{
+type TaskPluginRecommendationContextValue = {
   batch: TaskPluginRecommendationBatch | null;
   deviceId?: string;
-}>({ batch: null });
+  remoteInstallSignal?: RefObject<AbortSignal | null>;
+};
+
+export const TaskPluginRecommendationContext = createContext<TaskPluginRecommendationContextValue>({ batch: null });
 
 /** Discovery happens on the task device after input acceptance. This only reads the resulting card. */
-export function useTaskPluginRecommendationBatch(taskId?: string, deviceId?: string): TaskPluginRecommendationBatch | null {
+export function useTaskPluginRecommendations(taskId?: string, deviceId?: string): TaskPluginRecommendationContextValue {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const link = window.electronAPI?.deviceLink;
   const reconnectEpoch = useDeviceLinkReconnectEpoch(
@@ -31,6 +34,18 @@ export function useTaskPluginRecommendationBatch(taskId?: string, deviceId?: str
       ? deviceId : undefined,
   );
   const [cached, setCached] = useState<{ owner: typeof owner; deviceId?: string; batch: TaskPluginRecommendationBatch | null }>();
+  const remoteInstallSignal = useRef<AbortSignal | null>(null);
+  useEffect(() => {
+    if (!taskId || !deviceId || !owner.dataOwnerId) return;
+    // A new recommendation can replace a message card while its confirmation is open.
+    const controller = new AbortController();
+    remoteInstallSignal.current = controller.signal;
+    return () => {
+      remoteInstallSignal.current = null;
+      controller.abort();
+    };
+  }, [taskId, deviceId, owner]);
+
   useEffect(() => {
     if (!taskId || !owner.dataOwnerId || !window.electronAPI) return;
     const { pluginMarket: market, deviceLink: link } = window.electronAPI;
@@ -59,45 +74,44 @@ export function useTaskPluginRecommendationBatch(taskId?: string, deviceId?: str
     read();
     return () => { readVersion += 1; unsubscribe(); };
   }, [taskId, owner, deviceId, reconnectEpoch]);
-  return cached?.owner === owner && cached.deviceId === deviceId && cached.batch?.taskId === taskId ? cached.batch : null;
+  const batch = cached?.owner === owner && cached.deviceId === deviceId && cached.batch?.taskId === taskId ? cached.batch : null;
+  return useMemo(() => ({ batch, deviceId, remoteInstallSignal }), [batch, deviceId]);
 }
 
 export function TaskPluginRecommendationSlot({ messageClientId }: { messageClientId?: string }) {
   const { batch, deviceId } = useContext(TaskPluginRecommendationContext);
   if (!batch || batch.messageClientId !== messageClientId) return null;
-  return <TaskPluginRecommendationCard key={JSON.stringify([deviceId, batch.messageClientId])} items={batch.items} deviceId={deviceId}
+  return <TaskPluginRecommendationCard key={JSON.stringify([deviceId, batch.messageClientId])} items={batch.items}
     mute={async id => {
       if (deviceId) await invokePluginManagement(deviceId, 'mute-task-recommendation', { taskId: batch.taskId, pluginId: id });
       else await window.electronAPI.pluginMarket.muteTaskRecommendation(batch.taskId, id);
     }} />;
 }
 
-export function TaskPluginRecommendationCard({ items, mute, deviceId }: {
+export function TaskPluginRecommendationCard({ items, mute }: {
   items: readonly TaskPluginRecommendation[];
   mute(pluginId: string): Promise<void>;
-  deviceId?: string;
 }) {
   const { t } = useTranslation();
   const confirmation = useOptionalConfirmDialog();
+  const { deviceId, remoteInstallSignal } = useContext(TaskPluginRecommendationContext);
   const working = useRef(false);
-  const running = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<Partial<Record<string, { status: 'installed' | 'stale' | 'hidden' | 'error'; text?: string }>>>({});
   const visible = items.filter(item => result[item.pluginId]?.status !== 'hidden');
-  useEffect(() => () => running.current?.abort(), []);
   if (!visible.length) return null;
 
   async function act(item: TaskPluginRecommendation, action: 'install' | 'mute'): Promise<void> {
     if (working.current) return;
     working.current = true;
-    const controller = new AbortController();
-    running.current = controller;
     setBusy(item.pluginId);
     setResult(previous => ({ ...previous, [item.pluginId]: undefined }));
     try {
       if (action === 'install') {
         if (deviceId) {
           if (!confirmation) throw new Error('[PRECONDITION_FAILED] Install confirmation unavailable');
+          const signal = remoteInstallSignal?.current;
+          if (!signal) throw new Error('[MUTATION_CANCELLED] Task changed');
           await installRemoteTaskPluginRecommendation(deviceId, item, (request, signal) => {
             const { facts, origin, communityMarket, originSource } = request;
             return confirmation.confirm({
@@ -111,7 +125,7 @@ export function TaskPluginRecommendationCard({ items, mute, deviceId }: {
               textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,
               maxWidth: 440,
             }, signal);
-          }, controller.signal);
+          }, signal);
         } else {
           await window.electronAPI.pluginMarket.install(item.pluginId, {
             expectedReleaseId: item.releaseId,
@@ -131,7 +145,6 @@ export function TaskPluginRecommendationCard({ items, mute, deviceId }: {
       } }));
     } finally {
       working.current = false;
-      running.current = null;
       setBusy(null);
     }
   }

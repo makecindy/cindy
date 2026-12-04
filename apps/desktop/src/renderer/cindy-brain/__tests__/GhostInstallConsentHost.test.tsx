@@ -7,7 +7,9 @@ import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@c
 import { evaluateGhostInstallConsent, type GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
 import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostInstallConsentHost';
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
-import { TaskPluginRecommendationCard, useTaskPluginRecommendationBatch } from '@/components/chat/TaskPluginRecommendationCard';
+import {
+  TaskPluginRecommendationCard, TaskPluginRecommendationContext, TaskPluginRecommendationSlot, useTaskPluginRecommendations,
+} from '@/components/chat/TaskPluginRecommendationCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { TaskPluginRecommendationBatch } from '../../../shared/pluginMarket';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
@@ -69,6 +71,14 @@ function hostPermissionText(host: GhostHostUi, subject: string): string {
   expect(ghostHostUiPermissionItems(manifest).map(ghostPermissionProjectionKey)).toEqual(projection);
   view.unmount();
   return text;
+}
+
+function RemoteTaskRecommendations({ batch }: { batch: TaskPluginRecommendationBatch }) {
+  const context = useTaskPluginRecommendations(batch.taskId, 'task-host');
+  return <TaskPluginRecommendationContext.Provider value={{ ...context, batch }}>
+    <TaskPluginRecommendationSlot messageClientId="first" />
+    <TaskPluginRecommendationSlot messageClientId="second" />
+  </TaskPluginRecommendationContext.Provider>;
 }
 
 describe('GhostInstallConsentHost', () => {
@@ -181,7 +191,7 @@ describe('GhostInstallConsentHost', () => {
     const taskRecommendations = vi.fn(() => new Promise<TaskPluginRecommendationBatch>(done => { resolve = done; }));
     Object.assign(window.electronAPI, { pluginMarket: { taskRecommendations, onTaskRecommendationsChanged: () => () => {} } });
     function Task({ taskId }: { taskId?: string }) {
-      const batch = useTaskPluginRecommendationBatch(taskId);
+      const { batch } = useTaskPluginRecommendations(taskId);
       return batch ? <TaskPluginRecommendationCard items={batch.items} mute={vi.fn()} /> : null;
     }
     try {
@@ -214,7 +224,7 @@ describe('GhostInstallConsentHost', () => {
       onPresenceChanged: (callback: typeof presence) => { presence = callback; return () => {}; },
     } });
     function Task() {
-      const batch = useTaskPluginRecommendationBatch('task', 'task-host');
+      const { batch } = useTaskPluginRecommendations('task', 'task-host');
       return batch ? <TaskPluginRecommendationCard items={batch.items} mute={vi.fn()} /> : null;
     }
     const connected: DeviceLinkPresenceSnapshot = {
@@ -253,13 +263,70 @@ describe('GhostInstallConsentHost', () => {
       return { result: { operationId, phase: 'succeeded' } };
     });
     Object.assign(window.electronAPI, { deviceLink: { invoke }, pluginMarket: { install: localInstall } });
-    render(<TaskPluginRecommendationCard items={[{ name: 'Board', pluginId: 'board', releaseId: 'release' }]}
-      deviceId="task-host" mute={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
-    await screen.findByText('chat.pluginRecommendation.installed');
-    expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host']);
-    expect(mocks.confirm).toHaveBeenCalledOnce();
-    expect(localInstall).not.toHaveBeenCalled();
+    setDataOwnerGeneration('local');
+    try {
+      render(<RemoteTaskRecommendations batch={{
+        taskId: 'task', messageClientId: 'first', items: [{ name: 'Board', pluginId: 'board', releaseId: 'release' }],
+      }} />);
+      fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
+      await screen.findByText('chat.pluginRecommendation.installed');
+      expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host']);
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      expect(localInstall).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  // #15138 / 4793420861, unit: the real per-message slots receive a second batch
+  // while the first plugin is awaiting confirmation. The existing install test
+  // has one batch, so it cannot catch a spurious cancel sent to the task device.
+  it.each(['answer', 'cancel'] as const)('keeps a remote install across recommendation replacement until %s', async action => {
+    let approve: ((value: boolean) => void) | undefined;
+    mocks.confirm.mockImplementation((_options, signal: AbortSignal) => new Promise<boolean>(resolve => {
+      approve = resolve;
+      signal.addEventListener('abort', () => resolve(false), { once: true });
+    }));
+    const invoke = vi.fn(async (_device: string, _channel: string, args: Array<{ actionId: string; input: Record<string, unknown> }>) => {
+      const [{ actionId, input }] = args;
+      const { operationId } = input;
+      if (actionId === 'management:begin') return { result: { operationId, phase: 'confirmation', consent: {
+        requestId: 'on-host', initiator: 'user', origin: 'market',
+        facts: { kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: [] },
+      } } };
+      return { result: { operationId, phase: actionId === 'management:answer' ? 'succeeded' : 'cancelled' } };
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const task = (messageClientId: string, pluginId: string, name: string) => <RemoteTaskRecommendations batch={{
+      taskId: 'task', messageClientId, items: [{ pluginId, name, releaseId: 'release' }],
+    }} />;
+    setDataOwnerGeneration('local');
+    try {
+      const view = render(task('first', 'board', 'Board'));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
+      });
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+
+      await act(async () => view.rerender(task('second', 'notes', 'Notes')));
+      expect(screen.queryByText('Board')).toBeNull();
+      expect(screen.getByText('Notes')).toBeTruthy();
+      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:begin']);
+
+      await act(async () => {
+        if (action === 'answer') approve?.(true);
+        else view.unmount();
+      });
+      const operationId = invoke.mock.calls[0][2][0].input.operationId;
+      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual(['management:begin', `management:${action}`]);
+      expect(invoke.mock.calls[1][0]).toBe('task-host');
+      expect(invoke.mock.calls[1][2][0].input).toEqual(action === 'answer'
+        ? { operationId, requestId: 'on-host', confirmed: true } : { operationId });
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
   });
 
   // Node Host can retract a dialog when its controller disconnects or plugin
