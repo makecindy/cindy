@@ -1867,6 +1867,18 @@ export function MainLayout() {
     return true;
   });
 
+  // 命令面板选中项目回车：和项目深度链接一样回到任务视图再定位，另外把收起 / 窄窗模式的
+  // 侧边栏展开，用户才看得到定位结果。
+  const handleRevealProject = useStableCallback((projectKey: string): boolean => {
+    const path = currentPathRef.current;
+    const inExpandedView = path.startsWith('/cc-agent') && !path.startsWith('/cc-agent/files/');
+    // 设置页由 ensureExpandedSidebar 自己导航回任务视图，这里不重复导航。
+    if (!inExpandedView && !isSettingsRoute) navigate('/cc-agent');
+    ensureExpandedSidebar();
+    requestProjectFocus(projectKey);
+    return true;
+  });
+
   const handleToggleInboxMode = useStableCallback((): boolean => {
     ensureExpandedSidebar();
     switchTaskListMode(taskListMode === 'inbox' ? 'tasks' : 'inbox');
@@ -2034,12 +2046,15 @@ export function MainLayout() {
             return handleOpenSidebarSearch();
           }
           return false;
+        case 'reveal-project':
+          return handleRevealProject(command.projectKey);
         default:
           return false;
       }
     });
   }, [
     handleOpenSidebarSearch,
+    handleRevealProject,
     handleToggleFileBrowser,
     handleToggleInboxMode,
     isRailMode,

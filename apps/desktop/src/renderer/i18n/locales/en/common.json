@@ -25970,19 +25970,30 @@
   "shortcuts": {
     "palette": {
       "title": "Command Palette",
-      "placeholder": "Search tasks or type > for commands…",
+      "placeholder": "Search tasks and projects, or type > for commands…",
+      "projectTasksPlaceholder": "Search tasks in {{project}}…",
       "commandsPlaceholder": "Type a command to run…",
       "empty": "No matching tasks or commands",
+      "emptyProjects": "No matching projects",
+      "emptyProjectTasks": "No matching tasks in this project",
       "completeTask": "Complete current task",
       "archiveTask": "Archive current task",
       "openShortcutSettings": "Customize keyboard shortcuts",
       "openAutomations": "Open Automations",
       "openSkills": "Open Skills",
-      "commandPrefixHint": "Type > for commands",
+      "projectTaskCount_one": "{{count}} task",
+      "projectTaskCount_other": "{{count}} tasks",
+      "exitProject": "Leave project {{project}}",
+      "openProject": "Show tasks in {{project}}",
+      "prefixHint": "Type > for commands, @ for projects",
       "footerNavigate": "Navigate",
       "footerRun": "Run",
+      "footerLocateProject": "Locate project",
+      "footerOpenProject": "Show tasks",
+      "footerBack": "Back",
       "footerClose": "Close",
       "sections": {
+        "projects": "Projects",
         "tasks": "Tasks",
         "commands": "Commands"
       }
