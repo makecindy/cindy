@@ -310,7 +310,16 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         const code = isAiVirtualDisplayErrorCode(reply.error)
           ? reply.error
           : 'VIRTUAL_DISPLAY_UNAVAILABLE';
-        throw new AiVirtualDisplayError(code, 'Failed to create macOS AI virtual display.');
+        const reason = typeof reply.reason === 'string' ? reply.reason : '';
+        const message =
+          reason === 'SCREEN_LOCKED'
+            ? 'macOS screen is locked; unlock the Mac before starting the AI virtual display.'
+            : reason === 'SESSION_NOT_ON_CONSOLE' || reason === 'SESSION_LOGIN_INCOMPLETE' || reason === 'NO_GUI_SESSION'
+              ? 'macOS GUI console session is not active; unlock or sign in on the console before starting the AI virtual display.'
+              : reason === 'NO_ACTIVE_DISPLAY'
+                ? 'No active macOS display is available (display may be asleep or locked).'
+                : 'Failed to create macOS AI virtual display.';
+        throw new AiVirtualDisplayError(code, message);
       }
 
       const displayNumericId = reply.id;
@@ -400,12 +409,19 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       const code = isAiVirtualDisplayErrorCode(reply.error)
         ? reply.error
         : 'VIRTUAL_DISPLAY_ROUTE_FAILED';
+      const reason = typeof reply.reason === 'string' ? reply.reason : '';
       const message =
         code === 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED'
           ? 'Accessibility permission is required on macOS to move windows onto the AI virtual display.'
           : code === 'VIRTUAL_DISPLAY_WINDOW_NOT_FOUND'
             ? 'Could not find a matching window for the specified target.'
-            : 'Failed to move window onto the AI virtual display.';
+            : reason === 'SCREEN_LOCKED'
+              ? 'macOS screen is locked; unlock the Mac before routing windows onto the AI virtual display.'
+              : reason === 'SESSION_NOT_ON_CONSOLE' || reason === 'SESSION_LOGIN_INCOMPLETE' || reason === 'NO_GUI_SESSION'
+                ? 'macOS GUI console session is not active.'
+                : reason === 'NO_ACTIVE_DISPLAY' || reason === 'DISPLAY_INACTIVE'
+                  ? 'macOS AI virtual display is not active (display may be asleep or locked).'
+                  : 'Failed to move window onto the AI virtual display.';
       throw new AiVirtualDisplayError(code, message);
     }
     return {
@@ -450,7 +466,14 @@ export class MacOsAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         }
       }, 1500);
       killTimer.unref();
-      const exitTimer = setTimeout(done, 3000);
+      const exitTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore already-exited helper.
+        }
+        done();
+      }, 3000);
       exitTimer.unref();
     });
   }

@@ -312,6 +312,119 @@ describe('MacOsAiVirtualDisplayBackend', () => {
 
     await backend.destroy();
   });
+
+  it('fails closed on SCREEN_LOCKED during create and routeWindow without leaving an active display', async () => {
+    let lockCreate = true;
+    let lockRoute = true;
+    const displays: Array<{ id: number; bounds: { x: number; y: number; width: number; height: number }; size: { width: number; height: number }; scaleFactor: number }> = [];
+
+    const backend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: true,
+      resourcesPath: () => '/Applications/Cindy.app/Contents/Resources',
+      access: async () => undefined,
+      exec: async () => ({ stdout: '{"available":true,"sessionReady":false,"reason":"SCREEN_LOCKED"}\n', stderr: '' }),
+      spawnHelper: () => {
+        const helper = createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line);
+          if (cmd.op === 'create') {
+            if (lockCreate) {
+              emit({ ok: false, error: 'VIRTUAL_DISPLAY_UNAVAILABLE', reason: 'SCREEN_LOCKED', reqId: cmd.reqId });
+              return;
+            }
+            displays.push({
+              id: 88,
+              bounds: { x: 1512, y: 0, width: cmd.width, height: cmd.height },
+              size: { width: cmd.width, height: cmd.height },
+              scaleFactor: 1,
+            });
+            emit({ ok: true, id: 88, x: 1512, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1, reqId: cmd.reqId });
+          } else if (cmd.op === 'move-window') {
+            if (lockRoute) {
+              emit({ ok: false, error: 'VIRTUAL_DISPLAY_UNAVAILABLE', reason: 'SCREEN_LOCKED', reqId: cmd.reqId });
+              return;
+            }
+            emit({ ok: true, moved: true, focusPreserved: true, reqId: cmd.reqId });
+          }
+        });
+        return helper.proc;
+      },
+      getAllDisplays: () => displays,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+    });
+
+    await expect(
+      backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, vi.fn()),
+    ).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',
+      message: expect.stringContaining('screen is locked'),
+    });
+    expect(backend.getActiveDisplay()).toBeNull();
+
+    // Once unlocked, create succeeds and subsequent screen lock during routeWindow fails closed.
+    lockCreate = false;
+    const created = await backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, vi.fn());
+    expect(created.displayId).toBe('88');
+
+    await expect(backend.routeWindow({ pid: 4567 })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',
+      message: expect.stringContaining('screen is locked'),
+    });
+
+    lockRoute = false;
+    expect(await backend.routeWindow({ pid: 4567 })).toMatchObject({ moved: true, displayId: '88' });
+    await backend.destroy();
+  });
+
+  it('escalates to SIGKILL in destroy() if the macOS helper ignores stdin EOF and SIGTERM', async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: Array<NodeJS.Signals | undefined> = [];
+      const displays: Array<{ id: number; bounds: { x: number; y: number; width: number; height: number }; size: { width: number; height: number }; scaleFactor: number }> = [];
+      const backend = new MacOsAiVirtualDisplayBackend({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: () => '/Applications/Cindy.app/Contents/Resources',
+        access: async () => undefined,
+        exec: async () => ({ stdout: '{"available":true}\n', stderr: '' }),
+        spawnHelper: () => {
+          const helper = createFakeHelper((line, emit) => {
+            const cmd = JSON.parse(line);
+            if (cmd.op === 'create') {
+              displays.push({
+                id: 91,
+                bounds: { x: 1512, y: 0, width: cmd.width, height: cmd.height },
+                size: { width: cmd.width, height: cmd.height },
+                scaleFactor: 1,
+              });
+              emit({ ok: true, id: 91, x: 1512, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1, reqId: cmd.reqId });
+            }
+          });
+          // Simulate a wedged helper that ignores both stdin EOF and SIGTERM.
+          vi.spyOn(helper.proc.stdin, 'end').mockImplementation(() => helper.proc.stdin);
+          helper.proc.kill = vi.fn((signal?: NodeJS.Signals) => {
+            signals.push(signal);
+            return true;
+          });
+          return helper.proc;
+        },
+        getAllDisplays: () => displays,
+        now: () => 1_700_000_000_000,
+        sleep: async () => undefined,
+      });
+
+      await backend.create({ width: 1280, height: 800, label: 'Cindy AI Canvas' }, vi.fn());
+      const destroyPromise = backend.destroy();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(signals).toEqual(['SIGTERM']);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await destroyPromise;
+      expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('LinuxAiVirtualDisplayBackend', () => {
