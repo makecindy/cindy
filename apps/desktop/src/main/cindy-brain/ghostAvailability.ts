@@ -22,7 +22,7 @@ import type { InstalledGhostTargetFacts } from './GhostManager.js';
 /** The GhostManager reads these checks use. */
 export interface GhostAvailabilityManager {
   findInstalledInstance(id: string): InstalledGhost | null | undefined;
-  readInstalledInstanceTarget?(id: string): InstalledGhostTargetFacts | undefined;
+  readInstalledInstanceTarget?(id: string): InstalledGhostTargetFacts | null | undefined;
   readInstalledInstanceApproval?(id: string): { revision: string; manifest: GhostManifest } | undefined;
   list(): InstalledGhost[];
   listAsync(): Promise<InstalledGhost[]>;
@@ -93,6 +93,7 @@ export function findGhostTargetForInstanceIdIn(
 ): InstalledGhostTargetFacts | InstalledGhost | null {
   if (isAppSessionBoundaryPending()) return null;
   const target = lookup.getGhostManager().readInstalledInstanceTarget?.(id);
+  if (target === null) return null;
   if (target) {
     if (!getAppCapabilities().canUseCindyAccountServices && ghostRequiresCindyAccount(target.manifest)) {
       return null;

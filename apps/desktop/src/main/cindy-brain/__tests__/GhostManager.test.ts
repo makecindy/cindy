@@ -7729,6 +7729,8 @@ describe('instance reads for remote attribution (V2.10)', () => {
       fs.rmSync(disabledMarker, { force: true });
     }
     expect(manager.readInstalledInstanceTarget(keys[0]!)?.enabled).toBe(true);
+    // 注册表已就绪时，缺失/未通过实时校验的实例返回 null（权威未命中，调用方不得回退旧投影），而非 undefined。
+    expect(manager.readInstalledInstanceTarget('_root__missing')).toBeNull();
 
     // 把受管根替换成指向根外的软链/junction 时，下一次 readInstalledInstanceTarget 必须立即 fail closed。
     const outside = path.join(workDir, 'outside-target-root');

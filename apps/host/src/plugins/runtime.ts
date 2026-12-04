@@ -187,6 +187,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const getHostToolGhost = (id: string) => {
     if (!current()) return null;
     const target = options.manager.readInstalledInstanceTarget?.(id);
+    if (target === null) return null;
     if (target) {
       return suspended.has(target.instanceKey) ? { ...target, enabled: false } : target;
     }

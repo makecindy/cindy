@@ -22,6 +22,7 @@ import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthor
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
 import { createLiziMcpProviders } from '../../../../../../packages/lizi-mcps/src/providers.js';
@@ -1311,5 +1312,21 @@ describe('plugin Host tool authorization read budget and boundary rechecks', () 
       active = false;
       return 'late-secret';
     })).rejects.toThrow('PERMISSION_DENIED');
+  });
+
+  it('fails closed without calling findGhostForInstanceId when readInstalledInstanceTarget returns null', () => {
+    const f = fixture();
+    const fallback = vi.fn(() => f.ghost);
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => null }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBeNull();
+    expect(fallback).not.toHaveBeenCalled();
+
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => undefined }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBe(f.ghost);
+    expect(fallback).toHaveBeenCalledTimes(1);
   });
 });

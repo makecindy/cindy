@@ -3387,32 +3387,33 @@ export class GhostManager {
 
   private readApprovedInstanceRecord(
     instanceKey: string,
-  ): { dir: string; record: PluginInstanceRecord; receipt: GhostInstallReceipt } | undefined {
+  ): { dir: string; record: PluginInstanceRecord; receipt: GhostInstallReceipt } | null | undefined {
     if (this.instanceRegistryService.isBlocked()) return undefined;
     const registry = this.instanceRegistryService.current();
-    const record = registry?.instances[instanceKey];
+    if (!registry) return undefined;
+    const record = registry.instances[instanceKey];
     if (
       !record?.active ||
       record.instanceKey !== instanceKey ||
       !isValidPluginInstallRelId(record.contentRelId) ||
       !isPluginInstanceKey(record.instanceKey)
     ) {
-      return undefined;
+      return null;
     }
     // 与实例投影（instanceProjection）同一口径：注册表里这份内容目录对应的正是这个实例键、同一个 ghostId。迁移后的
     // 模拟器实例键沿用旧名而内容目录是新名，不能按目录名推实例键。
     const identity = parsePluginInstallRelId(record.contentRelId);
-    if (!identity || !registry || record.ghostId !== identity.ghostId ||
-        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return undefined;
+    if (!identity || record.ghostId !== identity.ghostId ||
+        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return null;
     let dir: string;
     try {
       dir = this.contentPath(record.contentRelId);
-      if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
+      if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
     } catch {
-      return undefined;
+      return null;
     }
     const approval = this.readApproval(record.contentRelId);
-    if (approval.state !== 'approved') return undefined;
+    if (approval.state !== 'approved') return null;
     return { dir, record, receipt: approval.receipt };
   }
 
@@ -3420,12 +3421,17 @@ export class GhostManager {
    * 单实例身份与批准复核所需的最小实时事实。只读内存注册表、实例目录类型（一次 lstat）、
    * 该实例的实时批准记录（经 readApproval，隔离/篡改/撤销与 list() 同一口径）及有效启停态，
    * 不做安装来源、市场账本、随包种子与本地化 UI 等完整实例投影。
-   * 注册表答不了、目录不在或批准不是 approved 时返回 undefined，由调用方按需回退。
+   *
+   * 三态返回（与 readInstalledInstanceAppAuth 同一口径）：
+   * - `undefined`：实例注册表被阻塞或尚未加载，调用方可回退完整查询。
+   * - `null`：注册表已就绪且该实例未通过实时校验（缺失/非活跃/目录失效/批准失效），调用方须直接 fail-closed，不回退。
+   * - `InstalledGhostTargetFacts`：实时核验通过的最小目标事实。
    */
-  readInstalledInstanceTarget(instanceKey: string): InstalledGhostTargetFacts | undefined {
+  readInstalledInstanceTarget(instanceKey: string): InstalledGhostTargetFacts | null | undefined {
     return this.withResolvedReadRootsSync(() => {
       const approved = this.readApprovedInstanceRecord(instanceKey);
-      if (!approved) return undefined;
+      if (approved === undefined) return undefined;
+      if (!approved) return null;
       const { dir, record, receipt } = approved;
       const enabled = !findFeatureRetirement(receipt.manifest) &&
         this.effectiveEnabled(dir, receipt.enabled);
