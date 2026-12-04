@@ -1,4 +1,4 @@
-import { promises as fs, readFileSync } from 'node:fs';
+import { constants as fsConstants, promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -775,6 +775,62 @@ it('stops in-flight Desktop upload and download after closeRemoteLink during loc
         expect(h.reopen).not.toHaveBeenCalled();
       } finally {
         mkdirSpy.mockRestore();
+      }
+    }
+
+    // 6. Download paused during `verifying` (computeFileSha256 on dl-*.part) -> explicit closeRemoteLink ->
+    //    must reject without overwriting existing target file, without marking completed, and without finalize/reopen.
+    {
+      const existingTarget = path.join(localReceive, 'download-source.bin');
+      await fs.writeFile(existingTarget, 'ORIGINAL-BEFORE-VERIFY-CLOSE', 'utf8');
+      const h = makeHarness();
+      let enteredVerifyRead!: () => void;
+      const verifyReadPaused = new Promise<void>((r) => {
+        enteredVerifyRead = r;
+      });
+      let releaseVerifyRead!: () => void;
+      const verifyReadGate = new Promise<void>((r) => {
+        releaseVerifyRead = r;
+      });
+      let verifyReadHits = 0;
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        const target = String(args[0]);
+        const flags = args[1];
+        const isReadOnlyOpen = typeof flags === 'number' && (flags & fsConstants.O_RDWR) === 0;
+        if (target.startsWith(localStaging) && target.endsWith('.part') && isReadOnlyOpen) {
+          const realRead = handle.read.bind(handle);
+          handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+            if (verifyReadHits === 0) {
+              verifyReadHits += 1;
+              enteredVerifyRead();
+              await verifyReadGate;
+            }
+            return realRead(...readArgs);
+          }) as typeof handle.read;
+        }
+        return handle;
+      });
+      try {
+        const downloadPromise = h.manager.receiveFile({
+          peerDeviceId: 'host',
+          source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+          localDestDir: localReceive,
+          conflictPolicy: 'overwrite',
+          chunkSize,
+        });
+        await verifyReadPaused;
+        h.closeRemoteLink('host');
+        releaseVerifyRead();
+        await expect(downloadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(verifyReadHits).toBe(1);
+        expect(await fs.readFile(existingTarget, 'utf8')).toBe('ORIGINAL-BEFORE-VERIFY-CLOSE');
+        expect(h.manager.list()[0]?.state).toBe('failed');
+        expect(h.sentActions).not.toContain('finalize');
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
       }
     }
   } finally {

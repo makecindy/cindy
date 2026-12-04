@@ -1741,6 +1741,155 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
         )) as { receivedBytes: number };
         expect(replayed.receivedBytes).toBe(19);
       }
+
+      // 7. Rollback `truncate` fails with EIO (same on-disk state as crashing between append and
+      //    writeMetaAtomic): committed `meta.receivedBytes` (0) remains the ceiling across status,
+      //    finalize, idempotent init, resume, and chunk replay, trimming the uncommitted 19-byte tail.
+      {
+        authorized = true;
+        const chunkBytes = Buffer.from('19-byte-eio-tail!!!', 'utf8');
+        expect(chunkBytes.length).toBe(19);
+        const chunkSha = sha256(chunkBytes);
+        const init = (await host.handle(
+          'peer-1',
+          {
+            action: 'init',
+            direction: 'upload',
+            fileName: 'eio-rollback.txt',
+            size: chunkBytes.length,
+            sha256: chunkSha,
+            target: { kind: 'workdir', workdir },
+            conflictPolicy: 'rename',
+          },
+          assertAuthorized,
+        )) as { transferId: string };
+        const txId = init.transferId;
+        const metaPath = path.join(stagingRoot, `${txId}.meta.json`);
+        const partPath = path.join(stagingRoot, `${txId}.part`);
+
+        let metaTmpHits = 0;
+        let truncateEioHits = 0;
+        const realWriteFile = fs.writeFile.bind(fs);
+        const writeFileSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+          const res = await realWriteFile(...args);
+          const target = String(args[0]);
+          if (target.startsWith(`${metaPath}.`) && target.endsWith('.tmp')) {
+            metaTmpHits += 1;
+            authorized = false;
+          }
+          return res;
+        });
+        const realOpen = fs.open.bind(fs);
+        const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await realOpen(...args);
+          if (String(args[0]) === partPath) {
+            handle.truncate = async () => {
+              truncateEioHits += 1;
+              const err = new Error('EIO: rollback truncate failed') as NodeJS.ErrnoException;
+              err.code = 'EIO';
+              throw err;
+            };
+          }
+          return handle;
+        });
+        try {
+          await expect(
+            host.handle(
+              'peer-1',
+              {
+                action: 'chunk',
+                transferId: txId,
+                offset: 0,
+                data: chunkBytes.toString('base64'),
+                chunkSha256: chunkSha,
+              },
+              assertAuthorized,
+            ),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          writeFileSpy.mockRestore();
+          openSpy.mockRestore();
+        }
+        expect(metaTmpHits).toBe(1);
+        expect(truncateEioHits).toBe(1);
+        // Uncommitted tail bytes remain in `.part` (19 bytes) while `.meta.json` still records 0.
+        expect((await fs.stat(partPath)).size).toBe(19);
+        expect(JSON.parse(await fs.readFile(metaPath, 'utf8')).receivedBytes).toBe(0);
+
+        // Restore authorization:
+        authorized = true;
+        // (a) status never reports uncommitted tail bytes
+        const statusRes = (await host.handle(
+          'peer-1',
+          { action: 'status', transferId: txId },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(statusRes.receivedBytes).toBe(0);
+
+        // (b) finalize rejects uncommitted tail and trims `.part` back to 0 without publishing
+        await expect(
+          host.handle('peer-1', { action: 'finalize', transferId: txId }, assertAuthorized),
+        ).rejects.toThrow(/FILE_TRANSFER_INTEGRITY/);
+        expect((await fs.stat(partPath)).size).toBe(0);
+        expect(await fs.readdir(workdir)).not.toContain('eio-rollback.txt');
+
+        // (c) Simulate leftover uncommitted tail again (crash recovery) -> idempotent init trims to 0
+        await fs.writeFile(partPath, chunkBytes);
+        expect((await fs.stat(partPath)).size).toBe(19);
+        const initResumed = (await host.handle(
+          'peer-1',
+          {
+            action: 'init',
+            direction: 'upload',
+            transferId: txId,
+            fileName: 'eio-rollback.txt',
+            size: chunkBytes.length,
+            sha256: chunkSha,
+            target: { kind: 'workdir', workdir },
+            conflictPolicy: 'rename',
+          },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(initResumed.receivedBytes).toBe(0);
+        expect((await fs.stat(partPath)).size).toBe(0);
+
+        // (d) Simulate leftover uncommitted tail again -> resume trims to 0
+        await fs.writeFile(partPath, chunkBytes);
+        const resumed = (await host.handle(
+          'peer-1',
+          { action: 'resume', transferId: txId },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(resumed.receivedBytes).toBe(0);
+        expect((await fs.stat(partPath)).size).toBe(0);
+
+        // (e) Simulate leftover uncommitted tail again -> chunk trims tail, commits cleanly, and then replays idempotently
+        await fs.writeFile(partPath, chunkBytes);
+        const committed = (await host.handle(
+          'peer-1',
+          {
+            action: 'chunk',
+            transferId: txId,
+            offset: 0,
+            data: chunkBytes.toString('base64'),
+            chunkSha256: chunkSha,
+          },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(committed.receivedBytes).toBe(19);
+        const replayed = (await host.handle(
+          'peer-1',
+          {
+            action: 'chunk',
+            transferId: txId,
+            offset: 0,
+            data: chunkBytes.toString('base64'),
+            chunkSha256: chunkSha,
+          },
+          assertAuthorized,
+        )) as { receivedBytes: number };
+        expect(replayed.receivedBytes).toBe(19);
+      }
     } finally {
       await host.dispose();
       await fs.rm(root, { recursive: true, force: true });

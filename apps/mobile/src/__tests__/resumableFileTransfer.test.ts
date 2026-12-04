@@ -1447,4 +1447,269 @@ describe('Mobile resumableFileTransfer adapter', () => {
       authOwnerTesting.reset();
     }
   });
+
+  // Test value (engineering-conventions §3.2)
+  // - Basis: PR #15382 review — Mobile download must block save when cancelled during staged SHA-256
+  //   hashing, reject cancel() once irreversible commitStagedFile begins (including while remote finalize
+  //   is hung), and roll back commitLocked if commitStagedFile fails so the failed item can still cancel.
+  // - Coverage gap: prior Mobile download tests did not suspend staged hash read, remote finalize, or
+  //   commitStagedFile failure.
+  // - Minimal failing input: calling manager.cancel() during hash read or hung remote finalize previously
+  //   returned true, set state to cancelled, and still saved the file and flipped state back to completed.
+  // - Tier: unit (real createMobileResumableFileTransferManager + injected storage port, no IO).
+  it('guards Mobile download cancel across staged hash read, irreversible save with hung finalize, and save failure rollback', async () => {
+    authOwnerTesting.reset();
+    setMobileAuthOwner('mobile-owner-commit-guard');
+    try {
+      const payload = new Uint8Array(6 * 1024);
+      for (let i = 0; i < payload.length; i++) payload[i] = (i * 19 + 7) & 0xff;
+      const payloadHash = bytesToHex(sha256(payload));
+      const payloadB64 = uint8ArrayToBase64(payload);
+
+      // Part A: cancel while staged file SHA-256 hash read is suspended -> file NOT saved, staging cleaned, state stays cancelled.
+      {
+        const mem = createMemoryStorage();
+        let enteredHashRead!: () => void;
+        const hashReadPaused = new Promise<void>((r) => {
+          enteredHashRead = r;
+        });
+        let releaseHashRead!: () => void;
+        const hashReadGate = new Promise<void>((r) => {
+          releaseHashRead = r;
+        });
+        let hashReadHits = 0;
+        let commitCalls = 0;
+
+        const wrappedStorage: MobileFileStoragePort = {
+          ...mem.storage,
+          async createStagingFile(id) {
+            const base = await mem.storage.createStagingFile(id);
+            return {
+              ...base,
+              open() {
+                const h = base.open();
+                const origRead = h.readBytes.bind(h);
+                return {
+                  get offset() {
+                    return h.offset;
+                  },
+                  set offset(v: number | null) {
+                    h.offset = v;
+                  },
+                  async readBytes(length: number) {
+                    hashReadHits += 1;
+                    enteredHashRead();
+                    await hashReadGate;
+                    return origRead(length);
+                  },
+                  writeBytesSync: (b: Uint8Array) => h.writeBytesSync(b),
+                  close: () => h.close(),
+                };
+              },
+            };
+          },
+          async commitStagedFile(stagedUri, fileName, conflictPolicy) {
+            commitCalls += 1;
+            return mem.storage.commitStagedFile(stagedUri, fileName, conflictPolicy);
+          },
+        };
+
+        const mgr = createMobileResumableFileTransferManager({
+          storage: wrappedStorage,
+          invokePeer: async (_peer, _channel, args, opts) => {
+            opts?.preSend?.();
+            const req = args[0] as ResumableFileTransferRequest;
+            if (req.action === 'init') {
+              return {
+                transferId: '11111111-1111-4111-8111-111111111111',
+                direction: 'download',
+                fileName: 'verify-cancel.bin',
+                size: payload.length,
+                sha256: payloadHash,
+                chunkSize: 8 * 1024,
+                receivedBytes: 0,
+                state: 'active',
+                createdAt: 1,
+                updatedAt: 1,
+                expiresAt: 100_000,
+              } satisfies ResumableTransferSnapshot;
+            }
+            if (req.action === 'chunk') {
+              return {
+                transferId: '11111111-1111-4111-8111-111111111111',
+                offset: 0,
+                data: payloadB64,
+                chunkSha256: payloadHash,
+                eof: true,
+                totalSize: payload.length,
+              };
+            }
+            return { transferId: '11111111-1111-4111-8111-111111111111', state: 'cancelled' };
+          },
+        });
+
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: 'verify-cancel.bin' },
+        });
+        await hashReadPaused;
+        const active = mgr.list()[0];
+        expect(active?.state).toBe('verifying');
+        expect(mgr.cancel(active!.id)).toBe(true);
+        releaseHashRead();
+
+        await expect(dlPromise).rejects.toThrow('FILE_TRANSFER_CANCELLED');
+        expect(hashReadHits).toBe(1);
+        expect(commitCalls).toBe(0);
+        expect(mem.committed.size).toBe(0);
+        expect(mem.files.size).toBe(0);
+        expect(mgr.list().find((r) => r.id === active!.id)?.state).toBe('cancelled');
+      }
+
+      // Part B: remote `finalize` hangs AFTER commitStagedFile saved the file -> cancel() returns false,
+      // state never jumps to cancelled, saved file stays intact, and download completes on release.
+      {
+        const mem = createMemoryStorage();
+        let enteredFinalize!: () => void;
+        const finalizePaused = new Promise<void>((r) => {
+          enteredFinalize = r;
+        });
+        let releaseFinalize!: () => void;
+        const finalizeGate = new Promise<void>((r) => {
+          releaseFinalize = r;
+        });
+        let finalizeHits = 0;
+
+        const mgr = createMobileResumableFileTransferManager({
+          storage: mem.storage,
+          invokePeer: async (_peer, _channel, args, opts) => {
+            opts?.preSend?.();
+            const req = args[0] as ResumableFileTransferRequest;
+            if (req.action === 'init') {
+              return {
+                transferId: '22222222-2222-4222-8222-222222222222',
+                direction: 'download',
+                fileName: 'saved-before-finalize.bin',
+                size: payload.length,
+                sha256: payloadHash,
+                chunkSize: 8 * 1024,
+                receivedBytes: 0,
+                state: 'active',
+                createdAt: 1,
+                updatedAt: 1,
+                expiresAt: 100_000,
+              } satisfies ResumableTransferSnapshot;
+            }
+            if (req.action === 'chunk') {
+              return {
+                transferId: '22222222-2222-4222-8222-222222222222',
+                offset: 0,
+                data: payloadB64,
+                chunkSha256: payloadHash,
+                eof: true,
+                totalSize: payload.length,
+              };
+            }
+            if (req.action === 'finalize') {
+              finalizeHits += 1;
+              enteredFinalize();
+              await finalizeGate;
+              return {
+                transferId: '22222222-2222-4222-8222-222222222222',
+                state: 'completed',
+                fileName: 'saved-before-finalize.bin',
+                size: payload.length,
+                sha256: payloadHash,
+              };
+            }
+            return {};
+          },
+        });
+        const observedStates: string[] = [];
+        const off = mgr.subscribe((records) => {
+          if (records[0]) observedStates.push(records[0].state);
+        });
+        try {
+          const dlPromise = mgr.receiveFile({
+            peerDeviceId: 'desktop-mac-1',
+            source: { kind: 'workdir', workdir: '/repo', relPath: 'saved-before-finalize.bin' },
+          });
+          await finalizePaused;
+          expect(finalizeHits).toBe(1);
+          expect(mem.committed.get('saved-before-finalize.bin')).toEqual(payload);
+          const active = mgr.list()[0];
+          expect(active).toBeTruthy();
+          expect(mgr.cancel(active!.id)).toBe(false);
+          expect(observedStates).not.toContain('cancelled');
+
+          releaseFinalize();
+          const done = await dlPromise;
+          expect(done.state).toBe('completed');
+          expect(observedStates).not.toContain('cancelled');
+          expect(mem.committed.get('saved-before-finalize.bin')).toEqual(payload);
+        } finally {
+          off();
+        }
+      }
+
+      // Part C: commitStagedFile fails -> commitLocked rolls back so the failed record can still be cancelled.
+      {
+        const mem = createMemoryStorage();
+        let saveFailHits = 0;
+        const failingStorage: MobileFileStoragePort = {
+          ...mem.storage,
+          async commitStagedFile() {
+            saveFailHits += 1;
+            throw new Error('FILE_TRANSFER_STORAGE: disk full');
+          },
+        };
+        const mgr = createMobileResumableFileTransferManager({
+          storage: failingStorage,
+          invokePeer: async (_peer, _channel, args, opts) => {
+            opts?.preSend?.();
+            const req = args[0] as ResumableFileTransferRequest;
+            if (req.action === 'init') {
+              return {
+                transferId: '33333333-3333-4333-8333-333333333333',
+                direction: 'download',
+                fileName: 'save-fail.bin',
+                size: payload.length,
+                sha256: payloadHash,
+                chunkSize: 8 * 1024,
+                receivedBytes: 0,
+                state: 'active',
+                createdAt: 1,
+                updatedAt: 1,
+                expiresAt: 100_000,
+              } satisfies ResumableTransferSnapshot;
+            }
+            if (req.action === 'chunk') {
+              return {
+                transferId: '33333333-3333-4333-8333-333333333333',
+                offset: 0,
+                data: payloadB64,
+                chunkSha256: payloadHash,
+                eof: true,
+                totalSize: payload.length,
+              };
+            }
+            return { transferId: '33333333-3333-4333-8333-333333333333', state: 'cancelled' };
+          },
+        });
+        const dlPromise = mgr.receiveFile({
+          peerDeviceId: 'desktop-mac-1',
+          source: { kind: 'workdir', workdir: '/repo', relPath: 'save-fail.bin' },
+        });
+        await expect(dlPromise).rejects.toThrow(/FILE_TRANSFER_STORAGE/);
+        expect(saveFailHits).toBe(1);
+        const failed = mgr.list()[0];
+        expect(failed?.state).toBe('failed');
+        expect(mgr.cancel(failed!.id)).toBe(true);
+        expect(mgr.list().find((r) => r.id === failed!.id)?.state).toBe('cancelled');
+        expect(mem.committed.size).toBe(0);
+      }
+    } finally {
+      authOwnerTesting.reset();
+    }
+  });
 });

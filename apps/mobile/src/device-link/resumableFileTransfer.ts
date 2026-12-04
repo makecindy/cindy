@@ -281,6 +281,7 @@ interface InternalMobileTransfer {
   epoch: TransferEpoch;
   record: MobileFileTransferRecord;
   control: ReturnType<typeof createResumableTransferControl>;
+  commitLocked?: boolean;
   resumeFn?: () => Promise<MobileFileTransferRecord>;
   cleanupFn?: (allowRemoteCancel?: boolean) => Promise<void>;
 }
@@ -690,6 +691,7 @@ export function createMobileResumableFileTransferManager(
       remoteId: string | undefined,
       activeControl: ReturnType<typeof createResumableTransferControl>,
     ): Promise<MobileFileTransferRecord> => {
+      item.commitLocked = false;
       const initialOffset = staged.size();
       try {
         assertEpochCurrent(epoch);
@@ -721,7 +723,11 @@ export function createMobileResumableFileTransferManager(
             }
           },
           commitDownload: async (meta) => {
-            assertEpochCurrent(epoch);
+            const assertDownloadCommitAllowed = () => {
+              if (activeControl.isCancelled) throw new Error('FILE_TRANSFER_CANCELLED');
+              assertEpochCurrent(epoch);
+            };
+            assertDownloadCommitAllowed();
             const verifyHandle = staged.open();
             let actualHash: string;
             try {
@@ -732,22 +738,31 @@ export function createMobileResumableFileTransferManager(
                 verifyHandle,
                 meta.size,
                 RESUMABLE_FILE_CHUNK_BYTES,
-                () => assertEpochCurrent(epoch),
+                assertDownloadCommitAllowed,
               );
             } finally {
               verifyHandle.close();
             }
+            assertDownloadCommitAllowed();
             if (actualHash !== meta.sha256) {
               staged.remove();
               throw new Error('FILE_TRANSFER_INTEGRITY');
             }
-            assertEpochCurrent(epoch);
-            const committed = await storage.commitStagedFile(
-              staged.uri,
-              meta.fileName,
-              params.conflictPolicy ?? 'rename',
-            );
+            assertDownloadCommitAllowed();
+            item.commitLocked = true;
+            let committed: { savedUri: string; finalName: string };
+            try {
+              committed = await storage.commitStagedFile(
+                staged.uri,
+                meta.fileName,
+                params.conflictPolicy ?? 'rename',
+              );
+            } catch (error) {
+              item.commitLocked = false;
+              throw error;
+            }
             item.record.fileName = committed.finalName;
+            item.record.savedUri = committed.savedUri;
             return { savedPath: committed.savedUri };
           },
           discardLocalPartial: async () => {
@@ -835,7 +850,9 @@ export function createMobileResumableFileTransferManager(
     if (pruneStaleTransfers()) emit();
     const item = transfers.get(id);
     if (!item) return false;
-    if (item.record.state === 'completed' || item.record.state === 'cancelled') return false;
+    if (item.commitLocked || item.record.state === 'completed' || item.record.state === 'cancelled') {
+      return false;
+    }
     const wasStopped = item.record.state === 'failed';
     item.resumeFn = undefined;
     item.control.cancel();

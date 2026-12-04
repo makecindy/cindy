@@ -601,6 +601,32 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
     await fs.rm(metaFilePath(root, id), { force: true }).catch(() => {});
   }
 
+  /**
+   * `.meta.json`'s `receivedBytes` is the authoritative committed upper bound.
+   * Any trailing bytes in `.part` beyond `meta.receivedBytes` are uncommitted (e.g., from a
+   * failed rollback truncate or a process crash between append and `writeMetaAtomic`).
+   * Never expose or hash uncommitted tail bytes; trim them inside the per-transfer queue
+   * when mutating.
+   */
+  async function reconcileCommittedPartSize(
+    partPath: string,
+    meta: StagedUploadMeta,
+    trimTail: boolean,
+  ): Promise<number | null> {
+    const stat = await fs.lstat(partPath).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
+    const committed = Math.min(stat.size, meta.receivedBytes, meta.size);
+    if (trimTail && stat.size > committed) {
+      const handle = await fs.open(partPath, constants.O_RDWR | O_NOFOLLOW);
+      try {
+        await handle.truncate(committed);
+      } finally {
+        await handle.close().catch(() => {});
+      }
+    }
+    return committed;
+  }
+
   async function closeDownloadEntry(id: string): Promise<void> {
     const entry = downloads.get(id);
     if (!entry) return;
@@ -793,12 +819,19 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
                   await removeUploadArtifacts(root, existing.transferId);
                   throw new Error('FILE_TRANSFER_EXPIRED');
                 }
-                const partStat = await fs
-                  .lstat(partFilePath(root, existing.transferId))
-                  .catch(() => null);
-                check();
-                if (existing.state !== 'completed' && partStat && !partStat.isSymbolicLink()) {
-                  existing.receivedBytes = Math.min(partStat.size, existing.size);
+                if (existing.state !== 'completed') {
+                  check();
+                  const committed = await reconcileCommittedPartSize(
+                    partFilePath(root, existing.transferId),
+                    existing,
+                    true,
+                  );
+                  check();
+                  if (committed !== null) {
+                    existing.receivedBytes = committed;
+                  }
+                } else {
+                  check();
                 }
                 existing.updatedAt = now();
                 existing.expiresAt = now() + ttlMs;
@@ -1095,9 +1128,9 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
 
       if (request.action === 'status') {
         if (meta.state !== 'completed') {
-          const stat = await fs.lstat(partPath).catch(() => null);
-          if (stat && !stat.isSymbolicLink()) {
-            meta.receivedBytes = Math.min(stat.size, meta.size);
+          const committed = await reconcileCommittedPartSize(partPath, meta, false);
+          if (committed !== null) {
+            meta.receivedBytes = committed;
           }
         }
         return toUploadSnapshot(meta);
@@ -1106,13 +1139,13 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
       if (request.action === 'resume') {
         if (meta.state === 'cancelled') throw new Error('FILE_TRANSFER_CANCELLED');
         if (meta.state !== 'completed') {
-          const stat = await fs.lstat(partPath).catch(() => null);
+          const committed = await reconcileCommittedPartSize(partPath, meta, true);
           check();
-          if (!stat || stat.isSymbolicLink()) {
+          if (committed === null) {
             await removeUploadArtifacts(root, transferId);
             throw new Error('FILE_TRANSFER_NOT_FOUND');
           }
-          meta.receivedBytes = Math.min(stat.size, meta.size);
+          meta.receivedBytes = committed;
           meta.state = 'active';
           meta.updatedAt = now();
           meta.expiresAt = now() + ttlMs;
@@ -1150,7 +1183,12 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
         let rollbackSize: number | null = null;
         try {
           const stat = await handle.stat({ bigint: true });
-          const currentSize = Number(stat.size);
+          const rawSize = Number(stat.size);
+          const currentSize = Math.min(rawSize, meta.receivedBytes, meta.size);
+          if (rawSize > currentSize) {
+            check();
+            await handle.truncate(currentSize);
+          }
           // Idempotent replay check: if the same range was already persisted with identical bytes,
           // acknowledge without corrupting the file (handles dropped ACKs during disconnects).
           if (request.offset < currentSize && request.offset + bytes.length <= currentSize) {
@@ -1232,6 +1270,11 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
         }
         if (request.sha256 && request.sha256 !== meta.sha256) {
           await removeUploadArtifacts(root, transferId);
+          throw new Error('FILE_TRANSFER_INTEGRITY');
+        }
+        const committed = await reconcileCommittedPartSize(partPath, meta, true);
+        check();
+        if (committed === null || committed !== meta.size) {
           throw new Error('FILE_TRANSFER_INTEGRITY');
         }
         const verified = await computeFileSha256(partPath);
@@ -1753,6 +1796,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
       activeControl: ReturnType<typeof createResumableTransferControl>,
       runCloseEpoch: number | undefined,
     ): Promise<ManagedTransferRecord> => {
+      item.commitLocked = false;
       const assertRunLinkCurrent = () => {
         if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
         if (
@@ -1817,7 +1861,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           commitDownload: async (meta) => {
             const assertDownloadCommitAllowed = () => {
               if (activeControl.isCancelled) throw new Error('FILE_TRANSFER_CANCELLED');
-              if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+              assertRunLinkCurrent();
             };
             assertDownloadCommitAllowed();
             const verified = await computeFileSha256(localPartPath);
