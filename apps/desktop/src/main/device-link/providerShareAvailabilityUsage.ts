@@ -16,7 +16,7 @@ import { createOverrideSettingsFile } from '../maker-host/override-settings-file
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { createLogger } from '../logger.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
-import { isAgentNetProviderShare, providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareOwnerKey } from './providerShareApi.js';
 import { getProviderShareUsageStore, providerUsageLocalDay } from './providerShareUsageStore.js';
 
 const COUNTERS = ['turns', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens', 'sdkCostUsd'] as const;
@@ -85,7 +85,9 @@ function selectFlushBatch(entries: Record<string, Pending>, scopePrefix: string,
     if (idx >= 0 && idx + 1 < all.length) ordered = [...all.slice(idx + 1), ...all.slice(0, idx + 1)];
   }
   const ready = ordered.filter(
-    ([key, row]) => row.sent !== row.sequence && standbyUsageReportBackoff.remaining(usageReportKey(row.shareId, key)) === 0,
+    ([key, row]) => row.sent !== row.sequence
+      && !isAgentNetProviderShare(row.shareId)
+      && standbyUsageReportBackoff.remaining(usageReportKey(row.shareId, key)) === 0,
   );
   if (ready.length <= 1) return ready.slice(0, limit);
   const byShare = new Map<string, Array<[string, Pending]>>();
@@ -115,6 +117,7 @@ export function flushStandbyUsage(): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
   const work = (async () => {
     assertCurrent();
+    if (!isLegacyProviderShareAvailabilityAllowed()) return;
     outbox.invalidateIfChanged();
     const entries = outbox.read().entries;
     if (!entries) throw new Error('Standby usage history is unavailable');
@@ -156,7 +159,7 @@ export function flushStandbyUsage(): Promise<void> {
 }
 export async function importStandbyUsage(shareId: string): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
-  if (isAgentNetProviderShare(shareId)) return;
+  if (!isLegacyProviderShareAvailabilityAllowed() || isAgentNetProviderShare(shareId)) return;
   const usage = getProviderShareUsageStore();
   if (!usage) return;
   const key = usageImportKey(shareId);

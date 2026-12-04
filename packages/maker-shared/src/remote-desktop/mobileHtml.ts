@@ -18,6 +18,7 @@ export function remoteDesktopViewerHtml(
   /* Overscan the ambient layer so blur cannot expose a clear strip at screen edges. */
   #bg-canvas{filter:blur(16px);transform:scale(1.12);transform-origin:center;opacity:.72}
   #network-status{position:absolute;z-index:1;display:none;pointer-events:none;max-width:75%;white-space:pre-line;text-align:right;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-variant-numeric:tabular-nums;font-weight:400;color:var(--foreground)}
+  #network-status[data-quality]{z-index:3;padding:.25em .5em;border-radius:.5em;background:var(--surface)}
   #cursor-image{position:absolute;inset:0;width:100%;height:100%}
   #stage,#stage *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
   video,img{border:0;outline:0}#image{z-index:2}img:not([src]){visibility:hidden}

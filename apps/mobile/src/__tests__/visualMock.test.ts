@@ -117,6 +117,8 @@ it('does not add demo plugins to an imported real-data preview', async () => {
   const mock = await import('@/debug/visualMock');
   const link = await mock.prepareVisualMockDeviceLinkContext();
   const host = { deviceId: 'real-device', deviceName: 'Snapshot' };
+  expect(link.getDeviceConnections([host.deviceId, mock.VISUAL_MOCK_DEVICE_ID]).size).toBe(0);
+  expect(mock.visualMockDevices(true)).toEqual(mock.visualMockDevices());
   expect(normalizeRemoteCollectionItems(await listRemoteCollection(link.invoke, host, PLUGIN_COLLECTION), PLUGIN_COLLECTION)).toEqual([]);
 });
 
@@ -276,6 +278,22 @@ it('deletes an offline fixture without resurrecting it in later directory reads'
   await expect(
     mock.visualMockApiFetch(path, { baseUrl: '', method: 'DELETE' }),
   ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+// P1-1 / unit: plain --mock must include the management-only Windows fixture and its actual
+// displayed route, keep its new name on refresh, and leave the normal home directory intact.
+it('scopes connection samples and rename actions to the management directory', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const list = () => mock.visualMockApiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', undefined, true);
+  const target = (await list()).devices.find(d => d.deviceId === 'visual-manage-windows')!;
+  expect(target.platform).toBe('win32');
+  expect(link.getDeviceConnections([target.deviceId]).get(target.deviceId)).toEqual({ path: 'direct', transport: 'webrtc', rttMs: 156 });
+  await mock.visualMockApiFetch('/api/device-link/devices/' + target.deviceId, {
+    method: 'PATCH', baseUrl: '', body: { name: 'New studio' },
+  }, true);
+  expect((await list()).devices.find(d => d.deviceId === target.deviceId)?.name).toBe('New studio');
+  expect((await link.readDeviceList()).devices.some(d => d.deviceId === target.deviceId)).toBe(false);
 });
 
 it('rejects online deletion and partial ID matches without losing devices', async () => {
@@ -623,11 +641,14 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   // Capability-probed remote channels do not fall through to legacy/unsupported defaults.
   expect(await invoke(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL)).toEqual({ supported: true, version: 1 });
   expect(await invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({ forkRequestVersion: 1, historyHandoff: true });
+  const history = await invoke<RemoteMessage[]>('local-db:messages:list', ['ui-mock-rich-answer', { limit: 100 }]);
+  const anchor = history.findIndex(row => row.role === 'assistant' && !!row.clientId);
+  expect(anchor).toBeGreaterThanOrEqual(0);
   const forkReq = {
     version: 1 as const,
     requestId: '11111111-1111-4111-8111-111111111111',
     sourceSessionId: 'ui-mock-rich-answer',
-    messageClientId: 'msg-anchor-1',
+    messageClientId: history[anchor]!.clientId,
   };
   expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual({ state: 'not-sent' });
   const forkCreated = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
@@ -637,7 +658,7 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   expect(forkCreated).toMatchObject({
     state: 'complete',
     outcome: 'native',
-    session: { parentSessionId: 'ui-mock-rich-answer', forkedAtMessageId: 'msg-anchor-1' },
+    session: { parentSessionId: 'ui-mock-rich-answer', forkedAtMessageId: forkReq.messageClientId },
   });
   expect(await invoke('maker:fork', [{ ...forkReq, action: 'status' }])).toEqual(forkCreated);
   expect(await invoke('maker:fork', [{ ...forkReq, action: 'create' }])).toEqual(forkCreated);
@@ -645,6 +666,12 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     id: forkCreated.session!.id,
     parentSessionId: 'ui-mock-rich-answer',
   });
+  const childId = forkCreated.session!.id;
+  expect((await invoke<RemoteSession[]>('local-db:sessions:list', ['active'])).some(row => row.id === childId)).toBe(true);
+  const childHistory = await invoke<RemoteMessage[]>('local-db:messages:list', [childId, { limit: 100 }]);
+  expect(childHistory.map(row => [row.sessionId, row.clientId])).toEqual(
+    history.slice(0, anchor + 1).map(row => [childId, row.clientId]),
+  );
   const handoffReceipt = await invoke<import('@cindy/maker-shared/fork-request').ForkReceipt<import('@/session/types').RemoteSession>>(
     'maker:fork',
     [{
@@ -652,7 +679,7 @@ it('advertises current desktop capabilities and protocol versions across mock ch
       action: 'create',
       requestId: '22222222-2222-4222-8222-222222222222',
       sourceSessionId: 'ui-mock-rich-answer',
-      messageClientId: 'msg-anchor-2',
+      messageClientId: forkReq.messageClientId,
       target: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: null },
     }],
   );

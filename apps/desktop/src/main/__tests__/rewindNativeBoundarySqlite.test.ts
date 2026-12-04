@@ -233,6 +233,15 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       rewindAt: 2501,
       content: JSON.stringify({ reason: 'context-overflow' }),
     });
+    insertMessage({
+      id: 'context-rebuild-card:rebuild',
+      role: 'assistant',
+      createdAt: 2502,
+      content: '',
+      agentMeta: JSON.stringify({
+        contextRebuild: { reason: 'context-overflow', handoff: 'summary' },
+      }),
+    });
     insertMessage({ id: 'target', role: 'user', createdAt: 3000 });
 
     await commitRewindAtMessage('sess-1', 'target');
@@ -258,5 +267,91 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       code: 'REWIND_UNSUPPORTED_HISTORY',
     });
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
+  });
+
+  it('treats the first user turn after a pre-turn engine switch and route notice card as native thread start', async () => {
+    insertSession();
+    insertMessage({
+      id: 'switch-before-first-turn',
+      role: 'agent_switch',
+      createdAt: 1000,
+      content: JSON.stringify({
+        fromAgentKind: 'acp',
+        toAgentKind: 'codex',
+        fromModel: 'gemini-4-neon',
+        toModel: 'auto',
+        fromSdkSessionId: null,
+      }),
+    });
+    insertMessage({
+      id: 'model-group-turn:sess-1:n1',
+      role: 'assistant',
+      createdAt: 1003,
+      content: '',
+      agentMeta: JSON.stringify({
+        pluginModelRoute: {
+          pluginName: '专家',
+          outcome: 'routed',
+          modelName: 'Auto · Cindy AI · 心动',
+          reason: '本轮包含图片，自动切换到支持视觉的来源',
+          source: 'model-group',
+        },
+      }),
+    });
+    insertMessage({ id: 'first-user', role: 'user', createdAt: 6000 });
+
+    await commitRewindAtMessage('sess-1', 'first-user', {
+      requireLatestUser: true,
+      allowFileRestore: false,
+    });
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      rewindsToNativeThreadStart: true,
+    });
+  });
+
+  it('skips synthetic assistant cards when resolving the preceding Codex turn anchor', async () => {
+    insertSession();
+    insertMessage({ id: 'turn-1-user', role: 'user', createdAt: 1000 });
+    insertMessage({
+      id: 'turn-1-asst',
+      role: 'assistant',
+      createdAt: 2000,
+      agentMeta: JSON.stringify({
+        turnCompleted: true,
+        nativeForkAnchor: {
+          agentKind: 'codex',
+          kind: 'turn',
+          sdkSessionId: 'codex-thread-live',
+          id: 'turn-1',
+        },
+      }),
+    });
+    insertMessage({
+      id: 'model-group-turn:sess-1:n2',
+      role: 'assistant',
+      createdAt: 2500,
+      content: '',
+      agentMeta: JSON.stringify({
+        pluginModelRoute: {
+          pluginName: '专家',
+          outcome: 'routed',
+          modelName: 'Auto · Cindy AI · 心动',
+          source: 'model-group',
+        },
+      }),
+    });
+    insertMessage({ id: 'turn-2-user', role: 'user', createdAt: 3000 });
+
+    await commitRewindAtMessage('sess-1', 'turn-2-user', {
+      requireLatestUser: true,
+      allowFileRestore: false,
+    });
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      lastTurnId: 'turn-1',
+    });
   });
 });

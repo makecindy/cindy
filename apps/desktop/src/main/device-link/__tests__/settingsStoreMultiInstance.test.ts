@@ -73,10 +73,9 @@ describe('settings-store 多实例 mtime 失效', () => {
   });
 
   it('无文件时返回默认值', () => {
-    // agent-net 产品规则：新安装不自动启用实验连接或限制旧版连接。
     expect(readDeviceLinkSettings()).toMatchObject({
       remoteControlEnabled: false,
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
     });
   });
@@ -91,8 +90,7 @@ describe('settings-store 多实例 mtime 失效', () => {
     const s = readDeviceLinkSettings();
     expect(s.remoteControlEnabled).toBe(false);
     expect(s.revokedControllers).toEqual(['dev-x']);
-    // 升级前的文件缺少 Agent-Net 字段时，同样保留 V1 默认路径。
-    expect(s.agentNetEnabled).toBe(false);
+    expect(s.agentNetEnabled).toBe(true);
     expect(s.agentNetOnlyEncrypted).toBe(false);
   });
 

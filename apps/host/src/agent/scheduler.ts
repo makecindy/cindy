@@ -361,7 +361,20 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           });
         },
       }, {
-        ...createHostQuietRunArchive({ ...ports.quietArchive, assertOwner }),
+        ...createHostQuietRunArchive({
+          ...ports.quietArchive,
+          assertOwner,
+          isProfileHeld: () => Boolean(ports.profileHold()),
+          afterDeleteUnused: async id => {
+            await releaseCancelledScheduledWorktree(id).catch(error => {
+              ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
+                sessionId: id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+            await ports.quietArchive.afterDeleteUnused?.(id);
+          },
+        }),
         isRunSilenced: runId => isRunSilenced(runId),
         isRunQuietFailure: runId => isRunQuietFailure(runId),
         warn: (message, meta) => ports.logger.warn?.(message, meta),

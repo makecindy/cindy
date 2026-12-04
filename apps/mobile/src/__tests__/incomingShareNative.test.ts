@@ -440,3 +440,10 @@ it('keeps the interrupted cancel retryable when the fenced bytes reappear', () =
   expect(getSharedPayloads()).toEqual([]);
   expect(() => clearSharedPayloads(raw)).toThrow('INCOMING_SHARE_ACK_FAILED');
 });
+it('rejects acknowledgement or discard of a non-empty array with no captured native snapshot', () => {
+  const uncaptured = [{ shareType: 'text' as const, value: 'not read from native' }];
+  expect(() => clearSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(() => discardSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
+  expect(native.discardSnapshot).not.toHaveBeenCalled();
+});

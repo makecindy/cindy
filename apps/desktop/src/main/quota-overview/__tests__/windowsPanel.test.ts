@@ -1,0 +1,225 @@
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => {
+  const listeners = new Map<string, (...args: unknown[]) => void>();
+  let cursor = { x: 1700, y: 950 };
+  let win: (EventEmitter & {
+    visible: boolean;
+    bounds: { x: number; y: number; width: number; height: number };
+    webContents: EventEmitter & {
+      send: ReturnType<typeof vi.fn>;
+      getZoomFactor: () => number;
+    };
+    isDestroyed: () => boolean;
+    isVisible: () => boolean;
+    isFocused: () => boolean;
+    setSkipTaskbar: ReturnType<typeof vi.fn>;
+    setAlwaysOnTop: ReturnType<typeof vi.fn>;
+    setResizable: ReturnType<typeof vi.fn>;
+    setBounds: ReturnType<typeof vi.fn>;
+    getBounds: () => { x: number; y: number; width: number; height: number };
+    show: ReturnType<typeof vi.fn>;
+    showInactive: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
+    moveTop: ReturnType<typeof vi.fn>;
+    hide: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  }) | null = null;
+  let publishCallback: ((view: unknown) => void) | null = null;
+
+  return {
+    listeners,
+    getCursor: () => cursor,
+    setCursor: (next: { x: number; y: number }) => {
+      cursor = next;
+    },
+    getWin: () => win,
+    setWin: (next: typeof win) => {
+      win = next;
+    },
+    getPublish: () => publishCallback,
+    setPublish: (cb: typeof publishCallback) => {
+      publishCallback = cb;
+    },
+    ipcOn: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+      listeners.set(channel, listener);
+    }),
+    ipcRemoveListener: vi.fn((channel: string) => {
+      listeners.delete(channel);
+    }),
+    hasSwitch: vi.fn(() => true),
+  };
+});
+
+vi.mock('electron', () => ({
+  app: {
+    commandLine: {
+      hasSwitch: mocks.hasSwitch,
+      appendSwitch: vi.fn(),
+      removeSwitch: vi.fn(),
+    },
+  },
+  ipcMain: {
+    on: mocks.ipcOn,
+    removeListener: mocks.ipcRemoveListener,
+  },
+  screen: {
+    getCursorScreenPoint: () => mocks.getCursor(),
+    getDisplayNearestPoint: () => ({
+      workArea: { x: 0, y: 0, width: 1920, height: 1032 },
+    }),
+  },
+}));
+
+vi.mock('../../deepLink.js', () => ({ focusMainWindow: vi.fn() }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  isTrustedAppRendererEvent: () => true,
+  isTrustedAppRendererWindow: () => true,
+}));
+vi.mock('../../menubar/settingsStore.js', () => ({
+  sanitizeMenubarSettingsPatch: (v: unknown) => v,
+}));
+
+vi.mock('../../resource-usage-window/window.js', () => ({
+  createResourceUsageWindow: () => {
+    const emitter = new EventEmitter();
+    const webContents = Object.assign(new EventEmitter(), {
+      send: vi.fn(),
+      getZoomFactor: () => 1,
+    });
+    const w = Object.assign(emitter, {
+      visible: false,
+      bounds: { x: 0, y: 0, width: 360, height: 516 },
+      webContents,
+      isDestroyed: () => false,
+      isVisible: () => w.visible,
+      isFocused: () => w.visible,
+      setSkipTaskbar: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      setResizable: vi.fn(),
+      setBounds: vi.fn((next: { x: number; y: number; width: number; height: number }) => {
+        w.bounds = { ...next };
+      }),
+      getBounds: () => w.bounds,
+      show: vi.fn(() => {
+        w.visible = true;
+      }),
+      showInactive: vi.fn(() => {
+        w.visible = true;
+      }),
+      focus: vi.fn(),
+      moveTop: vi.fn(),
+      hide: vi.fn(() => {
+        w.visible = false;
+        w.emit('hide');
+      }),
+      destroy: vi.fn(),
+    });
+    mocks.setWin(w);
+    return w;
+  },
+}));
+
+vi.mock('../../resource-usage-window/controller.js', () => ({
+  ResourceUsageWindowController: class {
+    private win: ReturnType<typeof mocks.getWin> = null;
+    constructor(
+      private readonly opts: {
+        createWindow: () => ReturnType<typeof mocks.getWin>;
+        onBeforeShow: (win: NonNullable<ReturnType<typeof mocks.getWin>>) => void;
+        showWindow: (win: NonNullable<ReturnType<typeof mocks.getWin>>) => void;
+        hideWindow: (win: NonNullable<ReturnType<typeof mocks.getWin>>) => void;
+        onActivityChanged: (
+          win: NonNullable<ReturnType<typeof mocks.getWin>>,
+          active: boolean,
+        ) => void;
+      },
+    ) {}
+    prewarm() {
+      this.win ??= this.opts.createWindow();
+    }
+    open() {
+      this.win ??= this.opts.createWindow();
+      const w = this.win!;
+      this.opts.onBeforeShow(w);
+      this.opts.showWindow(w);
+      this.opts.onActivityChanged(w, true);
+    }
+    hideWithOwner() {
+      if (!this.win) return;
+      this.opts.hideWindow(this.win);
+      this.opts.onActivityChanged(this.win, false);
+    }
+    markRendererReady() {}
+    markPresentationReady() {}
+    resetPresentation() {}
+    destroyWindow() {}
+    dispose() {}
+  },
+}));
+
+vi.mock('../panelController.js', () => ({
+  QuotaPanelController: class {
+    settings = { enabled: true };
+    view = { sources: [] };
+    constructor(hooks: { publish: (view: unknown) => void }) {
+      mocks.setPublish(hooks.publish);
+    }
+    start() {}
+    stop() {}
+    handle() {}
+    updateSettings(patch: { enabled?: boolean }) {
+      if (typeof patch.enabled === 'boolean') this.settings.enabled = patch.enabled;
+    }
+  },
+}));
+
+import { TRAY_EVENT } from '../../../shared/quotaTray.js';
+import { WindowsQuotaPanel } from '../windowsPanel.js';
+
+// Review (#14381): on Linux, opening the quota card via toggle() passes no anchor
+// rectangle; position() must keep the anchor captured at open time across subsequent
+// resize / view-refresh calls until the card is dismissed, then sample fresh on reopen.
+// Gap: existing quota-overview tests only tested pure placeTrayCard geometry.
+// Minimal failing input: toggle() at cursor (1700, 950), move cursor to (300, 200), trigger resize.
+// Tier: unit.
+describe('WindowsQuotaPanel anchor pinning', () => {
+  let panel: WindowsQuotaPanel;
+
+  beforeEach(() => {
+    mocks.listeners.clear();
+    mocks.setWin(null);
+    mocks.setCursor({ x: 1700, y: 950 });
+    const owner = {
+      isDestroyed: () => false,
+      webContents: {},
+    } as unknown as Electron.BrowserWindow;
+    panel = new WindowsQuotaPanel(() => owner, vi.fn());
+  });
+
+  afterEach(() => {
+    panel.dispose();
+  });
+
+  it('pins the cursor anchor on open without anchor and refreshes it only after dismiss', () => {
+    panel.toggle();
+    const win = mocks.getWin()!;
+    const openedBounds = { ...win.getBounds() };
+    expect(openedBounds.x).toBeGreaterThan(1000);
+
+    // Move cursor to the opposite corner while the card stays open and trigger resize + view refresh.
+    mocks.setCursor({ x: 200, y: 150 });
+    const onEvent = mocks.listeners.get(TRAY_EVENT)!;
+    onEvent({ sender: win.webContents }, 'resize', 420);
+    mocks.getPublish()?.({ sources: [] });
+
+    expect(win.getBounds().x).toBe(openedBounds.x);
+
+    // After dismissing and reopening at the new cursor position, the card re-anchors there.
+    panel.dismiss();
+    mocks.setCursor({ x: 200, y: 150 });
+    panel.toggle();
+    expect(win.getBounds().x).toBeLessThan(400);
+  });
+});
