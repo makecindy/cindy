@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "연결, 오디오 기기, 성능 등 민감 정보가 제거된 진단 데이터를 기록하며 채팅 내용은 기록하지 않습니다. 최대 {{mb}} MB를 {{days}}일 동안 사용하고 배터리 소비가 조금 늘어날 수 있습니다.",
-    "autoClose": "24시간 후 자동으로 기록 중지",
-    "reproduce": "문제를 재현한 뒤 업로드를 누르세요.",
-    "uploadInfo": "{{range}}의 민감 정보가 제거된 로그(약 {{size}} KB)를 {{computer}}에 업로드합니다.",
-    "sinceEnabled": "기록을 켠 이후",
+    "source": "“{{computer}}”의 Agent가 휴대폰 진단 로그를 읽으려고 합니다",
+    "recordingPrivacy": "연결, 오디오 기기, 성능 등 민감 정보가 제거된 실행 정보만 기록하며 채팅 내용은 포함하지 않습니다",
+    "recordingRetention": "최대 {{mb}} MB 사용, {{days}}일 보관",
+    "recordingBattery": "기록 중 배터리 소비가 조금 늘어납니다",
+    "recordingStarted": "기록을 시작했습니다",
+    "reproduceStep": "1. 지금 문제를 재현하세요. 이 페이지를 벗어나도 됩니다",
+    "returnStep": "2. 이 작업으로 돌아와 “재현 완료, 업로드”를 누르세요",
+    "uploadSinceInfo": "기록 시작 이후 로그(현재 약 {{size}} KB)를 “{{computer}}”에 업로드합니다",
+    "uploadInfo": "약 {{size}} KB, 민감 정보 제거 완료, “{{computer}}”에 업로드",
     "recent": "최근 30분",
-    "all": "전체 기록(최대 {{days}}일)",
+    "all": "전체({{days}}일 이내)",
+    "reproducedUpload": "재현 완료, 업로드",
+    "autoClose": "24시간 후 자동으로 기록 중지",
     "noUpload": "업로드 안 함",
     "noThanks": "나중에",
     "enable": "기록 시작",
@@ -16,7 +22,10 @@
     "sending": "작업으로 전송 중…",
     "failed": "완료하지 못했습니다. 다시 시도하세요.",
     "retry": "다시 시도",
-    "message": "휴대폰 진단 로그"
+    "messageRecent": "휴대폰 진단 로그 (최근 30분)",
+    "messageAll": "휴대폰 진단 로그 (전체 기록)",
+    "messageSinceEnabled": "휴대폰 진단 로그 (기록 시작 이후)",
+    "fileName": "휴대폰 진단 로그 {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "설치",

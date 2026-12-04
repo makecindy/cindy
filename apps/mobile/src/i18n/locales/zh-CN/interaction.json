@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "记录连接、语音设备、性能等已脱敏的运行信息，不记录聊天内容。最多占用 {{mb}} MB 手机空间，保留 {{days}} 天，会稍微增加耗电。",
-    "autoClose": "24 小时后自动关闭记录",
-    "reproduce": "请先复现问题，再点上传。",
-    "uploadInfo": "将{{range}}的脱敏日志（约 {{size}} KB）上传到{{computer}}。",
-    "sinceEnabled": "开启记录以来",
+    "source": "「{{computer}}」上的 Agent 想读取手机诊断日志",
+    "recordingPrivacy": "只记录连接、语音设备、性能等运行信息，已脱敏，不含聊天内容",
+    "recordingRetention": "最多占用 {{mb}} MB，保留 {{days}} 天",
+    "recordingBattery": "记录期间会稍微增加耗电",
+    "recordingStarted": "已开始记录",
+    "reproduceStep": "1. 现在去复现问题，可以先离开这个页面",
+    "returnStep": "2. 回到这个任务，点「已复现，上传」",
+    "uploadSinceInfo": "将上传开启记录以来的日志（目前约 {{size}} KB）到「{{computer}}」",
+    "uploadInfo": "约 {{size}} KB，已脱敏，上传到「{{computer}}」",
     "recent": "最近 30 分钟",
-    "all": "全部记录（最多 {{days}} 天）",
+    "all": "全部（{{days}} 天内）",
+    "reproducedUpload": "已复现，上传",
+    "autoClose": "24 小时后自动关闭记录",
     "noUpload": "不上传",
     "noThanks": "不用了",
     "enable": "打开记录",
@@ -16,7 +22,10 @@
     "sending": "正在发送到任务…",
     "failed": "未能完成，请重试。",
     "retry": "重试",
-    "message": "手机诊断日志"
+    "messageRecent": "手机诊断日志（最近 30 分钟）",
+    "messageAll": "手机诊断日志（全部记录）",
+    "messageSinceEnabled": "手机诊断日志（开启记录以来）",
+    "fileName": "手机诊断日志 {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "安装",

@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "Regista dados de ligação, dispositivos de áudio e desempenho com informações privadas ocultadas, sem conteúdo de conversas. Usa até {{mb}} MB durante {{days}} dias e pode aumentar ligeiramente o consumo de bateria.",
+    "source": "O Agent em “{{computer}}” quer ler os registos de diagnóstico do telemóvel",
+    "recordingPrivacy": "Regista apenas dados de ligação, dispositivos de áudio e desempenho com informações privadas ocultadas, sem conteúdo de conversas",
+    "recordingRetention": "Ocupa até {{mb}} MB e mantém os dados por {{days}} dias",
+    "recordingBattery": "O registo aumenta um pouco o consumo de bateria",
+    "recordingStarted": "Registo iniciado",
+    "reproduceStep": "1. Reproduza o problema agora. Pode sair desta página",
+    "returnStep": "2. Volte a esta tarefa e toque em “Reproduzido, enviar”",
+    "uploadSinceInfo": "Envie os registos desde o início (cerca de {{size}} KB até agora) para “{{computer}}”",
+    "uploadInfo": "Cerca de {{size}} KB, depurados, para enviar a “{{computer}}”",
+    "recent": "Últimos 30 min",
+    "all": "Tudo ({{days}} dias)",
+    "reproducedUpload": "Reproduzido, enviar",
     "autoClose": "Parar o registo automaticamente após 24 horas",
-    "reproduce": "Reproduza o problema e toque em Enviar.",
-    "uploadInfo": "Envie os registos depurados de {{range}} (cerca de {{size}} KB) para {{computer}}.",
-    "sinceEnabled": "o período desde a ativação do registo",
-    "recent": "os últimos 30 minutos",
-    "all": "Todos os registos (até {{days}} dias)",
     "noUpload": "Não enviar",
     "noThanks": "Agora não",
     "enable": "Ativar registo",
@@ -16,7 +22,10 @@
     "sending": "A enviar para a tarefa…",
     "failed": "Não foi possível concluir. Tente novamente.",
     "retry": "Tentar novamente",
-    "message": "Registos de diagnóstico do telemóvel"
+    "messageRecent": "Registos de diagnóstico do telemóvel (últimos 30 minutos)",
+    "messageAll": "Registos de diagnóstico do telemóvel (todos os registos)",
+    "messageSinceEnabled": "Registos de diagnóstico do telemóvel (desde o início do registo)",
+    "fileName": "Registos de diagnóstico do telemóvel {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "Instalar",

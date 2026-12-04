@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "Erfasst bereinigte Verbindungs-, Audiogeräte- und Leistungsdaten, keine Chatinhalte. Belegt bis zu {{mb}} MB für {{days}} Tage und kann den Akku etwas stärker belasten.",
+    "source": "Der Agent auf „{{computer}}“ möchte die Diagnoseprotokolle deines Telefons lesen",
+    "recordingPrivacy": "Erfasst nur bereinigte Betriebsdaten zu Verbindung, Audiogeräten und Leistung, keine Chatinhalte",
+    "recordingRetention": "Belegt bis zu {{mb}} MB, Aufbewahrung {{days}} Tage",
+    "recordingBattery": "Die Aufzeichnung erhöht den Akkuverbrauch leicht",
+    "recordingStarted": "Aufzeichnung gestartet",
+    "reproduceStep": "1. Reproduziere das Problem. Du kannst diese Seite verlassen",
+    "returnStep": "2. Kehre zur Aufgabe zurück und tippe auf „Reproduziert, hochladen“",
+    "uploadSinceInfo": "Protokolle seit Aufzeichnungsbeginn (aktuell ca. {{size}} KB) an „{{computer}}“ senden",
+    "uploadInfo": "Ca. {{size}} KB, bereinigt, an „{{computer}}“ senden",
+    "recent": "Letzte 30 Min.",
+    "all": "Alle ({{days}} Tage)",
+    "reproducedUpload": "Reproduziert, hochladen",
     "autoClose": "Aufzeichnung nach 24 Stunden automatisch beenden",
-    "reproduce": "Reproduziere das Problem und tippe dann auf Hochladen.",
-    "uploadInfo": "Bereinigte Protokolle für {{range}} (ca. {{size}} KB) an {{computer}} senden.",
-    "sinceEnabled": "den Zeitraum seit Beginn der Aufzeichnung",
-    "recent": "die letzten 30 Minuten",
-    "all": "Alle Einträge (bis zu {{days}} Tage)",
     "noUpload": "Nicht hochladen",
     "noThanks": "Nicht jetzt",
     "enable": "Aufzeichnung starten",
@@ -16,7 +22,10 @@
     "sending": "Wird an die Aufgabe gesendet…",
     "failed": "Nicht abgeschlossen. Bitte erneut versuchen.",
     "retry": "Erneut versuchen",
-    "message": "Mobilgeräte-Diagnoseprotokolle"
+    "messageRecent": "Mobilgeräte-Diagnoseprotokolle (letzte 30 Minuten)",
+    "messageAll": "Mobilgeräte-Diagnoseprotokolle (alle Einträge)",
+    "messageSinceEnabled": "Mobilgeräte-Diagnoseprotokolle (seit Aufzeichnungsbeginn)",
+    "fileName": "Mobilgeräte-Diagnoseprotokolle {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "Installieren",

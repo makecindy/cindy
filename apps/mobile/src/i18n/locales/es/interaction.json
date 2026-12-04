@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "Registra datos de conexión, dispositivos de audio y rendimiento con información privada ocultada, no el contenido del chat. Usa hasta {{mb}} MB durante {{days}} días y puede aumentar ligeramente el consumo de batería.",
+    "source": "El Agent de «{{computer}}» quiere leer los registros de diagnóstico del teléfono",
+    "recordingPrivacy": "Solo registra datos de conexión, dispositivos de audio y rendimiento con información privada ocultada, no contenido del chat",
+    "recordingRetention": "Ocupa hasta {{mb}} MB y conserva los datos {{days}} días",
+    "recordingBattery": "El registro aumenta ligeramente el consumo de batería",
+    "recordingStarted": "Registro iniciado",
+    "reproduceStep": "1. Reproduce el problema. Puedes salir de esta página",
+    "returnStep": "2. Vuelve a esta tarea y pulsa «Reproducido, subir»",
+    "uploadSinceInfo": "Sube los registros desde el inicio (unos {{size}} KB por ahora) a «{{computer}}»",
+    "uploadInfo": "Unos {{size}} KB, depurados, para subir a «{{computer}}»",
+    "recent": "Últimos 30 min",
+    "all": "Todo ({{days}} días)",
+    "reproducedUpload": "Reproducido, subir",
     "autoClose": "Detener el registro automáticamente después de 24 horas",
-    "reproduce": "Reproduce el problema y pulsa Subir.",
-    "uploadInfo": "Sube los registros depurados de {{range}} (unos {{size}} KB) a {{computer}}.",
-    "sinceEnabled": "el periodo desde que se activó el registro",
-    "recent": "los últimos 30 minutos",
-    "all": "Todos los registros (hasta {{days}} días)",
     "noUpload": "No subir",
     "noThanks": "Ahora no",
     "enable": "Activar registro",
@@ -16,7 +22,10 @@
     "sending": "Enviando a la tarea…",
     "failed": "No se pudo completar. Inténtalo de nuevo.",
     "retry": "Reintentar",
-    "message": "Registros de diagnóstico del teléfono"
+    "messageRecent": "Registros de diagnóstico del teléfono (últimos 30 minutos)",
+    "messageAll": "Registros de diagnóstico del teléfono (todos los registros)",
+    "messageSinceEnabled": "Registros de diagnóstico del teléfono (desde el inicio del registro)",
+    "fileName": "Registros de diagnóstico del teléfono {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "Instalar",

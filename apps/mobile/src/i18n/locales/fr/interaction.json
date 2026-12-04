@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "Enregistre des données de connexion, de périphériques audio et de performance expurgées, sans contenu de conversation. Utilise jusqu’à {{mb}} Mo pendant {{days}} jours et peut légèrement augmenter la consommation de batterie.",
+    "source": "L’Agent sur « {{computer}} » souhaite lire les journaux de diagnostic du téléphone",
+    "recordingPrivacy": "Enregistre uniquement des données de connexion, de périphériques audio et de performance expurgées, sans contenu de conversation",
+    "recordingRetention": "Occupe jusqu’à {{mb}} Mo, conservation {{days}} jours",
+    "recordingBattery": "L’enregistrement augmente légèrement la consommation de batterie",
+    "recordingStarted": "Enregistrement démarré",
+    "reproduceStep": "1. Reproduisez le problème. Vous pouvez quitter cette page",
+    "returnStep": "2. Revenez à cette tâche et appuyez sur « Reproduit, envoyer »",
+    "uploadSinceInfo": "Envoi des journaux depuis le début de l’enregistrement (environ {{size}} Ko) à « {{computer}} »",
+    "uploadInfo": "Environ {{size}} Ko, expurgés, à envoyer à « {{computer}} »",
+    "recent": "30 dernières min",
+    "all": "Tout ({{days}} j)",
+    "reproducedUpload": "Reproduit, envoyer",
     "autoClose": "Arrêter automatiquement l’enregistrement après 24 heures",
-    "reproduce": "Reproduisez le problème, puis appuyez sur Envoyer.",
-    "uploadInfo": "Envoyer les journaux expurgés pour {{range}} (environ {{size}} Ko) à {{computer}}.",
-    "sinceEnabled": "la période depuis le début de l’enregistrement",
-    "recent": "les 30 dernières minutes",
-    "all": "Tous les journaux (jusqu’à {{days}} jours)",
     "noUpload": "Ne pas envoyer",
     "noThanks": "Pas maintenant",
     "enable": "Activer l’enregistrement",
@@ -16,7 +22,10 @@
     "sending": "Envoi à la tâche…",
     "failed": "Impossible de terminer. Réessayez.",
     "retry": "Réessayer",
-    "message": "Journaux de diagnostic du téléphone"
+    "messageRecent": "Journaux de diagnostic du téléphone (30 dernières minutes)",
+    "messageAll": "Journaux de diagnostic du téléphone (tous les journaux)",
+    "messageSinceEnabled": "Journaux de diagnostic du téléphone (depuis le début de l’enregistrement)",
+    "fileName": "Journaux de diagnostic du téléphone {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "Installer",

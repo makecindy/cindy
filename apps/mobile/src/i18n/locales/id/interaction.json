@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "Mencatat data koneksi, perangkat audio, dan kinerja yang telah disamarkan, bukan isi percakapan. Memakai hingga {{mb}} MB selama {{days}} hari dan dapat sedikit menambah penggunaan baterai.",
-    "autoClose": "Hentikan pencatatan otomatis setelah 24 jam",
-    "reproduce": "Ulangi masalah, lalu ketuk Unggah.",
-    "uploadInfo": "Unggah log yang disamarkan untuk {{range}} (sekitar {{size}} KB) ke {{computer}}.",
-    "sinceEnabled": "waktu sejak pencatatan diaktifkan",
+    "source": "Agent di “{{computer}}” ingin membaca log diagnostik ponsel",
+    "recordingPrivacy": "Hanya mencatat informasi operasi seperti koneksi, perangkat audio, dan kinerja yang disamarkan, bukan isi percakapan",
+    "recordingRetention": "Memakai hingga {{mb}} MB, disimpan selama {{days}} hari",
+    "recordingBattery": "Pencatatan sedikit meningkatkan penggunaan baterai",
+    "recordingStarted": "Pencatatan dimulai",
+    "reproduceStep": "1. Ulangi masalah sekarang. Anda dapat meninggalkan halaman ini",
+    "returnStep": "2. Kembali ke tugas ini dan ketuk “Sudah diulangi, unggah”",
+    "uploadSinceInfo": "Unggah log sejak pencatatan dimulai (sekitar {{size}} KB saat ini) ke “{{computer}}”",
+    "uploadInfo": "Sekitar {{size}} KB, disamarkan, untuk diunggah ke “{{computer}}”",
     "recent": "30 menit terakhir",
-    "all": "Semua catatan (hingga {{days}} hari)",
+    "all": "Semua ({{days}} hari)",
+    "reproducedUpload": "Sudah diulangi, unggah",
+    "autoClose": "Hentikan pencatatan otomatis setelah 24 jam",
     "noUpload": "Jangan unggah",
     "noThanks": "Nanti saja",
     "enable": "Aktifkan pencatatan",
@@ -16,7 +22,10 @@
     "sending": "Mengirim ke tugas…",
     "failed": "Tidak dapat menyelesaikan. Coba lagi.",
     "retry": "Coba lagi",
-    "message": "Log diagnostik ponsel"
+    "messageRecent": "Log diagnostik ponsel (30 menit terakhir)",
+    "messageAll": "Log diagnostik ponsel (semua catatan)",
+    "messageSinceEnabled": "Log diagnostik ponsel (sejak pencatatan dimulai)",
+    "fileName": "Log diagnostik ponsel {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "Pasang",

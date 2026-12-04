@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "记连接、语音设备、性能等已脱敏之运行信息，不记对话。至多占 {{mb}} MB，留 {{days}} 日，稍增耗电。",
-    "autoClose": "24 小时后自动止录",
-    "reproduce": "请先复现其事，乃点上传。",
-    "uploadInfo": "将{{range}}之脱敏日志（约 {{size}} KB）上传至{{computer}}。",
-    "sinceEnabled": "自开录以来",
+    "source": "「{{computer}}」之 Agent 欲读手机诊断日志",
+    "recordingPrivacy": "唯记连接、语音设备、性能等已脱敏之运行信息，不记对话",
+    "recordingRetention": "至多占 {{mb}} MB，留 {{days}} 日",
+    "recordingBattery": "记录时稍增耗电",
+    "recordingStarted": "已开录",
+    "reproduceStep": "1. 今可离此页，复现其事",
+    "returnStep": "2. 返此任务，点「已复现，上传」",
+    "uploadSinceInfo": "将上传开录以来之日志（今约 {{size}} KB）至「{{computer}}」",
+    "uploadInfo": "约 {{size}} KB，已脱敏，上传至「{{computer}}」",
     "recent": "近 30 分钟",
-    "all": "全录（至多 {{days}} 日）",
+    "all": "全录（{{days}} 日内）",
+    "reproducedUpload": "已复现，上传",
+    "autoClose": "24 小时后自动止录",
     "noUpload": "不上传",
     "noThanks": "毋须",
     "enable": "开录",
@@ -16,7 +22,10 @@
     "sending": "方送任务…",
     "failed": "未成，请重试。",
     "retry": "重试",
-    "message": "手机诊断日志"
+    "messageRecent": "手机诊断日志（近 30 分钟）",
+    "messageAll": "手机诊断日志（全录）",
+    "messageSinceEnabled": "手机诊断日志（自开录以来）",
+    "fileName": "手机诊断日志 {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "纳",

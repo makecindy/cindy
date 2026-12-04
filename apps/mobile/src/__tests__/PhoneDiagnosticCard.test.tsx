@@ -34,6 +34,9 @@ vi.mock('react-native', async () => {
 });
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 vi.mock('@/components/MobilePrimitives', () => ({
+  MainWindowOptionButton: ({ label, selected, disabled, onPress }: { label: string; selected: boolean; disabled: boolean; onPress: () => void }) =>
+    <button role="tab" aria-selected={selected} disabled={disabled} onClick={onPress}>{label}</button>,
+  StatusDot: () => null,
   MainWindowActionButton: ({ action }: { action: { label: string; disabled?: boolean; onPress: () => void } }) =>
     <button disabled={action.disabled} onClick={action.onPress}>{action.label}</button>,
 }));
@@ -47,7 +50,16 @@ vi.mock('@/theme', () => ({
   fontWeight: { regular: '400', medium: '500' },
   lineHeight: { body: 22, caption: 18, subtitle: 26 },
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async () => {
+  const { default: locale } = await import('@/i18n/locales/zh-CN/interaction.json');
+  return { useTranslation: () => ({ t: (key: string, values?: { time?: string }) => {
+    const name = key.split('.').pop() as keyof typeof locale.phoneDiagnostics;
+    if (name.startsWith('message') || name === 'fileName') {
+      return locale.phoneDiagnostics[name].replace('{{time}}', values?.time ?? '');
+    }
+    return key;
+  } }) };
+});
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ getAccessToken: async () => 'test-token' }) }));
 vi.mock('@/auth/authOwnerGeneration', () => ({
   getMobileAuthOwner: () => ({ accountKey: 'owner' }),
@@ -136,7 +148,7 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.upload).not.toHaveBeenCalled();
     await click('enable');
     expect(fixture.setEnabled).toHaveBeenCalledWith(true, { autoClose: true, requestId });
-    expect(button('upload')).toBeDefined();
+    expect(button('reproducedUpload')).toBeDefined();
     expect(fixture.upload).not.toHaveBeenCalled();
     expect(fixture.resolve).not.toHaveBeenCalled();
   });
@@ -162,11 +174,45 @@ describe('phone diagnostic consent card', () => {
     expect(fixture.writeBytes).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]));
     expect(fixture.closeFile).toHaveBeenCalledOnce();
     await act(async () => finishUpload(attachment));
-    expect(fixture.prepare).toHaveBeenCalledWith(expect.objectContaining({ id: 'task' }), expect.any(String),
+    expect(fixture.prepare).toHaveBeenCalledWith(expect.objectContaining({ id: 'task' }), '手机诊断日志（最近 30 分钟）',
       expect.any(Date), 'phone-diagnostics:' + requestId, { attachments: [attachment] });
     expect(fixture.enqueue).toHaveBeenCalledWith('task', expect.objectContaining({ files: [attachment], durableDelivery: true }), expect.any(Object));
     expect(fixture.resolve).toHaveBeenCalledWith(requestId, { kind: 'phone_diagnostics', action: 'uploaded' });
     expect(fixture.file.delete).toHaveBeenCalledOnce();
+  });
+
+  // Unit: the redesigned card's real choices must control both the uploaded
+  // range and the visible message/filename. Existing tests only checked that
+  // an attachment arrived, not that its label reflected the user's consent.
+  it.each([
+    { range: 'recent', elapsed: 30 * 60_000, message: '手机诊断日志（最近 30 分钟）' },
+    { range: 'all', elapsed: 7 * 86400_000, message: '手机诊断日志（全部记录）' },
+    { range: 'opened', elapsed: 1234, message: '手机诊断日志（开启记录以来）' },
+  ])('uses the selected $range range and a readable local-time attachment name', async ({ range, elapsed, message }) => {
+    const timestamp = new Date(2026, 11, 4, 15, 30).getTime();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(timestamp);
+    fixture.enabled = true;
+    fixture.openedAt = range === 'opened' ? timestamp - elapsed : undefined;
+    // Immediately after enabling, estimation may still be pending. The upload
+    // action must not require users to wait for an estimate or reproduce timer.
+    if (range === 'opened') fixture.read.mockImplementationOnce(() => new Promise(() => {}));
+    try {
+      await mount();
+      if (range === 'all') {
+        expect(button('recent').getAttribute('aria-selected')).toBe('true');
+        await click('all');
+        expect(button('all').getAttribute('aria-selected')).toBe('true');
+      }
+      const action = range === 'opened' ? 'reproducedUpload' : 'upload';
+      expect(button(action).disabled).toBe(false);
+      await click(action);
+      expect(fixture.read).toHaveBeenLastCalledWith(timestamp - elapsed, timestamp,
+        expect.objectContaining({ onChunk: expect.any(Function) }));
+      expect(fixture.upload).toHaveBeenCalledWith(
+        { name: '手机诊断日志 12-04 15.30.ndjson.gz', size: 3, mimeType: 'application/gzip' },
+        fixture.file.uri, expect.any(Object));
+      expect(fixture.enqueue).toHaveBeenCalledWith('task', expect.objectContaining({ text: message, files: [attachment] }), expect.any(Object));
+    } finally { clock.mockRestore(); }
   });
   it('refreshes the estimate at most once per 30 seconds on foreground transitions', async () => {
     fixture.enabled = true;

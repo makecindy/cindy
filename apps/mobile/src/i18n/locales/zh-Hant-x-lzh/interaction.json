@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "記連線、語音裝置、效能等已去識別之運作資訊，不記對話。至多占 {{mb}} MB，留 {{days}} 日，稍增耗電。",
-    "autoClose": "24 小時後自動止錄",
-    "reproduce": "請先重現其事，乃點上傳。",
-    "uploadInfo": "將{{range}}之去識別日誌（約 {{size}} KB）上傳至{{computer}}。",
-    "sinceEnabled": "自開錄以來",
+    "source": "「{{computer}}」之 Agent 欲讀手機診斷日誌",
+    "recordingPrivacy": "唯記連線、語音裝置、效能等已去識別之運作資訊，不記對話",
+    "recordingRetention": "至多占 {{mb}} MB，留 {{days}} 日",
+    "recordingBattery": "記錄時稍增耗電",
+    "recordingStarted": "已開錄",
+    "reproduceStep": "1. 今可離此頁，重現其事",
+    "returnStep": "2. 返此任務，點「已重現，上傳」",
+    "uploadSinceInfo": "將上傳開錄以來之日誌（今約 {{size}} KB）至「{{computer}}」",
+    "uploadInfo": "約 {{size}} KB，已去識別，上傳至「{{computer}}」",
     "recent": "近 30 分鐘",
-    "all": "全錄（至多 {{days}} 日）",
+    "all": "全錄（{{days}} 日內）",
+    "reproducedUpload": "已重現，上傳",
+    "autoClose": "24 小時後自動止錄",
     "noUpload": "不上傳",
     "noThanks": "毋須",
     "enable": "開錄",
@@ -16,7 +22,10 @@
     "sending": "方送任務…",
     "failed": "未成，請重試。",
     "retry": "重試",
-    "message": "手機診斷日誌"
+    "messageRecent": "手機診斷日誌（近 30 分鐘）",
+    "messageAll": "手機診斷日誌（全錄）",
+    "messageSinceEnabled": "手機診斷日誌（自開錄以來）",
+    "fileName": "手機診斷日誌 {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "納",

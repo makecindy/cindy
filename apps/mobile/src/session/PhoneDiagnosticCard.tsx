@@ -10,10 +10,10 @@ import { buildQueuedTextMessage } from '@/session/inputProjection';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { PendingInteraction } from '@/session/types';
 import { Text } from '@/components/AppText';
-import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { MainWindowActionButton, MainWindowOptionButton, StatusDot } from '@/components/MobilePrimitives';
 import { NativeSwitch } from '@/platform/chrome';
 import { useTheme, useThemedStyles, fontWeight, lineHeight, type ThemeColors } from '@/theme';
-import { spacing, typeScale } from '@/theme/tokens';
+import { radius, spacing, typeScale } from '@/theme/tokens';
 import { DEBUG_FILE_BYTES, DEBUG_FILE_COUNT, DEBUG_RETENTION_MS, createDiagnosticUploadFile, compressMobileDebugRange } from '@/debug/mobileDebugFiles';
 import {
   diagnosticCardOpenedAt, diagnosticsEnabled, flushDiagnostics, hydrateDiagnostics,
@@ -21,6 +21,7 @@ import {
 } from '@/debug/localDiagnostics';
 
 const MAX_BYTES = DEBUG_FILE_BYTES * DEBUG_FILE_COUNT;
+const RETENTION_DAYS = DEBUG_RETENTION_MS / 86400_000;
 const THIRTY_MINUTES = 30 * 60_000;
 const ESTIMATE_REFRESH_INTERVAL_MS = 30_000;
 
@@ -62,8 +63,7 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
   const estimatedKb = estimateForRange?.kb ?? null;
   const estimateFailed = estimateForRange !== null && estimatedKb === null;
   const since = (now: number) => Math.max(now - DEBUG_RETENTION_MS, openedAt ?? now - (all ? DEBUG_RETENTION_MS : THIRTY_MINUTES));
-  const range = openedAt !== undefined ? t('interaction.phoneDiagnostics.sinceEnabled')
-    : t(all ? 'interaction.phoneDiagnostics.all' : 'interaction.phoneDiagnostics.recent', { days: DEBUG_RETENTION_MS / 86400_000 });
+  const canUpload = sent || openedAt !== undefined || estimatedKb !== null;
   useEffect(() => {
     if (!ready || !enabled || !requestId || sent) return;
     let current = true;
@@ -97,7 +97,7 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
   }, [ready, enabled, requestId, all, openedAt, rangeKey, estimateRetry, sent]);
 
   const run = async (action: 'enable' | 'upload' | 'declined') => {
-    if (!requestId || !ready || busyRef.current || (action === 'upload' && !sent && estimatedKb === null)) return;
+    if (!requestId || !ready || busyRef.current || (action === 'upload' && !canUpload)) return;
     busyRef.current = true;
     estimateAbort.current?.abort();
     setBusy(true);
@@ -143,12 +143,17 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
         const token = await auth.getAccessToken();
         assertCurrent();
         setPhase('uploading');
+        const date = new Date(now);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const time = `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}.${pad(date.getMinutes())}`;
         const attachment = await uploadMobileAttachmentFromFile(
-          { name: file.name, size: bytes, mimeType: 'application/gzip' }, file.uri,
+          { name: t('interaction.phoneDiagnostics.fileName', { time }), size: bytes, mimeType: 'application/gzip' }, file.uri,
           { token, deviceId, signal: controller.signal },
         );
         assertCurrent();
-        const queued = buildQueuedTextMessage(session, t('interaction.phoneDiagnostics.message'), new Date(),
+        const queued = buildQueuedTextMessage(session, t(actualOpenedAt !== undefined
+          ? 'interaction.phoneDiagnostics.messageSinceEnabled'
+          : all ? 'interaction.phoneDiagnostics.messageAll' : 'interaction.phoneDiagnostics.messageRecent'), new Date(),
           `phone-diagnostics:${requestId}`, { attachments: [attachment] });
         // Wait for the same durable queue receipt as ordinary mobile delivery;
         // retrying this card keeps the request-scoped clientId.
@@ -178,40 +183,66 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
   const button = (title: string, action: 'enable' | 'upload' | 'declined', primary = false) => (
     <MainWindowActionButton grow numberOfLines={0} action={{
       label: title, tone: primary ? 'primary' : 'secondary',
-      disabled: busy || !ready || (action === 'upload' && !sent && estimatedKb === null), onPress: () => void run(action),
+      disabled: busy || !ready || (action === 'upload' && !canUpload), onPress: () => void run(action),
     }} />
   );
+  const primaryLabel = failedAction && failedAction !== 'declined' ? 'retry'
+    : enabled || sent ? openedAt !== undefined && !sent ? 'reproducedUpload' : 'upload' : 'enable';
   if (!requestId || !purpose || !computer) return null;
   return <View style={styles.root}>
+    <Text style={styles.description}>{t('interaction.phoneDiagnostics.source', { computer })}</Text>
     <Text style={styles.purpose}>{purpose}</Text>
     {!ready ? <ActivityIndicator color={colors.textSecondary} /> : !enabled && !sent ? <>
-      <Text style={styles.description}>{t('interaction.phoneDiagnostics.recordingInfo', { mb: MAX_BYTES / (1024 * 1024), days: DEBUG_RETENTION_MS / 86400_000 })}</Text>
+      <View style={styles.list}>
+        {[
+          t('interaction.phoneDiagnostics.recordingPrivacy'),
+          t('interaction.phoneDiagnostics.recordingRetention', { mb: MAX_BYTES / (1024 * 1024), days: RETENTION_DAYS }),
+          t('interaction.phoneDiagnostics.recordingBattery'),
+        ].map((detail, index) => <View key={index} style={styles.listRow}>
+          <Text style={styles.description}>•</Text>
+          <Text style={[styles.description, styles.flex]}>{detail}</Text>
+        </View>)}
+      </View>
       <View style={styles.option}>
         <Text style={styles.optionLabel}>{t('interaction.phoneDiagnostics.autoClose')}</Text>
         <NativeSwitch disabled={busy} value={autoClose} onValueChange={setAutoClose}
           seedColor={colors.inputCaret} accessibilityLabel={t('interaction.phoneDiagnostics.autoClose')} />
       </View>
     </> : <>
-      {openedAt !== undefined && <Text style={styles.description}>{t('interaction.phoneDiagnostics.reproduce')}</Text>}
-      <Text style={styles.description}>{t('interaction.phoneDiagnostics.uploadInfo', { range, computer, size: estimatedKb ?? '…' })}</Text>
-      {openedAt === undefined && !sent && <View style={styles.option}>
-        <Text style={styles.optionLabel}>{t('interaction.phoneDiagnostics.all', { days: DEBUG_RETENTION_MS / 86400_000 })}</Text>
-        <NativeSwitch disabled={busy} value={all} onValueChange={setAll}
-          seedColor={colors.inputCaret} accessibilityLabel={t('interaction.phoneDiagnostics.all', { days: DEBUG_RETENTION_MS / 86400_000 })} />
-      </View>}
+      {openedAt !== undefined ? <>
+        <View style={styles.progress}>
+          <StatusDot tone="ready" />
+          <Text style={styles.description}>{t('interaction.phoneDiagnostics.recordingStarted')}</Text>
+        </View>
+        <View style={styles.list}>
+          <Text style={styles.description}>{t('interaction.phoneDiagnostics.reproduceStep')}</Text>
+          <Text style={styles.description}>{t('interaction.phoneDiagnostics.returnStep')}</Text>
+        </View>
+        <Text style={styles.description}>{t('interaction.phoneDiagnostics.uploadSinceInfo', { computer, size: estimatedKb ?? '…' })}</Text>
+      </> : <>
+        {!sent && <View style={styles.segments} accessibilityRole="tablist">
+          <MainWindowOptionButton accessibilityRole="tab" variant="segmented" density="compact"
+            label={t('interaction.phoneDiagnostics.recent')} selected={!all} disabled={busy}
+            style={styles.segment} onPress={() => setAll(false)} />
+          <MainWindowOptionButton accessibilityRole="tab" variant="segmented" density="compact"
+            label={t('interaction.phoneDiagnostics.all', { days: RETENTION_DAYS })} selected={all} disabled={busy}
+            style={styles.segment} onPress={() => setAll(true)} />
+        </View>}
+        <Text style={styles.description}>{t('interaction.phoneDiagnostics.uploadInfo', { computer, size: estimatedKb ?? '…' })}</Text>
+      </>}
     </>}
     {busy && <View style={styles.progress}>
       <ActivityIndicator color={colors.textSecondary} /><Text style={styles.description}>{t('interaction.phoneDiagnostics.' + phase)}</Text>
     </View>}
-    {(failedAction || estimateFailed) && <Text style={styles.description}>{t('interaction.phoneDiagnostics.failed')}</Text>}
+    {(failedAction || (estimateFailed && openedAt === undefined)) && <Text style={styles.description}>{t('interaction.phoneDiagnostics.failed')}</Text>}
     <View style={styles.actions}>
       {!sent && button(t(failedAction === 'declined' ? 'interaction.phoneDiagnostics.retry' : enabled ? 'interaction.phoneDiagnostics.noUpload' : 'interaction.phoneDiagnostics.noThanks'), 'declined')}
-      {enabled && !sent && estimateFailed
+      {enabled && !sent && openedAt === undefined && estimateFailed
         ? <MainWindowActionButton grow action={{
             label: t('interaction.phoneDiagnostics.retry'), tone: 'primary', disabled: busy,
             onPress: () => { setEstimate(null); retryEstimate(value => value + 1); },
           }} />
-        : button(t(failedAction && failedAction !== 'declined' ? 'interaction.phoneDiagnostics.retry' : enabled || sent ? 'interaction.phoneDiagnostics.upload' : 'interaction.phoneDiagnostics.enable'),
+        : button(t('interaction.phoneDiagnostics.' + primaryLabel),
           enabled || sent ? 'upload' : 'enable', true)}
     </View>
   </View>;
@@ -227,6 +258,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular,
     color: colors.textSecondary,
   },
+  flex: { flex: 1 },
+  list: { gap: spacing.xs },
+  listRow: { flexDirection: 'row', gap: spacing.xs },
+  segments: { flexDirection: 'row', backgroundColor: colors.surfaceChip, borderRadius: radius.pill, padding: spacing.xs },
+  segment: { flex: 1, minHeight: 44 },
   option: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   optionLabel: {
     flex: 1, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium,

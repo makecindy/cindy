@@ -1,12 +1,18 @@
 {
   "phoneDiagnostics": {
-    "recordingInfo": "Records redacted connection, audio device and performance diagnostics, not chat content. Uses up to {{mb}} MB for {{days}} days and may slightly increase battery use.",
+    "source": "The Agent on “{{computer}}” wants to read your phone’s diagnostic logs",
+    "recordingPrivacy": "Only records redacted runtime information such as connections, audio devices and performance, not chat content",
+    "recordingRetention": "Uses up to {{mb}} MB and keeps records for {{days}} days",
+    "recordingBattery": "Recording slightly increases battery use",
+    "recordingStarted": "Recording started",
+    "reproduceStep": "1. Reproduce the issue now. You can leave this page",
+    "returnStep": "2. Return to this task and tap “Reproduced, upload”",
+    "uploadSinceInfo": "Upload logs since recording started (about {{size}} KB so far) to “{{computer}}”",
+    "uploadInfo": "About {{size}} KB, redacted, to be uploaded to “{{computer}}”",
+    "recent": "Last 30 min",
+    "all": "All ({{days}} days)",
+    "reproducedUpload": "Reproduced, upload",
     "autoClose": "Automatically stop recording after 24 hours",
-    "reproduce": "Reproduce the issue, then tap Upload.",
-    "uploadInfo": "Upload redacted logs for {{range}} (about {{size}} KB) to {{computer}}.",
-    "sinceEnabled": "the time since recording was enabled",
-    "recent": "the last 30 minutes",
-    "all": "All records (up to {{days}} days)",
     "noUpload": "Don’t upload",
     "noThanks": "Not now",
     "enable": "Enable recording",
@@ -16,7 +22,10 @@
     "sending": "Sending to task…",
     "failed": "Could not finish. Please try again.",
     "retry": "Retry",
-    "message": "Mobile diagnostic logs"
+    "messageRecent": "Mobile diagnostic logs (last 30 minutes)",
+    "messageAll": "Mobile diagnostic logs (all records)",
+    "messageSinceEnabled": "Mobile diagnostic logs (since recording started)",
+    "fileName": "Mobile diagnostic logs {{time}}.ndjson.gz"
   },
   "permission": {
     "install": "Install",
