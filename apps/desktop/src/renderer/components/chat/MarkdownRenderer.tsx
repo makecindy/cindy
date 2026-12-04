@@ -31,6 +31,7 @@ import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, us
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
+import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import { rehypeHighlightShared } from './rehypeHighlightShared';
@@ -255,6 +256,7 @@ function isCarouselCodeChild(child: ReactNode): boolean {
 // remarkLocalPathLinks(正文裸路径 → link)。remarkSessionLinks 产出的 cindy:// 深链带 scheme,被它的判据跳过,
 // 顺序无关。
 export const REMARK_PLUGINS: PluggableList = [
+  remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
   remarkMath,
@@ -266,6 +268,7 @@ export const REMARK_PLUGINS: PluggableList = [
   remarkPreserveRawLocalDestinations,
 ];
 export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
+  remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
   remarkMath,
