@@ -420,6 +420,7 @@ export interface MakerScheduleRunnerDeps {
     signal?: AbortSignal,
     selection?: ScheduledModelSelection,
     scheduledModelOverride?: boolean,
+    assertModelCurrent?: () => void,
   ) => Promise<(() => void) | ScheduledModelSelectionLease>;
   prepareModelPreferences?: (sessionId: string, override: boolean) => Promise<void>;
   onModelDispatched?: (sessionId: string, clientId: string) => void;
@@ -722,6 +723,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return this.deps.bootstrapSession
       ? this.deps.bootstrapSession(options, signal, assertOwner)
       : this.deps.maker.createSession(options);
+  }
+
+  private setScheduledModel(live: NonNullable<ReturnType<Maker['getSession']>>, model: string, ctx: FireContext) {
+    if (!live.agentDeviceId) return live.setModel(model);
+    return live.setModel(model, { assertScheduledModelCurrent: () => {
+      assertModelFireCurrent(ctx);
+      if (this.deps.maker.getSession(live.id) !== live) {
+        throw new Error('Scheduled model selection is no longer current');
+      }
+    } });
   }
 
   /** Keep the normal completion/cancellation path while enqueueing the user's
@@ -1657,7 +1668,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       try {
         const lease = await (selection
-          ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection)
+          ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection, undefined, () => assertModelFireCurrent(ctx))
           : schedule.model?.trim()
           ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, undefined, true)
           : this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal));
@@ -1907,7 +1918,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (selection && !resolvedSelection) {
           let reacquired: ScheduledModelSelection | undefined;
           try {
-            const lease = await this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection);
+            const lease = await this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, selection, undefined, () => assertModelFireCurrent(ctx));
             holder.releaseAgentSwitchLock = typeof lease === 'function' ? lease : lease?.release;
             if (!lease || typeof lease === 'function') {
               throw new Error('Scheduled model selection was not resolved');
@@ -2584,7 +2595,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }, ctx.signal, holder.assertOwner);
           }
         } else {
-          await session.setModel(model);
+          await this.setScheduledModel(session, model, ctx);
         }
       } catch (err) {
         if (err instanceof ScheduledFireDeferredError) throw err;
@@ -3865,7 +3876,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
           assertQueuedRoute(live, routingBaseline,
             routingBaseline.resolvedSelection ? getSessionProvider(sessionId) : null, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
-          await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
+          await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, ctx, preparedPiRoute);
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
           const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
@@ -4420,6 +4431,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
+    ctx: FireContext,
     preparedPiRoute: { model: string; providerId: string | null } | null = null,
   ): Promise<void> {
     if (schedule.targetSessionId && (baseline.agentKind === 'acp' || live.agentKind === 'acp')) {
@@ -4621,7 +4633,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (mustSyncPiNativeRoute) {
           await live.setModel(targetModel, { providerId: nextProviderId });
         } else {
-          await live.setModel(targetModel);
+          await this.setScheduledModel(live, targetModel, ctx);
         }
       } catch (err) {
         modelApplied = false;
@@ -5515,6 +5527,12 @@ type FireAbortStage =
 
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+}
+
+function assertModelFireCurrent(ctx: FireContext): void {
+  ctx.signal.throwIfAborted();
+  ctx.assertFireContext?.();
+  if (ctx.canDispatch?.() === false) throw new Error('Scheduled model selection is no longer current');
 }
 
 function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {

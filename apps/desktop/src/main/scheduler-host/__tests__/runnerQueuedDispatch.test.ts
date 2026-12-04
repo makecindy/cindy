@@ -1658,6 +1658,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       SESSION_ID,
       expect.any(AbortSignal),
       expect.objectContaining({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }),
+      undefined,
+      expect.any(Function),
     );
     await overrideQueue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
