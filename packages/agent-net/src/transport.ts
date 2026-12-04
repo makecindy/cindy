@@ -268,6 +268,7 @@ export class CoreChannel implements PeerChannel {
     });
     connection.on('drain', () => {
       this.scrubPendingGuarded();
+      this.tryFinishGracefulClose();
     });
     connection.on('close', () => {
       clearTimeout(this.closeTimer); this.closeTimer = undefined;
@@ -348,8 +349,26 @@ export class CoreChannel implements PeerChannel {
       }
       i += 1;
     }
-    if (moved && this.drainingClose && this.pendingGuarded.length === 0) {
-      this.finishGracefulClose();
+    if (moved) this.tryFinishGracefulClose();
+  }
+
+  private handoffUnstartedPendingGuarded(): void {
+    if (this.pendingGuarded.length === 0) return;
+    const queued = this.pendingGuarded.splice(0);
+    this.pendingGuardedBytes = 0;
+    const handoff: import('./types.js').PeerChannelResetItem[] = [];
+    for (const entry of queued) {
+      if (!entry.guard.isAuthorized()) {
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0 && !this.gracefulFinished && !this.connection.closed) {
+          this.outbound.write(replacement, undefined, entry.resend);
+        }
+        continue;
+      }
+      handoff.push({ bytes: entry.bytes, guard: entry.guard, ...(entry.resend ? { resend: true } : {}) });
+    }
+    if (handoff.length > 0) {
+      for (const handler of this.streamResetHandlers) handler(handoff);
     }
   }
 
@@ -357,6 +376,13 @@ export class CoreChannel implements PeerChannel {
     if (this.peerDataResetState === 'unknown') this.peerDataResetState = state;
     if (this.connection.closed || this.pendingGuarded.length === 0) return;
     if (this.events.closed && !this.drainingClose) return;
+    if (this.drainingClose && !this.peerDataReset) {
+      // Legacy CONTROL arrived while draining: never mix guarded frames into draining primary DATA;
+      // hand still-authorized unstarted frames over to the replacement/recovery route with original guard.
+      this.handoffUnstartedPendingGuarded();
+      this.tryFinishGracefulClose();
+      return;
+    }
     const queued = this.pendingGuarded.splice(0);
     this.pendingGuardedBytes = 0;
     for (const entry of queued) {
@@ -370,13 +396,11 @@ export class CoreChannel implements PeerChannel {
       if (this.peerDataReset) {
         this.guardedOutbound ??= this.openDataStream(true);
         this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
-      } else if (!this.drainingClose) {
+      } else {
         this.outbound.write(entry.bytes, entry.guard, entry.resend);
       }
     }
-    if (this.drainingClose && this.pendingGuarded.length === 0) {
-      this.finishGracefulClose();
-    }
+    this.tryFinishGracefulClose();
   }
 
   private onControl(line: string): void {
@@ -495,9 +519,7 @@ export class CoreChannel implements PeerChannel {
               this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
             }
           }
-          if (this.drainingClose && this.gracefulFinished) {
-            this.guardedOutbound?.finish();
-          }
+          this.tryFinishGracefulClose();
           return;
         } catch {
           // Fall through to connection reset if the core cannot open another stream.
@@ -706,6 +728,16 @@ export class CoreChannel implements PeerChannel {
     this.pathHandlers.push(handler);
   }
 
+  private tryFinishGracefulClose(): void {
+    if (!this.drainingClose || this.gracefulFinished || this.connection.closed) return;
+    if (this.pendingGuarded.length > 0) return;
+    // Keep primary `this.outbound` and `this.control` open while `guardedOutbound` still has
+    // unhanded bytes that could trigger `onPartialRevoke` and need to write a replacement frame
+    // onto `this.outbound` or reopen `guardedOutbound` before announcing final `closeDataStreams`.
+    if (this.guardedOutbound && this.guardedOutbound.pendingBytes > 0) return;
+    this.finishGracefulClose();
+  }
+
   private finishGracefulClose(): void {
     if (this.gracefulFinished || this.connection.closed) return;
     this.gracefulFinished = true;
@@ -742,20 +774,15 @@ export class CoreChannel implements PeerChannel {
     // so Noise FIN/close frames can finish flushing over WebRTC.
     clearTimeout(this.peerDrainTimer);
     this.peerDrainTimer = undefined;
-    // Keep unnegotiated guarded frames isolated off primary `this.outbound` during graceful drain:
-    // only finish immediately when no unnegotiated guarded frames remain; otherwise wait within the
-    // bounded drain timer for peer CONTROL or revocation to settle them safely.
-    if (this.pendingGuarded.length === 0) {
-      this.finishGracefulClose();
-    }
+    // Keep unnegotiated guarded frames isolated off primary `this.outbound` during graceful drain,
+    // and keep `this.outbound` writable while `guardedOutbound` still has pendingBytes that may revoke.
+    this.tryFinishGracefulClose();
     // Local FIN/ACK completion does not prove the peer's already-written data
     // arrived. Retired channels keep their receiver for the same bounded grace
     // as the native transport; endpoint shutdown and explicit abort still stop
     // immediately, and a repeated graceful close never extends the deadline.
     this.closeTimer = setTimeout(() => {
-      this.scrubPendingGuarded();
-      this.pendingGuarded.length = 0;
-      this.pendingGuardedBytes = 0;
+      this.handoffUnstartedPendingGuarded();
       this.finishGracefulClose();
       this.connection.close();
     }, DRAIN_TIMEOUT_MS);

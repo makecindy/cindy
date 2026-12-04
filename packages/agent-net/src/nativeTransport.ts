@@ -1267,9 +1267,37 @@ class NativeChannel implements PeerChannel {
     }
     if (moved) this.owner.wake();
   }
+  private handoffUnstartedPendingGuarded(): void {
+    if (this.pendingGuarded.length === 0) return;
+    const queued = this.pendingGuarded.splice(0);
+    this.pendingGuardedBytes = 0;
+    const handoff: PeerChannelResetItem[] = [];
+    for (const entry of queued) {
+      this.owner.release(entry.bytes.length);
+      if (!entry.guard.isAuthorized()) {
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0 && !this.disposed) {
+          this.owner.reserveUnchecked(replacement.length);
+          this.enqueueData(replacement, undefined, entry.resend);
+        }
+        continue;
+      }
+      handoff.push({ bytes: entry.bytes, guard: entry.guard, ...(entry.resend ? { resend: true } : {}) });
+    }
+    if (handoff.length > 0) {
+      for (const handler of this.streamResetHandlers) handler(handoff);
+    }
+  }
   private flushPendingGuarded(state: 'supported' | 'legacy'): void {
     if (this.peerDataResetState === 'unknown') this.peerDataResetState = state;
     if (this.disposed || this.pendingGuarded.length === 0) return;
+    if (this.closeDeadline > 0 && !this.peerDataReset) {
+      // Never mix guarded frames into a draining primary DATA stream (which may already hold
+      // core-buffered normal RPCs): hand still-authorized unstarted frames over to the replacement/recovery route.
+      this.handoffUnstartedPendingGuarded();
+      this.owner.wake();
+      return;
+    }
     const queued = this.pendingGuarded.splice(0);
     this.pendingGuardedBytes = 0;
     for (const entry of queued) {
@@ -1284,10 +1312,6 @@ class NativeChannel implements PeerChannel {
       }
       if (this.peerDataReset) {
         this.enqueueGuardedData(entry.bytes, entry.guard, entry.resend);
-      } else if (this.closeDeadline > 0) {
-        // Never mix guarded frames into a draining primary DATA stream (which may already hold
-        // core-buffered normal RPCs): release unnegotiated guarded items safely on legacy drain.
-        this.owner.release(entry.bytes.length);
       } else {
         this.enqueueData(entry.bytes, entry.guard, entry.resend);
       }
@@ -1918,6 +1942,7 @@ class NativeChannel implements PeerChannel {
   }
   private dispose(): void {
     if (this.disposed) return;
+    const drainingHandoff = this.closeDeadline > 0 && this.pendingGuarded.length > 0;
     this.disposed = true;
     this.router?.stop();
     if (this.webrtcDeviceId && this.webrtcPort) {
@@ -1926,8 +1951,12 @@ class NativeChannel implements PeerChannel {
     }
     for (const item of this.data.items) this.owner.release(item.bytes.length - item.offset);
     for (const item of this.guardedData.items) this.owner.release(item.bytes.length - item.offset);
-    if (this.pendingGuardedBytes > 0) { this.owner.release(this.pendingGuardedBytes); this.pendingGuardedBytes = 0; }
-    this.pendingGuarded.length = 0;
+    if (drainingHandoff) {
+      this.handoffUnstartedPendingGuarded();
+    } else {
+      if (this.pendingGuardedBytes > 0) { this.owner.release(this.pendingGuardedBytes); this.pendingGuardedBytes = 0; }
+      this.pendingGuarded.length = 0;
+    }
     for (const outgoing of [this.data, this.guardedData, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) { outgoing.items = []; outgoing.queued = 0; }
     this.bodies = [];
     this.streams.clear(); this.earlySession = []; this.earlyBodies = []; this.events.close(); this.owner.detach(this.id);

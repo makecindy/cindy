@@ -1197,6 +1197,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       ...(frame.sharedTask ? { sharedTask: frame.sharedTask } : {}), ...(frame.providerShare ? { providerShare: frame.providerShare } : {}),
       payload: { code, message: code, ...(frame.dst ? { dst: frame.dst } : {}) } } as Envelope);
   }
+  private trackDrainingChannel(channel: PeerChannel): void {
+    if (this.closed || (channel.bufferedAmount ?? 0) === 0 || this.drainingChannels.has(channel)) return;
+    this.drainingChannels.add(channel);
+    const dropDraining = setTimeout(() => { this.drainingChannels.delete(channel); }, 2_500);
+    unrefTimer(dropDraining);
+  }
   private adopt(channel: PeerChannel, outbound: boolean): void {
     const deviceId = this.deviceForKey(channel.remoteId);
     if (this.closed || !deviceId) { channel.close(); return; }
@@ -1252,11 +1258,35 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           for (const entry of recovered) {
             this.write(live, entry.frame, entry.resend, entry.wireGuard);
           }
+        } else if (recovered.length > 0) {
+          if (this.authorized(deviceId) && (this.roster.get(deviceId)?.online || this.dialing.has(deviceId))) {
+            const existing = this.pending.get(deviceId) ?? [];
+            let added = 0;
+            for (const entry of recovered) added += entry.bytes;
+            this.pending.set(deviceId, [...recovered, ...existing]);
+            this.pendingBytes += added;
+            this.pendingRecoveryPeers.add(deviceId);
+            if (!this.dialing.has(deviceId)) {
+              void this.dial(deviceId).catch(() => {
+                if (!this.pending.has(deviceId)) {
+                  this.pendingRecoveryPeers.delete(deviceId);
+                  if (!this.redials.has(deviceId)) this.scheduleRedial(deviceId);
+                }
+              });
+            }
+          } else {
+            for (const entry of recovered) {
+              if (!entry.resend) this.reject(entry.frame, 'DEVICE_OFFLINE');
+            }
+          }
         }
       }
     });
     channel.onClose(() => {
       closed = true;
+      // Track ANY closing channel (both replacement-closed and self-closed on peer DATA FIN) that
+      // still buffers unnegotiated guarded frames so proactive `scrubUnauthorizedPending()` reaches it.
+      this.trackDrainingChannel(channel);
       const key = this.sessionKeys.get(deviceId), attached = key === undefined ? undefined : this.sessions.get(key);
       const replaced = this.peers.get(deviceId) !== undefined && this.peers.get(deviceId) !== peer;
       if (attached?.peer === peer) attached.session.dispose(replaced ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE');
@@ -1272,14 +1302,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!retired && !closed) {
       this.peers.set(deviceId, peer);
       if (previous) {
-        this.drainingChannels.add(previous.channel);
-        const dropDraining = setTimeout(() => { this.drainingChannels.delete(previous.channel); }, 2_500);
-        unrefTimer(dropDraining);
         previous.channel.close();
-        if ((previous.channel.bufferedAmount ?? 0) === 0) {
-          clearTimeout(dropDraining);
-          this.drainingChannels.delete(previous.channel);
-        }
+        this.trackDrainingChannel(previous.channel);
       }
       const savedPreference = this.peerPathPreferences.get(deviceId);
       if (savedPreference) channel.setPathPreference?.(savedPreference);

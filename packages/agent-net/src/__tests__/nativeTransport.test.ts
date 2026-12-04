@@ -3912,3 +3912,379 @@ it('preserves primary DATA normal RPCs during connection-replacement close befor
     }
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：覆盖评审第 16 轮三处关闭排空交付回归：
+ *   1) WASM `CoreChannel` 排空期收到迟到 `CONTROL { dataReset: true }`，隔离流实际短写（`pendingBytes > 0`）并随后撤权：
+ *      主 `DATA` 流在隔离流尚未交接完期间保持可写（模拟真实 `SendStream.write()` 对已 `finish()` 流抛 `stream finished`），
+ *      替代回包成功写入主流且不触发强制关链，普通 RPC 与替代回包均完整送达后再发出最终 `closeDataStreams` 与 `finish()`。
+ *   2) 替换连接触发排空后收到旧端首个 `CONTROL`（无 `dataReset`）：Native 与 WASM 双端均不静默丢弃仍获授权的待发回包，
+ *      而是连同原授权 `wireGuard` 移交给新连接发送，同时旧连接主 `DATA` 正常排空。
+ *   3) WASM 尚未收到反向 `CONTROL` 时先收到对端 `DATA FIN` 自行进入排空并移出活动 `peers` 表：
+ *      期间没有任何额外 `drain` 事件，调用 `DeviceLinkClient.scrubUnauthorizedPending()` 仍能经 `drainingChannels` 命中该通道，
+ *      在截止定时器前立即将撤权替代回包写入主 `DATA` 并清零额度完成关闭。
+ * - Bug 依据：PR #15381 评审（#6186915045 第 1、2、3 项）。
+ * - 现有覆盖缺口：此前 WASM mock 未模拟 `SendStream` `finish()` 后抛错与短写回调，未覆盖旧端 `CONTROL` 移交，也未覆盖 `DATA FIN` 自关闭通道的撤权清理。
+ * - 最小失败输入：三路分别注入迟到 `dataReset`+短写撤权、旧端 `CONTROL` 到达排空通道、以及 `DATA FIN` 自关闭后零 `drain` 撤权。
+ * - tier：unit，真实 `DeviceLinkClient` + `AgentNetSocket` + `CoreChannel` / `NativeChannel`。
+ */
+it('keeps WASM outbound writable until guardedOutbound drains, hands off legacy pendingGuarded on replacement, and scrubs self-closed draining channels on DATA FIN', async () => {
+  const host = generateIdentity('z-host-r16');
+  const phone = generateIdentity('a-phone-r16');
+  const phoneKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+
+  const makeStrictCorePair = (opts?: { shortWriteGuarded?: boolean }) => {
+    const streamWrites = new Map<number, Uint8Array[]>();
+    const finishedStreams = new Set<number>();
+    const abandonedStreams: number[] = [];
+    let forceClosed = false;
+    let seq = 0;
+    let guardedStreamRef: {
+      id: number;
+      pendingBytes: number;
+      triggerPartialRevoke: (surviving: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void;
+    } | null = null;
+
+    const conn = Object.assign(new EventEmitter(), {
+      closed: false,
+      remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+      openStream: () => {
+        const id = ++seq;
+        let partialRevokeCb: ((surviving: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) | null = null;
+        const stream = {
+          id,
+          pendingBytes: 0,
+          coreBufferedBytes: 0,
+          handedOver: true,
+          write(bytes: Uint8Array) {
+            if (finishedStreams.has(id)) throw new Error('stream finished');
+            const list = streamWrites.get(id) ?? [];
+            if (opts?.shortWriteGuarded && id >= 3 && bytes.length > 16) {
+              // Simulate real WASM SendStream short write: prefix handed to core, suffix remains pending.
+              list.push(Buffer.from(bytes.subarray(0, 16)));
+              streamWrites.set(id, list);
+              stream.pendingBytes = bytes.length - 16;
+              stream.handedOver = false;
+              return;
+            }
+            list.push(Buffer.from(bytes));
+            streamWrites.set(id, list);
+          },
+          finish() { finishedStreams.add(id); },
+          abandon() { abandonedStreams.push(id); stream.pendingBytes = 0; return 0; },
+          onPartialRevoke(fn: (surviving: Array<{ bytes: Uint8Array; guard?: unknown; resend?: boolean }>) => void) {
+            partialRevokeCb = fn;
+          },
+        };
+        if (id >= 3) {
+          guardedStreamRef = {
+            id,
+            get pendingBytes() { return stream.pendingBytes; },
+            triggerPartialRevoke(surviving) {
+              stream.pendingBytes = 0;
+              partialRevokeCb?.(surviving);
+            },
+          };
+        }
+        return stream;
+      },
+      peerAddress: () => ({ link: 1 }),
+      stats: () => null,
+      probe() {},
+      measure() {},
+      setPreferRelay() {},
+      close() { forceClosed = true; conn.closed = true; conn.emit('close'); },
+    });
+    const ch = new CoreChannel(
+      conn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+      [],
+      60_000,
+      () => false,
+    );
+    return {
+      conn,
+      ch,
+      streamWrites,
+      finishedStreams,
+      abandonedStreams,
+      isForceClosed: () => forceClosed,
+      getGuardedStream: () => guardedStreamRef,
+    };
+  };
+
+  // --- Scenario 1: WASM late dataReset during draining close + REAL short write on guardedOutbound + strict SendStream ---
+  {
+    const pair = makeStrictCorePair({ shortWriteGuarded: true });
+    pair.ch.send(Buffer.from('WASM_DRAIN_NORMAL_RPC', 'utf8'));
+    pair.ch.send(Buffer.from(`WASM_DRAIN_GUARDED_PREFIX_${'Z'.repeat(80)}_SUFFIX_NEVER`, 'utf8'), {
+      isAuthorized: () => true,
+      replacement: Buffer.from('WASM_DRAIN_REVOKED_REPLACEMENT', 'utf8'),
+    });
+
+    // Connection replacement enters graceful drain BEFORE reverse CONTROL arrives.
+    pair.ch.close({ drain: true });
+    expect(pair.finishedStreams.has(1)).toBe(false);
+    expect(pair.isForceClosed()).toBe(false);
+
+    // Late CONTROL { dataReset: true } arrives -> guarded frame short-writes onto stream 3 (pendingBytes > 0).
+    // Primary outbound (stream 1) MUST remain open/writable (not finished yet) while guardedOutbound has pendingBytes > 0!
+    const ctrlRecv = Object.assign(new EventEmitter(), { id: 70 });
+    pair.conn.emit('stream', ctrlRecv);
+    ctrlRecv.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8'));
+    expect(pair.getGuardedStream()).not.toBeNull();
+    expect(pair.getGuardedStream()!.pendingBytes).toBeGreaterThan(0);
+    expect(pair.finishedStreams.has(1)).toBe(false);
+    expect(pair.finishedStreams.has(2)).toBe(false);
+
+    // Now guardedOutbound short-write revokes -> writes replacement to still-open stream 1 (NO 'stream finished' error, NO force close!)
+    pair.getGuardedStream()!.triggerPartialRevoke([{ bytes: Buffer.from('WASM_DRAIN_REVOKED_REPLACEMENT', 'utf8') }]);
+    expect(pair.isForceClosed()).toBe(false);
+    expect(pair.finishedStreams.has(1)).toBe(true);
+    expect(pair.finishedStreams.has(2)).toBe(true);
+    const s1 = Buffer.concat(pair.streamWrites.get(1) ?? []).toString('utf8');
+    expect(s1).toContain('WASM_DRAIN_NORMAL_RPC');
+    expect(s1).toContain('WASM_DRAIN_REVOKED_REPLACEMENT');
+    expect(s1).not.toContain('SUFFIX_NEVER');
+    const ctrlSent = Buffer.concat(pair.streamWrites.get(2) ?? []).toString('utf8');
+    expect(ctrlSent).toContain('"closeDataStreams":[1]');
+    pair.ch.close({ drain: false });
+  }
+
+  // --- Scenario 2 & 3: Real DeviceLinkClient + AgentNetSocket + strict CoreChannel ---
+  {
+    const { root, bootstrap } = createPrivateNetwork('R16 legacy handoff and fin drain', host);
+    const phoneView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: phone,
+        role: 'member' as const,
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [] as string[],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [phoneView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    const first = makeStrictCorePair();
+    const second = makeStrictCorePair();
+    let incomingHandler: ((ch: PeerChannel) => void) | null = null;
+    let socket!: AgentNetSocket;
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://agent-net.local',
+      getToken: async () => 'agent-net-local-node',
+      getHello: () => ({
+        deviceId: host.deviceId,
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      createWebSocket: async () => {
+        socket = await AgentNetSocket.openWithBindings({
+          userId: bootstrap.ownerCertificate.subject,
+          client: {
+            base: 'https://relay.example.test',
+            rootPublicKey: bootstrap.rootPublicKey,
+            certificate: bootstrap.ownerCertificate,
+            identity: host,
+            connect: async () => uplink,
+          },
+          bindings: {
+            verifyCertificate,
+            createTransport: async (options) => {
+              incomingHandler = options.onIncoming;
+              return {
+                id: 'r16-wasm',
+                dial: {},
+                connect: async () => first.ch,
+                close: async () => undefined,
+              };
+            },
+          },
+        });
+        return socket;
+      },
+    });
+
+    try {
+      client.start();
+      await vi.waitFor(() => { expect(client.getStatus()).toBe('online'); });
+      await vi.waitFor(() => { expect(first.streamWrites.get(1)).toBeDefined(); });
+
+      const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+      const epoch1 = Atomics.load(wireEpoch, 0);
+      let enabled = true;
+      const disabledPayload = {
+        ok: false as const,
+        error: { code: 'IPC_ERROR' as const, message: '[REMOTE_TERMINAL_DISABLED] disabled' },
+      };
+
+      // Scenario 2A (WASM): queue normal RPC + still-authorized guarded reply on `first`, replace with `second`,
+      // then legacy CONTROL (no dataReset) arrives on `first` -> hands guarded reply (with original guard) to `second`!
+      client.sendInvokeResult(phone.deviceId, 'req-legacy-normal', { ok: true, result: 'LEGACY_DRAIN_NORMAL_OK' });
+      client.sendInvokeResult(
+        phone.deviceId,
+        'req-legacy-handoff',
+        { ok: true, result: { chunks: [{ seq: 1, data: 'LEGACY_HANDOFF_PAYLOAD' }], cursor: 1 } },
+        {
+          isAuthorized: () => enabled && Atomics.load(wireEpoch, 0) === epoch1,
+          revokedPayload: disabledPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: epoch1 }],
+        },
+      );
+
+      // Replace `first` with `second`; deliver legacy CONTROL to `second` first so it accepts handed-off guarded frame.
+      incomingHandler!(second.ch);
+      const secondCtrl = Object.assign(new EventEmitter(), { id: 80 });
+      second.conn.emit('stream', secondCtrl);
+      secondCtrl.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8'));
+
+      // Now legacy peer's first CONTROL (NO dataReset!) arrives on draining `first`:
+      const firstCtrl = Object.assign(new EventEmitter(), { id: 70 });
+      first.conn.emit('stream', firstCtrl);
+      firstCtrl.emit('data', Buffer.from(`C${JSON.stringify({ candidates: [] })}\n`, 'utf8'));
+
+      // `first` kept its primary DATA untouched & finished cleanly; `second` received the handed-off guarded frame!
+      const firstS1 = Buffer.concat(first.streamWrites.get(1) ?? []).toString('utf8');
+      expect(firstS1).toContain('LEGACY_DRAIN_NORMAL_OK');
+      expect(firstS1).not.toContain('LEGACY_HANDOFF_PAYLOAD');
+      expect(first.finishedStreams.has(1)).toBe(true);
+      const secondGuarded = Buffer.concat(second.streamWrites.get(3) ?? []).toString('utf8');
+      expect(secondGuarded).toContain('LEGACY_HANDOFF_PAYLOAD');
+
+      // Scenario 3 (WASM self-close on peer DATA FIN before reverse CONTROL, ZERO extra drain events!):
+      const third = makeStrictCorePair();
+      incomingHandler!(third.ch);
+      const epoch2 = Atomics.load(wireEpoch, 0);
+      client.sendInvokeResult(
+        phone.deviceId,
+        'req-fin-self-close',
+        { ok: true, result: { chunks: [{ seq: 2, data: 'FIN_SELF_CLOSE_SECRET' }], cursor: 2 } },
+        {
+          isAuthorized: () => enabled && Atomics.load(wireEpoch, 0) === epoch2,
+          revokedPayload: disabledPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: epoch2 }],
+        },
+      );
+      expect(third.ch.bufferedAmount).toBeGreaterThan(0);
+
+      // Peer sends DATA FIN BEFORE sending reverse CONTROL -> `third` self-closes (removed from active peers, ZERO drain events)!
+      const peerData = Object.assign(new EventEmitter(), { id: 91 });
+      third.conn.emit('stream', peerData);
+      peerData.emit('data', Buffer.from([0x44]));
+      peerData.emit('end');
+      expect(third.finishedStreams.has(1)).toBe(false);
+      expect(third.isForceClosed()).toBe(false);
+
+      // Revoke immediately with NO drain event and BEFORE the 2s closeTimer -> drainingChannels delivers scrub to `third`!
+      enabled = false;
+      Atomics.add(wireEpoch, 0, 1);
+      client.scrubUnauthorizedPending();
+      expect(third.ch.bufferedAmount).toBe(0);
+      expect(third.finishedStreams.has(1)).toBe(true);
+      const thirdS1 = Buffer.concat(third.streamWrites.get(1) ?? []).toString('utf8');
+      expect(thirdS1).toContain('req-fin-self-close');
+      expect(thirdS1).toContain('REMOTE_TERMINAL_DISABLED');
+      expect(thirdS1).not.toContain('FIN_SELF_CLOSE_SECRET');
+      third.ch.close({ drain: false });
+    } finally {
+      client.stop();
+      first.ch.close({ drain: false });
+      second.ch.close({ drain: false });
+    }
+  }
+
+  // --- Scenario 2B (NativeChannel): legacy CONTROL arriving during draining close hands off guarded frame cleanly ---
+  {
+    const writesByStream = new Map<number, Buffer[]>();
+    const finished = new Set<number>();
+    let nextStream = 0;
+    let deliverLegacyCtrl = false;
+    let legacyCtrlSent = false;
+    const legacyCtrl = Buffer.from(`C${JSON.stringify({ candidates: [] })}\n`, 'utf8');
+
+    const engine: NativeEnginePort = {
+      async command<T>(command: Record<string, unknown>) {
+        if (command.op === 'identity') {
+          return { deviceId: host.deviceId, transportKey: host.transportKey, udpPort: null, features: [] } as T;
+        }
+        if (command.op === 'openStream') return ++nextStream as T;
+        if (command.op === 'finish') { finished.add(command.stream as number); return undefined as T; }
+        if (command.op === 'write') {
+          const stream = command.stream as number;
+          const buf = Buffer.from(command.data as string, 'base64url');
+          const list = writesByStream.get(stream) ?? [];
+          list.push(buf);
+          writesByStream.set(stream, list);
+          return buf.length as T;
+        }
+        if (command.op === 'poll') {
+          const sendNow = deliverLegacyCtrl && !legacyCtrlSent;
+          if (sendNow) legacyCtrlSent = true;
+          return {
+            packets: [],
+            connections: [{
+              id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+              remoteKey: phone.transportKey, path: { link: 0 },
+              events: sendNow ? [{ kind: 'open', stream: 70 }] : [],
+              data: sendNow ? [{ stream: 70, data: legacyCtrl.toString('base64url') }] : [],
+              rttUs: 0, sent: 0, received: 0, rotations: 0,
+            }],
+          } as T;
+        }
+        return undefined as T;
+      },
+      async destroy() {},
+    };
+
+    let nativeCh: PeerChannel | null = null;
+    const transport = await NativeTransport.create(engine, {
+      admit: (k) => k === phoneKeyHex,
+      onIncoming: (ch) => { nativeCh = ch; },
+      admittedPeers: () => [{ id: phoneKeyHex, relayId: phone.deviceId }],
+      relayIdOf: (k) => (k === phoneKeyHex ? phone.deviceId : undefined),
+    }, [], true);
+
+    try {
+      await vi.waitFor(() => { expect(nativeCh).not.toBeNull(); });
+      const handedOff: Array<{ bytes: Uint8Array; guard?: unknown }> = [];
+      nativeCh!.onStreamReset?.((items) => { handedOff.push(...items); });
+
+      nativeCh!.send(Buffer.from('NATIVE_LEGACY_DRAIN_NORMAL', 'utf8'));
+      const guardedBytes = Buffer.from('NATIVE_LEGACY_HANDOFF_GUARDED', 'utf8');
+      const guard = { isAuthorized: () => true, replacement: Buffer.from('NATIVE_DISABLED', 'utf8') };
+      nativeCh!.send(guardedBytes, guard);
+
+      await vi.waitFor(() => {
+        expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).toContain('NATIVE_LEGACY_DRAIN_NORMAL');
+      });
+
+      // Replacement triggers graceful drain BEFORE peer CONTROL arrives.
+      nativeCh!.close({ drain: true });
+      deliverLegacyCtrl = true;
+      transport.wake();
+
+      await vi.waitFor(() => {
+        expect(handedOff).toHaveLength(1);
+        expect(finished.has(1)).toBe(true);
+      });
+      expect(Buffer.from(handedOff[0]!.bytes).toString('utf8')).toBe('NATIVE_LEGACY_HANDOFF_GUARDED');
+      expect(handedOff[0]!.guard).toBe(guard);
+      expect(Buffer.concat(writesByStream.get(1) ?? []).toString('utf8')).not.toContain('NATIVE_LEGACY_HANDOFF_GUARDED');
+    } finally {
+      await transport.close();
+    }
+  }
+});
