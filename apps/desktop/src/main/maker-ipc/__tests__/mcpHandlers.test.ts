@@ -523,15 +523,17 @@ it('leaves local stdio rows out of the cloud-management catalog', async () => {
 
   vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
   vi.mocked(isCloudManagementInvocation).mockReturnValue(true);
-  const cloud = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST);
-  expect(cloud.servers.map((server: { id: string }) => server.id)).toEqual(['remote-endpoint']);
+  const cloud = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as {
+    servers: Array<{ id: string; url: string }>;
+  };
+  expect(cloud.servers.map((server) => server.id)).toEqual(['remote-endpoint']);
   for (const server of cloud.servers) expect(() => new URL(server.url)).not.toThrow();
 
   // The app's own settings form still sees and edits its local command.
   vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
   vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
-  const local = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST);
-  expect(local.servers.map((server: { id: string }) => server.id).sort())
+  const local = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as { servers: Array<{ id: string }> };
+  expect(local.servers.map((server) => server.id).sort())
     .toEqual(['local-command', 'remote-endpoint']);
 });
 
