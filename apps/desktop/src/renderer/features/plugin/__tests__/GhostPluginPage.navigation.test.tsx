@@ -854,8 +854,10 @@ describe('plugin page return navigation', () => {
     await waitFor(() => expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
       confirmText: 'settings.ghosts.setupGate.configure',
     })));
-    await waitFor(() => expect(marketReviewTab.isConnected).toBe(false));
-    expect(screen.getByRole('tab', { name: 'settings.ghosts.market.details' }).getAttribute('aria-selected')).toBe('true');
+    await waitFor(() => {
+      expect(marketReviewTab.isConnected).toBe(false);
+      expect(screen.getByRole('tab', { name: 'settings.ghosts.market.details', selected: true })).toBeTruthy();
+    });
     const configuration = await screen.findByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' });
     await waitFor(() => expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(configuration));
   });
