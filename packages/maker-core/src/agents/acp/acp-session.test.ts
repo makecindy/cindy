@@ -25,6 +25,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpResumeUnavailableError,
+  AcpSessionSetupError,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
@@ -472,6 +473,57 @@ describe('openAcpSession handshake', () => {
     expect(agent.methods()).toEqual(['initialize', method]);
     expect((agent.sent[1]!.params as AcpRecord).systemPrompt).toEqual(expected);
     await session.close();
+  });
+
+  it.each([
+    { name: 'names the server Cindy sent that the peer mentions', details: 'mcp-client(readonly-docs): initial connection or tool synchronization failed', failedServer: 'readonly-docs' },
+    { name: 'prefers the longest matching server name', details: 'mcp-client(cindy_bridge): failed', failedServer: 'cindy_bridge' },
+    { name: 'ignores a diagnostic that names none of them', details: 'MCP startup aborted', failedServer: undefined },
+    { name: 'ignores transport and token detail it cannot attribute', details: 'POST http://127.0.0.1:1/mcp -> 401 Unauthorized', failedServer: undefined },
+  ])('keeps a failed MCP identifiable when session/new only says Internal error: $name', async ({ details, failedServer }) => {
+    const sent = [
+      { type: 'http' as const, name: 'cindy', url: 'http://127.0.0.1:2/c', headers: [] },
+      { type: 'http' as const, name: 'cindy_bridge', url: 'http://127.0.0.1:3/b', headers: [] },
+      { type: 'http' as const, name: 'readonly-docs', url: 'http://127.0.0.1:1/mcp?token=secret', headers: [{ name: 'Authorization', value: 'Bearer secret' }] },
+    ];
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true, sse: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, mcpServers: sent, logger,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    expect(failure).toMatchObject({ code: -32603, servers: ['cindy', 'cindy_bridge', 'readonly-docs'], failedServer });
+    const message = (failure as Error).message;
+    if (failedServer) expect(message).toContain(`MCP server "${failedServer}"`);
+    else {
+      expect(message).toContain('session/new failed: -32603');
+      expect(message).toContain('cindy_bridge, readonly-docs');
+    }
+    expect(message).toContain('Settings → Tools → External tools');
+    expect(message).not.toContain('secret');
+    expect(warn).toHaveBeenCalledWith('acp: agent refused session/new with MCP servers attached', {
+      code: -32603, servers: ['cindy', 'cindy_bridge', 'readonly-docs'], failedServer, detail: 'Internal error',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  it('leaves a classified refusal of session/new alone', async () => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('quota'), { code: -32603, data: { _meta: { cindy: { kind: 'usage-limit' } } } }); } },
+    });
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' },
+      mcpServers: [{ type: 'http', name: 'readonly-docs', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpAccountError);
   });
 
   it('maps auth-required to a typed error and closes the endpoint', async () => {
