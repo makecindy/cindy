@@ -112,6 +112,48 @@ enum StatusButtonTests {
     ])
     check(listed.map(\.name) == ["Claude", "Gemini", "GPT"], "token-only models listed after valued ones")
     print("PASS: usage model list keeps token-only models")
+    try checkExpiringRefreshStaysInRoute()
+  }
+
+  static func checkExpiringRefreshStaysInRoute() throws {
+    let cell: [String: Any] = ["id": "account", "kind": "subscription", "logoSvg": "", "name": "Account",
+                              "level": "normal", "reserve": false, "emphasized": false, "when": "", "whenLevel": "normal",
+                              "accessibilityLabel": "Account"]
+    let leaf: [String: Any] = ["id": "account", "cell": cell, "title": "Account", "subtitle": "",
+                              "headlinePrimary": "", "headlineAlert": false, "childIds": []]
+    func item(_ id: String) -> [String: Any] {
+      ["id": id, "cell": cell, "title": id, "detailId": id, "resetsAtMs": 1]
+    }
+    func snapshot(parentExpiring: Bool) throws -> MBView {
+      var parent = leaf
+      parent["id"] = "provider"
+      parent["childIds"] = ["account"]
+      if parentExpiring { parent["expiringItems"] = [item("account")] }
+      var sibling = leaf
+      sibling["id"] = "sibling"
+      sibling["expiringItems"] = [item("sibling")]
+      let scope: [String: Any] = ["id": "merged", "label": "Providers", "headlinePrimary": "", "headlineAlert": false,
+                                  "nodeIds": ["provider", "sibling"],
+                                  "expiringItems": parentExpiring ? [item("account"), item("sibling")] : [item("sibling")]]
+      return try view(extra: ["routing": ["defaultScope": "merged", "scopes": [scope],
+                                          "nodes": ["provider": parent, "account": leaf, "sibling": sibling]],
+                              "expiringItems": [item("flat")]])
+    }
+
+    let store = MenubarStore()
+    let before = try snapshot(parentExpiring: true)
+    store.apply(before)
+    store.openRoute(before.routing!.nodes["provider"]!)
+    store.openExpiring()
+    check(store.routeLayer(before.routing!)?.expiringItems.map { $0.id } == ["account"], "drilled-in layer shows its own expiring accounts")
+
+    let after = try snapshot(parentExpiring: false)
+    store.apply(after)
+    check(!store.showingExpiring && store.routePath == ["provider"], "cleared expiring quota returns to the same provider")
+    check(store.routeLayer(after.routing!)?.expiringItems.isEmpty == true, "drilled-in layer never borrows sibling expiring accounts")
+    store.popRoute(to: 0)
+    check(store.routeLayer(after.routing!)?.expiringItems.map { $0.id } == ["sibling"], "scope root still lists its expiring accounts")
+    print("PASS: expiring refresh stays in the selected route layer")
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -120,7 +162,8 @@ enum StatusButtonTests {
   }
 
   static func view(title: String = "42%", attention: Int = 0, headline: String = "Quota available",
-                   controlled: Bool = false, preview: String = "Working", activityTime: Double = 1) throws -> MBView {
+                   controlled: Bool = false, preview: String = "Working", activityTime: Double = 1,
+                   extra: [String: Any] = [:]) throws -> MBView {
     let json: [String: Any] = [
       "locale": "en", "moneySymbol": "$", "strings": [:] as [String: String],
       "statusTextByMode": ["lowest": title], "attentionCount": attention,
@@ -133,6 +176,6 @@ enum StatusButtonTests {
       "settings": ["enabled": true, "order": [], "hidden": [], "shown": [], "statusText": "lowest",
                    "lowAlert": false, "privacy": false, "scope": "local"] as [String: Any],
     ]
-    return try JSONDecoder().decode(MBView.self, from: JSONSerialization.data(withJSONObject: json))
+    return try JSONDecoder().decode(MBView.self, from: JSONSerialization.data(withJSONObject: json.merging(extra) { _, value in value }))
   }
 }

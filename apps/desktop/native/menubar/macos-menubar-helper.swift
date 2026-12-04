@@ -3119,7 +3119,7 @@ struct RouteLayer: Equatable {
   var headlineAlert: Bool { parent?.headlineAlert ?? scope.headlineAlert }
   var headlineExpiringPercent: Double? { parent.map(\.headlineExpiringPercent) ?? scope.headlineExpiringPercent }
   var headlineExpiringBadge: String? { parent.map(\.headlineExpiringBadge) ?? scope.headlineExpiringBadge }
-  var expiringItems: [MBExpiringItem] { (parent?.expiringItems ?? scope.expiringItems) ?? [] }
+  var expiringItems: [MBExpiringItem] { parent.map { $0.expiringItems ?? [] } ?? scope.expiringItems ?? [] }
 }
 
 /// The tube a layer came out of, as one of that layer's tubes sees it.

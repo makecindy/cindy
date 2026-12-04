@@ -890,7 +890,7 @@ class Builder {
       const kept = new Set<MenubarWindowInput>();
       for (const model of models) {
         const picked = selectPluginWindowsForModel([...rows.keys()], { id: model.id, displayName: model.name }, this.input.nowMs, {
-          strictModelMatch: false,
+          strictModelMatch: true,
           includeExpired: false,
         });
         for (const row of picked.windows) kept.add(rows.get(row)!);
@@ -898,12 +898,14 @@ class Builder {
       return source.windows.filter((window) => kept.has(window));
     }
     return source.windows.filter((window) =>
-      window.kind !== 'scoped' || models.some((model) => scopedLabelAppliesToModel(window.label, { id: model.id, displayName: model.name })));
+      (window.resetsAtMs === null || window.resetsAtMs > this.input.nowMs)
+      && (window.kind !== 'scoped' || models.some((model) => scopedLabelAppliesToModel(window.label, { id: model.id, displayName: model.name }))));
   }
 
   /** Governing window for `source` narrowed to `models`: tightest among the weekly/limit window and matched scoped windows. */
   private routedLimit(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): WindowState | null {
-    const state = subscriptionState({ ...source, windows: this.windowsFor(source, models) }, this.input.nowMs);
+    if (models.length === 0) return null;
+    const state = subscriptionState({ ...source, focusModels: undefined, windows: this.windowsFor(source, models) }, this.input.nowMs);
     const candidates = [
       ...(state.limit ? [state.limit] : []),
       ...state.windows.filter((item) => item.window.kind === 'scoped'),
@@ -918,37 +920,15 @@ class Builder {
    * tube (the weekly window); with them only the windows governing those models count, and a
    * per-model weekly limit caps the number, so "Fable · Anthropic" never reads fuller than Fable can run.
    */
-  private routedRemaining(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): number | null {
-    if (source.kind !== 'subscription' || source.lastSeenAtMs) return null;
-    if (!models?.length) return this.remaining(source);
-    return this.routedLimit(source, models)?.remaining ?? null;
-  }
-
-  /** Account cell narrowed to `models`, updating value, countdown and expiring state together. */
-  private routedCell(source: MenubarSourceInput, models: readonly MenubarRouteModelRef[] | undefined, roomy: boolean): MenubarSourceCell {
-    const base = this.cell(source, false, roomy);
-    if (!models?.length || source.kind !== 'subscription' || source.lastSeenAtMs) return base;
-    const limit = this.routedLimit(source, models);
-    if (!limit || base.fill === null || base.reserve || base.valueUnit !== '%') return base;
-    const remaining = limit.remaining;
-    const resetsAtMs = limit.window.resetsAtMs;
-    const when = resetsAtMs !== null ? this.shortDuration(resetsAtMs - this.input.nowMs) : '';
-    const unusedAtReset = resetsAtMs !== null
-      && willLeaveQuotaUnused({ usedPercent: 100 - remaining, windowMs: limit.window.windowMinutes * 60_000, leftMs: limit.leftMs });
-    const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
-    const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
-      && resetsAtMs !== null && resetsAtMs > this.input.nowMs;
-    const { unusedAtReset: _dropUnused, expiringPercent: _dropExpiring, ...rest } = base;
+  private routedReading(source: MenubarSourceInput, models: readonly MenubarRouteModelRef[] | undefined, roomy: boolean): {
+    cell: MenubarSourceCell;
+    remaining: number | null;
+  } {
+    if (source.kind !== 'subscription') return { cell: this.cell(source, false, roomy), remaining: null };
+    const limit = models === undefined ? undefined : this.routedLimit(source, models);
     return {
-      ...rest,
-      value: String(Math.round(remaining)),
-      fill: clamp(remaining / 100, 0, 1),
-      level: levelOf(remaining),
-      when,
-      whenLevel,
-      resetsAtMs,
-      ...(unusedAtReset ? { unusedAtReset: true } : {}),
-      ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
+      cell: this.cell(source, false, roomy, limit),
+      remaining: source.lastSeenAtMs ? null : limit === undefined ? this.remaining(source) : limit?.remaining ?? null,
     };
   }
 
@@ -974,7 +954,7 @@ class Builder {
       ? account
       : `${provider} · ${account}`;
     const state = this.state(source);
-    const governing = models?.length ? this.routedLimit(source, models) : state.limit;
+    const governing = models === undefined ? state.limit : this.routedLimit(source, models);
     const pools = groupPoolWindows(source.family, state.windows);
     let detailGroupId: string | undefined;
     let subtitle: string | undefined;
@@ -1012,8 +992,7 @@ class Builder {
       settings: this.input.settings,
       visible: this.visible,
       routable: this.ordered.filter((source) => this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id))),
-      cell: (source, models) => this.routedCell(source, models, roomy),
-      remaining: (source, models) => this.routedRemaining(source, models),
+      read: (source, models) => this.routedReading(source, models, roomy),
       shortDuration: (ms) => this.shortDuration(ms),
       displayName: (name) => this.maskCustomText(name) ?? name,
       providerName: (source) => this.providerLabel(source),
@@ -1041,7 +1020,7 @@ class Builder {
     return days === null ? '' : this.t(roomy ? 'cell.lastsDays' : 'cell.lastsDaysShort', { n: days });
   }
 
-  private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean): MenubarSourceCell {
+  private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean, modelLimit?: WindowState | null): MenubarSourceCell {
     const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
@@ -1085,10 +1064,10 @@ class Builder {
             : this.t('a11y.balanceDays', { amount, n: days }),
       };
     }
-    const state = this.state(source);
+    const limit = modelLimit === undefined ? this.state(source).limit : modelLimit;
     const name = this.who(source);
-    if (!state.limit || state.remaining === null) {
-      const balance = this.primaryBalance(source);
+    if (!limit) {
+      const balance = modelLimit === undefined ? this.primaryBalance(source) : null;
       if (balance) {
         const seenAtMs = source.lastSeenAtMs ?? null;
         const formatted = this.currencyMoney(balance.amount, balance.currency);
@@ -1121,19 +1100,18 @@ class Builder {
         level: 'normal',
         fill: null,
         reserve: false,
-        when: this.t('cell.noData'),
+        when: this.t(modelLimit === null ? 'routing.unreadable' : 'cell.noData'),
         whenLevel: 'normal',
         accessibilityLabel: this.t('a11y.noData', { name: `${source.brand} ${name}`.trim() }),
       };
     }
-    const remaining = state.remaining;
+    const remaining = limit.remaining;
     const level = levelOf(remaining);
     const reserve = remaining <= 0 && (source.creditsUnlimited || (source.credits ?? 0) > 0);
     // Keep the narrow tube header readable, including fractional and unlimited credits.
     const creditValue = source.creditsUnlimited ? '∞' : new Intl.NumberFormat(this.input.locale, {
       notation: 'compact', maximumSignificantDigits: 3,
     }).format(source.credits ?? 0);
-    const limit = state.limit;
     // Read together with the percentage above: "90% · resets in 6d 7h", for the window shown.
     // An unreachable computer's reading says how old it is instead of a countdown.
     const seenAtMs = source.lastSeenAtMs ?? null;

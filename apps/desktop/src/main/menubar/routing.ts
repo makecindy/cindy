@@ -166,13 +166,7 @@ export interface MenubarRoutingHost {
    * no tube of their own by default but are still what that row runs on.
    */
   routable: readonly MenubarSourceInput[];
-  /** The source's tube, narrowed to `models` when given (value, countdown and expiring state). */
-  cell(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): MenubarSourceCell;
-  /**
-   * Percent left as the tube reads it, narrowed to the windows that govern `models` when given;
-   * null when there is no usable reading (not read, pay-as-you-go, an unreachable computer).
-   */
-  remaining(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): number | null;
+  read(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): { cell: MenubarSourceCell; remaining: number | null };
   /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
   shortDuration(ms: number): string;
   displayName(name: string): string;
@@ -273,8 +267,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
 
   /** A single account, optionally read for particular models. */
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    const baseCell = host.cell(source, models);
-    const value = host.remaining(source, models);
+    const { cell: baseCell, remaining: value } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;

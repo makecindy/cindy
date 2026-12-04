@@ -952,6 +952,29 @@ describe('buildMenubarView routing tree', () => {
     expect(routed(sources, [route], { privacy: true }).routing?.nodes['p:0'].title).toBe('p•••m@example.test');
   });
 
+  it.each(['missing', 'expired'] as const)('keeps a model row unreadable when its quota window is %s', (condition) => {
+    const engine = codex('plugin', 0, { family: 'plugin', windows: [
+      { kind: 'week', usedPercent: 25, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080, models: ['another-model'] },
+      ...(condition === 'expired' ? [
+        { kind: 'week' as const, usedPercent: 10, resetsAtMs: NOW, windowMinutes: 10_080, models: [fable.id] },
+      ] : []),
+    ] });
+    const view = routed([engine, codex('healthy', 40)], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: [
+      { model: fable, name: 'Plugin', logoSvg: '', members: [member(engine.providerId, undefined, { models: [fable] })] },
+      { model: fable, name: 'Healthy', logoSvg: '', members: [member('codex-healthy', undefined, { models: [fable] })] },
+    ] }]);
+    expect(view.sources.find((cell) => cell.id === engine.id)?.value).not.toBeNull();
+    const nodes = view.routing!.nodes;
+    expect(nodes['r:daily'].cell.value).toBe('60');
+    expect(nodes['r:daily/c:0']).toMatchObject({
+      cell: { value: null, valueUnit: null, fill: null, when: 'No reading', whenLevel: 'normal' },
+      detailId: engine.id,
+    });
+    expect(nodes['r:daily/c:0'].cell.accessibilityLabel).not.toContain('%');
+    expect(nodes['r:daily/c:0'].cell.resetsAtMs).toBeUndefined();
+    expect(nodes['r:daily'].expiringItems).toBeUndefined();
+  });
+
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
     const engine: MenubarSubscriptionInput = { ...codex('plugin:antigravity', 0), providerId: 'plugin:antigravity', family: 'plugin', brand: 'Antigravity', windows: [
       { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 92, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
