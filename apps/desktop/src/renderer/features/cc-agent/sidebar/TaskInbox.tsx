@@ -199,11 +199,13 @@ export function TaskInbox({
     const owner = workingRegistryOwnerRef.current;
     return () => clearInboxWorkingRows(owner);
   }, []);
+  const entryPlayed = useRef(false);
   const [clearedMood, setClearedMood] = useState(() => randomClearedMood());
   useLayoutEffect(() => {
     if (pendingCount > 0 && lastPendingCount.current === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the write settles.
+      entryPlayed.current = false;
       setClearedMood(previous => randomClearedMood(Math.random, previous));
     }
     lastPendingCount.current = pendingCount;
@@ -304,7 +306,7 @@ export function TaskInbox({
                 contentFiltered ? (
                   <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
                 ) : (
-                  <TaskInboxClearedState moodId={clearedMood} />
+                  <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />
                 )
               )}
               {visible.map((session) => (

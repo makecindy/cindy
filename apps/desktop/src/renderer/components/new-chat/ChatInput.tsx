@@ -466,7 +466,6 @@ import type { VoiceInputState } from '@cindy/voice-input-core';
 import {
   playVoiceInputEndCue,
   playVoiceInputStartCue,
-  prepareVoiceInputCues,
 } from '@/voice-input/startCue';
 import {
   formatVoiceInputShortcut,
@@ -3628,11 +3627,6 @@ export function ChatInput({
     () => formatVoiceInputShortcut(voiceInputSettings.shortcut),
     [voiceInputSettings.shortcut],
   );
-  useEffect(() => {
-    if (voiceInputSettings.playInteractionSound) {
-      prepareVoiceInputCues();
-    }
-  }, [voiceInputSettings.playInteractionSound]);
   const voiceConversationButtonRef = useRef<HTMLButtonElement>(null);
   const wasVoiceConversationActive = useRef(voiceConversationActive);
   useEffect(() => {
