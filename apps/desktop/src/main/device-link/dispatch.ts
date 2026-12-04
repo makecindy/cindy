@@ -3887,6 +3887,16 @@ function retireStaleControllerAuthorization(
   }
 }
 
+function purgeUnversionedRetainedState(
+  src: string,
+  options: { client?: PeerLinks | null; preservePendingOpen?: boolean } = {},
+): void {
+  if (!hasAnyVersionedInvokeState(src)) {
+    retireClientInboundPendingFrames(options.client ?? activeClient, src);
+  }
+  purgeRevokedController(src, options.preservePendingOpen ?? false);
+}
+
 /**
  * Drops only ordinary controllers whose admitted link predates a cross-instance
  * revocation version, leaving links admitted after restore untouched.
@@ -3901,6 +3911,16 @@ function dropControllersBeforeRevocation(
   for (const dst of getTrackedControllerIds()) {
     const minDeviceVersion = minDeviceRevocationVersionFor?.(dst) ?? 0;
     if (!isControllerLinkBeforeRevocation(dst, minControlRevocationVersion, minDeviceVersion)) {
+      continue;
+    }
+    const onlyUnversionedStale =
+      !acceptedLinkControllers.has(dst)
+      && !controllerRetainedStateVersion.has(dst)
+      && !hasStaleVersionedInvokeState(dst, minControlRevocationVersion, minDeviceVersion)
+      && hasAnyVersionedInvokeState(dst)
+      && hasUnversionedRetainedControllerState(dst);
+    if (onlyUnversionedStale) {
+      purgeUnversionedRetainedState(dst, { client });
       continue;
     }
     clearReportedControllerName(dst);
@@ -3982,28 +4002,47 @@ function hasAnyVersionedInvokeState(deviceId: string): boolean {
   return false;
 }
 
+type RetainedStateStaleness = 'fresh' | 'unversioned-only' | 'stale';
+
 /**
- * Checks whether an offline (or active) ordinary peer holds retained state admitted
- * before a persisted revocation.
- *
- * Self-versioned invoke entries (in-flight, cached dedup, outbox) are checked directly
- * against their own captured admission versions so bounded eviction of
- * `controllerRetainedStateVersion` does not falsely purge a still-valid call or its
- * dedup cache when a prior revocation left `controlVer > 0 || deviceVer > 0`.
- * Unversioned state (remembered subscriptions, offline push queue) still fails closed
- * when `controllerRetainedStateVersion` was evicted and a revocation version is non-zero.
+ * Classifies an ordinary peer's retained state against the current persisted revocation versions:
+ * - `'stale'`: confirmed stale via self-versioned invoke entries or a stale `controllerRetainedStateVersion`
+ *   (requires full authorization retirement including invoke dedup/outbox and epoch advance).
+ * - `'unversioned-only'`: `controllerRetainedStateVersion` was evicted at a non-zero revocation version
+ *   while NO active link and NO self-versioned invoke entry is stale, and unversioned state
+ *   (remembered subscriptions / offline push queue) exists (purge only the unversioned state while
+ *   preserving valid in-flight/cached/outbox invoke entries and `remoteInvokeLinkEpoch`).
+ * - `'fresh'`: no stale or unknown-version retained state.
  */
-function isRetainedStateStaleForSettings(src: string, settings: DeviceLinkSettings): boolean {
+function classifyRetainedStateStaleness(
+  src: string,
+  settings: DeviceLinkSettings,
+): RetainedStateStaleness {
   const controlVer = settings.remoteControlRevocationVersion ?? 0;
   const deviceVer = effectiveControllerRevocationVersion(settings, src);
   if (hasStaleVersionedInvokeState(src, controlVer, deviceVer)) {
-    return true;
+    return 'stale';
+  }
+  const activeLink = acceptedLinkControllers.get(src);
+  if (activeLink && !isExistingLinkStaleForSettings(src, settings)) {
+    return 'fresh';
   }
   const retained = controllerRetainedStateVersion.get(src);
   if (retained) {
-    return retained.control < controlVer || retained.device < deviceVer;
+    return retained.control < controlVer || retained.device < deviceVer ? 'stale' : 'fresh';
   }
-  return hasUnversionedRetainedControllerState(src) && (controlVer > 0 || deviceVer > 0);
+  if (hasUnversionedRetainedControllerState(src) && (controlVer > 0 || deviceVer > 0)) {
+    return 'unversioned-only';
+  }
+  return 'fresh';
+}
+
+function isRetainedStateStaleForSettings(src: string, settings: DeviceLinkSettings): boolean {
+  return classifyRetainedStateStaleness(src, settings) === 'stale';
+}
+
+function hasUnversionedRetainedStateNeedingPurge(src: string, settings: DeviceLinkSettings): boolean {
+  return classifyRetainedStateStaleness(src, settings) === 'unversioned-only';
 }
 
 /** 显式撤销时清理短时离线队列与 remembered topic，避免恢复后重放撤权期间数据。 */
@@ -4296,6 +4335,11 @@ function handleLinkOpen(
     // inbound reliable-transport pending frames BEFORE admitting the restored link or
     // flushing any backlog, while keeping the newly received inbound link-open offer intact.
     retireStaleControllerAuthorization(src, { client, preservePendingOpen: true });
+  } else if (hasUnversionedRetainedStateNeedingPurge(src, settings)) {
+    // Only unversioned retained state (remembered subscriptions / offline pushes) lost its
+    // version-map entry while self-versioned invoke state remains fresh: purge unversioned
+    // state conservatively without dropping valid in-flight/cached invokes or bumping epoch.
+    purgeUnversionedRetainedState(src, { client, preservePendingOpen: true });
   }
   const name = resolveControllerName(src, payload?.controllerName) ?? src.slice(0, 8);
   // 老控制端无 subscribe 能力:link-open 视作订阅 legacy '*'(全量转发 + 横幅),向后兼容。
@@ -4875,6 +4919,8 @@ function admitOrdinaryController(src: string, client?: PeerLinks | null): Invoke
   }
   if (isRetainedStateStaleForSettings(src, settings)) {
     retireStaleControllerAuthorization(src, { client });
+  } else if (hasUnversionedRetainedStateNeedingPurge(src, settings)) {
+    purgeUnversionedRetainedState(src, { client });
   }
   syncRemoteControlAccessGeneration();
   noteControllerAccessAllowed(src);

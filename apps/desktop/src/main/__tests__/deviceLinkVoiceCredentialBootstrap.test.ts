@@ -431,6 +431,8 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     effectiveControllerRevocationVersion: () => 0,
     isExistingLinkStaleForSettings: () => false,
     isRetainedStateStaleForSettings: () => false,
+    hasUnversionedRetainedStateNeedingPurge: () => false,
+    purgeUnversionedRetainedState: noOp,
     retireStaleControllerAuthorization: noOp,
     recordControllerRetainedStateVersion: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,

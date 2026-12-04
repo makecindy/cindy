@@ -4909,7 +4909,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
             kind: 'link-open',
             src: `${prefix}-${i}`,
             id: `${prefix}-open-${i}`,
-            payload: {},
+            payload: { capabilities: ['background-link-v1'] },
           });
         }
       };
@@ -4995,6 +4995,193 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(
           client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-valid'),
+        ).toEqual([]);
+        expect(executions).toBe(2);
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Coexisting remembered-topics + slow-invoke eviction regression (tier: unit).
+   * - 生产入口与可观察结果：经真实 wireInboundDispatch，同账号控制端曾撤权并恢复（deviceVer = 1），
+   *   建链订阅后普通断线留下 remembered topics 与离线推送积压，同时发起无活动链路慢 invoke：
+   *   1) 仅淘汰 controllerRetainedStateVersion 时，保守清理无版本订阅/离线推送积压，但保留版本仍有效的
+   *      在途请求、去重缓存及其 epoch，原请求正常回包且同请求 ID 重试复用缓存（不重复执行 handler）；
+   *   2) 对照：淘汰版本表且实际发生跨实例撤权→恢复（deviceVer 1 -> 2）时，旧回包仍被丢弃。
+   * - Bug／规则依据：PR #15378 review 6189394304。
+   * - 现有覆盖缺口：此前淘汰测试未在同一控制端上同时留存 remembered topics 与慢调用，
+   *   unversioned retained state 触发了整套 retireStaleControllerAuthorization 误杀有效回包。
+   * - 最小失败输入：deviceVer = 1 下 link-open + subscribe + handleControllerOffline 留存 remembered topics，
+   *   发慢调用 -> 4096 次 link-open 淘汰版本表 -> 放行验证回包与同 ID 重试复用；再测真实撤权→恢复验证丢弃。
+   */
+  it('preserves valid slow invoke and dedup reuse when version-map eviction purges coexisting remembered topics, while dropping after real revocation', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-evict-with-subs-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      // Advance 'peer-sub-evict' to deviceVer = 1 (prior revoke -> restore).
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-sub-evict']);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((id) => id !== 'peer-sub-evict'),
+      );
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+
+      let executions = 0;
+      let slowGate: Promise<void> | null = null;
+      let slowEntered: (() => void) | null = null;
+      const customRemoteHandler = async () => {
+        executions += 1;
+        const run = executions;
+        if (slowGate) {
+          slowEntered?.();
+          await slowGate;
+        }
+        return { ok: true, op: 'status', run };
+      };
+
+      const { client, dispatch, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        customRemoteHandler as never,
+      );
+
+      const seedRememberedTopicsAndOfflinePush = () => {
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-sub-evict', id: `open-${Date.now()}`, payload: {} });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-sub-evict',
+          id: `sub-${Math.random()}`,
+          payload: { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions', 'session:s1'] }] },
+        });
+        dispatch.handleControllerOffline('peer-sub-evict');
+        dispatch.pushToTopicSubscribers('maker:event', {
+          sessionId: 's1',
+          event: { type: 'text', text: 'offline-push' },
+        });
+        expect(dispatch.__testing.queuedPushesFor('peer-sub-evict').length).toBeGreaterThan(0);
+      };
+
+      const evictRetainedVersionMap = (prefix: string) => {
+        for (let i = 0; i < 4096; i += 1) {
+          client.emitFrame({
+            v: 1,
+            kind: 'link-open',
+            src: `${prefix}-${i}`,
+            id: `${prefix}-open-${i}`,
+            payload: { capabilities: ['background-link-v1'] },
+          });
+        }
+      };
+
+      try {
+        // 1) Coexisting remembered topics + offline push + slow invoke; evict version map ONLY (no new revocation).
+        seedRememberedTopicsAndOfflinePush();
+        const epochBeforeEvict = dispatch.remoteInvokeEpoch('peer-sub-evict');
+
+        let releaseValid!: () => void;
+        slowGate = new Promise<void>((resolve) => {
+          releaseValid = resolve;
+        });
+        const validEnteredPromise = new Promise<void>((resolve) => {
+          slowEntered = resolve;
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-sub-evict',
+          id: 'req-slow-with-subs',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await validEnteredPromise;
+
+        evictRetainedVersionMap('evict-sub-a');
+        client.sendInvokeResult.mockClear();
+
+        releaseValid();
+        await vi.waitFor(() => {
+          const replies = client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-sub-evict');
+          expect(replies.length).toBe(1);
+        });
+        // Unversioned offline push / remembered topics were conservatively purged, while the
+        // valid slow invoke reply was delivered and remoteInvokeLinkEpoch was NOT bumped.
+        expect(dispatch.__testing.queuedPushesFor('peer-sub-evict')).toEqual([]);
+        expect(dispatch.remoteInvokeEpoch('peer-sub-evict')).toBe(epochBeforeEvict);
+        expect(
+          client.sendInvokeResult.mock.calls.find(([dst]) => dst === 'peer-sub-evict')?.[2],
+        ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
+        expect(executions).toBe(1);
+
+        // 2) Re-seed remembered topics + evict version map AGAIN, then retry the same request ID:
+        //    MUST purge only unversioned state and reuse cached dedup reply without re-executing handler!
+        seedRememberedTopicsAndOfflinePush();
+        evictRetainedVersionMap('evict-sub-b');
+        client.sendInvokeResult.mockClear();
+        slowGate = null;
+        slowEntered = null;
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-sub-evict',
+          id: 'req-slow-with-subs',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await vi.waitFor(() => {
+          const replies = client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-sub-evict');
+          expect(replies.length).toBe(1);
+        });
+        expect(dispatch.__testing.queuedPushesFor('peer-sub-evict')).toEqual([]);
+        expect(
+          client.sendInvokeResult.mock.calls.find(([dst]) => dst === 'peer-sub-evict')?.[2],
+        ).toMatchObject({ ok: true, result: { ok: true, op: 'status', run: 1 } });
+        expect(executions).toBe(1);
+
+        // 3) Contrast: remembered topics + slow invoke + version-map eviction + ACTUAL revocation->restore
+        //    (deviceVer 1 -> 2) MUST drop the pre-revocation reply.
+        seedRememberedTopicsAndOfflinePush();
+        let releaseRevoked!: () => void;
+        slowGate = new Promise<void>((resolve) => {
+          releaseRevoked = resolve;
+        });
+        const revokedEnteredPromise = new Promise<void>((resolve) => {
+          slowEntered = resolve;
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-sub-evict',
+          id: 'req-slow-subs-revoked',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await revokedEnteredPromise;
+
+        evictRetainedVersionMap('evict-sub-c');
+        client.sendInvokeResult.mockClear();
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-sub-evict']);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-sub-evict'),
+        );
+
+        releaseRevoked();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(
+          client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-sub-evict'),
         ).toEqual([]);
         expect(executions).toBe(2);
       } finally {
