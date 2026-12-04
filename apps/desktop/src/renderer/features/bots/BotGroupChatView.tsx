@@ -1,3 +1,6 @@
+import { makerChatStore } from '@/lib/makerChatStore';
+import { acknowledgeGroupReply } from '@/lib/sessionAttentionStore';
+import { getCompanionCloudSnapshot } from './companionCloudStore';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
@@ -1037,6 +1040,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
   const readRequest = useRef<string | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
+  const groupTaskReplies = useMemo(() => new Map(realMessages.filter(message => {
+    const ref = message.process;
+    return ref && ref.groupId === groupId && !message.deleted && message.authorKind === 'bot'
+      && message.kind === 'message' && ['group-cindy:', 'group-task:'].some(prefix =>
+        ref.clientId.startsWith(prefix + ref.executionId + ':'));
+  }).map(message => [message.id, message])), [groupId, realMessages]);
+  const groupTaskMessages = useRef(groupTaskReplies);
+  groupTaskMessages.current = groupTaskReplies;
   const acknowledge = useCallback(() => {
     if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
@@ -1045,6 +1056,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const at = latestIncomingRef.current;
     if (at > 0) markBotRead(botGroupReadKey(groupId), at);
     const current = stateRef.current;
+    if (!direct && current.kind === 'ready' && groupTaskMessages.current.size) {
+      const selfDevice = getCompanionCloudSnapshot().selfDeviceId;
+      const viewport = element.getBoundingClientRect();
+      const rows = element.querySelectorAll<HTMLElement>('[data-bot-group-message-id]');
+      for (const row of rows) {
+        const message = groupTaskMessages.current.get(row.dataset.botGroupMessageId ?? '');
+        const ref = message?.process;
+        if (!message || !ref || !selfDevice || ref.deviceId !== selfDevice
+          || !current.group.members.some(member => member.botId === message.authorBotId && (member.isOwned || member.assistant))) continue;
+        const bounds = row.getBoundingClientRect();
+        if (!bounds.height || bounds.bottom <= viewport.top || bounds.bottom > viewport.bottom) continue;
+        const source = makerChatStore.getLastGroupTaskReply(ref.sessionId);
+        if (source?.clientId === ref.clientId && source.content === message.content) {
+          acknowledgeGroupReply(ref.sessionId, source);
+        }
+      }
+    }
     const latest = readMessages.current.at(-1);
     if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
       readRequest.current = latest.id;
