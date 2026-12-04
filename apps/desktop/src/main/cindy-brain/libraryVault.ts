@@ -28,6 +28,7 @@ import * as path from 'node:path';
 import { isLooseBase64Chars } from '@cindy/maker-shared';
 import { replaceFile } from '../utils/replaceFile.js';
 import {
+  captureWin32RetryAnchors,
   isRetryableFsError,
   isWin32TransientFsError,
   renameWithTransientRetry,
@@ -1133,7 +1134,18 @@ export class LibraryVault {
       extra: opts.assertCurrent,
       boundaries: opts.boundary ? [opts.boundary] : undefined,
     });
+    let isTmpChainCurrent: () => Promise<boolean> = async () => true;
+    // 退避窗口内 tmp 所在目录链可能被换成库外 junction：清理前复验目录链，不再可信时保留残片
+    // （sweepStaleTmp 之后会清），不沿旧路径删到库外同名文件。链未变时该随机名只可能是本次残片。
+    const unlinkOwnTmp = async (): Promise<void> => {
+      if (!(await isTmpChainCurrent())) {
+        this.deps.log?.warn('library atomicWrite tmp cleanup skipped: tmp directory chain replaced');
+        return;
+      }
+      await fs.promises.unlink(tmp).catch(() => {});
+    };
     try {
+      isTmpChainCurrent = await captureWin32RetryAnchors(toRetryAnchorChain(this.root, tmp));
       if (opts.createParent !== false) await fs.promises.mkdir(path.dirname(target), { recursive: true });
       fh = await fs.promises.open(tmp, 'wx', 0o600);
       await fh.writeFile(bytes);
@@ -1154,7 +1166,7 @@ export class LibraryVault {
           }
           throw err;
         }
-        await fs.promises.unlink(tmp).catch(() => {});
+        await unlinkOwnTmp();
       } else {
         await renameWithTransientRetry(tmp, target, {
           assertCurrent: guard.assertCurrent,
@@ -1178,7 +1190,7 @@ export class LibraryVault {
       return this.tmpFailure(err, '写入失败(主机 IO 错误)');
     } finally {
       if (fh) await fh.close().catch(() => {});
-      if (!renameVerified) await fs.promises.unlink(tmp).catch(() => {});
+      if (!renameVerified) await unlinkOwnTmp();
     }
   }
 
@@ -1727,10 +1739,14 @@ export class LibraryVault {
         if (!ok) publishingChanged = true;
         return ok;
       };
+      // 待发布文件与暂存文件所在的目录链：mkdir 之后、首次搬运前锚定。退避窗口内任一级被换成
+      // 库外 junction 时，归位与清理都不再沿旧路径执行（否则会改动/删除库外同名文件）。
+      let isPublishChainCurrent: () => Promise<boolean> = async () => true;
       try {
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await fs.promises.mkdir(path.dirname(resolved.target), { recursive: true });
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
+        isPublishChainCurrent = await captureWin32RetryAnchors(toRetryAnchorChain(this.root, stream.tmpAbs, publishing));
         // Native Windows replacement requires distinct siblings. A cross-volume
         // mount fails this rename before touching the destination; never copy over it.
         await renameWithTransientRetry(stream.tmpAbs, publishing, {
@@ -1775,6 +1791,10 @@ export class LibraryVault {
               await this.abortStreamUnlocked(stream.streamId).catch(() => {});
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
             }
+            if (!(await isPublishChainCurrent())) {
+              await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+              return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
+            }
             if (!(await isPublishingIdentityCurrent())) {
               await this.abortStreamUnlocked(stream.streamId).catch(() => {});
               return fail('INTERNAL', '待发布文件在等待期间已变更，分块提交已中止');
@@ -1802,7 +1822,12 @@ export class LibraryVault {
         const failure = this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
         return fail(failure.errorCode, failure.message, failure.reason ? { reason: failure.reason } : undefined);
       } finally {
-        if (movedToPublishing) {
+        // win32 退避后沿旧路径清理前复验目录链；链被换就保留残片，不删到库外同名文件。
+        // 链未变时该随机名只可能是本次残片（含被替换的待发布文件），照旧清掉，不留在用户目录。
+        if (movedToPublishing && !(await isPublishChainCurrent())) {
+          if (published) this.usageNeedsRescan = true;
+          this.deps.log?.warn('library writeCommit publish temp cleanup skipped: directory chain replaced');
+        } else if (movedToPublishing) {
           await fs.promises.rm(publishing, { force: true }).catch((err) => {
             if (published) this.usageNeedsRescan = true;
             this.deps.log?.warn('library writeCommit publish temp cleanup failed', {

@@ -111,6 +111,26 @@ async function areAnchorsCurrent(anchors: readonly AnchorIdentity[]): Promise<bo
 }
 
 /**
+ * 退避重试之后的清理（删除临时文件、把临时文件归位）沿旧路径执行前用的目录链守卫：
+ * 在首次尝试前调用，记下 anchorPaths 每一项的身份；返回的函数复验它们仍是同一对象。
+ * 退避窗口内任一级目录被换成 junction/symlink 时返回 false，调用方应保留残片而不是删除。
+ * 非 win32 不退避、不读取身份，恒为 true；任一项锚定不了时 withWin32TransientRetry 也不会退避，
+ * 清理窗口与不带重试的旧行为相同，同样恒为 true。
+ */
+export async function captureWin32RetryAnchors(
+  anchorPaths: readonly string[],
+): Promise<() => Promise<boolean>> {
+  if (process.platform !== 'win32') return async () => true;
+  const anchors: AnchorIdentity[] = [];
+  for (const anchorPath of new Set(anchorPaths)) {
+    const identity = await readAnchorIdentity(anchorPath);
+    if (identity === null) return async () => true;
+    anchors.push(identity);
+  }
+  return () => areAnchorsCurrent(anchors);
+}
+
+/**
  * ino=0（部分 Windows 网络盘拿不到稳定身份）时只比对类型、文件大小与修改时间，不误拒存量卷；
  * 首次未能读到身份时 fail-closed（调用方在此之前已按「锚定不了不重试」直接失败）。
  */

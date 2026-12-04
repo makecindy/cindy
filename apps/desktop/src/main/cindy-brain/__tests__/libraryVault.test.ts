@@ -2629,6 +2629,83 @@ describe('LibraryVault', () => {
       },
     );
 
+    // Abort cleanup used to rm/unlink the temp file by its old path after the retry gave up, so a
+    // same-named file behind the swapped-in link was deleted. tier: unit; minimum failure is one
+    // transient error plus one ancestor swap to an outside dir holding a file with the temp name.
+    it('win32 writeCommit 发布退避期间目标父目录被换成库外链接时，中止后的清理不删库外同名文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/seed.txt', content: 'seed' });
+      const begin = await vault.writeBegin({ path: 'docs/item.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const outside = path.join(tmpRoot, 'outside');
+      await fs.promises.mkdir(outside);
+      const docs = path.join(libraryRoot, 'docs');
+      const target = path.join(docs, 'item.bin');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let outsideTwin = '';
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          if (attempts === 1) {
+            outsideTwin = path.join(outside, path.basename(String(src)));
+            await fs.promises.writeFile(outsideTwin, 'outside-original');
+            await realRename(docs, path.join(libraryRoot, 'docs-old'));
+            await fs.promises.symlink(outside, docs, 'junction');
+          }
+          throw errno('EBUSY', 'publish lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(attempts).toBe(1);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      expect(outsideTwin).toMatch(/\.cindy-library-publish-.+\.tmp$/);
+      expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
+    });
+
+    it('win32 write 退避期间临时目录被换成库外链接时，中止后的清理不删库外同名文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/seed.txt', content: 'seed' });
+
+      const outside = path.join(tmpRoot, 'outside');
+      await fs.promises.mkdir(outside);
+      const target = path.join(libraryRoot, 'docs', 'item.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let outsideTwin = '';
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          attempts += 1;
+          if (attempts === 1) {
+            const tmpDir = path.dirname(String(src));
+            outsideTwin = path.join(outside, path.basename(String(src)));
+            await fs.promises.writeFile(outsideTwin, 'outside-original');
+            await realRename(tmpDir, `${tmpDir}-old`);
+            await fs.promises.symlink(outside, tmpDir, 'junction');
+          }
+          throw errno('EPERM', 'defender lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.write({ path: 'docs/item.txt', content: 'new!' }));
+      expect(attempts).toBe(1);
+      expect(res).toMatchObject({ ok: false });
+      expect(outsideTwin).toMatch(/\.tmp$/);
+      expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
     it.each(['write', 'delete'] as const)(
       'win32 首次变更的用量脏标记落盘退避期间父目录被换成库外链接时，%s 中止且不碰库外文件',
       async (op) => {
