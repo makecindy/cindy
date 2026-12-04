@@ -185,11 +185,11 @@ interface UseCCAgentChatReturn {
   /** F-CLEAR-1: Clear conversation — hides old messages, resets SDK context, stays on same session */
   clearSession: () => void;
   /** Dismiss the error banner without retrying. */
-  clearError: () => void;
+  clearError: () => Promise<boolean>;
   /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
   cancelUsageLimitWait: () => void;
   /** Retry the main-owned typed recovery target. */
-  retryLastError: () => Promise<void>;
+  retryLastError: (confirmedRecoveryClientId?: string) => Promise<void>;
   /** silent-stop 耗尽横幅「继续」:清横幅并发隐藏续跑指令(充值守卫额度)。 */
   continueAfterSilentStop: () => void;
   /** F-CMD: Insert a local-only system card */
@@ -226,6 +226,7 @@ interface UseCCAgentChatReturn {
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   /** 账号限额等待:错误横幅附「将于 X 自动继续 · 取消」。 */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /** 已离队、正在 coordinator dispatch/turn 边界内的 Continue clientId。 */
   continuationInFlightClientId: string | null;
   /** 当前 vendor turn 的续跑发起项 clientId，steer 后及 Renderer 重载仍保持。 */
@@ -561,9 +562,9 @@ export function useCCAgentChat(
     makerChatStore.clearSession(sessionId);
   }, [sessionId]);
 
-  const clearError = useCallback(() => {
-    if (!sessionId) return;
-    makerChatStore.clearError(sessionId);
+  const clearError = useCallback((): Promise<boolean> => {
+    if (!sessionId) return Promise.resolve(false);
+    return makerChatStore.clearError(sessionId);
   }, [sessionId]);
 
   const cancelUsageLimitWait = useCallback(() => {
@@ -576,9 +577,13 @@ export function useCCAgentChat(
     makerChatStore.continueAfterSilentStop(sessionId);
   }, [sessionId]);
 
-  const retryLastError = useCallback(() => {
+  const retryLastError = useCallback((confirmedRecoveryClientId?: string) => {
     if (!sessionId) return Promise.resolve();
-    return makerChatStore.retryLastError(sessionId);
+    return makerChatStore.retryLastError(
+      sessionId,
+      undefined,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    );
   }, [sessionId]);
 
   const insertSystemCard = useCallback(
@@ -960,6 +965,7 @@ export function useCCAgentChat(
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,
+    networkRecoveryWait: lightState.error ? (lightState.networkRecoveryWait ?? null) : null,
     continuationInFlightClientId: lightState.continuationInFlightClientId,
     continuationTurnClientId: lightState.continuationTurnClientId,
     continuationInFlightProjectionCapability: lightState.continuationInFlightProjectionCapability,

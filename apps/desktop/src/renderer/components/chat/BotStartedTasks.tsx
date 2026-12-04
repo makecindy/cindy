@@ -22,7 +22,8 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionPhase } from '../../../shared/agentIsland';
 import { cn } from '@/lib/utils';
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { buildSessionDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
@@ -65,6 +66,13 @@ function receiptOf(content: unknown): Record<string, unknown> | null {
   return receipt?.ok === true && typeof receipt.target_session_id === 'string' ? receipt : null;
 }
 
+function parseLinkedSessionTarget(sessionId: string | undefined): { sessionId: string; deviceId?: string } | null {
+  if (!sessionId) return null;
+  const link = parseSessionDeepLinkHref(sessionId);
+  if (link) return { sessionId: link.sessionId, ...(link.deviceId ? { deviceId: link.deviceId } : {}) };
+  return parseSourceSessionTarget(sessionId);
+}
+
 /** The tasks one turn started or sent work to, in order, once each. */
 export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStartedTask[] {
   const sends = new Set(turn.filter((message) => message.role === 'tool_use' && isSendToSession(message))
@@ -74,7 +82,10 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
     if (message.role !== 'tool_result' || !message.toolUseId || !sends.has(message.toolUseId)) continue;
     const receipt = receiptOf(message.content);
     if (!receipt) continue;
-    const sessionId = receipt.target_session_id as string;
+    const taskLink = typeof receipt.task_link === 'string' && parseSessionDeepLinkHref(receipt.task_link.trim())
+      ? receipt.task_link.trim()
+      : null;
+    const sessionId = taskLink ?? (receipt.target_session_id as string);
     const previous = tasks.get(sessionId);
     tasks.set(sessionId, {
       sessionId,
@@ -105,27 +116,29 @@ export function currentBuddyName(
   return name || null;
 }
 
-/** The live title of a task this chat refers to; remote chats read that computer's mirror. */
+/** The live title of a task this chat refers to; reads the target computer's store, never mixing local and remote IDs. */
 export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId: string | undefined, fallback: string | null): string | null {
   const selfDeviceId = useOptionalAuthDeviceId();
-  const target = parseSourceSessionTarget(sessionId);
+  const target = parseLinkedSessionTarget(sessionId);
+  const resolvedId = target?.sessionId ?? sessionId;
   const hostDeviceId = getStickySessionDeviceId(hostSessionId);
-  // An explicit receipt device wins over the computer hosting the teammate chat.
-  // Only a session owned by this computer may borrow a local buddy's name.
-  const deviceId = target?.deviceId ?? hostDeviceId ?? getStickySessionDeviceId(sessionId);
-  const buddyName = currentBuddyName(sessionId, !deviceId || deviceId === selfDeviceId, useBotProfiles());
+  // An explicit receipt device wins over the computer hosting the chat.
+  // Only a session owned by this computer may read a local buddy's name or local task title.
+  const deviceId = target?.deviceId ?? hostDeviceId ?? getStickySessionDeviceId(resolvedId);
+  const onThisComputer = !deviceId || deviceId === selfDeviceId || deviceId === 'local';
+  const buddyName = currentBuddyName(resolvedId, onThisComputer, useBotProfiles());
   const localTitle = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
-    () => (hostDeviceId || !sessionId ? null : sessionsStore.getTitleById(sessionId)),
+    () => (onThisComputer && resolvedId ? sessionsStore.getTitleById(resolvedId) : null),
   );
-  const remoteTitle = useRemoteSessionTitle(hostDeviceId ? sessionId : undefined);
-  return buddyName || (hostDeviceId ? remoteTitle : localTitle) || fallback;
+  const remoteTitle = useRemoteSessionTitle(onThisComputer ? undefined : resolvedId, deviceId ?? undefined);
+  return buddyName || (onThisComputer ? localTitle : remoteTitle) || fallback;
 }
 
 /** Opens a task this chat refers to, or null where the chat cannot navigate there. */
 export function useOpenLinkedTask(sessionId: string | undefined, hostSessionId: string | undefined): (() => void) | null {
   const { t } = useTranslation();
-  const target = parseSourceSessionTarget(sessionId);
+  const target = parseLinkedSessionTarget(sessionId);
   // An explicit receipt device wins over the computer hosting the teammate chat.
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const { openTarget, navigationMode } = useSessionLinkTarget(
@@ -161,7 +174,7 @@ export function resolveLinkedTaskStatus({ run, livePhase, attention, known }: {
 
 export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | undefined): LinkedTaskStatus | null {
   const selfDeviceId = useOptionalAuthDeviceId();
-  const target = parseSourceSessionTarget(sessionId);
+  const target = parseLinkedSessionTarget(sessionId);
   const id = target?.sessionId ?? sessionId;
   // Same choice as useOpenLinkedTask: the receipt's device wins over the computer hosting the chat;
   // only then is this computer's own id read as local.
@@ -276,6 +289,7 @@ function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
  * the reply's last sentence rather than a separate card (owner's pick, 2026-11-10).
  */
 export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
+  if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   return (
     <div className="mt-2 flex flex-col gap-1" data-testid="bot-started-tasks">
       {tasks.map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
@@ -307,7 +321,7 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
 /** Standalone row for a turn whose tasks have no reply to sit in. */
 export function BotStartedTasks({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
   const { t } = useTranslation();
-  if (tasks.length === 0) return null;
+  if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   return (
     <div className="my-1 flex max-w-[680px] flex-col gap-2" data-testid="bot-started-tasks">
       <span className="text-12 font-medium text-[var(--text-secondary)]">

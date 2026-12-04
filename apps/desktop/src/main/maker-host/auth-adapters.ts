@@ -42,7 +42,7 @@ import type {
 import { getCachedBinaryStatus, isVettedAgentBinaryPath } from '../agent-binaries/index.js';
 import { codexSharedAuthLinkUnavailableReason } from '../../shared/codexAuthReason.js';
 import { createLogger } from '../logger.js';
-import { prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
+import { codexGlobalSkillsPaths, prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
 import { prepareCodexGlobalRulesCopy } from './codex-global-rules.js';
 import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
@@ -499,10 +499,8 @@ export class DesktopClaudeAuthAdapter implements AuthAdapter {
     await presentation;
   }
 
-  /** Resolves with whether the projection is clean; warnings mean some links may be missing. */
-  async ensureSharedGlobalSkills(): Promise<boolean> {
-    // `await ...();` 形态是 authPassiveSharedInstance guard 的源码文本契约，勿改写。
-    return await this.sharedGlobalSkills.ensureSharedGlobalSkills();
+  async ensureSharedGlobalSkills(): Promise<void> {
+    await this.sharedGlobalSkills.ensureSharedGlobalSkills();
   }
 
   async getState(options?: AuthAdapterOptions): Promise<AuthState> {
@@ -794,6 +792,13 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
    * disabled approved source cannot survive in a cached Codex discovery root.
    */
   private readonly pendingAssetsPrep = new PreparationCache(0);
+
+  /**
+   * Palette listing (`maker:list-agent-skills`) only needs Codex's global skill links
+   * up to date. Every mutable input (owner/generation, root dir stats, and verified
+   * managed skill targets) is in the key; Codex launches still use `ensureGlobalCodexAssets`.
+   */
+  private readonly listingSkillsPrep = new PreparationCache(60_000);
 
   /**
    * 进行中的 reconcileWithSystemCodex 调用 —— 多个调用点 (构造 / getState / getAuthEnv /
@@ -1283,12 +1288,64 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     }
   }
 
-  async ensureGlobalCodexAssets(): Promise<boolean> {
+  async ensureGlobalCodexAssets(): Promise<void> {
     const scope = preparationScope();
-    return this.pendingAssetsPrep.ensure(scope.key, async () => {
-      const sharedClean = await this.runEnsureGlobalCodexSkills(scope.ownerId);
-      await this.runEnsureGlobalCodexPlugins();
-      return sharedClean;
+    await this.pendingAssetsPrep.ensure(scope.key, async () => {
+      // Skills/rules and plugins touch disjoint paths under codexHome; run them concurrently
+      // while preserving error priority (verified skill catalog failure before plugin gate).
+      const [skillsResult, pluginsResult] = await Promise.allSettled([
+        this.runEnsureGlobalCodexSkills(scope.ownerId),
+        this.runEnsureGlobalCodexPlugins(),
+      ]);
+      if (skillsResult.status === 'rejected') throw skillsResult.reason;
+      if (pluginsResult.status === 'rejected') throw pluginsResult.reason;
+      return true;
+    });
+  }
+
+  /**
+   * Lightweight skill-only preparation for `maker:list-agent-skills` palette reads.
+   * Skips repeated Codex link/rules/plugin walks when global roots and verified managed
+   * skills are unchanged; actual Codex app-server launches still run `ensureGlobalCodexAssets`.
+   */
+  async ensureGlobalCodexSkillsForListing(): Promise<void> {
+    const scope = preparationScope();
+    await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+    const paths = codexGlobalSkillsPaths(this.codexHome);
+    const [managedSkills, dirStamps] = await Promise.all([
+      listCindyManagedSkills(),
+      Promise.all([
+        { dir: paths.skillsDir, followSymlink: false },
+        { dir: paths.legacyCodexSkillsDir, followSymlink: true },
+        { dir: paths.sharedAgentsSkillsDir, followSymlink: true },
+      ].map(async ({ dir, followSymlink }) => {
+        try {
+          const stat = followSymlink
+            ? await fsp.stat(dir, { bigint: true })
+            : await fsp.lstat(dir, { bigint: true });
+          return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+        } catch {
+          return null;
+        }
+      })),
+    ]);
+    const key = JSON.stringify([
+      scope.key,
+      paths.codexHome,
+      dirStamps,
+      managedSkills.map((skill) => [skill.claudeCommandName, skill.path ?? null]),
+    ]);
+    await this.listingSkillsPrep.ensure(key, async () => {
+      const outcome = await withSharedGlobalSkillProjectionMutation(scope.ownerId, async () =>
+        prepareCodexGlobalSkillsLinks(this.codexHome, {
+          managedRoots: await cindyManagedSkillRoots(),
+          managedSkills,
+        }),
+      );
+      for (const warning of outcome.warnings) {
+        assetPrepLog.warn('Codex global asset warning', { asset: 'skills', warning });
+      }
+      return outcome.warnings.length === 0 && scope.current();
     });
   }
 
@@ -1298,7 +1355,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     // owner guard) runs inside ensureSharedGlobalSkills and reports its own warnings, so
     // Codex does not repeat it; per-launch freshness of the approved catalog comes from
     // prepareCodexGlobalSkillsLinks below.
-    const sharedClean = await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+    await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
 
     const [skillsOutcome, rulesOutcome] = await Promise.all([
       withSharedGlobalSkillProjectionMutation(ownerId, async () =>
@@ -1328,7 +1385,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         assetPrepLog.warn('Codex global asset warning', { asset: outcome.label, warning });
       }
     }
-    return sharedClean && outcomes.every((outcome) => outcome.ok && outcome.warnings.length === 0);
+    return outcomes.every((outcome) => outcome.ok && outcome.warnings.length === 0);
   }
 
   private async runEnsureGlobalCodexPlugins(): Promise<void> {

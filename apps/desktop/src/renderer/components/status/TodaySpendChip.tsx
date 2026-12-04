@@ -35,7 +35,7 @@ import {
   DAILY_SOFT_LIMIT_FACTOR,
   formatCompactMoney,
   formatCompactTokens,
-  formatModelShort,
+  formatItemizedUsageModelLabel,
   formatTurnCostMoney,
   formatTurnCostUsd,
 } from '@/lib/usageFormat';
@@ -139,11 +139,13 @@ import {
   buildZhipuUsageCard,
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
+  buildBailianPersonalUsageCard,
   type UsageCardAccount,
 } from './usageCardModel';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import {
   getProviderAccountUsageDashboardUrlView,
+  isBailianPersonalProviderView,
   hasDeepSeekOfficialRouteView,
   isZhipuCodingPlanProviderView,
 } from '@/lib/providerAccountUsageView';
@@ -693,7 +695,7 @@ function toQuotaHoverCardTurnUsage(
     ...(details.perModelCost
       ? {
           perModelCost: details.perModelCost.map((entry) => ({
-            model: formatModelShort(entry.model),
+            model: formatItemizedUsageModelLabel(entry.model),
             costText: formatTurnCostMoney(entry.money),
           })),
         }
@@ -1125,7 +1127,6 @@ export function TodaySpendChip({
     !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
   const usesKimiCodingForm = !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
   const usesOpenCodeGoForm = !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
-  const usesProviderAccountUsageForm = usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   // 会话所在引擎 → 查询用 runtime：同一供应商各引擎可用不同账户的独立密钥，
   // 余额/配额必须对准当前会话实际路由的账户（vendorKey 缺省 = 默认路由，不传）。
   const providerAccountAgent: AgentKind | undefined =
@@ -1136,6 +1137,8 @@ export function TodaySpendChip({
         : vendorKey === 'pi'
           ? 'pi'
           : undefined;
+  const usesBailianPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesProviderAccountUsageForm = usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
@@ -1563,6 +1566,8 @@ export function TodaySpendChip({
           ? t('todaySpend.openClaudeUsage')
           : usesKimiCodingForm
             ? t('providerAccountUsage.kimi.usage')
+            : usesBailianPersonalForm
+              ? t('providerAccountUsage.bailian.dashboard')
             : usesDeepSeekAccountForm
             ? t('providerAccountUsage.openDashboard')
             : usesZhipuCodingPlanForm
@@ -1576,7 +1581,16 @@ export function TodaySpendChip({
 
   // 当前形态下 chip 展示的限额窗口段 (Codex 订阅 / Claude 订阅 / 智谱 Coding Plan 共用结构);
   // 其它形态为空数组, 两个 rollup slot 空转。
-  const chipWindows: ChipWindowSegment[] = usesKimiCodingForm
+  const bailianWindow = providerAccountSnapshot?.kind === 'bailian-personal-quota'
+    && (providerAccountSnapshot.resetsAt === null || providerAccountSnapshot.resetsAt > windowLabelNowMs) ? providerAccountSnapshot : null;
+  const bailianChipWindow = providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale
+    ? null
+    : bailianWindow;
+  const chipWindows: ChipWindowSegment[] = usesBailianPersonalForm && bailianChipWindow
+    ? [{ key: 'bailian-monthly', label: t('providerAccountUsage.kimi.limit_month_total'),
+        remainingPercent: 100 - bailianChipWindow.usedPercent, resetsAtMs: bailianChipWindow.resetsAt,
+        resetPending: false, level: quotaLevelFromUsed(bailianChipWindow.usedPercent) }]
+    : usesKimiCodingForm
     ? (providerAccountSnapshot?.kind === 'kimi-coding-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
       ? providerAccountSnapshot.windows.slice(0, 2).map(w => ({
         key: w.id,
@@ -1880,7 +1894,9 @@ export function TodaySpendChip({
     // SSH 远程(remoteHostId)没有账号快照镜像,只显示价值估算;device-link 远程的
     // accountUsage / xai / claude 快照均已在上方切到被控端镜像,与本机同一套卡片渲染。
     if (!remoteHostId) {
-      account = usesKimiCodingForm
+      account = usesBailianPersonalForm
+        ? buildBailianPersonalUsageCard(bailianWindow, t)
+        : usesKimiCodingForm
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
         : usesOpenCodeGoForm
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
@@ -1908,9 +1924,9 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesKimiCodingForm || usesOpenCodeGoForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        account.emptyText = t(`providerAccountUsage.${usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
       }
       if (
         !usesProviderAccountUsageForm &&

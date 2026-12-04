@@ -32,20 +32,24 @@ export function EffortSlider({
   stops,
   value,
   recommended,
+  unselectedLabel = null,
   labelOf,
   onChange,
   disabled = false,
   showBubble = true,
   endLabels = 'dragging',
   onPreviewChange,
+  externalDragPos = null,
   className,
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高。长度必须 ≥2。 */
   stops: readonly Effort[];
-  /** 当前生效档位;不在 stops 里时回落到首档位置(调用方通常已收敛过)。 */
+  /** 当前生效档位;null 表示当前为混合自定义态（未选定单一档位，点/拖任意档位均触发 onChange）。 */
   value: Effort | null;
   /** 推荐档(目录 defaultEffort);气泡里标注「推荐」。 */
   recommended?: Effort | null;
+  /** value 为 null 时的读屏文案（如「自定义」）。 */
+  unselectedLabel?: string | null;
   /** 档位 → 显示文案(i18n,绝不入库)。 */
   labelOf: (effort: Effort) => string;
   onChange: (effort: Effort) => void;
@@ -56,6 +60,8 @@ export function EffortSlider({
   endLabels?: 'dragging' | 'always';
   /** 拖动 / 按下期间预览到的档位(还没提交);松手或取消时回 null。 */
   onPreviewChange?: (effort: Effort | null) => void;
+  /** 外部手势(如触发按钮长按左右拖动)驱动的连续坐标(0..stops.length-1);非 null 时直接同步拖动预览态。 */
+  externalDragPos?: number | null;
   /** 外层容器的尺寸类。 */
   className?: string;
 }) {
@@ -76,13 +82,25 @@ export function EffortSlider({
   }, [stopsKey]);
 
   const lastIndex = Math.max(0, stops.length - 1);
-  const valueIndex = Math.max(0, value ? stops.indexOf(value) : -1);
-  const activeIndex = dragPos === null ? valueIndex : Math.round(dragPos);
+  const resolvedValueIndex = value ? stops.indexOf(value) : -1;
+  const hasSelectedValue = resolvedValueIndex >= 0;
+  const fallbackIndex =
+    recommended && stops.includes(recommended) ? stops.indexOf(recommended) : Math.floor(lastIndex / 2);
+  const valueIndex = hasSelectedValue ? resolvedValueIndex : fallbackIndex;
+  const externalActive = !disabled && externalDragPos !== null && externalDragPos !== undefined;
+  const clampedExternalPos = externalActive
+    ? Math.min(lastIndex, Math.max(0, externalDragPos))
+    : null;
+  const effectiveDragPos = dragPos ?? clampedExternalPos;
+  const effectiveDragging = dragging || externalActive;
+  const isUnselected = !hasSelectedValue && effectiveDragPos === null;
+  const activeIndex = effectiveDragPos === null ? valueIndex : Math.round(effectiveDragPos);
   const activeStop = stops[Math.min(lastIndex, Math.max(0, activeIndex))] ?? stops[0];
-  const position = dragPos ?? valueIndex;
+  const position = effectiveDragPos ?? valueIndex;
   const percent = lastIndex > 0 ? (position / lastIndex) * 100 : 0;
-  const color = dragPos === null ? effortTierColor(activeStop) : effortTierColorAt(stops, dragPos);
-  const previewStop = dragPos === null ? null : (activeStop ?? null);
+  const color =
+    effectiveDragPos === null ? effortTierColor(activeStop) : effortTierColorAt(stops, effectiveDragPos);
+  const previewStop = effectiveDragPos === null ? null : (activeStop ?? null);
   const previewRef = useRef(onPreviewChange);
   previewRef.current = onPreviewChange;
   useEffect(() => {
@@ -158,6 +176,12 @@ export function EffortSlider({
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
+    if (!hasSelectedValue && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      event.stopPropagation();
+      commit(valueIndex);
+      return;
+    }
     const delta =
       event.key === 'ArrowRight' || event.key === 'ArrowUp'
         ? 1
@@ -174,7 +198,7 @@ export function EffortSlider({
     commit(Math.min(lastIndex, Math.max(0, valueIndex + delta)));
   };
 
-  const live = dragging && draggingRef.current;
+  const live = (dragging && draggingRef.current) || externalActive;
   const transition = live
     ? 'none'
     : 'left var(--motion-base) var(--motion-ease-out), width var(--motion-fast) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out)';
@@ -200,13 +224,13 @@ export function EffortSlider({
       <div
         ref={trackRef}
         role="slider"
-        data-dragging={dragging || undefined}
+        data-dragging={effectiveDragging || undefined}
         tabIndex={disabled ? -1 : 0}
         aria-label={t('newChat.modelSelector.effortLabel')}
         aria-valuemin={0}
         aria-valuemax={lastIndex}
-        aria-valuenow={activeIndex}
-        aria-valuetext={activeStop ? labelOf(activeStop) : undefined}
+        aria-valuenow={isUnselected ? undefined : activeIndex}
+        aria-valuetext={isUnselected ? (unselectedLabel ?? undefined) : (activeStop ? labelOf(activeStop) : undefined)}
         aria-disabled={disabled}
         onPointerDown={onPointerDown}
         onKeyDown={onKeyDown}
@@ -219,7 +243,7 @@ export function EffortSlider({
         <div
           data-effort-fill
           className="absolute left-0 z-[1] h-3 rounded-full"
-          style={{ width: `${percent}%`, backgroundColor: color, transition }}
+          style={{ width: isUnselected ? '0%' : `${percent}%`, backgroundColor: color, transition }}
         />
         {stops.map((stop, index) =>
           index === 0 || index === lastIndex ? null : (
@@ -238,15 +262,17 @@ export function EffortSlider({
         )}
         <div
           data-effort-thumb
+          data-unselected={isUnselected ? 'true' : undefined}
           className={cn(
-            'absolute z-[3] -translate-x-1/2 rounded-full border-[2.5px] border-[var(--model-dropdown-bg)]',
+            'absolute z-[3] -translate-x-1/2 rounded-full border-[2.5px]',
+            isUnselected ? 'border-[var(--text-tertiary)]' : 'border-[var(--model-dropdown-bg)]',
           )}
           style={{
             left: `${percent}%`,
-            backgroundColor: color,
+            backgroundColor: isUnselected ? 'var(--model-dropdown-bg)' : color,
             // 设计稿的滑块「描边环」:2.5px 面板底色描边 + 4px 同色 22% 外晕。
             // 外晕是滑块在深浅两种轨道色上都能被一眼找到的原因,不是装饰。
-            boxShadow: `0 0 0 4px color-mix(in srgb, ${color} 22%, transparent)`,
+            boxShadow: isUnselected ? 'none' : `0 0 0 4px color-mix(in srgb, ${color} 22%, transparent)`,
             transition: `${live ? '' : 'left var(--motion-base) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out), '}width var(--motion-fast) var(--motion-ease-out), height var(--motion-fast) var(--motion-ease-out), box-shadow var(--motion-fast) var(--motion-ease-out)`,
           }}
         >
@@ -256,7 +282,7 @@ export function EffortSlider({
                 'pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1',
                 'bg-[var(--tooltip-bg)] text-11 text-[var(--tooltip-text)] opacity-0 transition-opacity duration-100',
                 'group-hover/effort:opacity-100',
-                dragging && 'opacity-100',
+                effectiveDragging && 'opacity-100',
               )}
             >
               {bubbleContent}
@@ -270,7 +296,7 @@ export function EffortSlider({
         className={cn(
           'pointer-events-none absolute inset-x-1 -bottom-0.5 flex justify-between text-10 text-[var(--text-tertiary)]',
           'transition-opacity duration-150',
-          dragging || endLabels === 'always' ? 'opacity-100' : 'opacity-0',
+          effectiveDragging || endLabels === 'always' ? 'opacity-100' : 'opacity-0',
         )}
       >
         <span>{t('newChat.modelSelector.unified.effortEndFast')}</span>

@@ -62,8 +62,9 @@ export function resolveQueueHoldRow(
     canHold: !isHeld && !isAfterStop,
     canRelease: isHeld,
     movable: !isHeld && !isAfterStop,
-    // 停点行本身保持正常亮度：暂停标识已说明它停在这里，而「继续发送」就在它的
-    // 菜单里，跟着一起变淡会让人以为点不了。只有被它拦住的后继行需要变淡。
-    dimmed: isAfterStop,
+    // 从停点行起整段变淡：语义就是「从这条开始都不会自动发送」，停点行自己留在
+    // 正常亮度反而让人分不清边界落在哪一行。停点行带着「从这条开始暂停」标识，
+    // 「继续发送」仍在它的菜单里，变淡不影响入口。
+    dimmed: isHeld || isAfterStop,
   };
 }

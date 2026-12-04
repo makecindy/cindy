@@ -1,8 +1,8 @@
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { openLinuxDesktopInput } from './linuxInputHost';
 import type { LinuxDesktopInput } from './linuxX11Input';
-import { app, screen } from 'electron';
-import { linuxX11Modes } from './linuxX11Modes';
+import { app, powerMonitor, screen } from 'electron';
+import { linuxX11Modes, type X11RestorableOutput } from './linuxX11Modes';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -15,8 +15,19 @@ import type {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { HumanDesktopInput } from './inputOwnership';
-import { resolveLinuxInputBinary, isX11Desktop, x11InputGeometry, x11PhysicalBounds } from './linuxInput';
-import { GNOME_DISPLAY } from './gnomeDesktop';
+import {
+  resolveLinuxInputBinary,
+  isX11Desktop,
+  resolveX11InputGeometry,
+  resolveX11PhysicalTarget,
+  x11LayoutSignature,
+  type X11DisplayLike,
+} from './linuxInput';
+import {
+  GNOME_DISPLAY,
+  readGnomeDisplayModes,
+  setGnomeDisplayMode,
+} from './gnomeDesktop';
 import { readLinuxUnlockState } from './linuxCredentials';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
 import {
@@ -162,12 +173,8 @@ async function resolveBinary(): Promise<string> {
 
 export { resolveBinary as resolveDesktopInputBinary };
 
-/** Probe the actual input process, never CuaDriver's or Electron's AX grant. */
-export async function readDesktopLockState(): Promise<'locked' | 'unlocked' | 'unavailable'> {
-  if (process.platform === 'linux') {
-    return readLinuxUnlockState();
-  }
-  if (process.platform !== 'darwin' && process.platform !== 'win32') return 'unavailable';
+type DesktopLockState = 'locked' | 'unlocked' | 'unavailable';
+async function probeDesktopLockState(): Promise<DesktopLockState> {
   try {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
       timeout: 5000,
@@ -178,6 +185,38 @@ export async function readDesktopLockState(): Promise<'locked' | 'unlocked' | 'u
   } catch {
     return 'unavailable';
   }
+}
+
+let macLockState: DesktopLockState = 'unavailable';
+let macLockValidUntil = 0;
+let macLockProbe: Promise<DesktopLockState> | null = null;
+let observingMacLock = false;
+function setMacLockState(state: DesktopLockState): void {
+  macLockState = state;
+  macLockValidUntil = state === 'unavailable' ? 0 : performance.now() + 30_000;
+  macLockProbe = null;
+}
+export async function readDesktopLockState(): Promise<DesktopLockState> {
+  if (process.platform === 'linux') return readLinuxUnlockState();
+  if (process.platform === 'win32') return probeDesktopLockState();
+  if (process.platform !== 'darwin') return 'unavailable';
+  if (!observingMacLock) {
+    powerMonitor.on('lock-screen', () => setMacLockState('locked'));
+    powerMonitor.on('unlock-screen', () => setMacLockState('unlocked'));
+    powerMonitor.on('suspend', () => setMacLockState('unavailable'));
+    powerMonitor.on('resume', () => setMacLockState('unavailable'));
+    powerMonitor.on('user-did-become-active', () => setMacLockState('unavailable'));
+    powerMonitor.on('user-did-resign-active', () => setMacLockState('unavailable'));
+    observingMacLock = true;
+  }
+  if (performance.now() < macLockValidUntil) return macLockState;
+  if (macLockProbe) return macLockProbe;
+  const probe = probeDesktopLockState().then((state) => {
+    if (macLockProbe === probe) setMacLockState(state);
+    return macLockState;
+  });
+  macLockProbe = probe;
+  return probe;
 }
 
 export async function readDesktopInputPermission(
@@ -304,6 +343,7 @@ export class DesktopInputHost {
   private stopping: Promise<void> = Promise.resolve();
   private privacyPaused = false;
   private x11Geometry: string[] | null = null;
+  private x11Layout: string | null = null;
   private linuxPoint: ((x: number, y: number) => { x: number; y: number }) | null = null;
   /** 代输入 live view: the helper confines input to this window and maps 0–1 fractions itself. */
   private window: { windowId: number; pid: number } | null = null;
@@ -374,7 +414,21 @@ export class DesktopInputHost {
         this.privacyPaused = false;
         return;
       }
-      this.x11Geometry = x11 ? x11InputGeometry(screen.getAllDisplays(), displayId) : null;
+      if (x11) {
+        const displays = screen.getAllDisplays();
+        const layout = x11LayoutSignature(displays);
+        const geometry = await resolveX11InputGeometry(displays, displayId, {
+          primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
+        });
+        if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (x11LayoutSignature(screen.getAllDisplays()) !== layout)
+          throw new Error('DESKTOP_DISPLAY_MISSING');
+        this.x11Geometry = geometry;
+        this.x11Layout = layout;
+      } else {
+        this.x11Geometry = null;
+        this.x11Layout = null;
+      }
       if (platform === 'linux' && !x11 && !gnome && displayId !== WAYLAND_DISPLAY_ID) {
         this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -537,8 +591,8 @@ export class DesktopInputHost {
   private checkX11Geometry(): void {
     if (
       this.x11Geometry &&
-      x11InputGeometry(screen.getAllDisplays(), this.displayId).join(',') !==
-        this.x11Geometry.join(',')
+      this.x11Layout &&
+      x11LayoutSignature(screen.getAllDisplays()) !== this.x11Layout
     )
       throw new Error('DESKTOP_DISPLAY_MISSING');
   }
@@ -651,6 +705,8 @@ export class DesktopInputHost {
     this.generation++;
     this.privacyPaused = false;
     this.window = null;
+    this.x11Geometry = null;
+    this.x11Layout = null;
     this.acknowledge?.(new Error('DESKTOP_LEASE_EXPIRED'));
     const linuxX11 = this.linuxX11;
     this.linuxX11 = null;
@@ -723,13 +779,41 @@ export async function isEditableDesktopPoint(displayId: string, x: number, y: nu
 }
 
 /** RandR works in X11 pixels; Electron bounds are scaled (e.g. 1920x1080 for a
- * 3840x2160 output at 200%). Mixed scale factors cannot be mapped. */
-function x11ModeBounds(displays: Parameters<typeof x11PhysicalBounds>[0], displayId: string) {
+ * 3840x2160 output at 200%). Carries explicit coordinate space (`normalized` vs
+ * `absolute`) so offset multi-monitor setups always target the intended output. */
+async function x11ModeTarget(displays: readonly X11DisplayLike[], displayId: string) {
   try {
-    return x11PhysicalBounds(displays, displayId);
+    return await resolveX11PhysicalTarget(displays, displayId, {
+      primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
+    });
   } catch {
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   }
+}
+
+/** Convert RandR physical mode dimensions to Electron DIP logical sizes so
+ * resolution waiting, lease geometry, and viewer mode menus share one domain. */
+function x11ModesToDip(
+  modes: readonly RemoteDesktopDisplayMode[],
+  display: { scaleFactor: number; size?: { width: number; height: number } },
+): RemoteDesktopDisplayMode[] {
+  const scale = display.scaleFactor;
+  if (!Number.isFinite(scale) || scale <= 0 || scale === 1) return [...modes];
+  return modes.map((mode) => {
+    const width = Math.max(1, Math.round(mode.width / scale));
+    const height = Math.max(1, Math.round(mode.height / scale));
+    if (
+      mode.current &&
+      display.size &&
+      Number.isInteger(display.size.width) &&
+      Number.isInteger(display.size.height) &&
+      Math.abs(width - display.size.width) <= 1 &&
+      Math.abs(height - display.size.height) <= 1
+    ) {
+      return { ...mode, width: display.size.width, height: display.size.height };
+    }
+    return { ...mode, width, height };
+  });
 }
 
 /** Native mode IDs come only from this computer's current display enumeration. */
@@ -737,9 +821,13 @@ export async function readDesktopDisplayModes(
   displayId: string,
 ): Promise<RemoteDesktopDisplayMode[]> {
   if (process.platform === 'linux') {
+    if (GNOME_DISPLAY.test(displayId)) return readGnomeDisplayModes(displayId);
     const displays = screen.getAllDisplays();
-    if (isX11Desktop() && displays.some(({ id }) => String(id) === displayId))
-      return linuxX11Modes.read(x11ModeBounds(displays, displayId));
+    const display = displays.find(({ id }) => String(id) === displayId);
+    if (isX11Desktop() && display) {
+      const modes = await linuxX11Modes.read(await x11ModeTarget(displays, displayId));
+      return x11ModesToDip(modes, display);
+    }
     return readLinuxDisplayModes(displayId);
   }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
@@ -768,20 +856,68 @@ export async function readDesktopDisplayModes(
   return modes;
 }
 let changingResolution = false;
+/** RandR output identity pinned right before the first temporary X11 mode
+ * switch for a displayId, so restoration still targets the exact connector
+ * even if the new resolution made non-primary displays ambiguous. */
+const savedX11RestoreOutputs = new Map<string, X11RestorableOutput>();
+
+export function clearSavedX11DisplayMode(displayId: string): void {
+  savedX11RestoreOutputs.delete(displayId);
+}
+
 export async function setDesktopDisplayMode(
   displayId: string,
   modeId: string,
   beforeChange: () => void,
   restoringOriginal = false,
+  temporary = false,
 ): Promise<void> {
   if (changingResolution) throw new Error('DESKTOP_DISPLAY_BUSY');
   changingResolution = true;
   try {
     if (process.platform === 'linux') {
+      if (GNOME_DISPLAY.test(displayId))
+        return await setGnomeDisplayMode(displayId, modeId, beforeChange, {
+          restoringOriginal,
+          temporary,
+        });
       const displays = screen.getAllDisplays();
-      return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
-        ? linuxX11Modes.set(x11ModeBounds(displays, displayId), modeId, beforeChange)
-        : setLinuxDisplayMode(displayId, modeId, beforeChange));
+      const onX11 = isX11Desktop();
+      if (onX11 && displays.some(({ id }) => String(id) === displayId)) {
+        const saved = savedX11RestoreOutputs.get(displayId);
+        if (saved && !(await saved.sameDisplay())) {
+          savedX11RestoreOutputs.delete(displayId);
+        }
+        if (restoringOriginal) {
+          const activeSaved = savedX11RestoreOutputs.get(displayId);
+          if (activeSaved && activeSaved.originalModeId === modeId) {
+            await linuxX11Modes.setOutput(activeSaved.outputName, modeId, beforeChange);
+            savedX11RestoreOutputs.delete(displayId);
+            return;
+          }
+          if (activeSaved) savedX11RestoreOutputs.delete(displayId);
+          await linuxX11Modes.set(await x11ModeTarget(displays, displayId), modeId, beforeChange);
+          return;
+        }
+        await linuxX11Modes.set(
+          await x11ModeTarget(displays, displayId),
+          modeId,
+          beforeChange,
+          temporary
+            ? (resolved) => {
+                const existing = savedX11RestoreOutputs.get(displayId);
+                if (!existing || existing.outputName !== resolved.outputName) {
+                  savedX11RestoreOutputs.set(displayId, resolved);
+                }
+              }
+            : () => {
+                savedX11RestoreOutputs.delete(displayId);
+              },
+        );
+        return;
+      }
+      if (onX11) savedX11RestoreOutputs.delete(displayId);
+      return await setLinuxDisplayMode(displayId, modeId, beforeChange);
     }
     if (
       process.platform !== 'darwin' ||

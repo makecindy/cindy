@@ -49,6 +49,7 @@ import {
   updateSecondaryWindowVisibleSessions,
 } from '../secondaryWindowRegistry.js';
 import { groupChatIslandId, type AgentIslandGroupChatInput } from './groupChat.js';
+import { getAgentIslandService, setAgentIslandService } from './current.js';
 import {
   AGENT_ISLAND_CONSUME_ENTRY_ALERT_CHANNEL,
   AGENT_ISLAND_MAX_RESIZABLE_WIDTH,
@@ -117,6 +118,10 @@ import { shouldNotifyAgentIslandForSession } from './notificationPolicy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { confirmIslandArchive } from './archiveConfirmation.js';
 import { AgentIslandLiveActivity, agentIslandLiveActivityStateFromPill } from './liveActivity.js';
+import {
+  isLocalPrivacyScreenActive,
+  onLocalPrivacyScreenChange,
+} from '../remote-desktop/privacyScreenPresence.js';
 import { playAgentIslandSoundWithAfplay } from './soundFallback.js';
 import { remoteInvoke } from '../device-link/index.js';
 import { bindingStore } from '../im/binding.js';
@@ -145,6 +150,7 @@ import {
   buildAgentIslandTaskOverview,
   buildLocalAgentIslandTaskOverview,
   buildAllSessionActivitySnapshots,
+  readSessionActivityFlags,
   buildDeviceSessionActivitySnapshots,
   closeAgentIslandSessionPreservingUnread,
   completeAgentIslandSessionWithoutAttention,
@@ -162,6 +168,7 @@ import {
   patchAgentIslandMetadata,
   removeAgentIslandSession,
   resetAgentIslandState,
+  resumeAgentIslandBackgroundWork,
   rollbackAgentIslandUserPrompt,
   requestAgentIslandSessionFocus,
   setAgentIslandAppFocused,
@@ -317,7 +324,7 @@ const HEADLESS_AGENT_ISLAND_NATIVE_HOST: AgentIslandNativeRenderer = {
   suspend: () => undefined,
 };
 
-let serviceSingleton: AgentIslandService | null = null;
+export { getAgentIslandService };
 
 /**
  * Creates the process-wide Agent Island activity coordinator.
@@ -327,37 +334,40 @@ let serviceSingleton: AgentIslandService | null = null;
  * activity snapshots.
  */
 export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslandService | null {
-  if (serviceSingleton) return serviceSingleton;
+  const existing = getAgentIslandService();
+  if (existing) return existing;
   const supportsNativeIsland = isAgentIslandSupportedPlatform(process.platform, getOsRelease());
   const liveActivity = deps.liveActivity
     ?? (supportsNativeIsland && process.platform === 'darwin' ? new AgentIslandLiveActivity({ appName: BRAND_NAME }) : null);
-  serviceSingleton = new AgentIslandService({
+  const service = new AgentIslandService({
     ...deps,
     nativeHost: deps.nativeHost ?? (supportsNativeIsland ? undefined : HEADLESS_AGENT_ISLAND_NATIVE_HOST),
     liveActivity,
     playSoundWithoutHelper: deps.playSoundWithoutHelper ?? (liveActivity ? playAgentIslandSoundWithAfplay : undefined),
   });
+  setAgentIslandService(service);
   if (liveActivity) {
+    liveActivity.setSuppressed(isLocalPrivacyScreenActive());
+    const stopPrivacyWatch = onLocalPrivacyScreenChange((active) => liveActivity.setSuppressed(active));
     app.on('browser-window-focus', () => liveActivity.notifyWindowVisible());
-    app.on('will-quit', () => liveActivity.dispose());
+    app.on('will-quit', () => {
+      stopPrivacyWatch();
+      liveActivity.dispose();
+    });
   }
   setAgentIslandCompanionChangeSink({
-    companionChanged: (botId) => serviceSingleton?.handleCompanionProfileChanged(botId),
-    groupChanged: (groupId) => serviceSingleton?.handleBotGroupChanged(groupId),
-    inboxFactsChanged: (sessionId) => serviceSingleton?.handleSessionInboxFactsChanged(sessionId),
+    companionChanged: (botId) => service.handleCompanionProfileChanged(botId),
+    groupChanged: (groupId) => service.handleBotGroupChanged(groupId),
+    inboxFactsChanged: (sessionId) => service.handleSessionInboxFactsChanged(sessionId),
   });
   // 远程任务同步与原生岛面无关:无原生岛的平台也要靠它发桌面通知。
-  serviceSingleton.registerDeviceSessionIpc();
+  service.registerDeviceSessionIpc();
   if (supportsNativeIsland) {
-    serviceSingleton.registerIpc();
+    service.registerIpc();
   } else {
-    serviceSingleton.setEnabled(false);
+    service.setEnabled(false);
   }
-  return serviceSingleton;
-}
-
-export function getAgentIslandService(): AgentIslandService | null {
-  return serviceSingleton;
+  return service;
 }
 
 function sessionActivitySnapshotsEqual(
@@ -2282,6 +2292,10 @@ export class AgentIslandService {
     return this.buildSessionActivityPayload().map(canonicalSessionActivity);
   }
 
+  getSessionActivityFlags(ids: Iterable<string>) {
+    return readSessionActivityFlags(this.state, ids);
+  }
+
   /** Complete owned-host list, including unread results past the island's display TTL. */
   getNotificationRequestIds(sessionId: string): string[] {
     return [...(this.state.sessions.get(sessionId)?.pendingInteractionIds ?? [])];
@@ -2638,6 +2652,13 @@ export class AgentIslandService {
   }
 
   private publish(): void {
+    this.publishState();
+    // A plugin engine's background work held back by a turn or an interaction takes over
+    // once they end. Published as a second frame: the turn's completion has gone out first.
+    if (resumeAgentIslandBackgroundWork(this.state, Date.now())) this.publishState();
+  }
+
+  private publishState(): void {
     this.syncDisplaySuppression();
     const now = Date.now();
     if (!this.enabledSynced) {

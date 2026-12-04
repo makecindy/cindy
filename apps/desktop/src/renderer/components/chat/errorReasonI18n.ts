@@ -1,7 +1,9 @@
 import type { TFunction } from 'i18next';
+import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
+  isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
@@ -24,6 +26,7 @@ import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError
  */
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
+  'malformed-tool-markup': 'logic.errors.malformedToolMarkup',
   'empty-response': 'logic.errors.emptyResponse',
   'turn-failed': 'logic.errors.turnFailed',
   'silent-stop-exhausted': 'logic.errors.silentStopExhausted',
@@ -42,6 +45,8 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   // Persisted error rows and the live reason both lack a reliable retirement
   // cause, so use copy that does not claim a location or authentication cause.
   'app-server-force-retired': 'chat.errorBanner.codexAppServerRetired',
+  // The bridge can close for reasons unrelated to the provider; avoid attributing a cause.
+  bridge_stream_closed: 'chat.errorBanner.replyFailed',
   // 压缩风暴分两条:有切模型证据的才点名切模型。共用一条会让没切过模型(或已切回)
   // 的用户看到「请切回原模型」这种无从执行的指令 —— 这里的文案会覆盖 maker-core
   // 合成的 message,所以 reason 选错等于用户唯一看到的那句话就是错的。
@@ -58,8 +63,9 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   session_closed_mid_turn: 'logic.errors.sessionClosedMidTurn',
   turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   bridge_turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
-  'context-overflow': 'chat.errorBanner.contextOverflow',
   [REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON]: 'chat.errorBanner.remoteCompactEncryptedContent',
+  [CONTEXT_OVERFLOW_REASON]: 'chat.errorBanner.contextOverflow',
+  [PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON]: 'chat.errorBanner.contextOverflow',
   [UPSTREAM_OVERLOAD_REASON]: 'chat.errorBanner.overloadBusyNoRetry',
   'UPSTREAM_OVERLOADED': 'chat.errorBanner.overloadBusyNoRetry',
   'acp-usage-limit': 'chat.errorBanner.usageLimitReached',
@@ -94,7 +100,7 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (message.startsWith('provider-rejected-before-dispatch: Provider rejected the Session send before dispatch: ')) {
     return 'chat.errorBanner.messageNotSent';
   }
-  if ((!reason || reason === 'context-overflow') && isRemoteCompactEncryptedContentError(message, reason)) {
+  if ((!reason || isContextOverflowReason(reason)) && isRemoteCompactEncryptedContentError(message, reason)) {
     return 'chat.errorBanner.remoteCompactEncryptedContent';
   }
   if (isProviderSafetyRefusalError(message, reason)) {
@@ -103,5 +109,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (isAcpAccountVerificationRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.verificationRequired';
   }
+  if (isAcpAccountLicenseRequiredError(message, reason)) {
+    return 'chat.subscriptionAccountError.licenseRequired';
+  }
+  if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
 }

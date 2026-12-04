@@ -49,6 +49,33 @@ describe('Skill activation preferences', () => {
     }
   });
 
+  // Startup perf regression: when any Skill is disabled, isCindyLearnSkillEnabled()
+  // must pass its verified descriptors into readDisabledSkillPaths(descriptors) instead
+  // of re-verifying (hashing) all built-in Skills a second time synchronously. Unit tier.
+  it('verifies built-in Skill descriptors only once in isCindyLearnSkillEnabled when another Skill is disabled', async () => {
+    const prefs = await import('../activationPreferences');
+    const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
+    const other = descriptors.find((descriptor) => descriptor.name === 'cindy-skill-creator')!;
+    const learn = descriptors.find((descriptor) => descriptor.name === 'learn')!;
+    await prefs.setCindySkillEnabled(other.absolutePath, false);
+    const read = vi.spyOn(fs, 'readFileSync');
+    const countSkillMdReads = () =>
+      read.mock.calls.filter(([file]) => typeof file === 'string' && path.basename(file) === 'SKILL.md').length;
+    try {
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
+      expect(countSkillMdReads()).toBe(descriptors.length);
+
+      read.mockClear();
+      await prefs.setCindySkillEnabled(learn.absolutePath, false);
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(false);
+      expect(countSkillMdReads()).toBe(descriptors.length);
+    } finally {
+      read.mockRestore();
+      await prefs.setCindySkillEnabled(other.absolutePath, true);
+      await prefs.setCindySkillEnabled(learn.absolutePath, true);
+    }
+  });
+
   it('clears only captured disabled intent, preserving later toggles and unrelated paths', async () => {
     const prefs = await import('../activationPreferences');
     const source = path.join(root, 'intent-source');

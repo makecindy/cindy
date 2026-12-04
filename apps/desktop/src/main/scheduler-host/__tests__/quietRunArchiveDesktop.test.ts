@@ -5,8 +5,11 @@
  */
 import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
-  busy: false, pending: false, action: 0,
-  row: {} as Record<string, unknown>, query: vi.fn(), patch: vi.fn(),
+  busy: false, pending: false, action: 0, used: false,
+  row: {} as Record<string, unknown>, query: vi.fn(), patch: vi.fn(), flushSnapshots: vi.fn(),
+}));
+vi.mock('../../localDb/agentInputQueueSnapshots', () => ({
+  awaitAgentInputQueueSnapshotPersistence: h.flushSnapshots,
 }));
 vi.mock('../../localDb/client/current', () => ({ getDbClient: () => ({ queryOne: h.query }) }));
 vi.mock('../../localDb/ipc/sessions', () => ({ patchSessionMetaInDb: h.patch }));
@@ -16,11 +19,15 @@ vi.mock('../../maker-ipc/register.js', () => ({
   hasPendingSchedulerTargetInput: () => h.pending,
   isSchedulerTargetSessionBusy: () => h.busy,
 }));
-import { archiveQuietScheduledTarget } from '../quietRunArchive.desktop';
+import { archiveQuietScheduledTarget, deleteUnusedScheduledTask } from '../quietRunArchive.desktop';
 beforeEach(() => {
-  h.busy = false; h.pending = false; h.action = 0;
+  h.busy = false; h.pending = false; h.action = 0; h.used = false;
   h.row = { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null };
-  h.query.mockReset().mockImplementation(async (sql: string) => sql.includes('FROM sessions s') ? h.row : null);
+  h.query.mockReset().mockImplementation(async (sql: string) => {
+    if (sql.includes('active_turn_started_at IS NOT NULL')) return h.used ? { hit: 1 } : null;
+    return sql.includes('FROM sessions s') ? h.row : null;
+  });
+  h.flushSnapshots.mockReset().mockResolvedValue(undefined);
   h.patch.mockReset().mockImplementation(async (_id, _patch, options) => options.beforeWrite());
 });
 it('archives an untouched task but preserves explicit snooze, pins and queued input', async () => {
@@ -50,5 +57,52 @@ it.each(['busy', 'pending', 'action'] as const)('rejects a new %s after asynchro
     options.beforeWrite(); wrote = true;
   });
   await archiveQuietScheduledTarget('task', 1000);
+  expect(wrote).toBe(false);
+});
+it('deletes an untouched unused per-round session with unusedOnly and skips used or racing tasks', async () => {
+  await deleteUnusedScheduledTask('orphan', 1000);
+  expect(h.patch).toHaveBeenCalledWith(
+    'orphan',
+    { status: 'deleted' },
+    expect.objectContaining({ routeLockHeld: true, unusedOnly: true }),
+  );
+
+  // Used (messages / user_send_at / active_turn_started_at) or user-touched tasks are preserved.
+  h.patch.mockClear();
+  h.used = true;
+  await deleteUnusedScheduledTask('orphan', 1000);
+  expect(h.patch).not.toHaveBeenCalled();
+  h.used = false;
+
+  for (const row of [{ snoozedAt: 1000 }, { pinnedAt: 1001 }, { queued: 1 }]) {
+    h.patch.mockClear(); Object.assign(h.row, { snoozedAt: null, pinnedAt: null, queued: 0 }, row);
+    await deleteUnusedScheduledTask('orphan', 1000);
+    expect(h.patch).not.toHaveBeenCalled();
+  }
+
+  // Flushes pending async queue-snapshot deletes before reading CANDIDATE_SQL (`row.queued`).
+  h.patch.mockClear();
+  h.row = { status: 'active', pinnedAt: null, queued: 1, snoozedAt: null };
+  h.flushSnapshots.mockImplementationOnce(async () => { h.row.queued = 0; });
+  await deleteUnusedScheduledTask('orphan', 1000);
+  expect(h.flushSnapshots).toHaveBeenCalledWith('orphan');
+  expect(h.patch).toHaveBeenCalledWith(
+    'orphan',
+    { status: 'deleted' },
+    expect.objectContaining({ routeLockHeld: true, unusedOnly: true }),
+  );
+
+  // Atomic `unusedOnly` race (PRECONDITION_FAILED) is treated as a benign no-op.
+  Object.assign(h.row, { snoozedAt: null, pinnedAt: null, queued: 0 });
+  h.patch.mockRejectedValueOnce(Object.assign(new Error('Task is no longer unused'), { code: 'PRECONDITION_FAILED' }));
+  await expect(deleteUnusedScheduledTask('orphan', 1000)).resolves.toBeUndefined();
+});
+it.each(['busy', 'pending', 'action'] as const)('skips deleteUnusedScheduledTask when %s arrives before commit', async key => {
+  let wrote = false;
+  h.patch.mockImplementationOnce(async (_id, _patch, options) => {
+    if (key === 'action') h.action = 1001; else h[key] = true;
+    options.beforeWrite(); wrote = true;
+  });
+  await deleteUnusedScheduledTask('orphan', 1000);
   expect(wrote).toBe(false);
 });

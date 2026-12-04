@@ -7,11 +7,42 @@ import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
 import { readGithubTokenDetailed } from './githubToken.desktop.js';
 import { GithubReadService, type Journal } from './githubReadService';
 import { GithubReadTransport } from './githubReadTransport';
+import { createSharedGithubRateLimitStore } from './sharedGithubRateLimit';
 import { readGithubDetails, readGithubFirstPages, type Connection } from './githubPrDetails';
 import type { PrStatusService } from './prStatusService';
 
-export const githubTransport = new GithubReadTransport(outboundFetch);
+export const githubTransport = new GithubReadTransport(outboundFetch, Date.now, undefined, undefined, {
+  sharedRateLimit: createSharedGithubRateLimitStore(),
+});
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+export function githubReadScopeForToken(token: string): string {
+  const account = getCurrentDbClientSnapshot();
+  return `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${digest(token)}`;
+}
+
+/** Execute a raw GitHub GraphQL query through the shared transport (preserving partial data + errors). */
+export async function githubGraphqlRaw(
+  token: string,
+  query: string,
+  variables: Record<string, unknown>,
+): Promise<unknown> {
+  const scope = githubReadScopeForToken(token);
+  return githubTransport.read(scope, token, '/graphql', {
+    body: { query, variables },
+    ttl: 0,
+  });
+}
+
+/** Prefer REST (ETag 304) directly when GraphQL quota is critical/exhausted and REST remains available. */
+export async function shouldPreferGithubRest(token: string): Promise<boolean> {
+  const scope = githubReadScopeForToken(token);
+  await githubTransport.refreshSharedRateLimit();
+  const gql = githubTransport.getRateLimitPressure(scope, 'graphql').level;
+  if (gql !== 'critical' && gql !== 'exhausted') return false;
+  const rest = githubTransport.getRateLimitPressure(scope, 'rest').level;
+  return rest !== 'exhausted';
+}
 
 export async function githubReadScope(): Promise<string> {
   const account = getCurrentDbClientSnapshot();
@@ -61,8 +92,7 @@ export function githubStatusFetch(token: string): typeof fetch {
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
     );
     if (url.origin !== 'https://api.github.com') throw new Error('INVALID_GITHUB_ORIGIN');
-    const account = getCurrentDbClientSnapshot();
-    const scope = `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${digest(token)}`;
+    const scope = githubReadScopeForToken(token);
     const data = await githubTransport.read(scope, token, url.pathname + url.search, {
       ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
       ttl: 0,

@@ -20,4 +20,6 @@ export * from './hostUi.js';
 export * from './appearance.js';
 export * from './appCsp.js';
 export * from './readme.js';
+export * from './reviews.js';
 export * from './taskSession.js';
+export * from './hostCapabilities.js';

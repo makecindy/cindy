@@ -189,11 +189,14 @@ export async function writePluginEngineBindings(
   });
 }
 
-/** Account ids any task of this engine has used; their history stays even after removal. */
-export function readBoundPluginEngineAccountIds(engineKey: string): ReadonlySet<string> {
+export function hasPluginEngineAccountBinding(engineKey: string, accountId: string): boolean {
+  store.invalidateIfChanged();
   const prefix = `${engineKey}|`;
-  return new Set(Object.entries(store.read().bindings)
-    .filter(([key]) => key.startsWith(prefix)).map(([, binding]) => binding.accountId));
+  const { bindings } = store.read();
+  for (const key in bindings) {
+    if (key.startsWith(prefix) && bindings[key]?.accountId === accountId) return true;
+  }
+  return false;
 }
 
 /** Uninstall: the plugin's engines lose the accounts Cindy added, their settings and directories. */

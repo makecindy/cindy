@@ -5,6 +5,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { buildMathWebViewHtml } from '@/session/mathWebViewHtml';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { radius } from '@/theme/tokens';
 
 // 高度自适应的钳制范围:下限保住单行公式的可点/可读区,上限防止超长
@@ -19,7 +20,7 @@ const MATH_WEBVIEW_DEFAULT_HEIGHT = MATH_WEBVIEW_MIN_HEIGHT + 16;
 // 整屏闪动循环)。滞回 + 高度缓存(下方)从机制上掐断这个循环。
 const MATH_WEBVIEW_HEIGHT_EPSILON = 3;
 
-// 已测量高度缓存(key = 公式源码 + 布局宽度):虚拟化滚动会反复卸载/重建公式 WebView,
+// 已测量高度缓存(key = 公式源码 + 布局宽度 + 阅读倍率):虚拟化滚动会反复卸载/重建公式 WebView,
 // 重挂载时直接用上次量好的高度作为初始值——不再经历「占位高 → 实际高」的
 // 布局跳变,滚回公式消息不抖、列表 contentSize 稳定。容量小上限 FIFO 淘汰,
 // 只是会话内的热缓存,不追求持久化。
@@ -37,7 +38,7 @@ function rememberMeasuredHeight(key: string, height: number): void {
 /**
  * display LaTeX 公式块 —— WebView + KaTeX 渲染(固定本地资源,离线/非法
  * 公式在 WebView 内降级为源码文本)。高度由页面内脚本 postMessage 上报,
- * 组件按内容自适应;高度经滞回过滤 + 按公式源码和宽度缓存,保证消息列表布局稳定
+ * 组件按内容自适应;高度经滞回过滤 + 按公式源码、宽度和阅读倍率缓存,保证消息列表布局稳定
  * (稳定性约束见上方常量注释,改动前先理解闪动循环的成因)。
  */
 export function MathFormulaWebView({
@@ -51,11 +52,12 @@ export function MathFormulaWebView({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
+  const readingMultiplier = useReadingMultiplier();
   const runtime = useContext(RichContentContext);
   const [width, setWidth] = useState(0);
   // Android observes layout width; the non-deferred path retains its existing width=0 behavior.
-  const heightCacheKey = JSON.stringify([source, width]);
-  const cacheKey = JSON.stringify(['math', source, colors.surface, colors.textPrimary, colors.textSecondary, width]);
+  const heightCacheKey = JSON.stringify([source, width, readingMultiplier]);
+  const cacheKey = JSON.stringify(['math', heightCacheKey, colors.surface, colors.textPrimary, colors.textSecondary]);
   // Read once per document identity; receiving a result must not reload the current document.
   const cachedMarkup = useMemo(() => active ? runtime?.get(cacheKey) : undefined, [runtime, cacheKey, active]);
   const mountWebView = useDeferredRichContent(active && (!runtime || width > 0), cacheKey);
@@ -92,9 +94,9 @@ export function MathFormulaWebView({
             background: colors.surface,
             textPrimary: colors.textPrimary,
             textSecondary: colors.textSecondary,
-          }, cachedMarkup, !!runtime)
+          }, cachedMarkup, !!runtime, readingMultiplier)
         : '',
-    [mountWebView, cachedMarkup, colors.surface, colors.textPrimary, colors.textSecondary, source, runtime],
+    [mountWebView, cachedMarkup, colors.surface, colors.textPrimary, colors.textSecondary, source, runtime, readingMultiplier],
   );
   // 本次挂载是否已应用过 KaTeX 最终态高度:应用过之后,迟到的过渡态上报
   // (乱序消息)不允许再把高度拉回去。
