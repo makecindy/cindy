@@ -696,6 +696,35 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual(['plugin:xd/xd-feishu:m2']);
     h.queue.stop();
   });
+  // Invariant: after resetDispatched (resume, maxRuns edit) the budget counts only runs handed
+  // off after the reset. Minimal counterexample found by the model test below: a run is in flight,
+  // the user resumes / edits maxRuns, then that run defers. The deferral restored the counter
+  // snapshotted before the run (1), so the next successful run tripped maxRuns one run early.
+  it.each(['deferred', 'deferred-after-handoff'] as const)('keeps a reset budget when the run in flight is %s', async (outcome) => {
+    const h = setup();
+    await h.queue.start();
+    await h.queue.accept('s1', event('a'));
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    let defer!: () => void;
+    h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
+      await new Promise<void>((resolve) => { defer = resolve; });
+      if (outcome === 'deferred-after-handoff') await onRunCreated();
+      return { deferred: true };
+    });
+    await h.queue.accept('s1', event('b'));
+    await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    await h.queue.resetDispatched('s1');
+    defer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.snapshot('s1').dispatched).toBe(0);
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+    expect(h.fire.mock.calls[2]![1].events.map((e) => e.deliveryId)).toEqual(['b']);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    h.queue.stop();
+  });
 });
 
 describe('scheduleWebhookEventMatches', () => {
