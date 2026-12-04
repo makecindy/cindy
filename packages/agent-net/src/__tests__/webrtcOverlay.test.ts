@@ -5,6 +5,8 @@
  *   keepalive failover back to Relay, and message-passing bridge binary roundtrips.
  * - Tier: unit
  */
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { Endpoint, generateIdentity, type Link } from '@cindy/agent-net-core/node';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -264,11 +266,13 @@ describe('AgentNetWebRtcOverlay', () => {
   });
 
   it('establishes a fresh Noise connection over relay while the old RTC path silently drops packets', async () => {
+    const corePath = createRequire(import.meta.url).resolve('@cindy/agent-net-core/prebuilt/core.wasm');
+    const module = await WebAssembly.compile(readFileSync(corePath));
     vi.useFakeTimers();
     const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 1 });
     const initiator = new AgentNetWebRtcOverlay({ runtime: pair.initiatorRuntime, role: 'initiator' });
     const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
-    const options = { udp: false, prologue: 'rtc-reconnect' };
+    const options = { udp: false, prologue: 'rtc-reconnect', module };
     const phone = await Endpoint.create({ ...options, identity: generateIdentity() });
     const host = await Endpoint.create({ ...options, identity: generateIdentity(), accept: { admit: () => true } });
     try {
