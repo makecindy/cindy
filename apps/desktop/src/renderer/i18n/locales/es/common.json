@@ -16272,6 +16272,7 @@
       "addRemoteProject": "Agregar proyecto remoto"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias del pool de cuentas",
       "displayPricing": {
         "components": {
           "text": "Texto",

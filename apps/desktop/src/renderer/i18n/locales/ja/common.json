@@ -16078,6 +16078,7 @@
       "addRemoteProject": "リモートプロジェクトを追加"
     },
     "modelSelector": {
+      "accountPoolAlias": "アカウントプールの別名",
       "displayPricing": {
         "components": {
           "text": "テキスト",

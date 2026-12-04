@@ -16078,6 +16078,7 @@
       "addRemoteProject": "新增遠端專案"
     },
     "modelSelector": {
+      "accountPoolAlias": "帳號池別名",
       "displayPricing": {
         "components": {
           "text": "文字",

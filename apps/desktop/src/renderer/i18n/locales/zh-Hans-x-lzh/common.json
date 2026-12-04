@@ -16078,6 +16078,7 @@
       "addRemoteProject": "增远程之案"
     },
     "modelSelector": {
+      "accountPoolAlias": "账号池别名",
       "displayPricing": {
         "components": {
           "text": "文",

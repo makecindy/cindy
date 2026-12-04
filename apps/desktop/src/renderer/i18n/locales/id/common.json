@@ -16134,6 +16134,7 @@
       "addRemoteProject": "Tambahkan proyek jarak jauh"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias kumpulan akun",
       "displayPricing": {
         "components": {
           "text": "Teks",

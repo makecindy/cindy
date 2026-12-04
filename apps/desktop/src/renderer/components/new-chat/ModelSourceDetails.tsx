@@ -356,7 +356,7 @@ export function ModelSourceDetails({
     : pickerAccount
       ? pickerAccount.identity
       : accountIdentity;
-  const source = [providerAccountLabel(label, identity), plan].filter(Boolean).join(' · ');
+  const source = [providerAccountLabel(label, identity, t), plan].filter(Boolean).join(' · ');
   return (
     <div
       data-model-source-details
