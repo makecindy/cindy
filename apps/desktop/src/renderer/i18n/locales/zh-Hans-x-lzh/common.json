@@ -19049,12 +19049,14 @@
         "flat": "平列",
         "device": "机",
         "dialogue": "言谈",
-        "automation": "自运"
+        "automation": "自运",
+        "im": "即时通讯"
       },
       "filterGroupByHint": {
         "device": "最外之层",
         "dialogue": "无案之差事",
-        "automation": "自运所行之差事"
+        "automation": "自运所行之差事",
+        "im": "即时通讯所来之差事"
       },
       "filterGroupByDeviceManualTip": "手动排序时，暂不能依设备分组",
       "deviceGroup": {
@@ -19114,7 +19116,8 @@
       "hideOptions": {
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
-        "teammates": "同伴之务"
+        "teammates": "同伴之务",
+        "im": "即时通讯之务"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已择 {{count}} 位",
@@ -19474,7 +19477,8 @@
         "project": "案",
         "dialogue": "言谈",
         "automation": "自运",
-        "device": "机"
+        "device": "机",
+        "im": "即时通讯"
       },
       "taskStatusHeading": "差事状态",
       "taskStatus": {

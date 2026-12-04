@@ -19130,12 +19130,14 @@
         "flat": "Daftar datar",
         "device": "Perangkat",
         "dialogue": "Obrolan",
-        "automation": "Otomatisasi"
+        "automation": "Otomatisasi",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Paling luar",
         "dialogue": "Sesi tanpa proyek",
-        "automation": "Jalan otomasi"
+        "automation": "Jalan otomasi",
+        "im": "Tugas dari kanal IM"
       },
       "filterGroupByDeviceManualTip": "Pengelompokan per perangkat tidak tersedia saat mengurutkan manual",
       "deviceGroup": {
@@ -19195,7 +19197,8 @@
       "hideOptions": {
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
-        "teammates": "Tugas buddy"
+        "teammates": "Tugas buddy",
+        "im": "Tugas IM"
       },
       "filterCreatorsNone": "Sembunyikan semua",
       "filterSelectedCreators": "{{count}} dipilih",
@@ -19555,7 +19558,8 @@
         "project": "Proyek",
         "dialogue": "Obrolan",
         "automation": "Otomatisasi",
-        "device": "Perangkat"
+        "device": "Perangkat",
+        "im": "IM"
       },
       "taskStatusHeading": "Status Sesi",
       "taskStatus": {

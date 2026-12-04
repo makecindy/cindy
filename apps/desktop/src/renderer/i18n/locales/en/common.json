@@ -19134,12 +19134,14 @@
         "flat": "Flat list",
         "device": "Device",
         "dialogue": "Chat",
-        "automation": "Automation"
+        "automation": "Automation",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Outermost",
         "dialogue": "Sessions without a project",
-        "automation": "Automation runs"
+        "automation": "Automation runs",
+        "im": "Tasks from IM channels"
       },
       "filterGroupByDeviceManualTip": "Group by device is unavailable while sorting manually",
       "deviceGroup": {
@@ -19199,7 +19201,8 @@
       "hideOptions": {
         "automations": "Automation tasks",
         "taskCreated": "Tasks from other tasks",
-        "teammates": "Buddy tasks"
+        "teammates": "Buddy tasks",
+        "im": "IM tasks"
       },
       "filterCreatorsNone": "Hide all",
       "filterSelectedCreators": "{{count}} selected",
@@ -19559,7 +19562,8 @@
         "project": "Project",
         "dialogue": "Chat",
         "automation": "Automation",
-        "device": "Device"
+        "device": "Device",
+        "im": "IM"
       },
       "taskStatusHeading": "Session status",
       "taskStatus": {

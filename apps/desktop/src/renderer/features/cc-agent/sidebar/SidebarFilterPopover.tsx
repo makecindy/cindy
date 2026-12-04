@@ -33,6 +33,7 @@ import {
   Layers,
   ListChecks,
   ListOrdered,
+  MessageCircle,
   MessageSquare,
   Monitor,
   Puzzle,
@@ -626,12 +627,14 @@ export function SidebarFilterPopover({
     groupBy,
     groupDialogue,
     groupAutomation,
+    groupIm = false,
     groupPlugin,
     groupDevice,
     sortBy,
     projectOrder,
     manualProjectOrder,
     hideAutomations,
+    hideIm = false,
     hideTaskCreated,
     setStatus,
     toggleProject,
@@ -643,10 +646,12 @@ export function SidebarFilterPopover({
     setGroupBy,
     setGroupDialogue,
     setGroupAutomation,
+    setGroupIm,
     setGroupPlugin,
     setGroupDevice,
     setSortBy,
     setHideAutomations,
+    setHideIm,
     setHideTaskCreated,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
@@ -680,6 +685,12 @@ export function SidebarFilterPopover({
       key: 'automation', Icon: Timer, checked: groupAutomation, onToggle: () => setGroupAutomation(!groupAutomation),
       hintKey: 'ccAgent.sidebar.filterGroupByHint.automation',
     },
+    ...(setGroupIm
+      ? [{
+          key: 'im', Icon: MessageCircle, checked: groupIm, onToggle: () => setGroupIm(!groupIm),
+          hintKey: 'ccAgent.sidebar.filterGroupByHint.im',
+        }]
+      : []),
     {
       key: 'plugin', Icon: Puzzle, checked: groupPlugin, onToggle: () => setGroupPlugin(!groupPlugin),
       hintKey: undefined,
@@ -801,6 +812,12 @@ export function SidebarFilterPopover({
       key: 'automations', Icon: Timer, checked: hideAutomations,
       onToggle: () => setHideAutomations(!hideAutomations),
     },
+    ...(setHideIm
+      ? [{
+          key: 'im', Icon: MessageCircle, checked: hideIm,
+          onToggle: () => setHideIm(!hideIm),
+        }]
+      : []),
     {
       key: 'taskCreated', Icon: CornerDownRight, checked: hideTaskCreated,
       onToggle: () => setHideTaskCreated(!hideTaskCreated),

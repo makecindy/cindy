@@ -19049,12 +19049,14 @@
         "flat": "フラット表示",
         "device": "デバイス",
         "dialogue": "チャット",
-        "automation": "自動化"
+        "automation": "自動化",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "最上位",
         "dialogue": "プロジェクトのないセッション",
-        "automation": "自動化の実行"
+        "automation": "自動化の実行",
+        "im": "IM チャンネルのタスク"
       },
       "filterGroupByDeviceManualTip": "手動並び替え中はデバイス別のグループ化を使用できません",
       "deviceGroup": {
@@ -19114,7 +19116,8 @@
       "hideOptions": {
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
-        "teammates": "仲間のタスク"
+        "teammates": "仲間のタスク",
+        "im": "IM タスク"
       },
       "filterCreatorsNone": "すべて非表示",
       "filterSelectedCreators": "{{count}} 人を選択",
@@ -19474,7 +19477,8 @@
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",
-        "device": "デバイス"
+        "device": "デバイス",
+        "im": "IM"
       },
       "taskStatusHeading": "セッションの状態",
       "taskStatus": {

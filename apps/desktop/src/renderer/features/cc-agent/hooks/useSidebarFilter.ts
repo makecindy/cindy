@@ -63,6 +63,8 @@ import {
   loadCreators,
   loadHideAutomations,
   persistHideAutomations,
+  loadHideIm,
+  persistHideIm,
   loadHideTaskCreated,
   persistHideTaskCreated,
   persistCreators,
@@ -76,6 +78,7 @@ import {
   loadGroupBy,
   loadGroupDialogue,
   loadGroupAutomation,
+  loadGroupIm,
   loadGroupPlugin,
   loadGroupDevice,
   loadLastActivity,
@@ -95,6 +98,7 @@ import {
   persistGroupBy,
   persistGroupDialogue,
   persistGroupAutomation,
+  persistGroupIm,
   persistGroupPlugin,
   persistGroupDevice,
   persistLastActivity,
@@ -146,6 +150,8 @@ export interface UseSidebarFilterReturn {
   creators: FilterCreators;
   hideAutomations: boolean;
   setHideAutomations: (hide: boolean) => void;
+  hideIm?: boolean;
+  setHideIm?: (hide: boolean) => void;
   hideTaskCreated: boolean;
   setHideTaskCreated: (hide: boolean) => void;
   creatorOptions: readonly TaskBotIdentity[];
@@ -173,6 +179,8 @@ export interface UseSidebarFilterReturn {
   groupDialogue: boolean;
   /** 「自动化归为一组」开关:true = 自动化运行的任务收进「自动化」组;默认 true。 */
   groupAutomation: boolean;
+  /** 「IM 归为一组」开关:true = 来自 IM 的任务收进「IM」组;默认 true。 */
+  groupIm?: boolean;
   groupPlugin: boolean;
   /** 「按设备分组」开关(E 期):默认 true;有可选远程设备（含断线缓存）时可见/生效。 */
   groupDevice: boolean;
@@ -212,6 +220,8 @@ export interface UseSidebarFilterReturn {
   setGroupDialogue: (groupDialogue: boolean) => void;
   /** 设置「自动化归为一组」，持久化到 localStorage。 */
   setGroupAutomation: (groupAutomation: boolean) => void;
+  /** 设置「IM 归为一组」，持久化到 localStorage。 */
+  setGroupIm?: (groupIm: boolean) => void;
   setGroupPlugin: (groupPlugin: boolean) => void;
   /** 设置「按设备分组」，持久化到 localStorage。 */
   setGroupDevice: (groupDevice: boolean) => void;
@@ -310,13 +320,18 @@ export function useSidebarFilter(
   pluginSourceControls?: ReturnType<typeof useSidebarPluginSources>,
 ): UseSidebarFilterReturn & {
   /** Saved inbox scope, even while the regular task list is shown. */
-  inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideTaskCreated'>;
+  inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated'>;
 } {
   const { mode } = useTaskListMode();
   const [hideAutomations, setHideAutomationsState, inboxHideAutomations] = useModeFilterState(mode, loadHideAutomations);
   const setHideAutomations = useStableCallback((hide: boolean) => {
     setHideAutomationsState(hide);
     persistHideAutomations(hide, mode);
+  });
+  const [hideIm, setHideImState, inboxHideIm] = useModeFilterState(mode, loadHideIm);
+  const setHideIm = useStableCallback((hide: boolean) => {
+    setHideImState(hide);
+    persistHideIm(hide, mode);
   });
   const [hideTaskCreated, setHideTaskCreatedState, inboxHideTaskCreated] = useModeFilterState(mode, loadHideTaskCreated);
   const setHideTaskCreated = useStableCallback((hide: boolean) => {
@@ -363,6 +378,7 @@ export function useSidebarFilter(
   const [groupBy, setGroupByState] = useState<FilterGroupBy>(() => loadGroupBy());
   const [groupDialogue, setGroupDialogueState] = useState<boolean>(() => loadGroupDialogue());
   const [groupAutomation, setGroupAutomationState] = useState<boolean>(() => loadGroupAutomation());
+  const [groupIm, setGroupImState] = useState<boolean>(() => loadGroupIm());
   const [groupPlugin, setGroupPluginState] = useState(loadGroupPlugin);
   const [groupDevice, setGroupDeviceState] = useState<boolean>(() => loadGroupDevice());
   const [sortBy, setSortByState] = useState<FilterSortBy>(() => {
@@ -659,6 +675,11 @@ export function useSidebarFilter(
     persistGroupAutomation(next);
   });
 
+  const setGroupIm = useStableCallback((next: boolean) => {
+    setGroupImState(next);
+    persistGroupIm(next);
+  });
+
   const setGroupPlugin = useStableCallback((next: boolean) => {
     setGroupPluginState(next);
     persistGroupPlugin(next);
@@ -767,7 +788,7 @@ export function useSidebarFilter(
   );
 
   const isSessionContentFiltered =
-    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideTaskCreated || pluginSources !== 'all';
+    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideIm || hideTaskCreated || pluginSources !== 'all';
 
   const isFilterActive = isSessionContentFiltered || groupBy !== 'project' || sortBy !== 'recency';
 
@@ -780,14 +801,17 @@ export function useSidebarFilter(
       vendor: inboxVendor,
       lastActivity: inboxLastActivity,
       hideAutomations: inboxHideAutomations,
+      hideIm: inboxHideIm,
       hideTaskCreated: inboxHideTaskCreated,
     };
-  }, [inboxProjects, hiddenProjectKeys, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideTaskCreated]);
+  }, [inboxProjects, hiddenProjectKeys, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated]);
 
   return {
     inbox,
     hideAutomations,
     setHideAutomations,
+    hideIm,
+    setHideIm,
     hideTaskCreated,
     setHideTaskCreated,
     creators,
@@ -807,6 +831,7 @@ export function useSidebarFilter(
     groupBy,
     groupDialogue,
     groupAutomation,
+    groupIm,
     groupPlugin,
     groupDevice,
     sortBy,
@@ -825,6 +850,7 @@ export function useSidebarFilter(
     setGroupBy,
     setGroupDialogue,
     setGroupAutomation,
+    setGroupIm,
     setGroupPlugin,
     setGroupDevice,
     setSortBy,
