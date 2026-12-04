@@ -156,7 +156,8 @@ export function ChatMessageHoverActions({ groupId, shareScope, message, align = 
   return (
     <BubbleHoverToolbar marker="data-bot-group-message-actions" side={align === 'right' ? 'left' : 'right'} placement={toolbarPlacement} open={picker}>
       <MessageActionBar pluginUi={pluginUi} copyText={copyText ?? message.content} menuActions={menuActions} createdAt={message.createdAt ? new Date(message.createdAt).toISOString() : undefined}
-        align={align} hovered simplifiedBotConversation compact
+        align={align} messageRole={message.authorKind === 'user' && message.isSelf !== false ? 'user' : 'assistant'}
+        hovered simplifiedBotConversation compact
         onShareAsImage={() => shareSelectionStore.enter(shareScope, message.id)}
         quoteAction={onQuote ? { onClick: onQuote, label: t(key('quoteReply')) } : undefined}
         replyAction={onReply ? { onClick: onReply, count: replyCountShown ? undefined : message.replyCount,

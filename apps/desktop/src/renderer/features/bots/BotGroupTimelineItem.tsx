@@ -789,7 +789,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   </> : <BotAvatar bot={resolvedAvatar} size="sm" />;
   const authorHeaderContent = (
     <>
-      <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{resolvedAuthorName}</span>
+      <span title={thread ? resolvedAuthorName : undefined} className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{resolvedAuthorName}</span>
       {props.external ? <BotGroupExternalBadge /> : null}
       {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
       {isPlanCard ? <BotGroupOrganizerTag /> : null}
@@ -810,7 +810,6 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         {...shareSpeakerAttr}
         {...(sharing ? { [SHARE_STRIP_CLASS_ATTR]: 'ml-8' } : {})}
         data-reaction-anchor={thread ? '' : undefined}
-        data-thread-root={thread && props.firstRow ? '' : undefined}
         data-testid={thread && message.outbox ? 'bot-group-outbox' : undefined}
         data-status={thread ? message.outbox?.status : undefined}
         aria-busy={thread && sending && message.outbox?.status !== 'failed' ? true : undefined}
@@ -838,7 +837,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           )}
         </div>
         <div className={cn('chat-bubble-layout flex min-w-0 flex-1 flex-col items-start gap-1', thread && sending && message.outbox?.status !== 'failed' && 'opacity-60 transition-opacity')}>
-          {!continued && <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none gap-1.5', thread ? 'items-center' : 'items-baseline')}>
+          {!continued && <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none gap-1.5', thread ? 'chat-thread-author items-center' : 'items-baseline')}>
             {authorHeaderContent}
           </span>}
           {exportHeader}
@@ -872,7 +871,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   {shareBody}
                   {!share && hasText ? (
                     <div className="min-w-0">
-                      <BotGroupMessageText sharing={sharing} authorKind={message.authorKind} readableLinks messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
+                      <BotGroupMessageText sharing={sharing} authorKind={message.authorKind} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
                         onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} />
                     </div>
                   ) : null}

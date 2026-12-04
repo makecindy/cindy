@@ -93,7 +93,7 @@ function ReadersList({ state, members }: { state: State; members?: readonly BotG
 // Inside the bubble, at its bottom right, level with the last line of text (which reserves the room); 12px is the bubble's vertical padding.
 const MARK_CLASS = 'absolute bottom-[12px] right-1.5 flex h-6 w-6 select-none items-center justify-center rounded-full';
 // Inline inside a bare thread message header or footer row.
-const INLINE_MARK_CLASS = 'inline-flex h-5 w-5 shrink-0 select-none items-center justify-center rounded-full align-middle';
+const INLINE_MARK_CLASS = 'inline-flex h-6 w-6 shrink-0 select-none items-center justify-center rounded-full align-middle';
 
 /**
  * Inside your own bubble, at its bottom right: one check once it is sent, two once another member has

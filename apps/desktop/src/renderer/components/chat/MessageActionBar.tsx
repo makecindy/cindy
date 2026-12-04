@@ -90,6 +90,8 @@ interface MessageActionBarProps {
   copyLinkText?: string;
   /** Visual alignment + order only; callbacks determine available actions. */
   align: 'left' | 'right';
+  /** Plugin message role for surfaces whose message layout differs from the chat default. */
+  messageRole?: 'user' | 'assistant';
   /** Whether the parent message is currently hovered. Drives the entire
    *  fade lifecycle internally so quick re-enters don't replay from 0. */
   hovered: boolean;
@@ -175,6 +177,7 @@ export function MessageActionBar({
   copyText,
   copyLinkText,
   align,
+  messageRole = align === 'right' ? 'user' : 'assistant',
   hovered,
   simplifiedBotConversation = false,
   readAloudMessage,
@@ -207,7 +210,7 @@ export function MessageActionBar({
   const pointerOpenedReaction = useRef(false);
   const [reactionAnchor, setReactionAnchor] = useState<Element | null>(null);
   const readAloud = useContext(MessageReadAloudContext);
-  const pluginMenuEntries = align === 'right' ? pluginUi.userMenu : pluginUi.assistantMenu;
+  const pluginMenuEntries = messageRole === 'user' ? pluginUi.userMenu : pluginUi.assistantMenu;
   const [copied, setCopied] = useState(false);
   const [forking, setForking] = useState(false);
   // 创建期间保留操作栏；提示在点击后收起，避免遮住确认或恢复选项。
@@ -959,7 +962,7 @@ export function MessageActionBar({
         moreInFlight && 'opacity-60 pointer-events-none',
       )}
     >
-      {pluginUi.messageActions ? <>{items}<PluginUiSlot position="message.actions" sessionId={sessionId} clientId={clientId} role={align === 'right' ? 'user' : 'assistant'} /></> : items}
+      {pluginUi.messageActions ? <>{items}<PluginUiSlot position="message.actions" sessionId={sessionId} clientId={clientId} role={messageRole} /></> : items}
     </div>
   );
 }
@@ -969,7 +972,7 @@ export function MessageActionBar({
  * outer `side`, level with its top, inside the message row so moving the pointer across the gap keeps
  * the row hovered. It shows while the message (`group/message`) is hovered, while keyboard focus is
  * inside, and on touch screens. The reaction picker takes its place while open. The bubble must be `relative`.
- * Private ThreadPanel keeps this toolbar in flow below content; group topics retain the outer rail.
+ * Private topics keep the toolbar below content; bare group topics place it on the trailing edge.
  */
 export function BubbleHoverToolbar({ side, placement = 'side', open = false, marker, children }: {
   side: 'left' | 'right';

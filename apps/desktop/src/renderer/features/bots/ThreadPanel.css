@@ -12,9 +12,31 @@
   pointer-events: auto;
 }
 
-/* Keep the root row's overlay toolbar flush with the row top so its tooltips clear the header controls. */
-.thread-panel [data-thread-root] .chat-thread-hover-toolbar {
-  top: 0;
+/* Share the author row with the toolbar at its measured width. The time and
+   receipt stay outside its hit area, and the message body spans both columns. */
+@media (hover: hover) {
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author):has(.chat-thread-hover-toolbar) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(50%);
+    justify-items: start;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) > :not(.chat-thread-author) {
+    grid-column: 1 / -1;
+  }
+
+  .thread-panel .chat-thread-author {
+    grid-area: 1 / 1;
+    align-self: center;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) .chat-thread-hover-toolbar {
+    position: relative;
+    inset: auto;
+    grid-area: 1 / 2;
+    max-width: 100%;
+    justify-self: end;
+  }
 }
 
 /* On touch surfaces without hover, keep bare thread actions in flow instead of covering the author row. */

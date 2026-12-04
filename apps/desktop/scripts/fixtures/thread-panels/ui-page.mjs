@@ -12,13 +12,13 @@ export default {
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
   },
   cases: {
-    'group-actions': { about: 'PR #9182: topic toolbars sit outside both bubble sides without overlapping read receipts' },
+    'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
     'group-cache-pending': { about: 'Reopen a thread before its delayed image cache finishes; retain the image and newer text' },
     default: { about: 'Private topic opening with the same long source message' },
     failed: { about: 'Private topic failure keeps the entire source and retry reachable' },
-    'group-narrow': { about: '2026-10-29: 320px topic preserves bubble width, readable table columns and bounded file chips', viewport: { width: 640, height: 800 } },
+    'group-narrow': { about: '320px topic keeps wide tables, attachments and the read receipt usable', viewport: { width: 640, height: 800 } },
     'composer-attachments': { about: 'Review regression: multiline group draft and 分工 must not clip attachment removal', viewport: { width: 800, height: 650 } },
   },
   async ready(page) { await page.locator('textarea, aside [data-bot-group-message-id="root"], aside [data-dm-thread-root]').first().waitFor(); },
@@ -68,7 +68,7 @@ export default {
           };
         });
         assert.ok(geometry.bare && geometry.fullWidth, `${id}: thread row renders without outer bubble and fills column width`);
-        assert.ok(geometry.topRight, `${id}: overlay toolbar aligns to top-right of the thread row`);
+        assert.ok(geometry.topRight, `${id}: toolbar aligns to top-right of the thread row`);
         assert.ok(geometry.insidePanel && geometry.separate, `${id}: toolbar fits the topic and does not overlap the read receipt`);
         await ui.capture(id);
         const more = message.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
@@ -128,6 +128,18 @@ export default {
       return;
     }
     if (ui.case === 'group-narrow') {
+      // PR #15599, Electron UI tier: a long self name fills the header at 320px.
+      // A real click must still open the readers list, and the self URL must show its query.
+      const ownReply = panel.locator('[data-bot-group-message-id="narrow-self"]');
+      const receipt = ownReply.getByTestId('read-receipt');
+      await ownReply.hover();
+      const bounds = await receipt.boundingBox();
+      assert.ok(bounds && bounds.width >= 24 && bounds.height >= 24, 'read receipt retains its 24px hit area');
+      await receipt.click();
+      await page.getByRole('dialog').getByText(/Fixture reader/).waitFor();
+      await page.keyboard.press('Escape');
+      await ownReply.getByRole('link', { name: 'https://example.com/report?run=alpha', exact: true }).waitFor();
+      await ui.capture('narrow-receipt');
       const bubble = panel.getByTestId('bot-group-bubble');
       await bubble.waitFor();
       const layout = await bubble.evaluate(el => {
@@ -168,7 +180,7 @@ export default {
       await ui.capture('table-end');
       await panel.locator('table').evaluate(table => { table.parentElement.scrollLeft = 0; });
       await bubble.hover();
-      await panel.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true }).click();
+      await panel.locator('[data-bot-group-message-id="root"]').getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true }).click();
       await page.getByRole('menuitem', { name: await ui.t('chat.messageActionBar.copy'), exact: true }).waitFor();
       await page.keyboard.press('Escape');
       const follow = panel.locator('[data-thread-follow]');
