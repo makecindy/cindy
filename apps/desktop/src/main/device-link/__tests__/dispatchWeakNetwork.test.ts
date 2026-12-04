@@ -327,6 +327,33 @@ describe('daemon business dispatch', () => {
     }
   });
 
+  it('holds the remote-invoke busy lease for the whole daemon-forwarded business call (#15119)', async () => {
+    // The daemon counts its own in-flight work, but only Desktop's busy lease
+    // gates update relaunch and plugin idle upgrades. A forwarded slow call must
+    // keep Desktop busy until its reply is built.
+    const busy = vi.fn();
+    setRemoteInvokeBusyChangedListener(busy);
+    let finish!: () => void;
+    const list = vi.spyOn(remoteResourceRegistry, 'list')
+      .mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve({ collectionId: 'teammates', revision: '1', items: [] });
+      }));
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    try {
+      const pending = dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list).toHaveBeenCalledOnce();
+      expect(busy.mock.calls).toEqual([[true]]);
+      finish();
+      await expect(pending).resolves.toEqual({ collectionId: 'teammates', revision: '1', items: [] });
+      expect(busy.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      invokeRegistry.reset();
+      setRemoteInvokeBusyChangedListener(null);
+    }
+  });
+
   it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
     await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
   });

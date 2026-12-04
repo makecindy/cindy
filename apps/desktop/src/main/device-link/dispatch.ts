@@ -5780,29 +5780,39 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
   const payload = { channel, args };
-  let result: InvokeResultPayload;
-  if (isSubscriptionChannel(channel)) {
-    const linkIsCurrent = captureInboundController(src);
-    const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
-      ownerIsCurrent() && linkIsCurrent() && !!activeClient && canUsePeerDataPath(activeClient, src));
-    if (!subscription || !linkIsCurrent()) {
-      throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
+  // The embedded path holds this lease for the whole invocation so update and
+  // plugin-idle gates see a busy Desktop. The daemon-forwarded path executes the
+  // same business call, so it must hold the same lease until the reply is built.
+  const releaseBusyLease = shouldAcquireRemoteInvokeBusyLease(src, payload)
+    ? acquireRemoteInvokeBusyLease()
+    : () => undefined;
+  try {
+    let result: InvokeResultPayload;
+    if (isSubscriptionChannel(channel)) {
+      const linkIsCurrent = captureInboundController(src);
+      const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
+        ownerIsCurrent() && linkIsCurrent() && !!activeClient && canUsePeerDataPath(activeClient, src));
+      if (!subscription || !linkIsCurrent()) {
+        throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
+      }
+      result = subscription;
+    } else {
+      result = await runInvoke(src, payload);
     }
-    result = subscription;
-  } else {
-    result = await runInvoke(src, payload);
+    if (!ownerIsCurrent()) {
+      throw new Error('[NOT_FOUND] Session does not exist');
+    }
+    const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;
+    const reply = sanitizeMessageInvokeResult(normalizeInvokeResultForWire(admission ?? result), channel, isSharedTaskPeer(src));
+    if (!reply.ok) {
+      const { code, message } = reply.error;
+      const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
+      throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
+    }
+    return reply.result;
+  } finally {
+    releaseBusyLease();
   }
-  if (!ownerIsCurrent()) {
-    throw new Error('[NOT_FOUND] Session does not exist');
-  }
-  const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;
-  const reply = sanitizeMessageInvokeResult(normalizeInvokeResultForWire(admission ?? result), channel, isSharedTaskPeer(src));
-  if (!reply.ok) {
-    const { code, message } = reply.error;
-    const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
-    throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
-  }
-  return reply.result;
 }
 
 const PROVIDER_SHARE_ACCESS_FAILURE: InvokeResultPayload = {
