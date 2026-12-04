@@ -75,6 +75,7 @@ vi.mock('../../terminal/remoteTerminalService.desktop', () => ({
 
 import {
   __testing,
+  dispatchDaemonBusinessInvoke,
   forgetControllerInvokeState,
   invalidateRemoteTerminalAuthorization,
   purgeRevokedController,
@@ -1298,4 +1299,47 @@ describe('Remote terminal channel admission', () => {
       }
     },
   );
+
+  /** 测试价值
+   * - 生产入口与可观察结果：经独立 Remote Daemon 业务转发入口 `dispatchDaemonBusinessInvoke`（`dispatch.ts`）发起 `device-link:remote-terminal:v1` 的 `open` / `read` 请求，
+   *   即使本机 `remoteTerminalEnabled === true` 且同账号控制端有效，也必须在进入 `runInvoke` / 创建终端会话前同步拒绝并抛出 `[REMOTE_TERMINAL_UNAVAILABLE]`，且零触发底层 `remoteTerminal.handleInvoke`、零泄露输出。
+   * - Bug 依据：PR #15381 第 25 轮评审（#6193448093），`origin/main` 合并 #15119 后新增的 `dispatchDaemonBusinessInvoke` 仅拦 `REMOTE_DESKTOP_CHANNEL`，允许了 `REMOTE_INVOKE_ALLOWLIST` 中的 `DL_REMOTE_TERMINAL_CHANNEL`，会绕过嵌入式 Device Link 的 `sendGuard` 撤权/脱敏护栏。
+   * - 现有覆盖缺口：此前用例只测嵌入式 `wireInboundDispatch` / `runInvoke`，未覆盖独立 Remote Daemon 转发入口。
+   * - 最小失败输入：1 个同账号控制端在开启 `remoteTerminalEnabled` 时通过 `dispatchDaemonBusinessInvoke` 调用 `open` 与 `read`。
+   * - tier：unit，真实 `dispatchDaemonBusinessInvoke` 入口。
+   */
+  it('refuses remote-terminal open/read via dispatchDaemonBusinessInvoke in remote daemon mode', async () => {
+    state.settings.remoteControlEnabled = true;
+    state.settings.remoteTerminalEnabled = true;
+    state.remoteTerminal!.handleInvoke.mockResolvedValue({
+      version: 1,
+      sessionId: 'term_12345678',
+      generation: 'g1',
+      chunks: [{ seq: 1, data: 'DAEMON_TERMINAL_SECRET_OUTPUT' }],
+      cursor: 1,
+      hasMore: false,
+      resetRequired: false,
+      truncated: false,
+      droppedBytes: 0,
+      exit: null,
+    });
+
+    const openErr = await dispatchDaemonBusinessInvoke('phone', DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'open' }])
+      .then(() => null, (err: unknown) => err);
+    const readErr = await dispatchDaemonBusinessInvoke('phone', DL_REMOTE_TERMINAL_CHANNEL, [{
+      op: 'read',
+      sessionId: 'term_12345678',
+      cursor: 0,
+    }]).then(() => null, (err: unknown) => err);
+
+    expect(openErr).toBeInstanceOf(Error);
+    expect((openErr as Error).message).toContain('[REMOTE_TERMINAL_UNAVAILABLE]');
+    expect((openErr as Error).message).not.toContain('DAEMON_TERMINAL_SECRET_OUTPUT');
+
+    expect(readErr).toBeInstanceOf(Error);
+    expect((readErr as Error).message).toContain('[REMOTE_TERMINAL_UNAVAILABLE]');
+    expect((readErr as Error).message).not.toContain('DAEMON_TERMINAL_SECRET_OUTPUT');
+
+    expect(state.remoteTerminal!.handleInvoke).not.toHaveBeenCalled();
+  });
 });

@@ -6146,6 +6146,11 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
   }
+  if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
+    // v1: Independent Remote Daemon forwards replies and pushes outside Desktop's embedded
+    // wire-guard and revocation-scrubbing path; fail closed before admission or session creation.
+    throw new Error('[REMOTE_TERMINAL_UNAVAILABLE] remote terminal is not available in remote daemon mode');
+  }
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
   const payload = { channel, args };
