@@ -416,7 +416,10 @@ Node Host（`apps/host`）。插件引擎任务的消息按 `agent_kind = 'acp'`
   `collab:` 子任务调用）。
 - **其他设备与手机**：Agent Island 在此期间把任务显示为运行中，结束后静默回到完成、不重复提醒
   （`setAgentIslandSessionBackgroundWork`）；插件引擎回合外的工具调用本身不再新开一段运行
-  （此前会点亮且永不熄灭）。内置引擎不经过这条通知。
+  （此前会点亮且永不熄灭）。内置引擎不经过这条通知。这条通知只在开始与结束时各发一次；开始时
+  这一轮还没收尾（例如收尾因排队被推迟）或仍在等用户确认，Agent Island 先记下它，等这一轮的完成
+  提醒发出后再显示为运行中（`resumeAgentIslandBackgroundWork`，2026-12-03）。此前这次通知会被丢掉，
+  任务里显示「正在后台继续工作…」，其他电脑的侧栏和手机却显示已完成，直到后台工作结束。
 - **不变**：回合边界、回合结束时的完成提醒、发送与排队。
 - **停止**：「全部停止」先发 `session/cancel` 再关闭插件进程，任务下次发送时恢复会话。
 - **空闲回收**：`AcpSession.hasLiveBackgroundWork()` 在有未完成调用或 30 秒内有回合外输出时为真，
@@ -440,7 +443,8 @@ Node Host（`apps/host`）。插件引擎任务的消息按 `agent_kind = 'acp'`
   `getLiveSession` 看不到插件引擎的运行时，忙碌检查与关闭改用 `getRuntimeSession`；宿主没有这个读取口时什么都不
   重建（此前会在旧会话仍开着时提交重建、挂上交接，重放又被拒绝）。发送前的换会话（含插件引擎账号切换）同一规则。
   重建记录写 `sourceAgentKind = acp`。插件引擎的自动压缩由对端自己负责（Cindy 不注入），Cindy 也不能截断它的历史，
-  主动换窗不适用；手动压缩见下文「插件引擎原生压缩（2026-11-30）」。
+  主动换窗不适用；Cindy 只在看到它压缩时在任务里出一条「自动压缩」分隔线，见下文「插件引擎自动压缩分隔线
+  （2026-12-04）」；手动压缩见下文「插件引擎原生压缩（2026-11-30）」。
   IM 消息的重试由原渠道负责，以便保留每轮权限和审批入口；Desktop 可以准备交接，但不会通用重放 IM 消息。
   实现见 `maker-ipc/contextOverflowRollover.ts`、`contextRecoveryAssembly.ts`，回归见 `contextOverflowRollover.test.ts`。
 - **/learn**：蒸馏任务开在同一个插件引擎上，与在它上面新建任务同一准入（停用、卸载、不可用或模型关闭时本次 /learn
@@ -631,5 +635,45 @@ Claude Code、Codex、Pi 的压缩逻辑一点不变。
   agy 1.5.20 实测：直连 `agy acp` 两轮短对话后发 `/compact`，同一会话 `end_turn`，下一轮仍记得前两轮的内容；
   再用 maker-core 的 `AcpSession` 连本机 agy，先发约 7,000 token 的填充文字，`compactSession()` 后会话 ID 不变，
   只出三条后台压缩事件，下一轮上下文由 21,016 降到 14,141 并仍记得内容。完整桌面界面未实测。
+
+## 插件引擎自动压缩分隔线（2026-12-04）
+
+群友以为 Antigravity 没有自动压缩。其实 agy 自己会压缩：本机 Cindy 跑过的多个长 agy 会话
+（`~/.gemini/antigravity-cli/conversations/*.db` 的 `gen_metadata`）里，上下文涨到约 40–50 万 token 就自动降到
+3–5 万，一个会话最多 9 次；agy 通过 ACP 上报的窗口是 1,048,576。问题在 Cindy：`AcpSession` 识别到压缩后只在后台
+刷新持久 Briefing，任务里没有任何痕迹。维护者要求：插件引擎自己压缩时，像内置引擎一样出一条「自动压缩」分隔线，
+标出压缩前后的 token 数。
+
+- **识别**：沿用三类压缩信号（`context_compacted`、`usage_update._meta.cindy.compacted`、用量骤降），阈值不变。
+  agy 不发显式信号，生效的是骤降：实测的 486,723 → 45,177、499,066 → 33,244 远低于 `peak × 0.55`，落差也远超
+  25,000，现有阈值不需要调整。
+- **事件**：与内置引擎自动压缩同形的 `compact_boundary`（`trigger: 'auto'`）。压缩前取这次会话里亲眼看到的上一次
+  读数，压缩后取变小的新读数；拿不到可信数字的就不带：显式 `context_compacted` 没有读数时只带压缩前；被标为已压缩、
+  读数却没变小的（可能是压缩请求本身的大小）两个都不带。回合中途压缩时分隔线留在当前回合、插在当时的位置
+  （先收住正在输出的回复和思考，与 Claude Code 回合中途的自动压缩一样，不带 `turnScope`）；回合之间压缩时为
+  `turnScope: 'background'`。不发 `done`，不算一轮回复，不触发完成提醒，不算后台工作，也不打断回合。
+- **不误报、不重复**：只有这次会话里亲眼看到压缩前读数时才出分隔线（`AcpSession.autoCompactBaseline`）。以下不出：
+  加载会话时回放的历史读数；恢复后的第一个读数（任务保存的水位只用于 Briefing 补注）；切换模型或思考档位之后的
+  第一个读数；`reviewMode`；会话关闭中或已结束；手动 `/compact` 那一轮，以及它之后对端再报的同一次压缩（迟到的
+  `context_compacted` 或带标记的读数）。同一次压缩只出一条：出过分隔线（或手动 `/compact`）之后，直到对端报出比
+  压缩后更大的读数、说明上下文重新增长之前，再来的压缩信号都算同一次（`AcpSession.latestCompactedContext`）。例如
+  先骤降再收到 `context_compacted`、先 `context_compacted` 再骤降、带标记的读数重复发送（PR #15424 评审指出）。
+  持久 Briefing 的刷新与水位持久化照旧，不受分隔线条件影响。
+- **显示**：桌面与手机的压缩分隔条把原来的「节省 X tokens」改为「压缩前 → 压缩后 tokens」（如 `486.7k → 45.2k
+  tokens`），所有引擎共用；只在两个数都已知且确实变小时显示，Codex 报 0、只知道压缩前（例如 agy 手动 `/compact`）
+  时只显示「自动压缩／手动压缩」。此前桌面把缺失的压缩后当 0，会把压缩前整数写成「节省」。
+- **任务历史**：分隔线走现有 `maker:event` 实时通道，当时打开着的桌面、正在看这个任务的手机、远程查看与分享查看都
+  能看到。与 Claude Code、Codex、Pi 的分隔线一样**不写入任务历史**（`makerChatStore` 的 `compact_boundary` 分支
+  注明 Not persisted），重启后重开任务、当时没打开这个任务的手机看不到。2026-12-04 维护者决定：本次不落库，
+  之后另开 PR 让四种引擎的压缩分隔线一起写入任务历史（需要新增消息行并评审跨端兼容）。
+- **不变**：Claude Code、Codex、Pi 的压缩与分隔线事件，插件引擎手动原生压缩，以及对端未上报 `/compact` 时的交接
+  重建都不变（各自原有用例照旧通过）。Desktop 收到 `compact_boundary` 时重置逐轮环境说明的去重记忆
+  （`wireNoteMemory`），插件引擎自动压缩后同样会在下一轮整体重发一次，与内置引擎一致。
+- **验证**：`acp-session.test.ts` 的「automatic compaction divider」用例用 agy 的真实读数回放（窗口 1,048,576）；桌面
+  `systemCardAutoResumeRow.test.tsx` 的「压缩分隔条」与手机 `systemCard.test.ts` 覆盖显示；`sessionEventPipeline.test.ts`
+  用真实 `AcpSession` 接假对端走完主进程事件管线。2026-12-04 用 maker-core 的 `AcpSession` 连本机 agy 1.5.23 跑一轮
+  短对话（约 12,600 token）：`usage_update` 在回合进行中到达（0 → 12,581，窗口 1,048,576），没有误出分隔线，所以
+  真实压缩后的读数也会在回合中途到达、分隔线留在当前回合。没有真实触发 agy 自动压缩（要把上下文堆到约 50 万 token），
+  也没有在完整桌面界面上实测。
 
 

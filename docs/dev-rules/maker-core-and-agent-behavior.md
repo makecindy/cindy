@@ -47,10 +47,10 @@ transport；关闭未确认时复用原有隔离清理记录和 `AgentStartupCle
 Codex 的 MCP 目录探测可能拿到新工具，但原线程的客户端仍启动失败；读取工具时优先采用原生
 `runtimeStatus`，不以目录非空代替线程就绪。明确的 `null` 表示当前配置尚无原生运行状态，保持
 `pending` 并在后续发送时复查；只有字段缺失的旧运行时才保留目录兼容判据。明确配置且启用的
-`cindy_helper` 或 `cindy` 插件网关失败后，在下次普通发送
+`cindy_helper`、`cindy` 插件网关或 Lead 任务的 `cindy_orca` 失败后，在下次普通发送
 之前复查；仅原线程明确 `failed`、没有原生子 Agent／终端／待续接工作时，释放该线程并冷恢复同一份
 完整历史，重用当前任务的 MCP 发现身份和配置。并发恢复合并，每个 handle 最多尝试两次，间隔至少
-30 秒；不后台轮询、不重放输入或工具，不重启共享 app-server／设备连接。两组网关并行查询同一线程，
+30 秒；不后台轮询、不重放输入或工具，不重启共享 app-server／设备连接。各预期网关并行查询同一线程，
 各自按服务名过滤和分页，共用一个超时截止时间。不能以 helper 正常推定插件网关正常。健康任务不增加发送前查询。
 仍在异步启动、鉴权失败、明确停用、Review 或旧运行时无明确状态时不触发恢复。停止、关闭、账号退役
 或配置变化使在途恢复失效；取消后的迟到回包不得重新订阅，也不得释放新 handle 已接管的线程。
@@ -811,12 +811,38 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
 - **边界**：命令结束到自动续跑那一轮开始之间保留 5 秒，列表不会先闪成已结束；续跑没来到点熄灭，
   关闭任务进程立即熄灭。主进程在任务表变化、回合收尾和回退提交（`maker-orchestration/rewind.ts`，
   关闭旧 Query 时 agent 同步清表）后读 `Session.listBackgroundTasks()`，不靠事件配对（Query 换代
-  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。只覆盖 Agent 进程在本机的 Claude Code 任务：SSH 远程
-  工作区、在其他电脑上运行 Agent 的任务、device-link 控制端的任务列表和手机任务列表尚未接入。
+  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。这份快照只覆盖
+  Agent 进程在本机的 Claude Code 任务；SSH 远程工作区、device-link 控制端的任务列表和手机任务列表尚未接入。
+- **Agent 在其他电脑上运行的任务（2026-12-02）**：插件引擎（如 Antigravity）、远程 Claude Code 等经
+  `cindy_exec` 在本机执行器里起的后台命令，工具调用立即返回、Agent 的任务表里没有它，命令退出后由执行器
+  唤醒会话续跑（`remote-agent/controller/backgroundJobWakeup.ts`）。此前从回合结束到唤醒之间任务显示空闲。
+  现在执行器（`remote-agent/executor/shell.ts`）在命令启动、退出、被 `KillShell`、用户停止回合、执行器关闭时
+  上报「仍会唤醒会话的命令有没有」，经 `remote-agent/controller/startRemote.ts` 到
+  `noteExecutorBackgroundCommandWork`，与上面的快照分开记、任一为真即点亮（同一任务先后的执行器各自记账）；
+  任务内状态栏写「正在后台继续工作」，「全部停止」关闭任务进程，执行器随之结束这些命令。命令在本机运行，
+  终态来自本机进程事件，与对方电脑断线、让出名额、连回无关；长驻服务不算；用户停止回合后，停止前启动的命令
+  不再唤醒会话，也不再算作在工作。
+- **续跑不进排队区（2026-12-02）**：续跑是给模型的隐藏信号，不是用户输入。命令在 Agent 这一轮还在跑时
+  先结束，续跑原先照常入队，在对话的排队区停成一行「系统指令」，带着取消、上移、下移，用户只能手动删掉，
+  删掉后模型又收不到提醒。现在宿主的 `BackgroundWakeDeferral` 只在 `canStartBackgroundWake` 为真时投递：
+  输入协调器 `canDispatchImmediately`（排队快照已恢复——与 `shouldQueueNewTurn` 一致，判断前暂存器先
+  `ensureQueueRestored`；空闲、队列为空、没有暂停／中止／恢复／插话等阻塞），加上已保存路由
+  应用时要求的空闲（`isSessionIdleForRouteApply`：没有进行中的回合、智能体自己的原生后台任务和待答交互）、
+  没有即将启动的原生唤醒——否则派发会抛 `BotRouteWaitingForIdleError` 或被伙伴能力刷新延后，输入被放回
+  排队区。满足时入队同步派发、排队区不出现这一行；否则先暂存，回合收尾、每次队列状态广播和原生后台任务表
+  变化（`agent_task_update`）时复核。原生任务表只列仍在运行的任务，cindy_exec 后台命令也不在其中，所以
+  不会「等续跑叫模型读结果才空闲」。暂存期间模型已用 `BashOutput`／`KillShell` 读到结果、用户停止或任务
+  关闭，暂存项直接丢弃。投递被拒或途中出错（例如远程会话正在重连；直接投递和到点投递一样）时放回暂存、下次空闲再试；连续被拒 3 次后放弃投递，
+  但仍认这一批的撤回，之后再有命令跑完，这批命令会并进新的一批。用户自己排队的消息先发，续跑等它们处理完仍未
+  读到结果才来。回归见
+  `backgroundJobWakeup.test.ts` 的 `BackgroundWakeDeferral` 与 `agent-input-coordinator.test.ts` 的
+  `canDispatchImmediately`、已保存路由等空闲两组用例。
 - 实现与回归：`maker-host/claude-session-background-activity.ts`、
   `maker-ipc/sessionEventDelivery.ts`（均在 `apps/desktop/src/main/`）；测试见 `rewind.test.ts`、
   `background-command-kind.test.ts`、`abort-stops-background-tasks.test.ts`、
-  `claudeSessionBackgroundActivity.test.ts`、`sessionEventPipeline.test.ts`。
+  `claudeSessionBackgroundActivity.test.ts`、`sessionEventPipeline.test.ts`；执行器上报见
+  `backgroundJobWakeup.test.ts`、`connectionPool.test.ts`（远程 Claude Code 与插件引擎各一格），任务内状态栏
+  的判定见 renderer 的 `queuedInputStatus.test.ts`。
 
 ### Desktop Auto 审核的模型回退
 

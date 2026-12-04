@@ -1,6 +1,7 @@
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
@@ -218,6 +219,7 @@ import {
   markSessionAutomaticHistoryLoadCompleted,
   readSessionScroll,
   resetSessionAutomaticHistoryLoadCompletion,
+  sessionScrollKey,
 } from '@/lib/sessionScrollStore';
 import {
   isInsideMainContiguousRun,
@@ -461,7 +463,9 @@ function liveErrorBannerText(message: string, reason: string | undefined): strin
       ? i18n.t('logic.errors.turnFailed')
       : reason === 'codex-auto-review-unavailable'
         ? i18n.t('logic.errors.codexAutoReviewUnavailable')
-        : remoteErrorMessageForBanner(message);
+        : reason === 'malformed-tool-markup'
+          ? i18n.t('logic.errors.malformedToolMarkup')
+          : remoteErrorMessageForBanner(message);
 }
 // 专门给"出现在用户面前的红色 ErrorBanner"打日志,scope 以 `maker/` 开头
 // 是为了让它落在统一 agent 流(agent-*.ndjson,跟 agent runtime 抛出的底层错误同一份,
@@ -2451,6 +2455,8 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
   pendingThinkingDeltaBatches.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   remotePresenceOnlineByDevice.clear();
@@ -3901,6 +3907,7 @@ function _purgeSession(sessionId: string): void {
   cancelRemoteOptimisticSendsForSessionPurge(sessionId);
   clearWakeBridgeReconcileTimer(sessionId);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
   syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
@@ -3921,6 +3928,7 @@ function _purgeSession(sessionId: string): void {
   // 冷缓存 hydrate 的两个守卫随会话一起收掉(会话都没了,守卫留着只是无用条目)。
   _cacheHydrateStarted.delete(sessionId);
   _cacheHydrateSuppressed.delete(sessionId);
+  _viewedSessions.delete(sessionId);
   _lastViewedAt.delete(sessionId);
   _lastInboundEventAt.delete(sessionId);
   _pendingErrorClearOnLeave.delete(sessionId);
@@ -4261,7 +4269,7 @@ function _trimMessagesIfNeeded(): void {
   for (const [id] of recent) {
     if (retained.size >= WARM_READING_WINDOWS) break;
     const state = sessions.get(id);
-    const scroll = readSessionScroll(id);
+    const scroll = readSessionScroll(sessionScrollKey(id, getStickySessionDeviceId(id)));
     if (!state?.historyLoaded || _activeViewSessions.has(id) || _isSessionBusy(id, state) ||
       scroll?.isNearBottom !== false ||
       state.messages.length <= TRIM_THRESHOLD || state.messages.length > WARM_READING_MAX_MESSAGES) continue;
@@ -4281,6 +4289,7 @@ function _trimMessagesIfNeeded(): void {
 
 const LONG_TURN_RECENT_WINDOW = 60;
 const LONG_TURN_COMPACT_PAYLOAD_CHARS = 4 * 1024;
+const LONG_TURN_COMPACT_SESSION_CHARACTERS = 4 * 1024 * 1024;
 const LONG_TURN_COMPACT_RESULT_PREFIX_CHARS = 512;
 const LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS = 256;
 const LONG_TURN_COMPACT_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
@@ -4378,12 +4387,22 @@ function canCompactToolResultContent(content: string): boolean {
  * `tool_result` text) on completed, persisted rows far older than the recent window so V8
  * heap stays bounded; clicking/expanding rehydrates the full row on demand from SQLite.
  */
-function _compactLongTurnToolPayloads(sessionId: string): void {
+function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
-  if (!_rowsAreReloadable(sessionId)) return;
-  const compactableEnd = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  if (!state) return;
+  const recentLimit = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const compactableEnd =
+    maxCompactEnd === undefined ? recentLimit : Math.min(recentLimit, maxCompactEnd);
   if (compactableEnd <= 0) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    let prefixCharacters = 0;
+    for (let i = 0; i < compactableEnd; i += 1) {
+      prefixCharacters += _messageCharacters(state.messages[i]);
+      if (prefixCharacters >= LONG_TURN_COMPACT_SESSION_CHARACTERS) break;
+    }
+    if (prefixCharacters < LONG_TURN_COMPACT_SESSION_CHARACTERS) return;
+  }
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
 
   const completedToolUseIds = new Set<string>();
   for (const row of state.messages) {
@@ -4563,7 +4582,38 @@ async function hydrateCompactedMessage(
 
 function _trimSessionMessages(sessionId: string): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
+  if (!state) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    if (state.messages.length > LONG_TURN_RECENT_WINDOW) {
+      const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
+      if (activeViewCount === 0) {
+        _compactLongTurnToolPayloads(sessionId);
+      } else {
+        const scroll = readSessionScroll(sessionId);
+        // Only compact rows provably outside EVERY mounted view's rendered window.
+        // Consulting per-view render floors (renderFloorsByView) instead of
+        // session-global isNearBottom prevents a tail view saving true from
+        // compacting an older row still visible in another mounted view.
+        const floorIds = scroll?.renderFloorsByView
+          ? Object.values(scroll.renderFloorsByView)
+          : activeViewCount === 1 && scroll?.windowFloorClientId
+            ? [scroll.windowFloorClientId]
+            : [];
+        if (floorIds.length >= activeViewCount) {
+          const floorIdxs = floorIds
+            .map((id) => messageIndexByClientId(state.messages, id))
+            .filter((idx) => idx >= 0);
+          if (floorIdxs.length === floorIds.length && floorIdxs.length > 0) {
+            const deepestFloorIdx = Math.min(...floorIdxs);
+            if (deepestFloorIdx > 0) {
+              _compactLongTurnToolPayloads(sessionId, deepestFloorIdx);
+            }
+          }
+        }
+      }
+    }
+    return;
+  }
   // 裁剪地板集合:所有约束解析成功才允许裁,start 取 min(len - TRIM_TARGET, 各地板)。
   const floors: number[] = [];
   // 正在被看：读者视口必须在窗口尾部（贴底）。但渲染窗口会折叠工具过程、隐藏子代理
@@ -4571,7 +4621,7 @@ function _trimSessionMessages(sessionId: string): void {
   // 所以还必须按「渲染窗口覆盖地板」裁：窗口外的原始行没有 DOM，裁掉才可证不可见；
   // 上翻阅读中不裁；快照缺地板（旧快照/窗口未建立）时无法证明前缀不可见，同样不裁。
   if (_activeViewSessions.has(sessionId)) {
-    const scroll = readSessionScroll(sessionId);
+    const scroll = readSessionScroll(sessionScrollKey(sessionId, getStickySessionDeviceId(sessionId)));
     // 聚合所有挂载视图的地板：同会话双面板（如 Orca worker 面板 + 侧栏）各自记录，
     // 旧快照/未带 viewId 的写入回退到单槽 windowFloorClientId。
     const floorIds = scroll?.renderFloorsByView
@@ -4694,6 +4744,10 @@ const SOFT_EVICTION_CHECK_INTERVAL_MS = 30_000;
 const REMOTE_TASK_SELF_HEAL_IDLE_MS = 5 * 60_000;
 
 const _lastViewedAt = new Map<string, number>();
+// MEM-OPT-3：记录本窗口真正打开过（enterView）的会话，与 _lastViewedAt 解耦。
+// listMessage / prefetch 也会写入 _lastViewedAt 以便超预算软淘汰，但这些会话从未在
+// 本窗口打开过，仍应受 MEM-OPT-3 后台裁剪与 canRetireUnopenedRemote 约束。
+const _viewedSessions = new Set<string>();
 
 /** Retained raw rows can render but cannot confirm a new visit. */
 export type HistoryReadSource = 'outline' | 'raw' | { readonly kind: 'retained' };
@@ -4812,6 +4866,7 @@ function enterView(sessionId: string): () => void {
   if (deviceId) view?.setNetworkAvailable(!isRemoteDeviceMarkedDisconnected(deviceId));
   const resumingHistory = view && !view.isActive();
   view?.setActive(true);
+  _viewedSessions.add(sessionId);
   _activeViewSessions.set(sessionId, (_activeViewSessions.get(sessionId) ?? 0) + 1);
   _lastViewedAt.delete(sessionId);
   _ensureSoftEvictionTimer();
@@ -4936,6 +4991,7 @@ function leaveView(sessionId: string): void {
   const view = getRemoteHistoryView(sessionId);
   view?.setActive(false);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   _lastViewedAt.set(sessionId, Date.now());
   if (isRemoteSession(sessionId)) {
     setState(sessionId, (s) => s.historyReadSource === 'outline' && view?.getSnapshot().ready ? s
@@ -4996,7 +5052,7 @@ function pinVisibleSurfaceSession(sessionId: string): () => void {
 /** 这个窗口从没打开、也没亲手碰过的会话：纯后台，可以只留一小段。 */
 function _isBackgroundOnlySession(sessionId: string): boolean {
   if (_activeViewSessions.has(sessionId)) return false;
-  if (_lastViewedAt.has(sessionId)) return false;
+  if (_viewedSessions.has(sessionId)) return false;
   if (_visibleSurfaceSessions.has(sessionId)) return false;
   if (_locallyEngagedSessions.has(sessionId)) return false;
   return true;
@@ -5037,24 +5093,48 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   if (state.historyLoaded) return;
   // 本地乐观行还没落库：库里取不回来，不能丢（与软淘汰同一条口径）。
   if (state.messages.some((message) => message.isPendingPersist === true)) return;
-  // 正在流式生成的这一行还没落库：文本块落库前库里没有它，丢了用户就看不到
-  // 「正在生成的回复」，而后续增量只会去替换那条已经不存在的行。
-  if (state.streamingClientId !== null) return;
   // 远端行取不回来（设备断开 / 远端视图不能再拉详情）：不能丢。
   if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
+  const hasStreamingRows =
+    state.streamingClientId !== null ||
+    state.messages.some((message) => message.isStreaming === true);
   let characters = 0;
+  let nonStreamingKept = 0;
+  let nonStreamingBudgetFull = false;
   const kept: ChatMessage[] = [];
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
     const message = state.messages[index];
     if (!message) continue;
+    // 正在流式生成的行还没落库：文本块落库前库里没有它，后续增量也会去替换那条行，
+    // 必须原样保留；但同会话里更早的已完成/落库行仍须受预算约束，防止长流式 turn
+    // 把几十个后台会话的 tool 行积压成 GiB 级 V8 堆。
+    const isLiveStreamingRow =
+      message.isStreaming === true ||
+      (state.streamingClientId !== null && message.clientId === state.streamingClientId);
+    if (isLiveStreamingRow) {
+      kept.push(message);
+      continue;
+    }
+    if (nonStreamingBudgetFull) {
+      if (!hasStreamingRows) break;
+      continue;
+    }
     const size = _messageCharacters(message);
     // 单行就超过预算：这一行正是内存大户（tool 行带完整 toolInput，Write 可能是一整个
     // 文件），而内容随时能从库里取回 —— 跳过它。
     if (size > UNOPENED_SESSION_CHARACTER_BUDGET) continue;
-    if (characters + size > UNOPENED_SESSION_CHARACTER_BUDGET) break;
+    if (characters + size > UNOPENED_SESSION_CHARACTER_BUDGET) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+      continue;
+    }
     characters += size;
+    nonStreamingKept += 1;
     kept.push(message);
-    if (kept.length >= UNOPENED_SESSION_MESSAGE_CAP) break;
+    if (nonStreamingKept >= UNOPENED_SESSION_MESSAGE_CAP) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+    }
   }
   if (kept.length >= state.messages.length) return;
   cancelIdlePlanDiscovery(sessionId);
@@ -5292,8 +5372,26 @@ function setState(
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   }
+  let disposedTailOnHistoryLoad: string | null = null;
   if (_disposedLiveErrorIntents.size > 0) {
     invalidateDisposedLiveErrorIntentOnTransition(sessionId, prev, next);
+    if (!prev.historyLoaded && next.historyLoaded && !next.error) {
+      const intent = _disposedLiveErrorIntents.get(sessionId);
+      if (intent) {
+        const tail = findErrorTailMessage(next.messages, next.disposedErrorPersistId);
+        if (tail && isUndisposedErrorRowFor(tail, intent.text, next.disposedErrorPersistId)) {
+          _disposedLiveErrorIntents.delete(sessionId);
+          disposedTailOnHistoryLoad = tail.clientId;
+          next = {
+            ...next,
+            disposedErrorPersistId: tail.clientId,
+            messages: next.messages.map((m) =>
+              m.clientId === tail.clientId && m.role === 'error' ? { ...m, errorDismissed: true } : m,
+            ),
+          };
+        }
+      }
+    }
   }
   const previousIssueRequestId = prev.pendingIssueConfirm?.requestId;
   if (previousIssueRequestId && next.pendingIssueConfirm?.requestId !== previousIssueRequestId) {
@@ -5303,6 +5401,9 @@ function setState(
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
   }
   sessions.set(sessionId, next);
+  if (disposedTailOnHistoryLoad) {
+    void markLiveErrorRowDisposed(sessionId, disposedTailOnHistoryLoad);
+  }
   _touchSession(sessionId);
   if (!existing) {
     _evictLruIfNeeded(sessionId);
@@ -8595,8 +8696,33 @@ const backgroundTaskReconcileEpoch = new Map<string, number>();
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
 const remoteMessageRepairTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; noticedAt: number }>();
 
+function cancelRemoteMessageRepair(sessionId: string): void {
+  const pending = remoteMessageRepairTimers.get(sessionId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  remoteMessageRepairTimers.delete(sessionId);
+}
+
+function clearAllRemoteMessageRepairTimers(): void {
+  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
+  remoteMessageRepairTimers.clear();
+}
+
 function scheduleRemoteMessageRepair(sessionId: string): void {
   if (!sessionId) return;
+  if (!_activeViewSessions.has(sessionId)) {
+    const view = getRemoteHistoryView(sessionId);
+    if (view && !view.isActive()) return;
+    const state = sessions.get(sessionId);
+    if (
+      !view &&
+      _isBackgroundOnlySession(sessionId) &&
+      !state?.historyLoaded &&
+      !_historyFetchInFlight.has(sessionId)
+    ) {
+      return;
+    }
+  }
   const pending = remoteMessageRepairTimers.get(sessionId);
   if (pending) {
     // Debounce stays anchored to the first push, but a later push in the window
@@ -9580,6 +9706,19 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification);
+    if (
+      _isBackgroundOnlySession(sessionId) &&
+      (event.type === 'tool_use' ||
+        event.type === 'tool_result' ||
+        event.type === 'tool_result_full' ||
+        isProductTurnDoneEvent(event))
+    ) {
+      const latestState = sessions.get(sessionId);
+      if (latestState) {
+        _ensureSoftEvictionTimer();
+        _capUnopenedSessionMessages(sessionId, latestState);
+      }
+    }
     if (persistDeferredAfterDispatch) {
       persistTurnErrorDeferredTracked(
         sessionId,
@@ -10244,7 +10383,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     // 每个会话的消息广播，不压住的话几十个后台任务的 tool 行会把渲染器堆顶到几个 GiB。
     // 放在合并之后：新行本身也要一起过预算（单行超预算的大 tool 行会被丢掉）。
     const mergedState = sessions.get(sessionId);
-    if (mergedState) _capUnopenedSessionMessages(sessionId, mergedState);
+    if (mergedState) {
+      if (_isBackgroundOnlySession(sessionId)) _ensureSoftEvictionTimer();
+      _capUnopenedSessionMessages(sessionId, mergedState);
+    }
   }
 
   // 消息本地删除推送:本机多窗口与 device-link 控制端共用同一 reducer。
@@ -10511,6 +10653,18 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 return;
               }
               if (!state.historyLoaded) {
+                // Purely background sessions never opened/prefetched in this window must
+                // not be promoted into full remote history reads (which would also create
+                // an active HistoryViewController that keeps refreshing on every push).
+                if (
+                  !_activeViewSessions.has(sessionId) &&
+                  _isBackgroundOnlySession(sessionId) &&
+                  !_historyFetchInFlight.has(sessionId) &&
+                  !_historyLoadOrigin.has(sessionId)
+                ) {
+                  bumpMessagesEpoch(sessionId);
+                  return;
+                }
                 // A first page captured before the repair must not clear its
                 // meaning. Existing invalidated-load settlement starts one new read.
                 bumpMessagesEpoch(sessionId);
@@ -11110,9 +11264,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
-      const p = raw as { instanceId?: unknown; sessionId?: unknown; focus?: unknown } | null;
+      const p = raw as {
+        instanceId?: unknown; sessionId?: unknown; focus?: unknown;
+        usageActivation?: import('../../shared/pluginUsage').PluginViewUsageActivation;
+      } | null;
       if (!p || typeof p.instanceId !== 'string' || typeof p.sessionId !== 'string') return;
-      void openPluginTaskTab(p.sessionId, p.instanceId, { userInitiated: p.focus === true }).catch(() => {
+      void openPluginTaskTab(p.sessionId, p.instanceId, {
+        userInitiated: p.focus === true,
+        ...(p.usageActivation ? { usageActivation: p.usageActivation } : {}),
+      }).catch(() => {
         /* 标签落地失败(任务桶异常等)不致命,静默 */
       });
     },
@@ -11168,8 +11328,9 @@ function __teardownGlobalListeners(): void {
   pendingThinkingDeltaBatches.clear();
   for (const timer of backgroundTaskReconcileTimers.values()) clearTimeout(timer);
   backgroundTaskReconcileTimers.clear();
-  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
-  remoteMessageRepairTimers.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
+  _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   _pendingErrorClearOnLeave.clear();
@@ -11528,7 +11689,7 @@ function hasQueuedInput(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   if (!state) return false;
   return hasUnpausedQueuedInput({
-    queuedCount: state.pendingQueue.length,
+    queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
     queuePaused: state.queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,
   });
@@ -14750,6 +14911,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
   if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) return Promise.resolve(false);
   const view = getRemoteHistoryView(sessionId);
   if (view && (view.getSnapshot().ready || opts?.freshHistory || opts?.repair)) {
+    if (!view.isActive() && !opts?.activationRead) return Promise.resolve(false);
     const runHistoryView = (flight?: HistoryViewForceFlight) => {
       const syncToken = noteRemoteSessionSyncStarted(sessionId);
       // A post-notice read satisfies the "read after the signal" rule below by
@@ -16404,6 +16566,20 @@ function setQueueEditLock(sessionId: string, clientId: string, locked: boolean):
   ).catch((err) => log.warn('setQueueEditLock failed:', err));
 }
 
+/**
+ * 设置/清除队列停点。clientId = 挂起那一条(它及之后不再自动派发),null = 恢复。
+ * 与其它队列编辑同口径:只靠 main 回填的 projection,本地不预改队列。
+ */
+function setQueueHold(sessionId: string, clientId: string | null): void {
+  if (!sessionId) return;
+  const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  runInputProjectionOperation(sessionId, (input) =>
+    boundaryOpts
+      ? input.setHold(sessionId, clientId, boundaryOpts)
+      : input.setHold(sessionId, clientId),
+  ).catch((err) => log.warn('setQueueHold failed:', err));
+}
+
 function moveQueueItem(sessionId: string, clientId: string, targetIndex: number): void {
   if (!sessionId || !clientId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
@@ -18024,6 +18200,16 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     requestInputProjection(sessionId);
     return Promise.resolve(false);
   }
+  if (queued.held === true) {
+    // 这条是用户设的停点:先拦在发起侧,不白跑一次 IPC;宿主仍会按自己的队列再判一次,
+    // 因为投影可能还没收到别处设下的停点。
+    log.warn('steerQueuedMessage rejected: queued message is paused', {
+      sessionId,
+      clientId,
+    });
+    requestInputProjection(sessionId);
+    return Promise.resolve(false);
+  }
   return withAgentSendDispatch(
     sessionId,
     () => Promise.resolve(false),
@@ -18216,27 +18402,24 @@ function popQueueTail(sessionId: string): boolean {
  * 用户点了 live 横幅的重试或关闭:这次错误算已处置。尾部横幅跳过同一 persistId,
  * 并尽快把即将/已经落库的 error 行标 dismissed。离开视图不会走这里。
  */
-function disposeLiveErrorPersist(sessionId: string): void {
+function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
   const state = sessions.get(sessionId);
   const persistId = state?.errorPersistId;
   if (persistId) {
-    markLiveErrorRowDisposed(sessionId, persistId);
-    return;
+    return markLiveErrorRowDisposed(sessionId, persistId);
   }
   const pending = currentPendingErrorRow(sessionId);
   if (pending) {
-    void pending.then((id) => {
-      if (id) markLiveErrorRowDisposed(sessionId, id);
-    });
-    return;
+    return pending.then((id) => (id ? markLiveErrorRowDisposed(sessionId, id) : false));
   }
-  if (!state?.error) return;
+  if (!state?.error) return Promise.resolve(false);
   const tailRowId = getLiveErrorMessageClientId(state);
-  if (tailRowId) markLiveErrorRowDisposed(sessionId, tailRowId);
+  const persistPromise = tailRowId ? markLiveErrorRowDisposed(sessionId, tailRowId) : Promise.resolve(false);
   _disposedLiveErrorIntents.set(sessionId, {
     text: state.error,
     queueIds: new Set(state.pendingQueue.map((item) => item.clientId)),
   });
+  return persistPromise;
 }
 
 function currentPendingErrorRow(sessionId: string): Promise<string | undefined> | undefined {
@@ -18258,17 +18441,19 @@ function matchesRetriedInput(
   return head.originalSyntheticTrigger === 'continue' && head.retrySourceClientId === sourceId;
 }
 
-function markLiveErrorRowDisposed(sessionId: string, clientId: string): void {
+function markLiveErrorRowDisposed(sessionId: string, clientId: string): Promise<boolean> {
   setState(sessionId, (s) =>
     s.disposedErrorPersistId === clientId ? s : { ...s, disposedErrorPersistId: clientId },
   );
-  void dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
+  return dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
     // 落库失败时 errorDismissed 已回滚;这里一并撤掉跳过标记,让尾部错误提示重新出现、
     // 用户可以再关一次。否则提示被藏着,重启后这一行又冒出来。
-    if (persisted || sessions.get(sessionId)?.disposedErrorPersistId !== clientId) return;
-    setState(sessionId, (s) =>
-      s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
-    );
+    if (!persisted && sessions.get(sessionId)?.disposedErrorPersistId === clientId) {
+      setState(sessionId, (s) =>
+        s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
+      );
+    }
+    return persisted;
   });
 }
 
@@ -18415,9 +18600,9 @@ function cancelUsageLimitWait(sessionId: string): void {
  * Dismiss the error banner without retrying. Also disposes the bound persist row
  * so the same error does not reappear as a tail banner in this view.
  */
-function clearError(sessionId: string): void {
-  if (!sessionId) return;
-  disposeLiveErrorPersist(sessionId);
+function clearError(sessionId: string): Promise<boolean> {
+  if (!sessionId) return Promise.resolve(false);
+  const disposed = disposeLiveErrorPersist(sessionId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runInputProjectionOperation(sessionId, (input) =>
     boundaryOpts ? input.clearError(sessionId, boundaryOpts) : input.clearError(sessionId),
@@ -18445,9 +18630,14 @@ function clearError(sessionId: string): void {
       errorPersistId: null,
     };
   });
+  return disposed;
 }
 
-function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number }): Promise<void> {
+function retryLastError(
+  sessionId: string,
+  expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+): Promise<void> {
   if (!sessionId) return Promise.resolve();
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
   // 常量 CONTINUE_AFTER_ERROR_PROMPT 替代重发原文(shared/interruptedTurn.ts),
@@ -18499,7 +18689,19 @@ function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientI
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const retryOpts = expected ? { ...boundaryOpts, ...expected } : boundaryOpts;
+  const confirmedRecoveryClientId = opts?.ownerConfirmed === true
+    && typeof opts.confirmedRecoveryClientId === 'string'
+    && opts.confirmedRecoveryClientId.trim().length > 0
+    ? opts.confirmedRecoveryClientId.trim()
+    : undefined;
+  const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
+  const retryOpts = expected || ownerConfirmed
+    ? {
+        ...boundaryOpts,
+        ...expected,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      }
+    : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(
@@ -18959,6 +19161,11 @@ function enqueueCindyMakeCardPersistence(
     })
     .catch((error) => {
       log.warn('Failed to persist Cindy Make card:', error);
+    })
+    .finally(() => {
+      if (cindyMakeCardQueues.get(key) === next) {
+        cindyMakeCardQueues.delete(key);
+      }
     });
   cindyMakeCardQueues.set(key, next);
 }
@@ -20241,12 +20448,18 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string, origin?: string | null): void {
+function closeSessionQuery(
+  sessionId: string,
+  origin?: string | null,
+  opts?: { onlyIfIdle?: boolean },
+): void {
   if (!sessionId) return;
   const maker = origin === undefined ? makerApiFor(sessionId)
     : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
-  maker.closeSession(sessionId)
-    .catch((err) => log.warn('maker.closeSession failed:', err));
+  const pending = opts?.onlyIfIdle
+    ? maker.closeSession(sessionId, { onlyIfIdle: true })
+    : maker.closeSession(sessionId);
+  pending.catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
 /**
@@ -20836,6 +21049,8 @@ export const makerChatStore = {
   setQueueExpanded,
   /** Resume a paused queue and try dispatching the current head. */
   resumeQueue,
+  /** Set (clientId) or clear (null) the queue stop point; held rows never auto-send. */
+  setQueueHold,
   /** Move a queued row to a new insertion index. */
   moveQueueItem,
   /** Toggle a short-lived edit/drag lock that prevents auto-drain races. */

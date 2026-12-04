@@ -87,6 +87,8 @@ vi.mock("react-native", async () => {
         ref: nativeRef,
         "data-testid": testID,
         "data-native-text": nativeText,
+        "data-font-size": layoutStyle.fontSize,
+        "data-line-height": layoutStyle.lineHeight,
         "data-min-height": layoutStyle.minHeight,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -385,13 +387,15 @@ vi.mock("@/session/messageActions", async (original) => ({
 }));
 
 import { i18n } from "@/i18n";
-import { AttachmentStrip, COMPANION_AVATAR_SIZE, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
+import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
+import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
-import { companionProcessItems } from "@/session/companionConversationPresentation";
+import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
+import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage } from "@/session/types";
@@ -441,6 +445,37 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+// P1-6: the native renderer and its Markdown marks each have their own style.
+// A table-WebView or provider-only test cannot catch a missed heading/code span.
+it('rescales native Markdown text in place across body, heading, quote, list and code', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const lines = ['# HeadingOne', '## HeadingTwo', 'BodySample', '> QuoteSample',
+    '- ListSample', 'Before `inlineSample` after', '```txt\nBlockSample\n```'];
+  const layout = buildMessageContentLayout({ screenWidth: 390 });
+  const metrics = (text: string) => {
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (!walker.currentNode.textContent?.includes(text)) continue;
+      const el = walker.currentNode.parentElement?.closest('[data-font-size]');
+      return [Number(el?.getAttribute('data-font-size')), Number(el?.getAttribute('data-line-height'))];
+    }
+    throw new Error('Missing message text: ' + text);
+  };
+  try {
+    for (const [step, multiplier] of [['md', 1], ['xl', 1.25], ['xs', 0.88]] as const) {
+      act(() => root.render(<ReadingScaleContext.Provider value={step}>
+        <MarkdownBody layout={layout} text={lines.join('\n\n')} selectable />
+      </ReadingScaleContext.Provider>));
+      for (const [sample, size, height] of [
+        ['HeadingOne', 20, 28], ['HeadingTwo', 18, 28], ['BodySample', 17, 26],
+        ['QuoteSample', 17, 26], ['ListSample', 17, 26], ['inlineSample', 15, 20], ['BlockSample', 15, 20],
+      ] as const) expect(metrics(sample), sample).toEqual([size * multiplier, height * multiplier]);
+    }
+  } finally { act(() => root.unmount()); }
 });
 
 // Production MessageRenderer entrance, not a copied card predicate. A saved Pi
@@ -1768,5 +1803,65 @@ it('renders companion started tasks in the reply footer and standalone card with
     mounted.unmount();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', []);
     remoteSessionStore.setDeviceIdentity([]);
+  }
+});
+
+// Unit regression (ordinary task send_to_session footer + task header SessionOriginBanner):
+// - Production entry: MessageRenderer (companion=false) & SessionOriginBanner.
+// - Observable: ordinary task replies render clickable send_to_session links even when body prose
+//   omits cindy://session/...; shared-task guests never see private host links; SessionOriginBanner
+//   jumps straight to createdBySession.sessionId and hides for shared-task guests.
+it('renders clickable send_to_session footer in ordinary tasks and SessionOriginBanner for createdBySession (suppressed for shared guests)', () => {
+  const onOpenOriginSession = vi.fn();
+  const rawRows: RemoteMessage[] = [
+    msg('u1', '回传结果', null),
+    { ...msg('t1', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 's1', input: { name: 'send_to_session' } }, null), role: 'tool_use' },
+    { ...msg('r1', JSON.stringify({ ok: true, target_session_id: 'origin-task', target_title: '原任务', wake_kind: 'queued' }), null), role: 'tool_result', toolUseId: 's1' },
+    { ...msg('a1', '完成，结果已发送至原任务，目前已入队。', { turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = attachCompanionStartedTasks(buildMobileMessageRenderItems(rawRows, { isSessionStreaming: false }));
+  const mounted = mount([], {
+    items,
+    companion: false,
+    remoteDeviceId: 'dev-1',
+    onOpenOriginSession,
+  });
+  const sharedPeer = sharedTaskGuestPeer('shared-task', 'guest', 'owner-device');
+  try {
+    const footerRow = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTaskRow"]');
+    expect(footerRow?.textContent).toContain('原任务');
+    act(() => footerRow!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('origin-task');
+
+    mounted.rerender({ remoteDeviceId: sharedPeer });
+    expect(mounted.host.querySelector('[data-testid="companion.startedTasksFooter"]')).toBeNull();
+  } finally {
+    mounted.unmount();
+  }
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const onOpenOrigin = vi.fn();
+  try {
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'dev-a::origin-42', title: '重写 #14497' },
+      hostDeviceId: 'dev-1',
+      onOpenSession: onOpenOrigin,
+    })));
+    const banner = host.querySelector<HTMLElement>('[data-testid="session.originBanner"]');
+    expect(banner?.textContent).toContain('重写 #14497');
+    act(() => banner!.click());
+    expect(onOpenOrigin).toHaveBeenCalledExactlyOnceWith('dev-a::origin-42');
+
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'origin-42', title: '重写 #14497' },
+      hostDeviceId: sharedPeer,
+      onOpenSession: onOpenOrigin,
+    })));
+    expect(host.querySelector('[data-testid="session.originBanner"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
   }
 });

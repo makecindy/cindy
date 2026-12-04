@@ -24,11 +24,14 @@ import {
 } from '../../shared/voiceConversation.js';
 import { gatewayReferenceSpeechVoices, referenceSpeechVoices } from '../../shared/speechVoices.js';
 import type { SpeechConnection } from './speech.js';
-import { openRouterSpeechBaseUrl } from './openrouter.js';
+import { openRouterSpeechBaseUrl, openRouterSpeechRequiresMp3 } from './openrouter.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
+import type { XdGatewayModelInfo } from '../maker-host/active-catalog.js';
 
 export type SpeechCatalogDeps = {
   catalog: Catalog;
+  /** Optional raw Gateway `/models` snapshot for live per-minute realtime pricing. */
+  gatewayModels?: readonly XdGatewayModelInfo[];
   gatewayAllowed: boolean;
   disabled(providerId: string, modelId: string): boolean;
   visibilityOverride?(agent: AgentKind, providerId: string, modelId: string): boolean | undefined;
@@ -248,6 +251,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: SpeechModelSelection): Bi
           agent,
           protocol: detectedProtocol ?? undefined,
           protocolLocked: !!fixedProtocol,
+          ...(openRouterSpeechRequiresMp3(base.toString(), media.id) ? { outputFormat: 'mp3' } : {}),
           // OpenRouter's voices come from supported_voices, not vendor references.
           defaultVoice: openRouterBase
             ? '' : referenceSpeechVoices(media.id, protocol ?? undefined)[0] ?? '',

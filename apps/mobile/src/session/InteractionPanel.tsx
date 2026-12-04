@@ -4,6 +4,8 @@ import { clearIssueConfirmDraft } from './interactionDraftStore';
 import {
   askAnswerError,
   askQuestionOptions,
+  matchSpokenAskOptionIndices,
+  parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
 } from '@cindy/maker-shared/interaction';
 import { deviceDisplayName } from '@/device-link/deviceName';
@@ -16,6 +18,7 @@ import { mobilePluginSetupActions } from '@/plugins/pluginSetupActions';
 import { isPluginMarketSourceIdentity } from '@/plugins/pluginManagementTypes';
 import { declaredTaskCardConsent, pluginConsentAllowance } from '@/plugins/pluginConsentAllowance';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
+import { playHaptic } from '@/platform/haptics';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -37,6 +40,7 @@ import {
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
+  Keyboard,
   Linking,
   Image,
   Pressable,
@@ -57,6 +61,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
+import { AskOptionTitle } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -727,6 +732,7 @@ function InteractionItem({
     // 取消其实没生效时留下一张被抑制、再也灌不回来的幽灵卡 —— 那类卡走非乐观
     // 路径,等被控端 dismiss 推送为准。
     const optimisticDismiss = options.optimisticDismiss !== false && item.retainedDraft !== true;
+    playHaptic('commit');
     submittingRequestIdRef.current = currentRequestId;
     setBusy(true);
     onError(null);
@@ -1671,14 +1677,16 @@ function AskUserQuestionForm({
       advance(spoken);
       return;
     }
-    const normalized = spoken.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
-    const choice = choices.find((option) => option.label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '') === normalized);
+    const normalize = (label: string) => label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
+    const normalized = normalize(spoken);
+    const matches = matchSpokenAskOptionIndices(normalized, choices.map((option) => option.label), normalize);
+    if (matches.length > 1) return;
     const ordinal = /^(?:选|選|选择|選擇)?(?:第)?([一二三四五六七八九十]|\d+)(?:个|個|项|項)?$/u.exec(normalized);
     const ordinalIndex = ordinal ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[ordinal[1]] ?? Number(ordinal[1]) : null;
-    const answer = choice?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
+    const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(answer);
+      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
     }
   };
   useEffect(() => {
@@ -1719,10 +1727,14 @@ function AskUserQuestionForm({
       const text = answerTextRef.current;
       if (isMulti) {
         if (selectedLabels.size === 0 && !text.trim()) return;
+        Keyboard.dismiss();
         advance(encodeMultiSelectAnswer(options, selectedLabels, text));
       } else {
         const answer = customModeActive ? text.trim() : existingAnswer;
-        if (answer?.trim()) advance(answer);
+        if (answer?.trim()) {
+          Keyboard.dismiss();
+          advance(answer);
+        }
       }
     } finally {
       voiceSubmitRef.current = false;
@@ -1731,6 +1743,7 @@ function AskUserQuestionForm({
   };
 
   const toggleLabel = (label: string) => {
+    playHaptic('selection');
     onStartAnswer();
     if (!isMulti) {
       setShowCustomInput(false);
@@ -1865,6 +1878,8 @@ function AskUserQuestionForm({
       {options.length > 0 ? (
         <View style={styles.optionList}>
           {options.map((option, index) => {
+            const { displayLabel, recommended } = parseRecommendedOptionLabel(option.label, option.recommended);
+            const spokenLabel = recommended ? t('interaction.panel.recommendedOption', { label: displayLabel }) : displayLabel;
             const selected = isMulti
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
@@ -1872,7 +1887,7 @@ function AskUserQuestionForm({
             return (
               <View key={option.label}>
                 <InteractionTouchButton
-                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: option.label })}
+                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: spokenLabel })}
                   accessibilityHint={busy ? t('interaction.panel.submittingHint') : undefined}
                   disabled={busy || voiceLocked}
                   onPress={() => toggleLabel(option.label)}
@@ -1909,7 +1924,7 @@ function AskUserQuestionForm({
                     ) : null}
                   </View>
                   <View style={styles.optionCopy}>
-                    <Text style={styles.optionTitle}>{option.label}</Text>
+                    <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
                     {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
                   </View>
                 </InteractionTouchButton>
@@ -2159,6 +2174,7 @@ function PlanReviewCard({
   const denyWithFeedback = () => {
     const trimmed = feedback.trim();
     if (!trimmed || resolveBusy) return;
+    Keyboard.dismiss();
     onDecision(buildPlanReviewDecision(false, planText, trimmed));
   };
 

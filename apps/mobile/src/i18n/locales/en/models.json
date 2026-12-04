@@ -174,7 +174,9 @@
       "autoBalance": "Taking load while other sources are tight or busy",
       "autoBalanceQuota": "Balanced by quota headroom and load ({{left}}% quota left)",
       "lessBusy": "Other sources are running tasks, so this idle one goes first",
-      "paygFallback": "Subscriptions and shared sources are unavailable, falling back to pay-as-you-go"
+      "paygFallback": "Subscriptions and shared sources are unavailable, falling back to pay-as-you-go",
+      "secondaryFallback": "Primary sources are unavailable or tight, using backup source",
+      "tierFallback": "Primary and backup sources are unavailable, using fallback source"
     },
     "picker": {
       "switched": "“{{name}}” switched this task to {{model}}",
@@ -186,8 +188,9 @@
       "detached": "Detached from smart routing. Keeping the current model.",
       "autoTab": "Auto",
       "routeDefault": "Route default",
-      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
-      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
+      "taskEffortHint": "This task only",
+      "draftEffortHint": "This task only",
+      "customEffort": "Custom"
     },
     "anotherDevice": "Another computer",
     "sourceRouteTitle_one": "{{name}} · Smart Route ({{count}} source)",

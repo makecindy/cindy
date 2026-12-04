@@ -233,6 +233,15 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       rewindAt: 2501,
       content: JSON.stringify({ reason: 'context-overflow' }),
     });
+    insertMessage({
+      id: 'context-rebuild-card:rebuild',
+      role: 'assistant',
+      createdAt: 2502,
+      content: '',
+      agentMeta: JSON.stringify({
+        contextRebuild: { reason: 'context-overflow', handoff: 'summary' },
+      }),
+    });
     insertMessage({ id: 'target', role: 'user', createdAt: 3000 });
 
     await commitRewindAtMessage('sess-1', 'target');
@@ -258,5 +267,115 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       code: 'REWIND_UNSUPPORTED_HISTORY',
     });
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
+  });
+
+  // Orca batch 1d: the normal preceding user target must drop that user turn
+  // plus one native report turn, not one per DB row. Prior SQL tests only
+  // cover single user rows. Minimum: one ordinary user + two reports (unit).
+  it.each([false, true])('counts an Orca report batch as one native turn when rewinding an earlier user message (head deleted=%s)', async headDeleted => {
+    insertSession();
+    insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
+    insertMessage({ id: 'target-result', role: 'assistant', createdAt: 2000, agentMeta: oldAnchorMeta });
+    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn', origin: { kind: 'orca' } };
+    insertMessage({ id: 'report-a', role: 'user', createdAt: 3000,
+      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify(marker),
+      ...(headDeleted ? { rewindAt: 3500 } : {}) });
+    insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
+      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify(marker) });
+    insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
+    // Legacy controllers or direct tool actions cannot target a batch member.
+    for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
+      await expect(commitRewindAtMessage('sess-1', id)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+    }
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    await commitRewindAtMessage('sess-1', 'target');
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', expect.objectContaining({ tailTurnsToDrop: 2 }));
+    expect(txMock).toHaveBeenCalledWith('rewind.commit', expect.objectContaining({ targetClientId: 'target' }));
+  });
+
+  it('treats the first user turn after a pre-turn engine switch and route notice card as native thread start', async () => {
+    insertSession();
+    insertMessage({
+      id: 'switch-before-first-turn',
+      role: 'agent_switch',
+      createdAt: 1000,
+      content: JSON.stringify({
+        fromAgentKind: 'acp',
+        toAgentKind: 'codex',
+        fromModel: 'gemini-4-neon',
+        toModel: 'auto',
+        fromSdkSessionId: null,
+      }),
+    });
+    insertMessage({
+      id: 'model-group-turn:sess-1:n1',
+      role: 'assistant',
+      createdAt: 1003,
+      content: '',
+      agentMeta: JSON.stringify({
+        pluginModelRoute: {
+          pluginName: '专家',
+          outcome: 'routed',
+          modelName: 'Auto · Cindy AI · 心动',
+          reason: '本轮包含图片，自动切换到支持视觉的来源',
+          source: 'model-group',
+        },
+      }),
+    });
+    insertMessage({ id: 'first-user', role: 'user', createdAt: 6000 });
+
+    await commitRewindAtMessage('sess-1', 'first-user', {
+      requireLatestUser: true,
+      allowFileRestore: false,
+    });
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      rewindsToNativeThreadStart: true,
+    });
+  });
+
+  it('skips synthetic assistant cards when resolving the preceding Codex turn anchor', async () => {
+    insertSession();
+    insertMessage({ id: 'turn-1-user', role: 'user', createdAt: 1000 });
+    insertMessage({
+      id: 'turn-1-asst',
+      role: 'assistant',
+      createdAt: 2000,
+      agentMeta: JSON.stringify({
+        turnCompleted: true,
+        nativeForkAnchor: {
+          agentKind: 'codex',
+          kind: 'turn',
+          sdkSessionId: 'codex-thread-live',
+          id: 'turn-1',
+        },
+      }),
+    });
+    insertMessage({
+      id: 'model-group-turn:sess-1:n2',
+      role: 'assistant',
+      createdAt: 2500,
+      content: '',
+      agentMeta: JSON.stringify({
+        pluginModelRoute: {
+          pluginName: '专家',
+          outcome: 'routed',
+          modelName: 'Auto · Cindy AI · 心动',
+          source: 'model-group',
+        },
+      }),
+    });
+    insertMessage({ id: 'turn-2-user', role: 'user', createdAt: 3000 });
+
+    await commitRewindAtMessage('sess-1', 'turn-2-user', {
+      requireLatestUser: true,
+      allowFileRestore: false,
+    });
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      lastTurnId: 'turn-1',
+    });
   });
 });

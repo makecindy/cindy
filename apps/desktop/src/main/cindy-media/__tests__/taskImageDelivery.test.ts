@@ -789,6 +789,15 @@ describe('Markdown image contract', () => {
     expect(result.text).toContain('![ref](cindy-media://blobs/test.png)');
   });
 
+  // #14864 review (unit): a lone parenthesis in the resolved path used to truncate the attachment.
+  it.each([String.raw`C:\shots\)capture.png`, String.raw`C:\shots\capture(.png`])(
+    'preserves the complete rewritten image destination %s',
+    (absolute) => {
+      const text = rewriteTaskImageReferences('![shot](capture.png)', new Map([['capture.png', absolute]]));
+      expect(taskImageReferences(text)).toMatchObject([{ url: absolute, raw: text }]);
+    },
+  );
+
   it('removes unused image definitions and retargets shared links to the persisted image', () => {
     const source = '![image][p]\n\n[p]: /tmp/a.png';
     const replacements = new Map([['/tmp/a.png', 'cindy-media://blobs/test.png']]);

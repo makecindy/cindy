@@ -29,6 +29,8 @@ import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResu
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
+  TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
@@ -115,6 +117,7 @@ interface PiPendingAssistantError {
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
     | typeof PI_GATEWAY_DROP_REASON
+    | typeof TLS_CERTIFICATE_ERROR_REASON
     | typeof UNSUPPORTED_REQUEST_OPTION_REASON
     | typeof PROVIDER_SAFETY_REFUSAL_REASON;
 }
@@ -301,6 +304,9 @@ export function setPiTranslateModel(
   ctx.tokenSpeed.setSummarizedThinking(isPiSummarizedThinkingModel(model, api));
 }
 
+/** pi 自己的默认进行中文案; 状态条回退与恢复 lastRunningStatus 都以它为基线。 */
+export const PI_DEFAULT_RUNNING_STATUS = 'Working…';
+
 export function createPiTranslateContext(
   logger: Logger,
   options?: { model?: string; api?: string },
@@ -354,7 +360,7 @@ export function createPiTranslateContext(
       thinkingScale: 1,
       summarizedThinking: isPiSummarizedThinkingModel(options?.model, options?.api),
     }),
-    lastRunningStatus: 'Working…',
+    lastRunningStatus: PI_DEFAULT_RUNNING_STATUS,
     generationDurationMs: 0,
     generationOpenAt: 0,
     generationTimingReliable: true,
@@ -520,18 +526,63 @@ export function usageSnapshotOf(ctx: PiTranslateContext): UsageSnapshot {
   );
 }
 
+/**
+ * send() 入口的 turn-start 状态文案: 与 Claude Code / Codex 共用 shared 短语池。
+ *
+ * 必须走 pushStatus 而不是直接 queue.push: `lastRunningStatus` 跟着变成这条文案,
+ * 交互回答 / 流中断恢复等位置会把 lastRunningStatus 重新推回状态条 (见 translatePiEvent),
+ * 中途改回 'Working…' 会让 UI 在同一轮里闪回默认文案。
+ */
+export function pushPiTurnStartStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+): void {
+  // 快照口径与 claude-code / codex 的 turn-start 一致: 本轮累计归零, 只带跨轮保留的
+  // 上下文占用与累计花费。send() 时 pi 还没收到 agent_start, ctx 里仍是上一轮的数字
+  // 与已经结束的生成计时, 直接透出去会让状态条先显示上一轮的用量再闪回 0。
+  const current = usageSnapshotOf(ctx);
+  pushStatus(queue, ctx, text, true, {
+    snapshot: {
+      requestUsage: current.requestUsage,
+      tokenUsage: 0,
+      contextTokens: current.contextTokens,
+      contextWindow: current.contextWindow,
+      costUsd: current.costUsd,
+    },
+  });
+}
+
+/**
+ * 轮次在派发阶段就被明确拒收时把状态条收回。
+ *
+ * lastRunningStatus 必须一起回落到 pi 的默认文案: 否则后续任何一次恢复推送
+ * (交互回答、流中断重发)都会把已经作废的昵称短语重新推回状态条。
+ */
+export function pushPiTurnStartReset(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+): void {
+  ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
+  pushStatus(queue, ctx, 'Done', false);
+}
+
 function pushStatus(
   queue: AsyncQueue<AgentEvent>,
   ctx: PiTranslateContext,
   text: string,
   isRunning: boolean,
-  extras?: Pick<AgentEvent, 'turnScope'> & { contextSnapshotAuthoritative?: true },
+  extras?: Pick<AgentEvent, 'turnScope'> & {
+    contextSnapshotAuthoritative?: true;
+    /** Overrides the live snapshot; used where the caller must not leak the prior turn's counters. */
+    snapshot?: UsageSnapshot;
+  },
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
   queue.push({
     type: 'status',
     data: {
-      status: text, ...usageSnapshotOf(ctx), isRunning,
+      status: text, ...(extras?.snapshot ?? usageSnapshotOf(ctx)), isRunning,
       ...(extras?.contextSnapshotAuthoritative ? { contextSnapshotAuthoritative: true } : {}),
     },
     source: 'pi',
@@ -975,7 +1026,7 @@ function translatePiEventInternal(
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
       ctx.streamStopTokenByIndex.clear();
-      pushStatus(queue, ctx, 'Working…', true);
+      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
       return;
     }
 
@@ -1004,7 +1055,7 @@ function translatePiEventInternal(
       // The speed clock runs from the first streamed block, not from here: the wait for
       // the first byte is not generation.
       // Activity may advance before usage; the rate retains the last completed sample.
-      pushStatus(queue, ctx, 'Working…', true);
+      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
       return;
     }
 
@@ -1133,7 +1184,7 @@ function translatePiEventInternal(
         ctx.tokenSpeed.finishUnreportedRequest();
         ctx.lastCalibratedTokens = meterTokens;
       }
-      pushStatus(queue, ctx, 'Working…', true);
+      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
       return;
     }
 
@@ -1522,6 +1573,9 @@ function translatePiEventInternal(
       // auto_retry_end can omit finalError and fall back to the pending SSE
       // error. Never grant Host overload recovery on top of Pi's spent budget.
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
+      if (!finalError.reason && isTlsCertificateError(finalError.message)) {
+        finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
+      }
       const exhaustedReason = !finalError.reason && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
@@ -1601,10 +1655,8 @@ function translatePiEventInternal(
         const cost = compactUsage.cost?.total;
         const hasBillableCompactUsage = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
         if (hasBillableCompactUsage) {
-          const compactModel =
-            (typeof result?.model === 'string' && result.model.trim().length > 0
-              ? result.model.trim()
-              : undefined) ?? (compact ? compact.model : ctx.currentModel);
+          const reportedModel = typeof result?.model === 'string' ? result.model.trim() : '';
+          const compactModel = reportedModel || (compact ? compact.model : ctx.currentModel);
           const recordedAt = Date.now();
           ctx.requestUsageTracker.ingest({
             model: compactModel,
@@ -1616,6 +1668,7 @@ function translatePiEventInternal(
           const compactSegment: UsageSegment = {
             id: appendToTurn ? `pi-compact:${++ctx.turnUsageSegmentSeq}` : 'pi-compact:1',
             ...(compactModel ? { model: compactModel } : {}),
+            modelConfirmed: Boolean(reportedModel),
             inputTokens: input,
             outputTokens: output,
             ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
