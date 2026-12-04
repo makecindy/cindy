@@ -145,6 +145,7 @@
   "directConnection": "Direct to computer",
   "videoRelay": "Server video relay",
   "screenshotRelay": "Server screenshot relay",
+  "packetLoss": "Loss {{value}}",
   "roundTrip": "RTT {{ms}} ms",
   "frameTime": "Frame Preparation {{ms}} ms",
   "rotate": "Rotate screen",

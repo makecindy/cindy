@@ -106,9 +106,10 @@ vi.mock("@/components/AppText", async () => ({
   Text: (await import("react-native")).Text,
 }));
 vi.mock("react-native-svg", () => ({
-  default: ({ children }: any) => createElement("div", {}, children),
-  Path: () => null,
-  Circle: () => null,
+  default: ({ children, accessibilityLabel }: any) =>
+    createElement("svg", { "aria-label": accessibilityLabel }, children),
+  Path: ({ d }: any) => createElement("path", { d }),
+  Circle: ({ cx, cy, r }: any) => createElement("circle", { cx, cy, r }),
 }));
 vi.mock("@/platform/AdaptiveWindowContext", () => ({
   usePaneViewport: () => harness.viewport,
@@ -647,4 +648,81 @@ it('keeps a slow new-task send in the activity row, then continues as thinking',
   await show(null);
   expect(pill()).toBe('session.screen.thinking');
   expect(pillNode()?.getAttribute('aria-live')).toBeNull();
+});
+
+// 生产入口：RunningTokenRatePopover（手机端状态栏速度浮窗）。规则依据：与桌面端（commit aab6ff1b5502 /
+// design-decision-log.md 11-20）统一，速度图不绘制常驻实心圆点，避免密集请求遮挡曲线。
+// 现有覆盖缺口：既有测试把 react-native-svg 的 Circle mock 成 null，未校验速度图不渲染圆点。
+// 最小失败输入：含 request 结算点或单采样点的 RateHistory；tier：unit。
+it("renders the speed curve without permanent request or tail dots", async () => {
+  const history = {
+    startedAt: 1,
+    baseline: null,
+    lastReport: null,
+    samples: [
+      { durationMs: 1000, rate: 45, kind: "stream" as const },
+      { durationMs: 2000, rate: 62, kind: "request" as const },
+      { durationMs: 3000, rate: 58, kind: "stream" as const },
+    ],
+    peak: 62,
+    latestRate: 58,
+  };
+  await render({ history });
+  await gesture("onPressIn");
+  await gesture("onPress");
+  const svg = card()!.querySelector("svg")!;
+  expect(svg.querySelectorAll("circle")).toHaveLength(0);
+  expect(svg.querySelectorAll("path")).toHaveLength(3);
+
+  await render({
+    history: {
+      ...history,
+      samples: [{ durationMs: 1000, rate: 45, kind: "request" as const }],
+      latestRate: 45,
+      latestKind: "request" as const,
+    },
+  });
+  expect(card()!.querySelectorAll("circle")).toHaveLength(0);
+  expect(card()!.querySelectorAll("path")).toHaveLength(1);
+});
+
+// 生产入口：ActivityStatus → RunningTokenRatePopover（手机端状态栏速度浮窗）。
+// 规则依据：与桌面端一致，在宿主上报推理拆分（含逐请求 marks 或多步 ACP 整轮 reportedThinkingTokens）时展示「推理占比」，
+// 未上报或切到新一轮时不显示。
+// 现有覆盖缺口：既有测试未覆盖手机端速度浮窗渲染 thinkingShare 与跨轮清空。
+// 最小失败输入：携带 trace.reportedThinkingTokens 的 tokenSpeed 与无推理拆分的下一轮；tier：unit。
+it("shows thinking share in the mobile speed card when reported, and hides it when absent or on a new turn", async () => {
+  const renderStatus = (props: Record<string, unknown> = {}) => act(async () => root.render(
+    createElement(ActivityStatus, {
+      ...base, visible: true, sideTaskRunning: false, reconnectAttempt: null,
+      tokenUsage: 3096,
+      ...props,
+    }),
+  ));
+  await renderStatus({
+    startedAt: 1,
+    tokenSpeed: {
+      rate: 52, average: 48, tokens: 3096, elapsedMs: 10_000, streaming: false, peak: 64,
+      measurement: { latest: { kind: "request", rate: 52, atMs: 10_000, measuredAt: 20_000 }, average: 48 },
+      trace: {
+        durationMs: 10_000, requests: 2, speed: [[5_000, 44], [10_000, 52]],
+        requestRateTimes: [10_000], marks: [[5_000, -1, 1], [10_000, -1, 1]],
+        reportedOutputTokens: 3096, reportedThinkingTokens: 2793,
+      },
+    },
+  });
+  await gesture("onPressIn");
+  await gesture("onPress");
+  expect(card()!.textContent).toContain("session.screen.thinkingShare");
+  expect(card()!.textContent).toContain("90%");
+
+  await renderStatus({
+    startedAt: 2,
+    tokenSpeed: {
+      rate: 40, average: 40, tokens: 200, elapsedMs: 5_000, streaming: true, peak: 40,
+      measurement: { latest: { kind: "stream", rate: 40, atMs: 5_000, measuredAt: 30_000 }, average: null },
+    },
+  });
+  expect(card()!.textContent).not.toContain("session.screen.thinkingShare");
+  expect(card()!.textContent).not.toContain("90%");
 });

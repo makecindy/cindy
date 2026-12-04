@@ -7,7 +7,7 @@
  */
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { modelRouteLocationKey } from '@cindy/maker-shared/model-route';
-import { expandMergedSources, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
+import { expandMergedSources, modelGroupCandidateEffort, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from './routeFor.js';
 
 const harnessOf = (kind: ModelGroupCandidate['agentKind']): BotModelRoute['harness'] => (kind === 'cc' ? 'claude' : kind);
@@ -34,8 +34,8 @@ export function modelGroupCandidateRoute(
 
 const members = (route: ModelGroupRoute | undefined, groupId: string) =>
   (route?.candidates ?? []).filter((candidate) => !candidate.off)
-    // 来源自己配了推理强度时用它，否则跟随路由(model-groups.md §推理强度)。
-    .map((candidate) => modelGroupCandidateRoute(candidate, groupId, candidate.effort ?? route?.effort));
+    // 2026-12-04：自定义路由按来源自身配置优先、未设时跟随路由默认推理强度(model-groups.md §推理强度)。
+    .map((candidate) => modelGroupCandidateRoute(candidate, groupId, route ? (modelGroupCandidateEffort(route, candidate) ?? undefined) : undefined));
 
 /** 从这些组出发，经时段例外能走到的组 id(含自身，按先后)。 */
 function reachableGroupIds(start: readonly string[], config: ModelGroupsConfig): string[] {

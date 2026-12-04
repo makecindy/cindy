@@ -11,7 +11,8 @@
  *   额外操作的二次确认。
  * - 最小失败输入:必填项为空时点保存;二次确认开着时表单被撤销、随后新表单弹出、旧确认被点了确认;新增一条(上一条收起成摘要)后不填就保存,应展开它并提示;
  *   保存后条目 id 不该凭空出现,已有条目 id 要带回;model 字段选模/调强度/清回跟随默认/选智能路由失败提示/必填拦下/收起摘要展示与不暴露 acp-plugin: 内部标识;
- *   二次确认点了取消;main 发来 dismissed。
+ *   二次确认点了取消;main 发来 dismissed;多行字段内容变多后高度不跟着长、超过上限仍在长、还没布局(宽 0)时被量成 0、
+ *   弹窗变窄后高度不变、用户拖大后一输入又被压回上限、表单关掉后还在监听尺寸。
  * - tier:unit(jsdom,只在测试内渲染组件,无真实 IPC)。单独成文件:需要 jsdom 环境,不能并入 node 环境的
  *   formSlot.test.ts;组件此前没有测试文件。
  * - 实测耗时:见 PR 描述。
@@ -544,5 +545,99 @@ describe('GhostFormDialogHost', () => {
         ],
       },
     });
+  });
+
+  it('多行字段随内容长高,到上限 240px 后在框里滚动;宽度为 0(还没布局)时不量', () => {
+    // 依据:插件作者反馈表单多行框固定 2 行写不下(飞书 Pro 的「什么事」「要做什么」常写好几句),
+    // 要随内容长高、又不能把弹窗撑爆。jsdom 不排版,scrollHeight / clientWidth 按要验证的情形给定。
+    const spec: GhostFormSpec = {
+      ...SPEC,
+      fields: [{ type: 'textarea', key: 'how', label: '要做什么', hint: null, placeholder: null, required: false, maxLength: 800 }],
+      values: { how: '' },
+    };
+    let natural = 46;
+    let width = 320;
+    const proto = HTMLTextAreaElement.prototype;
+    Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => natural });
+    Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => width });
+    try {
+      open('r1', spec);
+      const box = screen.getByLabelText('要做什么') as HTMLTextAreaElement;
+      expect(box.style.height).toBe('48px');
+      expect(box.style.overflowY).toBe('hidden');
+
+      natural = 150;
+      fireEvent.change(box, { target: { value: '第一行\n第二行\n第三行\n第四行\n第五行\n第六行' } });
+      expect(box.style.height).toBe('152px');
+
+      natural = 600;
+      fireEvent.change(box, { target: { value: '很长的说明'.repeat(80) } });
+      expect(box.style.height).toBe('240px');
+      expect(box.style.overflowY).toBe('auto');
+
+      width = 0;
+      natural = 0;
+      fireEvent.change(box, { target: { value: '还没布局出来' } });
+      expect(box.style.height).toBe('240px');
+    } finally {
+      delete (proto as { scrollHeight?: number }).scrollHeight;
+      delete (proto as { clientWidth?: number }).clientWidth;
+    }
+  });
+
+  it('弹窗宽度变化时重新量高;用户拖大后再输入保留拖出来的高度并可滚动;表单关掉后断开尺寸监听', () => {
+    // 依据:自动审阅指出只在输入时量高的话,宽度变化(换行数随之变)那条路径没人保护;拖大后一输入又被压回上限。
+    // jsdom 没有 ResizeObserver,换成能手动触发回调的替身;浏览器把拖出来的高度写进内联样式,这里直接改 style.height。
+    const observers: FakeResizeObserver[] = [];
+    class FakeResizeObserver {
+      readonly disconnect = vi.fn();
+      constructor(readonly callback: () => void) { observers.push(this); }
+      observe() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    const latest = () => observers[observers.length - 1]!;
+    const spec: GhostFormSpec = {
+      ...SPEC,
+      fields: [{ type: 'textarea', key: 'how', label: '要做什么', hint: null, placeholder: null, required: false, maxLength: 800 }],
+      values: { how: '先看看是哪个项目的审核' },
+      action: null,
+    };
+    let natural = 46;
+    let width = 320;
+    const proto = HTMLTextAreaElement.prototype;
+    Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => natural });
+    Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => width });
+    try {
+      open('r1', spec);
+      const box = screen.getByLabelText('要做什么') as HTMLTextAreaElement;
+      expect(box.style.height).toBe('48px');
+
+      // 宽度没变的尺寸回调(比如自己刚设了高度)不重新量。
+      natural = 100;
+      latest().callback();
+      expect(box.style.height).toBe('48px');
+      // 弹窗变窄,同样的字折成更多行。
+      width = 200;
+      latest().callback();
+      expect(box.style.height).toBe('102px');
+
+      box.style.height = '400px';
+      latest().callback();
+      expect(box.style.overflowY).toBe('auto');
+      natural = 600;
+      fireEvent.change(box, { target: { value: '拖大后接着写'.repeat(60) } });
+      expect(box.style.height).toBe('400px');
+      expect(box.style.overflowY).toBe('auto');
+
+      fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.form.cancel' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(observers.length).toBeGreaterThan(1);
+      expect(observers.every((observer) => observer.disconnect.mock.calls.length > 0)).toBe(true);
+    } finally {
+      delete (proto as { scrollHeight?: number }).scrollHeight;
+      delete (proto as { clientWidth?: number }).clientWidth;
+      vi.unstubAllGlobals();
+    }
   });
 });

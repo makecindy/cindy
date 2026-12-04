@@ -38,12 +38,16 @@ export interface AgentInputQueueSnapshotState {
 export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
+  /** A retry copy of an accepted history row; its attachments replay that row's owned files. */
+  acceptedReplay?: true;
 };
 
 /** A wrapper keeps old runtimes from loading a retained message into their
  * runnable queue. The row and the pending -> unsent move share one snapshot. */
 const UNSENT_INPUT_TYPE = 'unsent-input';
 const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
+/** Older readers drop this non-message record; the copy then stages its attachments again. */
+const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
   return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
     if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return false;
@@ -66,8 +70,10 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
 
 function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
   // Only the tagged record can give an old queued item an unsent generation.
-  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value)) return value;
+  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value) && !('acceptedReplay' in value)) return value;
   const { unsentGeneration: _ignored, ownedAttachmentReceipts: _untrusted, ...item } = value;
+  // Only the tagged record marks an accepted replay, never an inline message field.
+  delete item.acceptedReplay;
   return item;
 }
 // Keep the existing array format: older readers ignore this non-message record
@@ -114,7 +120,11 @@ function queueOwner() {
 function assertQueueOwner(owner: CurrentDbClientSnapshot) {
   if (getCurrentDbClientSnapshot()?.clientEpoch !== owner.clientEpoch) throw new Error('DbClient not ready');
 }
-const pendingCancellations = new Map<string, Set<string>>();
+interface ExpiredInputReceipt {
+  senderSessionId: string;
+  expiresAtMs: number;
+}
+const pendingCancellations = new Map<string, Map<string, ExpiredInputReceipt | undefined>>();
 // Keep successful cancellations in memory too: a concurrent enqueue's final SELECT may
 // have completed just before the tombstone committed, while its continuation is still queued.
 // This is a replay fence, not evidence that cancellation beat an existing user row.
@@ -124,12 +134,12 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
   const key = queueKey(owner, sessionId);
   const intents = pendingCancellations.get(key);
   if (!intents) return;
-  for (const clientId of intents) {
+  for (const [clientId, expiry] of intents) {
     assertQueueOwner(owner);
     const now = Date.now();
     await owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
-      content: 'null', createdAt: now, rewindAt: now,
+      content: expiry ? JSON.stringify({ state: 'expired', ...expiry }) : 'null', createdAt: now, rewindAt: now,
     }).onConflictDoNothing();
     intents.delete(clientId);
   }
@@ -189,11 +199,11 @@ export async function awaitAgentInputQueueSnapshotPersistence(sessionId: string)
 }
 
 /** Seal cancellation before the following queue snapshot can forget its delivery ID. */
-export async function saveCancelledInputDelivery(sessionId: string, clientId: string): Promise<boolean> {
+export async function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt): Promise<boolean> {
   const owner = queueOwner();
   const key = queueKey(owner, sessionId);
-  const intents = pendingCancellations.get(key) ?? new Set<string>();
-  intents.add(clientId);
+  const intents = pendingCancellations.get(key) ?? new Map<string, ExpiredInputReceipt | undefined>();
+  if (!intents.has(clientId)) intents.set(clientId, expiry);
   pendingCancellations.set(key, intents);
   const cancelled = cancelledDeliveryIds.get(key) ?? new Set<string>();
   cancelled.add(clientId);
@@ -206,6 +216,19 @@ export async function saveCancelledInputDelivery(sessionId: string, clientId: st
   assertQueueOwner(owner);
   if (!rows[0]) throw new Error('Input delivery cancellation unavailable');
   return rows[0].role === 'message_tombstone';
+}
+
+/** Only the sender can retrieve its terminal receipt; message text is never retained here. */
+export async function readExpiredSessionInput(sessionId: string, clientId: string, senderSessionId: string) {
+  const owner = queueOwner();
+  await chainWrite(sessionId, 'cancellation', async () => undefined);
+  const [row] = await owner.client.drizzle.select({ content: messages.content }).from(messages)
+    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'message_tombstone')));
+  assertQueueOwner(owner);
+  const receipt = row?.content ? JSON.parse(row.content) : null;
+  return receipt?.state === 'expired' && receipt.senderSessionId === senderSessionId && Number.isFinite(receipt.expiresAtMs)
+    ? { status: 'expired' as const, source: senderSessionId, expires_at: new Date(receipt.expiresAtMs).toISOString() }
+    : null;
 }
 
 /** Queue ownership and terminal history share the existing durable clientId namespace. */
@@ -304,10 +327,11 @@ export function saveAgentInputQueueSnapshot(
       const persistableItems = items.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
       const encode = (rows: AgentInputQueueSnapshotItem[]) => {
         const records = rows.flatMap((row) => {
-          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, ...item } = row;
+          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, acceptedReplay, ...item } = row;
           return [
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
+            ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
           ];
         });
         return JSON.stringify(orcaReportsStopped ? [...records, ORCA_REPORT_STOP] : records);
@@ -536,6 +560,14 @@ export async function loadAgentInputQueueSnapshotState(
     attachmentMarkers++;
     attachmentReceipts.set(value.clientId, readAttachmentReceipts(value.receipts));
   }
+  const acceptedReplays = new Set<string>();
+  let replayMarkers = 0;
+  for (const value of parsed) {
+    if (value?.type !== ACCEPTED_REPLAY_TYPE || typeof value.clientId !== 'string'
+      || Object.keys(value).length !== 2) continue;
+    replayMarkers++;
+    acceptedReplays.add(value.clientId);
+  }
   const validItems = parsed.flatMap(value => {
     const item = readSnapshotItem(value);
     return item ? [item] : [];
@@ -543,9 +575,13 @@ export async function loadAgentInputQueueSnapshotState(
   const sanitized = validItems.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
   const items = sanitized.map(item => {
     const receipts = attachmentReceipts.get(item.clientId);
-    return receipts?.length ? { ...item, ownedAttachmentReceipts: receipts } : item;
+    const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
+    return receipts?.length || acceptedReplay
+      ? { ...item, ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}), ...(acceptedReplay ? { acceptedReplay: true as const } : {}) }
+      : item;
   });
-  const malformedCount = parsed.length - validItems.length - attachmentMarkers - parsed.filter(isOrcaReportStopSnapshotMarker).length;
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers
+    - parsed.filter(isOrcaReportStopSnapshotMarker).length;
   if (malformedCount > 0) {
     log.warn('dropped malformed rows from queue snapshot', {
       sessionId,

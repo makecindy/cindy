@@ -1,3 +1,5 @@
+import { usageEngineKey } from '../../../shared/usagePluginEngine';
+
 /**
  * usagePalette — 用量仪表盘的模型配色 (单色浓度阶梯)。
  *
@@ -19,8 +21,8 @@ export function usageRankColor(rank: number): string {
 }
 
 /** (agentKind, model) → 配色 key (网关模型 id 可能跨 agent 撞名)。 */
-export function usageModelKey(agentKind: string, model: string): string {
-  return `${agentKind} ${model}`;
+export function usageModelKey(agentKind: string, model: string, providerId?: string): string {
+  return `${usageEngineKey(agentKind, providerId)} ${model}`;
 }
 
 /** key → rank: 在 colorOrder 中的位置; 不在前 N 名 → "其它"档。 */

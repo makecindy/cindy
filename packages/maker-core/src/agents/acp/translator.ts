@@ -26,11 +26,17 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import {
+  collectNativeToolMedia,
+  type NativeToolMedia,
+} from '@cindy/maker-shared/tool-process-media';
 import type { AgentEvent } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
+  isPortableAcpToolMedia,
   parseAcpMcpToolName,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
 } from './mcp-tool-result.js';
 import {
@@ -95,23 +101,51 @@ function contentBlockText(block: AcpRecord): string {
       const resource = asRecord(block.resource);
       return typeof resource.text === 'string' ? resource.text : asNonEmptyString(resource.uri) ?? '';
     }
-    case 'image':
-      return '[image]';
-    case 'audio':
-      return '[audio]';
     default:
       return '';
   }
 }
 
+function contentBlockMediaPlaceholder(block: AcpRecord): string {
+  if (block.type === 'image') return '[image]';
+  if (block.type === 'audio') return '[audio]';
+  return '';
+}
+
+/** Extracts native image/video attachments from ACP `tool_call_update` content or `rawOutput`. */
+export function collectAcpToolProcessMedia(
+  content: readonly unknown[] | undefined,
+  rawOutput: unknown,
+): NativeToolMedia[] {
+  const blocks: unknown[] = [];
+  for (const entry of content ?? []) {
+    const item = asRecord(entry);
+    if (item.type === 'content' && item.content && typeof item.content === 'object') {
+      blocks.push(item.content);
+    } else if (item.type !== 'diff' && item.type !== 'terminal') {
+      blocks.push(item);
+    }
+  }
+  const fromContent = collectNativeToolMedia(blocks).filter(isPortableAcpToolMedia);
+  if (fromContent.length > 0) return fromContent;
+  const rawBlocks = Array.isArray(rawOutput) ? rawOutput : asRecord(rawOutput).content;
+  return collectNativeToolMedia(rawBlocks).filter(isPortableAcpToolMedia);
+}
+
 /** Renders ACP tool call content (text, diffs, terminal refs) as the detail-panel text. */
 export function renderAcpToolContent(content: readonly unknown[] | undefined, rawOutput: unknown): string {
   const parts: string[] = [];
+  const mediaPlaceholders: string[] = [];
   for (const entry of content ?? []) {
     const item = asRecord(entry);
     if (item.type === 'content') {
-      const text = contentBlockText(asRecord(item.content));
+      const block = asRecord(item.content);
+      const text = contentBlockText(block);
       if (text) parts.push(text);
+      else {
+        const placeholder = contentBlockMediaPlaceholder(block);
+        if (placeholder) mediaPlaceholders.push(placeholder);
+      }
     } else if (item.type === 'diff') {
       const path = asNonEmptyString(item.path) ?? 'file';
       const oldText = typeof item.oldText === 'string' ? item.oldText : '';
@@ -121,6 +155,9 @@ export function renderAcpToolContent(content: readonly unknown[] | undefined, ra
       const terminalId = asNonEmptyString(item.terminalId);
       if (terminalId) parts.push(`[terminal ${terminalId}]`);
     }
+  }
+  if (parts.length === 0 && mediaPlaceholders.length > 0) {
+    return clip(mediaPlaceholders.join('\n'));
   }
   if (parts.length === 0 && rawOutput !== undefined && rawOutput !== null) {
     const text = stringify(rawOutput);
@@ -155,6 +192,7 @@ function toCindyPlanStatus(status: string): 'pending' | 'in_progress' | 'complet
 export class AcpUpdateTranslator {
   private segmentText = '';
   private segmentMessageId: string | undefined;
+  private idleFlushedText = '';
   private lastText = '';
   private flushedAnswerSegments = 0;
   private thinking: ThinkingBlock | null = null;
@@ -173,12 +211,13 @@ export class AcpUpdateTranslator {
   }
 
   verificationWarning(): boolean {
-    return /^⚠\uFE0F?\s+Verification Required$/.test((this.segmentText || this.lastText).trim());
+    const replyText = this.idleFlushedText + this.segmentText;
+    return /^⚠\uFE0F?\s+Verification Required$/.test((replyText || this.lastText).trim());
   }
 
   /** Antigravity answers a Google account without a product license with this lone warning (Google #3501). */
   licenseWarning(): boolean {
-    const pendingText = this.segmentText.trim();
+    const pendingText = (this.idleFlushedText + this.segmentText).trim();
     if (this.flushedAnswerSegments + Number(pendingText.length > 0) !== 1) return false;
     const text = pendingText || this.lastText.trim();
     return text.length <= 1000 && /^⚠\uFE0F?\s+You do not have a valid license\b[\s\S]*\(#3501\)$/.test(text);
@@ -290,6 +329,13 @@ export class AcpUpdateTranslator {
     const events: AgentEvent[] = [];
     this.flushText(events);
     this.closeThinking(events);
+    return events;
+  }
+
+  /** Closes only the open assistant text segment without disturbing an active thinking block or turn. */
+  flushPendingText(): AgentEvent[] {
+    const events: AgentEvent[] = [];
+    this.idleFlushedText += this.emitTextSegment(events);
     return events;
   }
 
@@ -439,6 +485,7 @@ export class AcpUpdateTranslator {
     tool.settled = true;
     let isError = result !== 'done';
     let rendered = renderAcpToolContent(tool.content, tool.rawOutput);
+    let processMedia = collectAcpToolProcessMedia(tool.content, tool.rawOutput);
     if (this.options.takeMcpToolResult) {
       const parsed = (tool.name ? parseAcpMcpToolName(tool.name, this.options.mcpServerNames) : null)
         ?? (tool.title ? parseAcpMcpToolName(tool.title, this.options.mcpServerNames) : null);
@@ -451,27 +498,45 @@ export class AcpUpdateTranslator {
           input: tool.rawInput,
           requireExactInput: result !== 'done' || rendered.length > 0,
         });
-        if (receipt && shouldUseHostMcpReceipt(rendered, receipt, result)) {
-          rendered = clip(receipt.fullText);
-          if (receipt.isError) isError = true;
+        if (receipt) {
+          if (shouldUseHostMcpReceipt(rendered, receipt, result)) {
+            rendered = clip(receipt.fullText);
+            if (receipt.isError) isError = true;
+          }
+          if (shouldAttachHostMcpProcessMedia(processMedia.length, receipt, result)) {
+            processMedia = receipt.processMedia!;
+          }
         }
       }
     }
     const fullText = result === 'interrupted' && !rendered ? 'Interrupted before the tool finished.' : rendered;
-    events.push({ type: 'tool_result_full', data: { toolUseId: tool.toolCallId, fullText, isError } });
+    events.push({
+      type: 'tool_result_full',
+      data: {
+        toolUseId: tool.toolCallId,
+        fullText,
+        isError,
+        ...(processMedia.length ? { processMedia } : {}),
+      },
+    });
     events.push({ type: 'tool_result', data: { summary: isError ? 'failed' : 'done', toolUseIds: [tool.toolCallId] } });
   }
 
   private flushText(events: AgentEvent[]): void {
-    if (this.segmentText.length === 0) return;
-    const text = this.segmentText;
-    this.segmentText = '';
+    const replyText = this.idleFlushedText + this.emitTextSegment(events);
+    this.idleFlushedText = '';
     this.segmentMessageId = undefined;
-    if (text.trim().length > 0) {
-      this.lastText = text;
+    if (replyText.trim().length > 0) {
+      this.lastText = replyText;
       this.flushedAnswerSegments += 1;
     }
-    events.push({ type: 'text', data: { text, isFinal: true, isFullText: true } });
+  }
+
+  private emitTextSegment(events: AgentEvent[]): string {
+    const text = this.segmentText;
+    this.segmentText = '';
+    if (text.length > 0) events.push({ type: 'text', data: { text, isFinal: true, isFullText: true } });
+    return text;
   }
 
   private closeThinking(events: AgentEvent[]): void {

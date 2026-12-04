@@ -69,6 +69,26 @@ describe('remote-file-service RPC end-to-end', () => {
     await rm(workdir, { recursive: true, force: true });
   });
 
+  // Unit: the SSH file owner uploads raw bytes. Existing chunk-read cases only
+  // cover transfers to a controller; a replaced or out-of-root source must
+  // not reach the presigned URL after an authorization delay.
+  it('posts a pinned remote file directly to Slack and rejects a changed file or destination', async () => {
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+    try {
+      await client.connect();
+      const input = { workdir, file: 'blob.bin' };
+      const snapshot = await client.request('inspectSlackFile', input);
+      const request = { ...input, snapshot, url: 'https://files.slack.com/upload/private-test' };
+      expect(await client.request('postSlackFile', request)).toEqual({ uploaded: true });
+      expect(fetcher.mock.calls[0][1]).toMatchObject({ body: Buffer.from([0x89, 0x50, 0x00, 0x0a]), redirect: 'error' });
+      await expect(client.request('postSlackFile', { ...request, url: 'https://example.org/private-test' })).rejects.toThrow('Slack file upload did not complete');
+      await fsWriteFile(path.join(workdir, 'blob.bin'), 'another bill');
+      await expect(client.request('postSlackFile', request)).rejects.toThrow('Slack file upload did not complete');
+      await expect(client.request('inspectSlackFile', { workdir: path.join(workdir, 'src'), file: '../blob.bin' })).rejects.toThrow('FILE_ACCESS_DENIED');
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    } finally { fetcher.mockRestore(); }
+  });
+
   it('handshake reports matching schema version', async () => {
     const info = await client.connect();
     expect(info.schemaVersion).toBe(FILE_SERVICE_SCHEMA_VERSION);

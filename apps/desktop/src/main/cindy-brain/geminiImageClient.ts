@@ -24,7 +24,7 @@ import path from 'node:path';
 import { normalizeImageParameters, type ImageParameters } from '../cindy-media/imageParameters.js';
 import type { ImageChannel, ImageChannelResult } from './imageChannelRegistry.js';
 
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const GEMINI_IMAGE_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 /** 参考图扩展名 → inlineData mime(与 index.ts 的 IMAGE_MIME_BY_EXT 同表,本模块自持避免循环依赖)。 */
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
@@ -160,7 +160,7 @@ export function createGeminiImageChannel(opts: CreateGeminiImageChannelOptions):
     if ((pending || params.imagePaths?.length) && (scope !== opts.credentialScope?.() || requireApiKey() !== apiKey)) {
       throw new Error('Gemini API Key 已变更，请重新提交本次编辑');
     }
-    const res = await doFetch(`${GEMINI_API_BASE}/models/${upstream}:generateContent`, {
+    const res = await doFetch(`${GEMINI_IMAGE_API_BASE}/models/${encodeURIComponent(upstream)}:generateContent`, {
       method: 'POST',
       headers: {
         'x-goog-api-key': apiKey,

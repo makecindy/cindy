@@ -61,7 +61,10 @@ unset telegram_bot_token
 1. 对飞书和 Lark 分别执行 `cindy-host feishu list`，确认未配置。若要预设主人，先由应用管理员开通并发布「通过手机号或邮箱获取用户 ID」权限（`contact:user.id:readonly`），再用该测试应用身份在开放平台的接口调试台按邮箱查询用户，选择 `user_id_type=open_id`。使用隐藏输入把 App Secret 通过 stdin 传给 `cindy-host feishu connect feishu <App ID> --owner-open-id <测试成员 open_id>`，Lark 版本把品牌参数换成 `lark`。App ID 使用 `cli_` 加 16 位十六进制格式。若省略 `--owner-open-id`，先把应用可用范围限制为唯一测试成员。在 `connect` 后保存长连接订阅并发布版本。
 2. 由预设主人发一条私聊，确认收到回复。若省略预设参数，由唯一可用的测试成员发第一条私聊完成认领并确认收到回复。确认 `ownerConfigured=true` 后，将第二个测试账号加入可用范围并发一条私聊，确认未为该账号创建任务，原主人仍能在原对话收到回复。测试群中再发一次 @ 消息和一次话题消息，确认回复留在原话题。
 3. 关闭控制端后各发一条消息，确认 Host 继续收发。重启 Host，确认 `feishu list` 仍显示已配置并能继续原对话。输出和日志只应出现状态、品牌和 App ID，秘密金丝雀命中数为 0。
-4. 切换到桌面前先停止云端 Host 服务并确认已断开，再在桌面连接。切回云端时先断开桌面再启动 Host。两端并存时平台可能随机分流。使用 `cindy-host feishu list` 的 `service` 字段核对品牌。
+4. 旧端可操作时，先停止旧 Host 服务或在旧桌面断开应用，确认长连接关闭后再启用新端。
+   旧端确定已停止且断开时，可以用同一应用的有效凭据在空资料的新端独立连接。
+   仅在 Cindy 中显示离线或无法控制旧端时，旧端仍可能接收，两端并存时平台可能随机分流。
+   按[双端验收步骤](feishu-personal-acceptance.md#云端收发与恢复)核对连接数和新消息的唯一回复，使用 `cindy-host feishu list` 的 `service` 字段核对品牌。
 5. 执行 `cindy-host feishu remove`，确认连接停止，重启后仍未配置。对另一个品牌重复步骤 1、2、5。
 
 ## 官方飞书／Lark
