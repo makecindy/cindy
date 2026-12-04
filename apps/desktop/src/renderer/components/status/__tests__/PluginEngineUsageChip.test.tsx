@@ -12,11 +12,12 @@
  * - 最小失败输入与 tier：unit(jsdom)；Gemini 任务显示 Claude and GPT 组、仅显示单窗口、整段文字被染红、
  *   或 reset-pending 窗口被直接隐藏。
  */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { pluginEngineUsageAccount } from '../pluginEngineUsageAccount';
 
@@ -189,5 +190,146 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).toContain('5h resetting…');
     expect(trigger.textContent).toContain('5d 72% left');
     expect(trigger.textContent).not.toContain('0%');
+  });
+
+  it('lists per-account remaining percentages for multi-account plugin engines, collapses >4 members, and falls back for single/empty member lists', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-12-04T06:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-mixed');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 78, resetsAt: now + 4 * 3_600_000 },
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 95, resetsAt: now + 6 * 24 * 3_600_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const zh = await makeI18n('zh-CN');
+    const en = await makeI18n('en');
+
+    const threeAccounts: RouteBalance = {
+      name: 'Gemini 4 Neon · Antigravity',
+      left: 28,
+      usageCard: {
+        title: 'Gemini 4 Neon · Antigravity',
+        windows: [
+          { key: 'a1', title: 'acct1@example.com', showRemaining: true, window: { utilization: 99 } },
+          { key: 'a2', title: 'acct2@example.com', showRemaining: true, window: { utilization: 96 } },
+          { key: 'a3', title: 'acct3@example.com', showRemaining: true, window: { utilization: 22 } },
+        ],
+      },
+      resetSoon: [],
+    };
+    const sixAccounts: RouteBalance = {
+      name: 'Antigravity',
+      left: 70,
+      usageCard: {
+        title: 'Antigravity',
+        windows: [
+          { key: 'm1', title: 'm1', showRemaining: true, window: { utilization: 29 } },
+          { key: 'm2', title: 'm2', showRemaining: true, window: { utilization: 36 } },
+          { key: 'm3', title: 'm3', showRemaining: true, window: { utilization: 20 } },
+          { key: 'm4', title: 'm4', showRemaining: true, window: { utilization: 42 } },
+          { key: 'm5', title: 'm5', showRemaining: true, window: { utilization: 23 } },
+          { key: 'm6', title: 'm6', showRemaining: true, window: { utilization: 31 } },
+        ],
+      },
+      resetSoon: [],
+    };
+    const emptyMembers: RouteBalance = {
+      name: 'Antigravity',
+      left: 28,
+      usageCard: { title: 'Antigravity', windows: [] },
+      resetSoon: [],
+    };
+
+    const view = render(
+      <I18nextProvider i18n={zh}>
+        <PluginEngineUsageChip
+          engineKey="agy-mixed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+          mixedBalance={threeAccounts}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const mixed = within(screen.getByTestId('task-usage-trigger')).getByTestId('task-usage-mixed');
+    expect(mixed.getAttribute('data-mixed-remaining')).toBe('28');
+    expect(mixed.textContent).toBe('剩余 1% · 4% · 78%');
+    expect([...mixed.querySelectorAll('[class*="quota-bar-crit"]')].map((el) => el.textContent)).toEqual(['1%', '4%']);
+
+    // Suffix-style locale template ("{{percent}}% left") keeps suffix after the joined percentages.
+    view.rerender(
+      <I18nextProvider i18n={en}>
+        <PluginEngineUsageChip
+          engineKey="agy-mixed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+          mixedBalance={threeAccounts}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('task-usage-mixed').textContent).toBe('1% · 4% · 78% left');
+
+    // >4 members collapse after the first 3 with "+N".
+    view.rerender(
+      <I18nextProvider i18n={zh}>
+        <PluginEngineUsageChip
+          engineKey="agy-mixed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+          mixedBalance={sixAccounts}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('task-usage-mixed').textContent).toBe('剩余 71% · 64% · 80% · +3');
+
+    // Empty member list falls back to the single aggregate remaining percent.
+    view.rerender(
+      <I18nextProvider i18n={zh}>
+        <PluginEngineUsageChip
+          engineKey="agy-mixed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+          mixedBalance={emptyMembers}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByTestId('task-usage-mixed').textContent).toBe('剩余 28%');
+
+    // Narrow pane (compact) collapses multi-account expansion to the aggregate percent and allows wrapping.
+    view.rerender(
+      <I18nextProvider i18n={zh}>
+        <PluginEngineUsageChip
+          engineKey="agy-mixed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+          mixedBalance={threeAccounts}
+          compact
+        />
+      </I18nextProvider>,
+    );
+    const compactTrigger = screen.getByTestId('task-usage-trigger');
+    expect(screen.getByTestId('task-usage-mixed').textContent).toBe('剩余 28%');
+    expect(compactTrigger.className).toContain('flex-wrap');
+    expect(compactTrigger.className).not.toContain('shrink-0');
+    expect(compactTrigger.parentElement?.className).not.toContain('shrink-0');
   });
 });
