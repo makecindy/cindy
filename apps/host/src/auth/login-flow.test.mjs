@@ -832,3 +832,74 @@ test('P1 #5 + P2 #7: sealed commit blocks back/cancel-browser, back supersedes i
   timerFlow.dispose();
   flow.dispose();
 });
+
+test('commitOutcome re-checks flowEpoch after async isProfileHeld and revokes superseded token without sealing commit', async () => {
+  const revokedTokens = [];
+  let completeLoginCalls = 0;
+  let holdCheckStartedResolve;
+  const holdCheckStarted = new Promise((r) => { holdCheckStartedResolve = r; });
+  let releaseHoldCheck;
+  const holdCheckGate = new Promise((r) => { releaseHoldCheck = r; });
+  let holdCallCount = 0;
+
+  const flow = createHostLoginFlow({
+    buildRegion: 'global',
+    isProfileHeld: async () => {
+      holdCallCount += 1;
+      // 1st call: begin(), 2nd call: dispatchAction(), 3rd call: commitOutcome()
+      if (holdCallCount === 3) {
+        holdCheckStartedResolve();
+        await holdCheckGate;
+      }
+      return false;
+    },
+    createAuthClient: () => ({
+      async getProviders() { return PROVIDERS; },
+      async discover() { return []; },
+      async discoverSsoOrg() { throw new Error('unused'); },
+      async requestCode() {},
+      async verifyCode() {
+        return {
+          status: 'ok',
+          accessToken: 'acc-superseded-during-hold',
+          refreshToken: 'ref-superseded-during-hold',
+          membership: makeMembership('u-superseded'),
+        };
+      },
+      buildAuthorizeUrl() { return 'https://auth.example.invalid'; },
+      async exchangeAuthorizationCode() { throw new Error('unused'); },
+      async signup() { throw new Error('unused'); },
+      async exchangeAccountMembership() { throw new Error('unused'); },
+      async selectAccount() { throw new Error('unused'); },
+      async requestSsoVerificationCode() {},
+      async verifySsoVerification() { throw new Error('unused'); },
+      async requestBindingCode() {},
+      async verifyBinding() { throw new Error('unused'); },
+      async logout(accessToken) { revokedTokens.push(accessToken); },
+    }),
+    getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+    openBrowser: async () => {},
+    completeLogin: async () => { completeLoginCalls += 1; },
+  });
+
+  await flow.begin();
+  const inFlight = flow.dispatchAction({
+    type: 'verify-code',
+    kind: 'email',
+    identifier: 'a@example.invalid',
+    code: '123456',
+  });
+  await holdCheckStarted;
+  // Cancel while commitOutcome is awaiting live coexistence check (not yet sealed).
+  assert.equal(flow.isCommitSealed(), false);
+  const cancelRes = flow.cancel();
+  assert.deepEqual(cancelRes, { cancelled: true });
+  releaseHoldCheck();
+
+  const res = await inFlight;
+  assert.equal(res.success, false);
+  assert.equal(res.code, 'AUTH_FLOW_SUPERSEDED');
+  assert.equal(completeLoginCalls, 0, 'superseded transaction must not call completeLogin');
+  assert.deepEqual(revokedTokens, ['acc-superseded-during-hold'], 'newly issued token must be revoked');
+  flow.dispose();
+});

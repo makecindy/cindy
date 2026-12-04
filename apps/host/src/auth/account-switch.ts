@@ -473,10 +473,13 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     memberships?: readonly (AuthMembership | AccountMembership | StoredAccountMetadata)[];
     restoreLoggedOutAccount: boolean;
     hadRunningTurns: boolean;
+    requireInterruptConfirm?: boolean;
+    interruptConfirmed?: boolean;
     previousAccount: HostActiveAccountInfo | null;
     previousSessionRaw: string | null;
     recoverInvalidForExplicitLogin?: boolean;
   }): Promise<void> {
+    let hadRunningTurns = input.hadRunningTurns;
     const nextOwnerId = input.pair.membership.id;
     const nextRecord = serializeHostSession(input.realm, input.pair.refreshToken, deps.getDeviceId());
     const previousOwnerId = input.previousAccount?.ownerId ?? null;
@@ -596,7 +599,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       deps.enterErrorState(reason);
       return {
         kind: 'error',
-        error: new HostAccountError(reason, 409, { interruptedRunningTasks: input.hadRunningTurns }),
+        error: new HostAccountError(reason, 409, { interruptedRunningTasks: hadRunningTurns }),
       };
     };
 
@@ -638,18 +641,26 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       return {
         kind: 'rolled-back',
         error: new HostAccountError(
-          input.hadRunningTurns ? 'ACCOUNT_SWITCH_FAILED_INTERRUPTED' : primaryCode,
+          hadRunningTurns ? 'ACCOUNT_SWITCH_FAILED_INTERRUPTED' : primaryCode,
           409,
-          { interruptedRunningTasks: input.hadRunningTurns },
+          { interruptedRunningTasks: hadRunningTurns },
         ),
       };
     };
 
+    if (await deps.isProfileHeld()) {
+      throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
+    }
+    // Re-check running turns AFTER all async preflight/hold checks and synchronously before
+    // entering runBoundary() (whose first synchronous step pauses input). Another window,
+    // remote device, or schedule may have started turns while preflight was waiting on network.
+    hadRunningTurns = deps.hasRunningTurns();
+    if (input.requireInterruptConfirm && hadRunningTurns && input.interruptConfirmed !== true) {
+      throw new HostAccountError(RUNNING_TURNS_CONFIRMATION_REQUIRED, 409);
+    }
+
     // No active runtime (signed-out, invalidated, or error state — §3.5): skip runOwnerBoundary.
     if (!deps.hasActiveRuntime()) {
-      if (await deps.isProfileHeld()) {
-        throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
-      }
       await writeNextSessionAndOwner();
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
@@ -693,9 +704,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     }
 
     // Active runtime present: execute full owner boundary (§7, §8.1 step 3).
-    if (await deps.isProfileHeld()) {
-      throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
-    }
     // §8.1 step 4: clearEvents() and publishAuthChanged() MUST run AFTER runBoundary() returns
     // so server.resumeOwnerRequests(), releaseBoundary(), and turn-ended suppression release have
     // already completed before windows react to `auth_changed`.
@@ -787,6 +795,8 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           realm,
           restoreLoggedOutAccount: false,
           hadRunningTurns,
+          requireInterruptConfirm: true,
+          interruptConfirmed: input.interruptConfirmed,
           previousAccount: current,
           previousSessionRaw,
         });

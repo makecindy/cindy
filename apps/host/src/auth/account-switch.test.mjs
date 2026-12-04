@@ -845,3 +845,71 @@ test('async isProfileHeld blocks sync, switch, and adoptCompletedLogin before au
     (e) => e.code === 'HOST_PROFILE_IN_USE_BY_DESKTOP',
   );
 });
+
+test('switchAccount re-checks running turns after async preflight before entering runBoundary (refuses unconfirmed, marks interrupted on confirmed rollback)', async (t) => {
+  const h = await createSwitchHarness(t);
+  let runningTurns = false;
+  let boundaryCalls = 0;
+
+  const switcher = createHostAccountSwitcher({
+    userDataDir: h.dir,
+    packageRegion: 'global',
+    getDeviceId: () => 'host-device-1',
+    openStore: async () => h.store,
+    withVaultLock: async (task) => task(),
+    createAuthClient: () => ({
+      async refresh(token) {
+        // Simulate another window/schedule starting a turn while preflight refreshes B's token.
+        runningTurns = true;
+        return {
+          accessToken: 'acc-b-fresh',
+          refreshToken: `${token}-next`,
+          membership: makeMembership('owner-b'),
+        };
+      },
+      async refreshAccount() { throw new Error('unused'); },
+      async getAccountMemberships() { throw new Error('unused'); },
+      async exchangeAccountMembership() { throw new Error('unused'); },
+    }),
+    isProfileHeld: async () => false,
+    isLogoutInFlight: () => false,
+    isLoginCommitSealed: () => false,
+    hasActiveRuntime: () => true,
+    hasRunningTurns: () => runningTurns,
+    getCurrentAccount: () => ({ ownerId: 'owner-a', realm: 'global' }),
+    readProjectionBoundaryState: () => ({ phase: 'stable', ownerId: 'owner-a' }),
+    runBoundary: async ({ beforeDispose, dispose, afterDispose }) => {
+      boundaryCalls += 1;
+      await beforeDispose();
+      await dispose();
+      return { result: await afterDispose(), errors: [] };
+    },
+    beforeDispose: async () => undefined,
+    disposeRuntime: async () => undefined,
+    activateRuntime: async () => {
+      throw new Error('simulated target open failure');
+    },
+    reopenPreviousRuntime: async () => undefined,
+    commitVolatileCloud: () => undefined,
+    enterErrorState: () => undefined,
+    clearUnavailable: () => undefined,
+    clearEvents: () => undefined,
+    publishAuthChanged: () => undefined,
+  });
+
+  // 1. Without interruptConfirmed: starts idle, turns begin during preflight -> refuses BEFORE runBoundary.
+  runningTurns = false;
+  await assert.rejects(
+    switcher.switchAccount({ accountKey: h.keyB }),
+    (e) => e.code === 'RUNNING_TURNS_CONFIRMATION_REQUIRED' && e.statusCode === 409,
+  );
+  assert.equal(boundaryCalls, 0, 'unconfirmed switch must not enter runBoundary when turns start during preflight');
+
+  // 2. With interruptConfirmed: starts idle, turns begin during preflight -> proceeds and marks rollback as interrupted.
+  runningTurns = false;
+  await assert.rejects(
+    switcher.switchAccount({ accountKey: h.keyB, interruptConfirmed: true }),
+    (e) => e.code === 'ACCOUNT_SWITCH_FAILED_INTERRUPTED' && e.interruptedRunningTasks === true,
+  );
+  assert.equal(boundaryCalls, 1);
+});

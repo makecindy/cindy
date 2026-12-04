@@ -455,6 +455,12 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       await endRefusedSession(client, outcome.accessToken);
       throw new AuthApiError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409, 'Profile is in use by desktop');
     }
+    // Re-check epoch AFTER awaiting isProfileHeld(): cancel(), back, or a new begin()
+    // may have invalidated this transaction while live coexistence scanning was running.
+    if (flowEpoch !== expectedEpoch) {
+      await endRefusedSession(client, outcome.accessToken);
+      assertFlowCurrent(expectedEpoch);
+    }
     try {
       assertHostSessionRegion({
         packageRegion: deps.buildRegion,
