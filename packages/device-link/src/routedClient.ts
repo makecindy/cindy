@@ -595,9 +595,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     else super.sendPush(dst, channel, payload, ownerStamp, sendGuard);
   }
 
-  override scrubUnauthorizedPending(): void {
-    super.scrubUnauthorizedPending();
-    this.crossAccount?.scrubUnauthorizedPending();
-    this.legacy?.scrubUnauthorizedPending();
+  override scrubUnauthorizedPending(authEpoch?: number): void {
+    super.scrubUnauthorizedPending(authEpoch);
+    this.crossAccount?.scrubUnauthorizedPending(authEpoch);
+    this.legacy?.scrubUnauthorizedPending(authEpoch);
   }
 }

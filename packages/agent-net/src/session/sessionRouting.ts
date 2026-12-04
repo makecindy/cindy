@@ -304,6 +304,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       target.noteRemoteControlDisabled(deviceId);
     },
     noteRemoteControlEnabled: (deviceId) => { links.noteRemoteControlEnabled(deviceId); target.noteRemoteControlEnabled(deviceId); },
+    scrubUnauthorizedPending: (authEpoch) => { links.scrubUnauthorizedPending(authEpoch); target.scrubUnauthorizedPending(authEpoch); },
     getPeerLinkSnapshots: () => {
       const sessions = links.getPeerLinkSnapshots();
       const seen = new Set(sessions.map((snapshot) => snapshot.deviceId));
@@ -347,6 +348,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         onPeerSendProgress: (cb) => connection.onPeerSendProgress?.(cb) ?? (() => {}),
         noteRemoteControlDisabled: (deviceId) => connection.noteRemoteControlDisabled(deviceId),
         noteRemoteControlEnabled: (deviceId) => connection.noteRemoteControlEnabled(deviceId),
+        scrubUnauthorizedPending: (authEpoch) => { links.scrubUnauthorizedPending(authEpoch); connection.scrubUnauthorizedPending(authEpoch); },
         getPeerLinkSnapshots: () => connection.getPeerLinkSnapshots(),
         start: () => connection.start(),
         stop: (options) => connection.stop(options),

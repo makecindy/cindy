@@ -806,7 +806,7 @@ describe('RemoteTerminalScreen', () => {
         if (req.op === 'ping') {
           pingCalls += 1;
           if (pingCalls === 1) {
-            return { ok: true, status: 'exited', exit: { code: 130, signal: null } };
+            return { ok: true, status: 'exited', exit: { code: 130, signal: null }, cursor: 0 };
           }
           return new Promise((resolve) => {
             resolveFirstPing = resolve;
@@ -1184,6 +1184,109 @@ describe('RemoteTerminalScreen', () => {
       await act(async () => {});
       expect(container.textContent).toContain('[FIRST][TWO][THREE][FOUR][FINAL]');
       expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not finalize exited on an older in-flight read when ping reports exited (both with final cursor and older-host without cursor)', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const includeCursorOnPing of [true, false]) {
+        await act(async () => {
+          root.unmount();
+        });
+        root = createRoot(container);
+
+        let resolveOlderRead!: (value: unknown) => void;
+        let readCalls = 0;
+        const sid = includeCursorOnPing ? 'term_interleave_cur' : 'term_interleave_old';
+
+        mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+          const req = args[0] as { op: string; cursor?: number };
+          if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+          if (req.op === 'open') {
+            return {
+              version: 1,
+              sessionId: sid,
+              generation: 'gen-1',
+              shellId: 'zsh',
+              shellDisplayName: 'zsh',
+              pid: 1010,
+              cwd: '/Users/dev',
+              cols: 80,
+              rows: 24,
+              cursor: 1,
+              status: 'running',
+              exit: null,
+              reattached: false,
+            };
+          }
+          if (req.op === 'read') {
+            readCalls += 1;
+            if (readCalls === 1) {
+              // Older in-flight read that will resolve with cursor=1, hasMore=false, exit=null AFTER ping already reported exited.
+              return new Promise((resolve) => {
+                resolveOlderRead = resolve;
+              });
+            }
+            // Follow-up post-exit tail read from cursor=1 returns the final output [TAIL] at seq 2.
+            return {
+              version: 1,
+              sessionId: sid,
+              generation: 'gen-1',
+              chunks: [{ seq: 2, data: '[TAIL]' }],
+              cursor: 2,
+              hasMore: false,
+              resetRequired: false,
+              truncated: false,
+              droppedBytes: 0,
+              exit: { code: 0, signal: null },
+            };
+          }
+          if (req.op === 'ping') {
+            return includeCursorOnPing
+              ? { ok: true, status: 'exited', exit: { code: 0, signal: null }, cursor: 2 }
+              : { ok: true, status: 'exited', exit: { code: 0, signal: null } };
+          }
+          return { ok: true };
+        });
+
+        await act(async () => {
+          root.render(createElement(RemoteTerminalScreen));
+        });
+        await act(async () => {});
+        expect(readCalls).toBe(1);
+
+        // Heartbeat arrives WHILE older read(cursor=0) is still in flight and reports status='exited'.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+        });
+        await act(async () => {});
+        expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).toBeNull();
+
+        // Older read resolves with cursor=1, hasMore=false, exit=null:
+        // must NOT finalize exited yet; must automatically issue follow-up read(cursor=1) for [TAIL]!
+        await act(async () => {
+          resolveOlderRead({
+            version: 1,
+            sessionId: sid,
+            generation: 'gen-1',
+            chunks: [{ seq: 1, data: '[EARLY]' }],
+            cursor: 1,
+            hasMore: false,
+            resetRequired: false,
+            truncated: false,
+            droppedBytes: 0,
+            exit: null,
+          });
+        });
+        await act(async () => {});
+
+        expect(readCalls).toBe(2);
+        expect(container.textContent).toContain('[EARLY][TAIL]');
+        expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).not.toBeNull();
+      }
     } finally {
       vi.useRealTimers();
     }

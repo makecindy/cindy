@@ -369,6 +369,12 @@ export interface OutboundSendGuard {
    * cleanly without writing revoked data.
    */
   revokedPayload?: InvokeResultPayload;
+  /**
+   * Optional monotonic authorization epoch captured when this frame was authorized.
+   * Worker-hosted transports (e.g. Agent-Net worker sessions) compare this epoch against
+   * the shared revoked-epoch floor right before handing queued messages to the session core.
+   */
+  authEpoch?: number;
 }
 
 interface RelayChallengeQueue {
@@ -3161,7 +3167,7 @@ export class DeviceLinkClient {
    * 立即复核可靠出站队列与 relay 认证队列中的 sendGuard：
    * 授权撤销后立刻从内存剥离待发敏感载荷，并按需原位发送无敏感替换帧或 skip 占位以推进可靠序号。
    */
-  scrubUnauthorizedPending(): void {
+  scrubUnauthorizedPending(_authEpoch?: number): void {
     for (const [dst, peer] of this.peerTransport) {
       for (const [seq, pending] of peer.pending) {
         if (!pending.sendGuard || pending.sendGuard.isAuthorized()) continue;
@@ -3176,9 +3182,21 @@ export class DeviceLinkClient {
     for (const [dst, queue] of this.relayChallenges) {
       for (const [key, entry] of [...queue.frames.entries()]) {
         if (!entry.sendGuard || entry.sendGuard.isAuthorized()) continue;
-        queue.frames.delete(key);
-        this.relayChallengeBytes -= entry.bytes;
-        this.relayChallengeFrames--;
+        if (entry.env.kind === 'invoke-result' && entry.sendGuard.revokedPayload) {
+          // 保留净化后的错误回包，避免控制端在认证恢复后只能干等超时。
+          const nextEnv: Envelope = { ...entry.env, payload: entry.sendGuard.revokedPayload };
+          const nextBytes = byteLength(JSON.stringify(encodeScopedEnvelope(nextEnv, this.scopeSupport())));
+          this.relayChallengeBytes += nextBytes - entry.bytes;
+          queue.frames.set(key, {
+            env: nextEnv,
+            bytes: nextBytes,
+            pending: entry.pending,
+          });
+        } else {
+          queue.frames.delete(key);
+          this.relayChallengeBytes -= entry.bytes;
+          this.relayChallengeFrames--;
+        }
       }
       if (queue.frames.size === 0) this.clearRelayChallenge(dst);
     }

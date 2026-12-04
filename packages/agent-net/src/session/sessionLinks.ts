@@ -244,6 +244,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly reopenWaiters = new Map<string, Set<() => void>>();
   private readonly streamIds = new WeakMap<SessionHandle, string>();
   private streamCounter = 0;
+  private revokedAuthEpoch = 0;
   private stopped = false;
 
   constructor(private readonly options: AgentNetSessionLinksOptions) {
@@ -736,17 +737,26 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     payload: InvokeResultPayload,
     sendGuard?: OutboundSendGuard,
   ): void {
-    if (sendGuard && !sendGuard.isAuthorized()) {
-      if (!sendGuard.revokedPayload) return;
-      payload = sendGuard.revokedPayload;
+    let authOptions: import('./peer.js').SessionOutboundAuthOptions | undefined;
+    if (sendGuard) {
+      if (!sendGuard.isAuthorized()) {
+        if (!sendGuard.revokedPayload) return;
+        payload = sendGuard.revokedPayload;
+      } else if (sendGuard.authEpoch !== undefined) {
+        authOptions = {
+          authEpoch: sendGuard.authEpoch,
+          ...(sendGuard.revokedPayload ? { revokedResult: { ok: true, result: sendGuard.revokedPayload } } : {}),
+        };
+      }
     }
     const session = this.requireSession(dst);
+    if (this.revokedAuthEpoch > 0) session.revokeOutboundAuthEpoch?.(this.revokedAuthEpoch);
     const transfer = this.options.transferCodec ? this.inboundTransfer.get(dst, requestId) : undefined;
     if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.options.transferCodec!, { src: dst, bases: this.deltaBases });
     if (roughBytes(payload) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'invoke result too large for an Agent-Net session message');
     if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
     // 会话层的结果一律包一层：外层只表示送达，业务的成功与失败原样在里面，不和会话层自己的失败码混在一起。
-    session.respond(requestId, { ok: true, result: payload });
+    session.respond(requestId, { ok: true, result: payload }, authOptions);
     const peer = this.peers.get(dst);
     peer?.requests.delete(requestId);
     if (peer) peer.sentAt = performance.now();
@@ -762,14 +772,27 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (sendGuard && !sendGuard.isAuthorized()) return;
     const session = this.live(dst);
     if (!session) return;
+    if (this.revokedAuthEpoch > 0) session.revokeOutboundAuthEpoch?.(this.revokedAuthEpoch);
     let push: PushPayload = { channel, payload: encodeModelSpeedPayload(channel, payload), ...(ownerStamp ? { ownerStamp } : {}) };
     const peer = this.peers.get(dst);
     const codec = this.options.transferCodec;
     if (codec?.deflateRawBase64 && peer?.pushDictionary !== undefined) push = encodePushTransfer(push, codec, peer.pushDictionary);
     if (roughBytes(push) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'push too large for an Agent-Net session message');
     if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
-    session.push(channel, push);
+    session.push(
+      channel,
+      push,
+      sendGuard?.authEpoch !== undefined ? { authEpoch: sendGuard.authEpoch } : undefined,
+    );
     if (peer) peer.sentAt = performance.now();
+  }
+
+  scrubUnauthorizedPending(authEpoch?: number): void {
+    if (authEpoch === undefined || !Number.isSafeInteger(authEpoch) || authEpoch <= this.revokedAuthEpoch) return;
+    this.revokedAuthEpoch = authEpoch;
+    for (const deviceId of this.peers.keys()) {
+      this.live(deviceId)?.revokeOutboundAuthEpoch?.(authEpoch);
+    }
   }
 
   // ─── 事件与状态 ────────────────────────────────────────────────────────────

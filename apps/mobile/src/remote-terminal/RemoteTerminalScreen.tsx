@@ -176,6 +176,10 @@ export default function RemoteTerminalScreen() {
   const gapPendingRef = useRef<boolean>(false);
   /** Observed process exit held until output catch-up reaches the host's final cursor. */
   const pendingExitRef = useRef<RemoteTerminalExitInfo | null>(null);
+  /** Highest host output cursor observed from open/ping/exit; never finalize `exited` below it. */
+  const knownHostCursorRef = useRef<number>(0);
+  /** True when an exit signal omitted `cursor` (older host) and still needs one post-exit `read`. */
+  const pendingExitNeedsTailReadRef = useRef<boolean>(false);
   const bufferedEventsRef = useRef<RemoteTerminalPushPayload[]>([]);
   const draftRef = useRef<string>('');
   const mountedRef = useRef(true);
@@ -203,6 +207,8 @@ export default function RemoteTerminalScreen() {
     replayingRef.current = false;
     gapPendingRef.current = false;
     pendingExitRef.current = null;
+    knownHostCursorRef.current = 0;
+    pendingExitNeedsTailReadRef.current = false;
     bufferedEventsRef.current = [];
   }, []);
 
@@ -287,6 +293,7 @@ export default function RemoteTerminalScreen() {
     async (sid: string, generation: string, expectedAttempt?: number) => {
       if (replayingRef.current) return;
       replayingRef.current = true;
+      const startedWithPendingTailRead = pendingExitNeedsTailReadRef.current;
       let outcome = { completed: false, sawHostExit: false };
       try {
         outcome = await catchUpOutput(sid, generation, lastSeqRef.current);
@@ -322,6 +329,10 @@ export default function RemoteTerminalScreen() {
           return;
         }
 
+        if (outcome.sawHostExit || startedWithPendingTailRead) {
+          pendingExitNeedsTailReadRef.current = false;
+        }
+
         let needAnotherCatchUp = false;
         while (bufferedEventsRef.current.length > 0) {
           const next = bufferedEventsRef.current[0]!;
@@ -334,11 +345,12 @@ export default function RemoteTerminalScreen() {
           if (ev.type === 'exit') {
             bufferedEventsRef.current.shift();
             pendingExitRef.current = ev.exit;
-            const exitNeedsTailRead =
-              ev.cursor !== undefined
-                ? ev.cursor > lastSeqRef.current
-                : !outcome.sawHostExit;
-            if (exitNeedsTailRead) {
+            if (ev.cursor !== undefined) {
+              knownHostCursorRef.current = Math.max(knownHostCursorRef.current, ev.cursor);
+            } else if (!outcome.sawHostExit) {
+              pendingExitNeedsTailReadRef.current = true;
+            }
+            if (lastSeqRef.current < knownHostCursorRef.current || pendingExitNeedsTailReadRef.current) {
               needAnotherCatchUp = true;
               break;
             }
@@ -368,7 +380,11 @@ export default function RemoteTerminalScreen() {
           if (appended) flushSnapshot();
         }
 
-        if (needAnotherCatchUp) {
+        if (
+          needAnotherCatchUp ||
+          lastSeqRef.current < knownHostCursorRef.current ||
+          pendingExitNeedsTailReadRef.current
+        ) {
           gapPendingRef.current = true;
           void catchUpAndDrain(sid, generation, expectedAttempt);
           return;
@@ -434,6 +450,9 @@ export default function RemoteTerminalScreen() {
       }
 
       if (ev.type === 'exit') {
+        if (ev.cursor !== undefined) {
+          knownHostCursorRef.current = Math.max(knownHostCursorRef.current, ev.cursor);
+        }
         if (ev.cursor !== undefined && ev.cursor <= lastSeqRef.current) {
           setExitInfo(ev.exit);
           setPhase('exited');
@@ -442,6 +461,9 @@ export default function RemoteTerminalScreen() {
         // Final frames emitted right before process exit may have been lost in transit;
         // catch up to the host's final cursor before finalizing `exited`.
         pendingExitRef.current = ev.exit;
+        if (ev.cursor === undefined) {
+          pendingExitNeedsTailReadRef.current = true;
+        }
         gapPendingRef.current = true;
         if (sessionIdRef.current && generationRef.current) {
           void catchUpAndDrain(sessionIdRef.current, generationRef.current);
@@ -541,6 +563,7 @@ export default function RemoteTerminalScreen() {
         const keepBuffer = opened.reattached && prevGeneration === opened.generation;
         const startCursor = keepBuffer ? prevCursor : 0;
         const needsCatchUp = opened.cursor > startCursor;
+        knownHostCursorRef.current = Math.max(keepBuffer ? knownHostCursorRef.current : 0, opened.cursor);
 
         // Hold live push events until reconnect replay drains so live frames cannot
         // advance lastSeqRef past un-replayed history.
@@ -657,12 +680,20 @@ export default function RemoteTerminalScreen() {
           }
           const reply = parseRemoteTerminalPingReply(raw);
           if (!reply) return;
+          if (reply.cursor !== undefined) {
+            knownHostCursorRef.current = Math.max(knownHostCursorRef.current, reply.cursor);
+          }
           if (reply.status === 'exited') {
             pendingExitRef.current = reply.exit ?? { code: null, signal: null };
+            if (reply.cursor === undefined) {
+              // Older host omitted final cursor on ping: confirm tail via one post-exit `read`.
+              pendingExitNeedsTailReadRef.current = true;
+            }
           }
           const needsCatchUp =
             gapPendingRef.current ||
-            (reply.cursor !== undefined && reply.cursor > lastSeqRef.current);
+            lastSeqRef.current < knownHostCursorRef.current ||
+            pendingExitNeedsTailReadRef.current;
           if (needsCatchUp) {
             gapPendingRef.current = true;
             if (!replayingRef.current) {

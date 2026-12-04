@@ -639,11 +639,11 @@ describe('Remote terminal channel admission', () => {
   it('passes pre-wire OutboundSendGuard to transport for output-bearing terminal replies/pushes and scrubs pending queue on revoke', async () => {
     const capturedInvokeGuards: Array<{
       requestId: string;
-      guard?: { isAuthorized: () => boolean; revokedPayload?: InvokeResultPayload };
+      guard?: { isAuthorized: () => boolean; revokedPayload?: InvokeResultPayload; authEpoch?: number };
     }> = [];
     const capturedPushGuards: Array<{
       eventType: string;
-      guard?: { isAuthorized: () => boolean };
+      guard?: { isAuthorized: () => boolean; authEpoch?: number };
     }> = [];
     const scrubUnauthorizedPending = vi.fn();
 
@@ -658,7 +658,7 @@ describe('Remote terminal channel admission', () => {
           _dst: string,
           requestId: string,
           _result: InvokeResultPayload,
-          guard?: { isAuthorized: () => boolean; revokedPayload?: InvokeResultPayload },
+          guard?: { isAuthorized: () => boolean; revokedPayload?: InvokeResultPayload; authEpoch?: number },
         ) => {
           capturedInvokeGuards.push({ requestId, guard });
         },
@@ -669,7 +669,7 @@ describe('Remote terminal channel admission', () => {
           _channel: string,
           payload: unknown,
           _ownerStamp?: unknown,
-          guard?: { isAuthorized: () => boolean },
+          guard?: { isAuthorized: () => boolean; authEpoch?: number },
         ) => {
           const evType = (payload as RemoteTerminalPushPayload)?.event?.type ?? 'unknown';
           capturedPushGuards.push({ eventType: evType, guard });
@@ -738,6 +738,9 @@ describe('Remote terminal channel admission', () => {
     state.settings.remoteTerminalEnabled = true;
 
     expect(scrubUnauthorizedPending).toHaveBeenCalledTimes(1);
+    expect(readGuard!.authEpoch).toBeTypeOf('number');
+    expect(dataPushGuard!.authEpoch).toBe(readGuard!.authEpoch);
+    expect(scrubUnauthorizedPending).toHaveBeenCalledWith(readGuard!.authEpoch! + 1);
     expect(readGuard!.isAuthorized()).toBe(false);
     expect(dataPushGuard!.isAuthorized()).toBe(false);
   });

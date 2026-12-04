@@ -100,9 +100,19 @@ export interface SessionRequestOptions {
 /** See `SessionRequestOptions.onSettled`: the same for opening a link. */
 export type SessionOpenOutcome = { opened: unknown } | { error: Error };
 
+export interface SessionOutboundAuthOptions {
+  /** Monotonic authorization epoch captured on Main when this frame was authorized. */
+  authEpoch?: number;
+  /** Sanitized SessionResult to transmit instead if `authEpoch` is revoked before the worker sends it. */
+  revokedResult?: SessionResult;
+}
+
 /** What the business side uses of a session, the same whether it runs on this thread or in the Agent-Net worker. */
 export type SessionHandle = Pick<SessionPeer, 'open' | 'accept' | 'reject' | 'close' | 'presence' | 'request' | 'respond' | 'push'
-  | 'dispose' | 'bufferedAmount' | 'closedReason' | 'cancelRequest'>;
+  | 'dispose' | 'bufferedAmount' | 'closedReason' | 'cancelRequest'> & {
+  /** Advance the minimum valid outbound auth epoch so queued worker messages from older epochs are scrubbed. */
+  revokeOutboundAuthEpoch?(epoch: number): void;
+};
 
 interface Pending {
   resolve(result: SessionResult): void; timer: ReturnType<typeof setTimeout> | null; written: boolean;
@@ -241,7 +251,7 @@ export class SessionPeer {
     });
   }
 
-  respond(id: string, result: SessionResult): void {
+  respond(id: string, result: SessionResult, _options?: SessionOutboundAuthOptions): void {
     if (this.cancelledInFlight.delete(id)) { this.inboundLane.delete(id); return; }
     const lane = this.inboundLane.get(id) ?? 'normal';
     this.send(lane, 'result', { t: 'result', id, result, at: performance.now() }, { id });
@@ -285,7 +295,9 @@ export class SessionPeer {
     entry.timer = setTimeout(check, RESULT_STALL_MS);
   }
 
-  push(channel: string, payload: unknown): void { this.send('normal', 'push', { t: 'push', channel, payload }); }
+  push(channel: string, payload: unknown, _options?: SessionOutboundAuthOptions): void {
+    this.send('normal', 'push', { t: 'push', channel, payload });
+  }
 
   /** The connection is gone or unusable: fail everything still waiting. Idempotent. */
   dispose(code: string): void {

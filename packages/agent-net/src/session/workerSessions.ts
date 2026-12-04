@@ -7,7 +7,7 @@
  * none of this is on the wire.
  */
 import type { SessionLane } from './lanes.js';
-import type { SessionConfig, SessionHandle, SessionHandlers, SessionPeer, SessionRequest, SessionRequestOptions, SessionResult } from './peer.js';
+import type { SessionConfig, SessionHandle, SessionHandlers, SessionOutboundAuthOptions, SessionPeer, SessionRequest, SessionRequestOptions, SessionResult } from './peer.js';
 import { SessionError } from './peer.js';
 
 type Call =
@@ -18,8 +18,8 @@ type Call =
   | { op: 'presence'; payload: unknown }
   | { op: 'request'; channel: string; args: unknown[]; timeoutMs?: number; lane: SessionLane; extra?: Record<string, unknown>; id?: string; unordered?: boolean }
   | { op: 'cancelRequest'; id: string }
-  | { op: 'respond'; id: string; result: SessionResult }
-  | { op: 'push'; channel: string; payload: unknown }
+  | { op: 'respond'; id: string; result: SessionResult; authEpoch?: number; revokedResult?: SessionResult }
+  | { op: 'push'; channel: string; payload: unknown; authEpoch?: number }
   | { op: 'dispose'; code: string };
 type CallMessage = Call & { type: 'session-call'; peer: string; call: number; bytes: number };
 
@@ -70,7 +70,17 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
     }
   };
   let used = false;
+  let sharedAuthEpochs: Int32Array | null = null;
+  let fallbackAuthEpoch = 0;
+  const minValidAuthEpoch = (): number =>
+    Math.max(fallbackAuthEpoch, sharedAuthEpochs ? Atomics.load(sharedAuthEpochs, 0) : 0);
   return (message) => {
+    if (message?.type === 'session-auth-epoch') {
+      if (typeof message.epoch === 'number' && Number.isSafeInteger(message.epoch) && message.epoch > fallbackAuthEpoch) {
+        fallbackAuthEpoch = message.epoch;
+      }
+      return true;
+    }
     if (message?.type === 'session-ack') {
       const ack = acks.get(message.seq);
       if (ack) { acks.delete(message.seq); ack.resolve(); }
@@ -82,6 +92,7 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
       return true;
     }
     if (message?.type === 'session-use') {
+      if (message.authEpochs instanceof Int32Array) sharedAuthEpochs = message.authEpochs;
       if (used) return true;
       used = true;
       socket.onSession((peer, _session, device) => send({ type: 'session-up', peer, device }));
@@ -124,16 +135,25 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
         case 'reject': session.reject(call.id, call.code, call.message); break;
         case 'close': session.close(call.reason); break;
         case 'presence': session.presence(call.payload); break;
-        case 'push': session.push(call.channel, call.payload); break;
+        case 'push':
+          if (call.authEpoch !== undefined && call.authEpoch < minValidAuthEpoch()) break;
+          session.push(call.channel, call.payload);
+          break;
         case 'dispose': session.dispose(call.code); break;
-        case 'respond':
-          try { session.respond(call.id, call.result); }
+        case 'respond': {
+          let resultToSend = call.result;
+          if (call.authEpoch !== undefined && call.authEpoch < minValidAuthEpoch()) {
+            if (!call.revokedResult) break;
+            resultToSend = call.revokedResult;
+          }
+          try { session.respond(call.id, resultToSend); }
           catch (error) {
             // Too large to frame: the caller gets a definite failure instead of waiting for its timeout.
             if (error instanceof Error && error.message === 'PAYLOAD_TOO_LARGE') session.respond(call.id, failure('PAYLOAD_TOO_LARGE', 'result too large'));
             else throw error;
           }
           break;
+        }
       }
     } catch { /* A closed session already failed its callers; Main hears of it from `session-broken`. */ }
     taken(call.peer, call.bytes);
@@ -150,12 +170,28 @@ export class WorkerSessions {
   /** Session key → the connection it runs on, as the worker announced it. */
   private readonly devices = new Map<string, string>();
   private nextCall = 0;
+  /** Shared atomic minimum-valid outbound auth epoch so Main revocations apply before queued worker calls run. */
+  private readonly authEpochs: Int32Array | null =
+    typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+  private revokedAuthEpoch = 0;
 
   constructor(private readonly post: (message: unknown) => void, private readonly announce: (key: string, session: SessionHandle) => void) {}
 
   use(config: SessionConfig): void {
     this.config = config;
-    this.post({ type: 'session-use', delegatedOnly: config.delegatedOnly === true });
+    this.post({
+      type: 'session-use',
+      delegatedOnly: config.delegatedOnly === true,
+      ...(this.authEpochs ? { authEpochs: this.authEpochs } : {}),
+    });
+  }
+
+  /** Advance the monotonic minimum valid outbound auth epoch immediately across threads. */
+  revokeOutboundAuthEpoch(epoch: number): void {
+    if (!Number.isSafeInteger(epoch) || epoch <= this.revokedAuthEpoch) return;
+    this.revokedAuthEpoch = epoch;
+    if (this.authEpochs) Atomics.store(this.authEpochs, 0, epoch);
+    this.post({ type: 'session-auth-epoch', epoch });
   }
 
   session(key: string): SessionHandle | null { return this.sessions.get(key) ?? null; }
@@ -278,8 +314,32 @@ class WorkerSession implements SessionHandle {
     if (!this.reason) this.send({ op: 'cancelRequest', id }, id);
   }
 
-  respond(id: string, result: SessionResult): void { this.send({ op: 'respond', id, result }, result); }
-  push(channel: string, payload: unknown): void { this.send({ op: 'push', channel, payload }, payload); }
+  respond(id: string, result: SessionResult, options?: SessionOutboundAuthOptions): void {
+    this.send(
+      {
+        op: 'respond',
+        id,
+        result,
+        ...(options?.authEpoch !== undefined ? { authEpoch: options.authEpoch } : {}),
+        ...(options?.revokedResult !== undefined ? { revokedResult: options.revokedResult } : {}),
+      },
+      result,
+    );
+  }
+  push(channel: string, payload: unknown, options?: SessionOutboundAuthOptions): void {
+    this.send(
+      {
+        op: 'push',
+        channel,
+        payload,
+        ...(options?.authEpoch !== undefined ? { authEpoch: options.authEpoch } : {}),
+      },
+      payload,
+    );
+  }
+  revokeOutboundAuthEpoch(epoch: number): void {
+    this.owner.revokeOutboundAuthEpoch(epoch);
+  }
   dispose(code: string): void {
     if (this.reason) return;
     this.owner.call(this, { op: 'dispose', code }, 0);

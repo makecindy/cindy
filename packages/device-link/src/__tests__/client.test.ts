@@ -16833,4 +16833,88 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  it('preserves sanitized revoked invoke-result in relayChallenges queue during scrubUnauthorizedPending and delivers it once relay auth completes', async () => {
+    vi.useFakeTimers();
+    let challengeReady = false;
+    const session = {};
+    const h = makeHarness({
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => true,
+        peerChallenge: {
+          session,
+          state: () => (challengeReady ? 'ready' : 'needed'),
+        },
+      }),
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      const ws = h.current();
+
+      let authorized = true;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+
+      // Legacy/unlinked peer: both invoke-result and push enter relayChallenges queue while auth is pending.
+      h.client.sendInvokeResult(
+        'legacy-peer',
+        'req-auth-queue',
+        { ok: true, result: { chunks: [{ seq: 1, data: 'AUTH_QUEUE_SECRET_REPLY' }] } },
+        { isAuthorized: () => authorized, revokedPayload },
+      );
+      h.client.sendPush(
+        'legacy-peer',
+        'device-link:remote-terminal:event',
+        { sessionId: 'term_12345678', generation: 'g1', event: { type: 'data', seq: 1, chunk: 'AUTH_QUEUE_SECRET_PUSH' } },
+        undefined,
+        { isAuthorized: () => authorized },
+      );
+
+      const challenge = ws.sent.find(
+        (env) => env.kind === 'push' && (env.payload as { channel?: string })?.channel === RELAY_AUTH_CHANNEL,
+      )!;
+      expect(challenge).toBeDefined();
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_REPLY');
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_PUSH');
+
+      // Revoke and eagerly scrub BEFORE relay authentication completes.
+      authorized = false;
+      h.client.scrubUnauthorizedPending(1);
+
+      // Complete relay authentication -> flushRelayChallenge runs.
+      challengeReady = true;
+      ws.push({
+        v: 1,
+        kind: 'push',
+        src: 'legacy-peer',
+        id: challenge.id,
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Revoked secrets never hit the wire, data push was dropped, and sanitized disabled reply IS delivered.
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_REPLY');
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_PUSH');
+      const sentReply = ws.sent.find((env) => env.kind === 'invoke-result' && env.id === 'req-auth-queue');
+      expect(sentReply?.payload).toEqual(revokedPayload);
+      expect(
+        ws.sent.some(
+          (env) =>
+            env.kind === 'push' &&
+            (env.payload as { channel?: string })?.channel === 'device-link:remote-terminal:event',
+        ),
+      ).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });
