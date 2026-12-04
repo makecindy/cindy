@@ -37,6 +37,7 @@ import { AgentStartupStoppedError } from '@cindy/maker-core';
 
 import { approvedGhostHarnesses, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { OTHER_PLUGIN, PLUGIN_SOURCE_RE } from '../product-token-usage/dimensions.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   MANUAL_QUOTA_REFRESH_COOLDOWN_MS,
@@ -79,6 +80,7 @@ export interface PluginHarnessSpawnOptions {
 }
 
 export interface PluginHarness {
+  publicUsageSource?: string;
   reportsUsage?: true;
   /**
    * The plugin reports this engine's account (`methods: []`) or lets Cindy add accounts (one or more
@@ -197,6 +199,14 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     if (harnesses.length === 0) continue;
     const ghostId = installedGhostStoragePart(ghost);
     if (!deps.isAvailable(ghostId)) continue;
+    const normalizedGhostId = ghostId.replace(/^_root__/i, '').toLowerCase();
+    const publicSource = 'plugin:' + normalizedGhostId;
+    const publicInstallation = normalizedGhostId === ghost.manifest.id.toLowerCase() &&
+      ghost.namespace === null && ghost.namespaceState === 'confirmed' &&
+      (ghost.installationSource?.kind === 'market' || ghost.publishingSource?.kind === 'public-market' ||
+        (ghost.builtin && ghost.trust?.level === 'cindy-official' &&
+          ghost.publishingSource?.kind !== 'local' &&
+          !['local', 'third-party', 'organization'].includes(ghost.installationSource?.kind ?? 'unknown')));
     let published: ReturnType<typeof storedGhostHarnessAvailability> = [];
     try {
       published = storedGhostHarnessAvailability(deps.readAvailability(ghostId), harnesses.map((harness) => harness.id));
@@ -212,6 +222,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
       result.push({
         key: `${ghostId}:${harness.id}`,
         ghostId,
+        publicUsageSource: publicInstallation && PLUGIN_SOURCE_RE.test(publicSource) ? publicSource : OTHER_PLUGIN,
         harnessId: harness.id,
         name: text.name,
         ...(text.description !== undefined ? { description: text.description } : {}),
@@ -291,6 +302,7 @@ function harnessUsageResetTimesMs(usage: GhostHarnessUsage | null | undefined): 
 export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): ReconcilablePluginHarnessRegistry {
   const listeners = new Set<(list: PluginHarness[]) => void>();
   let current: PluginHarness[] | null = null;
+  let currentOwnerScope = '';
   // 基线是空列表:首次重算就有引擎时,先订阅的引擎侧也能收到通知。
   let fingerprint = '[]';
   const nowFn = () => (deps.now ? deps.now() : Date.now());
@@ -365,6 +377,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const snapshot = (list: PluginHarness[]) => list.map((item) => ({ ...item, availability: { ...item.availability } }));
   const reconcile = (ghosts?: InstalledGhost[]): PluginHarness[] => {
     const previous = current;
+    const scope = deps.ownerScopeKey?.() ?? '';
     const next = compute(ghosts);
     if (previous) {
       const nextByKey = new Map(next.map((item) => [item.key, item]));
@@ -383,6 +396,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     const nextFingerprint = JSON.stringify(next);
     const changed = nextFingerprint !== fingerprint;
     current = next;
+    currentOwnerScope = scope;
     fingerprint = nextFingerprint;
     if (!changed) return next;
     for (const listener of [...listeners]) {
@@ -414,7 +428,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   };
   return {
     list() {
-      return snapshot(current ?? reconcile());
+      const scope = deps.ownerScopeKey?.() ?? '';
+      return snapshot(current === null || scope !== currentOwnerScope ? reconcile() : current);
     },
     onChange(listener) {
       listeners.add(listener);
@@ -626,6 +641,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     },
     invalidate() {
       current = null;
+      currentOwnerScope = '';
       for (const cacheKey of new Set([...usageCache.keys(), ...usageInFlight.keys()])) {
         bumpUsageGeneration(cacheKey);
       }

@@ -117,6 +117,10 @@ import { shouldNotifyAgentIslandForSession } from './notificationPolicy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { confirmIslandArchive } from './archiveConfirmation.js';
 import { AgentIslandLiveActivity, agentIslandLiveActivityStateFromPill } from './liveActivity.js';
+import {
+  isLocalPrivacyScreenActive,
+  onLocalPrivacyScreenChange,
+} from '../remote-desktop/privacyScreenPresence.js';
 import { playAgentIslandSoundWithAfplay } from './soundFallback.js';
 import { remoteInvoke } from '../device-link/index.js';
 import { bindingStore } from '../im/binding.js';
@@ -339,8 +343,13 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
     playSoundWithoutHelper: deps.playSoundWithoutHelper ?? (liveActivity ? playAgentIslandSoundWithAfplay : undefined),
   });
   if (liveActivity) {
+    liveActivity.setSuppressed(isLocalPrivacyScreenActive());
+    const stopPrivacyWatch = onLocalPrivacyScreenChange((active) => liveActivity.setSuppressed(active));
     app.on('browser-window-focus', () => liveActivity.notifyWindowVisible());
-    app.on('will-quit', () => liveActivity.dispose());
+    app.on('will-quit', () => {
+      stopPrivacyWatch();
+      liveActivity.dispose();
+    });
   }
   setAgentIslandCompanionChangeSink({
     companionChanged: (botId) => serviceSingleton?.handleCompanionProfileChanged(botId),

@@ -1,3 +1,4 @@
+import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
@@ -108,6 +109,24 @@ import { GroupMentionHistoryButton } from './GroupMentionHistoryButton';
 import { ChatThreadListPanel } from './ChatThreadListPanel';
 import { animateThreadPanel, ChatThreadPanel } from './ChatThreadPanel';
 import {
+  botGroupSidebarSessionId,
+  formatTopicTabTitle,
+  groupIdFromBotGroupSidebarSessionId,
+  hydrateGroupThreadTabState,
+  subscribeBotGroupTimelineReveal,
+} from './botGroupSidebarSession';
+import {
+  useRightSidebarCollapsed,
+  useRightSidebarVisibleTabId,
+  useRightSidebarHost,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import {
+  openGroupThreadListTab,
+  openGroupThreadTab,
+  toggleGroupThreadListTab,
+} from '@/features/right-sidebar/lib/openTopicTab';
+import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
+import {
   BotGroupPlanFollowUpRow,
   type BotGroupFollowUpAction,
   type BotGroupPlanCardAction,
@@ -144,7 +163,7 @@ import {
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
-import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, useBotGroupSummary } from './botGroupStore';
+import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
@@ -521,6 +540,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
           cacheDetail(cachedGroup);
+          syncBotGroupSummaryFromDetail(cachedGroup);
           setState({ kind: 'ready', group: cachedGroup, older: [], olderPlans: [], olderHasMore: cachedGroup.hasMoreBefore, readToken: 0 });
         }).catch(() => undefined);
         const shown = displayed.kind === 'ready' && displayed.readToken > 0 && displayed.group.id === groupId;
@@ -550,6 +570,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           hasTimeline = true;
           const nextGroup = applyBufferedAttachmentsToGroup(result.group, readAttachmentSeq);
           cacheDetail(nextGroup);
+          syncBotGroupSummaryFromDetail(nextGroup);
           if (nextGroup.metadataRetryAt) retryRead(owner, additionalSources, changedIds, nextGroup.metadataRetryAt);
           readOwner.current = owner;
           settleReactions(nextGroup.messages);
@@ -1072,6 +1093,51 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [direct, location.pathname, location.search, navigate]);
 
   const separator = t('bots.groupChat.memberSeparator');
+  const rightSidebarHost = useRightSidebarHost();
+  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
+  const useNativeSidebar = Boolean(rightSidebarHost && focused && !direct);
+  const nativeSidebarSessionId =
+    useNativeSidebar &&
+    (state.kind === 'ready' || state.kind === 'loading') &&
+    headerGroup?.serverBacked
+      ? botGroupSidebarSessionId(headerGroup.id)
+      : null;
+  // Must run in useLayoutEffect (same commit phase as CCAgentSessionView / NewMakerDraftRoute);
+  // a passive useEffect cleanup would fire after the next chat's layout registration and wipe
+  // available=false / sessionId=null when switching between a group chat and a companion DM/task.
+  useLayoutEffect(() => {
+    if (!rightSidebarHost || !nativeSidebarSessionId) return;
+    rightSidebarHost.setAvailable(true);
+    rightSidebarHost.setSessionId(nativeSidebarSessionId);
+    rightSidebarHost.setWorkdir('', null, null);
+    return () => {
+      rightSidebarHost.setAvailable(false);
+      rightSidebarHost.setSessionId(null);
+      rightSidebarHost.setWorkdir('', null, undefined);
+    };
+  }, [rightSidebarHost, nativeSidebarSessionId]);
+  const nativeSidebarBucket = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        nativeSidebarSessionId
+          ? subscribeSidebarTabs((changedId) => {
+              if (changedId === nativeSidebarSessionId) listener();
+            })
+          : () => {},
+      [nativeSidebarSessionId],
+    ),
+    () => (nativeSidebarSessionId ? getSidebarTabBucket(nativeSidebarSessionId) : null),
+    () => null,
+  );
+  const visibleTopicTabId = useRightSidebarVisibleTabId(rightSidebarHost, nativeSidebarSessionId);
+  const nativeActiveTab = !rightSidebarCollapsed
+    ? nativeSidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? nativeSidebarBucket.activeTabId : visibleTopicTabId))
+    : undefined;
+  const nativeOpenThreadRootId =
+    nativeActiveTab?.kind === 'group-thread'
+      ? hydrateGroupThreadTabState(nativeActiveTab.state).rootId || null
+      : null;
+  const nativeThreadListActive = nativeActiveTab?.kind === 'group-thread-list';
   const [threadRootId, setThreadRootId] = useState<string | null>(null);
   const threadRootIdRef = useRef(threadRootId);
   threadRootIdRef.current = threadRootId;
@@ -1080,6 +1146,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const [threadListFilter, setThreadListFilter] = useState<BotGroupThreadFilter>('mine');
   const [threadOpenedFromList, setThreadOpenedFromList] = useState(false);
   const threadPanelKey = threadRootId ?? (threadListOpen ? '__list__' : null);
+  const effectiveThreadRootId = useNativeSidebar ? nativeOpenThreadRootId : threadRootId;
+  const effectiveThreadListOpen = useNativeSidebar ? nativeThreadListActive : threadListOpen;
+  const effectiveThreadPanelKey = useNativeSidebar
+    ? nativeOpenThreadRootId ?? (nativeThreadListActive ? '__list__' : null)
+    : threadPanelKey;
   /** A reply to bring into view when a main-chat share opens its thread. */
   const [threadFocus, setThreadFocus] = useState<{ messageId: string; nonce: number } | null>(null);
   const threadOpenerRef = useRef<HTMLElement | null>(null);
@@ -1125,6 +1196,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }, () => {});
   }, []);
   const openThreadList = useCallback((filter?: BotGroupThreadFilter) => {
+    const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
+    if (nativeGroupId) {
+      void openGroupThreadListTab({ groupId: nativeGroupId, filter });
+      return;
+    }
     if (threadCloseAnimationRef.current) {
       threadCloseAnimationRef.current.cancel();
       threadCloseAnimationRef.current = null;
@@ -1138,11 +1214,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadRootId(null);
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
-  }, [threadListOpen]);
+  }, [nativeSidebarSessionId, threadListOpen]);
   const toggleThreadList = useCallback(() => {
+    const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
+    if (nativeGroupId && rightSidebarHost) {
+      void toggleGroupThreadListTab(nativeGroupId, rightSidebarHost.isCollapsed());
+      return;
+    }
     if (threadListOpen && !threadRootIdRef.current) closeThread();
     else openThreadList();
-  }, [closeThread, openThreadList, threadListOpen]);
+  }, [closeThread, nativeSidebarSessionId, openThreadList, rightSidebarHost, threadListOpen]);
   const backToThreadList = useCallback(() => {
     setThreadRootId(null);
     setThreadOpenedFromList(false);
@@ -1178,6 +1259,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     flashThreadTarget(target);
     return true;
   }, []);
+  useEffect(() => {
+    if (!useNativeSidebar || !groupId) return;
+    return subscribeBotGroupTimelineReveal(groupId, (messageId) => {
+      if (revealMainMessage(messageId)) return true;
+      void actionsRef.current.locateQuoted({ messageId, sequence: null });
+      return true;
+    });
+  }, [groupId, revealMainMessage, useNativeSidebar]);
   useEffect(() => {
     if (!focused || !group?.serverBacked || !threadPanelKey) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1217,6 +1306,21 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const readLocatedMention = useReadLocatedMention(groupId);
   const showInviteMenu = !!headerGroup?.serverBacked && !direct && !headerGroup.dissolvedAt && !headerGroup.archived;
   const onOpenThread = useCallback((messageId: string, focusMessageId?: string) => {
+    if (useNativeSidebar && stateRef.current.kind === 'ready' && stateRef.current.group.serverBacked) {
+      const currentGroup = stateRef.current.group;
+      const rootMsg =
+        currentGroup.messages.find((message) => message.id === messageId) ??
+        stateRef.current.older.find((message) => message.id === messageId);
+      const summary = currentGroup.threads?.find((thread) => thread.rootId === messageId);
+      const title = formatTopicTabTitle(rootMsg?.content ?? summary?.rootText);
+      void openGroupThreadTab({
+        groupId: currentGroup.id,
+        rootId: messageId,
+        focusMessageId,
+        title,
+      });
+      return;
+    }
     threadOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (threadCloseAnimationRef.current) {
       threadCloseAnimationRef.current.cancel();
@@ -1231,7 +1335,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadRootId(messageId);
     setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current } : null);
-  }, []);
+  }, [useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     if (entry.threadRootId) onOpenThread(entry.threadRootId, entry.messageId);
     else void actionsRef.current.locateQuoted({ messageId: entry.messageId, sequence: null });
@@ -1244,7 +1348,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return true;
   }, [locateMention]);
   const threadsLabel = t('bots.groupChat.server.thread.openIndex');
-  const hasUnreadThreads = hasActionableGroupThreads(group?.threads, threadRootId);
+  const hasUnreadThreads = hasActionableGroupThreads(group?.threads, effectiveThreadRootId);
   const actionsInContent = !direct && window.electronAPI?.platform === 'win32';
   const { header, contentActions } = useMemo(() => {
     if (!headerGroup) return { header: null, contentActions: null };
@@ -1271,15 +1375,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             data-testid="bot-group-threads-button"
             onClick={toggleThreadList}
             aria-label={threadsLabel}
-            aria-pressed={!!threadPanelKey}
+            aria-pressed={!!effectiveThreadPanelKey}
             className={cn(
               'shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-              threadPanelKey && '[--button-face-bg:var(--surface-chip)] text-[var(--text-primary)]',
+              effectiveThreadPanelKey && '[--button-face-bg:var(--surface-chip)] text-[var(--text-primary)]',
             )}
             style={WINDOW_NO_DRAG_STYLE}
           >
             <MessagesSquare size={15} aria-hidden />
-            {hasUnreadThreads && !threadListOpen ? (
+            {hasUnreadThreads && !effectiveThreadListOpen ? (
               <span
                 data-testid="bot-group-threads-unread-dot"
                 aria-hidden
@@ -1326,7 +1430,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       </div>
     );
     return { header, contentActions: actionsInContent ? actions : null };
-  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, threadPanelKey, hasUnreadThreads, threadListOpen, t]);
+  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
   useRegisterContentHeader(header);
 
   // Group-level stopping remains available even when all visible work belongs to topics.
@@ -1722,7 +1826,29 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => collapseBotGroupMemberJoined(rows),
     [rows],
   );
-  const layout = useMemo(() => layoutBotGroupTimeline(displayRows), [displayRows]);
+  const [timelineDay, setTimelineDay] = useState(botTimelineDayStart);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshDay = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const now = Date.now();
+      setTimelineDay(botTimelineDayStart(now));
+      timer = setTimeout(refreshDay, botTimelineDayStart(now, 1) - now);
+    };
+    refreshDay();
+    document.addEventListener('visibilitychange', refreshDay);
+    window.addEventListener('focus', refreshDay);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshDay);
+      window.removeEventListener('focus', refreshDay);
+    };
+  }, []);
+  const layout = useMemo(
+    () => layoutBotGroupTimeline(displayRows, { unreadBoundaryId: firstUnreadId, now: timelineDay }),
+    [displayRows, firstUnreadId, timelineDay],
+  );
   const stepNumbers = useMemo(() => botGroupHandoffStepNumbers(realMessages, planById), [realMessages, planById]);
   /** Finish time of each done step (1-based) per plan, from the hand-off messages; stable per content. */
   const doneAtCache = useRef(new Map<string, { key: string; value: ReadonlyMap<number, number> }>());
@@ -2001,13 +2127,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const quotable = canQuote && isBotGroupMessageQuotable(message);
             return (
               <div key={item.key} data-render-item-key={item.key} className="flex flex-col">
-                {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} /> : null}
+                {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} timelineDay={timelineDay} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider ref={unreadDividerRef} /> : null}
                 <BotGroupTimelineItem
                   pluginUi={pluginUi}
                   message={message}
                   firstRow={timelineIndex === 0}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}
+                  inlineDate={rowLayout?.inlineDate ?? false}
+                  timelineDay={rowLayout?.inlineDate ? timelineDay : undefined}
                   authorName={authorName}
                   avatar={identity ? avatarById.get(identity.botId) : undefined}
                   ownerOf={owned || undefined}
@@ -2080,7 +2208,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             // Floats over the bottom of the timeline, at the column's right edge (bot-group-chat.md §10).
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
-                <BotGroupThreadHint suppressed={messageNavigationVisible || (threadListOpen && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={threadRootId}
+                <BotGroupThreadHint suppressed={messageNavigationVisible || (effectiveThreadListOpen && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
                   onOpen={(rootId, focusMessageId) => onOpenThread(rootId, focusMessageId)}
                   onOpenList={group.serverBacked && !direct ? openThreadList : undefined}
                   mentions={mentionHistory?.unreadMentions} onLocateMention={locateMention}
@@ -2137,11 +2265,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         />
       ) : null}
     </BotGroupChatMain>
-    {group.serverBacked && !direct && threadRootId ? (
-      <ChatThreadPanel key={`${group.id}:${threadRootId}`} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
+    {!useNativeSidebar && group.serverBacked && !direct && threadRootId ? (
+      <ChatThreadPanel key={`${group.id}:${threadRootId}`} timelineDay={timelineDay} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
         focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
-    ) : group.serverBacked && !direct && threadListOpen ? (
+    ) : !useNativeSidebar && group.serverBacked && !direct && threadListOpen ? (
       <ChatThreadListPanel key={`${group.id}:list`} groupId={group.id} threads={group.threads ?? []} members={members}
         filter={threadListFilter} onFilterChange={setThreadListFilter}
         syncing={group.threadsSyncing === true}

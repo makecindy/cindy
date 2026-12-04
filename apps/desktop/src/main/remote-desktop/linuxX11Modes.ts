@@ -4,9 +4,23 @@ import type { RemoteDesktopDisplayMode } from '@cindy/device-link';
 import { openLinuxX11Socket } from './linuxDisplay';
 
 type Bounds = { x: number; y: number; width: number; height: number };
-type Output = {
-  name: string;
+export type X11BoundsSpace = 'absolute' | 'normalized';
+export interface X11ModeTarget {
   bounds: Bounds;
+  space: X11BoundsSpace;
+}
+export interface X11RandrOutput {
+  name: string;
+  primary: boolean;
+  normal: boolean;
+  bounds: Bounds;
+}
+export interface X11RestorableOutput {
+  outputName: string;
+  originalModeId: string;
+  sameDisplay: () => Promise<boolean>;
+}
+type Output = X11RandrOutput & {
   modes: RemoteDesktopDisplayMode[];
 };
 
@@ -18,6 +32,23 @@ const sameBounds = (first: Bounds, second: Bounds) =>
   first.width === second.width &&
   first.height === second.height;
 
+function validBounds(bounds: Bounds): boolean {
+  return (
+    Number.isSafeInteger(bounds.x) &&
+    Number.isSafeInteger(bounds.y) &&
+    Number.isSafeInteger(bounds.width) &&
+    Number.isSafeInteger(bounds.height) &&
+    bounds.x >= 0 &&
+    bounds.y >= 0 &&
+    bounds.width > 0 &&
+    bounds.height > 0 &&
+    bounds.x <= 32767 &&
+    bounds.y <= 32767 &&
+    bounds.width <= 32767 &&
+    bounds.height <= 32767
+  );
+}
+
 function parseOutputs(report: string): Output[] {
   const outputs: Output[] = [];
   let output: Output | undefined;
@@ -25,14 +56,18 @@ function parseOutputs(report: string): Output[] {
     if (/^\S/.test(line)) {
       output = undefined;
       const connected =
-        /^([\w.-]+) connected (?:primary )?(\d+)x(\d+)([+-]\d+)([+-]\d+) \(0x[a-f\d]+\) normal(?: |$)/.exec(
+        /^([\w.-]+) connected (primary )?(\d+)x(\d+)([+-]\d+)([+-]\d+) \(0x[a-f\d]+\) (normal|left|right|inverted)(?: |$)/.exec(
           line,
         );
       if (!connected) continue;
-      const [, name, width, height, x, y] = connected;
+      const [, name, primary, width, height, x, y, rotation] = connected;
+      const bounds = { x: Number(x), y: Number(y), width: Number(width), height: Number(height) };
+      if (!validBounds(bounds)) continue;
       output = {
         name,
-        bounds: { x: Number(x), y: Number(y), width: Number(width), height: Number(height) },
+        primary: Boolean(primary),
+        normal: rotation === 'normal',
+        bounds,
         modes: [],
       };
       outputs.push(output);
@@ -84,15 +119,40 @@ export class LinuxX11Modes {
     }
   }
 
-  /** `bounds` are X11 pixels relative to the screen's top-left output (see
-   * x11PhysicalBounds); RandR positions are normalized the same way. */
-  private matching(outputs: Output[], bounds: Bounds): Output | undefined {
-    if (!outputs.length) return undefined;
-    const x = Math.min(...outputs.map((output) => output.bounds.x));
-    const y = Math.min(...outputs.map((output) => output.bounds.y));
-    const matches = outputs.filter((output) =>
-      sameBounds({ ...output.bounds, x: output.bounds.x - x, y: output.bounds.y - y }, bounds),
-    );
+  /** Active connected RandR outputs in exact X11 root physical pixels. */
+  async readOutputs(): Promise<X11RandrOutput[]> {
+    const display = await this.pin().catch(() => {
+      throw unavailable();
+    });
+    return (await this.outputs(display)).map(({ name, primary, normal, bounds }) => ({
+      name,
+      primary,
+      normal,
+      bounds,
+    }));
+  }
+
+  /** Match an unrotated (`normal`), non-mirrored RandR output strictly within the
+   * caller's declared coordinate space (`absolute` RandR root coordinates vs
+   * `normalized` coordinates relative to the top-left active output). Never falls
+   * back across coordinate spaces, so offset multi-monitor setups cannot hit the
+   * wrong output. */
+  private matching(outputs: Output[], target: X11ModeTarget): Output | undefined {
+    const normalOutputs = outputs.filter((output) => output.normal);
+    if (!normalOutputs.length) return undefined;
+    let matches: Output[];
+    if (target.space === 'absolute') {
+      matches = normalOutputs.filter((output) => sameBounds(output.bounds, target.bounds));
+    } else {
+      const x = Math.min(...outputs.map((output) => output.bounds.x));
+      const y = Math.min(...outputs.map((output) => output.bounds.y));
+      matches = normalOutputs.filter((output) =>
+        sameBounds(
+          { ...output.bounds, x: output.bounds.x - x, y: output.bounds.y - y },
+          target.bounds,
+        ),
+      );
+    }
     if (matches.length !== 1) return undefined;
     const output = matches[0];
     const modes = output.modes.filter((mode) => mode.width > 0 && mode.height > 0);
@@ -101,31 +161,39 @@ export class LinuxX11Modes {
       : undefined;
   }
 
-  async read(bounds: Bounds): Promise<RemoteDesktopDisplayMode[]> {
+  async read(target: X11ModeTarget): Promise<RemoteDesktopDisplayMode[]> {
     const display = await this.pin().catch(() => {
       throw unavailable();
     });
-    return this.matching(await this.outputs(display), bounds)?.modes ?? [];
+    return this.matching(await this.outputs(display), target)?.modes ?? [];
   }
 
-  async available(bounds: readonly Bounds[]): Promise<boolean> {
-    if (!bounds.length) return false;
+  async available(targets: readonly X11ModeTarget[]): Promise<boolean> {
+    if (!targets.length) return false;
     const display = await this.pin().catch(() => {
       throw unavailable();
     });
     const outputs = await this.outputs(display);
-    return bounds.some((target) => this.matching(outputs, target) !== undefined);
+    return targets.some((target) => this.matching(outputs, target) !== undefined);
   }
 
-  async set(bounds: Bounds, modeId: string, beforeChange: () => void): Promise<void> {
-    const display = await this.pin().catch(() => {
-      throw unavailable();
-    });
-    const output = this.matching(await this.outputs(display), bounds);
-    const selected = output?.modes.find((mode) => mode.id === modeId);
-    if (!output || !selected || !(await display.current()))
+  private async applyMode(
+    display: { current(): Promise<boolean>; environment: NodeJS.ProcessEnv },
+    output: Output,
+    modeId: string,
+    beforeChange: () => void,
+    onBeforeWrite?: (resolved: X11RestorableOutput) => void,
+  ): Promise<void> {
+    const currentMode = output.modes.find((mode) => mode.current);
+    const selected = output.modes.find((mode) => mode.id === modeId);
+    if (!currentMode || !selected || !(await display.current()))
       throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
     beforeChange();
+    onBeforeWrite?.({
+      outputName: output.name,
+      originalModeId: currentMode.id,
+      sameDisplay: display.current,
+    });
     await this.run(
       ['--output', output.name, '--mode', '0x' + Number(selected.id).toString(16)],
       display.environment,
@@ -138,6 +206,43 @@ export class LinuxX11Modes {
       ?.modes.find((mode) => mode.current);
     if (!(await display.current()) || actual?.id !== modeId)
       throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+  }
+
+  async set(
+    target: X11ModeTarget,
+    modeId: string,
+    beforeChange: () => void,
+    onBeforeWrite?: (resolved: X11RestorableOutput) => void,
+  ): Promise<void> {
+    const display = await this.pin().catch(() => {
+      throw unavailable();
+    });
+    const output = this.matching(await this.outputs(display), target);
+    if (!output) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+    await this.applyMode(display, output, modeId, beforeChange, onBeforeWrite);
+  }
+
+  /** Switch a previously resolved RandR output directly by connector name,
+   * avoiding re-matching display bounds when a temporary switch made the
+   * current multi-monitor topology ambiguous. */
+  async setOutput(
+    outputName: string,
+    modeId: string,
+    beforeChange: () => void,
+  ): Promise<void> {
+    const display = await this.pin().catch(() => {
+      throw unavailable();
+    });
+    const rawOutput = (await this.outputs(display)).find(
+      (candidate) => candidate.name === outputName && candidate.normal,
+    );
+    const modes = rawOutput?.modes.filter((mode) => mode.width > 0 && mode.height > 0) ?? [];
+    const output =
+      rawOutput && modes.length > 1 && modes.filter((mode) => mode.current).length === 1
+        ? { ...rawOutput, modes }
+        : undefined;
+    if (!output) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+    await this.applyMode(display, output, modeId, beforeChange);
   }
 }
 

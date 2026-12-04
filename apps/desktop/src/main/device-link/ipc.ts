@@ -52,6 +52,7 @@ import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop';
 import { desktopCloudComputerClient } from './cloudComputerClient';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { deviceLinkApiFetch, resolveDeviceLinkApiBase } from './deviceLinkApi.desktop.js';
+import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import {
   __resetDirectoryThrottleForTests,
   clearDirectoryRetryDeadline,
@@ -104,6 +105,7 @@ import {
   restoreController,
   broadcast,
   applyControllerDisplayNameListSnapshot,
+  noteControllerDisplayName,
   applyControllerPresenceListSnapshot,
   beginControllerDisplayNameDirectoryRefresh,
   captureControllerDisplayNameRequestEpoch,
@@ -176,6 +178,7 @@ import {
   recordSubscribe,
   recordUnsubscribe,
   recordWindowGone,
+  snapshotSubscriptions,
   resetDevice as resetSubscriptionRefcountForDevice,
   resetAll as resetSubscriptionRefcount,
 } from './subscriptionRefcount';
@@ -346,25 +349,6 @@ const DEVICE_LINK_CODE_MAP: Record<string, IpcErrorCode> = {
   BACKPRESSURE: 'DEVICE_LINK_BUSY',
 };
 
-/**
- * unsubscribe 失败后是否应**恢复引用重试**。判据是「失败后远端订阅是否仍存活」:
- *  - 链路仍在但这一帧 unsubscribe 丢了/超时(INVOKE_TIMEOUT)，或本地背压在发送前拒绝
- *    (BACKPRESSURE)→ 远端订阅还在 → 恢复,让
- *    后续 unsubscribe / 窗口销毁重试把它清掉。
- *  - 其它失败(NOT_CONNECTED / LINK_NOT_OPEN / DEVICE_OFFLINE 链路断;ACCESS_REVOKED / REMOTE_DISABLED
- *    被控端已 clearController 清掉本控制端订阅表;CHANNEL_NOT_ALLOWED 老被控端根本不支持该 channel)→
- *    远端无存活订阅可清 → **不恢复**:恢复只会留下永不释放的 phantom ref(阻断别窗口的真实退订 →
- *    被控端对已无 UI 订阅者的 topic 持续推送)。
- * 注:抛出的 DeviceLinkError 只覆盖链路/超时类码;ACCESS_REVOKED / REMOTE_DISABLED 等终态走的是
- * `!result.ok` 结果分支(那里一律不恢复),故本函数只需放行发送状态不确定/未发送的两类错误。
- */
-function isRetryableUnsubscribeError(err: unknown): boolean {
-  return (
-    err instanceof DeviceLinkError
-    && (err.code === 'INVOKE_TIMEOUT' || err.code === 'BACKPRESSURE')
-  );
-}
-
 function rethrowDeviceLinkError(err: unknown): never {
   if (err instanceof DeviceLinkError) {
     throwIpcError(DEVICE_LINK_CODE_MAP[err.code] ?? 'INTERNAL', err.message);
@@ -502,6 +486,8 @@ export async function handleSetDeviceControlEnabled(
 
 type DeviceListResult = {
   devices: DeviceLinkDeviceView[];
+  /** This snapshot covers the account, not just a selected relay or transport. */
+  accountDirectory?: true;
   /** True only when this is the bounded last-known directory, not a fresh REST answer. */
   stale?: true;
   /**
@@ -616,10 +602,12 @@ export function handleListDevices(
         controller.abort(Object.assign(new Error('设备目录读取超时'), { name: 'TimeoutError' }));
       }, DIRECTORY_READ_TIMEOUT_MS);
       issuedSeq = currentDirectoryRetrySequence();
-      return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean }>(
+      const officialRelay = activeSelfHostedRelay() === null;
+      return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean; encryptedOnly?: true }>(
         '/api/device-link/devices',
         { timeoutMs: DIRECTORY_READ_TIMEOUT_MS, signal: controller.signal },
-      ).catch((error: unknown) => {
+      ).then(result => ({ ...result, accountDirectory: officialRelay && result.encryptedOnly !== true }))
+        .catch((error: unknown) => {
         // 429 的 Retry-After:服务端明确说了多久之后再问。把期限带给调用方(渲染进程的目录
         // 退避要让过它),否则限流窗口里每个挂载的窗口都会继续追问,延长限流并放大共享
         // 目录压力。期限按桶身份(账号成员) + 中转记:换账号不该继承上一个账号的限流期限,
@@ -801,6 +789,7 @@ export function handleListDevices(
           return stale ? { ...device, online: false } : device;
         }),
         ...(stale ? { stale: true as const } : {}),
+        ...(result.accountDirectory && authoritative ? { accountDirectory: true as const } : {}),
         // 一条腿读到的目录:行是新鲜的,但缺席不算数 —— 渲染侧据此不剪枝、继续追问。
         ...(partial ? { partial: true as const } : {}),
         // Never drop an exhausted budget: absent means an old endpoint with no
@@ -911,11 +900,15 @@ export async function handleRenameDevice(
   } else {
     throwIpcError('INVALID_PARAMS', 'name is required');
   }
+  const owner = activeOwnerScopeKey();
   try {
     const renamed = await deps.apiFetch<{ deviceId: string; name: string; manualName?: string | null }>(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'PATCH', body: { name: nextName } },
     );
+    if (activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+      noteControllerDisplayName(deviceId, renamed.name, { selfName: null });
+    }
     return renamed;
   } catch (err) {
     rethrowServerError(err);
@@ -1362,7 +1355,19 @@ export async function handleSubscribe(
     rethrowDeviceLinkError(err);
   }
   // 错误结果(非异常,如 ACCESS_REVOKED / REMOTE_DISABLED / CHANNEL_NOT_ALLOWED)同样视作未订上 → 撤 ref。
-  if (!result.ok) recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+  if (!result.ok) {
+    recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+  } else {
+    // 并发退订竞态兜底:若 subscribe 在途期间所有持有窗口都已退订(引用已降 0),
+    // 被控端可能后收到 subscribe 而残留订阅;补发一次 best-effort unsubscribe 收尾。
+    const liveTopics = new Set(
+      snapshotSubscriptions(normalizedDeviceId).find((ref) => ref.deviceId === normalizedDeviceId)?.topics ?? [],
+    );
+    const staleTopics = topicList.filter((topic) => !liveTopics.has(topic));
+    if (staleTopics.length > 0) {
+      void deps.unsubscribe(normalizedDeviceId, staleTopics).catch(() => undefined);
+    }
+  }
   return unwrapSubscribeResult(result);
 }
 
@@ -1389,14 +1394,14 @@ export async function handleUnsubscribe(
   try {
     result = await deps.unsubscribe(deviceId, toUnsub);
   } catch (err) {
-    // 链路仍在但单帧丢失(INVOKE_TIMEOUT)，或发送前被本地背压拒绝(BACKPRESSURE)时，
-    // 恢复引用等待重试；链路断开等其它异常不恢复(见 isRetryableUnsubscribeError)。
-    if (isRetryableUnsubscribeError(err)) recordSubscribe(windowId, deviceId, toUnsub);
+    // 不把已离开的窗口重新塞回活跃订阅表:recordUnsubscribe 对未登记 topic 本就幂等返回降零,
+    // 重试仍会转发到对端;若重新 recordSubscribe,不仅在调用方不重试时变成永久 phantom ref,
+    // 还会让断线重连后的 subscriptionReplayScheduler 反复把用户已离开的 session 订阅回去。
     rethrowDeviceLinkError(err);
   }
   // 错误结果(非异常):ACCESS_REVOKED / REMOTE_DISABLED / CHANNEL_NOT_ALLOWED / IPC_ERROR 都是终态 ——
   // 被控端要么已清掉本控制端订阅表(撤销 / 关被控),要么根本不支持该 channel,远端无存活订阅可重试。
-  // **不恢复**引用(恢复会留下永不释放的 phantom ref → 阻断别窗口真实退订 → 被控端持续推送),直接按码抛。
+  // 直接按码抛,不保留残留引用。
   return unwrapSubscribeResult(result);
 }
 

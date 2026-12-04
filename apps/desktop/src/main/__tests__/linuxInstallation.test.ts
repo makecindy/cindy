@@ -14,9 +14,15 @@ import {
   missingLinuxUserInstallTools,
   linuxUserDesktopName,
 } from '../linuxInstallation';
-import { stageLinuxBuildInfo } from '../../../forge-linux';
+import {
+  linuxDesktopMimeTypes,
+  stageLinuxBuildInfo,
+  stageSharedMimeInfoXml,
+} from '../../../forge-linux';
 import { buildLinuxUpdateScript } from '../updateScriptLinux';
+import { resolveDesktopLaunchAction } from '../desktopLaunchArgv';
 import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from '../../shared/fileTypes';
 
 describe('Linux install routing', () => {
   it('requires exact Debian package ownership, not the existence of dpkg', () => {
@@ -89,6 +95,81 @@ describe('Linux install routing', () => {
     expect(isLinuxPkexecPreauthorized(42, (file, args) => { calls.push([file, ...args]); })).toBe(true);
     expect(calls).toEqual([['/usr/bin/pkcheck', '--action-id', 'org.freedesktop.policykit.exec', '--process', '42']]);
     expect(isLinuxPkexecPreauthorized(42, () => { throw Object.assign(new Error('challenge'), { status: 2 }); })).toBe(false);
+  });
+
+  // Production entry: forge-linux (linuxDesktopMimeTypes + stageSharedMimeInfoXml) and desktopLaunchArgv.
+  // Basis: Linux .deb and user-directory installs must declare .cindy / .cshare MIME types alongside deep links,
+  // ship shared-mime-info XML, and route double-clicked files/URIs cleanly through second-instance handoff.
+  // Gap: MakerDeb previously registered only URI schemes with no shared-mime-info XML, and second-instance
+  // did not decode Linux %U file:// URIs or positional .cshare arguments.
+  // Minimal failing input: linuxDesktopMimeTypes(['cindy']) missing application/x-xd-cindy or second-instance
+  // receiving file:///tmp/chat.cshare.
+  // Tier: unit.
+  it('declares Linux deep-link schemes alongside .cindy and .cshare MIME types and stages shared-mime-info XML', () => {
+    expect(linuxDesktopMimeTypes(allDeepLinkSchemes())).toEqual([
+      ...allDeepLinkSchemes().map((scheme) => `x-scheme-handler/${scheme}`),
+      CINDY_MIME_TYPE,
+      SHARE_MIME_TYPE,
+    ]);
+
+    const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mime-stage-'));
+    try {
+      const xmlSource = path.resolve(__dirname, '../../../resources/linux/cindy-mime.xml');
+      const staged = stageSharedMimeInfoXml(staging, 'cindy', xmlSource);
+      expect(staged).toBe(path.join(staging, 'usr', 'share', 'mime', 'packages', 'cindy.xml'));
+      const xml = fs.readFileSync(staged, 'utf8');
+      expect(xml).toContain(`type="${CINDY_MIME_TYPE}"`);
+      expect(xml).toContain('pattern="*.cindy"');
+      expect(xml).toContain(`type="${SHARE_MIME_TYPE}"`);
+      expect(xml).toContain('pattern="*.cshare"');
+      expect(xml).toContain('pattern="*.xdtshare"');
+      expect(() => stageSharedMimeInfoXml(staging, '../bad', xmlSource)).toThrow(/Invalid Debian package name/);
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  });
+
+  // POSIX file:// URIs and absolute paths only arrive from Linux .desktop launches;
+  // Windows argv routing deliberately accepts only drive/UNC paths, so these
+  // Linux-shaped fixtures are not valid inputs there.
+  it.skipIf(process.platform === 'win32').each([
+    {
+      label: 'second-instance double-click .cindy file:// URI',
+      argv: ['/usr/lib/cindy/Cindy', 'file:///home/user/my%20plugin.cindy'],
+      cwd: '/home/user',
+      expected: { type: 'cindy-file', filePath: '/home/user/my plugin.cindy' },
+    },
+    {
+      label: 'second-instance double-click .cshare file:// URI',
+      argv: ['/usr/lib/cindy/Cindy', 'file:///home/user/team%20chat.cshare'],
+      cwd: '/home/user',
+      expected: { type: 'share-file', filePath: '/home/user/team chat.cshare' },
+    },
+    {
+      label: 'second-instance double-click legacy .xdtshare path',
+      argv: ['/usr/lib/cindy/Cindy', '/home/user/old.xdtshare'],
+      cwd: '/home/user',
+      expected: { type: 'share-file', filePath: '/home/user/old.xdtshare' },
+    },
+  ])('routes Linux desktop launch argv cleanly: $label', ({ argv, cwd, expected }) => {
+    expect(resolveDesktopLaunchAction(argv, cwd)).toEqual(expected);
+  });
+
+  it.each([
+    {
+      label: 'second-instance relative .cindy path resolved against caller workingDirectory',
+      argv: ['/usr/lib/cindy/Cindy', './local.cindy'],
+      cwd: '/home/user/Downloads',
+      expected: { type: 'cindy-file', filePath: path.resolve('/home/user/Downloads', './local.cindy') },
+    },
+    {
+      label: 'deep-link takes precedence over file path in same argv',
+      argv: ['/usr/lib/cindy/Cindy', 'cindy://session/abc', '/home/user/plugin.cindy'],
+      cwd: '/home/user',
+      expected: { type: 'deep-link', url: 'cindy://session/abc' },
+    },
+  ])('routes desktop launch argv cleanly: $label', ({ argv, cwd, expected }) => {
+    expect(resolveDesktopLaunchAction(argv, cwd)).toEqual(expected);
   });
 });
 
@@ -264,33 +345,140 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.readlinkSync(dangling)).toBe('missing-release');
     expect(fs.existsSync(path.join(prefix, 'current', 'Cindy'))).toBe(true);
   });
-  it('registers a valid stable desktop entry with no real desktop changes', () => {
+  it('registers and cleanly unregisters desktop entry, shared-mime-info XML and user install', () => {
     const bin = path.join(root, 'fake-bin');
     fs.mkdirSync(bin);
     const mimeLog = path.join(root, 'mime-args');
+    const mimeDbLog = path.join(root, 'mime-db-args');
     fs.writeFileSync(path.join(bin, 'xdg-mime'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$CINDY_TEST_MIME_LOG"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'update-mime-database'), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$CINDY_TEST_MIME_DB_LOG"\n', { mode: 0o755 });
     const data = path.join(root, 'home', 'data');
-    const result = spawnSync('bash', [
-      path.resolve(__dirname, '../../../resources/linux/register-desktop.sh'), prefix,
-    ], {
-      env: { ...process.env, HOME: path.join(root, 'home'), XDG_DATA_HOME: data,
-        XDG_CONFIG_HOME: path.join(root, 'home', 'config'), PATH: bin + path.delimiter + process.env.PATH,
-        CINDY_TEST_MIME_LOG: mimeLog },
-      encoding: 'utf8', timeout: 15_000,
-    });
+    const config = path.join(root, 'home', 'config');
+    const registerScript = path.resolve(__dirname, '../../../resources/linux/register-desktop.sh');
+    const env = {
+      ...process.env,
+      HOME: path.join(root, 'home'),
+      XDG_DATA_HOME: data,
+      XDG_CONFIG_HOME: config,
+      PATH: bin + path.delimiter + process.env.PATH,
+      CINDY_TEST_MIME_LOG: mimeLog,
+      CINDY_TEST_MIME_DB_LOG: mimeDbLog,
+    };
+    const result = spawnSync('bash', [registerScript, prefix], { env, encoding: 'utf8', timeout: 15_000 });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     const entries = fs.readdirSync(path.join(data, 'applications')).filter((name) => name.endsWith('.desktop'));
     expect(entries).toHaveLength(1);
     expect(entries[0]).toBe(linuxUserDesktopName(prefix));
+    const appId = entries[0].replace(/\.desktop$/, '');
     const desktop = fs.readFileSync(path.join(data, 'applications', entries[0]), 'utf8');
     expect(desktop).toContain('/launch" %U');
     expect(desktop).not.toContain('/releases/');
-    expect(desktop).toContain('StartupWMClass=' + entries[0].replace(/\.desktop$/, ''));
+    expect(desktop).toContain('StartupWMClass=' + appId);
     expect(desktop).toContain('space \\\\$literal');
+    expect(desktop).toContain(`MimeType=x-scheme-handler/cindy;x-scheme-handler/xdt-maker;${CINDY_MIME_TYPE};${SHARE_MIME_TYPE};`);
+    const mimeXmlPath = path.join(data, 'mime', 'packages', `${appId}.xml`);
+    expect(fs.existsSync(mimeXmlPath)).toBe(true);
+    const mimeXml = fs.readFileSync(mimeXmlPath, 'utf8');
+    expect(mimeXml).toContain(CINDY_MIME_TYPE);
+    expect(mimeXml).toContain(SHARE_MIME_TYPE);
+    expect(fs.readFileSync(mimeDbLog, 'utf8').trim()).toBe(path.join(data, 'mime'));
     expect(fs.readFileSync(mimeLog, 'utf8').trim().split('\n')).toEqual([
-      'default', entries[0], ...allDeepLinkSchemes().map((scheme) => 'x-scheme-handler/' + scheme),
+      'default', entries[0], ...linuxDesktopMimeTypes(allDeepLinkSchemes()),
     ]);
+
+    // Unregister removes Cindy's desktop/MIME/autostart entries and strips only Cindy from mimeapps.list.
+    fs.mkdirSync(path.join(config, 'autostart'), { recursive: true });
+    const autostartFile = path.join(config, 'autostart', entries[0]);
+    fs.writeFileSync(autostartFile, '[Desktop Entry]\nX-Cindy-Login-Item=true\n');
+    const mimeappsFile = path.join(config, 'mimeapps.list');
+    fs.writeFileSync(
+      mimeappsFile,
+      [
+        '[Default Applications]',
+        `${CINDY_MIME_TYPE}=${entries[0]};`,
+        `${SHARE_MIME_TYPE}=other.desktop;${entries[0]};`,
+        'text/plain=gedit.desktop;',
+        '',
+      ].join('\n'),
+    );
+    const unregister = spawnSync('bash', [registerScript, '--unregister', prefix], {
+      env,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(unregister.stderr).toBe('');
+    expect(unregister.status).toBe(0);
+    expect(fs.existsSync(path.join(data, 'applications', entries[0]))).toBe(false);
+    expect(fs.existsSync(mimeXmlPath)).toBe(false);
+    expect(fs.existsSync(autostartFile)).toBe(false);
+    const updatedMimeapps = fs.readFileSync(mimeappsFile, 'utf8');
+    expect(updatedMimeapps).not.toContain(entries[0]);
+    expect(updatedMimeapps).toContain(`${SHARE_MIME_TYPE}=other.desktop;`);
+    expect(updatedMimeapps).toContain('text/plain=gedit.desktop;');
+
+    // install-user.sh --uninstall refuses unmarked dirs, and cleanly removes a managed install + its registration.
+    const unmarked = path.join(root, 'home', 'unmarked-dir');
+    fs.mkdirSync(unmarked, { recursive: true });
+    expect(spawnSync('bash', [installer, '--uninstall', unmarked], { env, encoding: 'utf8', timeout: 15_000 }).status).not.toBe(0);
+    expect(fs.existsSync(unmarked)).toBe(true);
+
+    const disposable = path.join(root, 'home', 'disposable-cindy');
+    expect(run('1.0.0', false, { prefix: disposable }).status).toBe(0);
+    expect(spawnSync('bash', [registerScript, disposable], { env, encoding: 'utf8', timeout: 15_000 }).status).toBe(0);
+    const disposableDesktop = linuxUserDesktopName(disposable);
+    expect(fs.existsSync(path.join(data, 'applications', disposableDesktop))).toBe(true);
+    const uninstall = spawnSync('bash', [installer, '--uninstall', disposable], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(uninstall.stderr).toBe('');
+    expect(uninstall.status).toBe(0);
+    expect(fs.existsSync(disposable)).toBe(false);
+    expect(fs.existsSync(path.join(data, 'applications', disposableDesktop))).toBe(false);
+    expect(fs.existsSync(path.join(data, 'mime', 'packages', disposableDesktop.replace(/\.desktop$/, '.xml')))).toBe(false);
+
+    // A valid install whose PREFIX desktop registration would reject (% and =) still
+    // uninstalls, and an older installed helper without --unregister is not used.
+    const oddPrefix = path.join(root, 'home', 'cindy%test=old');
+    expect(run('1.0.0', false, { prefix: oddPrefix }).status).toBe(0);
+    const oldHelperDir = path.join(oddPrefix, 'current', 'resources', 'linux');
+    fs.mkdirSync(oldHelperDir, { recursive: true });
+    fs.writeFileSync(path.join(oldHelperDir, 'register-desktop.sh'), '#!/usr/bin/env bash\n[[ $# -eq 1 ]] || exit 1\n', { mode: 0o755 });
+    const oddUninstall = spawnSync('bash', [installer, '--uninstall', oddPrefix], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(oddUninstall.stderr).toBe('');
+    expect(oddUninstall.status).toBe(0);
+    expect(fs.existsSync(oddPrefix)).toBe(false);
+    expect(fs.readdirSync(path.join(root, 'home')).filter((name) => name.startsWith('.cindy-uninstall.'))).toEqual([]);
+
+    // Desktop cleanup is optional: XDG directories outside HOME make the helper refuse,
+    // yet the managed install is still removed, with a warning instead of an abort.
+    const outsideXdgPrefix = path.join(root, 'home', 'outside-xdg-cindy');
+    expect(run('1.0.0', false, { prefix: outsideXdgPrefix }).status).toBe(0);
+    const outsideXdg = spawnSync('bash', [installer, '--uninstall', outsideXdgPrefix], {
+      env: { ...env, XDG_CONFIG_HOME: path.join(root, 'outside-config') },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(outsideXdg.status).toBe(0);
+    expect(outsideXdg.stderr).toContain('desktop integration was not removed');
+    expect(fs.existsSync(outsideXdgPrefix)).toBe(false);
+
+    // Registration fails before writing anything when update-mime-database is missing.
+    const noMimeBin = path.join(root, 'no-mime-bin');
+    fs.mkdirSync(noMimeBin);
+    for (const tool of ['uname', 'realpath', 'sha256sum', 'desktop-file-validate', 'update-desktop-database', 'flock']) {
+      const found = execFileSync('bash', ['-c', 'command -v "$1"', 'bash', tool], { encoding: 'utf8' }).trim();
+      fs.symlinkSync(found, path.join(noMimeBin, tool));
+    }
+    fs.symlinkSync(path.join(bin, 'xdg-mime'), path.join(noMimeBin, 'xdg-mime'));
+    const bashPath = execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim();
+    const noMimeData = path.join(root, 'home', 'no-mime-data');
+    const noMime = spawnSync(bashPath, [registerScript, prefix], {
+      env: { ...env, PATH: noMimeBin, XDG_DATA_HOME: noMimeData },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(noMime.status).not.toBe(0);
+    expect(noMime.stderr).toContain('shared-mime-info');
+    expect(fs.existsSync(noMimeData)).toBe(false);
   });
   it('runs the detached updater and relaunches with the same backend on success and failure', () => {
     const launchLog = path.join(root, 'launch-args');
