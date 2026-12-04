@@ -2212,6 +2212,10 @@ const ipcRoute = createHostIpcRoute({
   bindings: createHostIpcBindings({ getLiveSession: id => agentGraph?.maker.getSession(id) }),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  assertWritable: () => {
+    const held = inputQueue.profileHoldReason();
+    if (held) throw holdError(held);
+  },
   // Every window call passes here: successes at debug, anything else stays visible.
   log: event => (event.outcome === 'ok' ? ipcLog.debug('ipc call', event) : ipcLog.warn('ipc call', event)),
 });

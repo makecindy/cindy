@@ -624,6 +624,12 @@ jobs:
       - name: Typecheck Host
         if: matrix.os == 'ubuntu-latest'
         run: pnpm --filter @cindy/host typecheck
+      # Static channel inventory invariants are platform independent: ensure no new
+      # IPC registration escapes static analysis and no window-class channel drops
+      # out of client mode.
+      - name: Check Host channel coverage invariants
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm check:host-channels
 
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。
   verify:
