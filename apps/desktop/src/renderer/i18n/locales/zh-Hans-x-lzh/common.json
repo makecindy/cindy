@@ -19539,7 +19539,8 @@
         "compactResumeFirst": "请先遣一讯以续此差事，再压缩上下文。",
         "compactNothing": "无可压缩者",
         "sessionBranches": "差事分支",
-        "copySessionLink": "录差事链接"
+        "copySessionLink": "录差事链接",
+        "mutedByProject": "随业"
       },
       "sessionBranches": {
         "title": "差事分支",
@@ -25921,7 +25922,13 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "讯免扰",
+    "muteNotificationsHint": "此业下诸差事悉默：常成不报、不点绿标、不入待理；遇错或待君裁夺则仍告之。",
+    "mutedToast": "已启此业讯免扰",
+    "unmutedToast": "已闭此业讯免扰",
+    "muteFailed": "改此业免扰未成，请重试。",
+    "alreadyMutedByProject": "所属之业已启免扰，请于业设中闭之。"
   },
   "taskManagement": {
     "scope": "仅用於本机当前名籍之差事。",

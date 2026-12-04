@@ -2309,6 +2309,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
       current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
     ),
+    releaseSilentTurnHold: (sessionId: string) => {
+      if (current()) activityTracker.releaseSilentTurnHold(sessionId);
+    },
     hasOrcaConfirmationChannel: (id: string) =>
       current() && getControllersForTopic(`session:${id}`).some(peer => {
         try { assertPeerAccess(peer); return !offlineControllers.has(peer); }
