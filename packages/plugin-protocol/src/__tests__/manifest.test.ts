@@ -277,6 +277,12 @@ describe('Ghost manifest contract', () => {
       expect(stored.ok).toBe(true);
       if (stored.ok) expect(stored.manifest.subscribe?.defaultOn).toBeUndefined();
     }
+    const legacy = { ...base, subscribe: { defaultOn: false } };
+    const stored = validateStoredGhostManifest(legacy);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.manifest.subscribe).toBeUndefined();
+    expect(validateStoredGhostManifest({ ...base, subscribe: {} }).ok).toBe(false);
+    expect(validateGhostManifest(legacy).ok).toBe(false);
   });
 
   it.each([2, 3])('preserves the optional Host task card visibility flag in schema v%s', (schemaVersion) => {

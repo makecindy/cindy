@@ -857,7 +857,8 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
   /** 带 skill 槽的旧布局清单 + 配套 SKILL.md(frontmatter 与声明逐字一致)。 */
   const legacySkillManifest = (id = 'skilled'): Record<string, unknown> => ({
     ...goodManifest(id),
-    slots: ['tool', 'skill'],
+    slots: ['tool', 'skill', 'subscribe'],
+    subscribe: { defaultOn: false }, // Old Hosts accepted this without granting any subscription.
     skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo skill' }] },
   });
   const legacySkillFiles = (): Record<string, string> => ({
