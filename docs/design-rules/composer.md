@@ -26,22 +26,29 @@ Respect reduced motion, retain keyboard focus, and reject a press whose action c
 before activation. Recording/refinement, Stop, Queue and queue editing retain their
 existing actions. Other composers keep their existing behavior.
 
-**Desktop composer send / stop (owner-approved 2026-11-18, Design Lab send-button v2–v5).**
+**Desktop composer send / stop (updated 2026-12-04; supersedes 2026-11-18 send-button v2–v5).**
 `SendButton` (every composer, plan feedback and group chat) is a 30px circle like the dictation
 button beside it; with nothing to send it keeps the neutral-inverse fill at 40% opacity and fades
-to full over `--motion-fast` when the draft becomes sendable. Press retracts only the fill by 1px
-(§4 Button feedback). Send → Stop: the paper plane flies out up-right (`--motion-fast`,
-ease-in) and the 10px square lands from 55% after `--motion-instant` (`--motion-enter`,
-ease-move); the working glow then fades in. When the turn ends or Stop is pressed, the square
-leaves first, the plane glides back from the lower left after `--motion-instant`
-(`--motion-enter`, ease-out), the glow keeps turning while it fades out, and only then does an
-empty composer dim back to 40% (delayed by `--motion-enter`). The main slot keeps one mounted
-button for send, stop and call so these transitions can play and focus survives. A secondary
-Stop opens from zero width (`--motion-base`) without moving dictation or Send. While a
-dictation long-press hovers Send as its release target, Send scales to 106% with a 1.5px
-`--text-secondary` ring. The dictation button records with three `--settings-badge-error` level
-bars and a timer. On recording start the bars ripple once (except in reduced motion), then settle
-at the quiet baseline. Live microphone levels (40 ms windows) take over as soon as sound arrives; its width uses `--motion-base` / ease-move and the
-mic, bars and refining spinner cross-fade (`--motion-fast`); busy states are not dimmed.
-All motion lives in `globals.css` (`.composer-send*`) on motion tokens; reduced motion switches
-instantly and keeps the glow still.
+to full over `--motion-fast` when the draft becomes sendable. The circular fill stays at a
+constant diameter on press (no 1px inset retraction): hover draws the paper plane back 1px along
+its horizontal tail axis (`--motion-enter`), and press coils it deeper (`-1.8px`,
+`scale(0.95, 1.02)`, `--motion-instant`). Send → Stop (click or Enter-to-send): a single
+left→right conveyor relay (`1.9 × --motion-base`, 380ms; Enter-to-send adds a brief 12% recoil
+before launch) slingshots the plane out the right rim with two faint horizontal slipstream wakes
+(`.composer-send-wake`), followed after a ~55ms breath (50%) by the 10px square gliding in from
+the left rim with a light braking settle (`1.5px` micro-overshoot registered here for this relay),
+while the working glow blooms in; if a send stays non-streaming past the 650ms IPC wait, the plane
+glides back in from the left (`1.25 × --motion-base`). When the turn ends or Stop is pressed, the
+square exits right (`--motion-fast`), the plane glides back from the left rim (`1.35 × --motion-base`
+after `0.5 × --motion-instant`, matching braking settle), the glow keeps turning while it fades
+out, and only then does an empty composer dim back to 40% (delayed by `--motion-enter`). The main
+slot keeps one mounted button for send, stop and call so these transitions can play and focus
+survives. A secondary Stop opens from zero width (`--motion-base`) without moving dictation or
+Send. While a dictation long-press hovers Send as its release target, Send scales to 106% with a
+1.5px `--text-secondary` ring. The dictation button records with three `--settings-badge-error`
+level bars and a timer. On recording start the bars ripple once (except in reduced motion), then
+settle at the quiet baseline. Live microphone levels (40 ms windows) take over as soon as sound
+arrives; its width uses `--motion-base` / ease-move and the mic, bars and refining spinner
+cross-fade (`--motion-fast`); busy states are not dimmed. All motion lives in `globals.css`
+(`.composer-send*`) using compositor-only `transform` + `opacity` scaled from motion tokens;
+reduced motion skips the launch choreography, switches instantly and keeps the glow still.

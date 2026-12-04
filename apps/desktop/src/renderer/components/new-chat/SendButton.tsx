@@ -41,14 +41,27 @@ export function CreateAgentSendIcon() {
  * --motion-enter, and the working glow keeps turning while it fades out.
  */
 const SETTLE_MS = 700;
+/** Full 380ms plane-exit + brief ~55ms breath + Stop-square reel-in choreography in globals.css. */
+const LAUNCH_REEL_MS = 400;
+/** Max extra wait for slow send IPC before falling back to a plane return. */
+const LAUNCH_STREAM_WAIT_MS = 650;
+/** Kinetic plane reel-in from the left rim only when a send genuinely stays non-streaming. */
+const LAUNCH_RETURN_MS = 260;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
 
 /**
  * Send / Stop button — 30×30 circle (DESIGN.md §14.4「Desktop composer send / stop」).
  *
- * Send: filled paper plane on the neutral-inverse fill; nothing to send keeps 40% opacity.
- * Stop (streaming): the plane flies out, a 10×10 square lands, and the registered working
- * glow (`.composer-send-beam`) turns around the edge. When work ends the button settles back.
- * Motion lives in globals.css so durations stay on the motion tokens.
+ * Hover draws the plane slightly back along its tail axis to telegraph spring-loaded readiness;
+ * pressing draws it deeper; releasing launches it cleanly out the right rim with a faint
+ * horizontal slipstream while the Stop square glides seamlessly into center from the left.
  */
 export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(function SendButton(
   {
@@ -71,14 +84,54 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   // Keep the last glyph while its layer fades out, so it does not flip mid-transition.
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
-  // Derived during render so data-settling lands in the same commit that clears
-  // streaming: the glow's animation must not detach for a frame and jump.
+  const canLaunch = currentAction === 'send' && !showAlternate;
+  // Derived during render so data-settling / data-launch-phase land in the same commit
+  // as isStreaming transitions (no 1-frame glow jump or stale launch after fast turns).
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
+  const [prevCanLaunch, setPrevCanLaunch] = useState(canLaunch);
   const [settling, setSettling] = useState(false);
+  const [launch, setLaunch] = useState<{
+    phase: 'depart' | 'return';
+    source: 'click' | 'stream';
+    startedAt: number;
+  } | null>(null);
   if (prevStreaming !== isStreaming) {
     setPrevStreaming(isStreaming);
-    setSettling(prevStreaming && !isStreaming);
+    if (prevStreaming && !isStreaming) {
+      setSettling(true);
+      if (launch !== null) setLaunch(null);
+    } else {
+      setSettling(false);
+      if (launch?.phase === 'return') {
+        setLaunch(null);
+      } else if (launch === null && prevCanLaunch && !prefersReducedMotion()) {
+        setLaunch({ phase: 'depart', source: 'stream', startedAt: performance.now() });
+      }
+    }
   }
+  if (prevCanLaunch !== canLaunch) {
+    setPrevCanLaunch(canLaunch);
+  }
+  useEffect(() => {
+    if (!launch) return undefined;
+    if (launch.phase === 'depart') {
+      const elapsed = performance.now() - launch.startedAt;
+      if (isStreaming) {
+        const timer = window.setTimeout(
+          () => setLaunch(null),
+          Math.max(0, LAUNCH_REEL_MS - elapsed),
+        );
+        return () => window.clearTimeout(timer);
+      }
+      const timer = window.setTimeout(
+        () => setLaunch({ phase: 'return', source: launch.source, startedAt: performance.now() }),
+        Math.max(0, LAUNCH_STREAM_WAIT_MS - elapsed),
+      );
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(() => setLaunch(null), LAUNCH_RETURN_MS);
+    return () => window.clearTimeout(timer);
+  }, [launch, isStreaming]);
   useEffect(() => {
     if (!settling) return undefined;
     const timer = window.setTimeout(() => setSettling(false), SETTLE_MS);
@@ -94,6 +147,8 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       disabled={disabled}
       data-send-action={currentAction}
       data-companion={companionVoice ? 'true' : undefined}
+      data-launch-phase={launch?.phase}
+      data-launch-source={launch?.source}
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
@@ -125,6 +180,12 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         const initialAction = pressedAction.current;
         pressedAction.current = null;
         if (initialAction !== null && initialAction !== currentAction) return;
+        if (canLaunch && !prefersReducedMotion()) {
+          setSettling(false);
+          setLaunch(
+            (prev) => prev ?? { phase: 'depart', source: 'click', startedAt: performance.now() },
+          );
+        }
         onClick(event);
       }}
       className={cn(
@@ -132,7 +193,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--chat-input-bg)]',
         companionVoice && 'group/composer-action',
         disabled && 'cursor-not-allowed',
-        disabled && !isStreaming && 'opacity-40',
+        disabled && !isStreaming && !launch && 'opacity-40',
       )}
       aria-label={
         ariaLabel ??
@@ -166,50 +227,57 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           />
         </>
       ) : (
-        // Press retracts only this fill by 1px; icon and hit region stay (§4 Button feedback).
+        // Constant-diameter circular fill; press deforms only the plane glyph.
         <span aria-hidden className="composer-send-face" />
       )}
       <span aria-hidden className="composer-send-beam" data-active={isStreaming ? 'true' : undefined}>
         <span className="composer-send-beam-rotor" />
       </span>
       <span aria-hidden className="composer-send-ring" />
-      <span className="relative grid h-4 w-4 place-items-center" aria-hidden>
-        {companionVoice && (
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden rounded-full text-[var(--send-btn-icon)]"
+      >
+        <span className="composer-send-wake composer-send-wake--a" />
+        <span className="composer-send-wake composer-send-wake--b" />
+        <span className="relative grid h-4 w-4 place-items-center">
+          {companionVoice && (
+            <span
+              className={cn(
+                'col-start-1 row-start-1 flex items-center justify-center text-[var(--composer-pill-icon)]',
+                iconTransition,
+                isVoice ? 'scale-100 opacity-100' : hiddenIcon,
+              )}
+            >
+              <AudioLines size={15} />
+            </span>
+          )}
           <span
-            className={cn(
-              'col-start-1 row-start-1 flex items-center justify-center text-[var(--composer-pill-icon)]',
-              iconTransition,
-              isVoice ? 'scale-100 opacity-100' : hiddenIcon,
-            )}
+            data-send-icon="plane"
+            className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
           >
-            <AudioLines size={15} />
+            {action === 'save' ? (
+              <Check className="h-4 w-4" strokeWidth={2.4} />
+            ) : (
+              <CreateAgentSendIcon />
+            )}
           </span>
-        )}
-        <span
-          data-send-icon="plane"
-          className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
-        >
-          {action === 'save' ? (
-            <Check className="h-4 w-4" strokeWidth={2.4} />
-          ) : (
-            <CreateAgentSendIcon />
-          )}
+          <span
+            data-send-icon="alternate"
+            className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
+          >
+            {lastAlternateGlyph.current === 'queue' ? (
+              <Clock className="h-4 w-4" strokeWidth={2.4} />
+            ) : (
+              <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
+            )}
+          </span>
+          <span
+            // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
+            data-send-icon="stop"
+            className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
+          />
         </span>
-        <span
-          data-send-icon="alternate"
-          className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
-        >
-          {lastAlternateGlyph.current === 'queue' ? (
-            <Clock className="h-4 w-4" strokeWidth={2.4} />
-          ) : (
-            <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
-          )}
-        </span>
-        <span
-          // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
-          data-send-icon="stop"
-          className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
-        />
       </span>
     </button>
   );
