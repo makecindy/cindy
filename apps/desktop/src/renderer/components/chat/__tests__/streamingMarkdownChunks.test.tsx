@@ -71,6 +71,33 @@ it('does not split a loose pasted list while streaming or change literal bullets
   expect(container.querySelectorAll('pre')[1]?.textContent).toContain('• 缩进代码');
 });
 
+// PR #15508: the first parse cannot see a Unicode parent nor Mobile's em-space indentation.
+// Exercise the renderer, not the normalizer, so the result must be a real nested list.
+it.each([
+  { content: '• 父项\n\n    ◦ 子项', selector: '.msg-markdown > ul', line: 3 },
+  { content: '• 父项\n\n\u2003◦ 子项', selector: '.msg-markdown > ul', line: 3 },
+  { content: '> 1. 父项\n>\n> \u2003◦ 子项\n> \u2003\u2003▪ 孙项', selector: 'blockquote > ol', line: 3, grandchild: true },
+])('renders a loose child from pasted indentation: $content', ({ content, selector, line, grandchild }) => {
+  const { container } = render(<MarkdownRenderer content={content} emitSourceLines workingDir="" />);
+  const child = container.querySelector(`${selector} > li > ul > li`);
+  expect(child?.textContent?.trim().split('\n')[0]).toBe('子项');
+  expect(child?.getAttribute('data-source-line')).toBe(String(line));
+  if (grandchild) expect(child?.querySelector('ul > li')?.textContent?.trim()).toBe('孙项');
+});
+
+it('keeps a pasted em-space child with its parent during streaming', () => {
+  const { container } = render(<MarkdownRenderer isStreaming
+    content={'• 父项\n\n\u2003◦ 子项'} workingDir="" />);
+  expect(container.querySelector('.msg-markdown > ul > li > ul > li')?.textContent?.trim()).toBe('子项');
+});
+
+it('does not invent a parent for a partial Mobile selection', () => {
+  const { container } = render(<MarkdownRenderer
+    content={'父项\n\n\u2003◦ 只选了子项文本'} workingDir="" />);
+  expect(container.querySelector('ul, pre')).toBeNull();
+  expect(container.textContent).toContain('\u2003◦ 只选了子项文本');
+});
+
 describe('splitStreamingMarkdownChunks', () => {
   it('自适应节流只提高复杂长文的间隔并保持有界', () => {
     const short = getStreamingMarkdownThrottleInterval('short prose');
