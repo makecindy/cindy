@@ -5875,4 +5875,27 @@ it('lists fileOpener as its own permission, caps it to reviewed extensions and k
   const installed = validateInstalledGhostManifest({ ...base, node: undefined, fileOpener: { extensions: ['.docx'] } });
   expect(installed.ok).toBe(true);
   if (installed.ok) expect(installed.manifest.fileOpener).toBeUndefined();
+
+  // Desktop 镜像校验器与 plugin-protocol 对 fileOpener.view 保持一致：
+  // 新包必须引用已声明的 mcpApps.host.views[].id；存量快照里无效或悬空的 view 只剥离，保留已批准的扩展名。
+  const mcpApps = {
+    ui: { resources: [{ uri: 'ui://office/v1', file: 'ui/office.html' }], tools: {} },
+    host: { views: [{ id: 'editor', title: 'Editor', resourceUri: 'ui://office/v1', scope: 'task' }] },
+  };
+  expect(
+    validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: 'editor' } }),
+  ).toMatchObject({ ok: true, manifest: { fileOpener: { extensions: ['.docx'], view: 'editor' } } });
+  expect(validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: 'missing' } }).ok).toBe(false);
+  expect(validateGhostManifest({ ...base, fileOpener: { extensions: ['.docx'], view: 'editor' } }).ok).toBe(false);
+  expect(validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: '' } }).ok).toBe(false);
+
+  for (const invalidView of ['missing', null, '', 123, 'v'.repeat(65)]) {
+    const stored = validateInstalledGhostManifest({
+      ...base,
+      mcpApps,
+      fileOpener: { extensions: ['.docx'], view: invalidView },
+    });
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.manifest.fileOpener).toEqual({ extensions: ['.docx'] });
+  }
 });

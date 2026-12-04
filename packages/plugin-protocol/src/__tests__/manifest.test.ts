@@ -161,6 +161,38 @@ describe('Ghost manifest contract', () => {
       expect(ghostFileOpenerWithinCap(decl, undefined)).toBe(false);
       expect(ghostFileOpenerWithinCap(undefined, undefined)).toBe(true);
     });
+
+    it('accepts fileOpener.view matching a declared mcpApps.host.views id and rejects dangling views', () => {
+      const mcpApps = {
+        ui: { resources: [{ uri: 'ui://editor/v1', file: 'ui/editor.html' }], tools: {} },
+        host: { views: [{ id: 'editor', title: 'Editor', resourceUri: 'ui://editor/v1', scope: 'task' }] },
+      };
+      expect(
+        validateGhostManifest(v3({ mcpApps, fileOpener: { extensions: ['.docx'], view: 'editor' } })),
+      ).toMatchObject({ ok: true, manifest: { fileOpener: { extensions: ['.docx'], view: 'editor' } } });
+
+      expect(
+        validateGhostManifest(v3({ mcpApps, fileOpener: { extensions: ['.docx'], view: 'missing' } })).ok,
+      ).toBe(false);
+      expect(
+        validateGhostManifest(v3({ fileOpener: { extensions: ['.docx'], view: 'editor' } })).ok,
+      ).toBe(false);
+      expect(
+        validateGhostManifest(v3({ mcpApps, fileOpener: { extensions: ['.docx'], view: '' } })).ok,
+      ).toBe(false);
+
+      const stored = validateStoredGhostManifest(v3({ mcpApps, fileOpener: { extensions: ['.docx'], view: 'missing' } }));
+      expect(stored.ok).toBe(true);
+      if (stored.ok) expect(stored.manifest.fileOpener).toEqual({ extensions: ['.docx'] });
+
+      for (const invalidView of [null, '', '   ', 123, 'v'.repeat(65)]) {
+        const historical = validateStoredGhostManifest(
+          v3({ mcpApps, fileOpener: { extensions: ['.docx'], view: invalidView } }),
+        );
+        expect(historical.ok).toBe(true);
+        if (historical.ok) expect(historical.manifest.fileOpener).toEqual({ extensions: ['.docx'] });
+      }
+    });
   });
 
   /*

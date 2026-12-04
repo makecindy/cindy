@@ -1766,6 +1766,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:file-opener:get', id),
     setFileOpener: (id: string, enabled: boolean): Promise<{ declared: boolean; enabled: boolean }> =>
       ipcRenderer.invoke('ghosts:file-opener:set', id, enabled),
+    resolveFileOpenerPreview: (
+      filePath: string,
+      opts?: { hasSessionId?: boolean },
+    ): Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null> =>
+      ipcRenderer.invoke('ghosts:file-opener:resolve-preview', filePath, opts),
     githubRelease: (action: 'check' | 'update' | 'sign-in', instanceId: string, assetId?: number):
       Promise<import('../shared/githubPluginRelease').GithubPluginReleaseResult | boolean> =>
       ipcRenderer.invoke('ghosts:github-release', action, instanceId, assetId),

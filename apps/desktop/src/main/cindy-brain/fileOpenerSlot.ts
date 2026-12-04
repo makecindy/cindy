@@ -11,7 +11,14 @@ import { randomUUID } from 'node:crypto';
 
 import { ghostFileOpenerMatches } from '@cindy/plugin-protocol';
 
-import type { InstalledGhost } from '../../shared/ghost.js';
+import {
+  getApprovedGhostHostUi,
+  ghostInstallApprovalToken,
+  type InstalledGhost,
+  type PluginFileOpenerPreviewCandidate,
+  type PluginFileOpenerPreviewResolution,
+} from '../../shared/ghost.js';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
 /** 含唤醒插件逻辑页的时间;插件只需在交给本机应用后回执,不必等窗口画出。 */
 export const GHOST_FILE_OPEN_TIMEOUT_MS = 15_000;
@@ -131,4 +138,62 @@ export class GhostFileOpenerSlot {
     if (!entry || entry.instanceId !== senderInstanceId) return;
     entry.resolve(ok === true);
   }
+}
+
+export interface PluginSidebarFilePreviewDeps {
+  listGhosts(): InstalledGhost[];
+  instanceId(ghost: InstalledGhost): string;
+  isEnabledByUser(instanceId: string): boolean;
+  ownerStamp(): DataOwnerPushStamp;
+  isRequestCurrent(): boolean;
+  resolveTarget(filePathOrUrl: string): string | null;
+  isPathAllowed(filePath: string): boolean;
+  resolveLocalOriginal(input: string, targetPath: string): Promise<string | null>;
+}
+
+/**
+ * Main-side guard for opening a clicked local chat file in a plugin's right-sidebar view.
+ * Runs the same path canonicalization, allowlist, and cache-root exclusion as `shell:open-path`,
+ * then matches live approved `fileOpener.view` candidates against the resolved realpath and
+ * stamps the result with the active owner + each candidate's approval token.
+ */
+export async function resolvePluginSidebarFilePreview(
+  filePathOrUrl: string,
+  hasSessionId: boolean,
+  deps: PluginSidebarFilePreviewDeps,
+): Promise<PluginFileOpenerPreviewResolution | null> {
+  if (typeof filePathOrUrl !== 'string' || filePathOrUrl.length === 0) return null;
+  if (!deps.isRequestCurrent()) return null;
+  const target = deps.resolveTarget(filePathOrUrl);
+  if (target === null || !deps.isPathAllowed(target)) return null;
+  const resolvedPath = await deps.resolveLocalOriginal(filePathOrUrl, target);
+  if (!resolvedPath || !deps.isRequestCurrent()) return null;
+
+  const candidates: PluginFileOpenerPreviewCandidate[] = [];
+  for (const ghost of deps.listGhosts()) {
+    if (!ghost.enabled || ghost.approval.state !== 'approved') continue;
+    if (ghost.manifest.node === undefined) continue;
+    const viewId = ghost.manifest.fileOpener?.view;
+    if (typeof viewId !== 'string' || viewId.length === 0) continue;
+    const approvedExts = ghost.approvedFileOpenerExtensions ?? [];
+    if (!ghostFileOpenerMatches({ extensions: approvedExts }, resolvedPath)) continue;
+    const view = getApprovedGhostHostUi(ghost)?.views?.find((v) => v.id === viewId);
+    if (!view) continue;
+    const scope = view.scope === 'task' ? 'task' : 'global';
+    if (scope === 'task' && !hasSessionId) continue;
+    const instanceId = deps.instanceId(ghost);
+    if (!deps.isEnabledByUser(instanceId)) continue;
+    candidates.push({
+      instanceId,
+      viewId,
+      scope,
+      approvalToken: ghostInstallApprovalToken(ghost.approval),
+    });
+  }
+  if (candidates.length === 0 || !deps.isRequestCurrent()) return null;
+  return {
+    filePath: resolvedPath,
+    ownerStamp: deps.ownerStamp(),
+    candidates,
+  };
 }

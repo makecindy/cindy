@@ -3738,7 +3738,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
   // 不合规的值只丢弃,不让已装插件失效。
   let fileOpener: GhostFileOpenerDecl | undefined;
   if (prepared.schemaVersion === 3 && raw.fileOpener !== undefined) {
-    const parsed = parseGhostFileOpener(raw.fileOpener, node);
+    const parsed = parseGhostFileOpener(raw.fileOpener, node, {
+      preserveHistorical: preserveHistoricalParameterSize,
+    });
     if (parsed.ok) fileOpener = parsed.fileOpener;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }
@@ -4218,6 +4220,19 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
   const parsedMcpApps = raw.mcpApps === undefined ? undefined : parseGhostMcpApps(raw.mcpApps, tools ?? [], network?.hosts ?? [], isSafeGhostRelativePath);
   if (parsedMcpApps === null) return { ok: false, reason: ghostMcpAppsValidationError(raw.mcpApps) };
   const mcpApps = parsedMcpApps;
+  if (fileOpener?.view !== undefined) {
+    const hasView = mcpApps?.host?.views?.some((v) => v.id === fileOpener?.view) === true;
+    if (!hasView) {
+      if (!preserveHistoricalParameterSize) {
+        return {
+          ok: false,
+          reason: `fileOpener.view ${JSON.stringify(fileOpener.view)} must match a view id declared in mcpApps.host.views`,
+        };
+      }
+      const { view: _dropped, ...rest } = fileOpener;
+      fileOpener = rest;
+    }
+  }
   return {
     ok: true,
     manifest: {

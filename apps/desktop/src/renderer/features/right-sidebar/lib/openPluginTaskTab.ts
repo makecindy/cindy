@@ -23,7 +23,7 @@ export async function openPluginTaskTab(
     resourceWorkingDir?: string;
     usageActivation?: PluginViewUsageActivation;
   } = {},
-): Promise<void> {
+): Promise<boolean> {
   const userInitiated = options.userInitiated !== false;
   const { usageActivation } = options;
   const resource = {
@@ -74,5 +74,9 @@ export async function openPluginTaskTab(
   }
   if (route === 'attached' || route === 'routed') {
     requestRightSidebarVisibility('open', { sessionId, userInitiated });
+    return true;
   }
+  // Detached sidebar queued the command for replay once ready; do not treat it as
+  // declined or callers would fall back to native preview and later duplicate-open.
+  return route === 'queued';
 }

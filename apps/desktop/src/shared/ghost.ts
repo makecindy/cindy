@@ -5872,7 +5872,9 @@ function validateGhostManifestInput(
   // 与已装快照里在本 Host 认识该字段之前写下、但不合规的值只丢弃。
   let fileOpener: GhostFileOpenerDecl | undefined;
   if (prepared.schemaVersion === 3 && raw.fileOpener !== undefined) {
-    const parsed = parseGhostFileOpener(raw.fileOpener, node);
+    const parsed = parseGhostFileOpener(raw.fileOpener, node, {
+      preserveHistorical: preserveHistoricalParameterSize,
+    });
     if (parsed.ok) fileOpener = parsed.fileOpener;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }
@@ -7389,6 +7391,19 @@ function validateGhostManifestInput(
   const parsedMcpApps = raw.mcpApps === undefined ? undefined : parseGhostMcpApps(raw.mcpApps, tools ?? [], network?.hosts ?? [], isSafePluginUiPath);
   if (parsedMcpApps === null) return { ok: false, reason: ghostMcpAppsValidationError(raw.mcpApps) };
   const mcpApps = parsedMcpApps;
+  if (fileOpener?.view !== undefined) {
+    const hasView = mcpApps?.host?.views?.some((v) => v.id === fileOpener?.view) === true;
+    if (!hasView) {
+      if (!preserveHistoricalParameterSize) {
+        return {
+          ok: false,
+          reason: `fileOpener.view ${JSON.stringify(fileOpener.view)} must match a view id declared in mcpApps.host.views`,
+        };
+      }
+      const { view: _dropped, ...rest } = fileOpener;
+      fileOpener = rest;
+    }
+  }
   return {
     ok: true,
     manifest: {
@@ -10828,4 +10843,19 @@ export type GhostPipeRoutineRequest =
 export function hasGhostUiPermission(ghost: InstalledGhost): boolean {
   return ghost.enabled && ghost.approval.state === 'approved' && ghost.uiCapabilityApproved === true
     && pluginHasToolUi(ghost.manifest);
+}
+
+/** Main-validated sidebar file-opener candidate bound to the approved install revision. */
+export interface PluginFileOpenerPreviewCandidate {
+  instanceId: string;
+  viewId: string;
+  scope: 'global' | 'task';
+  approvalToken: string;
+}
+
+/** Main-validated local original path + live approved candidates for right-sidebar file opening. */
+export interface PluginFileOpenerPreviewResolution {
+  filePath: string;
+  ownerStamp: import('./dataOwnerPush.js').DataOwnerPushStamp;
+  candidates: PluginFileOpenerPreviewCandidate[];
 }

@@ -1504,6 +1504,7 @@ import {
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
+  resolvePluginFileOpenerSidebarPreview,
 } from './cindy-brain/index.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
@@ -9889,6 +9890,44 @@ const registerIpcHandlers = () => {
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
       }
+    },
+  );
+
+  // 聊天内文件链接/卡片点击经插件侧边栏视图打开前的主进程守门:
+  // 与 `shell:open-path` 共用同一套 `resolveShellOpenPathTarget` + `isPathAllowed` +
+  // `resolveLocalOriginalForPluginOpen` 校验,并绑定当前 owner 与批准修订号。
+  ipcMain.handle(
+    'ghosts:file-opener:resolve-preview',
+    async (
+      event: Electron.IpcMainInvokeEvent,
+      filePathOrUrl: unknown,
+      opts?: unknown,
+    ) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof filePathOrUrl !== 'string' || filePathOrUrl.length === 0) return null;
+      const hasSessionId =
+        Boolean(opts && typeof opts === 'object' && (opts as { hasSessionId?: unknown }).hasSessionId === true);
+      const ownerAtStart = getActiveDataOwnerPushStamp();
+      const requestIsCurrent = () => {
+        if (isAppSessionBoundaryPending()) return false;
+        const current = getActiveDataOwnerPushStamp();
+        return (
+          current.dataOwnerId === ownerAtStart.dataOwnerId &&
+          current.ownerGeneration === ownerAtStart.ownerGeneration
+        );
+      };
+      return resolvePluginFileOpenerSidebarPreview(filePathOrUrl, hasSessionId, {
+        isRequestCurrent: requestIsCurrent,
+        resolveTarget: resolveShellOpenPathTarget,
+        isPathAllowed,
+        resolveLocalOriginal: (input, target) =>
+          resolveLocalOriginalForPluginOpen(
+            input,
+            target,
+            [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()],
+            isPathAllowed,
+          ),
+      });
     },
   );
 

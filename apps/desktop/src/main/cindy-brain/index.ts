@@ -481,7 +481,12 @@ import { readRefImagesWithinBudget } from './refImageBudget.js';
 import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from './repoRoot.js';
 import { takePendingCindyInstall } from './openFileInstall.js';
 import { GhostRuntime } from './runtime/GhostRuntime.js';
-import { GhostFileOpenerSlot, type GhostFileOpenOutcome } from './fileOpenerSlot.js';
+import {
+  GhostFileOpenerSlot,
+  resolvePluginSidebarFilePreview,
+  type GhostFileOpenOutcome,
+  type PluginSidebarFilePreviewDeps,
+} from './fileOpenerSlot.js';
 import { isPluginFileOpenerEnabled, setPluginFileOpenerEnabled } from './fileOpenerPrefs.js';
 import {
   electronSandboxAdapter,
@@ -1611,6 +1616,28 @@ export function openFileWithPluginFileOpener(
   requestIsCurrent: () => boolean,
 ): Promise<GhostFileOpenOutcome> {
   return getGhostFileOpenerSlot().open(filePath, requestIsCurrent);
+}
+
+/**
+ * 聊天文件链接/卡片点击前的主进程守门:复用与 `shell:open-path` 同一套路径规范化、白名单与
+ * 缓存目录排除逻辑,按实路径核验当前已批准且用户未关闭的 `fileOpener.view` 候选并附带
+ * owner/approval 令牌,避免将受阻路径、符号链接目标或远端缓存副本暴露给插件。
+ */
+export function resolvePluginFileOpenerSidebarPreview(
+  filePathOrUrl: string,
+  hasSessionId: boolean,
+  guards: Pick<
+    PluginSidebarFilePreviewDeps,
+    'isRequestCurrent' | 'resolveTarget' | 'isPathAllowed' | 'resolveLocalOriginal'
+  >,
+) {
+  return resolvePluginSidebarFilePreview(filePathOrUrl, hasSessionId, {
+    listGhosts: availableGhosts,
+    instanceId: installedGhostStoragePart,
+    isEnabledByUser: isPluginFileOpenerEnabled,
+    ownerStamp: getActiveDataOwnerPushStamp,
+    ...guards,
+  });
 }
 
 /** Discovery may yield, but never carries an old owner's results into a new account. */
