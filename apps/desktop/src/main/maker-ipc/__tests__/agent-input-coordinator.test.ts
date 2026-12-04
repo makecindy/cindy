@@ -9067,11 +9067,12 @@ describe('AgentInputCoordinator send transaction', () => {
   });
 
   // 测试价值：经真实 drain / onTurnEvent / runSessionExecutionAction(retry) 与远端启动恢复入口。整批重试
-  // （#15296）时，控制重试把授权绑在重放队首上，它可能持有远端启动占位，到期重试时与后续副本同批；
-  // 逐条授权撤下它时须像筛查拦截一样当场释放占位，否则其余行被拦下、队列已空后占位与重试令牌一直残留。
-  // 最小输入：两行任务来源批次零产出失败，控制重试的重放在远端启动失败；占位到期后在 pre-check 或落库前复查
-  // （发送返回未派发）撤销授权、跟随行被筛查拦下。tier: unit。
-  it.each(['pre-check', 'before-persistence'] as const)('releases the startup lease when a revoked control-retry head leaves its replay batch (%s)', async stage => {
+  // （#15296）时，控制重试的重放队首可能持有远端启动占位，到期重试时与后续副本同批。授权撤销后
+  // 每个副本都是同一次控制重试的投递，整批都不能再发；撤下队首时须像筛查拦截一样当场释放占位，
+  // 否则队列清空后占位与重试令牌一直残留。修复前：副本照发，且令牌残留。
+  // 最小输入：两行任务来源批次零产出失败，控制重试的重放在远端启动失败；占位到期后在 pre-check 或
+  // 落库前复查（发送返回未派发）撤销授权。tier: unit。
+  it.each(['pre-check', 'before-persistence'] as const)('sends no replay copy and releases the startup lease after a control retry is revoked (%s)', async stage => {
     let fireLease: (() => void) | undefined;
     const h = createHarness({ remoteStartupRecovery: {
       isEligible: async () => true,
@@ -9097,8 +9098,6 @@ describe('AgentInputCoordinator send transaction', () => {
     });
     await vi.waitFor(() => expect(h.coordinator.getAutoResumeAttemptToken(sid)).not.toBeNull());
     expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toHaveLength(2);
-    h.setScreenUserMessage(async () => current ? { action: 'allow' }
-      : { action: 'block', ghostId: 'g', ghostName: 'guard', reason: 'blocked' });
     if (stage === 'pre-check') current = false;
     else h.sendToAgent.mockImplementationOnce(async (_session, _message, _create, sendOpts) => {
       current = false;
