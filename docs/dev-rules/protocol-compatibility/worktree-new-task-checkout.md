@@ -26,3 +26,12 @@
 porcelain 文件列表。旧执行端可能返回更多详情，新控制端仍只展示前 3 个；旧控制端对未提供
 详情的文件只显示路径。二进制或读取失败不提供行数，不影响切换决策。旧执行端缺失
 字段时控制端只显示文件路径；不识别此字段的旧控制端会忽略它。无新请求、能力位或中转帧。
+
+`CheckoutStatus.linkedWorktrees` 为可选的已有 linked worktree 列表，每项包含物理路径
+`path`、分支短名 `branch`、是否位于 Cindy 托管目录 `managed`、运行/空闲任务列表 `sessions`
+及尽力读取的未提交文件数 `dirtyFiles`（仅无目标分支的常规 `status` 刷新时有界探测，超时或
+失败省略，不影响切换预检）。新控制端据此直接支持「进入已有 worktree 工作」与新建副本时的
+未提交文件提醒；旧执行端省略此字段时控制端按既有 `occupied` 列表降级，旧控制端忽略该字段。
+新增的本机空间清理与自动清理通道（`worktree:cleanup-candidates`、`worktree:cleanup-idle`、
+`worktree:get-auto-cleanup-policy`、`worktree:set-auto-cleanup-policy`、`worktree:storage-overview`）
+严格限定本机可信 Renderer，不进入 `device-link` allowlist。

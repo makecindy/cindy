@@ -337,10 +337,11 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
-  // #12920, unit: the existing switch tests only cover a running task. At
-  // startup an inherited Codex model missing from both Pi catalogs must fail
-  // before spawning Pi, while the same saved route may still open.
-  it('rejects an unsupported inherited model only for a new Maker task', async () => {
+  // #15029 / #12920, unit: exercise PiAgent startup with an explicit native
+  // source whose catalog lacks the saved model. Existing switch coverage did
+  // not protect old-task startup: it silently launched the cindy provider.
+  it('rejects a missing model on the selected native source for new and existing tasks', async () => {
+    const models = [{ id: 'gpt-6-sol', wireId: 'gpt-6-sol' }];
     const agent = new PiAgent({
       auth: {
         getState: async () => ({ authenticated: true }),
@@ -356,7 +357,7 @@ describe("Pi provider-aware model routing", () => {
         providers: [{
           id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
           baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
-          models: [{ id: 'gpt-6-sol' }],
+          models,
         }],
         env: {},
       }),
@@ -367,8 +368,17 @@ describe("Pi provider-aware model routing", () => {
       .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
     expect(captured.spawnBinaryPath).toBeUndefined();
 
-    const existing = await agent.startSession({ ...options, isNewMakerTask: async () => false });
-    await existing.close();
+    await expect(agent.startSession({ ...options, isNewMakerTask: async () => false }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    // The next explicit start re-reads this same source, without latching the
+    // failure or borrowing another account. Once offered, keep the native wire ID.
+    models.push({ id: options.model, wireId: 'gpt-6.2-sol' });
+    const restored = await agent.startSession({ ...options, isNewMakerTask: async () => false });
+    expect(captured.initialProvider).toBe('openai-codex');
+    expect(captured.initialModel).toBe('gpt-6.2-sol');
+    await restored.close();
   });
 
   // Standard: the actual Pi launch passes the host account to auth and both authenticated proxy scopes.

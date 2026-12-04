@@ -90,6 +90,8 @@ export interface SetupPlanInputs {
   pluginSecretsComplete?: ReadonlySet<string>;
   /** SSH aliases this computer already has (Cindy's file and the user's own config). */
   sshHostIds: ReadonlySet<string>;
+  /** Built-in OAuth/subscription provider ids already connected on this computer. */
+  connectedBuiltinOAuthIds?: ReadonlySet<string>;
 }
 
 export function pluginItemKey(plugin: Pick<SetupSnapshotPlugin, 'ghostId' | 'namespace'>): string {
@@ -252,12 +254,21 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
   for (const tool of snapshot.builtinTools) {
     if (SETUP_LOCAL_PERMISSION_TOOL_IDS.has(tool.id)) {
       if (tool.enabled) {
-        addChecklist({
-          id: tool.id === 'computer' ? 'computer-use' : `builtin-tool:${tool.id}`,
-          kind: 'computer-use',
-          label: tool.id,
-          ref: tool.id,
-        });
+        if (tool.id === 'android') {
+          addChecklist({
+            id: 'android-automation',
+            kind: 'android-automation',
+            label: tool.id,
+            ref: tool.id,
+          });
+        } else {
+          addChecklist({
+            id: tool.id === 'computer' ? 'computer-use' : `builtin-tool:${tool.id}`,
+            kind: 'computer-use',
+            label: tool.id,
+            ref: tool.id,
+          });
+        }
       }
       continue;
     }
@@ -287,7 +298,24 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     addChecklist({ id: 'remote-desktop', kind: 'remote-desktop', label: '' });
   }
 
+  const connectedBuiltinOAuth = input.connectedBuiltinOAuthIds ?? new Set<string>();
+  for (const provider of snapshot.hints.builtinOAuthProviders ?? []) {
+    if (connectedBuiltinOAuth.has(provider.id)) continue;
+    addChecklist({
+      id: `provider-sign-in:${provider.id}`,
+      kind: 'provider-sign-in',
+      label: provider.name,
+      ref: provider.id,
+    });
+  }
   for (const id of snapshot.hints.builtinKeys) {
+    if (id === 'xai') {
+      // Legacy peers reported xAI (SuperGrok OAuth) inside builtinKeys; route to sign-in instead of API key.
+      if (!connectedBuiltinOAuth.has('xai')) {
+        addChecklist({ id: 'provider-sign-in:xai', kind: 'provider-sign-in', label: 'xAI', ref: 'xai' });
+      }
+      continue;
+    }
     if (input.builtinKeys.has(id)) continue;
     addChecklist({ id: `builtin-key:${id}`, kind: 'builtin-key', label: id, ref: id });
   }

@@ -136,6 +136,7 @@ import {
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
   getHandoffProvisioningService,
+  captureRemotePluginTaskOpener,
   isSessionInTurn,
   getTaskActionInputState,
   isActiveInputAccountScoped,
@@ -175,7 +176,12 @@ import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { createSharedTaskProgressReader } from './sharedTaskProgress.js';
 import { createSharedTaskDelivery } from './sharedTaskDelivery.js';
-import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionRevocationCode } from '../maker-ipc/taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  captureTaskActionSyncGuard,
+  TaskActionAuthorizationError,
+  taskActionRevocationCode,
+} from '../maker-ipc/taskActionAuthorization.js';
 import {
   getSessionRowSnapshot,
   getSessionRowSnapshotStrict,
@@ -196,6 +202,7 @@ import {
 } from './remoteChatHistory.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
+import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
@@ -1299,6 +1306,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return surface;
       },
       sessionQueue: {
+        readExpiredSessionInput: async (id, clientId, senderId) => {
+          const service = tryGetOrcaCollabService();
+          if (!service) throw new Error('Session queue is unavailable');
+          return service.readExpiredSessionInput(id, clientId, senderId);
+        },
         listSessionQueue: async (sessionId: string, callerSessionId?: string) => {
           const target = splitControlTarget(sessionId);
           if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
@@ -1699,6 +1711,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         : {}),
       sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
       sendToSession: async ({
+        expiresAtMs,
         device,
         targetSessionId,
         message,
@@ -1747,7 +1760,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const id = randomUUID();
           const qualifiedId = `${device}::${id}`;
           let recordCreation: Awaited<ReturnType<typeof captureBotCreatedTaskResponsibility>> = null;
-          const result = await remoteSessionHandoff({ deviceId: device, sessionId: id }, {
+          const openedByPlugin = captureRemotePluginTaskOpener(dispatcherSessionId);
+          const create = () => remoteSessionHandoff({ deviceId: device, sessionId: id }, {
             message, sender: () => remoteHandoffSender(dispatcherSessionId),
             create: async () => {
               if (isSessionSharedTaskActive(dispatcherSessionId)) throw new Error('Shared tasks cannot create remote tasks');
@@ -1761,6 +1775,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 permissionMode: permissionModeOrAsk(source.permissionMode) };
             },
           });
+          const result = await withRemotePluginTaskCreation(qualifiedId, openedByPlugin, create);
           if (!result.ok) return { ...result,
             ...(['DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED'].includes(result.errorCode)
               ? { recoverySessionId: qualifiedId, message: `${result.message} Recovery target_session_id: ${qualifiedId}. Do not repeat create.` } : {}) };
@@ -1794,6 +1809,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             || fast !== undefined;
           const recordCreation = targetSessionId ? null : await captureBotCreatedTaskResponsibility(dispatcherSessionId);
           const result = await svc.sendToSession({
+            ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,
             dispatcherSessionId,
@@ -1826,7 +1842,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }
           return result;
         } catch (err) {
-          return { ok: false, errorCode: 'INTERNAL', message: err instanceof Error ? err.message : String(err) };
+          const errorCode = err instanceof TaskActionAuthorizationError ? err.code : 'INTERNAL';
+          return { ok: false, errorCode, message: err instanceof Error ? err.message : String(err) };
         }
       },
       botMessaging: {
