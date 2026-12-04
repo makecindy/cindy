@@ -35,10 +35,6 @@ const productionIdentityDeps = {
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
-  // index.ts 的 requestPluginHostToolCall 引用了 registry 正本读取（electron 顶层依赖，
-  // 无法在单测环境 import 真实现）；这里的 stub 只用于名字解析，
-  // model-prices 行为由 hostToolSlot.test.ts 的专用用例经 ports 注入覆盖。
-  getModelRegistry: () => ({}) as import('@cindy/model-providers').ModelRegistry,
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

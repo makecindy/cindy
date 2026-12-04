@@ -66,7 +66,7 @@ import {
   buildGhostHostCapabilities,
   type GhostHostCapabilitiesResult,
   type GhostHostCatalogServiceEntry,
-	GHOST_FEATURE_MODELS_PUBLIC_PRICES,
+  GHOST_FEATURE_MODELS_PUBLIC_PRICES,
 } from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';

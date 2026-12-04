@@ -150,12 +150,16 @@ const canQuotePrices = caps?.ok && caps.features['models.publicPrices'] === true
 ```
 
 - `models.publicPrices` 与 `model-prices` 通道由同一个目录接线状态决定：位为 true 时调用可用，
-  位为 false 或宿主尚未接上目录时调用得到 `pricing_directory_unavailable`。
+  位为 false 或宿主尚未接上目录时调用得到 `INVALID_PARAMS`，`message` 为
+  `pricing_directory_unavailable`。
 - 远程与多机场景以**执行任务的宿主**为准：插件逻辑页跑在哪台电脑，`capabilities()` 反映的就是
   那台电脑宿主的能力；手机或另一台电脑上的界面只是展示层，不代表逻辑页所在宿主支持该位。
 - 旧宿主不认识 `models.publicPrices` 时该键缺失（undefined），按不支持处理：保留插件内置的
-  价格快照兑底，并在展示层注明快照来源与日期；不要把 `unknown_model_prices_tool` 或
-  `pricing_directory_unavailable` 当致命错误，也不要重试。
+  价格快照兜底，并在展示层注明快照来源与日期。该通道的任何错误都按「通道不可用」降级：
+  不当致命错误、不重试、不提示用户重新授权。已知形态供诊断参考——旧宿主对未知服务名返回
+  `PERMISSION_DENIED`（与「插件未批准/未启用」同码，所以更不能当成权限问题）；新宿主对未知
+  工具名返回 `UNKNOWN_TOOL`；目录未接线返回 `INVALID_PARAMS` 与
+  `pricing_directory_unavailable`。
 
 ## 项目、任务和应用默认模型
 
