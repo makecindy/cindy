@@ -11132,10 +11132,11 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
   async function withFakeTimers(
     fn: (h: Harness, advance: (ms: number) => Promise<void>) => Promise<void>,
     timing: NonNullable<Parameters<typeof makeHarness>[0]>['timing'],
+    logger?: NonNullable<Parameters<typeof makeHarness>[0]>['logger'],
   ): Promise<void> {
     vi.useFakeTimers();
     try {
-      const h = makeHarness({ timing });
+      const h = makeHarness({ timing, logger });
       const advance = async (ms: number): Promise<void> => {
         await vi.advanceTimersByTimeAsync(ms);
       };
@@ -11151,6 +11152,130 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       vi.useRealTimers();
     }
   }
+
+  // Unit, #15631: a healthy socket can hold both controls behind recovery ACK credit.
+  // The earlier socket-pressure fixture did not exercise this sequence, late ACK or guarded retry.
+  it.each(['timely', 'unattended', 'unscoped', 'cancelled', 'replaced', 'exhausted', 'written', 'remote-error'] as const)(
+    'orders remote controls behind a fragmented push and retires expired calls (%s)', async mode => {
+      const info = vi.fn();
+      await withFakeTimers(async (h, advance) => {
+        const ws = h.current();
+        const runId = '00000000-0000-0000-0000-000000000001';
+        const callId = '00000000-0000-0000-0000-000000000002';
+        const invoke = (input: unknown, options?: Parameters<DeviceLinkClient['invoke']>[3]) =>
+          h.client.invoke('dev-b', { channel: REMOTE_AGENT_CHANNEL, args: [input] }, 30_000, options)
+            .catch((error: unknown) => error);
+        const direct = h.client.attachDirectPath('dev-b', { send() {}, close() {} });
+        const push = invoke({ op: 'push', runId, seq: 1, frames: ['a', 'b'].map(connId => ({
+          connId, kind: 'message', data: 'x'.repeat(1_021_750),
+        })) });
+        await advance(1);
+        direct.closed();
+        await advance(1);
+        const head = ws.sent.find(e => e.kind === 'invoke')!;
+        const meta = parseTransportPayload(head.payload)!.meta;
+        const ack = (seq: number) => ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b',
+          payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: meta.streamId, ackSeq: seq } } });
+        let replySeq = 1;
+        const respond = (frame: Envelope, payload: InvokeResultPayload = { ok: true, result: null }) => encodeReliableFrames({
+          v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id: frame.id, payload,
+        }, 'remote-stream', replySeq++).forEach(f => ws.push(f));
+        const tailFrames = () => ws.sent.filter(e => e.dst === 'dev-b' && e.kind === 'invoke' && e.id !== head.id);
+        const receipts: string[] = [];
+        let valid = true;
+        const poll = invoke({ op: 'poll', runs: [{ runId, cursor: 0 }] }, { onRequestWritten: () => receipts.push('poll') });
+        const model = invoke({ op: 'call', method: 'setModel', runId, callId, payload: { json: ['fixture'] } }, {
+          onRequestWritten: () => receipts.push('setModel'),
+          ...(mode === 'unscoped' ? {} : { assertScheduledModelCurrent: () => {
+            if (!valid) throw new Error('fixture invalidated');
+          } }),
+        });
+        await advance(1);
+        expect(tailFrames()).toHaveLength(0);
+        const timely = mode === 'timely' || mode === 'written' || mode === 'remote-error';
+        if (!timely) {
+          await advance(10_288);
+          expect(await poll).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+          expect(receipts).toEqual([]);
+          if (mode === 'unattended') {
+            const healthy = h.client.invoke('dev-c', { channel: 'local-db:sessions:list', args: [] });
+            const request = ws.sent.find(e => e.dst === 'dev-c' && e.kind === 'invoke')!;
+            ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-c', id: request.id,
+              payload: { ok: true, result: ['healthy'] } });
+            expect(await healthy).toMatchObject({ ok: true, result: ['healthy'] });
+            expect(ws.sent.filter(e => e.dst === 'dev-c' && e.kind === 'invoke')).toHaveLength(1);
+          }
+          if (mode === 'cancelled') valid = false;
+          if (mode === 'replaced' || mode === 'exhausted') {
+            await advance(350);
+            if (mode === 'exhausted') await advance(10_000);
+            valid = false;
+          }
+        }
+        ack(meta.seq);
+        respond(head);
+        await advance(500);
+        const business: Envelope[] = [];
+        const skips = new Set<number>();
+        for (const frame of tailFrames()) {
+          const parsed = parseTransportPayload(frame.payload)!;
+          const body = JSON.parse(parsed.data);
+          if (isTransportSkipPayload(body)) skips.add(parsed.meta.seq);
+          else business.push(frame);
+        }
+        const successful = timely || mode === 'unattended';
+        expect(receipts).toEqual(timely ? ['poll', 'setModel'] : successful ? ['setModel'] : []);
+        expect(business.map(f => parseTransportPayload(f.payload)!.meta.seq)).toEqual(
+          timely ? [meta.seq + 1, meta.seq + 2] : successful ? [meta.seq + 3] : [],
+        );
+        if (!timely) {
+          const expectedSkips = [meta.seq + 1, meta.seq + 2];
+          if (mode === 'exhausted' || mode === 'replaced') expectedSkips.push(meta.seq + 3);
+          expect([...skips].sort()).toEqual(expectedSkips);
+        }
+        for (const frame of business) {
+          const command = JSON.parse(parseTransportPayload(frame.payload)!.data).args[0];
+          if (command.op === 'call') {
+            expect(command).toMatchObject({ method: 'setModel', callId });
+            if (mode === 'written') continue;
+            if (mode === 'remote-error') {
+              respond(frame, { ok: false, error: { code: 'BACKPRESSURE', message: 'unknown delivery' } });
+              continue;
+            }
+          }
+          respond(frame);
+        }
+        const finalSeq = Math.max(...tailFrames().map(f => parseTransportPayload(f.payload)!.meta.seq));
+        ack(finalSeq);
+        expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+        if (mode === 'written') {
+          await advance(30_500);
+          expect(await model).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+          expect(tailFrames()).toHaveLength(2);
+        } else if (mode === 'remote-error') {
+          expect(await model).toMatchObject({ ok: false, error: { code: 'BACKPRESSURE' } });
+          await advance(500);
+          expect(tailFrames()).toHaveLength(2);
+        } else if (successful) expect(await model).toMatchObject({ ok: true });
+        else if (mode === 'unscoped' || mode === 'exhausted') expect(await model).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+        else expect(await model).toMatchObject({ message: 'fixture invalidated' });
+        if (mode === 'unattended') {
+          const rows = info.mock.calls.map(([line]) => String(line))
+            .filter(line => line.startsWith('device-link diagnostic '))
+            .map(line => JSON.parse(line.slice('device-link diagnostic '.length)));
+          expect(rows).toContainEqual(expect.objectContaining({ stage: 'request', operation: 'call:setModel',
+            outcome: 'timeout', firstWriteWaitMs: null, transport: expect.objectContaining({
+              retired: { seq: meta.seq + 2, gate: 'recovery-ack' },
+            }),
+          }));
+          expect(rows).toContainEqual(expect.objectContaining({ outcome: 'retry-retired-before-write', backoffMs: 350 }));
+        }
+        if (timely) expect(await poll).toMatchObject({ ok: true });
+        expect(await push).toMatchObject({ ok: true });
+      }, { pingIntervalMs: 600_000, transportRetryPassBudget: 4, transportRetryIntervalMs: 20_000 },
+      { info, debug: vi.fn(), warn: vi.fn(), error: vi.fn() });
+    },
+  );
 
   it('expires an unsent request as local backpressure and never replays its command', async () => {
     await withFakeTimers(async (h, advance) => {
