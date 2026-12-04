@@ -234,6 +234,12 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       getToken: async () => 'test-relay-token',
       deviceName: 'MacBook-Pro',
     });
+    // A single relay WebSocket keeps connection-wide timeout recovery; only
+    // Agent-Net's independently reliable peer streams opt into peer isolation.
+    const relayUnderlay = (edge.client as unknown as {
+      opts?: { reliablePeerTransport?: () => boolean };
+    }).opts?.reliablePeerTransport;
+    expect(relayUnderlay).toBeUndefined();
 
     const helloPromise = relay.nextFrame((e) => e.kind === 'hello');
     edge.start();
@@ -627,6 +633,12 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
     expect(edge.getLegacyConnection()).toBeNull();
     expect(legacyWsSpy).not.toHaveBeenCalled();
+    // Agent-Net-only still multiplexes per-peer reliable streams: retry
+    // exhaustion must reset the stalled peer, not close the whole node.
+    const agentNetUnderlay = (edge.client as unknown as {
+      opts?: { reliablePeerTransport?: () => boolean };
+    }).opts?.reliablePeerTransport;
+    expect(agentNetUnderlay?.()).toBe(true);
   });
 
   it('negotiates dynamic upstream capabilities in link-accept and resets non-desktop peers when capabilities shrink outside upgrade', async () => {

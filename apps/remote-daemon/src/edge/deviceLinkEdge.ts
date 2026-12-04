@@ -209,6 +209,10 @@ export class DeviceLinkEdge {
         frameAuth: (socket) => (socket && relaySockets.has(socket) ? options.frameAuth?.(socket) ?? null : null),
         getHello,
         createWebSocket: options.agentNet ? openAgentNetOnlySocket : createRelayWebSocket,
+        // Agent-Net's socket multiplexes independently reliable peer streams. A
+        // stalled peer must reset only itself; without this flag retry exhaustion
+        // reconnects the whole node and interrupts every healthy controller.
+        ...(options.agentNet ? { reliablePeerTransport: () => true } : {}),
       });
     }
 
