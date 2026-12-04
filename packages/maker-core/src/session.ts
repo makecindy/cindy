@@ -582,6 +582,10 @@ export class Session {
   getPluginEngineCommandNames(): readonly string[] {
     return this.handle.getPluginEngineCommandNames?.() ?? [];
   }
+  /** Claude-only: names this session dispatches from the start of a prompt. */
+  readSessionCommandNames(): Promise<readonly string[] | undefined> | undefined {
+    return this.handle.readSessionCommandNames?.();
+  }
   /** 见 SessionOptions.remoteHostId。 */
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */

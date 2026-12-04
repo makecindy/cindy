@@ -480,7 +480,8 @@ describe('sendToSession ordering', () => {
     expect(helperBlock).toContain('await opts.onAccepted?.(signal);');
     expect(helperBlock).toContain('await beginTurnChangeSetAtDispatch(session, anchorClientId);');
     expect(helperBlock).toContain('await gitSnapshotCoordinator.onTurnStart(session.id, signal);');
-    expect(helperBlock).toContain('const pendingHandoff = await agentHandoffPending.peek(session.id);');
+    expect(helperBlock).toContain('const sessionCommandNames = await readSessionCommandNamesForInput(session, message);');
+    expect(helperBlock).toContain('const pendingHandoff = allowsWireNotes ? await agentHandoffPending.peek(session.id) : null;');
     expect(helperBlock).toContain('prependHandoffToUserMessage(');
     expect(helperBlock).toContain("{ type: 'user', content: message },");
     expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');

@@ -1,4 +1,4 @@
-import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { ACCEPTED_ATTACHMENT_REPLAY, REPLAYED_COMMAND_NAMES } from './attachmentReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
@@ -264,6 +264,9 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         {
           signal: recovery?.signal,
           [ACCEPTED_ATTACHMENT_REPLAY]: true,
+          // 旧会话已经证明这是命令：新运行时可能还没初始化完，清单再读一次可能读不到。
+          ...(recovery?.sessionCommandNames?.length
+            ? { [REPLAYED_COMMAND_NAMES]: recovery.sessionCommandNames } : {}),
           ...(recovery?.continueFromHistory && {
             [ports.PI_CACHE_RECOVERY_EXPECTATION]: recovery.piCacheCompatibility,
             ...(recovery.piCacheCompatibility ? { retryUserClientId: recovery.sourceUserClientId } : {}),

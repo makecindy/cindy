@@ -23,7 +23,7 @@ describe('注入接线(源码级守卫)', () => {
     expect(source).toContain("prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])");
     expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: pendingHandoff !== null })');
     expect(source).toContain('readWireSourceDevice(so.sourceDevice)');
-    expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
+    expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)');
     // 落库内容必须仍取 persistUserMessage.content —— 若改成 outgoing,提示语会写进
     // 用户消息、污染界面显示的原话。
     expect(source).toContain('content: persistUserMessage.content');
@@ -124,7 +124,7 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   it('steer 投递也注入说明,且只进 wire payload', () => {
     const steer = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/makerSteerTransaction.ts'), 'utf8');
     expect(steer).toContain("isMobileControllerInvoke() || so.fromMobileClient === true");
-    expect(steer).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
+    expect(steer).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)');
     // 插话同样先接引用说明,再接来源说明(与 send 事务同序)。
     expect(steer).toContain('prependPrivateChatContext(normalized as HandoffWireMessage, steerReplyQuoteNote, sessionId,');
     expect(steer).toContain('prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)');

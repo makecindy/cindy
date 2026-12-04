@@ -2800,6 +2800,14 @@ export interface AgentSessionHandle {
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   /** ACP-only slash-command names advertised by the current plugin session. */
   getPluginEngineCommandNames?(): readonly string[];
+  /**
+   * Claude-only: names of commands this session dispatches from the start of a
+   * prompt, from the native session's own command list (including Skills with
+   * `disable-model-invocation: true`, which the model cannot invoke). Undefined
+   * when the native session cannot report them; callers then treat no input as
+   * a command.
+   */
+  readSessionCommandNames?(): Promise<readonly string[] | undefined>;
   /** An explicit Skill send may retry exhausted discovery on the existing process. */
   retryFailedRuntimeCapabilityCapture?(): void;
   /** Subscribe to Pi runtime catalog replacement; returns an idempotent disposer. */

@@ -1,7 +1,7 @@
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
-import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { acceptedAttachmentReplay, replayedCommandNames, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
@@ -59,7 +59,9 @@ import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
   buildClientEnvironmentNote,
+  readSessionCommandNamesForInput,
   shouldPrependMobileClientPromptNote,
+  startsWithSessionCommand,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice, readWireSourcePlugin } from './messageSourceNote.js';
 import { buildCindyMakeTaskNote } from '../cindy-make/taskNote.js';
@@ -313,6 +315,8 @@ export interface MakerSendTransactionSession {
   codexThreadMayHaveRollout?: boolean;
   isTurnRunning(): boolean;
   getPluginEngineCommandNames?(): readonly string[];
+  /** 本会话引擎自己上报的可手动派发命令名;只用于识别行首命令(见 mobileClientPromptNote)。 */
+  readSessionCommandNames?(): Promise<readonly string[] | undefined> | undefined;
   /** 项目资源漂移且满足回收空闲口径(仅 pi 本地根任务实现;其余会话缺省,永不回收)。 */
   hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
@@ -1709,7 +1713,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       // session-agent-switch:切换后首条可附带上下文的消息注入交接。
       // 落库/显示内容(persistUserMessage.content)不含交接段——display 与 sent 分离。
-      const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      // 行首命令(含只在命令清单里的自定义 Skill)必须仍由命令本体开头,说明一律不加;
+      // 清单取自本会话引擎自己的命令来源,命令名之外的输入保持原行为。
+      const sessionCommandNames = replayedCommandNames(requestedSendOpts)
+        ?? await readSessionCommandNamesForInput(sess, normalized);
+      const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
         ? deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir) ?? null
         : null;
       const withRecoveryNote = workdirRecoveryNote
@@ -1717,7 +1725,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : normalized;
       // Native commands must lead the provider input. Defer the handoff rather
       // than discarding it or consuming it when only the command is accepted.
-      const fullPendingHandoff = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const fullPendingHandoff = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
         ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
@@ -1784,6 +1792,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         reconcileSlashRanges !== undefined
           ? reconcileSlashRanges.some((range) => (range as { start?: unknown } | null)?.start === 0)
           : reconcilePersistText.startsWith('/');
+      // 手打的清单命令不产生 Composer 范围(键在、值为空数组),但同样是原生命令——
+      // 对账 / 引用 / 目标说明同样不能把它们顶开,否则这一轮命令派发不了。
+      const reconcileIsSessionCommand = startsWithSessionCommand(reconcilePersistText, sessionCommandNames);
       const isOrdinaryUserTurn =
         soForReconcile.origin === undefined &&
         soForReconcile.persistUserMessage?.autoResume !== true &&
@@ -1791,6 +1802,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         soForReconcile.persistUserMessage?.delivery !== 'steer' &&
         (reconcilePersistText.length > 0 || reconcileHasAttachments) &&
         !startsWithSlashCommand &&
+        !reconcileIsSessionCommand &&
         !reconcilePersistText.startsWith('[UI_ACTION_TRIGGER]');
       const planReconcile = isOrdinaryUserTurn
         ? ((await deps.peekPlanReconcileNote?.(sessionId).catch(() => null)) ?? null)
@@ -1802,7 +1814,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // 吐裁决块、承诺自动续跑。原生命令必须留在消息开头,同手机说明的占位规则。
       const goalInactiveNote =
         (isOrdinaryUserTurn || soForReconcile.origin?.kind === 'scheduler') &&
-        shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+        shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
           ? ((await deps.peekGoalInactiveNote?.(sessionId).catch(() => null)) ?? null)
           : null;
       const withGoalInactiveNote = goalInactiveNote
@@ -1811,7 +1823,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const so = (outgoingSendOpts ?? {}) as MakerSendOptions;
       // 消息来源说明(任务 / 伙伴 / 插件 / 共享任务成员):读落库 agentMeta 同一份主机
       // 盖章数据,只进 wire payload。排队 → 事务这条路只在这里加一次(coordinator 不加)。
-      const messageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const messageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
         ? buildWireMessageSourceNote(
             {
               origin: soForReconcile.persistUserMessage?.origin,
@@ -1843,7 +1855,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // context 盖章);没有设备信息时沿用旧的手机判据(直连走 deps 注入的 async context,
       // 排队走 so.fromMobileClient)。
       const sourceDevice = readWireSourceDevice(so.sourceDevice);
-      const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+      const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames);
       const mobileClientNote = allowsEnvironmentNotes
         ? buildClientEnvironmentNote({
             device: sourceDevice,
@@ -1907,7 +1919,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (inputHandoffOwnerNote) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, inputHandoffOwnerNote);
       }
-      const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
         ? await deps.readMcpAppModelContext(sessionId)
         : undefined;
       if (appContext?.text) {
