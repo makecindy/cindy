@@ -913,3 +913,29 @@ test('switchAccount re-checks running turns after async preflight before enterin
   );
   assert.equal(boundaryCalls, 1);
 });
+
+test('switchAccount preserves shared Resource session on foreign-device DEVICE_MISMATCH without deleting vault entry', async (t) => {
+  const h = await createSwitchHarness(t, {
+    onRefresh: async () => {
+      throw new AuthApiError('DEVICE_MISMATCH', 401, 'issued for desktop device');
+    },
+  });
+
+  await assert.rejects(
+    h.switcher.switchAccount({ accountKey: h.keyB }),
+    (e) => e.code === 'ACCOUNT_REAUTH_REQUIRED' && e.statusCode === 401,
+  );
+
+  const vaultAfter = readAuthAccountVaultFromStore(h.store);
+  assert.equal(
+    vaultAfter.resources[h.keyB]?.refreshToken,
+    'ref-b-1',
+    'foreign-device DEVICE_MISMATCH must keep Desktop-owned Resource session intact in vault',
+  );
+  assert.equal(vaultAfter.activeAccountKey, h.keyA);
+  assert.equal(
+    h.authCalls.some((c) => c.op === 'refreshAccount' || c.op === 'exchangeAccountMembership'),
+    false,
+    'foreign-device must refuse cleanly instead of deleting resource and falling back to passport exchange',
+  );
+});

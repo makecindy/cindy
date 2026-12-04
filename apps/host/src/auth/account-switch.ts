@@ -380,7 +380,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         });
       } else {
         const action = run.failureAction ?? { kind: 'transient-failure' };
-        if (action.kind === 'definitive-failure' || action.kind === 'foreign-device') {
+        if (action.kind === 'definitive-failure') {
           await deps.withVaultLock(async () => {
             const latest = readAuthAccountVaultFromStore(store);
             const removed = removeRejectedResourceSessionInVault(latest, {
@@ -391,6 +391,11 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           });
           resource = undefined;
           vault = readAuthAccountVaultFromStore(store);
+        } else if (action.kind === 'foreign-device') {
+          // DEVICE_MISMATCH means this Resource session belongs to another device (e.g. Desktop's
+          // device ID in a shared profile). Never delete the shared session from the vault
+          // (authRefreshFailure.ts); refuse the switch and require Host-side re-login instead.
+          throw new HostAccountError('ACCOUNT_REAUTH_REQUIRED', 401);
         } else {
           throw new HostAccountError(
             toFixedErrorCode(lastRefreshError.value, 'AUTH_SERVICE_UNAVAILABLE'),
