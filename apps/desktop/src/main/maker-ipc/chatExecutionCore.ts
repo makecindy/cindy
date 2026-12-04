@@ -137,6 +137,8 @@ export interface ServerPlan {
   created_at: string; updated_at: string;
 }
 export interface ChatExecutionRun {
+  /** Physical lane directory selected before dispatch, never the displayed project. */
+  workingDir?: string;
   /** The group's Cindy: this computer, the task and model it reports to the requester's other devices. */
   executor?: { deviceId: string; sessionId: string; model?: string };
   /** A server replica refused `executor` (mid-rollout): this turn renews without it. */
@@ -974,6 +976,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (!lane.ok) throw new Error(botGroupRuntimeFailureCode({ code: lane.errorCode, message: lane.message }));
         if (lane.replacedSessionId) void deps.closeLanes?.([lane.replacedSessionId]);
         run.sessionId = lane.sessionId;
+        run.workingDir = lane.workingDir;
         run.releaseToolAuthority = ports.registerToolAuthority(lane.sessionId, {
           botId: bot.id, mode: execution.access_mode,
           sourceGroup: { groupId: s.room.id, name: s.room.name },

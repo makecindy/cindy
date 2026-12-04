@@ -15,7 +15,7 @@ import { parseJson } from './botProfileWriterCore.js';
 import { botSessionPayload, botSessionRouteFields } from './botSessionCore.js';
 
 export type EnsureBotGroupLaneResult =
-  | { ok: true; sessionId: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
+  | { ok: true; sessionId: string; workingDir?: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
   | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string };
 
 /**
@@ -103,7 +103,7 @@ export async function ensureBotGroupLane(
   if (existing && !moves) {
     await ports.syncLanePermission(existing.sessionId);
     owner.assertCurrent();
-    return { ok: true, sessionId: existing.sessionId, created: false, permissionSynced: true };
+    return { ok: true, sessionId: existing.sessionId, workingDir: existing.workingDir ?? undefined, created: false, permissionSynced: true };
   }
   const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
   if (!profile || profile.status !== 'active') {
@@ -124,7 +124,7 @@ export async function ensureBotGroupLane(
   const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
   const now = Date.now();
   const sessionId = resolveBusinessSessionId(input.plan?.sessionId);
-  const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
+  const { row, value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
     body: { title: input.title, workspaceKind, projectDir: wantedProject,
       workingDir: chatDir || input.plan?.workDir || wantedProject || undefined, ...botSessionRouteFields(config, primaryRoute) },
   }, async row => client.tx<BotGroupsCreateLaneResult>('bots.createGroupLane', {
@@ -141,6 +141,9 @@ export async function ensureBotGroupLane(
   }
   if (result.created) ports.sessionCreated(result.sessionId);
   if (result.replacedSessionId) ports.sessionArchived(result.replacedSessionId);
-  return { ok: true, sessionId: result.sessionId, created: result.created,
+  const workingDir = result.sessionId === row.id ? row.workingDir : (await db.select({ workingDir: sessions.workingDir })
+    .from(sessions).where(eq(sessions.id, result.sessionId)).limit(1))[0]?.workingDir;
+  owner.assertCurrent();
+  return { ok: true, sessionId: result.sessionId, workingDir: workingDir ?? undefined, created: result.created,
     ...(result.replacedSessionId ? { replacedSessionId: result.replacedSessionId } : {}) };
 }

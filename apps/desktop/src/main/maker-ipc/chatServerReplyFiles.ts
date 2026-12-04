@@ -13,6 +13,8 @@ import { messages, sessions } from '../localDb/schema.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { safeDecodeHrefForLookup } from '../pathResolver.js';
+import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
+import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { isPathWithin, localTaskImagePath, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 import { isNetworkOrDevicePath, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
@@ -174,7 +176,7 @@ async function verifyUnavailablePath(source: string, root: string) {
 }
 
 /** One descriptor, bounded reads and inode checks keep a symlink swap from exporting another file. */
-export async function readReplyFile(source: string, root: string, assertCurrent: () => void): Promise<Buffer> {
+export async function readReplyFile(source: string, root: string, assertCurrent: () => void, maxBytes = MAX_BYTES): Promise<Buffer> {
   assertCurrent();
   if (!isPathWithin(root, source)) throw unavailable();
   const real = await fs.realpath(source);
@@ -188,7 +190,7 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   try {
     const before = await handle.stat({ bigint: true });
     const checked = await fs.realpath(source);
-    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(MAX_BYTES)) throw unavailable();
+    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(maxBytes)) throw unavailable();
     if (before.ino === 0n || expected.ino !== before.ino || expected.dev !== before.dev || checked !== real) throw unavailable();
     assertCurrent();
     if (before.size === 0n) throw new ReplyFileUnavailable();
@@ -220,7 +222,7 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
 
 /** Files stay outside the media store; the existing group uploader receives authorized bytes. */
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
-  fallbackMessageClientId?: string | null, omitOutsideWorkingDir = false) {
+  fallbackMessageClientId?: string | null, omitOutsideWorkingDir = false, originalWorkingDir?: string) {
   const snapshot = getCurrentDbClientSnapshot();
   let markdown = text;
   if (fallbackMessageClientId) {
@@ -234,7 +236,14 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     markdown = row ? visibleMessageText('assistant', row.content, { preserveWhitespace: true }) : text;
   }
   const parsed = replyFileLinks(markdown);
-  if (!parsed.links.length) return { text, attachments: [] as ChatUploadAttachment[] };
+  const relativeImages = originalWorkingDir ? taskImageReferences(parsed.text).flatMap(ref => {
+    const name = safeDecodeHrefForLookup(ref.url);
+    if (!name || /[:?#\0]/.test(name) || /^[\\/]/.test(name) || !/\.(?:jpe?g|png)$/i.test(name)) return [];
+    if (process.platform === 'win32' && name.split(/[\\/]/).some(part =>
+      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:[ .]|$)/i.test(part))) throw unavailable();
+    return [{ url: ref.url, outputStart: ref.start, mime: /\.png$/i.test(name) ? 'image/png' : 'image/jpeg' }];
+  }) : [];
+  if (!parsed.links.length && !relativeImages.length) return { text, attachments: [] as ChatUploadAttachment[] };
   if (!snapshot) throw unavailable();
   const assertCurrent = () => {
     assertExecution();
@@ -249,10 +258,12 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     return row;
   };
   const scope = await readSession();
+  if (relativeImages.length && (!originalWorkingDir || scope.workingDir !== originalWorkingDir
+    || !path.isAbsolute(originalWorkingDir) || isNetworkOrDevicePath(originalWorkingDir))) throw unavailable();
   const root = await fs.realpath(scope.workingDir!);
   assertCurrent();
   const attachments: ChatUploadAttachment[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, ChatUploadAttachment>();
   const imageSources = new Set<string>();
   if (parsed.links.length > BOT_GROUP_ATTACHMENTS_MAX) {
     const inspected = new Set<string>();
@@ -268,7 +279,9 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   let fileCount = 0;
   let omittedFiles = 0;
   let unavailableFiles = 0;
-  for (const link of parsed.links) {
+  const imagesByUrl = new Map(relativeImages.map(image => [image.url, image.mime]));
+  // Classify image previews first even when an earlier download link names the same inode.
+  for (const link of [...relativeImages, ...parsed.links]) {
     const source = localPath(link.url, scope.workingDir!);
     // /tmp can alias /private/tmp; normalize the trusted workdir prefix without following the file.
     const lexicalRoot = path.resolve(scope.workingDir!);
@@ -314,7 +327,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       unavailableFiles++;
       continue;
     }
-    if (!symbolic && seen.has(identity)) continue;
     // Metadata only: bytes still require the live authority and descriptor checks below.
     let candidate: string | undefined;
     if (singleFile || symbolic) {
@@ -337,7 +349,11 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       singleFile = !!target?.isFile() && target.nlink === 1n && target.ino !== 0n;
       if (singleFile) identity = `${target!.dev}:${target!.ino}`;
     }
-    if (seen.has(identity)) continue;
+    const previous = seen.get(identity);
+    if (previous) {
+      previous.sourceOffset = Math.min(previous.sourceOffset!, link.outputStart);
+      continue;
+    }
     const realSource = singleFile && candidate && isPathWithin(root, candidate) ? candidate : undefined;
     // Only potential rendered-image aliases defer counting to the validated
     // image merger. Independent files still fail at the existing limit here.
@@ -345,29 +361,33 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       if (fileCount >= BOT_GROUP_ATTACHMENTS_MAX) throw unavailable();
       fileCount++;
     }
-    seen.add(identity);
+    const imageMime = imagesByUrl.get(link.url);
     let digest: string | undefined;
-    attachments.push({ id: canonicalSource, sourceOffset: link.outputStart, name: path.basename(source), category: 'file',
+    const attachment: ChatUploadAttachment = { id: canonicalSource, sourceOffset: link.outputStart, name: path.basename(source), category: imageMime ? 'image' : 'file',
       sourceUrl: link.url, omitIfUnavailable: omitOutsideWorkingDir && !symbolic && !!realSource,
       sourcePaths: realSource ? [realSource] : [],
-      mimeType: path.extname(source).toLowerCase() === '.pdf' ? 'application/pdf' : 'application/octet-stream',
+      mimeType: imageMime ?? (path.extname(source).toLowerCase() === '.pdf' ? 'application/pdf' : 'application/octet-stream'),
       size: 0, path: null, url: null, assertCurrent,
       readBytes: async () => {
         const current = await readSession();
         if (current.workingDir !== scope.workingDir || current.clearedAt !== scope.clearedAt
           || await fs.realpath(current.workingDir!) !== root) throw unavailable();
-        const bytes = await readReplyFile(canonicalSource, root, assertCurrent).catch(async error => {
+        const bytes = await readReplyFile(canonicalSource, root, assertCurrent, imageMime ? TASK_IMAGE_MAX_BYTES : MAX_BYTES).catch(async error => {
           if (!omitOutsideWorkingDir || symbolic || !realSource) throw error;
           if (!(error instanceof ReplyFileUnavailable) && !isMissingPath(error)) throw error;
           await verifyUnavailablePath(canonicalSource, root);
           assertCurrent();
           throw new ReplyFileUnavailable();
         });
+        if (imageMime && sniffMediaMime(bytes) !== imageMime) throw unavailable();
         const next = createHash('sha256').update(bytes).digest('hex');
         if (digest && digest !== next) throw unavailable();
         digest = next;
         return bytes;
-      } });
+      } };
+    attachments.push(attachment);
+    seen.set(identity, attachment);
   }
-  return { text: parsed.text, attachments, ...(omittedFiles ? { omittedFiles } : {}), ...(unavailableFiles ? { unavailableFiles } : {}) };
+  return { text: parsed.text, attachments, ...(relativeImages.length && { relativeImageUrls: [...imagesByUrl.keys()] }),
+    ...(omittedFiles ? { omittedFiles } : {}), ...(unavailableFiles ? { unavailableFiles } : {}) };
 }

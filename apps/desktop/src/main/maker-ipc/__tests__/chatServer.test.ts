@@ -16,7 +16,7 @@ vi.mock('../../ossPublicUpload.js', () => ({ uploadPublicAsset: avatarUpload }))
 const fixture = vi.hoisted(() => ({ upload: vi.fn<(...args: Parameters<ReturnType<typeof import('../chatServerMedia.js').createChatMedia>['upload']>) => Promise<unknown[]>>(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[], token: 'isolated-test-token', refresh: vi.fn(async () => true), requests: [] as Array<{ url: string; token: string; actor?: string }> }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
-const replyFiles = vi.hoisted(() => ({ prepare: vi.fn(async (text: string, _sessionId?: string, _assertCurrent?: () => void, _fallbackId?: string | null, _omitOutsideWorkingDir?: boolean): Promise<{ text: string; attachments: unknown[]; omittedFiles?: number }> => ({ text, attachments: [] })) }));
+const replyFiles = vi.hoisted(() => ({ prepare: vi.fn(async (text: string, _sessionId?: string, _assertCurrent?: () => void, _fallbackId?: string | null, _omitOutsideWorkingDir?: boolean, _workingDir?: string): Promise<{ text: string; attachments: unknown[]; omittedFiles?: number }> => ({ text, attachments: [] })) }));
 vi.mock('../chatServerReplyFiles.js', () => ({ prepareChatReplyFiles: replyFiles.prepare }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: fixture.upload, download: fixture.download }) }));
 const replyImages = vi.hoisted(() => vi.fn<typeof import('../chatServerReplyImages.js').prepareChatReplyImages>(async text => ({ text, attachments: [] })));
@@ -3836,6 +3836,42 @@ describe('Chat Server result delivery and refresh', () => {
     });
     await start();
   }
+
+  // #15464, unit: a bare image filename used to survive settlement with no media block.
+  it.each([['bgicon.jpg', 'image/jpeg'], ['icon.png', 'image/png']])('delivers relative image %s to a group member once', async (name, mime) => {
+    const work = await realReplyFs.realpath(await realReplyFs.mkdtemp(path.join(os.tmpdir(), 'group-image-')));
+    onTestFinished(async () => { replyScope.snapshot = null; await realReplyFs.rm(work, { recursive: true, force: true }); });
+    const resource = name === 'icon.png' ? '../../../../cindy-updater/src-tauri/icons/icon.png' : '../../../../resources/bgicon.jpg';
+    const bytes = await realReplyFs.readFile(new URL(resource, import.meta.url));
+    await realReplyFs.writeFile(path.join(work, name), bytes);
+    vi.mocked(deps.ensureLane).mockResolvedValue({ ok: true, sessionId: 'lane', workingDir: work });
+    replyScope.snapshot = { client: { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ workingDir: work, remoteHostId: null, status: 'active', clearedAt: null }],
+    }) }) }) } } };
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
+    const { createChatMediaCore } = await import('../chatServerMediaCore.js');
+    const fetch = vi.fn().mockResolvedValueOnce(new Response()).mockResolvedValueOnce(new Response(new Uint8Array(bytes)));
+    const put = vi.fn(async () => ({ mimeType: mime, url: 'cindy-media://member-image' }));
+    const ports = { fetch, readMedia: vi.fn(), supportedMime: () => true, cacheGeneration: () => 0,
+      captureCacheValidity: () => () => {}, isTransientGetTransportReset: () => false,
+      persistentImageCache: () => ({ get: async () => null, put }) };
+    const api = vi.fn().mockResolvedValueOnce({ id: 'pic', uploadUrl: 'https://upload.example.test/pic' }).mockResolvedValueOnce({});
+    fixture.upload.mockImplementation(createChatMediaCore(ports, api, () => true, 'https://chat.example.test').upload);
+    await startFileReply();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Before ![picture](' + name + ') ![again](./' + name + ') after' });
+    expect(deliveries()[0]?.[2].content).toEqual(expect.arrayContaining([
+      { type: 'text', text: 'Before picture again after' }, { type: 'media', mediaId: 'pic', caption: name },
+    ]));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(Buffer.from(fetch.mock.calls[0]![1].body)).toEqual(bytes);
+    expect(api.mock.calls[0]?.[2]).toMatchObject({ type: mime, size: bytes.length });
+    const memberApi = vi.fn().mockResolvedValue({ name, type: mime, size: bytes.length, url: 'https://download.example.test/pic' });
+    const received = await createChatMediaCore(ports, memberApi, () => true, 'https://chat.example.test').download('room', 'pic');
+    expect(received).toMatchObject({ category: 'image', mimeType: mime, url: 'cindy-media://member-image', path: null });
+    expect(put).toHaveBeenLastCalledWith(bytes, mime);
+  });
 
   // #11712, unit: real settlement, reply preparation and upload with a playable repository MP4.
   // Isolate storage and transport. Both supported reply forms must seal the original bytes as video.
