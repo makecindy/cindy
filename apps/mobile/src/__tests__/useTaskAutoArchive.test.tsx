@@ -75,6 +75,20 @@ async function leaveAfterSeeing(): Promise<unknown[]> {
 }
 
 describe('auto-archive when leaving the phone task page', () => {
+  // A task visit before merge is sufficient even if the list never mounted the PR card.
+  it('archives a visited task after leaving when the PR merged while it was open', async () => {
+    patches.length = 0;
+    h.sessions = [session];
+    h.hostAuto = false;
+    const root = createRoot(document.createElement('div'));
+    await act(async () => root.render(createElement(Page, { id: 's' })));
+    h.hostAuto = true;
+    expect(patches).toEqual([]);
+    await act(async () => root.unmount());
+    await settle();
+    expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
+  });
+
   // Rule: same leave-time conditions as Desktop (useGhostCardTaskArchive); the phone had no auto-archive at all.
   it('archives silently and offers undo once the host still allows it and nothing would be lost', async () => {
     expect(await leaveAfterSeeing()).toEqual([{ status: 'archived' }]);
