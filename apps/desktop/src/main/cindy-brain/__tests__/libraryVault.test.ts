@@ -2746,6 +2746,42 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(path.join(docsDir, 'item.txt'), 'utf8')).toBe('user-new');
     });
 
+    it('win32 clean 重开后首次经库内目录别名 write，用量检查点退避期间别名指向的目录被重建时，不覆盖新目录里的用户文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const seed = makeVault();
+      await seed.open();
+      await seed.write({ path: 'data/keep.txt', content: 'old' });
+      await seed.invalidate();
+      const actual = path.join(libraryRoot, 'data');
+      await fs.promises.symlink(actual, path.join(libraryRoot, 'alias'), 'junction');
+      // 从 clean 账本重开:首次写入必先把脏标记写进 usage.json。
+      const vault = makeVault();
+      await vault.open();
+
+      const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile) {
+          usageAttempts += 1;
+          if (usageAttempts === 1) {
+            // 检查点落盘遇锁；退避期间别名指向的实际目录被移走，原路径重建并放入用户的新文件，别名项本身不变。
+            await realRename(actual, `${actual}-old`);
+            await fs.promises.mkdir(actual);
+            await fs.promises.writeFile(path.join(actual, 'keep.txt'), 'user-new');
+            throw errno('EPERM', 'usage ledger lock');
+          }
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.write({ path: 'alias/keep.txt', content: 'agent' }));
+      expect(usageAttempts).toBe(2);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      expect(await fs.promises.readFile(path.join(actual, 'keep.txt'), 'utf8')).toBe('user-new');
+    });
+
     it('win32 writeCommit 重试耗尽保留流后、下次提交前暂存目录被换成库外链接时，中止流不删库外同名文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');

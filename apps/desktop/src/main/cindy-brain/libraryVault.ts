@@ -362,7 +362,7 @@ function isInsideDir(base: string, target: string): boolean {
  * 首次尝试前锚定、每次重试前复验(见 withWin32TransientRetry 的 anchorPaths)。
  */
 /**
- * win32 上记下目录链每一级的物理身份（不存在记为缺席），返回的函数复验它们未变：
+ * win32 上记下目录链每一级的物理身份（不存在记为缺席；链接同时记解析后的目录），返回的函数复验它们未变：
  * 某级被换成同名新目录、缺席目录被别人建出、或存在的目录消失都返回 false。
  * 非 ENOENT/ENOTDIR 的读取失败 fail-closed。非 win32 不退避，恒为 true。
  */
@@ -371,7 +371,11 @@ async function captureWin32DirChainSnapshot(dirs: readonly string[]): Promise<()
   const readIdentity = async (dir: string): Promise<string | null | undefined> => {
     try {
       const st = await fs.promises.lstat(dir, { bigint: true });
-      return `${st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'o'}:${st.dev}:${st.ino}`;
+      const own = `${st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'o'}:${st.dev}:${st.ino}`;
+      if (!st.isSymbolicLink()) return own;
+      // 链接项身份不随目标变化：再记下解析后的实际目录，目标被移走重建也能识别。
+      const target = await fs.promises.stat(dir, { bigint: true });
+      return `${own}>${target.isDirectory() ? 'd' : 'o'}:${target.dev}:${target.ino}`;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       return code === 'ENOENT' || code === 'ENOTDIR' ? null : undefined;
