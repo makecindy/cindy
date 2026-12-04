@@ -405,6 +405,7 @@ import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } fr
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
+import { useVerifiedToolDiffPreviewScope } from './toolDiffPreviewScope';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
@@ -475,6 +476,8 @@ import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
 interface MessageStreamProps {
+  /** Viewing scope for file diffs that outlive the activity row. */
+  toolDiffPreviewScope?: string | null;
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   /** Content before history, sharing its scrolling and measured content height. */
@@ -3420,6 +3423,7 @@ export function MessageStream({
   isLocalUserSend,
   ownsHardwareScrollActions = true,
   onInlinePlanVisibilityChange,
+  toolDiffPreviewScope,
 }: MessageStreamProps) {
   const { i18n, t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
@@ -3474,6 +3478,7 @@ export function MessageStream({
   // ChatSessionFileProvider 下发给整棵消息树;galleryDeviceId 也从这里同源取
   // (见 sessionImageSrcs 处注释)。
   const sessionFileValue = useChatSessionFileValue(sessionId, workingDir, remoteHostId, ownerDeviceId);
+  const diffPreviewScope = useVerifiedToolDiffPreviewScope(sessionId, ownerDeviceId, toolDiffPreviewScope);
 
   /** 分享选择模式:只驱动整列缩进(低频)。逐条的选中态由每个复选框自己订阅。 */
   const shareSelectionActive = useShareSelectionActive(sessionId);
@@ -7168,7 +7173,7 @@ export function MessageStream({
     <ChatSessionFileProvider value={sessionFileValue}>
       {/* 文件预览浮层的会话级宿主(issue #12851):预览属于「用户正在看这个文件」,
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
-      <FilePreviewLightboxProvider key={sessionId}>
+      <FilePreviewLightboxProvider key={sessionId} diffPreviewScope={diffPreviewScope}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">

@@ -123,6 +123,7 @@ export function ToolPayloadLightbox({
   const [isVisible, setIsVisible] = useState(false);
   const [draftText, setDraftText] = useState(() => (payload.kind === 'text' ? payload.text : ''));
   const isClosingRef = useRef(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   useLightboxLayerPresence();
@@ -134,7 +135,8 @@ export function ToolPayloadLightbox({
     if (isClosingRef.current) return;
     isClosingRef.current = true;
     setIsVisible(false);
-    setTimeout(() => {
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
       const trigger = triggerRef?.current;
       if (trigger && document.contains(trigger)) {
         try {
@@ -149,7 +151,10 @@ export function ToolPayloadLightbox({
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current);
+    };
   }, []);
 
   // Text payloads own focus while open so the native Edit > Select All command

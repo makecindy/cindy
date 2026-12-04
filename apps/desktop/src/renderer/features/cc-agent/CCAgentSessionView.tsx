@@ -58,6 +58,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
 import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
+import { resolveToolDiffPreviewScope } from '@/components/chat/toolDiffPreviewScope';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
@@ -7022,6 +7023,11 @@ function CCAgentSessionContent({
       sessionId={sessionId}
       quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
       sessionTitle={session?.title ?? null}
+      toolDiffPreviewScope={resolveToolDiffPreviewScope({
+        sessionId, session, viewVisible, readOnly,
+        ownerDeviceId: rightSidebarDeviceLinkDeviceId,
+        historyVisibleAfter: sideChatCreatedAt,
+      })}
       // 透传 agentKind 让 UserMessage 能按 capabilities.fork / rewind 决定
       // 消息下方 Fork / Rewind icon 的显示 (Codex rewind=false → 隐藏)。
       agentKind={session?.agentKind}
