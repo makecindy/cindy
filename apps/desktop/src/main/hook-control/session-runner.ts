@@ -1447,6 +1447,46 @@ export function createMakerHookSessionRunner(
         }
       }
 
+      // 自定义提示词栅栏竞态:保存落在启动读值之后、createSession 栅栏收口之前时,
+      // 刚取得的实例返回前就带旧代数并被栅栏软退役 —— 闲态即关,随后的
+      // sendHookTurn 会被 ensureActive 拒(SESSION_CLOSING/CLOSED),hook 轮次首条
+      // 消息失败。与桌面发送事务(makerSendTransaction 预检分支)同口径:发送前
+      // 先落定挂起的软退役,闲态关掉旧运行时后重建再投递;忙(deferred,后台在跑)
+      // 按原实例投递,由回合收口边界收敛。重建复用上方同一获取路径;createOpts
+      // 已带最新读值,重建实例不会二次触发栅栏。
+      let fenceRetired = false;
+      if (session.hasPendingSoftRetirement?.() ?? false) {
+        if (session.hasStartedClosing()) {
+          fenceRetired = true;
+        } else if (!session.isTurnRunning()) {
+          const retired = await session
+            .closeAfterCurrentTurn({ soft: true })
+            .catch(() => undefined);
+          fenceRetired = retired === 'closed';
+        }
+      }
+      if (fenceRetired) {
+        try {
+          session = req.isNew
+            ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
+                sessionProviderId = admitted.providerId;
+                return startSession({
+                  ...createOpts,
+                  model: admitted.model,
+                  ...(admitted.providerId !== null ? { providerId: admitted.providerId } : {}),
+                  ...(admitted.effort !== undefined ? { effort: admitted.effort || undefined } : {}),
+                });
+              }, assertAccount)
+            : await startSession(createOpts);
+        } catch (err) {
+          // session 未建成: 预建 worktree 同步回收(同上方新建失败路径), 防孤儿泄漏
+          if (req.isNew && ports.getWorktree(req.sessionId)) {
+            void ports.removeWorktree(req.sessionId).catch(() => undefined);
+          }
+          return fail(err instanceof Error ? err.message : String(err));
+        }
+      }
+
       // 运行时来源注入(路由层经 session-provider-store 决定上游与钥匙)必须先于
       // 取消探针:新建任务的行已落库但 providerId 未写(DesktopSessionStorage.create
       // 不写、freezeSessionProviderAtStart 只写内存),取消早返回若跳过这里,应用重启

@@ -4,6 +4,9 @@ import {
   listCodexSessionsWithProductPromptMarker,
   writeCodexHistoryHasProductPrompt,
 } from './session-storage.js';
+import { desktopMakerLogger } from './logger-adapter.js';
+
+const log = desktopMakerLogger.child('user-prompt-runtime-invalidation');
 
 export interface UserPromptRuntimeInvalidationResult {
   requestedSessionIds: string[];
@@ -111,9 +114,9 @@ export async function invalidateLocalUserPromptRuntimes(
           // developerInstructions，对话停留在旧提示词且无任何痕迹
           // （评审 R4791929158）。计入 failedSessionIds 随结果返回。
           markerFailures.add(id);
-          console.warn(
-            `[user-prompt] failed to clear cold codex product-prompt marker for ${id}`,
-            error,
+          log.warn(
+            `failed to clear cold codex product-prompt marker for ${id}`,
+            error instanceof Error ? { error: error.message } : { error: String(error) },
           );
         }
       }
