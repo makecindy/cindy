@@ -266,6 +266,21 @@ describe('theme package installation and loading', () => {
     expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
   });
 
+  // Upgrade regression: a v1 package installed by an older client that ignored
+  // unknown keys must keep loading. Rejecting it here removes the user's theme.
+  it('keeps an already-installed v1 package that carries a decorations key, ignoring it', async () => {
+    const inspected = await packageFile();
+    await installThemePackage(inspected, getLocalThemesDir());
+    const themePath = path.join(getLocalThemesDir(), '.packages', inspected.packageSha256, 'themes/0.json');
+    const authored = JSON.parse(fs.readFileSync(themePath, 'utf8'));
+    fs.writeFileSync(themePath, JSON.stringify({ ...authored, decorations: { selection } }));
+
+    const loaded = loadLocalThemesSync();
+    expect(loaded.diagnostics).toEqual([]);
+    expect(loaded.themes.map(theme => theme.id)).toEqual(['mist-light-local', 'mist-dark-local']);
+    expect(loaded.themes[0].decorations).toBeUndefined();
+  });
+
   it('loads both variants and local assets, preserves old themes, and repeats without duplication', async () => {
     const dir = getLocalThemesDir();
     fs.mkdirSync(dir, { recursive: true });
