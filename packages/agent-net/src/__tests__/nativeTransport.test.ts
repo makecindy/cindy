@@ -13,6 +13,7 @@ import {
 } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativeTransport.js';
+import { CoreChannel } from '../transport.js';
 import { AGENT_NET_SESSION_V2, type PeerChannel } from '../types.js';
 
 it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
@@ -2309,9 +2310,18 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
       for (const [connId, streamId, len] of writes) {
         const slice = inputPayload.subarray(offset, offset + len);
         offset += len;
-        if (armShortWrite && connId === 1 && streamId === initialDataStreamId && len > 40) {
+        const list = chunksByStream.get(streamId) ?? [];
+        if (
+          connId === 1
+          && streamId !== initialDataStreamId
+          && replacementDataStreamId === null
+          && list.length === 0
+          && slice[0] === 0x44
+        ) {
+          replacementDataStreamId = streamId;
+        }
+        if (armShortWrite && connId === 1 && streamId === replacementDataStreamId && len > 40) {
           const partial = slice.subarray(0, 40).slice();
-          const list = chunksByStream.get(streamId) ?? [];
           list.push(partial);
           chunksByStream.set(streamId, list);
           written.push(40);
@@ -2322,18 +2332,8 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
           while (written.length < writes.length) written.push(0);
           break;
         }
-        const list = chunksByStream.get(streamId) ?? [];
         list.push(slice.slice());
         chunksByStream.set(streamId, list);
-        if (
-          connId === 1
-          && streamId !== initialDataStreamId
-          && replacementDataStreamId === null
-          && list.length === 1
-          && slice[0] === 0x44
-        ) {
-          replacementDataStreamId = streamId;
-        }
         written.push(len);
       }
       const poll = decoded.poll ? buildPoll() : null;
@@ -2446,7 +2446,10 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
       wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: capturedEpoch }],
     };
 
-    // Trigger short write on DATA stream 1, while concurrently writing an unrelated Session RPC & body stream on conn 1.
+    // Send an ordinary unguarded RPC reply BEFORE the guarded read reply so it sits in `this.data`'s core send buffer.
+    client.sendInvokeResult(phone.deviceId, 'req-prior-normal', { ok: true, result: { normal: 'MUST_SURVIVE_CORE_BUF' } });
+
+    // Trigger short write on the dedicated guarded DATA stream while concurrently running Session RPC + v2 body stream.
     armShortWrite = true;
     const secretPayload = `SCOPED_PREFIX_${'Y'.repeat(512)}_SCOPED_SUFFIX_NEVER_SENT`;
     client.sendInvokeResult(
@@ -2472,7 +2475,7 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
     bodyWriter.write(Buffer.from('UNRELATED_SESSION_BODY_STREAM_OK', 'utf8'));
     bodyWriter.finish();
 
-    // Revoke terminal authorization (OFF -> ON) while DATA stream has offset === 40 > 0.
+    // Revoke terminal authorization (OFF -> ON) while guarded DATA stream has offset === 40 > 0.
     terminalEnabled = false;
     Atomics.add(wireEpoch, 0, 1);
     client.scrubUnauthorizedPending();
@@ -2483,39 +2486,40 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
 
     await vi.waitFor(() => {
       expect(replacementDataStreamId).not.toBeNull();
-      expect((chunksByStream.get(replacementDataStreamId!) ?? []).length).toBeGreaterThan(0);
       expect(socket.bufferedAmount).toBe(0);
       const allUtf8 = [...chunksByStream.values()].flat().map((b) => Buffer.from(b).toString('utf8')).join('');
       expect(allUtf8).toContain('UNRELATED_SESSION_RPC_PAYLOAD_OK');
       expect(allUtf8).toContain('UNRELATED_SESSION_BODY_STREAM_OK');
+      expect(allUtf8).toContain('REMOTE_TERMINAL_DISABLED');
     });
 
     // Connection 1 NEVER closed and the attached Agent-Net Session was NEVER broken/disposed!
     expect(closedConns.size).toBe(0);
     expect(sessionBroken).toBeNull();
 
-    // Old DATA stream was abandoned with ZERO suffix bytes; ZERO secret suffix reached ANY stream.
-    expect(abandonedStreams).toContainEqual({ connId: 1, stream: initialDataStreamId! });
-    expect(Buffer.concat(chunksByStream.get(initialDataStreamId!) ?? []).length).toBe(40);
+    // ONLY the dedicated guarded DATA stream was abandoned (with 0 suffix bytes); `this.data` (stream 1) was NEVER abandoned!
+    expect(abandonedStreams).toContainEqual({ connId: 1, stream: replacementDataStreamId! });
+    expect(abandonedStreams.some((entry) => entry.stream === initialDataStreamId)).toBe(false);
+    expect(Buffer.concat(chunksByStream.get(replacementDataStreamId!) ?? []).length).toBe(41); // 1-byte DATA prefix + 40-byte short write
     const allUtf8 = [...chunksByStream.values()].flat().map((b) => Buffer.from(b).toString('utf8')).join('');
     expect(allUtf8).not.toContain('SCOPED_SUFFIX_NEVER_SENT');
 
-    // Replacement DATA stream starts with 0x44 and decodes cleanly into DISABLED + write + closed(disabled).
-    const replacementRaw = Buffer.concat(chunksByStream.get(replacementDataStreamId!) ?? []);
-    expect(replacementRaw[0]).toBe(0x44);
+    // Untouched `this.data` stream decodes cleanly with prior normal RPC + DISABLED replacement + write + closed(disabled)!
+    const primaryDataRaw = Buffer.concat(chunksByStream.get(initialDataStreamId!) ?? []);
     const frames: Envelope[] = [];
-    let pos = 1;
-    while (pos < replacementRaw.length) {
-      const len = replacementRaw.readUInt32BE(pos);
+    let pos = 0;
+    while (pos < primaryDataRaw.length) {
+      const len = primaryDataRaw.readUInt32BE(pos);
       pos += 4;
-      frames.push(JSON.parse(replacementRaw.subarray(pos, pos + len).toString('utf8')) as Envelope);
+      frames.push(JSON.parse(primaryDataRaw.subarray(pos, pos + len).toString('utf8')) as Envelope);
       pos += len;
     }
-    expect(pos).toBe(replacementRaw.length);
+    expect(pos).toBe(primaryDataRaw.length);
     const decoded = frames.map((env) => {
       const parsed = parseTransportPayload(env.payload);
       return { kind: env.kind, id: env.id, body: parsed ? JSON.parse(parsed.data) : env.payload };
     });
+    expect(decoded).toContainEqual(expect.objectContaining({ kind: 'invoke-result', id: 'req-prior-normal', body: { ok: true, result: { normal: 'MUST_SURVIVE_CORE_BUF' } } }));
     expect(decoded.some((m) => m.kind === 'invoke-result' && m.id === 'req-read-scoped' && JSON.stringify(m.body) === JSON.stringify(disabledPayload))).toBe(true);
     expect(decoded).toContainEqual(expect.objectContaining({ kind: 'invoke-result', id: 'req-write-scoped', body: { ok: true, result: { acceptedBytes: 5 } } }));
     expect(decoded).toContainEqual(expect.objectContaining({ kind: 'push', body: expect.objectContaining({ channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL }) }));
@@ -2523,4 +2527,293 @@ it('scopes short-write revocation reset to the DATA stream without disrupting co
     client.stop();
     socket.close();
   }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：Native 标量桥（不含 `binary-io`，走 `flushStream()` 异步 `op: 'write'` 循环）发生短写后在循环内触发撤权，
+ *   验证 `flushStream()` 绝不以 `stream: null` 调用 `op: 'write'`，能干净放弃旧流、重开流并提交替代帧与后续普通回包。
+ * - Bug 依据：PR #15381 评审（#6185377616 第 3 项），标量写循环此前仅在入口开流，循环内重置后写入了空流号。
+ * - 现有覆盖缺口：既有短写单测全部走 `binary-io`（`engine.io()`），未覆盖标量 `flushStream()` 路径。
+ * - 最小失败输入：不宣告 `binary-io`，首轮 `op: 'write'` 返回 `40` 后在微任务内撤权，核对所有 `write` 调用均携带合法整数流号。
+ * - tier：unit，真实 `NativeTransport` 标量写循环 + 确定性引擎替身。
+ */
+it('reopens stream cleanly inside scalar NativeChannel.flushStream without writing to a null stream after short-write revocation', async () => {
+  const host = generateIdentity('z-host-scalar');
+  const phone = generateIdentity('a-phone-scalar');
+  const peerKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+
+  const writeCalls: Array<{ stream: unknown; bytes: Uint8Array }> = [];
+  const abandonedStreams: number[] = [];
+  let nextStream = 0;
+  let guardedStreamId: number | null = null;
+  let authorized = true;
+  let armShortWrite = false;
+  let controlDelivered = false;
+
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      if (command.op === 'identity') {
+        return {
+          deviceId: host.deviceId,
+          transportKey: host.transportKey,
+          udpPort: null,
+          features: [],
+        } as T;
+      }
+      if (command.op === 'openStream') {
+        return (++nextStream) as T;
+      }
+      if (command.op === 'abandon') {
+        abandonedStreams.push(command.stream as number);
+        return undefined as T;
+      }
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        if (bytes.length === 1 && bytes[0] === 0x44 && (command.stream as number) > 1 && guardedStreamId === null) {
+          guardedStreamId = command.stream as number;
+        }
+        if (armShortWrite && command.stream === guardedStreamId && bytes.length > 40) {
+          armShortWrite = false;
+          // Record ONLY the 40 bytes actually accepted by the engine, and revoke before the next flushStream loop turn!
+          writeCalls.push({ stream: command.stream, bytes: bytes.subarray(0, 40) });
+          authorized = false;
+          return 40 as T;
+        }
+        writeCalls.push({ stream: command.stream, bytes });
+        return bytes.length as T;
+      }
+      if (command.op === 'poll') {
+        const sendCtrl = !controlDelivered;
+        controlDelivered = true;
+        const ctrlBytes = Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8');
+        return {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: phone.transportKey,
+            path: { link: 0 },
+            events: sendCtrl ? [{ kind: 'open', stream: 70 }] : [],
+            data: sendCtrl ? [{ stream: 70, data: ctrlBytes.toString('base64url') }] : [],
+            rttUs: 0,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        } as T;
+      }
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+
+  let incomingChannel: PeerChannel | null = null;
+  const transport = await NativeTransport.create(engine, {
+    admit: (key) => key === peerKeyHex,
+    onIncoming: (ch) => { incomingChannel = ch; },
+    admittedPeers: () => [{ id: peerKeyHex, relayId: phone.deviceId }],
+    relayIdOf: (key) => (key === peerKeyHex ? phone.deviceId : undefined),
+  }, [], true);
+
+  try {
+    await vi.waitFor(() => {
+      expect(incomingChannel).not.toBeNull();
+    });
+    // Wait deterministically for the poll turn that delivers peer CONTROL `{ dataReset: true }`.
+    transport.wake();
+    await vi.waitFor(() => {
+      expect(controlDelivered).toBe(true);
+      expect((incomingChannel as unknown as { peerDataReset?: boolean }).peerDataReset).toBe(true);
+    });
+
+    armShortWrite = true;
+    const secret = Buffer.from(`SCALAR_PREFIX_${'S'.repeat(120)}_SCALAR_SUFFIX_NEVER_SENT`, 'utf8');
+    const replacement = Buffer.from('SCALAR_DISABLED_REPLACEMENT', 'utf8');
+    incomingChannel!.send(secret, {
+      isAuthorized: () => authorized,
+      replacement,
+    });
+
+    await vi.waitFor(() => {
+      const allUtf8 = writeCalls.map((c) => Buffer.from(c.bytes).toString('utf8')).join('');
+      expect(allUtf8).toContain('SCALAR_DISABLED_REPLACEMENT');
+      expect(incomingChannel!.bufferedAmount).toBe(0);
+    });
+
+    // Every single scalar write call MUST have a valid positive integer stream id (NEVER null/undefined!).
+    for (const call of writeCalls) {
+      expect(typeof call.stream).toBe('number');
+      expect(Number.isInteger(call.stream)).toBe(true);
+      expect((call.stream as number) > 0).toBe(true);
+    }
+    expect(guardedStreamId).not.toBeNull();
+    expect(abandonedStreams).toContain(guardedStreamId!);
+    const allUtf8 = writeCalls.map((c) => Buffer.from(c.bytes).toString('utf8')).join('');
+    expect(allUtf8).not.toContain('SCALAR_SUFFIX_NEVER_SENT');
+  } finally {
+    await transport.close();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：支持 `dataReset: true` 的优雅关闭在慢链路上出现高优先级 `CONTROL` FIN 先于 `DATA` 尾部到达时，
+ *   分别验证 Native (`NativeChannel`) 与 WASM (`CoreChannel`) 均保留通道接收、完整交付迟到的 `DATA` 尾部帧，待最终 `DATA` 流
+ *   结束（FIN）后再关闭通道。
+ * - Bug 依据：PR #15381 评审（#6185377616 第 2 项），收到 `CONTROL` FIN 立即关链会丢弃慢链路尾部 `DATA` 帧。
+ * - 现有覆盖缺口：此前缺少 `CONTROL FIN` 先于 `DATA` 尾部到达的双向顺序单测。
+ * - 最小失败输入：先注入 `CONTROL`（`dataReset: true`）与 `DATA` 打开事件，随后先发 `CONTROL finish`，再发 `DATA` 尾部字节与 `DATA finish`。
+ * - tier：unit，真实 `NativeChannel` 与 `CoreChannel` 接收状态机。
+ */
+it('delivers trailing DATA frames when CONTROL FIN arrives before DATA FIN on both NativeChannel and WASM CoreChannel', async () => {
+  // 1) NativeChannel path
+  const host = generateIdentity('z-host-fin');
+  const phone = generateIdentity('a-phone-fin');
+  const peerKeyHex = Buffer.from(phone.transportKey, 'base64url').toString('hex');
+
+  let step = 0;
+  const ctrlInit = Buffer.from(`C${JSON.stringify({ candidates: [], dataReset: true })}\n`, 'utf8');
+  const dataInit = Buffer.concat([Buffer.from([0x44]), Buffer.from('HEAD_FRAME')]);
+  const dataTail = Buffer.from('_FINAL_TAIL_BYTES');
+
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      if (command.op === 'identity') {
+        return { deviceId: host.deviceId, transportKey: host.transportKey, udpPort: null, features: [] } as T;
+      }
+      if (command.op === 'openStream') return 1 as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'poll') {
+        let events: Array<{ kind: string; stream: number }> = [];
+        let data: Array<{ stream: number; data: string }> = [];
+        if (step === 1) {
+          step = 2;
+          events = [{ kind: 'open', stream: 70 }, { kind: 'open', stream: 71 }];
+          data = [
+            { stream: 70, data: ctrlInit.toString('base64url') },
+            { stream: 71, data: dataInit.toString('base64url') },
+          ];
+        } else if (step === 3) {
+          // CONTROL FIN arrives BEFORE trailing DATA bytes!
+          step = 4;
+          events = [{ kind: 'finish', stream: 70 }];
+        } else if (step === 5) {
+          // Trailing DATA bytes arrive AFTER CONTROL FIN, followed by DATA FIN.
+          step = 6;
+          data = [{ stream: 71, data: dataTail.toString('base64url') }];
+          events = [{ kind: 'finish', stream: 71 }];
+        }
+        return {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: phone.transportKey,
+            path: { link: 0 },
+            events,
+            data,
+            rttUs: 0,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        } as T;
+      }
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+
+  let nativeChannel: PeerChannel | null = null;
+  const transport = await NativeTransport.create(engine, {
+    admit: (key) => key === peerKeyHex,
+    onIncoming: (ch) => { nativeChannel = ch; },
+    admittedPeers: () => [{ id: peerKeyHex, relayId: phone.deviceId }],
+    relayIdOf: (key) => (key === peerKeyHex ? phone.deviceId : undefined),
+  }, [], true);
+
+  try {
+    await vi.waitFor(() => { expect(nativeChannel).not.toBeNull(); });
+    const nativeChunks: Uint8Array[] = [];
+    let nativeClosed = false;
+    nativeChannel!.onData((bytes) => nativeChunks.push(bytes.slice()));
+    nativeChannel!.onClose(() => { nativeClosed = true; });
+
+    step = 1;
+    transport.wake();
+    await vi.waitFor(() => {
+      expect(Buffer.concat(nativeChunks).toString('utf8')).toBe('HEAD_FRAME');
+    });
+
+    // Step 3: CONTROL FIN arrives first -> channel MUST remain open waiting for active DATA stream!
+    step = 3;
+    transport.wake();
+    await vi.waitFor(() => { expect(step).toBe(4); });
+    expect(nativeClosed).toBe(false);
+
+    // Step 5: trailing DATA bytes + DATA FIN arrive -> tail delivered intact, THEN channel closes!
+    step = 5;
+    transport.wake();
+    await vi.waitFor(() => {
+      expect(Buffer.concat(nativeChunks).toString('utf8')).toBe('HEAD_FRAME_FINAL_TAIL_BYTES');
+      expect(nativeClosed).toBe(true);
+    });
+  } finally {
+    await transport.close();
+  }
+
+  // 2) WASM CoreChannel path
+  const makeFakeSendStream = () => ({
+    write() {},
+    finish() {},
+    abandon() { return 0; },
+    onPartialRevoke() {},
+    pendingBytes: 0,
+    coreBufferedBytes: 0,
+    handedOver: true,
+  });
+  const fakeConn = Object.assign(new EventEmitter(), {
+    closed: false,
+    remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+    openStream: () => makeFakeSendStream(),
+    peerAddress: () => ({ link: 1 }),
+    stats: () => null,
+    probe() {},
+    measure() {},
+    setPreferRelay() {},
+    close() { fakeConn.closed = true; fakeConn.emit('close'); },
+  });
+  const coreChannel = new CoreChannel(
+    fakeConn as unknown as ConstructorParameters<typeof CoreChannel>[0],
+    [],
+    60_000,
+    () => false,
+  );
+  const wasmChunks: Uint8Array[] = [];
+  let wasmClosed = false;
+  coreChannel.onData((bytes) => wasmChunks.push(bytes.slice()));
+  coreChannel.onClose(() => { wasmClosed = true; });
+
+  const ctrlRecv = Object.assign(new EventEmitter(), { id: 80 });
+  const dataRecv = Object.assign(new EventEmitter(), { id: 81 });
+  fakeConn.emit('stream', ctrlRecv);
+  fakeConn.emit('stream', dataRecv);
+  ctrlRecv.emit('data', ctrlInit);
+  dataRecv.emit('data', dataInit);
+  expect(Buffer.concat(wasmChunks).toString('utf8')).toBe('HEAD_FRAME');
+
+  // CONTROL ends BEFORE DATA tail arrives -> channel must stay open!
+  ctrlRecv.emit('end');
+  expect(wasmClosed).toBe(false);
+
+  // DATA tail arrives AFTER CONTROL FIN, then DATA ends -> tail delivered intact and channel closes!
+  dataRecv.emit('data', dataTail);
+  expect(Buffer.concat(wasmChunks).toString('utf8')).toBe('HEAD_FRAME_FINAL_TAIL_BYTES');
+  dataRecv.emit('end');
+  expect(wasmClosed).toBe(true);
 });

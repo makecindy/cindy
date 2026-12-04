@@ -86,8 +86,8 @@ type SessionPhase =
   | 'disconnected'
   | 'error';
 
-const CHAR_WIDTH_ESTIMATE = 7.8;
-const LINE_HEIGHT_ESTIMATE = 18;
+const CHAR_WIDTH_ESTIMATE = 9;
+const LINE_HEIGHT_ESTIMATE = lineHeight.bodySmall;
 const RESIZE_DEBOUNCE_MS = 180;
 const MAX_REPLAY_PAGES = 64;
 const MAX_BUFFERED_PUSH_EVENTS = 256;
@@ -162,7 +162,7 @@ export default function RemoteTerminalScreen() {
   const [restarting, setRestarting] = useState(false);
   const [autoFollow, setAutoFollow] = useState(true);
 
-  const bufferRef = useRef<AnsiTerminalBuffer>(new AnsiTerminalBuffer());
+  const bufferRef = useRef<AnsiTerminalBuffer>(new AnsiTerminalBuffer({ cols: 80 }));
   const [snapshot, setSnapshot] = useState<TerminalBufferSnapshot>(() =>
     bufferRef.current.snapshot(),
   );
@@ -564,6 +564,7 @@ export default function RemoteTerminalScreen() {
         const startCursor = keepBuffer ? prevCursor : 0;
         const needsCatchUp = opened.cursor > startCursor;
         knownHostCursorRef.current = Math.max(keepBuffer ? knownHostCursorRef.current : 0, opened.cursor);
+        bufferRef.current.setCols(opened.cols);
 
         // Hold live push events until reconnect replay drains so live frames cannot
         // advance lastSeqRef past un-replayed history.
@@ -760,6 +761,7 @@ export default function RemoteTerminalScreen() {
         return;
       }
       geometryRef.current = { cols: nextCols, rows: nextRows };
+      bufferRef.current.setCols(nextCols);
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
       resizeTimerRef.current = setTimeout(() => {
         resizeTimerRef.current = null;
@@ -1489,14 +1491,14 @@ function makeStyles(colors: ThemeColors) {
     },
     terminalLine: {
       fontFamily: monoFont,
-      fontSize: typeScale.caption,
-      lineHeight: LINE_HEIGHT_ESTIMATE,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
       color: colors.textPrimary,
     },
     terminalSpan: {
       fontFamily: monoFont,
-      fontSize: typeScale.caption,
-      lineHeight: LINE_HEIGHT_ESTIMATE,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
     },
     jumpButton: {
       position: 'absolute',

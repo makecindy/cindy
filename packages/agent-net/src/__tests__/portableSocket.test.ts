@@ -1788,6 +1788,7 @@ it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
     const initial = makeChannel();
     const recovered = makeChannel();
     let connectAttempt = 0;
+    let rejectFirstRedial: ((err: Error) => void) | null = null;
     const socket = await AgentNetSocket.openWithBindings({
       client: {
         base: 'https://relay.example.test',
@@ -1805,8 +1806,12 @@ it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
           connect: async () => {
             connectAttempt += 1;
             if (connectAttempt === 1) return initial.channel;
+            if (connectAttempt === 2) {
+              return new Promise<PeerChannel>((_resolve, reject) => {
+                rejectFirstRedial = reject;
+              });
+            }
             if (mode === 'recover-on-second-dial') {
-              if (connectAttempt === 2) throw new Error('TRANSIENT_DIAL_FAILED');
               return recovered.channel;
             }
             throw new Error('PERSISTENT_DIAL_FAILED');
@@ -1870,30 +1875,60 @@ it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
         { bytes: frameBytes(survivingInvoke) },
         { bytes: frameBytes(closedPush) },
       ]);
-      // First redial fails immediately; must NOT prematurely reject survivingInvoke with DEVICE_OFFLINE.
-      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(1);
       expect(connectAttempt).toBe(2);
+      expect(rejectFirstRedial).not.toBeNull();
+
+      // Send a brand-new invoke via normal route() WHILE the first redial is still in flight!
+      // It must share the single recovery owner and NOT register a separate catch that wipes pending.
+      const concurrentInvoke = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-new-during-redial',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: ['during-redial'] },
+      };
+      socket.send(JSON.stringify(concurrentInvoke));
+
+      // Now first redial fails; neither survivingInvoke nor concurrentInvoke may be prematurely rejected!
+      rejectFirstRedial!(new Error('TRANSIENT_DIAL_FAILED'));
+      await vi.advanceTimersByTimeAsync(10);
       expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-survive-1')).toBe(false);
+      expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-new-during-redial')).toBe(false);
+
+      // Also enqueue a second new invoke during the backoff wait window (between dial #1 fail and dial #2).
+      const backoffInvoke = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-during-backoff',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: ['during-backoff'] },
+      };
+      socket.send(JSON.stringify(backoffInvoke));
 
       if (mode === 'recover-on-second-dial') {
-        // Advance past first backoff timer -> second redial succeeds and flushes all 3 frames cleanly!
+        // Advance past first backoff timer -> second redial succeeds and flushes ALL 5 frames cleanly!
         await vi.advanceTimersByTimeAsync(2_000);
         expect(connectAttempt).toBe(3);
         expect(recovered.sent.some((m) => m.kind === 'invoke-result' && m.id === 'req-read-disabled')).toBe(true);
         expect(recovered.sent.some((m) => m.kind === 'invoke' && m.id === 'req-survive-1')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'invoke' && m.id === 'req-new-during-redial')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'invoke' && m.id === 'req-during-backoff')).toBe(true);
         expect(recovered.sent.some((m) => m.kind === 'push' && (m.payload as { channel?: string })?.channel === 'device-link:remote-terminal:event:v1')).toBe(true);
-        expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-survive-1')).toBe(false);
+        expect(delivered.some((m) => m.kind === 'relay-error')).toBe(false);
       } else {
-        // Advance past bounded backoff retries (3 failed redials) -> survivingInvoke gets explicit DEVICE_OFFLINE error!
+        // Advance past bounded backoff retries (3 failed redials) -> ALL non-resend invokes get explicit DEVICE_OFFLINE!
         await vi.advanceTimersByTimeAsync(10_000);
         expect(connectAttempt).toBeGreaterThanOrEqual(4);
-        expect(delivered).toContainEqual(
-          expect.objectContaining({
-            kind: 'relay-error',
-            id: 'req-survive-1',
-            payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
-          }),
-        );
+        for (const reqId of ['req-survive-1', 'req-new-during-redial', 'req-during-backoff']) {
+          expect(delivered).toContainEqual(
+            expect.objectContaining({
+              kind: 'relay-error',
+              id: reqId,
+              payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+            }),
+          );
+        }
       }
     } finally {
       socket.close();

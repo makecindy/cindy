@@ -1357,4 +1357,18 @@ describe('RemoteTerminalScreen', () => {
       { sessionId: 'term_keep_cwd', cwd: '/workspace/task-a' },
     ]);
   });
+
+  it('preserves cursorCol on CSI 2K and handles narrow-PTY wrapping with vertical CSI A/0J redraw', () => {
+    const eraseBuf = new AnsiTerminalBuffer();
+    eraseBuf.append('abc\x1b[2KZ');
+    expect(eraseBuf.plainText()).toBe('   Z');
+
+    // 16-col narrow PTY: `$ echo hello world` wraps across 2 display rows;
+    // Bash moves up via CSI A to row 0 col 2 and redraws after inserting `X`.
+    const wrapBuf = new AnsiTerminalBuffer({ cols: 16 });
+    wrapBuf.append('$ echo hello world');
+    expect(wrapBuf.plainText()).toBe('$ echo hello wor\nld');
+    wrapBuf.append('\x1b[A\x1b[3G\x1b[0JXecho hello world');
+    expect(wrapBuf.plainText()).toBe('$ Xecho hello wo\nrld');
+  });
 });

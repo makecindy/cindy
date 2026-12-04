@@ -95,13 +95,18 @@ export interface CoreDial {
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
-class CoreChannel implements PeerChannel {
+export class CoreChannel implements PeerChannel {
   readonly remoteId: string;
   private readonly events = new ChannelEvents();
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private outbound: SendStream;
+  /** Dedicated DATA stream for guarded frames when peer supports `dataReset`, isolating `this.outbound`'s core send buffer. */
+  private guardedOutbound: SendStream | null = null;
   private readonly control: SendStream;
   private peerDataReset = false;
+  private peerControlEnded = false;
+  private readonly activeInboundData = new Set<number>();
+  private peerDrainTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly localCandidates: Address[];
   /** Direct or relayed, and when to probe or measure which path (pathRouter.ts, shared with the native engine's transport). */
   private readonly router: PathRouter<PeerAddress>;
@@ -196,6 +201,7 @@ class CoreChannel implements PeerChannel {
         if (kind === null) {
           kind = chunk[0];
           chunk = chunk.subarray(1);
+          if (kind === DATA) this.activeInboundData.add(stream.id);
         }
         if (kind === DATA) {
           if (chunk.length) this.events.data(chunk, stream.id);
@@ -223,15 +229,38 @@ class CoreChannel implements PeerChannel {
         }
         if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
       });
-      // 对端结束了它的数据流：旧端结束 DATA 即关闭连接；支持 dataReset 的对端允许废弃旧 DATA 流并在同连接新开 DATA 流，仅在 CONTROL 结束时关闭连接。
+      // 对端结束了它的数据流：旧端结束 DATA 即关闭连接；支持 dataReset 的对端允许废弃旧 DATA 流并在同连接新开 DATA 流，
+      // 优雅关闭时若高优先级 CONTROL FIN 先于 DATA 尾部到达，等在途 DATA 流收尾（有界超时）后再关链。
       stream.on('end', () => {
-        if (kind === DATA && !this.peerDataReset) this.close();
-        if (kind === CONTROL && this.peerDataReset) this.close();
+        if (kind === DATA) {
+          this.activeInboundData.delete(stream.id);
+          if (!this.peerDataReset) {
+            this.close();
+          } else if (this.peerControlEnded && this.activeInboundData.size === 0) {
+            clearTimeout(this.peerDrainTimer);
+            this.peerDrainTimer = undefined;
+            this.close();
+          }
+        } else if (kind === CONTROL && this.peerDataReset) {
+          this.peerControlEnded = true;
+          if (this.activeInboundData.size === 0) {
+            clearTimeout(this.peerDrainTimer);
+            this.peerDrainTimer = undefined;
+            this.close();
+          } else if (!this.peerDrainTimer) {
+            this.peerDrainTimer = setTimeout(() => {
+              this.peerDrainTimer = undefined;
+              this.close();
+            }, DRAIN_TIMEOUT_MS);
+            this.peerDrainTimer.unref();
+          }
+        }
         if (kind === SESSION_BODY_KIND && bodyKey !== null) this.sessionBody(bodyKey, null);
       });
     });
     connection.on('close', () => {
       clearTimeout(this.closeTimer); this.closeTimer = undefined;
+      clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
@@ -367,14 +396,26 @@ class CoreChannel implements PeerChannel {
     this.router.onLocalNetworkChanged();
   }
 
-  private openDataStream(): SendStream {
+  private openDataStream(guarded = false): SendStream {
     const stream = this.connection.openStream('normal');
     stream.write(Uint8Array.of(DATA));
     stream.onPartialRevoke((surviving) => {
       const items = surviving as import('./types.js').PeerChannelResetItem[];
       if (this.peerDataReset && !this.events.closed && !this.connection.closed) {
         try {
-          const next = this.openDataStream();
+          if (guarded) {
+            this.guardedOutbound = null;
+            for (const entry of items) {
+              if (!entry.guard) {
+                this.outbound.write(entry.bytes, undefined, entry.resend);
+              } else {
+                this.guardedOutbound ??= this.openDataStream(true);
+                this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
+              }
+            }
+            return;
+          }
+          const next = this.openDataStream(false);
           this.outbound = next;
           for (const entry of items) next.write(entry.bytes, entry.guard, entry.resend);
           return;
@@ -396,10 +437,15 @@ class CoreChannel implements PeerChannel {
       guard = undefined;
     }
     if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
+    if (guard && this.peerDataReset) {
+      this.guardedOutbound ??= this.openDataStream(true);
+      this.guardedOutbound.write(bytes, guard, resend);
+      return;
+    }
     this.outbound.write(bytes, guard, resend);
   }
 
-  get bufferedAmount(): number { return this.outbound.pendingBytes + this.control.pendingBytes; }
+  get bufferedAmount(): number { return this.outbound.pendingBytes + (this.guardedOutbound?.pendingBytes ?? 0) + this.control.pendingBytes; }
 
   onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.events.onData(handler);
@@ -581,7 +627,10 @@ class CoreChannel implements PeerChannel {
     this.router.stop(); this.events.close();
     // Keep `webrtcPort` attached until `connection.on('close')` fires after the drain
     // so Noise FIN/close frames can finish flushing over WebRTC.
+    clearTimeout(this.peerDrainTimer);
+    this.peerDrainTimer = undefined;
     this.outbound.finish();
+    this.guardedOutbound?.finish();
     this.control.finish();
     if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
     // Local FIN/ACK completion does not prove the peer's already-written data
