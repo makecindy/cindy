@@ -8,6 +8,11 @@ export interface WindowsDeepLinkNative {
   sendDeepLink(scope: string, message: string): boolean;
 }
 
+// Private startup mode of the personal executable; the native launcher uses the
+// same flag and acknowledges only this exit code, never an ordinary clean exit.
+export const WINDOWS_PERSONAL_ACTIVATION_FLAG = '--cindy-version-taskbar-activation';
+export const WINDOWS_PERSONAL_ACTIVATION_ACK = 42;
+
 const MAX_MESSAGE_BYTES = 32_768;
 const MAX_RECEIPTS = 256;
 const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -85,10 +90,12 @@ export function createWindowsDeepLinkHandoff(options: {
 
   return {
     dispatch,
-    start(): void {
+    start(): boolean {
       try {
         // Normal applications retain Electron's existing single-instance path.
-        if (closed || server || !options.native.isProcessElevated()) return;
+        if (closed) return false;
+        if (server) return true;
+        if (!options.native.isProcessElevated()) return false;
         server = options.native.startDeepLinkServer(scope, (message) => {
           if (closed || Buffer.byteLength(message) > MAX_MESSAGE_BYTES) return;
           try {
@@ -101,8 +108,10 @@ export function createWindowsDeepLinkHandoff(options: {
             options.onFailure('receive');
           }
         });
+        return true;
       } catch {
         options.onFailure('listen');
+        return false;
       }
     },
     forward(url: string, data: unknown): boolean {
