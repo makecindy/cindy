@@ -1,3 +1,4 @@
+import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
 import { acceptSharedTurnValue } from '../sharedTurnValue.js';
 import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
 /**
@@ -1387,8 +1388,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             // The allocate response can be lost after O has already changed M's
             // lease. Reconfirm A even when B's outcome is ambiguous.
             try {
-              await authorizeCurrentExecutor(previousModel);
-              await setModel(previousModel, { providerId: null });
+              await withoutScheduledModelDispatch(async () => {
+                await authorizeCurrentExecutor(previousModel);
+                await setModel(previousModel, { providerId: null });
+              });
             } catch (restoreError) {
               directTasks.delete(taskKey);
               log.warn('shared provider previous model could not be restored', { error: String(restoreError) });

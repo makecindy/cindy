@@ -15,6 +15,11 @@ export function withScheduledModelDispatch<T>(options: ScheduledModelDispatch, r
   }, run);
 }
 
+/** Compensation restores state rather than continuing a cancelled scheduled switch. */
+export function withoutScheduledModelDispatch<T>(run: () => T): T {
+  return dispatch.exit(run);
+}
+
 export function currentScheduledModelDispatch(): ScheduledModelDispatch | undefined {
   return dispatch.getStore();
 }

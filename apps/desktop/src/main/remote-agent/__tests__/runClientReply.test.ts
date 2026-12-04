@@ -10,10 +10,39 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
 import { RemoteAgentPoller } from '../controller/poller';
 import { remoteAgentInvoker, remoteAgentLinkError, RemoteAgentRunClient } from '../controller/runClient';
-
-import { withScheduledModelDispatch } from '../controller/scheduledModelDispatch';
+import { withScheduledModelDispatch, withoutScheduledModelDispatch } from '../controller/scheduledModelDispatch';
 
 afterEach(() => vi.useRealTimers());
+
+// #15642: an aborted scheduled switch must not suppress the existing
+// compensating setModel call for the still-live share.
+it('allows the compensating model call outside an aborted scheduled scope', async () => {
+  const paused = new AbortController();
+  const transport = vi.fn(async (_device: string, _channel: string, args: unknown[],
+    options?: { beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal }) => {
+    options?.beforeDispatch?.();
+    const request = parseRemoteAgentRequest(args[0]);
+    if (request.op !== 'call') throw new Error('expected model call');
+    client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: request.callId, ok: true, value: 'restored' }) + '\n'), false);
+    return { ok: true, result: {} };
+  });
+  const client = new RemoteAgentRunClient(randomUUID(), {
+    invoke: remoteAgentInvoker('host', transport), unregister() {},
+  } as unknown as RemoteAgentPoller, {
+    onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'callback', value: null }),
+  }, randomUUID);
+  try {
+    await withScheduledModelDispatch({ signal: paused.signal }, async () => {
+      paused.abort();
+      await expect(client.call('setModel', ['new'])).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(withoutScheduledModelDispatch(() => client.call('setModel', ['old']))).resolves.toBe('restored');
+    });
+    expect(transport.mock.calls.filter(([, , , options]) => options?.cancelBeforeWrite)).toHaveLength(0);
+  } finally {
+    client.abandon('fixture-complete');
+  }
+});
 
 describe('scheduled remote setModel pre-write recovery', () => {
   // #15631: Simulate Device Link admission and report the business execution at

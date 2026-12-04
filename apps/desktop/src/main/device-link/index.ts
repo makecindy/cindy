@@ -257,6 +257,7 @@ import {
   noteProviderShareAccessFailure,
   notifyReceivedShareCatalogChanged,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
+  resolveRemoteAgentTarget,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
 import {
@@ -3747,6 +3748,17 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
+  if (options?.cancelBeforeWrite) {
+    options.cancelBeforeWrite.throwIfAborted();
+    // A one-off retry may use an existing link only. Do not join startup,
+    // restore a closed link, or cross the daemon's local cancellation boundary.
+    const readyClient = client;
+    if (isDelegatedToLiveDaemon() || !readyClient?.isLinkReady(deviceId) || readyClient.needsLinkRecovery(deviceId)) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
+    }
+    return readyClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+      { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
+  }
   // Cleanup is best effort over the existing link. A late file answer must never
   // reopen the remote session just to dispose its now-unwanted allocation.
   if (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close') {
@@ -3772,9 +3784,6 @@ async function remoteInvokeLive(
     // 授权),或显式 CLOSE_LINK(复验取消代次)(review P1 ×2)。
     preSend();
     if (isDelegatedToLiveDaemon()) {
-      // The daemon request envelope does not carry a caller's local AbortSignal.
-      // A guarded retry must fail before enqueue rather than cross that boundary.
-      if (options?.cancelBeforeWrite) throw new DeviceLinkError('BACKPRESSURE', 'pre-write cancellation unavailable on daemon route');
       await ensureInvokeLinkReady(
         () => !daemonOutboundLinks.has(deviceId),
         () => openRemoteLink(deviceId, { observed: false }),
@@ -3796,7 +3805,7 @@ async function remoteInvokeLive(
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
     // 同账号专用的 tryPeerInvoke 不用于 scoped peer；供应商分享直连由 DeviceLinkClient 的可靠传输层处理。
-    if (!isScopedPeer(deviceId) && !options?.cancelBeforeWrite) {
+    if (!isScopedPeer(deviceId)) {
       // 直连会保存这个回调，之后在空闲关闭等定时器里调用（届时 preSend 可能已失效）。
       // 必须是 async：失效时返回 rejected promise，不能同步抛出绕过调用方的 .catch。
       const accelerated = await tryPeerInvoke(deviceId, channel, args, async (peer, nextChannel, nextArgs) => {
@@ -3884,7 +3893,9 @@ export async function remoteBackgroundInvoke(
   const retained = shareId ? findReceivedShareForExecution(shareId) : null;
   const deviceId = retained?.status === 'active'
     ? providerShareHostPeer(retained.shareId, retained.hostDeviceId)
-    : await resolveRemoteAgentTargetWhenReady(agentDeviceId);
+    : options?.cancelBeforeWrite
+      ? resolveRemoteAgentTarget(agentDeviceId)
+      : await resolveRemoteAgentTargetWhenReady(agentDeviceId);
   assertCurrent();
   options?.preSend?.();
   const shared = deviceId !== agentDeviceId || parseProviderSharePeer(deviceId)?.role === 'host';
@@ -4001,6 +4012,7 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
 
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: BackgroundInvokeOptions): Promise<InvokeResultPayload> {
   options?.preSend?.();
+  if (options?.cancelBeforeWrite) return remoteInvokeLive(deviceId, channel, args, options);
   const needsOpen = isDelegatedToLiveDaemon()
     ? !daemonOutboundLinks.has(deviceId)
     : (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId));

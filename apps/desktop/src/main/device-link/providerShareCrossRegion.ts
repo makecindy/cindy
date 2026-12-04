@@ -999,6 +999,14 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
   const preSend = () => options?.preSend?.();
   try {
     preSend();
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peerKey) || client.needsLinkRecovery(peerKey)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready share link');
+      }
+      return client.invoke(peerKey, { channel, args }, timeoutMs,
+        { preSend, beforeDispatch: options.beforeDispatch, cancelBeforeWrite: options.cancelBeforeWrite });
+    }
     if (!client.hasOfflineDirectPath(peerKey)) await client.waitUntilOnline(ONLINE_WAIT_MS);
     preSend();
     const open = async () => {

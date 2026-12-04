@@ -291,7 +291,8 @@ Device Link 的网络提示在防抖期间收到有效帧，就已取得该提�
 `BACKPRESSURE` 且 `inFlight === false` 时，等待 500 ms 后补试一次，并要求可取消信号。
 暂停或删除在准入队列中只撤掉本次等待，在可靠发送队列中且首次写出前按原序号退役为空占位；
 已经写出的调用继续结算，不因暂停误报未送达。不重试整轮、正文、交付未知或手动调用。
-不重建链路，不更改其它请求的准入和顺序；不支持该取消边界的路由不补试。
+只复用已就绪的 Device Link，不等待上线、不重建链路、不转移给 Agent-Net 或 daemon，不更改其它请求的准入和顺序。
+共享模型切换失败后的原模型授权恢复不继承已取消的调度上下文。
 回归见 [控制侧调用](../../apps/desktop/src/main/remote-agent/__tests__/runClientReply.test.ts)、
 [准入排队](../../packages/device-link/src/__tests__/invokeScheduler.test.ts)和
 [可靠传输](../../packages/device-link/src/__tests__/client.test.ts)。
