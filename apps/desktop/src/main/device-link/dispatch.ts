@@ -406,6 +406,8 @@ interface CachedRemoteInvokeResult {
   result: InvokeResultPayload;
   bytes: number;
   fingerprint: string;
+  admittedControlRevocationVersion?: number;
+  admittedDeviceRevocationVersion?: number;
 }
 interface InFlightRemoteInvoke {
   channel?: string;
@@ -413,6 +415,8 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
+  admittedControlRevocationVersion?: number;
+  admittedDeviceRevocationVersion?: number;
   coalescedWaiter?: boolean;
   coalescedWaiters?: number;
 }
@@ -3799,6 +3803,17 @@ function getTrackedControllerIds(): string[] {
     ...topicSubscriptionControllers,
     ...reportedControllerNameByDevice.keys(),
   ]);
+  for (const key of inFlightRemoteInvokeResults.keys()) {
+    const sep = key.indexOf('\u0000');
+    if (sep > 0) ids.add(key.slice(0, sep));
+  }
+  for (const key of completedRemoteInvokeResults.keys()) {
+    const sep = key.indexOf('\u0000');
+    if (sep > 0) ids.add(key.slice(0, sep));
+  }
+  for (const queued of remoteInvokeResultOutbox.values()) {
+    ids.add(queued.src);
+  }
   return [...ids].filter((id) => !isScopedPeer(id));
 }
 
@@ -3908,6 +3923,9 @@ function hasRetainedControllerState(deviceId: string): boolean {
   if (offlinePushQueue.snapshot(deviceId).length > 0) return true;
   if (remoteInvokeResultOutboxState(deviceId).messages > 0) return true;
   const prefix = `${deviceId}\u0000`;
+  for (const key of inFlightRemoteInvokeResults.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
   for (const key of completedRemoteInvokeResults.keys()) {
     if (key.startsWith(prefix)) return true;
   }
@@ -4336,9 +4354,17 @@ async function handleInvoke(
     }
     return;
   }
-  // Capture the epoch AFTER admission so stale retained-state retirement in
-  // currentRemoteInvokeAdmissionFailure fences prior work without dropping this restored invoke.
+  // Capture the epoch and revocation versions AFTER admission so stale retained-state retirement in
+  // currentRemoteInvokeAdmissionFailure fences prior work without dropping this restored invoke,
+  // and so this in-flight entry stays self-verifying even if controllerRetainedStateVersion evicts `src`.
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const admittedSettings = !isScopedPeer(src) ? readDeviceLinkSettings() : null;
+  const admittedControlRevocationVersion = admittedSettings
+    ? (admittedSettings.remoteControlRevocationVersion ?? 0)
+    : undefined;
+  const admittedDeviceRevocationVersion = admittedSettings
+    ? effectiveControllerRevocationVersion(admittedSettings, src)
+    : undefined;
   if (!isScopedPeer(src) && payload?.transfer) {
     const transferOpts = parseInvokeTransferOptions(payload.transfer);
     if (transferOpts?.retired) {
@@ -4367,6 +4393,8 @@ async function handleInvoke(
       payload?.args,
       fingerprint,
       queued.coalescedWaiter,
+      queued.controlRevocationVersion,
+      queued.deviceRevocationVersion,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -4386,6 +4414,9 @@ async function handleInvoke(
       payload?.channel,
       payload?.args,
       fingerprint,
+      false,
+      cached.admittedControlRevocationVersion,
+      cached.admittedDeviceRevocationVersion,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'cached invoke-result could not be queued');
     }
@@ -4399,18 +4430,41 @@ async function handleInvoke(
     }
     if (inFlight.linkEpoch !== invokeLinkEpoch) return;
     const rawResult = await inFlight.promise;
-    const result = postAwaitInvokeResultStillAuthorized(client, src, invokeLinkEpoch, rawResult);
-    if (!result) return;
-    if (!await sendAuthorizedInvokeResultSafe(
+    const inFlightControlVer = inFlight.admittedControlRevocationVersion ?? admittedControlRevocationVersion;
+    const inFlightDeviceVer = inFlight.admittedDeviceRevocationVersion ?? admittedDeviceRevocationVersion;
+    const decision = postAwaitInvokeResultStillAuthorized(
       client,
       src,
-      requestId,
-      result,
-      payload?.channel,
-      payload?.args,
-      fingerprint,
-      inFlight.coalescedWaiter,
-    )) {
+      invokeLinkEpoch,
+      rawResult,
+      inFlightControlVer,
+      inFlightDeviceVer,
+    );
+    if (decision.kind === 'drop') return;
+    const sent = decision.kind === 'denial'
+      ? sendInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        inFlight.coalescedWaiter,
+      )
+      : await sendAuthorizedInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        inFlight.coalescedWaiter,
+        inFlightControlVer,
+        inFlightDeviceVer,
+      );
+    if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'in-flight invoke-result could not be queued');
     }
     return;
@@ -4496,24 +4550,33 @@ async function handleInvoke(
       );
       return;
     }
+    const waiterControlVer = existingListing.admittedControlRevocationVersion ?? admittedControlRevocationVersion;
+    const waiterDeviceVer = existingListing.admittedDeviceRevocationVersion ?? admittedDeviceRevocationVersion;
     const waiterEntry: InFlightRemoteInvoke = {
       channel: payload?.channel,
       promise: existingListing.promise,
       bytes: invokeBytes,
       fingerprint,
       linkEpoch: invokeLinkEpoch,
+      admittedControlRevocationVersion: waiterControlVer,
+      admittedDeviceRevocationVersion: waiterDeviceVer,
       coalescedWaiter: true,
     };
     inFlightRemoteInvokeResults.set(cacheKey, waiterEntry);
     inFlightRemoteInvokeBytes += invokeBytes;
     inFlightCoalescedWaiterCount += 1;
     existingListing.coalescedWaiters = (existingListing.coalescedWaiters ?? 0) + 1;
-    let joined: InvokeResultPayload;
+    let decision: PostAwaitInvokeDecision;
     try {
       const rawJoined = normalizeInvokeResultForWire(await existingListing.promise);
-      const checkedJoined = postAwaitInvokeResultStillAuthorized(client, src, invokeLinkEpoch, rawJoined);
-      if (!checkedJoined) return;
-      joined = checkedJoined;
+      decision = postAwaitInvokeResultStillAuthorized(
+        client,
+        src,
+        invokeLinkEpoch,
+        rawJoined,
+        waiterControlVer,
+        waiterDeviceVer,
+      );
     } finally {
       if (inFlightRemoteInvokeResults.get(cacheKey) === waiterEntry) {
         inFlightRemoteInvokeResults.delete(cacheKey);
@@ -4522,16 +4585,31 @@ async function handleInvoke(
         existingListing.coalescedWaiters = Math.max(0, (existingListing.coalescedWaiters ?? 1) - 1);
       }
     }
-    if (!await sendAuthorizedInvokeResultSafe(
-      client,
-      src,
-      requestId,
-      joined,
-      payload?.channel,
-      payload?.args,
-      fingerprint,
-      true,
-    )) {
+    if (decision.kind === 'drop') return;
+    const sent = decision.kind === 'denial'
+      ? sendInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        true,
+      )
+      : await sendAuthorizedInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        true,
+        waiterControlVer,
+        waiterDeviceVer,
+      );
+    if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'coalesced invoke-result could not be queued');
     }
     return;
@@ -4606,12 +4684,14 @@ async function handleInvoke(
     payload?.channel,
     payload?.args,
   ).finally(releaseBusyLease);
-  const inFlightEntry = {
+  const inFlightEntry: InFlightRemoteInvoke = {
     channel: payload?.channel,
     promise: resultPromise,
     bytes: invokeBytes,
     fingerprint,
     linkEpoch: invokeLinkEpoch,
+    admittedControlRevocationVersion,
+    admittedDeviceRevocationVersion,
   };
   inFlightRemoteInvokeResults.set(cacheKey, inFlightEntry);
   inFlightRemoteInvokeBytes += invokeBytes;
@@ -4630,16 +4710,19 @@ async function handleInvoke(
       log.debug(`remote invoke slow execution ${slowResultLabel}`
         + ` executionWaitMs=${executionWaitMs} ok=${result.ok} stagesMs=${JSON.stringify(timing.stages)}`);
     }
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
-      if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=link-reset`);
-      return;
-    }
-    const checkedResult = postAwaitInvokeResultStillAuthorized(client, src, invokeLinkEpoch, result);
-    if (!checkedResult) {
+    const decision = postAwaitInvokeResultStillAuthorized(
+      client,
+      src,
+      invokeLinkEpoch,
+      result,
+      admittedControlRevocationVersion,
+      admittedDeviceRevocationVersion,
+    );
+    if (decision.kind === 'drop') {
       if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=revoked`);
       return;
     }
-    result = checkedResult;
+    result = decision.result;
   } finally {
     if (inFlightRemoteInvokeResults.get(cacheKey) === inFlightEntry) {
       inFlightRemoteInvokeResults.delete(cacheKey);
@@ -4757,18 +4840,89 @@ function currentRemoteInvokeAdmissionFailure(src: string, client?: PeerLinks | n
   return admitOrdinaryController(src, client);
 }
 
+type PostAwaitInvokeDecision =
+  | { kind: 'drop' }
+  | { kind: 'denial'; result: InvokeResultPayload }
+  | { kind: 'deliver'; result: InvokeResultPayload };
+
+function isAdmittedVersionBeforeSettings(
+  src: string,
+  settings: DeviceLinkSettings,
+  admittedControlVersion?: number,
+  admittedDeviceVersion?: number,
+): boolean {
+  if (isScopedPeer(src)) return false;
+  if (
+    admittedControlVersion !== undefined
+    && admittedControlVersion < (settings.remoteControlRevocationVersion ?? 0)
+  ) {
+    return true;
+  }
+  if (
+    admittedDeviceVersion !== undefined
+    && admittedDeviceVersion < effectiveControllerRevocationVersion(settings, src)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function postAwaitInvokeResultStillAuthorized(
   client: PeerLinks,
   src: string,
   invokeLinkEpoch: number,
   result: InvokeResultPayload,
-): InvokeResultPayload | null {
-  if ((activeClient !== null && activeClient !== client) || (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
-    return null;
+  admittedControlVersion?: number,
+  admittedDeviceVersion?: number,
+): PostAwaitInvokeDecision {
+  if (activeClient !== null && activeClient !== client) {
+    return { kind: 'drop' };
+  }
+  const epochMoved = (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch;
+  if (!isScopedPeer(src)) {
+    const currentSettings = readDeviceLinkSettings();
+    // If the peer is still globally disabled or explicitly revoked, return only the sanitized
+    // admission denial — even if a sibling coalesced flight already retired state and bumped
+    // remoteInvokeLinkEpoch 1 microtask earlier (without retiring that sibling's denial frame).
+    if (!currentSettings.remoteControlEnabled) {
+      if (!epochMoved) {
+        currentRemoteInvokeAdmissionFailure(src, client);
+      }
+      return {
+        kind: 'denial',
+        result: { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } },
+      };
+    }
+    if (currentSettings.revokedControllers?.includes(src)) {
+      if (!epochMoved) {
+        currentRemoteInvokeAdmissionFailure(src, client);
+      }
+      return {
+        kind: 'denial',
+        result: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } },
+      };
+    }
+    if (epochMoved) {
+      return { kind: 'drop' };
+    }
+    // Check the entry's own captured admission versions directly so bounded-map eviction of
+    // controllerRetainedStateVersion during slow execution cannot allow a pre-revocation
+    // reply to cross a revoke->restore boundary.
+    if (isAdmittedVersionBeforeSettings(src, currentSettings, admittedControlVersion, admittedDeviceVersion)) {
+      syncRemoteControlAccessGeneration();
+      noteControllerAccessAllowed(src);
+      retireStaleControllerAuthorization(src, {
+        client,
+        closeReason: acceptedLinkControllers.has(src) ? 'revoked' : undefined,
+      });
+      return { kind: 'drop' };
+    }
+  } else if (epochMoved) {
+    return { kind: 'drop' };
   }
   const admission = currentRemoteInvokeAdmissionFailure(src, client);
   if (activeClient !== null && activeClient !== client) {
-    return null;
+    return { kind: 'drop' };
   }
   if (admission) {
     // If an ordinary peer is already restored (neither globally disabled nor currently in
@@ -4779,15 +4933,15 @@ function postAwaitInvokeResultStillAuthorized(
     if (!isScopedPeer(src)) {
       const settings = readDeviceLinkSettings();
       if (settings.remoteControlEnabled && !settings.revokedControllers?.includes(src)) {
-        return null;
+        return { kind: 'drop' };
       }
     }
-    return admission;
+    return { kind: 'denial', result: admission };
   }
   if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
-    return null;
+    return { kind: 'drop' };
   }
-  return result;
+  return { kind: 'deliver', result };
 }
 
 function remoteListingFlightKey(src: string, payload: InvokePayload): string {
@@ -4920,6 +5074,8 @@ function rememberRemoteInvokeResult(
   key: string,
   fingerprint: string,
   result: InvokeResultPayload,
+  admittedControlRevocationVersion?: number,
+  admittedDeviceRevocationVersion?: number,
 ): void {
   const serialized = safeJsonStringify(result);
   if (!serialized) return;
@@ -4929,7 +5085,13 @@ function rememberRemoteInvokeResult(
     completedRemoteInvokeResultBytes -= previous.bytes;
     completedRemoteInvokeResults.delete(key);
   }
-  completedRemoteInvokeResults.set(key, { result, bytes, fingerprint });
+  completedRemoteInvokeResults.set(key, {
+    result,
+    bytes,
+    fingerprint,
+    admittedControlRevocationVersion,
+    admittedDeviceRevocationVersion,
+  });
   completedRemoteInvokeResultBytes += bytes;
   while (
     completedRemoteInvokeResults.size > REMOTE_INVOKE_RESULT_CACHE_LIMIT
@@ -5061,21 +5223,34 @@ async function authorizeRemoteBotResult(
 
 /** Revalidate cached/replayed replies without executing a mutation twice. */
 async function sendAuthorizedInvokeResultSafe(
-  ...args: Parameters<typeof sendInvokeResultSafe>
+  client: PeerLinks,
+  src: string,
+  requestId: string,
+  result: InvokeResultPayload,
+  channel?: string,
+  args?: unknown[],
+  fingerprint?: string,
+  coalescedWaiter = false,
+  admittedControlVersion?: number,
+  admittedDeviceVersion?: number,
 ): Promise<boolean> {
-  if (!hasRemoteBotSessionLookup()) return sendInvokeResultSafe(...args);
-  const [client, src] = args;
+  if (!hasRemoteBotSessionLookup()) {
+    return sendInvokeResultSafe(client, src, requestId, result, channel, args, fingerprint, coalescedWaiter);
+  }
   const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
-  args[3] = await authorizeRemoteBotResult(args[4], args[5], args[3]);
-  if ((activeClient !== null && activeClient !== client) || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
-  const admission = currentRemoteInvokeAdmissionFailure(src, client);
-  // Re-check epoch AFTER admission for BOTH ok:true and ok:false business replies:
-  // stale retained-state cleanup may have purged the pre-revocation cache and advanced
-  // remoteInvokeLinkEpoch while still returning null.
-  if ((activeClient !== null && activeClient !== client) || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
-  if (admission) args[3] = admission;
-  return sendInvokeResultSafe(...args);
+  const authorizedResult = await authorizeRemoteBotResult(channel, args, result);
+  if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
+  const decision = postAwaitInvokeResultStillAuthorized(
+    client,
+    src,
+    epoch,
+    authorizedResult,
+    admittedControlVersion,
+    admittedDeviceVersion,
+  );
+  if (decision.kind === 'drop') return true;
+  return sendInvokeResultSafe(client, src, requestId, decision.result, channel, args, fingerprint, coalescedWaiter);
 }
 
 /**
@@ -5131,18 +5306,6 @@ function sendInvokeResultSafe(
   // 远程 Agent 的每个 op 自带幂等(poll 按游标、其余按各自 id 去重)，高频的事件流结果不进
   // 全局去重缓存，免得冲掉其它控制端非幂等调用的去重记录。Agent-Net 会话上的文件块
   // (stream-read / stream-rpc)同理：会话不重发，块又多又大，不进这份缓存。
-  if (
-    fingerprint !== undefined
-    && channel !== REMOTE_AGENT_CHANNEL
-    && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
-    && !isFilePeerStreamTransfer({ channel, args })
-  ) {
-    rememberRemoteInvokeResult(key, fingerprint, attempt.result);
-  }
-  if (attempt.sent) {
-    removeRemoteInvokeResultOutboxEntry(key, true);
-    return true;
-  }
   const queuedSettings = !isScopedPeer(src) ? readDeviceLinkSettings() : null;
   const activeLink = !isScopedPeer(src) ? acceptedLinkControllers.get(src) : undefined;
   const retained = !isScopedPeer(src) ? controllerRetainedStateVersion.get(src) : undefined;
@@ -5156,6 +5319,24 @@ function sendInvokeResultSafe(
       ?? retained?.device
       ?? effectiveControllerRevocationVersion(queuedSettings, src))
     : undefined;
+  if (
+    fingerprint !== undefined
+    && channel !== REMOTE_AGENT_CHANNEL
+    && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && !isFilePeerStreamTransfer({ channel, args })
+  ) {
+    rememberRemoteInvokeResult(
+      key,
+      fingerprint,
+      attempt.result,
+      controlRevocationVersion,
+      deviceRevocationVersion,
+    );
+  }
+  if (attempt.sent) {
+    removeRemoteInvokeResultOutboxEntry(key, true);
+    return true;
+  }
   return enqueueRemoteInvokeResult({
     src,
     requestId,

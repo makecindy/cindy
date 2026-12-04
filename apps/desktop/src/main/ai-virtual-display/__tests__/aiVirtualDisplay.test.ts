@@ -2522,6 +2522,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
     overrides?: {
       hasRemoteBotSessionLookup?: () => boolean;
       assertRemoteBotInvocationAllowed?: (...args: unknown[]) => Promise<void>;
+      dispatchLocalInvoke?: (channel: string, args: unknown[]) => Promise<unknown>;
     },
   ) {
     const fake = createFakePeerLinksClient();
@@ -2534,7 +2535,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       noteControllerAccessAllowed: accessHolder.noteControllerAccessAllowed,
       noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
       syncRemoteControlAccessGeneration: accessHolder.syncRemoteControlAccessGeneration,
-      dispatchLocalInvoke: vi.fn(async () => undefined),
+      dispatchLocalInvoke: overrides?.dispatchLocalInvoke ?? vi.fn(async () => undefined),
       assertRemoteBotInvocationAllowed: overrides?.assertRemoteBotInvocationAllowed ?? vi.fn(),
       projectRemoteSessionResult: async (_ch, value) => value,
       projectRemoteBotPush: async (_ch, p) => p,
@@ -4579,6 +4580,271 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       hostClient.stop();
       ctrlDlClient.stop();
       ctrlSessionLinks.stop();
+    }
+  });
+
+  /**
+   * In-flight own-version fencing across bounded controllerRetainedStateVersion eviction (tier: unit).
+   * - 生产入口与可观察结果：无活动链路的普通控制端先发 invoke 进入在途执行，执行期间经真实 4096 次准入
+   *   淘汰 controllerRetainedStateVersion 中该控制端记录，同时跨实例撤权→恢复；在途请求完成时按条目
+   *   自身保存的准入版本直接复核并丢弃旧结果，随后新授权下的新请求仍可执行并返回 ok:true。
+   * - Bug／规则依据：PR #15378 review 6188804640 #1。
+   * - 现有覆盖缺口：此前仅测试保留状态版本仍在表内或已有缓存/离线队列时的撤权复核，未覆盖仅有在途请求且
+   *   controllerRetainedStateVersion 被有界淘汰后的跨实例撤权→恢复。
+   * - 最小失败输入：未 link-open 的控制端发慢 invoke -> 注入 4096 个不同控制端淘汰保留版本表 -> 外部撤权并恢复
+   *   -> 放行慢请求验证零发送 -> 发新 invoke 验证成功。
+   */
+  it('fences an unlinked in-flight invoke with its own admitted revocation versions even after controllerRetainedStateVersion eviction', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-inflight-evict-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+
+      let slowGate: Promise<void> | null = null;
+      let slowEntered: (() => void) | null = null;
+      const customRemoteHandler = async () => {
+        if (slowGate) {
+          slowEntered?.();
+          await slowGate;
+        }
+        return { ok: true, op: 'status', secret: 'pre-eviction-result' };
+      };
+
+      const { client, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        customRemoteHandler as never,
+      );
+
+      try {
+        // 1. Unlinked ordinary peer sends a slow invoke (no link-open, no subscriptions, no cached/outbox entries).
+        let releaseSlow!: () => void;
+        slowGate = new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+        const slowEnteredPromise = new Promise<void>((resolve) => {
+          slowEntered = resolve;
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-unlinked',
+          id: 'req-inflight-evicted',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await slowEnteredPromise;
+
+        // 2. Evict 'peer-unlinked' from the bounded 4096-entry controllerRetainedStateVersion map via real admissions.
+        for (let i = 0; i < 4096; i += 1) {
+          client.emitFrame({
+            v: 1,
+            kind: 'invoke',
+            src: `evict-peer-${i}`,
+            id: `evict-sub-${i}`,
+            payload: { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: [] }] },
+          });
+        }
+        client.sendInvokeResult.mockClear();
+
+        // 3. External instance revokes and restores 'peer-unlinked' while the slow invoke is still in flight.
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-unlinked']);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-unlinked'),
+        );
+
+        // 4. Release the slow invoke: MUST be dropped via its own captured admission versions.
+        releaseSlow();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(
+          client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-unlinked'),
+        ).toEqual([]);
+
+        // 5. Fresh invoke under the restored authorization executes and succeeds normally.
+        slowGate = null;
+        slowEntered = null;
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-unlinked',
+          id: 'req-fresh-restored',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await vi.waitFor(() =>
+          expect(
+            client.sendInvokeResult.mock.calls.some(
+              ([dst, id, payload]) =>
+                dst === 'peer-unlinked'
+                && id === 'req-fresh-restored'
+                && (payload as { ok?: boolean })?.ok === true,
+            ),
+          ).toBe(true),
+        );
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Coalesced listing waiter denial vs restore-drop regression under desktop Bot session lookup (tier: unit).
+   * - 生产入口与可观察结果：启用 hasRemoteBotSessionLookup() === true，经真实 wireInboundDispatch 发出同参
+   *   maker:get-capabilities 主请求与独立 requestId 的合并等待者：
+   *   1) 执行期间持续撤权时，主请求与合并等待者均收到明确 ACCESS_REVOKED（不被 sendAuthorizedInvokeResultSafe
+   *      二次准入推进 epoch 吞掉，且不泄漏 handler 业务结果）；
+   *   2) 执行期间跨实例撤权并恢复时，主请求与合并等待者的旧业务回包均被丢弃。
+   * - Bug／规则依据：PR #15378 review 6188804640 #2。
+   * - 现有覆盖缺口：此前合并等待者将 postAwaitInvokeResultStillAuthorized 生成的拒绝交给
+   *   sendAuthorizedInvokeResultSafe，在启用 Bot 会话查找时二次准入推进 epoch 导致拒绝被吞。
+   * - 最小失败输入：同控制端独立 requestId 发出两条 maker:get-capabilities 形成合并等待，分别测试持续撤权与撤权→恢复。
+   */
+  it('delivers explicit ACCESS_REVOKED to coalesced listing waiters on persistent revocation and drops them after revoke->restore under Bot lookup', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-coalesced-waiter-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      let resolveListing!: (value: unknown) => void;
+      let listingEntered!: () => void;
+      const armListingGate = () => {
+        const entered = new Promise<void>((resolve) => {
+          listingEntered = resolve;
+        });
+        const pending = new Promise<unknown>((resolve) => {
+          resolveListing = resolve;
+        });
+        return { entered, pending };
+      };
+      let currentListingGate = armListingGate();
+
+      const { client, unwire } = createHolderDispatchAndPoller(
+        storeHolder,
+        accessHolder,
+        handleRemoteHolder,
+        {
+          hasRemoteBotSessionLookup: () => true,
+          assertRemoteBotInvocationAllowed: async () => undefined,
+          dispatchLocalInvoke: async () => {
+            listingEntered();
+            return await currentListingGate.pending;
+          },
+        },
+      );
+
+      try {
+        // 1) Persistent revocation: BOTH leader and coalesced waiter (independent request IDs) receive ACCESS_REVOKED.
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-coal', id: 'open-coal-1', payload: {} });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-coal',
+          id: 'list-leader-rev',
+          payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+        });
+        await currentListingGate.entered;
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-coal',
+          id: 'list-waiter-rev',
+          payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+        });
+
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-coal']);
+        resolveListing({ availableModels: [{ id: 'secret-model' }] });
+
+        await vi.waitFor(() => {
+          const replies = client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-coal');
+          expect(replies.length).toBe(2);
+        });
+        const revokedReplies = new Map(
+          client.sendInvokeResult.mock.calls
+            .filter(([dst]) => dst === 'peer-coal')
+            .map(([, id, payload]) => [id, payload]),
+        );
+        expect(revokedReplies.get('list-leader-rev')).toMatchObject({
+          ok: false,
+          error: { code: 'ACCESS_REVOKED' },
+        });
+        expect(revokedReplies.get('list-waiter-rev')).toMatchObject({
+          ok: false,
+          error: { code: 'ACCESS_REVOKED' },
+        });
+        expect(JSON.stringify([...revokedReplies.values()])).not.toContain('secret-model');
+
+        // 2) Revoke->restore mid-flight: BOTH leader and coalesced waiter drop pre-revocation business replies.
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-coal'),
+        );
+        client.sendInvokeResult.mockClear();
+        currentListingGate = armListingGate();
+
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-coal', id: 'open-coal-2', payload: {} });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-coal',
+          id: 'list-leader-restore',
+          payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+        });
+        await currentListingGate.entered;
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-coal',
+          id: 'list-waiter-restore',
+          payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+        });
+
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-coal']);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-coal'),
+        );
+        resolveListing({ availableModels: [{ id: 'stale-pre-restore-model' }] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(
+          client.sendInvokeResult.mock.calls.filter(([dst]) => dst === 'peer-coal'),
+        ).toEqual([]);
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
     }
   });
 });
