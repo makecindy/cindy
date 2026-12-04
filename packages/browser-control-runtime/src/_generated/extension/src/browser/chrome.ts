@@ -229,6 +229,8 @@ function readPsStartTime(pid: number): string | null {
   }
 }
 
+export const MANAGED_CHROME_OWNER_FILE = ".cindy-chrome-owner.json";
+
 export function parseLinuxProcCmdline(
   cmdline: Buffer | string,
 ): { argv: string[] | null; text: string } | null {
@@ -248,10 +250,74 @@ export function parseLinuxProcCmdline(
   };
 }
 
+function recordManagedChromeOwner(params: {
+  userDataDir: string;
+  pid: number;
+  cdpPort: number;
+}): void {
+  if (process.platform !== "linux" || !Number.isSafeInteger(params.pid) || params.pid <= 0) {
+    return;
+  }
+  const startTime = readLinuxProcessStartTime(params.pid);
+  if (!startTime) {
+    return;
+  }
+  try {
+    fs.writeFileSync(
+      path.join(params.userDataDir, MANAGED_CHROME_OWNER_FILE),
+      JSON.stringify({
+        pid: params.pid,
+        startTime,
+        cdpPort: params.cdpPort,
+        userDataDir: params.userDataDir,
+        hostname: os.hostname(),
+      }),
+      { mode: 0o600 },
+    );
+  } catch {
+    // Best-effort; without a matching owner record, collapsed Linux cmdlines fail closed.
+  }
+}
+
+function matchesRecordedManagedChromeOwner(params: {
+  userDataDir: string;
+  pid: number;
+  cdpPort: number;
+  startTime: string | null;
+}): boolean {
+  if (!params.startTime) {
+    return false;
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(params.userDataDir, MANAGED_CHROME_OWNER_FILE), "utf8");
+  } catch {
+    return false;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return false;
+  }
+  const record = parsed as Record<string, unknown>;
+  return (
+    record.pid === params.pid &&
+    record.startTime === params.startTime &&
+    record.cdpPort === params.cdpPort &&
+    record.userDataDir === params.userDataDir &&
+    record.hostname === os.hostname()
+  );
+}
+
 function readManagedProcessCommandLine(pid: number): {
   argv: string[] | null;
   text: string;
   startTime: string | null;
+  collapsedLinuxCmdline?: boolean;
 } | null {
   if (process.platform === "linux") {
     const argv = readLinuxProcessArgv(pid);
@@ -269,6 +335,7 @@ function readManagedProcessCommandLine(pid: number): {
     return {
       ...parsed,
       startTime,
+      collapsedLinuxCmdline: parsed.argv === null,
     };
   }
   if (process.platform === "darwin") {
@@ -437,10 +504,11 @@ function readOwnedManagedChromeIdentity(params: {
   const command = readManagedProcessCommandLine(params.pid);
   if (
     !command ||
-    !commandLineMatchesManagedChrome({
+    !isChromeExecutableFamilyMatch(command.text, params.exe) ||
+    !commandMatchesManagedProfileIdentity({
       command,
-      exe: params.exe,
-      profile: params.profile,
+      pid: params.pid,
+      cdpPort: params.profile.cdpPort,
       userDataDir: params.userDataDir,
     })
   ) {
@@ -513,10 +581,45 @@ export function pidIsManagedChromeForProfile(params: {
   if (!processExists(params.pid)) return false;
   const command = readManagedProcessCommandLine(params.pid);
   if (!command) return false;
-  return (
-    managedCommandHasExactArg(command, `--remote-debugging-port=${params.cdpPort}`) &&
-    managedCommandHasExactArg(command, `--user-data-dir=${params.userDataDir}`)
-  );
+  return commandMatchesManagedProfileIdentity({
+    command,
+    pid: params.pid,
+    cdpPort: params.cdpPort,
+    userDataDir: params.userDataDir,
+  });
+}
+
+function commandMatchesManagedProfileIdentity(params: {
+  command: {
+    argv: string[] | null;
+    text: string;
+    startTime: string | null;
+    collapsedLinuxCmdline?: boolean;
+  };
+  pid: number;
+  cdpPort: number;
+  userDataDir: string;
+}): boolean {
+  const { command, pid, cdpPort, userDataDir } = params;
+  if (
+    !managedCommandHasExactArg(command, `--remote-debugging-port=${cdpPort}`) ||
+    !managedCommandHasExactArg(command, `--user-data-dir=${userDataDir}`)
+  ) {
+    return false;
+  }
+  // When Linux Chrome collapses /proc/<pid>/cmdline into a single space-joined
+  // string, textual delimiters alone cannot distinguish "<dir> --v2" from "<dir>"
+  // followed by flag "--v2". Require independent launch-time ownership proof
+  // recorded in userDataDir matching (pid, kernel startTime, cdpPort, userDataDir, hostname).
+  if (command.collapsedLinuxCmdline) {
+    return matchesRecordedManagedChromeOwner({
+      userDataDir,
+      pid,
+      cdpPort,
+      startTime: command.startTime,
+    });
+  }
+  return true;
 }
 
 /**
@@ -564,7 +667,7 @@ export function managedCommandHasExactArg(
 }
 
 function clearChromeSingletonArtifacts(userDataDir: string) {
-  for (const basename of CHROME_SINGLETON_LOCK_PATHS) {
+  for (const basename of [...CHROME_SINGLETON_LOCK_PATHS, MANAGED_CHROME_OWNER_FILE]) {
     try {
       fs.rmSync(path.join(userDataDir, basename), { force: true });
     } catch {
@@ -1259,6 +1362,9 @@ export async function launchOpenClawChrome(
   const launchOnceAndWait = async (allowSingletonRecovery: boolean): Promise<RunningChrome> => {
     const startup = await spawnOnce();
     const proc = startup.proc;
+    if (proc.pid) {
+      recordManagedChromeOwner({ userDataDir, pid: proc.pid, cdpPort: profile.cdpPort });
+    }
 
     try {
       const readyDeadline =

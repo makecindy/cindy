@@ -7,9 +7,11 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  MANAGED_CHROME_OWNER_FILE,
   launchOpenClawChrome,
   managedCommandHasExactArg,
   parseLinuxProcCmdline,
+  pidIsManagedChromeForProfile,
   resolveOpenClawUserDataDir,
 } from '../_generated/extension/src/browser/chrome.js';
 import { setBrowserLaunchDisplayEnvProvider } from '../shim/chrome-launch-env.js';
@@ -39,6 +41,7 @@ vi.mock('node:fs', async (original) => {
       rmSync: vi.fn(),
       statSync: vi.fn(),
       readFileSync: vi.fn((...args: Parameters<typeof actual.readFileSync>) => actual.readFileSync(...args)),
+      writeFileSync: vi.fn((...args: Parameters<typeof actual.writeFileSync>) => actual.writeFileSync(...args)),
       readdirSync: vi.fn((...args: Parameters<typeof actual.readdirSync>) => actual.readdirSync(...args)),
       readlinkSync: vi.fn(() => { throw new Error('no singleton lock'); }),
     },
@@ -647,12 +650,14 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
   it('does not signal a sibling-profile Chrome during unresponsive recovery on collapsed or NUL-delimited Linux cmdlines', async () => {
     useLinux();
     const expectedDir = resolveOpenClawUserDataDir('Cindy');
+    const ownerFilePath = path.join(expectedDir, MANAGED_CHROME_OWNER_FILE);
     const siblingPid = 4242;
     const portHex = (18800).toString(16).toUpperCase().padStart(4, '0');
     const procStat = `${siblingPid} (chrome) S 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 987654 0 0\n`;
+    const newChildStat = `1001 (chrome) S 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 1000001 0 0\n`;
     const tcpTable = `sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n0: 0100007F:${portHex} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 99999 1 0\n`;
 
-    const siblingCmdlines: Array<{ label: string; raw: Buffer }> = [
+    const siblingCases: Array<{ label: string; raw: Buffer; ownerJson?: string }> = [
       {
         label: 'collapsed prefix-backup sibling',
         raw: Buffer.from(
@@ -675,6 +680,27 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
         ),
       },
       {
+        label: 'collapsed ambiguous flag-like sibling directory with no owner record',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} --v2 --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'collapsed ambiguous flag-like sibling directory with stale recycled-PID owner record (different startTime)',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} --v2 --no-startup-window\0`,
+          'utf8',
+        ),
+        ownerJson: JSON.stringify({
+          pid: siblingPid,
+          startTime: '111111',
+          cdpPort: 18800,
+          userDataDir: expectedDir,
+          hostname: os.hostname(),
+        }),
+      },
+      {
         label: 'NUL-delimited argv with space + flag-like suffix',
         raw: Buffer.from(
           [
@@ -690,6 +716,7 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
     ];
 
     const sentSignals: Array<{ pid: number; signal: string | number | undefined }> = [];
+    const writtenOwnerFiles: Array<{ file: string; body: string }> = [];
     const killMock = vi.fn((pid: number, signal?: string | number) => {
       if (pid === siblingPid && signal === 0) return true;
       sentSignals.push({ pid, signal });
@@ -717,23 +744,33 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
       if (String(target) === `/proc/${siblingPid}/fd`) return ['3'];
       return [];
     }) as typeof fs.readdirSync);
+    vi.mocked(fs.writeFileSync).mockImplementation(((target: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView) => {
+      writtenOwnerFiles.push({ file: String(target), body: String(data) });
+    }) as typeof fs.writeFileSync);
 
     try {
-      for (const { raw } of siblingCmdlines) {
+      for (const { raw, ownerJson } of siblingCases) {
         vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
           const p = String(target);
           if (p === '/proc/net/tcp') return tcpTable;
           if (p === '/proc/net/tcp6') return '';
           if (p === `/proc/${siblingPid}/stat`) return procStat;
           if (p === `/proc/${siblingPid}/cmdline`) return raw;
+          if (p === ownerFilePath && ownerJson !== undefined) return ownerJson;
           throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
         }) as typeof fs.readFileSync);
 
+        // Both routing identity check and official unresponsive recovery must fail closed.
+        expect(
+          pidIsManagedChromeForProfile({ pid: siblingPid, cdpPort: 18800, userDataDir: expectedDir }),
+        ).toBe(false);
         await expect(launch()).rejects.toMatchObject({ code: 'EADDRINUSE' });
       }
       expect(sentSignals).toEqual([]);
 
-      // Control: an exact-match collapsed Chrome 157 process owning the SAME profile IS recovered cleanly.
+      // Control: a genuine Chrome 157 process with collapsed cmdline AND matching launch-time
+      // owner record (pid + kernel startTime + cdpPort + userDataDir + hostname) passes both
+      // routing verification and official unresponsive recovery, and records the new owner on relaunch.
       let alive = true;
       killMock.mockImplementation((pid: number, signal?: string | number) => {
         if (pid === siblingPid && signal === 0) {
@@ -744,17 +781,26 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
         if (pid === siblingPid && signal === 'SIGTERM') alive = false;
         return true;
       });
+      const validOwnerJson = JSON.stringify({
+        pid: siblingPid,
+        startTime: '987654',
+        cdpPort: 18800,
+        userDataDir: expectedDir,
+        hostname: os.hostname(),
+      });
       vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
         const p = String(target);
         if (p === '/proc/net/tcp') return tcpTable;
         if (p === '/proc/net/tcp6') return '';
         if (p === `/proc/${siblingPid}/stat`) return procStat;
+        if (p === '/proc/1001/stat') return newChildStat;
         if (p === `/proc/${siblingPid}/cmdline`) {
           return Buffer.from(
             `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} --no-startup-window\0`,
             'utf8',
           );
         }
+        if (p === ownerFilePath) return validOwnerJson;
         throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
       }) as typeof fs.readFileSync);
       vi.mocked(ensurePortAvailable)
@@ -763,13 +809,27 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
         )
         .mockResolvedValue(undefined);
 
+      expect(
+        pidIsManagedChromeForProfile({ pid: siblingPid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(true);
       const recovered = await launch();
       expect(sentSignals).toEqual([{ pid: siblingPid, signal: 'SIGTERM' }]);
-      expect(recovered.pid).toBeGreaterThan(0);
+      expect(recovered.pid).toBe(1001);
+      expect(writtenOwnerFiles).toContainEqual({
+        file: ownerFilePath,
+        body: JSON.stringify({
+          pid: 1001,
+          startTime: '1000001',
+          cdpPort: 18800,
+          userDataDir: expectedDir,
+          hostname: os.hostname(),
+        }),
+      });
     } finally {
       vi.mocked(ensurePortAvailable).mockReset().mockResolvedValue(undefined);
       vi.mocked(diagnoseChromeCdp).mockReset();
       vi.mocked(fs.readFileSync).mockReset();
+      vi.mocked(fs.writeFileSync).mockReset();
       vi.mocked(fs.readdirSync).mockReset();
     }
   });
