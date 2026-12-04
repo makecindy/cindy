@@ -14,13 +14,23 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import {
+  cloudGuestVerifierKey,
+  hasCloudGuestStateSync,
+  readCloudGuestSync,
+} from '@cindy/auth-client/linux-cloud';
+import { PERSISTED_AUTH_CREDENTIAL_KEYS } from './authCredentialKeys.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 
 /**
  * A computer whose hardware id collides with another computer's (Windows images
- * deployed without regenerating MachineGuid) can take a new identity on the user's
- * request. The record lives at the profile root, shared by Desktop and the Node Host.
+ * deployed without regenerating MachineGuid, or Linux cloud desktops reset on a
+ * hypervisor with a fixed DMI product_uuid / machine-id) takes a per-install
+ * replacement identity. The record lives at the profile root, shared by Desktop
+ * and the Node Host.
  */
 export const DEVICE_IDENTITY_FILE = 'device-identity.json';
 const REPLACEMENT_DEVICE_ID = /^[0-9a-f]{64}$/;
@@ -31,6 +41,31 @@ export interface RuntimeDeviceIdentity {
   /** The hardware id read on this start; null under an explicit override. */
   hardwareId: string | null;
   retiredDeviceIds?: readonly string[];
+}
+
+export interface ResolveDeviceIdentityOptions {
+  /**
+   * Invoked only when neither an explicit override nor a valid replacement
+   * record exists yet. Returning true atomically creates `device-identity.json`
+   * with a fresh random identity before first sign-in.
+   */
+  shouldProvisionReplacement?: () => boolean;
+}
+
+export interface CloudGuestIdentityProbe {
+  requestId: string;
+  membershipId: string;
+  organizationId: string;
+  receipt: string;
+  protocol?: 'tencent-init-key-v1';
+}
+
+export interface FreshCloudDesktopProfileDeps {
+  platform?: NodeJS.Platform;
+  readCloudGuest?: () => CloudGuestIdentityProbe | null;
+  hasCloudGuestState?: (guest: CloudGuestIdentityProbe, homeDir?: string) => boolean;
+  homeDir?: string;
+  probePath?: (filePath: string) => void;
 }
 
 /**
@@ -81,21 +116,119 @@ export function writeReplacementDeviceId(profileDir: string, physicalId: string,
   return deviceId;
 }
 
+/**
+ * Atomically creates `device-identity.json` once if absent (`wx` + hard `link`),
+ * so concurrent launches converge on the same identity and pre-existing files or
+ * symlinks are never overwritten.
+ */
+function ensureReplacementDeviceIdentity(
+  profileDir: string,
+  physicalId: string,
+): { deviceId: string; retiredDeviceIds: string[] } | null {
+  const existing = readReplacementDeviceIdentity(profileDir, physicalId);
+  if (existing) return existing;
+
+  let deviceId = randomBytes(32).toString('hex');
+  while (deviceId === physicalId) {
+    deviceId = randomBytes(32).toString('hex');
+  }
+  const target = path.join(profileDir, DEVICE_IDENTITY_FILE);
+  const temp = path.join(profileDir, `.${DEVICE_IDENTITY_FILE}.${randomBytes(16).toString('hex')}.tmp`);
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const contents = JSON.stringify({ version: 1, deviceId, replaces: physicalId, retiredDeviceIds: [], createdAt: Date.now() });
+  const descriptor = fs.openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(descriptor, contents);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    try {
+      fs.linkSync(temp, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+      return readReplacementDeviceIdentity(profileDir, physicalId);
+    }
+  } finally {
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // Best-effort temp cleanup.
+    }
+  }
+  return { deviceId, retiredDeviceIds: [physicalId] };
+}
+
+function hasPersistedSafeStorageKeysSync(
+  profileDir: string,
+  keys: readonly string[],
+  probePath: (filePath: string) => void = (filePath) => { fs.lstatSync(filePath); },
+): boolean {
+  const safeStorageDir = path.join(profileDir, 'safe-storage');
+  return keys.some((key) =>
+    ['', '.bak'].some((suffix) => {
+      try {
+        probePath(path.join(safeStorageDir, `${key}.enc${suffix}`));
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+      }
+    }),
+  );
+}
+
+/**
+ * Returns true only for a Linux cloud desktop whose enrollment has not yet
+ * started or persisted credentials. Fails closed (false) on any ambiguity or
+ * I/O error so already-enrolled cloud desktops upgrading in place preserve
+ * their existing device identity and reconnect binding.
+ */
+export function isFreshCloudDesktopProfile(
+  profileDir: string,
+  deps: FreshCloudDesktopProfileDeps = {},
+): boolean {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== 'linux') return false;
+  const readGuest = deps.readCloudGuest ?? readCloudGuestSync;
+  const hasState = deps.hasCloudGuestState ?? hasCloudGuestStateSync;
+  const homeDir = deps.homeDir ?? os.homedir();
+  try {
+    const guest = readGuest();
+    if (!guest) return false;
+    if (hasState(guest, homeDir)) return false;
+    const keys = [...PERSISTED_AUTH_CREDENTIAL_KEYS, cloudGuestVerifierKey(guest)];
+    if (hasPersistedSafeStorageKeysSync(profileDir, keys, deps.probePath)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Auth, remote registration and the Node launcher must use one identity. An
  * explicitly isolated instance must never silently register its physical host. */
 export function resolveRuntimeDeviceIdentity(
   readPhysicalId: () => string,
   override = process.env.XDT_DEVICE_ID_OVERRIDE,
   profileDir?: string,
+  options?: ResolveDeviceIdentityOptions,
 ): RuntimeDeviceIdentity {
   const explicit = override?.trim();
   if (explicit) return { deviceId: explicit, source: 'override', hardwareId: null };
   ensureSystemBinPathForMachineId();
   const hardwareId = readPhysicalId();
   const replacement = profileDir ? readReplacementDeviceIdentity(profileDir, hardwareId) : null;
-  return replacement
-    ? { ...replacement, source: 'replacement', hardwareId }
-    : { deviceId: hardwareId, source: 'hardware', hardwareId };
+  if (replacement) return { ...replacement, source: 'replacement', hardwareId };
+  if (profileDir && options?.shouldProvisionReplacement) {
+    try {
+      if (options.shouldProvisionReplacement()) {
+        const provisioned = ensureReplacementDeviceIdentity(profileDir, hardwareId);
+        if (provisioned) return { ...provisioned, source: 'replacement', hardwareId };
+      }
+    } catch {
+      // Fail closed: keep the hardware identity rather than crashing startup.
+    }
+  }
+  return { deviceId: hardwareId, source: 'hardware', hardwareId };
 }
 
 export function resolveRuntimeDeviceId(

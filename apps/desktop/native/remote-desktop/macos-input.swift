@@ -338,11 +338,98 @@ struct PointerNotice {
   }
 }
 
+/// Raw CGEventType values (matching NSEvent.EventType) for trackpad multi-touch
+/// gestures and hardware special/media keys that can invoke Mission Control,
+/// App Exposé, Spaces, Launchpad, or Show Desktop while a privacy screen is up.
+enum PrivacyExtraEvent {
+  static let systemDefined: UInt32 = 14
+  static let rotate: UInt32 = 18
+  static let beginGesture: UInt32 = 19
+  static let endGesture: UInt32 = 20
+  static let gesture: UInt32 = 29
+  static let magnify: UInt32 = 30
+  static let swipe: UInt32 = 31
+  static let smartMagnify: UInt32 = 32
+  static let quickLook: UInt32 = 33
+  static let pressure: UInt32 = 34
+  /// CoreGraphics field carrying the HID gesture kind on raw gesture (29) events.
+  static let gestureTypeField = CGEventField(rawValue: 110)!
+  /// NX_SUBTYPE_AUX_CONTROL_BUTTONS (F3 Mission Control, F4 Launchpad, media keys).
+  static let auxControlSubtype: Int16 = 8
+  static let auxKeyDownState: Int = 0x0A
+
+  static let gestureRawValues: Set<UInt32> = [
+    rotate, beginGesture, endGesture, gesture, magnify, swipe, smartMagnify, quickLook, pressure,
+  ]
+  static let allRawValues: [UInt32] = [
+    systemDefined, rotate, beginGesture, endGesture, gesture, magnify, swipe, smartMagnify, quickLook, pressure,
+  ]
+
+  static func isGesture(_ rawType: UInt32) -> Bool {
+    gestureRawValues.contains(rawType)
+  }
+
+  /// Classifies a physical gesture or system-defined event into `(swallow, trigger)`.
+  /// Raw gesture (29) is always swallowed so fluid Dock gestures (Mission Control,
+  /// App Exposé, Spaces, Show Desktop, Launchpad) cannot bypass the cover; it
+  /// triggers presence for active gesture kinds (excluding raw touch 0, generic
+  /// begin/end 1/2, and 2-finger scroll phase 6 which `.scrollWheel` gates).
+  /// Non-key `systemDefined` events (power/lid/display) pass through untouched.
+  static func classify(
+    rawType: UInt32,
+    gestureType: Int64 = 0,
+    systemSubtype: Int16 = 0,
+    systemData1: Int = 0
+  ) -> (swallow: Bool, trigger: Bool) {
+    if rawType == systemDefined {
+      guard systemSubtype == auxControlSubtype else { return (false, false) }
+      let keyState = (systemData1 & 0xFF00) >> 8
+      return (true, keyState == auxKeyDownState)
+    }
+    switch rawType {
+    case beginGesture, endGesture:
+      return (true, false)
+    case rotate, magnify, swipe, smartMagnify, quickLook, pressure:
+      return (true, true)
+    case gesture:
+      let active = gestureType != 0 && gestureType != 1 && gestureType != 2 && gestureType != 6
+      return (true, active)
+    default:
+      return (false, false)
+    }
+  }
+}
+
+func privacyEventMask() -> CGEventMask {
+  let standard: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
+    .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
+    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
+  var mask = standard.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+  for raw in PrivacyExtraEvent.allRawValues {
+    mask |= (CGEventMask(1) << UInt64(raw))
+  }
+  return mask
+}
+
+func isPhysicalPrivacyEvent(_ type: CGEventType, _ event: CGEvent) -> Bool {
+  if event.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return false }
+  let raw = type.rawValue
+  if PrivacyExtraEvent.isGesture(raw) || raw == PrivacyExtraEvent.systemDefined { return true }
+  return event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+}
+
 struct PrivacyInputGate {
   var phase = 0
   var swallowed = Set<Int64>()
   var pointer = PointerNotice()
-  mutating func consume(physical: Bool, press: Int64?, down: Bool, trigger: Bool, scroll: Bool = false) -> (Bool, Bool) {
+  mutating func consume(
+    physical: Bool,
+    press: Int64?,
+    down: Bool,
+    trigger: Bool,
+    scroll: Bool = false,
+    swallowPassive: Bool = false
+  ) -> (Bool, Bool) {
     if !physical { return (phase == 2, false) }
     if scroll {
       let notify = phase == 0
@@ -360,6 +447,9 @@ struct PrivacyInputGate {
     }
     if phase == 1 {
       if let press = press, down { swallowed.insert(press) }
+      return (true, false)
+    }
+    if swallowPassive && phase != 2 {
       return (true, false)
     }
     return (false, false)
@@ -1280,10 +1370,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
 if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
   var heartbeat = Date()
   var previousApp: NSRunningApplication?
-  let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
-    .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
-    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
-  let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+  let mask = privacyEventMask()
   // Context remains alive on this run loop until process exit; callbacks never
   // wait on stdin, Main or network and never print event contents.
   let context = UnsafeMutablePointer<PrivacyInputGate>.allocate(capacity: 1)
@@ -1294,15 +1381,34 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
         print("error"); fflush(stdout); exit(2)
       }
       let state = info!.assumingMemoryBound(to: PrivacyInputGate.self)
-      let physical = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
-        && event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+      let physical = isPhysicalPrivacyEvent(type, event)
+      let rawType = type.rawValue
+      if PrivacyExtraEvent.isGesture(rawType) || rawType == PrivacyExtraEvent.systemDefined {
+        if !physical { return state.pointee.phase == 2 ? nil : Unmanaged.passUnretained(event) }
+        let nsEvent = rawType == PrivacyExtraEvent.systemDefined ? NSEvent(cgEvent: event) : nil
+        let gestureType = rawType == PrivacyExtraEvent.gesture
+          ? event.getIntegerValueField(PrivacyExtraEvent.gestureTypeField) : 0
+        let (swallow, trigger) = PrivacyExtraEvent.classify(
+          rawType: rawType,
+          gestureType: gestureType,
+          systemSubtype: nsEvent?.subtype.rawValue ?? 0,
+          systemData1: nsEvent?.data1 ?? 0
+        )
+        guard swallow else { return Unmanaged.passUnretained(event) }
+        if trigger {
+          let notify = state.pointee.phase == 0
+          if notify { state.pointee.phase = 1; print("local-input"); fflush(stdout) }
+        }
+        return nil
+      }
       let key = type == .keyDown || type == .keyUp
       let mouseDown = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(type)
       let mouseUp = [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(type)
       let press: Int64? = key ? event.getIntegerValueField(.keyboardEventKeycode)
         : (mouseDown || mouseUp ? 100000 + event.getIntegerValueField(.mouseEventButtonNumber) : nil)
       let (consume, notify) = state.pointee.consume(physical: physical, press: press,
-        down: type == .keyDown || mouseDown, trigger: type == .keyDown || mouseDown || type == .flagsChanged, scroll: type == .scrollWheel)
+        down: type == .keyDown || mouseDown, trigger: type == .keyDown || mouseDown || type == .flagsChanged,
+        scroll: type == .scrollWheel, swallowPassive: PointerNotice.isMove(type))
       if notify { print("local-input"); fflush(stdout) }
       else if physical && PointerNotice.isMove(type)
         && state.pointee.pointer.due(ProcessInfo.processInfo.systemUptime) {
@@ -1387,10 +1493,7 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
     terminations.append(source)
   }
   var heartbeat = Date()
-  let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp,
-    .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
-    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
-  let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+  let mask = privacyEventMask()
   guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
     options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, info in
       let away = Unmanaged<AwayGuard>.fromOpaque(info!).takeUnretainedValue()
@@ -1398,9 +1501,25 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--away-guard"] {
         away.finish(lock: true, reason: "tap-disabled")
         return Unmanaged.passUnretained(event)
       }
-      let physical = event.getIntegerValueField(.eventSourceUnixProcessID) == 0
-        && event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+      let physical = isPhysicalPrivacyEvent(type, event)
       if !physical { return Unmanaged.passUnretained(event) }
+      let rawType = type.rawValue
+      if PrivacyExtraEvent.isGesture(rawType) || rawType == PrivacyExtraEvent.systemDefined {
+        let nsEvent = rawType == PrivacyExtraEvent.systemDefined ? NSEvent(cgEvent: event) : nil
+        let gestureType = rawType == PrivacyExtraEvent.gesture
+          ? event.getIntegerValueField(PrivacyExtraEvent.gestureTypeField) : 0
+        let (swallow, trigger) = PrivacyExtraEvent.classify(
+          rawType: rawType,
+          gestureType: gestureType,
+          systemSubtype: nsEvent?.subtype.rawValue ?? 0,
+          systemData1: nsEvent?.data1 ?? 0
+        )
+        guard swallow else { return Unmanaged.passUnretained(event) }
+        if trigger {
+          away.finish(lock: true, reason: rawType == PrivacyExtraEvent.systemDefined ? "key" : "gesture")
+        }
+        return nil
+      }
       // Physical input never reaches the apps behind the cover; only a deliberate press
       // turns into the lock (see AwayInputGate).
       let scroll = Double(abs(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))

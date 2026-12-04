@@ -17,6 +17,10 @@
  * only asks main to have the engine plugins republish their models (with a per-plugin cooldown).
  */
 import {
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
+import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
   pickPluginEngineQuotaPools,
@@ -188,7 +192,11 @@ function engineMatches(
   defaultLabel: string,
 ): PluginEngineModelRow[] {
   if (!needle) return [...rows];
-  if (engine.name.toLowerCase().includes(needle) || engine.deviceName?.toLowerCase().includes(needle)) return [...rows];
+  if (
+    engine.name.toLowerCase().includes(needle)
+    || pluginEngineHarnessName(engine).toLowerCase().includes(needle)
+    || engine.deviceName?.toLowerCase().includes(needle)
+  ) return [...rows];
   return rows.filter((row) =>
     [row.isDefault ? defaultLabel : row.name, row.description].some((text) => text?.toLowerCase().includes(needle)));
 }
@@ -696,6 +704,9 @@ function EngineBlock({
   const effortLabel = usePluginEngineEffortLabel();
   // An engine of another computer carries that computer's name, like a provider of another computer.
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const mixed = useMixedBalanceLookup()(engine.providerId);
   const { usage, now } = usePluginEngineUsage(engine, usageScope);
   // The configuration flyout of one row (reasoning level), placed like a built-in row's flyout.
@@ -1014,6 +1025,9 @@ export function PluginEngineModelConfig({
 }) {
   const { t } = useTranslation();
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const starred = state === 'favorite' || justFavorited;
   const showStar = state === 'favorite' ? !!onRemoveFavorite : canFavorite && !!onAddFavorite;
   const showFooter = state === 'favorite' || canFavorite || !!onResetToRecommended;
@@ -1050,8 +1064,20 @@ export function PluginEngineModelConfig({
           </button>
         )}
       </div>
-      <div className="truncate border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
-        {engineLabel}
+      <div className="flex items-center gap-1.5 border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
+        <span className="min-w-0 truncate">{engineLabel}</span>
+        {showHarness && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              data-plugin-engine-harness
+              className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]"
+            >
+              <PluginEngineIcon size={12} iconDataUrl={harnessIconDataUrl} className="text-current" />
+              <span>{harnessName}</span>
+            </span>
+          </>
+        )}
       </div>
       {row.efforts.length > 1 && (
         // 与行尾强度标、内置模型的配置浮层同一份拉杆(引擎没有速度档)。
