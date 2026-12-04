@@ -1080,7 +1080,7 @@ export class NativeTransport implements Transport {
 /** One outgoing stream: bytes queued in JS until the engine takes them, and what the engine still holds of it. */
 class Outgoing {
   stream: number | null = null;
-  items: { bytes: Uint8Array; offset: number; guard?: PeerChannelSendGuard }[] = [];
+  items: { bytes: Uint8Array; offset: number; guard?: PeerChannelSendGuard; resend?: boolean }[] = [];
   queued = 0;
   /** Bytes in the core's send buffer for this stream at the last poll (0 on builds without `stream-buffered`). */
   core = 0;
@@ -1090,8 +1090,8 @@ class Outgoing {
    */
   short = false;
   constructor(readonly priority: 'interactive' | 'normal' | 'background', readonly reserved: boolean) {}
-  push(bytes: Uint8Array, guard?: PeerChannelSendGuard): void {
-    this.items.push({ bytes, offset: 0, ...(guard ? { guard } : {}) });
+  push(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
+    this.items.push({ bytes, offset: 0, ...(guard ? { guard } : {}), ...(resend ? { resend: true } : {}) });
     this.queued += bytes.length;
   }
 }
@@ -1137,6 +1137,8 @@ class NativeChannel implements PeerChannel {
   private readonly drainHandlers: Array<() => void> = [];
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
   private readonly streamResetHandlers: Array<(surviving: PeerChannelResetItem[]) => void> = [];
+  private peerDataReset = false;
+  private dataNeedsPrefix = false;
   private reportedPath = '';
   private webrtcDeviceId: string | null = null;
   private webrtcPort: AgentNetRtcPeerPort | null = null;
@@ -1174,7 +1176,7 @@ class NativeChannel implements PeerChannel {
     this.data.stream = await this.owner.call<number>({ op: 'openStream', id: this.id });
     await this.owner.call({ op: 'write', id: this.id, stream: this.data.stream, data: toBase64Url(Uint8Array.of(DATA)) });
     this.control.stream = await this.owner.call<number>({ op: 'openStream', id: this.id, priority: 'interactive' });
-    const bytes = concatBytes([Uint8Array.of(CONTROL), utf8(JSON.stringify({ candidates: this.owner.candidates() }) + '\n')]);
+    const bytes = concatBytes([Uint8Array.of(CONTROL), utf8(JSON.stringify({ candidates: this.owner.candidates(), dataReset: true }) + '\n')]);
     await this.owner.call({ op: 'write', id: this.id, stream: this.control.stream, data: toBase64Url(bytes) });
     // Only after the stream's first byte went out: queued control lines are written behind it.
     this.controlReady = true;
@@ -1233,7 +1235,7 @@ class NativeChannel implements PeerChannel {
   }
   /** Local network changed: drop stale direct RTT / auto-switch cooldown and re-probe direct if currently relayed. */
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
-  send(bytes: Uint8Array, guard?: PeerChannelSendGuard): void {
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
     if (this.events.closed) throw new Error('NATIVE_CONNECTION_CLOSED');
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
@@ -1241,7 +1243,12 @@ class NativeChannel implements PeerChannel {
       guard = undefined;
     }
     this.owner.reserve(bytes.length);
-    this.data.push(bytes.slice(), guard);
+    if (this.dataNeedsPrefix) {
+      this.dataNeedsPrefix = false;
+      this.owner.reserveUnchecked(1);
+      this.data.push(Uint8Array.of(DATA));
+    }
+    this.data.push(bytes.slice(), guard, resend);
     this.owner.wake();
   }
   get bufferedAmount(): number { return this.data.queued + this.control.queued; }
@@ -1404,26 +1411,45 @@ class NativeChannel implements PeerChannel {
       const head = outgoing.items[0]!;
       const surviving: PeerChannelResetItem[] = [];
       if (head.guard!.replacement && head.guard!.replacement.length > 0) {
-        surviving.push({ bytes: head.guard!.replacement });
+        surviving.push({ bytes: head.guard!.replacement, ...(head.resend ? { resend: true } : {}) });
       }
       for (let i = 1; i < outgoing.items.length; i++) {
         const item = outgoing.items[i]!;
         if (item.guard && !item.guard.isAuthorized()) {
           if (item.guard.replacement && item.guard.replacement.length > 0) {
-            surviving.push({ bytes: item.guard.replacement });
+            surviving.push({ bytes: item.guard.replacement, ...(item.resend ? { resend: true } : {}) });
           }
         } else {
-          surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}) });
+          surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}), ...(item.resend ? { resend: true } : {}) });
         }
       }
       if (outgoing.reserved && outgoing.queued > 0) this.owner.release(outgoing.queued);
       outgoing.items.length = 0;
       outgoing.queued = 0;
+      outgoing.short = false;
       const stream = outgoing.stream;
-      for (const handler of this.streamResetHandlers) handler(surviving);
+      outgoing.stream = null;
       if (stream !== null) {
         void this.owner.call({ op: 'abandon', id: this.id, stream }).catch(() => undefined);
       }
+      if (this.peerDataReset) {
+        // Upgraded peer isolates framing per DATA stream and treats CONTROL finish as graceful close:
+        // reopen ONLY the DATA stream on the same connection so session lanes and body streams stay untouched.
+        if (surviving.length > 0) {
+          this.dataNeedsPrefix = false;
+          this.owner.reserveUnchecked(1);
+          outgoing.push(Uint8Array.of(DATA));
+          for (const entry of surviving) {
+            this.owner.reserveUnchecked(entry.bytes.length);
+            outgoing.push(entry.bytes, entry.guard, entry.resend);
+          }
+          this.owner.wake();
+        } else {
+          this.dataNeedsPrefix = true;
+        }
+        return false;
+      }
+      for (const handler of this.streamResetHandlers) handler(surviving);
       this.close({ drain: false });
       return true;
     }
@@ -1574,7 +1600,7 @@ class NativeChannel implements PeerChannel {
       if (!stream) { this.close({ drain: false }); return; }
       let data = chunk.data;
       if (stream.kind === null && data.length) { stream.kind = data[0]; data = data.subarray(1); }
-      if (stream.kind === DATA) { if (data.length) this.events.data(data); continue; }
+      if (stream.kind === DATA) { if (data.length) this.events.data(data, chunk.stream); continue; }
       if (stream.kind === SESSION_BODY_KIND && this.owner.enhanced) {
         // Only after this side declared v2: before that it is a stream kind this node does not take, as on older nodes.
         if (!this.bodiesDeclared) { this.close({ drain: false }); return; }
@@ -1604,7 +1630,8 @@ class NativeChannel implements PeerChannel {
     }
     for (const event of state.events) if (event.kind === 'finish') {
       const stream = this.streams.get(event.stream);
-      if (stream?.kind === DATA) { this.close(); return; }
+      if (stream?.kind === DATA && !this.peerDataReset) { this.close(); return; }
+      if (stream?.kind === CONTROL && this.peerDataReset) { this.close(); return; }
       this.streams.delete(event.stream);
       if (stream?.kind === SESSION_BODY_KIND && stream.key != null && this.owner.enhanced) { this.sessionBody(stream.key, null); if (this.disposed) return; }
     }
@@ -1622,9 +1649,10 @@ class NativeChannel implements PeerChannel {
     }
   }
   private onControl(line: string): void {
-    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown };
+    let value: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; dataReset?: unknown };
     // Ignore malformed control lines, never business frames.
     try { value = JSON.parse(line); } catch { return; }
+    if (value?.dataReset === true) this.peerDataReset = true;
     if (this.owner.enhanced && Array.isArray(value?.session) && value.session.includes(AGENT_NET_SESSION_V1) && !this.sessionCapable) {
       this.sessionCapable = true;
       this.peerSessionFeatures = value.session
@@ -1698,7 +1726,7 @@ class NativeChannel implements PeerChannel {
       );
     }
   }
-  onData(handler: (bytes: Uint8Array) => void): void { this.events.onData(handler); }
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void { this.events.onData(handler); }
   onClose(handler: () => void): void { this.events.onClose(handler); }
   path(): 'direct' | 'relay' | null {
     if (this.events.closed || !this.state?.path) return null;

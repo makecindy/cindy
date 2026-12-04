@@ -163,6 +163,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private dialing = new Map<string, Promise<void>>();
   private readonly redials = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly redialSteps = new Map<string, number>();
+  private readonly pendingRedialAttempts = new Map<string, number>();
   /** Frames waiting for a connection; `resend`: a link-open Device Link wrote again (see write). */
   private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard }[]>();
   private pendingBytes = 0;
@@ -582,6 +583,31 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.dialing.set(deviceId, dialing);
     try { await dialing; } finally { if (this.dialing.get(deviceId) === dialing) this.dialing.delete(deviceId); }
   }
+  private failPending(deviceId: string, code = 'DEVICE_OFFLINE'): void {
+    this.pendingRedialAttempts.delete(deviceId);
+    const queue = this.pending.get(deviceId);
+    if (!queue) return;
+    this.pending.delete(deviceId);
+    for (const item of queue) {
+      this.pendingBytes -= item.bytes;
+      if (!item.resend) this.reject(item.frame, code);
+    }
+  }
+  private onPendingDialFailure(deviceId: string): void {
+    if (this.closed || this.peers.has(deviceId)) return;
+    if (!this.roster.get(deviceId)?.online || !this.authorized(deviceId)) {
+      this.failPending(deviceId);
+      return;
+    }
+    const attempts = (this.pendingRedialAttempts.get(deviceId) ?? 0) + 1;
+    if (attempts < 3) {
+      this.pendingRedialAttempts.set(deviceId, attempts);
+      this.scheduleRedial(deviceId);
+      return;
+    }
+    this.failPending(deviceId);
+    this.scheduleRedial(deviceId);
+  }
   /**
    * See REDIAL_FIRST_MS and LATE_DIAL_MS: the dialing side (the lower id) dials again, the other side dials when that dial
    * does not come. Only devices of this account the directory has online; delegations dial on demand.
@@ -595,8 +621,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const delay = Math.min(REDIAL_MAX_MS, first * 2 ** step) * (0.8 + Math.random() * 0.4);
     const timer = setTimeout(() => {
       this.redials.delete(deviceId);
-      if (this.closed || this.peers.has(deviceId) || !this.roster.get(deviceId)?.online || !this.authorized(deviceId)) return;
-      void this.dial(deviceId).catch(() => this.scheduleRedial(deviceId));
+      if (this.closed || this.peers.has(deviceId)) return;
+      if (!this.roster.get(deviceId)?.online || !this.authorized(deviceId)) {
+        this.failPending(deviceId);
+        return;
+      }
+      void this.dial(deviceId).catch(() => {
+        if (this.pending.has(deviceId)) this.onPendingDialFailure(deviceId);
+        else this.scheduleRedial(deviceId);
+      });
     }, delay);
     (timer as { unref?: () => void }).unref?.();
     this.redials.set(deviceId, timer);
@@ -742,6 +775,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     this.transport?.admissionChanged?.();
     this.dropUnauthorizedPeers();
+    for (const id of [...this.pending.keys()]) {
+      if (!this.peers.has(id) && !this.dialing.has(id) && !this.lanCandidates.has(id) && !this.roster.get(id)?.online) {
+        this.failPending(id);
+      }
+    }
     if (live) this.options.onDirectory?.([...next.values()]);
     this.dialRoster();
   }
@@ -1129,7 +1167,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           recovered.push({
             frame,
             bytes: item.bytes.length - 4,
-            resend: true,
+            ...(item.resend ? { resend: true } : {}),
             ...(item.guard?.wireGuard ? { wireGuard: item.guard.wireGuard } : {}),
           });
         } catch {
@@ -1139,6 +1177,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (this.peers.get(deviceId) === peer) {
         this.peers.delete(deviceId);
         this.options.onPathChanged?.(deviceId, null);
+        this.pendingRedialAttempts.delete(deviceId);
         if (recovered.length > 0) {
           const existing = this.pending.get(deviceId) ?? [];
           let added = 0;
@@ -1147,11 +1186,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           this.pendingBytes += added;
         }
         void this.dial(deviceId).catch(() => {
-          for (const item of this.pending.get(deviceId) ?? []) {
-            this.pendingBytes -= item.bytes;
-            if (!item.resend) this.reject(item.frame, 'DEVICE_OFFLINE');
-          }
-          this.pending.delete(deviceId);
+          if (this.pending.has(deviceId)) this.onPendingDialFailure(deviceId);
+          else this.scheduleRedial(deviceId);
         });
       } else {
         const live = this.peers.get(deviceId);
@@ -1182,8 +1218,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (savedPreference) channel.setPathPreference?.(savedPreference);
       channel.onAdopted?.();
     }
-    const frames = new Frames();
-    channel.onData((bytes) => {
+    const framesByStream = new Map<number, Frames>();
+    channel.onData((bytes, streamId = 0) => {
       // The replaced, authenticated channel still drains already-written RPCs.
       // Dropping its first link-open strands the caller without a link-accept.
       // Recheck the current key/authorization; retired channels cannot refresh
@@ -1191,6 +1227,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       const current = this.peers.get(deviceId);
       if (!current || !this.authorized(deviceId)
         || current !== peer && this.deviceForKey(peer.key) !== deviceId) { channel.close(); return; }
+      let frames = framesByStream.get(streamId);
+      if (!frames) {
+        if (framesByStream.size >= 16) {
+          const oldest = framesByStream.keys().next().value;
+          if (oldest !== undefined) framesByStream.delete(oldest);
+        }
+        frames = new Frames();
+        framesByStream.set(streamId, frames);
+      }
       try { frames.push(bytes, (frame) => {
         if (this.peers.get(deviceId) !== peer && frame.kind === 'presence-changed') return;
         this.fromPeer(peer, frame);
@@ -1215,6 +1260,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.drainArmed = false;
       this.emit('drain');
     });
+    this.pendingRedialAttempts.delete(deviceId);
     // A replaced connection took its session with it (its onClose); this one gets a fresh session once the peer declares support.
     this.attachSession(deviceId, peer);
     this.sendPresence(peer);
@@ -1331,7 +1377,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       channelGuard = createChannelSendGuard(wireGuard, replacementBytes);
     }
     try {
-      if (channelGuard) peer.channel.send(concatBytes([prefix, body]), channelGuard);
+      if (channelGuard || resend) peer.channel.send(concatBytes([prefix, body]), channelGuard, resend);
       else peer.channel.send(concatBytes([prefix, body]));
       if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true;
     }
@@ -1429,7 +1475,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (this.reconnect) clearTimeout(this.reconnect);
     this.reconnect = null; this.uplink?.close(); this.uplink = null;
     for (const peer of this.peers.values()) { if (peer.presenceWait) clearTimeout(peer.presenceWait); peer.channel.close(); }
-    this.peers.clear(); this.pending.clear(); this.pendingBytes = 0; this.sentRequests.clear();
+    this.peers.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingBytes = 0; this.sentRequests.clear();
     // 关闭包发出去以后才报告关闭：worker 里的连接收到关闭事件后线程就会被结束，早了包就发不出去，直连的对端要等约 30 秒才知道。
     const transportClosed = this.transport?.close().catch(() => undefined) ?? Promise.resolve();
     void transportClosed.then(() => this.emit('close', code, ''));

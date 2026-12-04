@@ -5096,7 +5096,7 @@ export class DeviceLinkClient {
     const additionalFrames = Math.max(1, frames.length);
     const previousBaseSeq = this.getTransportBaseSeq(peer);
     // 走直连的帧不占 relay 的拥塞预算与 socket 缓冲。
-    const viaDirect = this.directChannelForSend(env.dst, peer) !== null;
+    const viaDirect = this.directChannelForSend(env.dst, peer, sendGuard) !== null;
     const burstBudget = this.relayBurstBudgetForSend();
     const burstAllowed = viaDirect || !burstBudget || burstBudget.canTake(
       env.dst, additionalFrames, this.getRelayBurstPeers(env.dst), this.monotonicNow(),
@@ -5343,7 +5343,7 @@ export class DeviceLinkClient {
       reliableReplacementFrame = encodedReplacement.length === 1 ? encodedReplacement[0] : null;
     }
     const wireBytes = this.measureReliableFrames(frames);
-    const direct = this.directChannelForSend(pending.envelope.dst!, peer);
+    const direct = this.directChannelForSend(pending.envelope.dst!, peer, pending.sendGuard);
     if (direct) {
       const sentDirect = this.sendReliableFramesDirect(peer, pending, frames, wireBytes, direct);
       // null: 一帧都没写进直连且通道已撤下，本次立即改走 relay。
@@ -5474,8 +5474,15 @@ export class DeviceLinkClient {
 
   // ─── 内部:直连选路(直连优先、中继兜底) ─────────────────────────────────────
 
-  /** 可靠帧此刻能否走直连：双方已提交可靠链路、本机发送方向就绪且接入了通道。 */
-  private directChannelForSend(dst: string, peer: PeerTransportState): DeviceLinkDirectChannel | null {
+  /** 可靠帧此刻能否走直连：双方已提交可靠链路、本机发送方向就绪且接入了通道。
+   * 携带 `sendGuard`（受保护远程终端输出）的帧不得进入无同步授权校验的直连通道
+   * （如桌面经渲染进程 IPC 写出的 WebRTC `desktopDirectRuntime`），改由 `ws` 路径经 `sendGuarded` 发送。 */
+  private directChannelForSend(
+    dst: string,
+    peer: PeerTransportState,
+    sendGuard?: OutboundSendGuard,
+  ): DeviceLinkDirectChannel | null {
+    if (sendGuard) return null;
     if (!peer.reliable || !this.isPeerSendReady(peer)) return null;
     return this.usableDirectPath(dst);
   }
@@ -5747,9 +5754,10 @@ export class DeviceLinkClient {
   private maxRelayBurstHeadFrames(): number {
     let largest = 1;
     for (const [dst, peer] of this.peerTransport) {
-      if (!peer.reliable || !this.isPeerSendReady(peer) || this.directChannelForSend(dst, peer)) continue;
+      if (!peer.reliable || !this.isPeerSendReady(peer)) continue;
       const head = peer.pending.values().next().value;
       for (const pending of peer.pending.values()) {
+        if (this.directChannelForSend(dst, peer, pending.sendGuard)) continue;
         const frames = this.estimateReliableFrameCount(pending);
         if (pending.sent) {
           // A retry already admitted by its original deadline/interval also

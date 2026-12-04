@@ -1721,3 +1721,183 @@ it('abandons WASM SendStream without submitting suffix or reentering Endpoint.ca
     'KEEP_WRITE_REPLY',
   ]);
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：旧端回退路径触发 `onStreamReset` 后，验证：
+ *   1) 首次重拨失败时不丢弃幸存帧、按退避重试在第二次拨通后完整交付幸存 `invoke` 请求、禁用回包与 `closed(disabled)` 推送；
+ *   2) 重拨全部失败耗尽后保留原 `resend: false` 语义，对无法送达的 `invoke` 请求明确回报 `DEVICE_OFFLINE` 错误而非静默丢失。
+ * - Bug 依据：PR #15381 评审（#6185010398 第 3 项），此前 `onStreamReset` 将收回帧全标为 `resend: true` 且首次重拨失败即清空队列。
+ * - 现有覆盖缺口：此前重拨测试均在首次拨通时成功，未覆盖首败次胜与耗尽报错两条分支。
+ * - 最小失败输入：向 `onStreamReset` 交回 3 条幸存帧（`invoke`、`invoke-result(disabled)`、`push(closed)`），注入首次或全部 `connect` 失败。
+ * - tier：unit，真实 `AgentNetSocket` 状态机 + 假计时器 + 可控 `connect` 替身。
+ */
+it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
+  'handles stream-reset redial backoff and explicit failure reporting (%s)',
+  async (mode) => {
+    vi.useFakeTimers();
+    const local = generateIdentity('a-host-reset');
+    const remote = generateIdentity('z-phone-reset');
+    const { root, bootstrap } = createPrivateNetwork('Stream reset redial', local);
+    const remoteView: DeviceView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: remote,
+        role: 'member',
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [remoteView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    const makeChannel = () => {
+      const events = new ChannelEvents();
+      const sent: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+      let resetHandler: ((surviving: import('../types.js').PeerChannelResetItem[]) => void) | null = null;
+      const channel: PeerChannel = {
+        remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+        send(bytes) {
+          sent.push(JSON.parse(Buffer.from(bytes).subarray(4).toString('utf8')));
+        },
+        onData(handler) { events.onData(handler); },
+        onClose(handler) { events.onClose(handler); },
+        onStreamReset(handler) { resetHandler = handler; },
+        close() { events.close(); },
+        path: () => 'relay',
+      };
+      return {
+        channel,
+        sent,
+        triggerReset(surviving: import('../types.js').PeerChannelResetItem[]) {
+          resetHandler?.(surviving);
+          events.close();
+        },
+      };
+    };
+
+    const initial = makeChannel();
+    const recovered = makeChannel();
+    let connectAttempt = 0;
+    const socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: local,
+        connect: async () => uplink,
+      },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: {
+        verifyCertificate,
+        createTransport: async () => ({
+          id: 'local',
+          dial: {},
+          connect: async () => {
+            connectAttempt += 1;
+            if (connectAttempt === 1) return initial.channel;
+            if (mode === 'recover-on-second-dial') {
+              if (connectAttempt === 2) throw new Error('TRANSIENT_DIAL_FAILED');
+              return recovered.channel;
+            }
+            throw new Error('PERSISTENT_DIAL_FAILED');
+          },
+          close: async () => undefined,
+        }),
+      },
+    });
+
+    const delivered: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+    socket.on('message', (raw) => {
+      delivered.push(JSON.parse(raw.toString()));
+    });
+
+    const frameBytes = (env: object) => {
+      const body = Buffer.from(JSON.stringify(env), 'utf8');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(body.length, 0);
+      return Buffer.concat([len, body]);
+    };
+
+    try {
+      socket.send(JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'hello',
+        payload: { deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+      }));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(connectAttempt).toBe(1);
+
+      const survivingInvoke = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-survive-1',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: [] },
+      };
+      const disabledReply = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: 'req-read-disabled',
+        dst: remote.deviceId,
+        payload: {
+          ok: false,
+          error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED] disabled' },
+        },
+      };
+      const closedPush = {
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        dst: remote.deviceId,
+        payload: {
+          channel: 'device-link:remote-terminal:event:v1',
+          payload: { sessionId: 'term-1', generation: 'g1', event: { type: 'closed', reason: 'disabled' } },
+        },
+      };
+
+      // Trigger fallback stream-reset with original delivery semantics preserved (resend undefined/false).
+      initial.triggerReset([
+        { bytes: frameBytes(disabledReply) },
+        { bytes: frameBytes(survivingInvoke) },
+        { bytes: frameBytes(closedPush) },
+      ]);
+      // First redial fails immediately; must NOT prematurely reject survivingInvoke with DEVICE_OFFLINE.
+      await vi.advanceTimersByTimeAsync(10);
+      expect(connectAttempt).toBe(2);
+      expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-survive-1')).toBe(false);
+
+      if (mode === 'recover-on-second-dial') {
+        // Advance past first backoff timer -> second redial succeeds and flushes all 3 frames cleanly!
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(connectAttempt).toBe(3);
+        expect(recovered.sent.some((m) => m.kind === 'invoke-result' && m.id === 'req-read-disabled')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'invoke' && m.id === 'req-survive-1')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'push' && (m.payload as { channel?: string })?.channel === 'device-link:remote-terminal:event:v1')).toBe(true);
+        expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-survive-1')).toBe(false);
+      } else {
+        // Advance past bounded backoff retries (3 failed redials) -> survivingInvoke gets explicit DEVICE_OFFLINE error!
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(connectAttempt).toBeGreaterThanOrEqual(4);
+        expect(delivered).toContainEqual(
+          expect.objectContaining({
+            kind: 'relay-error',
+            id: 'req-survive-1',
+            payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+          }),
+        );
+      }
+    } finally {
+      socket.close();
+      vi.useRealTimers();
+    }
+  },
+);

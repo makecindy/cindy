@@ -355,12 +355,14 @@ export interface SendStreamGuard {
 export interface SendStreamResetItem {
   bytes: Uint8Array;
   guard?: SendStreamGuard;
+  resend?: boolean;
 }
 
 interface QueuedSendChunk {
   bytes: Uint8Array;
   offset: number;
   guard?: SendStreamGuard;
+  resend?: boolean;
 }
 
 /** 发往对端的一条流。写入的数据先排队，核心的发送缓冲有空位时再交进去。 */
@@ -409,7 +411,7 @@ export class SendStream {
     return this.queued === 0 && (!this.finishing || this.finished);
   }
 
-  write(data: Uint8Array, guard?: SendStreamGuard): void {
+  write(data: Uint8Array, guard?: SendStreamGuard, resend?: boolean): void {
     if (this.finishing) throw new Error('stream finished');
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
@@ -417,7 +419,7 @@ export class SendStream {
       guard = undefined;
     }
     if (data.length === 0) return;
-    this.queue.push({ bytes: data, offset: 0, ...(guard ? { guard } : {}) });
+    this.queue.push({ bytes: data, offset: 0, ...(guard ? { guard } : {}), ...(resend ? { resend: true } : {}) });
     this.queued += data.length;
     this.connection.endpoint.schedule();
   }
@@ -477,16 +479,16 @@ export class SendStream {
         // Abandon this stream and hand surviving/replacement frames back so the channel can reset cleanly.
         const surviving: SendStreamResetItem[] = [];
         if (head.guard.replacement && head.guard.replacement.length > 0) {
-          surviving.push({ bytes: head.guard.replacement });
+          surviving.push({ bytes: head.guard.replacement, ...(head.resend ? { resend: true } : {}) });
         }
         for (let i = 1; i < this.queue.length; i++) {
           const item = this.queue[i]!;
           if (item.guard && !item.guard.isAuthorized()) {
             if (item.guard.replacement && item.guard.replacement.length > 0) {
-              surviving.push({ bytes: item.guard.replacement });
+              surviving.push({ bytes: item.guard.replacement, ...(item.resend ? { resend: true } : {}) });
             }
           } else {
-            surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}) });
+            surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}), ...(item.resend ? { resend: true } : {}) });
           }
         }
         this.abandoned = true;

@@ -535,7 +535,7 @@ export default function RemoteTerminalScreen() {
           {
             op: 'open',
             ...(existingId ? { sessionId: existingId } : {}),
-            ...(initialCwd && !existingId ? { cwd: initialCwd } : {}),
+            ...(initialCwd ? { cwd: initialCwd } : {}),
             cols,
             rows,
           },
@@ -1009,7 +1009,7 @@ export default function RemoteTerminalScreen() {
               <MainWindowActionButton
                 action={{
                   label: t('remoteTerminal.retry'),
-                  onPress: () => void connectOrReattach(false),
+                  onPress: () => void connectOrReattach(Boolean(sessionIdRef.current)),
                   testID: 'remoteTerminal.retry',
                 }}
                 style={styles.retryButton}
@@ -1380,6 +1380,7 @@ export default function RemoteTerminalScreen() {
                 accessibilityLabel={t('remoteTerminal.send')}
                 accessibilityRole="button"
                 disabled={!inputEnabled}
+                hitSlop={4}
                 onPress={handleSubmitDraft}
                 style={({ pressed }) => [
                   styles.sendButton,

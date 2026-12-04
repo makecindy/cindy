@@ -71,6 +71,7 @@ vi.mock('react-native', async () => {
           {
             ref,
             'data-testid': testID,
+            'data-hitslop': props.hitSlop !== undefined ? JSON.stringify(props.hitSlop) : undefined,
             'aria-label': accessibilityLabel,
             disabled: Boolean(disabled),
             onClick: () => {
@@ -1290,5 +1291,70 @@ describe('RemoteTerminalScreen', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('expands send button hit target to >=44pt and preserves sessionId and initialCwd when retrying after a write error', async () => {
+    mocks.params = { deviceId: 'pc-1', deviceName: 'Work Mac', cwd: '/workspace/task-a' };
+    const openCalls: Array<{ sessionId?: string; cwd?: string }> = [];
+    let failWriteOnce = true;
+
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = (args[0] ?? {}) as { op?: string; sessionId?: string; cwd?: string };
+      if (req.op === 'status') {
+        return { version: 1, enabled: true, platform: 'darwin', activeSessions: 0, maxSessions: 4 };
+      }
+      if (req.op === 'open') {
+        openCalls.push({ sessionId: req.sessionId, cwd: req.cwd });
+        return {
+          version: 1,
+          sessionId: req.sessionId ?? 'term_keep_cwd',
+          generation: 'gen-keep-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1009,
+          cwd: req.cwd ?? '/workspace/task-a',
+          cols: 80,
+          rows: 24,
+          cursor: 0,
+          status: 'running',
+          exit: null,
+          reattached: Boolean(req.sessionId),
+        };
+      }
+      if (req.op === 'write' && failWriteOnce) {
+        failWriteOnce = false;
+        throw new DeviceLinkError('BACKPRESSURE', 'write queue full');
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    // Primary send button is 40x40 visible with hitSlop=4 (48x48pt >= 44x44pt).
+    const sendBtn = container.querySelector('[data-testid="remoteTerminal.send"]') as HTMLButtonElement | null;
+    expect(sendBtn).not.toBeNull();
+    expect(sendBtn?.getAttribute('data-hitslop')).toBe('4');
+
+    // Trigger write failure -> enters error state while sessionIdRef still points to term_keep_cwd.
+    await act(async () => {
+      sendBtn!.click();
+    });
+    await act(async () => {});
+    const retryBtn = container.querySelector('[data-testid="remoteTerminal.retry"]') as HTMLButtonElement | null;
+    expect(retryBtn).not.toBeNull();
+
+    // Retrying from error state reattaches existing sessionId AND keeps initialCwd for fallback recreation.
+    await act(async () => {
+      retryBtn!.click();
+    });
+    await act(async () => {});
+
+    expect(openCalls).toEqual([
+      { sessionId: undefined, cwd: '/workspace/task-a' },
+      { sessionId: 'term_keep_cwd', cwd: '/workspace/task-a' },
+    ]);
   });
 });

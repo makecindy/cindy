@@ -13,7 +13,7 @@ import {
 } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativeTransport.js';
-import type { PeerChannel } from '../types.js';
+import { AGENT_NET_SESSION_V2, type PeerChannel } from '../types.js';
 
 it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
   const local = generateIdentity('phone');
@@ -2161,6 +2161,364 @@ it('resets stream and recovers cleanly without submitting suffix when revocation
         }),
       }),
     );
+  } finally {
+    client.stop();
+    socket.close();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：当对端支持 `dataReset` 并在同一条 Agent-Net 加密连接上同时运行无关的 Session RPC 与
+ *   Session v2 正文流（`SESSION_BODY_KIND`）时，受保护的终端 `read` 回包触发原生引擎短写后被撤权；
+ *   验证仅废弃并重建受影响的 `DATA` 流（不关闭整条连接、不中断已挂接 `SessionPeer`），同连接上的无关会话 RPC 与正文流
+ *   继续完整写出，且新 `DATA` 流以完整 4 字节长度前缀交付 `REMOTE_TERMINAL_DISABLED`、`write` 回包与 `closed(disabled)`。
+ * - Bug 依据：PR #15381 评审（#6185010398 第 2 项），短写撤权关闭整条连接会打断同设备上的 Agent-Net 会话与正文流。
+ * - 现有覆盖缺口：前一短写撤权单测未挂接 Agent-Net 会话，且测试的是旧端整连接重建回退路径。
+ * - 最小失败输入：对端在 CONTROL 流声明 `dataReset: true` 与 `agent-net-session-v1`/`v2`，在会话 RPC + body 流活跃期间触发 DATA 流短写撤权。
+ * - tier：unit，真实 `DeviceLinkClient`、`AgentNetSocket`、`NativeTransport` 与 `SessionPeer`。
+ */
+it('scopes short-write revocation reset to the DATA stream without disrupting concurrent Agent-Net session RPCs or body streams', async () => {
+  const host = generateIdentity('z-host-scoped-reset');
+  const phone = generateIdentity('a-phone-scoped-reset');
+  const { root, bootstrap } = createPrivateNetwork('user-scoped-reset', host);
+  const phoneCert = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: bootstrap.ownerCertificate.subject,
+    identity: phone,
+    role: 'member',
+  });
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [
+      { certificate: phoneCert, name: 'Phone', online: false, remoteControlEnabled: true, capabilities: [] },
+    ],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+
+  const chunksByStream = new Map<number, Uint8Array[]>();
+  const streamMeta = new Map<number, { connId: number; priority: string }>();
+  const closedConns = new Set<number>();
+  const abandonedStreams: Array<{ connId: number; stream: number }> = [];
+  let nextStream = 0;
+  let initialDataStreamId: number | null = null;
+  let replacementDataStreamId: number | null = null;
+
+  let armShortWrite = false;
+  let shortWriteDone: (() => void) | null = null;
+  const shortWriteDonePromise = new Promise<void>((resolve) => { shortWriteDone = resolve; });
+  let pauseAfterShortWrite = false;
+  let releaseAfterRevoke: () => void = () => {};
+
+  const linkOpenEnv: Envelope = {
+    v: PROTOCOL_VERSION,
+    kind: 'link-open',
+    id: 'open-scoped-1',
+    dst: host.deviceId,
+    payload: {
+      controllerName: 'Phone',
+      protocolVersion: 1,
+      appVersion: '1.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+    },
+  };
+  const openBytes = Buffer.from(JSON.stringify(linkOpenEnv), 'utf8');
+  const openPrefix = Buffer.alloc(4);
+  openPrefix.writeUInt32BE(openBytes.length, 0);
+  const inboundDataPayload = Buffer.concat([Buffer.from([0x44]), openPrefix, openBytes]);
+  const inboundControlPayload = Buffer.from(
+    `C${JSON.stringify({ candidates: [], dataReset: true, session: ['agent-net-session-v1', AGENT_NET_SESSION_V2] })}\n`,
+    'utf8',
+  );
+  let inboundPending: Array<{ stream: number; data: Uint8Array }> | null = [
+    { stream: 70, data: inboundControlPayload },
+    { stream: 71, data: inboundDataPayload },
+  ];
+  let inboundArmed = false;
+
+  const buildPoll = () => {
+    const arrived = inboundArmed && inboundPending ? inboundPending : null;
+    if (arrived) inboundPending = null;
+    const connections = closedConns.has(1) ? [] : [{
+      id: 1,
+      established: true,
+      dead: false,
+      closedByPeer: false,
+      unacked: false,
+      remoteKey: phone.transportKey,
+      path: { link: 0 },
+      events: arrived ? arrived.map((entry) => ({ kind: 'open', stream: entry.stream })) : [],
+      data: arrived ? arrived.map((entry) => ({ stream: entry.stream, len: entry.data.length })) : [],
+      rttUs: 0,
+      sent: 0,
+      received: 0,
+      rotations: 0,
+    }];
+    return {
+      value: { packets: [], connections },
+      payload: arrived ? arrived.map((entry) => entry.data) : [],
+    };
+  };
+
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      if (command.op === 'identity') {
+        return {
+          deviceId: host.deviceId,
+          transportKey: host.transportKey,
+          udpPort: null,
+          features: ['binary-io', 'stream-buffered', 'probe-grants'],
+        } as T;
+      }
+      if (command.op === 'openStream') {
+        const id = ++nextStream;
+        const connId = command.id as number;
+        const priority = typeof command.priority === 'string' ? command.priority : 'normal';
+        streamMeta.set(id, { connId, priority });
+        if (connId === 1 && priority === 'normal' && initialDataStreamId === null) {
+          initialDataStreamId = id;
+        }
+        return id as T;
+      }
+      if (command.op === 'abandon') {
+        abandonedStreams.push({ connId: command.id as number, stream: command.stream as number });
+        return undefined as T;
+      }
+      if (command.op === 'close') {
+        closedConns.add(command.id as number);
+        return undefined as T;
+      }
+      return undefined as T;
+    },
+    async io(input: Uint8Array) {
+      if (pauseAfterShortWrite) {
+        await new Promise<void>((resolve) => { releaseAfterRevoke = resolve; });
+      }
+      const headerLen = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+      const decoded = JSON.parse(Buffer.from(input.subarray(4, 4 + headerLen)).toString('utf8')) as {
+        writes?: Array<[number, number, number]>;
+        poll?: boolean;
+      };
+      const inputPayload = input.subarray(4 + headerLen);
+      const writes = decoded.writes ?? [];
+      let offset = 0;
+      const written: number[] = [];
+      for (const [connId, streamId, len] of writes) {
+        const slice = inputPayload.subarray(offset, offset + len);
+        offset += len;
+        if (armShortWrite && connId === 1 && streamId === initialDataStreamId && len > 40) {
+          const partial = slice.subarray(0, 40).slice();
+          const list = chunksByStream.get(streamId) ?? [];
+          list.push(partial);
+          chunksByStream.set(streamId, list);
+          written.push(40);
+          armShortWrite = false;
+          pauseAfterShortWrite = true;
+          shortWriteDone?.();
+          shortWriteDone = null;
+          while (written.length < writes.length) written.push(0);
+          break;
+        }
+        const list = chunksByStream.get(streamId) ?? [];
+        list.push(slice.slice());
+        chunksByStream.set(streamId, list);
+        if (
+          connId === 1
+          && streamId !== initialDataStreamId
+          && replacementDataStreamId === null
+          && list.length === 1
+          && slice[0] === 0x44
+        ) {
+          replacementDataStreamId = streamId;
+        }
+        written.push(len);
+      }
+      const poll = decoded.poll ? buildPoll() : null;
+      return encodeNativeIo(
+        { ok: true, value: { written, poll: poll?.value ?? null } },
+        poll?.payload ?? [],
+      );
+    },
+    kick() {},
+    async destroy() {},
+  };
+
+  let transport!: NativeTransport;
+  let socket!: AgentNetSocket;
+  let sessionBroken: string | null = null;
+  let attachedSession: unknown = null;
+
+  const client = new DeviceLinkClient({
+    getWsUrl: () => 'wss://agent-net.local',
+    getToken: async () => 'agent-net-local-node',
+    getHello: () => ({
+      deviceId: host.deviceId,
+      deviceName: 'Host',
+      platform: 'darwin',
+      appVersion: '1.0.0',
+      remoteControlEnabled: true,
+      busy: false,
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+    }),
+    createWebSocket: async () => {
+      socket = await AgentNetSocket.openWithBindings({
+        userId: bootstrap.ownerCertificate.subject,
+        client: {
+          base: 'https://relay.example.test',
+          rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate,
+          identity: host,
+          connect: async () => uplink,
+        },
+        bindings: {
+          verifyCertificate,
+          createTransport: async (options) => {
+            transport = await NativeTransport.create(engine, options, [], true);
+            return transport;
+          },
+        },
+      });
+      socket.useSessions({
+        laneFor: () => 'normal',
+        handlers: () => ({
+          onOpen() {},
+          onClose() {},
+          onRequest() {},
+          onPush() {},
+          onBroken: (code: string) => { sessionBroken = code; },
+        }),
+      });
+      socket.on('session', (_key, session) => { attachedSession = session; });
+      return socket;
+    },
+  });
+
+  try {
+    const linkOpenReceived = new Promise<void>((resolve) => {
+      client.onFrame((env) => {
+        if (env.kind === 'link-open' && env.id === 'open-scoped-1') {
+          client.sendLinkAccept(phone.deviceId, 'open-scoped-1', {
+            appVersion: '1.0.0',
+            allowlistHash: 'hash',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          });
+          resolve();
+        }
+      });
+    });
+
+    client.start();
+    await vi.waitFor(() => {
+      expect(client.getStatus()).toBe('online');
+    });
+
+    inboundArmed = true;
+    transport.wake();
+    await linkOpenReceived;
+    await vi.waitFor(() => {
+      expect(attachedSession).not.toBeNull();
+      expect((chunksByStream.get(initialDataStreamId!) ?? []).length).toBeGreaterThan(0);
+      expect(socket.bufferedAmount).toBe(0);
+    });
+    chunksByStream.set(initialDataStreamId!, []);
+
+    // Access the live channel's SessionWire to write an unrelated Session RPC lane message & Session v2 body stream!
+    const peerChannel = (transport as unknown as { channels: Map<number, { sessionWire(): { write(lane: 'normal', b: Uint8Array): void; openBody?(lane: 'normal', key: number): { write(b: Uint8Array): void; finish(): void } | null } | null }> }).channels.get(1)!;
+    const wire = peerChannel.sessionWire()!;
+    expect(wire).not.toBeNull();
+
+    const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+    const capturedEpoch = Atomics.load(wireEpoch, 0);
+    let terminalEnabled = true;
+    const disabledPayload = {
+      ok: false as const,
+      error: {
+        code: 'IPC_ERROR' as const,
+        message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+      },
+    };
+    const terminalGuard = {
+      isAuthorized: () => terminalEnabled && Atomics.load(wireEpoch, 0) === capturedEpoch,
+      revokedPayload: disabledPayload,
+      wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: capturedEpoch }],
+    };
+
+    // Trigger short write on DATA stream 1, while concurrently writing an unrelated Session RPC & body stream on conn 1.
+    armShortWrite = true;
+    const secretPayload = `SCOPED_PREFIX_${'Y'.repeat(512)}_SCOPED_SUFFIX_NEVER_SENT`;
+    client.sendInvokeResult(
+      phone.deviceId,
+      'req-read-scoped',
+      { ok: true, result: { chunks: [{ seq: 1, data: secretPayload }], cursor: 1 } },
+      terminalGuard,
+    );
+    client.sendInvokeResult(phone.deviceId, 'req-write-scoped', { ok: true, result: { acceptedBytes: 5 } });
+    client.sendPush(phone.deviceId, DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
+      sessionId: 'term-scoped',
+      generation: 'g1',
+      event: { type: 'closed', reason: 'disabled' },
+    });
+
+    await shortWriteDonePromise;
+
+    // Enqueue unrelated Agent-Net Session RPC & Session v2 body on the SAME connection before revoking terminal!
+    const sessionRpcBytes = Buffer.from('UNRELATED_SESSION_RPC_PAYLOAD_OK', 'utf8');
+    wire.write('normal', sessionRpcBytes);
+    const bodyWriter = wire.openBody!('normal', 42)!;
+    expect(bodyWriter).not.toBeNull();
+    bodyWriter.write(Buffer.from('UNRELATED_SESSION_BODY_STREAM_OK', 'utf8'));
+    bodyWriter.finish();
+
+    // Revoke terminal authorization (OFF -> ON) while DATA stream has offset === 40 > 0.
+    terminalEnabled = false;
+    Atomics.add(wireEpoch, 0, 1);
+    client.scrubUnauthorizedPending();
+    terminalEnabled = true;
+
+    pauseAfterShortWrite = false;
+    releaseAfterRevoke();
+
+    await vi.waitFor(() => {
+      expect(replacementDataStreamId).not.toBeNull();
+      expect((chunksByStream.get(replacementDataStreamId!) ?? []).length).toBeGreaterThan(0);
+      expect(socket.bufferedAmount).toBe(0);
+      const allUtf8 = [...chunksByStream.values()].flat().map((b) => Buffer.from(b).toString('utf8')).join('');
+      expect(allUtf8).toContain('UNRELATED_SESSION_RPC_PAYLOAD_OK');
+      expect(allUtf8).toContain('UNRELATED_SESSION_BODY_STREAM_OK');
+    });
+
+    // Connection 1 NEVER closed and the attached Agent-Net Session was NEVER broken/disposed!
+    expect(closedConns.size).toBe(0);
+    expect(sessionBroken).toBeNull();
+
+    // Old DATA stream was abandoned with ZERO suffix bytes; ZERO secret suffix reached ANY stream.
+    expect(abandonedStreams).toContainEqual({ connId: 1, stream: initialDataStreamId! });
+    expect(Buffer.concat(chunksByStream.get(initialDataStreamId!) ?? []).length).toBe(40);
+    const allUtf8 = [...chunksByStream.values()].flat().map((b) => Buffer.from(b).toString('utf8')).join('');
+    expect(allUtf8).not.toContain('SCOPED_SUFFIX_NEVER_SENT');
+
+    // Replacement DATA stream starts with 0x44 and decodes cleanly into DISABLED + write + closed(disabled).
+    const replacementRaw = Buffer.concat(chunksByStream.get(replacementDataStreamId!) ?? []);
+    expect(replacementRaw[0]).toBe(0x44);
+    const frames: Envelope[] = [];
+    let pos = 1;
+    while (pos < replacementRaw.length) {
+      const len = replacementRaw.readUInt32BE(pos);
+      pos += 4;
+      frames.push(JSON.parse(replacementRaw.subarray(pos, pos + len).toString('utf8')) as Envelope);
+      pos += len;
+    }
+    expect(pos).toBe(replacementRaw.length);
+    const decoded = frames.map((env) => {
+      const parsed = parseTransportPayload(env.payload);
+      return { kind: env.kind, id: env.id, body: parsed ? JSON.parse(parsed.data) : env.payload };
+    });
+    expect(decoded.some((m) => m.kind === 'invoke-result' && m.id === 'req-read-scoped' && JSON.stringify(m.body) === JSON.stringify(disabledPayload))).toBe(true);
+    expect(decoded).toContainEqual(expect.objectContaining({ kind: 'invoke-result', id: 'req-write-scoped', body: { ok: true, result: { acceptedBytes: 5 } } }));
+    expect(decoded).toContainEqual(expect.objectContaining({ kind: 'push', body: expect.objectContaining({ channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL }) }));
   } finally {
     client.stop();
     socket.close();

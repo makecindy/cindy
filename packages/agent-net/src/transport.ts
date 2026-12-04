@@ -99,8 +99,9 @@ class CoreChannel implements PeerChannel {
   readonly remoteId: string;
   private readonly events = new ChannelEvents();
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly outbound: SendStream;
+  private outbound: SendStream;
   private readonly control: SendStream;
+  private peerDataReset = false;
   private readonly localCandidates: Address[];
   /** Direct or relayed, and when to probe or measure which path (pathRouter.ts, shared with the native engine's transport). */
   private readonly router: PathRouter<PeerAddress>;
@@ -151,14 +152,10 @@ class CoreChannel implements PeerChannel {
     onRouteEvent?: (event: PathRouteEvent) => void,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
-    this.outbound = connection.openStream('normal');
-    this.outbound.write(Uint8Array.of(DATA));
-    this.outbound.onPartialRevoke((surviving) => {
-      for (const handler of this.streamResetHandlers) handler(surviving as import('./types.js').PeerChannelResetItem[]);
-      this.close({ drain: false });
-    });
+    this.outbound = this.openDataStream();
     this.control = connection.openStream('interactive');
     this.control.write(Uint8Array.of(CONTROL));
+    this.control.write(Buffer.from(`${JSON.stringify({ dataReset: true })}\n`));
     this.localCandidates = localCandidates;
     this.router = new PathRouter<PeerAddress>({
       closed: () => this.events.closed || connection.closed,
@@ -201,7 +198,7 @@ class CoreChannel implements PeerChannel {
           chunk = chunk.subarray(1);
         }
         if (kind === DATA) {
-          if (chunk.length) this.events.data(chunk);
+          if (chunk.length) this.events.data(chunk, stream.id);
           return;
         }
         if (kind === SESSION_BODY_KIND) {
@@ -226,9 +223,10 @@ class CoreChannel implements PeerChannel {
         }
         if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
       });
-      // 对端结束了它的数据流：它要走了，这一端也收尾。
+      // 对端结束了它的数据流：旧端结束 DATA 即关闭连接；支持 dataReset 的对端允许废弃旧 DATA 流并在同连接新开 DATA 流，仅在 CONTROL 结束时关闭连接。
       stream.on('end', () => {
-        if (kind === DATA) this.close();
+        if (kind === DATA && !this.peerDataReset) this.close();
+        if (kind === CONTROL && this.peerDataReset) this.close();
         if (kind === SESSION_BODY_KIND && bodyKey !== null) this.sessionBody(bodyKey, null);
       });
     });
@@ -281,13 +279,14 @@ class CoreChannel implements PeerChannel {
   }
 
   private onControl(line: string): void {
-    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown };
+    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown };
     try {
       message = JSON.parse(line);
     } catch {
       return;
     }
     if (!message || typeof message !== 'object') return;
+    if (message.dataReset === true) this.peerDataReset = true;
     this.router.onPeerRelayVia(message);
     if (Array.isArray(message.session) && message.session.includes(AGENT_NET_SESSION_V1) && !this.sessionCapable) {
       this.sessionCapable = true;
@@ -368,7 +367,28 @@ class CoreChannel implements PeerChannel {
     this.router.onLocalNetworkChanged();
   }
 
-  send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard): void {
+  private openDataStream(): SendStream {
+    const stream = this.connection.openStream('normal');
+    stream.write(Uint8Array.of(DATA));
+    stream.onPartialRevoke((surviving) => {
+      const items = surviving as import('./types.js').PeerChannelResetItem[];
+      if (this.peerDataReset && !this.events.closed && !this.connection.closed) {
+        try {
+          const next = this.openDataStream();
+          this.outbound = next;
+          for (const entry of items) next.write(entry.bytes, entry.guard, entry.resend);
+          return;
+        } catch {
+          // Fall through to connection reset if the core cannot open another stream.
+        }
+      }
+      for (const handler of this.streamResetHandlers) handler(items);
+      this.close({ drain: false });
+    });
+    return stream;
+  }
+
+  send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard, resend?: boolean): void {
     if (this.events.closed) return;
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
@@ -376,12 +396,12 @@ class CoreChannel implements PeerChannel {
       guard = undefined;
     }
     if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
-    this.outbound.write(bytes, guard);
+    this.outbound.write(bytes, guard, resend);
   }
 
   get bufferedAmount(): number { return this.outbound.pendingBytes + this.control.pendingBytes; }
 
-  onData(handler: (bytes: Uint8Array) => void): void {
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.events.onData(handler);
   }
 

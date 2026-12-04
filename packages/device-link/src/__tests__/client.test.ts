@@ -17240,4 +17240,241 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：桌面兼容连接启用真实 `createDirectRuntimeBridge` + `createDirectRuntimeHost`
+   *   WebRTC 直连后，验证普通未受保护回包继续走直连（保留现有直连优先传输策略），而携带 `sendGuard` 的远程终端
+   *   `read` 回包与 `data` 推送不进入无同步代次校验的直连桥、改走带 `sendGuarded` 门禁的承载路径；在排队期间发生
+   *   撤权并立即重新开启（OFF→ON）后，直连桥与主承载均不写出任何旧输出，且 `[REMOTE_TERMINAL_DISABLED]` 与
+   *   `closed(disabled)` 均正常送达。
+   * - Bug 依据：PR #15381 评审（#6185010398 第 1 项），桌面兼容连接走 `desktopDirectRuntime` 渲染进程 IPC 写出时
+   *   缺少终端撤权代次校验。
+   * - 现有覆盖缺口：既有直连单测与终端撤权单测分离，未在真实桌面直连桥活跃状态下验证撤权门禁。
+   * - 最小失败输入：双端经 `createDirectRuntimeBridge` 建立直连，在 `ws.sendGuarded` 排队期间入队受保护 `read` 回包与 `data` 推送并撤权。
+   * - tier：unit，双端真实 `DeviceLinkClient` + 真实 `createDirectRuntimeBridge` / `createDirectRuntimeHost`。
+   */
+  it('routes guarded remote-terminal frames away from unguarded desktop direct WebRTC bridge while preserving direct transport for normal traffic', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const directFabric = new MemoryDirectRuntime();
+    const directBridgeFrames: string[] = [];
+    const origCreateRuntime = directFabric.createRuntime.bind(directFabric);
+    const instrumentedHostRuntime = (): DirectRuntime => {
+      const inner = origCreateRuntime();
+      return {
+        ...inner,
+        create(id, events, options) {
+          const session = inner.create(id, events, options);
+          return {
+            ...session,
+            send(text: string) {
+              directBridgeFrames.push(text);
+              session.send(text);
+            },
+          };
+        },
+      };
+    };
+
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const socketQueue: Array<{ data: string; wireGuard?: WsWireGuard }> = [];
+    let holdHostSocket = false;
+    let hostWsRef: WsLike | null = null;
+    const wireFlushed: string[] = [];
+
+    const host = new DeviceLinkClient({
+      getWsUrl: () => 'ws://test/api/device-link/ws',
+      getToken: async () => 'jwt-token',
+      getHello: () => ({
+        deviceName: 'z-host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      directRuntime: instrumentedHostRuntime(),
+      createWebSocket: () => {
+        const rawWs = relay.makeWebSocket('z-host');
+        const wrapped: WsLike = {
+          send(data: string) {
+            if (holdHostSocket) {
+              socketQueue.push({ data });
+              return;
+            }
+            wireFlushed.push(data);
+            rawWs.send(data);
+          },
+          sendGuarded(data: string, wireGuard: WsWireGuard) {
+            if (holdHostSocket) {
+              socketQueue.push({ data, wireGuard });
+              return;
+            }
+            wireFlushed.push(data);
+            rawWs.send(data);
+          },
+          close(code?: number, reason?: string) { rawWs.close(code, reason); },
+          on: rawWs.on.bind(rawWs),
+        };
+        hostWsRef = wrapped;
+        return wrapped;
+      },
+      timing: {
+        reconnectBaseMs: 5,
+        reconnectMaxMs: 20,
+        pingIntervalMs: 60_000,
+        pongMissLimit: 4,
+        requestTimeoutMs: 5_000,
+        transportRetryIntervalMs: 500,
+      },
+    });
+    const phone = makeRelayClient(
+      relay,
+      'a-phone',
+      { requestTimeoutMs: 5_000, transportRetryIntervalMs: 500 },
+      { directRuntime: directFabric.createRuntime() },
+    );
+
+    const seenHostInvokes: Envelope[] = [];
+    const phonePushes: Array<{ channel: string; payload: unknown }> = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        });
+      }
+      if (env.kind === 'invoke') seenHostInvokes.push(env);
+    });
+    phone.onFrame((env) => {
+      if (env.kind === 'push') {
+        phonePushes.push(env.payload as { channel: string; payload: unknown });
+      }
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const openPromise = phone.openLink('z-host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await openPromise;
+      // Wait for automatic LAN/WebRTC direct channel upgrade via real createDirectRuntimeBridge.
+      await vi.advanceTimersByTimeAsync(200);
+      await pump();
+      expect(host.getPeerPath('a-phone')).toBe('direct');
+
+      const writeReq = phone.invoke('z-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'write', sessionId: 'term-direct', data: 'ok\n' }],
+      }, 5_000);
+      const readReq = phone.invoke('z-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term-direct', cursor: 0 }],
+      }, 5_000);
+      await pump();
+      const hostWrite = seenHostInvokes.find((e) => (e.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op === 'write')!;
+      const hostRead = seenHostInvokes.find((e) => (e.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op === 'read')!;
+      expect(hostWrite).toBeDefined();
+      expect(hostRead).toBeDefined();
+
+      // Normal unguarded write reply continues to use the direct WebRTC bridge (existing transport policy preserved).
+      const directCountBefore = directBridgeFrames.length;
+      host.sendInvokeResult('a-phone', hostWrite.id!, { ok: true, result: { acceptedBytes: 3 } });
+      await pump();
+      await expect(writeReq).resolves.toEqual({ ok: true, result: { acceptedBytes: 3 } });
+      expect(directBridgeFrames.length).toBeGreaterThan(directCountBefore);
+
+      // Hold guarded ws carrier to simulate async submission queue while direct bridge stays active.
+      holdHostSocket = true;
+      const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+      const expectedEpoch = Atomics.load(wireEpoch, 0);
+      let terminalEnabled = true;
+      const disabledPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+      const guard = {
+        isAuthorized: () => terminalEnabled && Atomics.load(wireEpoch, 0) === expectedEpoch,
+        revokedPayload: disabledPayload,
+        wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: expectedEpoch }],
+      };
+
+      host.sendInvokeResult(
+        'a-phone',
+        hostRead.id!,
+        { ok: true, result: { chunks: [{ seq: 1, data: 'DIRECT_BRIDGE_SECRET_REPLY' }], cursor: 1 } },
+        guard,
+      );
+      host.sendPush(
+        'a-phone',
+        'device-link:remote-terminal:event:v1',
+        { sessionId: 'term-direct', generation: 'g1', event: { type: 'data', seq: 2, chunk: 'DIRECT_BRIDGE_SECRET_PUSH' } },
+        undefined,
+        { isAuthorized: guard.isAuthorized, wireEpochs: guard.wireEpochs },
+      );
+
+      // Guarded frames MUST NOT enter the unguarded desktop direct bridge; both wait in ws.sendGuarded.
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_REPLY');
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_PUSH');
+      expect(socketQueue.some((item) => item.wireGuard !== undefined && item.data.includes(hostRead.id!))).toBe(true);
+
+      // Revoke (toggle OFF -> ON) and send unguarded closed(disabled) notification.
+      terminalEnabled = false;
+      Atomics.add(wireEpoch, 0, 1);
+      host.scrubUnauthorizedPending();
+      host.sendPush('a-phone', 'device-link:remote-terminal:event:v1', {
+        sessionId: 'term-direct',
+        generation: 'g1',
+        event: { type: 'closed', reason: 'disabled' },
+      });
+      terminalEnabled = true;
+
+      // Flush guarded ws queue evaluating wireGuard at actual submission time.
+      holdHostSocket = false;
+      for (const item of socketQueue.splice(0)) {
+        let out: string | null = item.data;
+        if (item.wireGuard) {
+          const ok =
+            (!item.wireGuard.isAuthorized || item.wireGuard.isAuthorized())
+            && (item.wireGuard.epochs ?? []).every((c) => Atomics.load(new Int32Array(c.buffer), 0) === c.expected);
+          if (!ok) out = item.wireGuard.replacement;
+        }
+        if (out !== null) hostWsRef!.send(out);
+      }
+      await pump();
+      await vi.advanceTimersByTimeAsync(600);
+      await pump();
+
+      // Zero sensitive output ever touched EITHER the direct WebRTC bridge OR the ws wire.
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_REPLY');
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_PUSH');
+      expect(wireFlushed.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_REPLY');
+      expect(wireFlushed.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_PUSH');
+
+      // Sanitized disabled reply and closed(disabled) push both deliver cleanly.
+      await expect(readReq).resolves.toEqual(disabledPayload);
+      expect(
+        phonePushes.some(
+          (p) =>
+            p.channel === 'device-link:remote-terminal:event:v1'
+            && (p.payload as { event?: { type?: string; reason?: string } })?.event?.type === 'closed'
+            && (p.payload as { event?: { reason?: string } })?.event?.reason === 'disabled',
+        ),
+      ).toBe(true);
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
 });

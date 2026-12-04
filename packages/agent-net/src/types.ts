@@ -33,6 +33,7 @@ export interface PeerChannelSendGuard {
 export interface PeerChannelResetItem {
   bytes: Uint8Array;
   guard?: PeerChannelSendGuard;
+  resend?: boolean;
 }
 
 export interface RosterEntry { id: string; dial: unknown; }
@@ -40,8 +41,8 @@ export interface PeerChannel {
   readonly remoteId: string;
   /** Bytes waiting for admission to the bounded core send buffer. */
   readonly bufferedAmount?: number;
-  send(bytes: Uint8Array, guard?: PeerChannelSendGuard): void;
-  onData(handler: (bytes: Uint8Array) => void): void;
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void;
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void;
   onClose(handler: () => void): void;
   /** Fires before closing a channel whose data stream was reset mid-frame due to guard revocation. */
   onStreamReset?(handler: (surviving: PeerChannelResetItem[]) => void): void;
@@ -370,22 +371,22 @@ export interface TransportOptions {
 }
 /** Early stream events are bounded by the core's receive credit; do not lose them during admission. */
 export class ChannelEvents {
-  private dataHandler: ((bytes: Uint8Array) => void) | null = null;
+  private dataHandler: ((bytes: Uint8Array, streamId?: number) => void) | null = null;
   private closeHandler: (() => void) | null = null;
-  private readonly early: Uint8Array[] = [];
+  private readonly early: Array<[Uint8Array, number | undefined]> = [];
   private closedEarly = false;
   closed = false;
-  onData(handler: (bytes: Uint8Array) => void): void {
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.dataHandler = handler;
-    for (const bytes of this.early.splice(0)) handler(bytes);
+    for (const [bytes, streamId] of this.early.splice(0)) handler(bytes, streamId);
   }
   onClose(handler: () => void): void {
     this.closeHandler = handler;
     if (this.closedEarly) handler();
   }
-  data(bytes: Uint8Array): void {
-    if (this.dataHandler) this.dataHandler(bytes);
-    else this.early.push(bytes);
+  data(bytes: Uint8Array, streamId?: number): void {
+    if (this.dataHandler) this.dataHandler(bytes, streamId);
+    else this.early.push([bytes, streamId]);
   }
   close(): void {
     if (this.closed) return;
