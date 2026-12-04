@@ -34,6 +34,8 @@ import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
+import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
@@ -44,8 +46,13 @@ import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
+import { createInteractionBroker } from './agent/interactions.mjs';
+import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
+import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
+import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.ts';
 import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
@@ -219,7 +226,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // This part exercises the actual scheduled CRUD over the same relay. The separate
   // runtime smoke fires an Agent turn; only manual definitions are saved here.
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
+  let scheduleAgentDevice;
+  const scheduleAgentLocation = createHostScheduleAgentLocation(() => host);
   const scheduleRuntime = createHostScheduler({
+    get agentLocation() { return scheduleAgentDevice && scheduleAgentLocation; },
     readyWaitMs: 50,
     teammateProjects: { readModelChain: async () => [], captureHome: cannotRun },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
@@ -252,7 +262,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const relay = await startClassicDeviceLinkRelay({
     dropFrame: (...args) => cutOutboxFrame(...args),
     notifyDisconnect: socket => socket === outboxDisconnectSocket,
-    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller'],
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller', 'observer'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
@@ -320,6 +330,25 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
       sourceBranch: request.sourceBranch } };
   } };
+  const activeTurns = new Set(['status-running', 'status-waiting']);
+  const settlingTurns = new Set();
+  const broadcast = (channel, payload) => hub.publish({ ...payload,
+    type: channel === MAKER_PUSH.INTERACTION_REQUEST ? 'interaction_request' : 'interaction_dismissed' });
+  const fileConfirmation = new GhostGrantConfirmBridge({ broadcast });
+  const setupBridge = new GhostSetupInteractionBridge({ broadcast });
+  const interactions = createInteractionBroker({ hub });
+  // Requests opened before the Device Link tracker subscribes are still waiting in their bridges.
+  const fileGrant = { ghostId: 'fixture', ghostName: 'Fixture', lane: 'fs_write', items: [] };
+  const coldFileDecision = fileConfirmation.request('status-file-cold', fileGrant);
+  t.after(() => fileConfirmation.cleanupAll('session_closed'));
+  const setup = { kind: 'plugin_setup', requestId: 'status-setup', revision: 1,
+    ghost: { id: 'fixture', name: 'Fixture' }, steps: [] };
+  let setupTargetChecks = 0;
+  setupBridge.open('status-setup-cold', setup, () => {}, undefined, undefined, () => { setupTargetChecks++; return true; });
+  const pendingQuestion = interactions.requestHost('status-waiting', { kind: 'permission', requestId: 'status-question' },
+    new AbortController().signal, { isCurrent: () => true });
+  t.after(() => interactions.dispose());
+
   const handoffQueue = [];
   // The production Host control factory is deliberately mounted on the real relay.
   // Its runtime and coordinator ports are deterministic, while task identity and
@@ -329,6 +358,14 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const controlMutations = [];
   let controlGeneration = 0;
   let controlPaused = false;
+  let controlOwnerPaused = false;
+  let controlWriteHolders = 0;
+  const syncControlPause = () => {
+    const held = controlOwnerPaused || controlWriteHolders > 0;
+    if (held === controlPaused) return;
+    controlPaused = held;
+    controlMutations.push(held ? 'pause' : 'resume');
+  };
   let controlTurnRunning = true;
   let beforeControlMetaRead;
   let controlProviderGroupBound = false;
@@ -360,9 +397,14 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     steerControlInput: async () => { controlMutations.push('queue-steer'); return 'steered'; },
     move: (_id, clientId, targetIndex) => { const index = controlItems.findIndex(item => item.clientId === clientId);
       if (index >= 0) { controlItems.splice(targetIndex, 0, controlItems.splice(index, 1)[0]); controlMutations.push('queue-move'); } },
-    setExecutionPaused: (_id, paused) => { controlPaused = paused; controlMutations.push(paused ? 'pause' : 'resume'); },
+    // Two holders share the execution lock (#15052): the owner's pause and in-flight writes.
+    setExecutionPaused: (_id, paused) => { controlOwnerPaused = paused; syncControlPause(); },
+    setInputWritePause: (_id, active) => {
+      controlWriteHolders = Math.max(0, controlWriteHolders + (active ? 1 : -1));
+      syncControlPause();
+    },
     isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
-    resume: () => {}, retryLastError: async () => { controlMutations.push('retry'); },
+    resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };
   const controlInput = {
     profileHoldReason: () => held, profileHoldGeneration: () => 0,
@@ -395,6 +437,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
     getMaker: () => ({ getSessionMeta: async id => {
       beforeControlMetaRead?.();
+      if (id === 'acp-control') return { ...controlProfile, agentKind: 'acp', permissionMode: 'ask' };
       return ['task', 'worker-control', 'proxy-control', 'deleted-control', 'deleted-with-error'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
     },
       getSession: id => id === 'task' ? controlLive : null }),
@@ -528,7 +571,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
-  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
+  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    readMachineStatus: () => assert.fail('Session status must not query machine status'),
+    sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
+    hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
+      || setupBridge.pendingSnapshots(id).length > 0,
     companionEntry,
     piKernel: createHostPiKernelProvider({ manager: piKernelManager, assertRead: () => {}, assertWrite: () => {} }),
     groupEntry: (captureAccess, hasViewer) => {
@@ -589,6 +636,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }),
     invoke: service, subscribe: hub.subscribe,
     schedules: scheduleRuntime.operations,
+    listAccountDeviceViews: async () => ({ devices: scheduleAgentDevice ? [scheduleAgentDevice] : [] }),
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
@@ -627,13 +675,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(sockets.has('host'), false);
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
-  async function connect(id) {
+  async function startClient(id) {
     const client = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => `synthetic-${id}`,
-      getHello: () => ({ deviceName: id, platform: id === 'desktop' || id === 'schedule-controller' ? 'darwin' : id, appVersion: 'test', remoteControlEnabled: false }),
+      getHello: () => ({ deviceName: id, platform: id === 'ios' || id === 'android' ? id : 'darwin', appVersion: 'test', remoteControlEnabled: false }),
       createWebSocket: (address, headers) => new WebSocket(address, { headers }),
     });
     client.start();
     await waitFor(() => client.getStatus() === 'online');
+    return client;
+  }
+  async function connect(id) {
+    const client = await startClient(id);
     await client.openLink('host', { controllerName: id, protocolVersion: PROTOCOL_VERSION, appVersion: 'test',
       ...(id === 'ios' ? { capabilities: [CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1] } : {}) });
     // The first invocation uses one of the last registered ordinary handlers (no startup delay).
@@ -645,6 +697,96 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(reply.result.map(row => row.id), ['task']);
     return client;
   }
+  // Integration, architecture-invariants §5. Exercise the Node Host registry from a background owner link.
+  await t.test('serves live and persisted sidebar statuses through a background owner link', async t => {
+    const observer = await startClient('observer');
+    t.after(() => observer.stop());
+    const accepted = await observer.openLink('host', { controllerName: 'observer', protocolVersion: PROTOCOL_VERSION,
+      appVersion: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] });
+    assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
+    const channel = 'local-db:sessions:get-many';
+    const status = ids => observer.invoke('host', { channel, args: [{ projection: 'sidebar-status', ids }] }, undefined,
+      { noResultCache: true, background: true });
+    const expectStatus = async (id, expected) => assert.deepEqual(await status([id]), {
+      ok: true, result: { sessions: [{ id, status: expected }] },
+    });
+    sqlite.exec('SAVEPOINT sidebar_status');
+    try {
+      sqlite.exec(`INSERT INTO sessions(id,source,status,workspace_kind,hidden_at) VALUES
+          ('status-running','desktop','active','project',NULL), ('status-waiting','desktop','active','dialogue',NULL),
+          ('status-hidden','desktop','active','dialogue',1), ('status-error','desktop','active','dialogue',NULL),
+          ('status-done','scheduler','active','dialogue',NULL), ('status-live','desktop','active','dialogue',NULL),
+          ('status-file-cold','desktop','active','dialogue',NULL), ('status-setup-cold','desktop','active','dialogue',NULL);
+        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',10);
+        INSERT INTO schedules(id,source,prompt) VALUES ('user-schedule','user','Test only');
+        -- The latest mapped success recovers the older failure. Its legacy zero timestamp counts as unread.
+        INSERT INTO schedule_runs(id,schedule_id,session_id,fired_at,status,read_at) VALUES
+          ('previous-run','user-schedule','status-done',5,'failed',NULL),
+          ('unread-run','user-schedule','status-done',10,'success',0);
+        INSERT INTO schedule_session_latest_runs(session_id,run_id) VALUES ('status-done','unread-run');
+        UPDATE sessions SET status='archived', last_turn_ended_at=20 WHERE id='task';`);
+      assert.deepEqual(await status(['status-waiting', 'status-hidden', 'missing', 'status-running', 'task', 'status-error', 'status-done', 'task']), {
+        ok: true, result: { sessions: [
+          { id: 'status-waiting', status: 'awaiting' }, { id: 'status-running', status: 'running' },
+          { id: 'task', status: 'idle' }, { id: 'status-error', status: 'error' }, { id: 'status-done', status: 'done' },
+        ] },
+      });
+      sqlite.prepare("UPDATE schedule_runs SET read_at=20 WHERE id='unread-run'").run();
+      await expectStatus('status-done', 'idle');
+      await expectStatus('status-file-cold', 'awaiting');
+      fileConfirmation.cleanupForSession('status-file-cold', 'session_aborted');
+      await coldFileDecision;
+      await expectStatus('status-file-cold', 'idle');
+      assert.equal(setupTargetChecks, 0, 'queries for other sessions must not check this setup target');
+      setRemoteBotSessionLookup(null);
+      try {
+        const unavailable = await status(['status-setup-cold']);
+        assert.equal(setupTargetChecks, 0, 'a status read must wait for visibility before evaluating a setup target');
+        assert.match(unavailable.error?.message ?? '', /^\[PRECONDITION_FAILED\]/);
+      } finally {
+        setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
+      }
+      await expectStatus('status-setup-cold', 'awaiting');
+      assert.ok(setupTargetChecks > 0);
+      setupBridge.close(setup.requestId, 'cancelled');
+      await expectStatus('status-setup-cold', 'idle');
+      activeTurns.add('status-live');
+      hub.publish({ sessionId: 'status-live', event: { type: 'status', data: { isRunning: true } } });
+      const fileDecision = fileConfirmation.request('status-live', fileGrant);
+      await expectStatus('status-live', 'awaiting');
+      fileConfirmation.cleanupForSession('status-live', 'session_aborted');
+      await fileDecision;
+      await expectStatus('status-live', 'running');
+      setupBridge.open('status-live', setup, () => {});
+      await expectStatus('status-live', 'awaiting');
+      // The completed setup card remains visible briefly after the runtime resumes.
+      setupBridge.update({ ...setup, revision: 2, terminal: true });
+      setupBridge.complete(setup.requestId);
+      await expectStatus('status-live', 'running');
+      setupBridge.close(setup.requestId, 'completed');
+      // An explicit read can also arrive before the queue finishes settling the turn.
+      settlingTurns.add('status-live');
+      hub.publish({ sessionId: 'status-live', event: { type: 'done', data: {} } });
+      hub.publish({ sessionId: 'status-running', event: { type: 'error', data: { message: 'fixture error', isTerminal: true } } });
+      assert.deepEqual(await status(['status-live', 'status-running']), { ok: true, result: { sessions: [
+        { id: 'status-live', status: 'done' }, { id: 'status-running', status: 'error' },
+      ] } });
+      await host.acknowledgeSessionRead('status-live', 'explicit');
+      await expectStatus('status-live', 'idle');
+      settlingTurns.delete('status-live');
+      activeTurns.delete('status-live');
+      const oversized = await status(Array(201).fill('task'));
+      assert.match(oversized.error?.message ?? '', /^\[INVALID_PARAMS\]/);
+      const legacy = await observer.invoke('host', { channel, args: [['task']] });
+      assert.equal(legacy.error?.code, 'CHANNEL_NOT_ALLOWED', 'legacy clients fall back to their existing single-session reads');
+      assert.deepEqual(host.state().controllers, []);
+    } finally {
+      interactions.respond('status-waiting', 'status-question', { behavior: 'deny' });
+      await pendingQuestion;
+      await host.acknowledgeSessionRead('status-running', 'explicit');
+      sqlite.exec('ROLLBACK TO sidebar_status; RELEASE sidebar_status');
+    }
+  });
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
   // The real desktop controller probes this capability before every runtime/queue action.
   // The old Host has the handoff channel but omitted the complete control service.
@@ -729,6 +871,101 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(stored.result?.notify.feishu, false);
     assert.equal(stored.result?.recurring, false);
     assert.equal((await scheduleCall(clients[2], 'delete', created.data.id)).ok, true);
+  });
+  // Production controller MCP, Host scheduler, and outbound model catalog
+  // share one isolated relay; the controller and executor have different IDs.
+  await t.test('cloud schedules save and read back the selected Agent computer over Device Link', async () => {
+    const peerId = 'receipt-desktop';
+    const executor = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => 'synthetic-' + peerId,
+      getHello: () => ({ deviceName: peerId, platform: 'darwin', appVersion: 'test', remoteControlEnabled: true }),
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+    });
+    const readDeviceLinkSettings = () => ({
+      remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [],
+      disabledControlDeviceIds: [], lastKnownDeviceNames: {}, keepAwake: false,
+    });
+    const registry = createInvokeRegistry();
+    registry.register('maker:provider:list', () => ({
+      providers: handoffProviders.map(provider => ({ ...provider, remoteInvocationEnabled: true })),
+    }));
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => 'test' }, readDeviceLinkSettings,
+      ...createRemoteControlAccess({ readDeviceLinkSettings }),
+      ...botBoundary, ...sharedTaskDispatch, broadcastTap, setBroadcastTapListener: () => {},
+      hasLocalChannel: registry.has, dispatchLocalInvoke: registry.dispatch,
+    });
+    let virtualWorkspace = true;
+    const pollEntered = Promise.withResolvers();
+    const pollReply = Promise.withResolvers();
+    dispatch.setRemoteAgentHandler({
+      handle: async (peer, request) => {
+        assert.equal(peer, 'host');
+        if (request.op === 'poll') {
+          pollEntered.resolve();
+          return pollReply.promise;
+        }
+        assert.equal(request.op, 'caps');
+        return { version: 1, maxRuns: 4, uploadChunkBytes: 64 * 1024, maxPayloadBytes: 4 * 1024 * 1024,
+          virtualWorkspace, agents: [{ kind: 'claude-code', available: true }] };
+      },
+    });
+    const off = dispatch.wireInboundDispatch(executor);
+    executor.start();
+    try {
+      await executor.waitUntilOnline(4000);
+      scheduleAgentDevice = { deviceId: peerId, name: 'Fixture executor', platform: 'darwin',
+        online: true, remoteControlEnabled: true };
+      virtualWorkspace = false;
+      const oldModels = await scheduleRuntime.mcp.listModels({ agent: 'claude-code', agentDeviceId: peerId });
+      assert.equal(oldModels.errorCode, 'UNSUPPORTED_CAPABILITY');
+      virtualWorkspace = true;
+      const models = await scheduleRuntime.mcp.listModels({ agent: 'claude-code', agentDeviceId: peerId });
+      assert.equal(models.ok, true);
+      assert.equal(models.claude_code[0].providers[0].id, 'fixture-provider');
+      const result = await createFromDesktopAgent({
+        name: 'Cloud timer using a third computer', agentKind: 'claude-code',
+        modelAgentKind: 'claude-code', modelAgentDeviceId: peerId,
+        model: 'fixture-model', providerId: 'fixture-provider',
+      });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const id = result.data.id;
+      const get = async () => (await scheduleCall(clients[2], 'get', id)).result;
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      assert.equal((await get()).providerId, 'fixture-provider');
+      const edited = await scheduleCall(clients[2], 'update', id, {
+        providerId: 'selected-provider', modelAgentDeviceId: peerId,
+      });
+      assert.equal(edited.ok, true, JSON.stringify(edited));
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      assert.equal((await get()).providerId, 'selected-provider');
+      scheduleAgentDevice.online = false;
+      const denied = await scheduleCall(clients[2], 'update', id, {
+        providerId: 'fixture-provider', modelAgentDeviceId: peerId,
+      });
+      assert.equal(denied.ok, false);
+      assert.match(denied.error.message, /offline/i);
+      assert.equal((await get()).providerId, 'selected-provider');
+      assert.equal((await scheduleCall(clients[2], 'update', id, { name: 'Still editable offline' })).ok, true);
+      const oldEdit = await scheduleCall(clients[2], 'update', id, { providerId: 'fixture-provider', model: 'fixture-model' });
+      assert.equal(oldEdit.ok, false, 'a controller that omits an explicitly chosen location cannot change the route');
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      const local = await scheduleCall(clients[2], 'update', id, { providerId: 'fixture-provider', modelAgentDeviceId: '' });
+      assert.equal(local.ok, true, JSON.stringify(local));
+      assert.equal((await get()).modelAgentDeviceId, '');
+      assert.equal((await scheduleCall(clients[2], 'delete', id)).ok, true);
+      const poll = host.invokeRemoteAgent(peerId, REMOTE_AGENT_CHANNEL, [{ op: 'poll', runs: [], waitMs: 0 }]);
+      const deniedPoll = assert.rejects(poll, { code: 'PRECONDITION_FAILED' });
+      await pollEntered.promise;
+      held = projectHold;
+      pollReply.resolve({ items: [] });
+      await deniedPoll;
+    } finally {
+      held = null;
+      pollReply.resolve({ items: [] });
+      scheduleAgentDevice = undefined;
+      off();
+      executor.stop();
+    }
   });
   await t.test('Desktop Agent gets a definite refusal for explicit desktop notifications', async () => {
     const name = 'Unsupported desktop notification';
@@ -1166,6 +1403,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(manifest.ok, true, JSON.stringify(manifest));
     assert.ok(manifest.result.collections.some(collection => collection.id === 'teammates'));
     assert.deepEqual(chatRoutes, [], 'manifest does not need a Chat Server read');
+    const sidebar = await clients[2].invoke('host', { channel: 'local-db:sessions:get-many',
+      args: [{ projection: 'sidebar-status', ids: ['home-session', 'away-session', 'task'] }] });
+    assert.deepEqual(sidebar, { ok: true, result: { sessions: [{ id: 'task', status: 'idle' }] } });
+    assert.deepEqual(chatRoutes, [], 'sidebar status does not need a Chat Server read');
     // Delay the actor response so simultaneous requests from two controllers share one refresh.
     onChatActors = () => new Promise(resolve => setTimeout(resolve, 20));
     const [roster, concurrentDetail] = await Promise.all([list(), get()]);
@@ -2005,6 +2246,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         assert.deepEqual(read.runtime.routeSource, {
           kind: 'local', providerDeviceId: 'local', providerDeviceName: readHostDeviceName(), managedBy: null,
         });
+        // #14179 / PR #15212 review: a plugin-engine task on the Host is not missing. set_session_runtime
+        // must say the engine is unsupported (not NOT_FOUND) and must not write a runtime change.
+        await db.drizzle.insert(sessions).values({ id: 'acp-control', source: 'desktop', status: 'active',
+          agentKind: 'acp', model: 'fixture-model', title: 'Plugin engine fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        const writesBefore = controlMutations.length;
+        const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
+          patch: { effort: 'high' } });
+        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
+        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
       });
 
       // Integration on the existing live relay: the earlier v1 matrix exercised only
@@ -3075,7 +3327,10 @@ test('Host device-link refuses provider-share guests and the platform features i
   const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'home-bot' };
   const groupResourceRef = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group',
     id: '10000000-0000-4000-8000-000000000001' };
+  const statusChannel = 'local-db:sessions:get-many';
+  const statusRequest = { projection: 'sidebar-status', ids: ['task'] };
   for (const [channel, request] of [
+    [statusChannel, statusRequest],
     [REMOTE_RESOURCE_MANIFEST_CHANNEL, { client: resourceClient }],
     [REMOTE_RESOURCE_LIST_CHANNEL, { client: resourceClient, collectionId: 'teammates' }],
     [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: resourceRef }],
@@ -3091,6 +3346,9 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.equal(taskGuest.ok, false, channel);
     assert.match(taskGuest.error.message, /PERMISSION_DENIED/, channel);
   }
+  setSharedTaskDispatchHost(null);
+  const unavailable = await guest.invoke(taskHostKey, { channel: statusChannel, args: [statusRequest] });
+  assert.equal(unavailable.error?.code, 'NOT_CONNECTED', JSON.stringify(unavailable));
   assert.equal(chatReads, 0, 'scoped requests cannot refresh the companion identity cache');
   assert.equal(scopedGroupReads, 0, 'scoped requests cannot read or write group data');
   assert.equal(machineReads, 1, 'only the same-account machine status request reached the reader');
@@ -4001,4 +4259,141 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   const dismissMissing = await c1.invoke('host', { channel: 'local-db:messages:dismiss-error', args: ['task-1', 'c-reply'] });
   assert.equal(dismissMissing.ok, false);
   assert.match(dismissMissing.error?.message ?? '', /NOT_FOUND/);
+});
+
+// Regression (R6-B #2): Node Host `stop()` must snapshot active remote-agent controllers
+// before unbinding `remoteAgentHandler`, so even when 64 idle controllers registered earlier,
+// an active executing remote-agent controller still receives `link-close('shutdown')`.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host stop() prioritizes active executing remote-agent controller for shutdown notice over 64 idle peers', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-shutdown-priority-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-shutdown-priority-owner' });
+  const sockets = new Map();
+  const shutdownTargets = [];
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let activeClient;
+  t.after(async () => {
+    activeClient?.stop();
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-close' && id === 'host' && frame.payload?.reason === 'shutdown') {
+        shutdownTargets.push(frame.dst);
+        if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+          sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+        }
+      } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+    remoteAgentPluginEngines: {
+      isOffered: () => true,
+      getMaker: () => ({
+        startHostedAgentSession: async (_kind, options) => ({
+          id: options.sessionId || 'hosted-session-1',
+          model: 'fixture-model',
+          onEvent: () => () => {},
+          send: async () => {},
+          abort: async () => {},
+          close: async () => {},
+        }),
+      }),
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  // Register 64 idle controllers first via real `link-open` frames over the loopback relay.
+  const hostSocket = sockets.get('host');
+  assert.ok(hostSocket);
+  for (let i = 0; i < 64; i += 1) {
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: `link-idle-${i}`,
+      src: `idle-${i}`,
+      dst: 'host',
+      payload: { controllerName: `idle-${i}`, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+    }));
+  }
+  await waitFor(() => host.state().controllers.length >= 64);
+
+  // Connect the 65th controller and open an active executing remote-agent run.
+  activeClient = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-active-ctrl',
+    getHello: () => ({ deviceName: 'active-ctrl', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  activeClient.start();
+  await waitFor(() => activeClient.getStatus() === 'online');
+  await activeClient.openLink('host', { controllerName: 'active-ctrl', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  const opened = await activeClient.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{
+      op: 'open',
+      runId: randomUUID(),
+      agentKind: 'acp',
+      payload: {
+        json: {
+          sessionId: 'sess-shutdown-1',
+          virtualWorkspace: true,
+          workspace: {
+            workingDir: profile,
+            platform: process.platform,
+          },
+          options: {
+            providerId: 'plugin-engine-1',
+            model: 'fixture-model',
+            permissionMode: 'ask',
+            workingDir: profile,
+          },
+        },
+      },
+    }],
+  });
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+
+  await host.stop();
+  assert.ok(
+    shutdownTargets.includes('active-ctrl'),
+    `expected active-ctrl in shutdown targets (got ${shutdownTargets.length} targets, first 3: ${shutdownTargets.slice(0, 3).join(',')})`,
+  );
 });

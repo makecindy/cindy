@@ -204,8 +204,12 @@ export function installHiddenAnimationGate(
   const pausedFrameAnimations = (target.window.__xdtHiddenAnimationGatePausedAnims ??=
     new Set<GateAnimation>());
 
+  let lastAppliedHidden: boolean | undefined;
+
   const apply = (): void => {
     const hidden = windowHidden || target.document.visibilityState === 'hidden';
+    if (hidden === lastAppliedHidden) return;
+    lastAppliedHidden = hidden;
     if (hidden) {
       target.document.documentElement.setAttribute(HIDDEN_ATTR, 'true');
     } else {

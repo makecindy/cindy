@@ -43,6 +43,38 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let active: Bool?
   let when: String
   let whenLevel: String
+  /// Counted by the verdict as running low. Optional, like `groupId`, for older main.
+  let low: Bool?
+  /// The pooled provider row this account belongs to (`MBGroup.id`).
+  let groupId: String?
+  let accessibilityLabel: String
+
+  /// Used up with nothing keeping the account working: its well's wall carries the color.
+  var drained: Bool { low == true && fill == 0 }
+}
+
+struct MBVerdict: Decodable, Equatable {
+  let text: String
+  let level: String
+  let detail: String?
+  let count: String?
+}
+
+struct MBGroupSummary: Decodable, Equatable {
+  let text: String
+  let when: String
+  let level: String
+}
+
+/// A provider whose accounts share one row once the list is long; main decides which.
+struct MBGroup: Decodable, Identifiable, Equatable {
+  let id: String
+  let logoSvg: String
+  let name: String
+  /// The members' average level, judged by main. Optional for preview fixtures.
+  let fill: Double?
+  let level: String?
+  let summary: MBGroupSummary?
   let accessibilityLabel: String
 }
 
@@ -67,7 +99,37 @@ struct MBLegend: Decodable, Equatable, Hashable {
   let color: String
 }
 
-struct MBDetail: Decodable, Equatable {
+protocol MBDetailContent {
+  var rings: [MBRing] { get }
+  var bigValue: String { get }
+  var bigUnit: String? { get }
+  var bigColor: String? { get }
+  var bigCompact: Bool { get }
+  var bigCaption: String { get }
+  var legend: [MBLegend] { get }
+  var sayPrimary: String { get }
+  var saySecondary: String? { get }
+  var facts: [MBFact] { get }
+}
+
+struct MBDetailGroup: Decodable, Equatable, Identifiable, MBDetailContent {
+  let id: String
+  let label: String
+  let value: String
+  let level: String
+  let rings: [MBRing]
+  let bigValue: String
+  let bigUnit: String?
+  let bigColor: String?
+  let bigCompact: Bool
+  let bigCaption: String
+  let legend: [MBLegend]
+  let sayPrimary: String
+  let saySecondary: String?
+  let facts: [MBFact]
+}
+
+struct MBDetail: Decodable, Equatable, MBDetailContent {
   let id: String
   let logoSvg: String
   let title: String
@@ -82,6 +144,9 @@ struct MBDetail: Decodable, Equatable {
   let sayPrimary: String
   let saySecondary: String?
   let facts: [MBFact]
+  let groups: [MBDetailGroup]?
+  let defaultGroupId: String?
+  let footnote: String?
   let actionLabel: String
   let action: MBAction
 }
@@ -105,6 +170,15 @@ struct MBModelUsage: Decodable, Equatable {
   let harness: String
   let money: Double
   let tokens: Double
+  let engineName: String?
+
+  init(name: String, harness: String, money: Double, tokens: Double, engineName: String? = nil) {
+    self.name = name
+    self.harness = harness
+    self.money = money
+    self.tokens = tokens
+    self.engineName = engineName
+  }
 }
 
 extension MBModelUsage {
@@ -136,9 +210,18 @@ struct MBDaily: Decodable, Equatable {
   let money: [Double]
   let paid: Double
   let tokens: [Double]
+  let acpEstimate: Double?
+  let acpMissingPrice: Bool?
+
+  func usage(at index: Int, money showMoney: Bool) -> Double {
+    if showMoney && index == 4 { return acpEstimate ?? 0 }
+    let values = showMoney ? money : tokens
+    return values.indices.contains(index) ? values[index] : 0
+  }
 }
 
 struct MBScopeData: Decodable, Equatable {
+  let monthLine: String?
   let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
@@ -189,6 +272,9 @@ struct MBView: Decodable, Equatable {
   /// The second line warns about sources running low; it gets the warning dot.
   let headlineAlert: Bool?
   let sources: [MBCell]
+  /// Optional for older main and preview fixtures; the headline stands in.
+  let quotaVerdict: MBVerdict?
+  let sourceGroups: [MBGroup]?
   let details: [String: MBDetail]
   let taskSummary: String
   let tasks: [MBTask]
@@ -283,6 +369,7 @@ enum Palette {
   static var ink5: Color { shared("ink5", neutral(0.05, 0.05)) }
   static var line: Color { shared("line", neutral(0.08, 0.07)) }
   static var tile: Color { shared("tile", dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.05))) }
+  static var segmentThumb: Color { shared("segmentThumb", dynamic(NSColor(white: 1, alpha: 0.90), hex(warmWhite, 0.16))) }
   static var edge: Color { shared("edge", dynamic(NSColor(white: 1, alpha: 0.8), hex(warmWhite, 0.09))) }
   /// Solid fill for the primary pill: it is the one control that must read at full contrast.
   static var cta: Color { shared("cta", dynamic(hex(0x1F1E1C), hex(warmWhite))) }
@@ -291,8 +378,10 @@ enum Palette {
   // full tubes do not read as hard black or white bars.
   /// One flat tone, no gradient: warm black (Light) or warm white (Dark) at an opacity.
   static var liquid: Color { shared("liquid", neutral(0.46, 0.72)) }
-  /// Neutral ring arcs (Grok, a balance) share the liquid's color.
+  /// Neutral ring arcs (Grok, a balance) share the liquid's color; nested neutral rings step down.
   static var fill: Color { shared("fill", neutral(0.42, 0.80)) }
+  static var fill2: Color { shared("fill2", neutral(0.24, 0.36)) }
+  static var fill3: Color { shared("fill3", neutral(0.14, 0.21)) }
   /// Text on an `ink` pill.
   static var onInk: Color { shared("onInk", dynamic(hex(0xFFFFFF), hex(0x0E0E0D))) }
   /// Warm tint and glows laid over the popover material.
@@ -317,6 +406,8 @@ enum Palette {
   static var claude2: Color { shared("claude2", Color(nsColor: hex(0xE8A184))) }
   static var claude3: Color { shared("claude3", Color(nsColor: hex(0xF2C9B6))) }
   static var codex: Color { shared("codex", Color(nsColor: hex(0x7A9DFF))) }
+  static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
+  static var acp: Color { dynamic(hex(0x7C3AED), hex(0xA78BFA)) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
 
   static func named(_ name: String?) -> Color {
@@ -324,13 +415,17 @@ enum Palette {
     case "ink2": return ink2
     case "ink3": return ink3
     case "fill": return fill
+    case "fill2": return fill2
+    case "fill3": return fill3
     case "warn": return warn
     case "error": return error
     case "claude": return claude
     case "claude2": return claude2
     case "claude3": return claude3
     case "codex": return codex
+    case "codex2": return codex2
     case "pi": return pi
+    case "acp": return acp
     default: return ink
     }
   }
@@ -596,10 +691,6 @@ enum UsageList: String {
   case tasks
 }
 
-enum TaskTab: String, CaseIterable {
-  case unread, ongoing, usage
-}
-
 @MainActor
 final class MenubarStore: ObservableObject {
   @Published var view: MBView?
@@ -609,14 +700,15 @@ final class MenubarStore: ObservableObject {
   @Published var refreshing = false
   @Published var usageRange = 30
   @Published var usageList: UsageList = .models
-  @Published var taskTab: TaskTab = .ongoing
+  /// The unread list shows every task instead of the first few.
   @Published var tasksExpanded = false
-  /// Manual non-unread choice survives panel closes; automatic unread selection never overwrites it.
-  private var preferredTaskTab: TaskTab?
+  @Published var runningExpanded = false
+  /// Pooled providers whose accounts are listed. Every opening starts folded.
+  @Published var openPools: Set<String> = []
   /// Manage list order while the user drags, before main echoes the saved settings back.
   @Published var draftOrder: [String]?
   @Published var mainContentHeight: CGFloat = 0
-  /// Width of the narrow pages; follows the number of tubes so a few don't sit in a wide panel.
+  /// Width of the narrow pages. An account row needs all of it, however few accounts there are.
   @Published var narrowWidth: CGFloat = StatusController.narrowWidth
   /// Natural height of the open detail page; the panel grows to fit it when main is shorter.
   @Published var detailContentHeight: CGFloat = 0
@@ -648,19 +740,37 @@ final class MenubarStore: ObservableObject {
     return Fmt.template(s(resolved), values)
   }
 
-  var locale: String { view?.locale ?? "en" }
-
-  func openTaskTab() {
-    tasksExpanded = false
-    if (view?.attentionCount ?? 0) > 0 { taskTab = .unread }
-    else if let preferredTaskTab { taskTab = preferredTaskTab }
-    else { taskTab = (view?.activities ?? []).contains { $0.phase == "running" || $0.phase == "needs-interaction" } ? .ongoing : .usage }
+  /// A counted line ("2 unread"). An older main sends no such template: its plain label
+  /// stands in, followed by the count.
+  func counted(_ key: String, _ n: Int, legacy: String) -> String {
+    strings[key] != nil || strings["\(key)_other"] != nil ? s(key, ["n": String(n)]) : "\(s(legacy)) \(n)"
   }
 
-  func selectTaskTab(_ tab: TaskTab) {
-    taskTab = tab
+  var locale: String { view?.locale ?? "en" }
+
+  func resetMainPage() {
     tasksExpanded = false
-    if tab != .unread { preferredTaskTab = tab }
+    runningExpanded = false
+    openPools = []
+  }
+
+  func togglePool(_ id: String) {
+    // Reduced motion lists the accounts at once instead of easing them in.
+    withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : Motion.quick) {
+      if openPools.remove(id) == nil { openPools.insert(id) }
+    }
+  }
+
+  /// A running task shows its clock, any other how long ago it last moved.
+  func activityTime(_ activity: MBActivity, now: Date) -> String {
+    if activity.phase == "running", let started = activity.startedAtMs {
+      return Fmt.clock(max(0, now.timeIntervalSince1970 - started / 1000))
+    }
+    let minutes = max(0, Int((now.timeIntervalSince1970 - activity.lastActivityAtMs / 1000) / 60))
+    if minutes < 1 { return s("activityNow") }
+    if minutes < 60 { return s("activityMinutes", ["n": String(minutes)]) }
+    if minutes < 1440 { return s("activityHours", ["n": String(minutes / 60)]) }
+    return s("activityDays", ["n": String(minutes / 1440)])
   }
 
   func apply(_ next: MBView) {
@@ -674,19 +784,6 @@ final class MenubarStore: ObservableObject {
     }
     if case .detail(let id) = page, next.details[id] == nil { page = .main }
     if next.gate != nil, page == .usage { page = .main }
-    let width = Self.narrowWidth(tubes: next.gate == nil ? next.sources.filter { $0.fill != nil }.count : 0)
-    if width != narrowWidth { narrowWidth = width }
-  }
-
-  /// Five or more tubes use the full 368pt; fewer give width back, down to 320pt, which still
-  /// fits the captions, task rows and the month card in every language.
-  static func narrowWidth(tubes: Int) -> CGFloat {
-    switch tubes {
-    case ...2: return PanelDesign.metric("widthTwo", 320)
-    case 3: return PanelDesign.metric("widthThree", 332)
-    case 4: return PanelDesign.metric("widthFour", 350)
-    default: return StatusController.narrowWidth
-    }
   }
 
   private func draftMatches(_ next: MBView) -> Bool {
@@ -969,7 +1066,7 @@ final class StatusController: NSObject, NSWindowDelegate {
     let short = forceShort || (screen.map { $0.visibleFrame.height < Self.shortScreenHeight } ?? false)
     if store.short != short { store.short = short }
     store.page = .main
-    store.openTaskTab()
+    store.resetMainPage()
     store.fillToken += 1
     layoutPanel(for: .main, animated: false)
     let target = panel.frame
@@ -1497,13 +1594,17 @@ struct TubeView: View {
   let level: String
   let reserve: Bool
   let emphasized: Bool
+  /// Used up with nothing keeping the account working: no liquid is left to carry the level's
+  /// color, so the rim does.
+  var drained = false
   /// A running task is drawing on this source: the liquid surface ripples gently.
   var active = false
   /// The pointer just came onto the tube: the liquid gives a small nudge, then settles.
   var hovered = false
   let index: Int
   let fillToken: Int
-  var height: CGFloat = 104
+  /// The tube lies on its side and takes the width it is given; this is its height.
+  var thickness: CGFloat = 14
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var shown = true
   /// Set while the opening slosh plays; the wave clock runs for every tube meanwhile.
@@ -1520,79 +1621,78 @@ struct TubeView: View {
   @State private var nudgedAt: Date?
   @State private var nudgeDirection: CGFloat = 1
 
-  private static let inset: CGFloat = 3
-  private static let outerRadius: CGFloat = 13
-  /// Peak height of the ripple; small enough that the level still reads exactly.
-  private static let rippleAmplitude: CGFloat = 1.5
+  /// The liquid stays clear of the wall; a thin bar has only a hairline of room to give.
+  private var inset: CGFloat { thickness >= 12 ? 2.5 : 1 }
+  /// The shortest liquid that still reads as a level inside the well's rounded end.
+  private static let minimumLiquid: CGFloat = 4
+  /// …but never so long that a low level in a short bar reads as half full.
+  private static let minimumLiquidShare: CGFloat = 0.3
+  /// Peak depth of the ripple; small enough that the level still reads exactly.
+  private static let rippleAmplitude: CGFloat = 1.0
 
-  // Opening slosh. While the liquid rushes up it stays nearly flat; when it stops, inertia
-  // tips the surface from side to side like a damped pendulum (first mode, one side up while
-  // the other is down) with a faster, smaller second mode on top, and both decay to still.
+  // The liquid fills from the left and its surface is the leading edge, a few points tall, so
+  // every length below is sized for that short edge.
+  // Opening slosh. While the liquid rushes in it stays nearly flat; when it stops, inertia
+  // tips the surface back and forth like a damped pendulum (first mode, one end ahead while
+  // the other is behind) with a faster, smaller second mode on top, and both decay to still.
   /// Seconds after a tube's own start at which the rising liquid has all but arrived.
   private static let arrival: Double = 0.5
-  /// Edge height of the first tilt, in points, for a full tube (less when the tube is lower).
-  private static let sloshTilt: CGFloat = 5.0
+  /// How far each end of the surface leans at first, in points, for a full tube (less when
+  /// the tube is lower).
+  private static let sloshTilt: CGFloat = 2.0
   /// While rising the surface only shivers this much…
-  private static let riseShiver: CGFloat = 0.3
+  private static let riseShiver: CGFloat = 0.2
   /// …and rocks a little, quicker and far smaller than the slosh after it stops.
-  private static let riseRock: CGFloat = 1.1
+  private static let riseRock: CGFloat = 0.6
   private static let riseRockPeriod: Double = 0.34
   private static let sloshDuration: Double = 4.6
-  /// Hover nudge: a small, short sway, a third of the opening slosh.
-  private static let nudgeTilt: CGFloat = 1.7
+  /// Hover nudge: a small, short sway, under half of the opening slosh.
+  private static let nudgeTilt: CGFloat = 0.9
   private static let nudgePeriod: Double = 0.72
   private static let nudgeDecay: Double = 0.5
   private static let nudgeDuration: Double = 2.2
 
   var body: some View {
-    let wellHeight = height - Self.inset * 2
+    let radius = thickness / 2
     let fraction = max(0, min(1, fill ?? 0))
-    let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
     let warn = Palette.level(level)
-    ZStack {
-      if fill == nil {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-      } else {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
-            .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
-        if reserve {
-          HatchPattern()
-            .stroke(Palette.ink4, lineWidth: 2)
-            .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
-            .padding(Self.inset)
+    GeometryReader { proxy in
+      let wellLength = max(0, proxy.size.width - inset * 2)
+      let liquid = fraction > 0 ? min(wellLength, max(min(Self.minimumLiquid, wellLength * Self.minimumLiquidShare), fraction * wellLength)) : 0
+      ZStack {
+        if fill == nil {
+          RoundedRectangle(cornerRadius: radius, style: .circular)
+            .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+        } else {
+          RoundedRectangle(cornerRadius: radius, style: .circular)
+            .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
+              .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
+          if reserve {
+            HatchPattern(step: thickness >= 12 ? 7 : 4)
+              .stroke(Palette.ink4, lineWidth: thickness >= 12 ? 2 : 1.2)
+              .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
+              .padding(inset)
+          }
+          // Liquid lives in a well inset on every side; the well's rounded end shapes low
+          // levels, so the liquid never touches the tube wall.
+          HStack(spacing: 0) {
+            surface(warn: warn)
+              .frame(width: liquid)
+              .scaleEffect(x: shown ? 1 : 0.001, y: 1, anchor: .leading)
+            Spacer(minLength: 0)
+          }
+          .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
+          .padding(inset)
+          .animation(Motion.liquid, value: liquid)
+          RoundedRectangle(cornerRadius: radius, style: .circular)
+            // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
+            // selection; the headline names the source it marks.
+            .strokeBorder(emphasized ? Palette.ink2 : drained ? warn ?? Palette.ink4 : Palette.ink4, lineWidth: emphasized || drained ? 1 : 0.5)
         }
-        // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
-        // levels, so the liquid never touches the tube wall.
-        VStack(spacing: 0) {
-          Spacer(minLength: 0)
-          surface(warn: warn)
-            .frame(height: liquid)
-            .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
-        .padding(Self.inset)
-        .animation(Motion.liquid, value: liquid)
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
-          // selection; the headline names the source it marks.
-          .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
       }
     }
-    .background(alignment: .bottom) {
-      if warn != nil && fill != nil {
-        Ellipse()
-          .fill(RadialGradient(colors: [(warn ?? Palette.warn).opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: 18))
-          .frame(width: 34, height: 14)
-          .blur(radius: 4)
-          .offset(y: 7)
-          .opacity(0.45)
-          .allowsHitTesting(false)
-      }
-    }
-    .frame(maxWidth: 40)
-    .frame(height: height)
+    .frame(maxWidth: .infinity)
+    .frame(height: thickness)
     .onChange(of: fillToken) { replay() }
     .onChange(of: active) { updateRipple() }
     .onChange(of: hovered) { _, isHovered in if isHovered { nudge() } }
@@ -1627,7 +1727,7 @@ struct TubeView: View {
     return state
   }
 
-  /// Surface state at `now`: wave amplitude and the side-to-side tilt, both in points.
+  /// Surface state at `now`: wave amplitude and the tilt of the surface, both in points.
   private func baseSurfaceState(at now: Date, fraction: Double) -> (ripple: CGFloat, tilt: CGFloat, second: CGFloat) {
     let standing = rippleLevel(at: now)
     guard let openedAt else { return (standing, 0, 0) }
@@ -1736,7 +1836,7 @@ struct TubeView: View {
 /// One opening's slosh: which way the surface first leans, how strongly, how fast it swings and
 /// how quickly it dies down. Redrawn on every opening so the tubes never repeat themselves.
 struct SloshProfile {
-  /// +1 leans left-up first, -1 right-up first.
+  /// +1 leans top-forward first, -1 bottom-forward first.
   var direction: CGFloat
   /// Scales the first tilt (0.8...1.15).
   var strength: CGFloat
@@ -1760,14 +1860,15 @@ struct SloshProfile {
   }
 }
 
-/// Liquid with a gently waving top edge. The wave stays inside the frame (it dips at most
-/// twice the amplitude below the top), and zero amplitude is a flat surface.
+/// Liquid lying in a tube on its side: it fills its frame from the left and the right edge is
+/// its surface, gently waving. The wave stays inside the frame (it dips at most twice the
+/// amplitude behind the edge), and zero amplitude is a flat surface.
 struct LiquidSurface: Shape {
   var phase: Double
   var amplitude: CGFloat
-  /// First slosh mode: the surface leans, left edge up while the right is down (and back).
+  /// First slosh mode: the surface leans, its top ahead while its bottom is behind (and back).
   var tilt: CGFloat = 0
-  /// Second slosh mode: both edges rise while the middle sinks.
+  /// Second slosh mode: both ends run ahead while the middle falls back.
   var second: CGFloat = 0
 
   var animatableData: CGFloat {
@@ -1775,9 +1876,12 @@ struct LiquidSurface: Shape {
     set { amplitude = newValue }
   }
 
-  func path(in rect: CGRect) -> Path {
+  func path(in frame: CGRect) -> Path {
     var path = Path()
-    guard rect.width > 0, rect.height > 0 else { return path }
+    guard frame.width > 0, frame.height > 0 else { return path }
+    // Drawn upright, surface on top, in a frame as wide as the tube is thick, then turned a
+    // quarter so the surface faces right and the liquid's foot is the left end.
+    let rect = CGRect(x: 0, y: 0, width: frame.height, height: frame.width)
     let amp = min(amplitude, rect.height / 4)
     let wavelength = Double(rect.width) * 1.35
     func y(_ x: CGFloat) -> CGFloat {
@@ -1805,14 +1909,15 @@ struct LiquidSurface: Shape {
     path.addQuadCurve(to: CGPoint(x: rect.maxX, y: y(rect.width) + corner), control: CGPoint(x: rect.maxX, y: y(rect.width)))
     path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
     path.closeSubpath()
-    return path
+    return path.applying(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: frame.maxX, ty: frame.minY))
   }
 }
 
 struct HatchPattern: Shape {
+  var step: CGFloat = 7
+
   func path(in rect: CGRect) -> Path {
     var path = Path()
-    let step: CGFloat = 7
     var x = -rect.height
     while x < rect.width {
       path.move(to: CGPoint(x: x, y: rect.maxY))
@@ -1939,47 +2044,56 @@ struct MainPage: View {
     }
   }
 
+  /// A fresh reading needs no caption; one old enough to mislead says its age.
+  private static let staleAfter: TimeInterval = 600
+
   private func updatedText(now: Date) -> String {
     guard let updated = view.updatedAtMs else { return "" }
     let seconds = max(0, now.timeIntervalSince1970 - updated / 1000)
-    if seconds < 60 { return store.s("updatedJustNow") }
+    if seconds < Self.staleAfter { return "" }
     if seconds < 3600 { return store.s("updatedMinutes", ["n": String(Int(seconds / 60))]) }
     if seconds < 86400 { return store.s("updatedHours", ["n": String(Int(seconds / 3600))]) }
     return store.s("updatedDays", ["n": String(Int(seconds / 86400))])
   }
 
+  /// Three zones, each opening with what needs the user: quota, tasks, then spend in a line.
   private var content: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Headline(
-        primary: view.headlinePrimary,
-        secondary: view.headlineSecondary,
-        alert: view.headlineAlert == true,
-        short: store.short
-      )
-        .padding(EdgeInsets(top: store.short ? 6 : 10, leading: 20, bottom: 0, trailing: 20))
-
-      // Only sources with a level get a tube; the rest (not read yet, pay-as-you-go) are
-      // listed as quiet rows so an empty tube never stands in for missing data.
+      // Only sources with a level get a bar; the rest (not read yet, pay-as-you-go) are
+      // listed as quiet rows so an empty bar never stands in for missing data.
       let measured = view.sources.filter { $0.fill != nil }
       let unmeasured = view.sources.filter { $0.fill == nil }
-      if !measured.isEmpty {
-        Cells(store: store, cells: measured)
-          .padding(.horizontal, 16)
-          .padding(.top, store.short ? 10 : 14)
+      VStack(alignment: .leading, spacing: 0) {
+        if let verdict = view.quotaVerdict {
+          // The recommended account is marked by its outline alone; VoiceOver hears the
+          // sentence the outline stands for, unless the verdict already says it.
+          let recommendation = view.sources.contains { $0.emphasized } && view.headlinePrimary != verdict.text && view.headlinePrimary != verdict.detail
+            ? view.headlinePrimary : nil
+          VerdictLine(text: verdict.text, level: verdict.level, quiet: verdict.level == "normal", side: verdict.count, detail: verdict.detail, spoken: recommendation)
+        } else {
+          VerdictLine(text: view.headlinePrimary, level: view.headlineAlert == true ? "warn" : "normal", detail: view.headlineSecondary)
+        }
+        QuotaList(store: store, cells: measured, groups: view.sourceGroups ?? [])
+        ForEach(unmeasured) { cell in
+          UnmeasuredRow(cell: cell, short: store.short) { store.go(.detail(cell.id)) }
+        }
       }
-      if !unmeasured.isEmpty {
-        UnmeasuredSources(store: store, cells: unmeasured)
-          .padding(.horizontal, 10)
-          .padding(.top, measured.isEmpty ? 12 : 4)
-      }
-
-      TaskOverview(store: store, view: view, controller: controller)
-        .padding(.top, store.short ? 12 : 16)
-
-      MonthCard(store: store, view: view)
-        .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+      .padding(EdgeInsets(top: store.short ? 2 : 6, leading: 14, bottom: 0, trailing: 14))
+      zoneRule
+      TaskZone(store: store, view: view, controller: controller)
+        .padding(EdgeInsets(top: store.short ? 2 : 6, leading: 14, bottom: 0, trailing: 14))
+      zoneRule
+      SpendRow(store: store, view: view)
+        .padding(EdgeInsets(top: 0, leading: 14, bottom: 4, trailing: 14))
     }
     .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  private var zoneRule: some View {
+    Rectangle()
+      .fill(Palette.ink5)
+      .frame(height: 1)
+      .padding(EdgeInsets(top: store.short ? 6 : 10, leading: 18, bottom: 4, trailing: 18))
   }
 
   private var foot: some View {
@@ -2156,215 +2270,6 @@ struct RefreshButton: View {
   }
 }
 
-struct Headline: View {
-  let primary: String
-  let secondary: String?
-  var alert = false
-  var short = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      Text(primary)
-        .font(.system(size: short ? 19 : 21, weight: .semibold))
-        .tracking(-0.5)
-        .lineSpacing(1)
-      if let secondary {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-          if alert {
-            // Centered on the x-height of the first line, so it sits right on wrapped text too.
-            Circle()
-              .fill(Palette.warn)
-              .frame(width: 7, height: 7)
-              .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1.5 : 2) }
-          }
-          Text(secondary)
-            .font(.system(size: short ? 14.5 : 16, weight: .semibold))
-            .tracking(-0.3)
-            .foregroundStyle(Palette.ink3)
-        }
-      }
-    }
-    .fixedSize(horizontal: false, vertical: true)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
-  }
-}
-
-struct Caption<Trailing: View>: View {
-  let title: String
-  let detail: String
-  @ViewBuilder let trailing: Trailing
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(title).font(.system(size: 12.5, weight: .semibold)).tracking(-0.1).lineLimit(1).fixedSize()
-      Text(detail).font(.system(size: 11.5)).foregroundStyle(Palette.ink3).monospacedDigit().lineLimit(1)
-      Spacer(minLength: 4)
-      trailing
-    }
-  }
-}
-
-struct Cells: View {
-  @ObservedObject var store: MenubarStore
-  let cells: [MBCell]
-
-  var body: some View {
-    HStack(alignment: .top, spacing: cells.count > 6 ? 4 : 8) {
-      ForEach(Array(cells.enumerated()), id: \.element.id) { index, cell in
-        CellView(cell: cell, index: index, fillToken: store.fillToken, tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104)) {
-          store.go(.detail(cell.id))
-        }
-      }
-    }
-  }
-}
-
-/// Sources without a level: logo, name and why there is no tube, opening the detail page.
-struct UnmeasuredSources: View {
-  @ObservedObject var store: MenubarStore
-  let cells: [MBCell]
-
-  var body: some View {
-    VStack(spacing: 2) {
-      ForEach(cells) { cell in
-        UnmeasuredRow(cell: cell) { store.go(.detail(cell.id)) }
-      }
-    }
-  }
-}
-
-struct UnmeasuredRow: View {
-  let cell: MBCell
-  let action: () -> Void
-  @State private var hovering = false
-
-  private var status: String {
-    [cell.valueLabel, cell.when]
-      .compactMap { $0 }
-      .filter { !$0.isEmpty && $0 != "—" }
-      .joined(separator: " · ")
-  }
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 10) {
-        LogoView(svg: cell.logoSvg, size: 12)
-          .frame(width: 24, height: 24)
-          .background(RoundedRectangle(cornerRadius: 7, style: .circular).fill(Palette.ink5))
-        Text(cell.name)
-          .font(.system(size: 12.5, weight: .semibold))
-          .tracking(-0.1)
-          .lineLimit(1)
-        Spacer(minLength: 8)
-        Text(status)
-          .font(.system(size: 11.5))
-          .foregroundStyle(Palette.ink3)
-          .lineLimit(1)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(Palette.ink4)
-      }
-      .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(RoundedRectangle(cornerRadius: 10, style: .circular))
-    }
-    .buttonStyle(.plain)
-    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
-    .accessibilityLabel(cell.accessibilityLabel)
-  }
-}
-
-struct CellView: View {
-  let cell: MBCell
-  let index: Int
-  let fillToken: Int
-  var tubeHeight: CGFloat = 96
-  let action: () -> Void
-  @State private var hovering = false
-
-  var body: some View {
-    Button(action: action) {
-      VStack(spacing: 7) {
-        valueLabel.frame(height: 22, alignment: .bottom)
-        TubeView(
-          fill: cell.kind == "payg" ? nil : cell.fill,
-          level: cell.level,
-          reserve: cell.reserve,
-          emphasized: cell.emphasized,
-          active: cell.active == true,
-          hovered: hovering,
-          index: index,
-          fillToken: fillToken,
-          height: tubeHeight
-        )
-        VStack(spacing: 4) {
-          LogoView(svg: cell.logoSvg, size: 12)
-          Text(cell.name)
-            .font(.system(size: 10.5))
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(1)
-            .truncationMode(.tail)
-        }
-        NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
-          .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-          .frame(height: 15)
-          .padding(.top, -4)
-      }
-      .padding(.top, 4)
-      .padding(.bottom, 2)
-      .frame(maxWidth: .infinity)
-      .contentShape(Rectangle())
-      .offset(y: hovering ? -3 : 0)
-    }
-    .buttonStyle(CellPressStyle())
-    .onHover { hovering in
-      withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25)) { self.hovering = hovering }
-    }
-    .accessibilityLabel(cell.accessibilityLabel)
-  }
-
-  @ViewBuilder
-  private var valueLabel: some View {
-    if cell.reserve, let value = cell.value {
-      // Credits have no percentage denominator. Stack their unit inside the existing
-      // 22pt header so five narrow columns keep their widths and tube alignment.
-      VStack(spacing: 0) {
-        NumFont.adaptive(value, size: 15, weight: .semibold, textSize: 12)
-          .foregroundStyle(Palette.ink)
-        if let unit = cell.valueUnit {
-          Text(unit).font(.system(size: 8)).foregroundStyle(Palette.ink3)
-        }
-      }
-      .lineLimit(1)
-      .minimumScaleFactor(0.75)
-    } else if let value = cell.value {
-      // The % sign uses the number font at about 60% of the value, on the same baseline.
-      HStack(alignment: .firstTextBaseline, spacing: 1) {
-        CountUpText(text: value, font: NumFont.font(cell.kind == "balance" ? 16 : 18), replayToken: fillToken, delay: Double(index) * 0.06)
-          .lineLimit(1)
-          .minimumScaleFactor(0.75)
-        if let unit = cell.valueUnit {
-          Text(unit).font(NumFont.font(11)).foregroundStyle(Palette.ink3)
-        }
-      }
-      .monospacedDigit()
-      // The number keeps its ink; the liquid and its glow carry the quota color.
-      .foregroundStyle(Palette.ink)
-      .animation(Motion.quick, value: value)
-    } else if let label = cell.valueLabel {
-      Text(label)
-        .font(.system(size: 10.5, weight: .semibold))
-        .foregroundStyle(Palette.ink2)
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
-        .padding(.top, 3)
-    }
-  }
-}
-
 /// A plain number ("53", "$31.17", "$20.0k") counts up from zero each time the panel opens
 /// (`replayToken`), alongside the rising liquid. The final text reserves the width, so the
 /// count never shifts its neighbours; anything that is not a plain number shows as-is.
@@ -2461,364 +2366,594 @@ struct CountUpParts: Equatable {
   }
 }
 
-/// Pressing a source squeezes it a little, then it springs back as the detail page opens.
-struct CellPressStyle: ButtonStyle {
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+// MARK: - Quota rows
 
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .scaleEffect(!reduceMotion && configuration.isPressed ? 0.95 : 1)
-      .animation(configuration.isPressed ? .easeOut(duration: 0.1) : .spring(response: 0.35, dampingFraction: 0.55), value: configuration.isPressed)
+/// Column widths shared by every quota row, so bars, values and reset times line up down the
+/// list whatever the row shows.
+enum QuotaMetrics {
+  static let gap: CGFloat = 8
+  static let logo: CGFloat = 16
+  static let bar: CGFloat = 88
+  static let value: CGFloat = 44
+  /// Fits "3d 11h"; longer forms ("3 T. 11 Std.") scale down a little.
+  static let when: CGFloat = 60
+  static let barThickness: CGFloat = 8
+  static func rowHeight(short: Bool) -> CGFloat { short ? 24 : 26 }
+}
+
+/// One line of the quota list. Main decides which accounts pool into their provider's row
+/// (`MBCell.groupId`); this only arranges them. A pooled provider is one row with a strip of
+/// its accounts. Closed, the accounts running low stay listed beneath it, or one line sums
+/// them up when main says there are too many to list; open, every account is listed.
+enum QuotaRow: Identifiable, Equatable {
+  case account(MBCell, child: Bool)
+  case pool(MBGroup, members: [MBCell], open: Bool)
+  case summary(MBGroup)
+
+  var id: String {
+    switch self {
+    case .account(let cell, _): return cell.id
+    case .pool(let group, _, _): return group.id
+    case .summary(let group): return group.id + ":summary"
+    }
+  }
+
+  static func build(cells: [MBCell], groups: [MBGroup], open: Set<String>) -> [QuotaRow] {
+    let byId = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var placed = Set<String>()
+    var rows: [QuotaRow] = []
+    for cell in cells {
+      // A cell naming a group main did not send stays an ordinary row rather than vanishing.
+      guard let groupId = cell.groupId, let group = byId[groupId] else {
+        rows.append(.account(cell, child: false))
+        continue
+      }
+      // The pool sits where its first account is, even when the user's order splits them.
+      guard placed.insert(groupId).inserted else { continue }
+      let members = cells.filter { $0.groupId == groupId }
+      let isOpen = open.contains(groupId)
+      rows.append(.pool(group, members: members, open: isOpen))
+      if isOpen {
+        rows += members.map { .account($0, child: true) }
+      } else if group.summary != nil {
+        rows.append(.summary(group))
+      } else {
+        rows += members.filter { $0.low == true }.map { .account($0, child: true) }
+      }
+    }
+    return rows
+  }
+}
+
+/// The line that opens a zone: what needs the user, before any number. A level adds the
+/// colored dot; `quiet` is the all-clear, which steps back.
+struct VerdictLine: View {
+  let text: String
+  var level = "normal"
+  var quiet = false
+  /// Right-aligned count ("11 accounts", "2 unread").
+  var side: String?
+  var detail: String?
+  /// Read by VoiceOver only: what the page shows without words.
+  var spoken: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      HStack(alignment: .firstTextBaseline, spacing: 7) {
+        if let color = Palette.level(level) {
+          // Centered on the x-height of the first line, so it sits right on wrapped text too.
+          Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+        }
+        Text(text)
+          .font(.system(size: 15, weight: quiet ? .medium : .semibold))
+          .tracking(-0.2)
+          .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 8)
+        if let side {
+          Text(side)
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+        }
+      }
+      if let detail {
+        Text(detail)
+          .font(.system(size: 11.5))
+          .foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(EdgeInsets(top: 2, leading: 4, bottom: 5, trailing: 4))
+    .accessibilityElement(children: .combine)
+    .accessibilityValue(spoken ?? "")
+    .accessibilityAddTraits(.isHeader)
+  }
+}
+
+/// Hover fill and hit area shared by every row of the main page.
+private struct RowChrome: ViewModifier {
+  let hovering: Bool
+  func body(content: Content) -> some View {
+    content
+      .padding(.horizontal, 4)
+      .background(RoundedRectangle(cornerRadius: 7, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(RoundedRectangle(cornerRadius: 7, style: .circular))
+  }
+}
+
+struct QuotaList: View {
+  @ObservedObject var store: MenubarStore
+  let cells: [MBCell]
+  let groups: [MBGroup]
+
+  var body: some View {
+    let rows = QuotaRow.build(cells: cells, groups: groups, open: store.openPools)
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+        switch row {
+        case .account(let cell, let child):
+          AccountRow(cell: cell, child: child, index: index, fillToken: store.fillToken, short: store.short) {
+            store.go(.detail(cell.id))
+          }
+        case .pool(let group, let members, let open):
+          PoolRow(group: group, members: members, open: open, hint: store.s(open ? "collapseTasks" : "expand"), index: index, fillToken: store.fillToken, short: store.short) {
+            store.togglePool(group.id)
+          }
+        case .summary(let group):
+          PoolSummaryRow(group: group, short: store.short) { store.togglePool(group.id) }
+        }
+      }
+    }
+  }
+}
+
+/// One account: logo, name, bar, what is left, and when it resets. Opens the detail page.
+struct AccountRow: View {
+  let cell: MBCell
+  /// Listed under its provider's pooled row: no logo of its own.
+  var child = false
+  let index: Int
+  let fillToken: Int
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  /// An account with room, listed under its provider, steps back; one running low does not.
+  private var quiet: Bool { child && cell.low != true }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        Group {
+          if child { Color.clear } else { LogoView(svg: cell.logoSvg, size: 13) }
+        }
+        .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(cell.name)
+          .font(.system(size: 11.5, weight: quiet ? .regular : .medium))
+          .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        TubeView(
+          fill: cell.fill,
+          level: cell.level,
+          reserve: cell.reserve,
+          emphasized: cell.emphasized,
+          drained: cell.drained,
+          active: cell.active == true,
+          hovered: hovering,
+          index: index,
+          fillToken: fillToken,
+          thickness: QuotaMetrics.barThickness
+        )
+        .frame(width: QuotaMetrics.bar)
+        valueLabel.frame(width: QuotaMetrics.value, alignment: .trailing)
+        NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
+          .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink3)
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+          .frame(width: QuotaMetrics.when, alignment: .trailing)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .help(cell.name)
+    .accessibilityLabel(cell.accessibilityLabel)
+    // The time column is the reset countdown, or the age of an unreachable computer's reading.
+    .accessibilityValue(cell.when)
+  }
+
+  @ViewBuilder
+  private var valueLabel: some View {
+    if cell.reserve, let value = cell.value {
+      // Credits have no percentage denominator: their unit sits under the amount, inside the
+      // value column, so the bar beside it keeps its length.
+      VStack(alignment: .trailing, spacing: -2) {
+        NumFont.adaptive(value, size: 13, weight: .semibold, textSize: 10.5)
+          .foregroundStyle(Palette.ink)
+        if let unit = cell.valueUnit {
+          Text(unit).font(.system(size: 8)).foregroundStyle(Palette.ink3)
+        }
+      }
+      .lineLimit(1)
+      .minimumScaleFactor(0.75)
+    } else if let value = cell.value {
+      // The % sign uses the number font at about 60% of the value, on the same baseline.
+      HStack(alignment: .firstTextBaseline, spacing: 1) {
+        CountUpText(text: value, font: NumFont.font(16), replayToken: fillToken, delay: Double(index) * 0.04)
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+        if let unit = cell.valueUnit {
+          Text(unit).font(NumFont.font(10.5)).foregroundStyle(Palette.ink3)
+        }
+      }
+      .monospacedDigit()
+      // The number keeps its ink; the liquid carries the quota color.
+      .foregroundStyle(Palette.ink)
+      .animation(Motion.quick, value: value)
+    }
+  }
+}
+
+/// A provider with several accounts: brand, how many, and one short bar per account.
+/// Clicking lists or folds its accounts.
+struct PoolRow: View {
+  let group: MBGroup
+  let members: [MBCell]
+  let open: Bool
+  /// What a click does, so VoiceOver tells an open provider from a folded one.
+  let hint: String
+  let index: Int
+  let fillToken: Int
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  /// One bar per account stays readable up to this many (11pt each); a larger pool shows one
+  /// bar with its average level instead of slivers.
+  static let maxBars = 10
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        LogoView(svg: group.logoSvg, size: 13)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          Text(group.name)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Palette.ink)
+          Text(String(members.count))
+            .font(.system(size: 11.5))
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Open, the accounts are listed right below with full bars; the strip would repeat them.
+        HStack(spacing: 3) {
+          if !open, members.count > Self.maxBars {
+            TubeView(
+              fill: group.fill ?? members.compactMap(\.fill).reduce(0, +) / Double(members.count),
+              level: group.level ?? "normal",
+              reserve: false,
+              emphasized: members.contains { $0.emphasized },
+              // Red only when no member is kept working by credits or a balance.
+              drained: members.allSatisfy(\.drained),
+              active: members.contains { $0.active == true },
+              hovered: hovering,
+              index: index,
+              fillToken: fillToken,
+              thickness: QuotaMetrics.barThickness
+            )
+          } else if !open {
+            ForEach(Array(members.enumerated()), id: \.element.id) { offset, cell in
+              TubeView(
+                fill: cell.fill,
+                level: cell.level,
+                reserve: cell.reserve,
+                emphasized: cell.emphasized,
+                drained: cell.drained,
+                active: cell.active == true,
+                hovered: hovering,
+                index: index + offset,
+                fillToken: fillToken,
+                thickness: QuotaMetrics.barThickness
+              )
+            }
+          }
+        }
+        .frame(width: QuotaMetrics.bar + QuotaMetrics.gap + QuotaMetrics.value)
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
+          .frame(width: QuotaMetrics.when, alignment: .trailing)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel(group.accessibilityLabel)
+    .accessibilityValue(members.filter { $0.low == true }.map(\.accessibilityLabel).joined(separator: ", "))
+    .accessibilityHint(hint)
+  }
+}
+
+/// Stands in for a pooled provider's low accounts when there are too many to list.
+struct PoolSummaryRow: View {
+  let group: MBGroup
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        // No bar on this line to carry the level, so a dot does. The time keeps its ink: a
+        // colored reset time means quota about to go unused, which is the opposite of this.
+        Circle()
+          .fill(Palette.level(group.summary?.level ?? "normal") ?? Palette.ink3)
+          .frame(width: 6, height: 6)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(group.summary?.text ?? "")
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        NumFont.adaptive(group.summary?.when ?? "", size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(1)
+          .fixedSize()
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+  }
+}
+
+/// A source without a level: logo, name and why there is no bar, opening the detail page.
+struct UnmeasuredRow: View {
+  let cell: MBCell
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  private var status: String {
+    [cell.valueLabel, cell.when]
+      .compactMap { $0 }
+      .filter { !$0.isEmpty && $0 != "—" }
+      .joined(separator: " · ")
+  }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        LogoView(svg: cell.logoSvg, size: 13)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(cell.name)
+          .font(.system(size: 11.5, weight: .medium))
+          .lineLimit(1)
+        Spacer(minLength: 8)
+        Text(status)
+          .font(.system(size: 11))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink4)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel(cell.accessibilityLabel)
   }
 }
 
 // MARK: - Tasks
 
-struct TaskOverview: View {
+/// What the tasks need, most pressing first: the ones waiting for the user, then other unread
+/// ones, then those still running, folded into one row.
+struct TaskZone: View {
   @ObservedObject var store: MenubarStore
   let view: MBView
   let controller: StatusController
 
-  private var activities: [MBActivity] { view.activities ?? [] }
-  private var ongoing: [MBActivity] { activities.filter { $0.phase == "running" || $0.phase == "needs-interaction" } }
-  private var unread: [MBActivity] { activities.filter(\.attention) }
+  /// Each task is listed once, under its most pressing reason: waiting for the user, then
+  /// unread (even while it runs again, so the list agrees with the menu bar count), then running.
+  static func groups(_ activities: [MBActivity]) -> (waiting: [MBActivity], unread: [MBActivity], running: [MBActivity]) {
+    (
+      activities.filter { $0.phase == "needs-interaction" },
+      activities.filter { $0.attention && $0.phase != "needs-interaction" },
+      activities.filter { $0.phase == "running" && !$0.attention }
+    )
+  }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 16) {
-        taskTab(.unread, title: store.s("tabUnread"), count: unread.count)
-        taskTab(.ongoing, title: store.s("tabOngoing"), count: ongoing.count)
-        taskTab(.usage, title: store.s("tabUsage"))
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, 20)
-
-      if store.taskTab == .usage {
-        Caption(title: store.s("tasks"), detail: view.taskSummary) {
-          TaskTotal(tasks: view.tasks, tokenUnit: store.s("tokenUnit"), showsTokens: store.narrowWidth >= 350, replayToken: store.fillToken)
-        }
-        .padding(.horizontal, 20)
-        TaskList(store: store, tasks: view.tasks, controller: controller)
-          .padding(.horizontal, 10)
+    let (waiting, unread, running) = Self.groups(view.activities ?? [])
+    let limit = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
+    let shownUnread = store.tasksExpanded ? unread : Array(unread.prefix(limit))
+    VStack(alignment: .leading, spacing: 0) {
+      if !waiting.isEmpty {
+        VerdictLine(
+          text: store.counted("needsInput", waiting.count, legacy: "activityWaiting"),
+          side: unread.isEmpty ? nil : store.counted("unreadCount", unread.count, legacy: "tabUnread")
+        )
+      } else if !unread.isEmpty {
+        VerdictLine(text: store.counted("unreadCount", unread.count, legacy: "tabUnread"))
       } else {
-        let rows = store.taskTab == .unread ? unread : ongoing
-        let limit = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
-        let shown = store.tasksExpanded ? rows : Array(rows.prefix(limit))
-        VStack(spacing: 0) {
-          if rows.isEmpty {
-            Text(store.s(store.taskTab == .unread ? "noUnread" : "noOngoing"))
-              .font(.system(size: 12))
-              .foregroundStyle(Palette.ink3)
-              .padding(.vertical, 16)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, 10)
-          }
-          ForEach(shown) { row in
-            ActivityRow(store: store, activity: row) {
-              controller.emitAndClose(["type": "open-session", "sessionId": row.sessionId])
-            }
-          }
-          if rows.count > limit {
-            MoreRow(label: store.s(store.tasksExpanded ? "collapseTasks" : "allTasks"), value: String(rows.count)) {
-              store.tasksExpanded.toggle()
-            }
-            .padding(.horizontal, 10)
+        VerdictLine(text: store.s("noUnread"), quiet: true)
+      }
+      ForEach(waiting) { row in
+        TaskLine(store: store, activity: row, glyph: .waiting) { open(row) }
+      }
+      ForEach(shownUnread) { row in
+        TaskLine(store: store, activity: row, glyph: row.phase == "error" ? .failed : row.phase == "running" ? .running : .done) { open(row) }
+      }
+      if unread.count > limit {
+        MoreRow(label: store.s(store.tasksExpanded ? "collapseTasks" : "allTasks"), value: String(unread.count)) {
+          store.tasksExpanded.toggle()
+        }
+        .padding(.leading, 4 + 16 + 8)
+        .padding(.trailing, 4)
+      }
+      if running.count == 1, let only = running.first {
+        TaskLine(store: store, activity: only, glyph: .running) { open(only) }
+      } else if let first = running.first {
+        RunningFold(
+          title: first.title,
+          more: store.strings["moreRunning"] != nil ? store.s("moreRunning", ["n": String(running.count - 1)]) : "+\(running.count - 1)",
+          count: store.counted("runningCount", running.count, legacy: "activityRunning"),
+          open: store.runningExpanded,
+          hint: store.s(store.runningExpanded ? "collapseTasks" : "expand")
+        ) { store.runningExpanded.toggle() }
+        if store.runningExpanded {
+          ForEach(running) { row in
+            TaskLine(store: store, activity: row, glyph: .none) { open(row) }
           }
         }
-        .padding(.horizontal, 10)
       }
     }
   }
 
-  private func taskTab(_ tab: TaskTab, title: String, count: Int = 0) -> some View {
-    let selected = store.taskTab == tab
-    return Button { store.selectTaskTab(tab) } label: {
-      HStack(spacing: 4) {
-        Text(title)
-          .foregroundStyle(selected ? Palette.ink : Palette.ink3)
-        if count > 0 {
-          Text(String(count))
-            .foregroundStyle(Palette.ink3)
-            .monospacedDigit()
-        }
-      }
-      .font(.system(size: 12, weight: .medium))
-      .lineLimit(1)
-      .fixedSize()
-      .frame(minHeight: 28)
-      .overlay(alignment: .bottomLeading) {
-        Capsule().fill(selected ? Palette.ink2 : .clear).frame(width: 12, height: 1.5)
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
+  private func open(_ activity: MBActivity) {
+    controller.emitAndClose(["type": "open-session", "sessionId": activity.sessionId])
   }
 }
 
-struct ActivityRow: View {
+/// A turning arc: this task is still running. Still when Reduce Motion is on.
+struct RunningGlyph: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private static let period: TimeInterval = 1.1
+
+  var body: some View {
+    // The angle comes from the clock, not from a started animation, so the arc stops and
+    // resumes the moment Reduce Motion changes while the panel is open.
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+      let turn = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+      ZStack {
+        Circle().strokeBorder(Palette.ink4, lineWidth: 1.5)
+        Circle()
+          .inset(by: 0.75)
+          .trim(from: 0, to: 0.28)
+          .stroke(Palette.ink2, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+          .rotationEffect(.degrees(turn * 360))
+      }
+    }
+    .frame(width: 9, height: 9)
+  }
+}
+
+/// One task. The glyph says why it is listed; a task waiting for the user shows what it asks
+/// and a failed one what went wrong, the others keep to one line.
+struct TaskLine: View {
+  enum Glyph { case waiting, done, failed, running, none }
+
   @ObservedObject var store: MenubarStore
   let activity: MBActivity
+  let glyph: Glyph
   let action: () -> Void
   @State private var hovering = false
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 10) {
-        if activity.companion {
-          Image(systemName: "bubble.left.and.bubble.right")
-            .font(.system(size: 15))
-            .foregroundStyle(Palette.ink2)
-            .frame(width: 28, height: 28)
-        } else {
-          TaskIcon(svg: activity.logoSvg, running: activity.phase == "running")
-        }
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
+      HStack(alignment: .top, spacing: 8) {
+        mark.frame(width: 16, height: 16)
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(activity.title)
-              .font(.system(size: 12.5, weight: .semibold))
-              .foregroundStyle(Palette.ink)
+              .font(.system(size: 12, weight: glyph == .waiting ? .semibold : glyph == .none ? .regular : .medium))
+              .foregroundStyle(glyph == .none ? Palette.ink2 : Palette.ink)
               .lineLimit(1)
               .frame(maxWidth: .infinity, alignment: .leading)
             TimelineView(.periodic(from: .now, by: activity.phase == "running" ? 1 : 60)) { context in
-              Text(timeLabel(now: context.date))
-                .font(.system(size: 10.5))
+              Text(store.activityTime(activity, now: context.date))
+                .font(.system(size: 11))
                 .foregroundStyle(Palette.ink3)
                 .monospacedDigit()
             }
             .fixedSize()
           }
-          Text(activity.phase == "needs-interaction" || activity.phase == "error"
-               ? (activity.preview == activity.status ? activity.status : activity.status + " · " + activity.preview)
-               : activity.preview)
-            .font(.system(size: 11.5))
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+          .frame(minHeight: 16)
+          if glyph == .waiting || glyph == .failed {
+            Text(activity.preview == activity.status ? activity.status : activity.status + " · " + activity.preview)
+              .font(.system(size: 11.5))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(1)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 8)
-      .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(Rectangle())
+      .padding(.vertical, store.short ? 4 : 5)
+      .modifier(RowChrome(hovering: hovering))
     }
     .buttonStyle(.plain)
     .onHover { hovering = $0 }
-  }
-
-  private func timeLabel(now: Date) -> String {
-    if activity.phase == "running", let started = activity.startedAtMs {
-      return Fmt.clock(max(0, now.timeIntervalSince1970 - started / 1000))
-    }
-    let minutes = max(0, Int((now.timeIntervalSince1970 - activity.lastActivityAtMs / 1000) / 60))
-    if minutes < 1 { return store.s("activityNow") }
-    if minutes < 60 { return store.s("activityMinutes", ["n": String(minutes)]) }
-    if minutes < 1440 { return store.s("activityHours", ["n": String(minutes / 60)]) }
-    return store.s("activityDays", ["n": String(minutes / 1440)])
-  }
-}
-
-struct TaskTotal: View {
-  let tasks: [MBTask]
-  let tokenUnit: String
-  /// A narrow panel keeps just the money; each task row still shows its tokens.
-  var showsTokens = true
-  var replayToken = 0
-
-  /// Today's total reads larger than each task's own amount below it.
-  var body: some View {
-    let money = tasks.reduce(0) { $0 + $1.value }
-    let tokens = tasks.reduce(0) { $0 + $1.tokens }
-    // Tokens first, then the amount: the amount ends flush with the task amounts below, so the
-    // two columns line up. Without tokens (a narrow panel) the amount alone sits at the right.
-    HStack(alignment: .firstTextBaseline, spacing: 0) {
-      if showsTokens {
-        Text("\(Fmt.tokens(tokens)) \(tokenUnit) · ")
-          .font(.system(size: 11.5))
-          .foregroundStyle(Palette.ink3)
-          .monospacedDigit()
-      }
-      CountUpText(text: Fmt.money(money, symbol: Fmt.taskSymbol), font: NumFont.font(19), replayToken: replayToken)
-        .foregroundStyle(Palette.ink)
-    }
-    .lineLimit(1)
-  }
-}
-
-struct TaskList: View {
-  @ObservedObject var store: MenubarStore
-  let tasks: [MBTask]
-  let controller: StatusController
-
-  var body: some View {
-    let sorted = tasks.sorted { $0.value > $1.value }
-    let total = max(0.0001, sorted.reduce(0) { $0 + $1.value })
-    // A short screen keeps two rows; the rest are one click away on the usage page.
-    let shown = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
-    let top = Array(sorted.prefix(shown))
-    let rest = Array(sorted.dropFirst(shown))
-    VStack(spacing: 0) {
-      if sorted.isEmpty {
-        Text(store.s("noTasksToday"))
-          .font(.system(size: 11.5))
-          .foregroundStyle(Palette.ink3)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 4)
-      }
-      ForEach(top) { task in
-        TaskRow(store: store, task: task, share: task.value / total) {
-          controller.emitAndClose(["type": "open-session", "sessionId": task.sessionId])
-        }
-      }
-      if !rest.isEmpty {
-        MoreRow(
-          label: store.s("moreTasks", ["n": String(rest.count)]),
-          value: Fmt.money(rest.reduce(0) { $0 + $1.value }, symbol: Fmt.taskSymbol)
-        ) {
-          store.usageList = .tasks
-          store.go(.usage)
-        }
-        .padding(.horizontal, 10)
-      }
-    }
-  }
-}
-
-struct TaskRow: View {
-  @ObservedObject var store: MenubarStore
-  let task: MBTask
-  let share: Double
-  let action: () -> Void
-  @State private var hovering = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    Button(action: action) {
-      HStack(alignment: .center, spacing: 10) {
-        TaskIcon(svg: task.logoSvg, running: task.running)
-        // Two baseline-aligned lines: the amount sits on the title's baseline and the share on
-        // the meta line's, so the number font and the system text read as one row.
-        VStack(alignment: .leading, spacing: 0) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(task.title)
-              .font(.system(size: 12.5, weight: .semibold))
-              .tracking(-0.1)
-              .lineLimit(1)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            CountUpText(text: Fmt.money(task.value, symbol: Fmt.taskSymbol), font: NumFont.font(14), replayToken: store.fillToken, delay: 0.12)
-              .fixedSize()
-          }
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            metaLine
-              .frame(maxWidth: .infinity, alignment: .leading)
-            Text("\(Int((share * 100).rounded()))%")
-              .font(NumFont.font(11, .medium))
-              .foregroundStyle(Palette.ink3)
-              .monospacedDigit()
-              .fixedSize()
-          }
-        }
-      }
-      .padding(EdgeInsets(top: 6, leading: 10, bottom: 8, trailing: 10))
-      .background(alignment: .bottomLeading) { shareBar }
-      .background(RoundedRectangle(cornerRadius: 12, style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(RoundedRectangle(cornerRadius: 12, style: .circular))
-    }
-    .buttonStyle(.plain)
-    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
-    .help(task.title)
-    .accessibilityLabel("\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
-  }
-
-  private var shareBar: some View {
-    GeometryReader { geometry in
-      // Starts under the title: 10pt inset + 28pt icon + 10pt gap.
-      let width = geometry.size.width - 48 - 10
-      ZStack(alignment: .leading) {
-        Capsule().fill(Palette.ink5)
-        ShareFill(running: task.running && !reduceMotion).frame(width: max(4, width * share))
-      }
-      .frame(width: max(0, width), height: 2)
-      .offset(x: 48, y: geometry.size.height - 3 - 2)
-    }
+    // A one-line row shows its state only as a glyph; VoiceOver reads it instead.
+    .accessibilityValue(glyph == .waiting || glyph == .failed ? "" : activity.status)
   }
 
   @ViewBuilder
-  private var metaLine: some View {
-    if task.running, let started = task.startedAtMs {
-      TimelineView(.periodic(from: .now, by: 1)) { context in
-        HStack(spacing: 0) {
-          BreathingDot(animate: !reduceMotion)
-            .padding(.trailing, 5)
-          Text(store.s("running") + " " + Fmt.clock(context.date.timeIntervalSince1970 - started / 1000))
-            .fontWeight(.semibold)
-            .foregroundStyle(Palette.ink2)
-          Text(" · " + task.meta).foregroundStyle(Palette.ink3)
-        }
-        .font(.system(size: 10.5))
-        .monospacedDigit()
-        .lineLimit(1)
-      }
-    } else {
-      Text(task.idleStatus + " · " + task.meta)
-        .font(.system(size: 10.5))
-        .foregroundStyle(Palette.ink3)
-        .monospacedDigit()
-        .lineLimit(1)
+  private var mark: some View {
+    switch glyph {
+    case .waiting: Circle().fill(Palette.ink).frame(width: 8, height: 8)
+    case .done: Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.ink2)
+    case .failed: Image(systemName: "exclamationmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.warn)
+    case .running: RunningGlyph()
+    case .none: Color.clear
     }
   }
 }
 
-/// A task's share of today's value. While it runs, a soft highlight travels along the bar:
-/// tokens are being spent right now.
-struct ShareFill: View {
-  let running: Bool
+/// Several running tasks folded into one row: the first one's title and how many more. Open,
+/// it is the heading of the list beneath.
+struct RunningFold: View {
+  let title: String
+  let more: String
+  let count: String
+  let open: Bool
+  /// What a click does, so VoiceOver tells an open list from a folded one.
+  let hint: String
+  let action: () -> Void
+  @State private var hovering = false
 
   var body: some View {
-    if running {
-      TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
-        Capsule()
-          .fill(LinearGradient(
-            stops: [
-              .init(color: Palette.ink3, location: 0),
-              .init(color: Palette.ink, location: 0.5),
-              .init(color: Palette.ink3, location: 1),
-            ],
-            startPoint: UnitPoint(x: -1 + 2 * t, y: 0.5),
-            endPoint: UnitPoint(x: 2 * t, y: 0.5)
-          ))
-      }
-    } else {
-      Capsule().fill(Palette.ink3)
-    }
-  }
-}
-
-struct TaskIcon: View {
-  let svg: String
-  let running: Bool
-  @State private var pulse = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: 9, style: .circular).fill(Palette.tile)
-      RoundedRectangle(cornerRadius: 9, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5)
-      LogoView(svg: svg, size: 13)
-      if running && !reduceMotion {
-        RoundedRectangle(cornerRadius: 11, style: .circular)
-          .strokeBorder(Palette.ink3, lineWidth: 1)
-          .padding(-3)
-          .scaleEffect(pulse ? 1.12 : 0.92)
-          .opacity(pulse ? 0 : 0.7)
-          .onAppear {
-            withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) { pulse = true }
+    Button(action: action) {
+      HStack(spacing: 8) {
+        RunningGlyph().frame(width: 16, height: 16)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          if open {
+            Text(count).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
+          } else {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.ink)
+            Text(more).font(.system(size: 12)).foregroundStyle(Palette.ink3).monospacedDigit().fixedSize().layoutPriority(1)
           }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
       }
+      .frame(minHeight: 26)
+      .modifier(RowChrome(hovering: hovering))
     }
-    .frame(width: 28, height: 28)
+    .buttonStyle(.plain)
+    .onHover { hovering = $0 }
+    // Folded, the row shows the first task's title beside the count; open, the tasks follow.
+    .accessibilityLabel(open ? count : "\(title), \(count)")
+    .accessibilityHint(hint)
   }
 }
 
@@ -2863,9 +2998,11 @@ struct MoreRow: View {
   }
 }
 
-// MARK: - Month card
+// MARK: - Spend
 
-struct MonthCard: View {
+/// The last 30 days in one line: the daily shape, what was paid and what the subscriptions
+/// were worth. Opens the usage page, which has the chart and the breakdown.
+struct SpendRow: View {
   @ObservedObject var store: MenubarStore
   let view: MBView
   @State private var hovering = false
@@ -2873,43 +3010,61 @@ struct MonthCard: View {
   var body: some View {
     let scope = view.settings.scope
     let data = view.usage.scopes[scope] ?? view.usage.scopes["all"]
-    let last = Array((data?.daily ?? []).suffix(30))
-    let days = Array(view.usage.days.suffix(30))
+    let values = (data?.daily ?? []).suffix(30).map { $0.money.reduce(0, +) }
+    // Older main sends only the two lines of the former card.
+    let line = data?.monthLine ?? (data?.monthSummary ?? []).joined(separator: " · ")
     Button {
       store.usageList = .models
       store.go(.usage)
     } label: {
-      HStack(spacing: 12) {
-        VStack(alignment: .leading, spacing: 0) {
-          Text(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
-            .font(.system(size: 10.5))
-            .foregroundStyle(Palette.ink3)
-          ForEach(data?.monthSummary ?? [], id: \.self) { line in
-            Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
+      HStack(spacing: 8) {
+        Sparkline(values: values)
+          .stroke(Palette.ink3, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+          .frame(width: 44, height: 14)
+        let amounts = Text(line)
+          .foregroundStyle(Palette.ink2)
+          .monospacedDigit()
+        // Languages with long amounts drop the "30 days" label rather than cut a number.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 0) {
+            Text(store.s("range30")).fixedSize()
+            Spacer(minLength: 8)
+            amounts.fixedSize()
           }
+          amounts.minimumScaleFactor(0.8).frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .layoutPriority(1)
-        UsageChart(days: days, daily: last, money: true, compact: true, selection: .constant(nil))
-          .frame(minWidth: 40)
-          .frame(height: 28)
-        HStack(spacing: 4) {
-          Text(store.s("expand")).lineLimit(1)
-          Image(systemName: "arrow.up.right").font(.system(size: 8.5, weight: .semibold))
-        }
-        .font(.system(size: 11.5, weight: .semibold))
-        .foregroundStyle(Palette.ink2)
-        .fixedSize()
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
       }
-      .padding(EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 12))
-      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(Palette.tile))
-      .overlay(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
-      .contentShape(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular))
-      .offset(y: hovering ? -1 : 0)
+      .font(.system(size: 11))
+      .foregroundStyle(Palette.ink3)
+      .lineLimit(1)
+      .frame(height: 28)
+      .modifier(RowChrome(hovering: hovering))
     }
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
+    .help(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
     .accessibilityLabel(store.s("expandUsage"))
+    .accessibilityValue(line)
+  }
+}
+
+/// Daily totals as a thin line; days without spend lie on the baseline.
+struct Sparkline: Shape {
+  let values: [Double]
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    guard values.count > 1 else { return path }
+    let peak = max(values.max() ?? 0, 0)
+    for (index, value) in values.enumerated() {
+      let x = rect.minX + rect.width * CGFloat(index) / CGFloat(values.count - 1)
+      let share = peak > 0 ? CGFloat(max(0, value) / peak) : 0
+      let point = CGPoint(x: x, y: rect.maxY - 0.5 - share * (rect.height - 1))
+      if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+    }
+    return path
   }
 }
 
@@ -2924,12 +3079,12 @@ struct UsagePoint: Identifiable {
 
 /// Harness stacking order, bottom to top: Codex, Claude Code, Pi.
 let harnessOrder: [(index: Int, key: String)] = [(1, "codex"), (0, "claude-code"), (2, "pi")]
+let usageMoneyOrder = harnessOrder + [(index: 4, key: "acp")]
 
 struct UsageChart: View {
   let days: [String]
   let daily: [MBDaily]
   let money: Bool
-  let compact: Bool
   @Binding var selection: Int?
   var axisLabels: [(Int, String)] = []
 
@@ -2937,18 +3092,19 @@ struct UsageChart: View {
     let count = min(days.count, daily.count)
     let dates = days.suffix(count).map(Fmt.day)
     let rows = Array(daily.suffix(count))
-    let points = harnessOrder.flatMap { harness in
+    let chartOrder = money ? usageMoneyOrder : usageMoneyOrder + [(index: 3, key: "auxiliary")]
+    let points = chartOrder.flatMap { harness in
       (0..<count).map { i in
         UsagePoint(
           id: "\(harness.key)-\(i)",
           date: dates[i],
           harness: harness.key,
-          value: money ? rows[i].money[harness.index] : rows[i].tokens[harness.index]
+          value: rows[i].usage(at: harness.index, money: money)
         )
       }
     }
     let totals = (0..<count).map { i in
-      money ? rows[i].money.reduce(0, +) : rows[i].tokens.reduce(0, +)
+      chartOrder.reduce(0) { $0 + rows[i].usage(at: $1.index, money: money) }
     }
     let maxTotal = max(totals.max() ?? 0, 0.0001) * 1.08
     Chart {
@@ -2964,7 +3120,7 @@ struct UsageChart: View {
       ForEach(0..<count, id: \.self) { i in
         LineMark(x: .value("Day", dates[i]), y: .value("Total", totals[i]), series: .value("Series", "total"))
           .foregroundStyle(Palette.ink.opacity(0.55))
-          .lineStyle(StrokeStyle(lineWidth: compact ? 1 : 1.2))
+          .lineStyle(StrokeStyle(lineWidth: 1.2))
           .interpolationMethod(.monotone)
       }
       if let selection, selection < count {
@@ -2984,12 +3140,14 @@ struct UsageChart: View {
       "codex": gradient(Palette.codex),
       "claude-code": gradient(Palette.claude),
       "pi": gradient(Palette.pi),
+      "acp": gradient(Palette.acp),
+      "auxiliary": gradient(Palette.ink3),
     ])
     .chartLegend(.hidden)
     .chartYAxis(.hidden)
     .chartYScale(domain: 0...maxTotal)
     .chartXAxis {
-      if compact || axisLabels.isEmpty {
+      if axisLabels.isEmpty {
         AxisMarks { _ in }
       } else {
         AxisMarks(values: axisLabels.map { dates[$0.0] }) { value in
@@ -3003,28 +3161,25 @@ struct UsageChart: View {
     }
     .chartPlotStyle { plot in plot.clipped(antialiased: true) }
     .chartOverlay { proxy in
-      if !compact {
-        GeometryReader { geometry in
-          Rectangle()
-            .fill(Color.clear)
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-              switch phase {
-              case .active(let location):
-                guard let plotFrame = proxy.plotFrame else { return }
-                let origin = geometry[plotFrame].origin
-                let x = location.x - origin.x
-                guard let date: Date = proxy.value(atX: x) else { return }
-                let index = nearestIndex(dates: dates, to: date)
-                if selection != index { selection = index }
-              case .ended:
-                selection = nil
-              }
+      GeometryReader { geometry in
+        Rectangle()
+          .fill(Color.clear)
+          .contentShape(Rectangle())
+          .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+              guard let plotFrame = proxy.plotFrame else { return }
+              let origin = geometry[plotFrame].origin
+              let x = location.x - origin.x
+              guard let date: Date = proxy.value(atX: x) else { return }
+              let index = nearestIndex(dates: dates, to: date)
+              if selection != index { selection = index }
+            case .ended:
+              selection = nil
             }
-        }
+          }
       }
     }
-    .accessibilityHidden(compact)
   }
 
   private func gradient(_ color: Color) -> LinearGradient {
@@ -3115,6 +3270,62 @@ struct RingsView: View {
   }
 }
 
+struct DetailGroupPicker: View {
+  let groups: [MBDetailGroup]
+  let selectedId: String
+  let onSelect: (String) -> Void
+  @Namespace private var pillSpace
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(groups) { group in
+        let active = group.id == selectedId
+        Button {
+          guard !active else { return }
+          if reduceMotion {
+            onSelect(group.id)
+          } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+              onSelect(group.id)
+            }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text(group.label)
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(active ? Palette.ink : Palette.ink2)
+              .lineLimit(1)
+            Text(group.value)
+              .font(.system(size: 11.5, weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(Palette.level(group.level) ?? (active ? Palette.ink2 : Palette.ink3))
+              .lineLimit(1)
+              .fixedSize()
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 6)
+          .padding(.horizontal, 6)
+          .background {
+            if active {
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Palette.segmentThumb)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+                .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
+                .matchedGeometryEffect(id: "detail-group-thumb", in: pillSpace)
+            }
+          }
+          .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+      }
+    }
+    .padding(3)
+    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.ink5))
+  }
+}
+
 struct DetailPage: View {
   @ObservedObject var store: MenubarStore
   let detail: MBDetail
@@ -3123,9 +3334,33 @@ struct DetailPage: View {
   @State private var contentHeight: CGFloat = 0
   @State private var headerHeight: CGFloat = 0
   @State private var footerHeight: CGFloat = 0
+  @State private var selectedGroupId: String?
+  @State private var groupFillToken: Int = 0
+
+  private var poolGroups: [MBDetailGroup] {
+    guard let groups = detail.groups, groups.count >= 2 else { return [] }
+    return groups
+  }
+
+  private var activeGroup: MBDetailGroup? {
+    let groups = poolGroups
+    guard !groups.isEmpty else { return nil }
+    if let selected = selectedGroupId, let match = groups.first(where: { $0.id == selected }) {
+      return match
+    }
+    if let fallback = detail.defaultGroupId, let match = groups.first(where: { $0.id == fallback }) {
+      return match
+    }
+    return groups.first
+  }
 
   /// Back and the action stay put; only the body between them scrolls when the screen is short.
   var body: some View {
+    let group = activeGroup
+    let content: any MBDetailContent = group ?? detail
+    let grouped = group != nil
+    let fillToken = store.fillToken + groupFillToken
+
     VStack(spacing: 0) {
     HStack(spacing: 6) {
       IconButton(systemName: "chevron.left", label: store.s("back")) { store.go(.main) }
@@ -3144,45 +3379,45 @@ struct DetailPage: View {
       TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
         VStack(alignment: .leading, spacing: 0) {
 
-        let ring: CGFloat = store.short ? PanelDesign.metric("ringShort", 160) : PanelDesign.metric("ringTall", 188)
+        if let active = group {
+          DetailGroupPicker(groups: poolGroups, selectedId: active.id) { nextId in
+            selectedGroupId = nextId
+            groupFillToken += 1
+          }
+          .padding(EdgeInsets(top: 2, leading: 14, bottom: 10, trailing: 14))
+        }
+
+        let baseRing: CGFloat = store.short ? PanelDesign.metric("ringShort", 160) : PanelDesign.metric("ringTall", 188)
+        let ring: CGFloat = grouped ? (store.short ? min(baseRing, 152) : min(baseRing, 176)) : baseRing
+        let ringLineWidth: CGFloat = (ring * (content.rings.count > 1 ? 0.06 : 0.068)).rounded()
+        let innerDiameter = max(56, ring - 2 * (3 + CGFloat(content.rings.count) * (ringLineWidth + 3)) - 8)
         ZStack {
-          RingsView(rings: detail.rings, fillToken: store.fillToken, size: ring)
+          RingsView(rings: content.rings, fillToken: fillToken, size: ring)
           VStack(spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-              CountUpText(text: detail.bigValue, font: NumFont.font((detail.bigCompact ? 48 : 68) * ring / 188, .medium), replayToken: store.fillToken)
+              CountUpText(text: content.bigValue, font: NumFont.font((content.bigCompact ? 48 : 68) * ring / 188, .medium), replayToken: fillToken)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
-              if let unit = detail.bigUnit {
+                .minimumScaleFactor(0.6)
+              if let unit = content.bigUnit {
                 Text(unit).font(NumFont.font(24 * ring / 188, .medium)).foregroundStyle(Palette.ink3)
               }
             }
             .monospacedDigit()
-            .foregroundStyle(detail.bigColor.map(Palette.named) ?? Palette.ink)
-            Text(detail.bigCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+            .foregroundStyle(content.bigColor.map(Palette.named) ?? Palette.ink)
+            Text(content.bigCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.85)
           }
-          .frame(maxWidth: ring - 44)
+          .frame(maxWidth: innerDiameter)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
 
-        if !detail.legend.isEmpty {
-          HStack(spacing: 12) {
-            ForEach(detail.legend, id: \.self) { item in
-              HStack(spacing: 5) {
-                Circle().fill(Palette.named(item.color)).frame(width: 7, height: 7)
-                Text(item.label).lineLimit(1)
-              }
-            }
-          }
-          .font(.system(size: 11))
-          .foregroundStyle(Palette.ink2)
-          .monospacedDigit()
-          .frame(maxWidth: .infinity)
-          .padding(.horizontal, 16)
-          .padding(.top, 10)
+        if !content.legend.isEmpty {
+          legendView(content.legend)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
         }
 
-        sayText
+        sayText(primary: content.sayPrimary, secondary: content.saySecondary)
           .font(.system(size: 15.5, weight: .semibold))
           .tracking(-0.3)
           .lineSpacing(2)
@@ -3190,11 +3425,21 @@ struct DetailPage: View {
           .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(detail.facts, id: \.self) { fact in
+          ForEach(content.facts, id: \.self) { fact in
             FactCard(fact: fact)
           }
         }
-        .padding(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
+        .padding(EdgeInsets(top: 14, leading: 14, bottom: detail.footnote == nil ? 14 : 10, trailing: 14))
+
+        if let footnote = detail.footnote, !footnote.isEmpty {
+          Text(footnote)
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(maxWidth: .infinity)
+            .padding(EdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16))
+        }
 
         }
         .frame(width: store.narrowWidth, alignment: .leading)
@@ -3213,6 +3458,7 @@ struct DetailPage: View {
         })
     }
     .frame(maxHeight: .infinity, alignment: .top)
+    .onChange(of: detail.id) { selectedGroupId = detail.defaultGroupId }
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: footerHeight) { report() }
@@ -3224,10 +3470,35 @@ struct DetailPage: View {
     if abs(store.detailContentHeight - natural) > 0.5 { store.detailContentHeight = natural }
   }
 
+  @ViewBuilder
+  private func legendView(_ items: [MBLegend]) -> some View {
+    if items.count <= 3 {
+      HStack(spacing: 12) {
+        ForEach(items, id: \.self) { item in legendItem(item) }
+      }
+      .frame(maxWidth: .infinity)
+    } else {
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 6) {
+        ForEach(items, id: \.self) { item in legendItem(item) }
+      }
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func legendItem(_ item: MBLegend) -> some View {
+    HStack(spacing: 5) {
+      Circle().fill(Palette.named(item.color)).frame(width: 7, height: 7)
+      Text(item.label).lineLimit(1)
+    }
+    .font(.system(size: 11))
+    .foregroundStyle(Palette.ink2)
+    .monospacedDigit()
+  }
+
   /// Chinese and Japanese run sentences together; other languages need a space between them.
-  private var sayText: Text {
-    var text = Text(detail.sayPrimary)
-    if let secondary = detail.saySecondary {
+  private func sayText(primary: String, secondary: String?) -> Text {
+    var text = Text(primary)
+    if let secondary {
       let joined = store.locale.hasPrefix("zh") || store.locale.hasPrefix("ja")
       text = text + Text((joined ? "" : " ") + secondary).foregroundColor(Palette.ink3)
     }
@@ -3293,7 +3564,7 @@ struct UsagePage: View {
         VStack(alignment: .leading, spacing: 0) {
           summary(days: days, daily: daily, total: total)
             .padding(.horizontal, 18)
-          UsageChart(days: days, daily: daily, money: true, compact: false, selection: $selection)
+          UsageChart(days: days, daily: daily, money: true, selection: $selection)
             .frame(height: store.short ? 84 : 100)
             .padding(EdgeInsets(top: 12, leading: 18, bottom: 0, trailing: 18))
           dateRange(days: days)
@@ -3366,12 +3637,12 @@ struct UsagePage: View {
       if let selection, selection < daily.count {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
-        bigNumber(Fmt.money(row.money.reduce(0, +)))
+        bigNumber(Fmt.money(usageMoneyOrder.reduce(0) { $0 + row.usage(at: $1.index, money: true) }))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = harnessOrder.filter { row.money[$0.index] > 0 }
+        let present = usageMoneyOrder.filter { row.usage(at: $0.index, money: true) > 0 }
         caption(present.isEmpty
           ? store.s("noUsage")
-          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.money[$0.index]))" }.joined(separator: " · "))
+          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.usage(at: $0.index, money: true)))" }.joined(separator: " · "))
       } else {
         bigNumber(Fmt.money(total))
         caption(store.s("wideCaptionMoney", ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
@@ -3411,21 +3682,22 @@ struct UsagePage: View {
   }
 
   private func harnessTotals(_ daily: [MBDaily]) -> [Double] {
-    var totals = [0.0, 0.0, 0.0]
+    var totals = [0.0, 0.0, 0.0, 0.0, 0.0]
     for day in daily {
-      for j in 0..<3 { totals[j] += day.money[j] }
+      for harness in usageMoneyOrder { totals[harness.index] += day.usage(at: harness.index, money: true) }
     }
     return totals
   }
 
-  /// One thin bar and three columns: name and share above, amount below.
+  /// One thin bar with the value and share of each harness.
   @ViewBuilder
   private func harnessSplit(byHarness: [Double], total: Double) -> some View {
+    let order = byHarness[4] > 0 ? usageMoneyOrder : harnessOrder
     VStack(alignment: .leading, spacing: 8) {
-      HarnessBar(values: harnessOrder.map { ($0.key, byHarness[$0.index]) })
+      HarnessBar(values: order.map { ($0.key, byHarness[$0.index]) })
         .frame(height: 4)
       HStack(alignment: .top, spacing: 0) {
-        ForEach(Array(harnessOrder.enumerated()), id: \.element.index) { position, harness in
+        ForEach(Array(order.enumerated()), id: \.element.index) { position, harness in
           if position > 0 { Spacer(minLength: 10) }
           VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 5) {
@@ -3441,7 +3713,7 @@ struct UsagePage: View {
               .padding(.leading, 11)
           }
           .monospacedDigit()
-          .fixedSize()
+          .fixedSize(horizontal: order.count == 3, vertical: true)
         }
       }
     }
@@ -3473,7 +3745,15 @@ struct UsagePage: View {
       ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
         HStack(spacing: 8) {
           Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
-          Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 4) {
+            Text(model.name)
+            if model.harness == "acp" {
+              Text(model.engineName ?? store.s("harness.acp")).foregroundStyle(Palette.ink3)
+            }
+          }
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .frame(maxWidth: .infinity, alignment: .leading)
           Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
         }
         .font(.system(size: 12))

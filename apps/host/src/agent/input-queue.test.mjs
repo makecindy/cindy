@@ -36,7 +36,11 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
-import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
+import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+} from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
@@ -196,6 +200,133 @@ function createHarness(overrides = {}) {
   const onHubEvent = listener => { hubListeners.add(listener); return () => hubListeners.delete(listener); };
   return { maker, events, persisted, queue, onHubEvent };
 }
+
+// #14970: control_session(pause) is a pause the user asked for and it survives
+// ordinary queue writes. A write guards dispatch with the same execution lock and
+// used to lift it unconditionally, so one send resumed the queue and the next turn
+// ended by dispatching it.
+//
+// 测试价值
+// - 生产入口与可观察结果：`createInputQueue().enqueue / updateText`（Host 的跨电脑输入
+//   与队列编辑入口）后，`coordinator.isExecutionPaused` 仍为 true，回合结束后队列项不会
+//   被自动派发，显式 Resume 才各执行一次。
+// - Bug／规则依据：#14970；`control_session(pause)` 的持久暂停不能由写盘守卫解除。
+// - 现有覆盖缺口：相邻用例只覆盖写盘失败时保留暂停（persistenceError）与 profile hold，
+//   没有覆盖“写盘前已被用户暂停”这一状态。
+// - 最小失败输入：先 `setExecutionPaused(id, true)` 再 `enqueue` / `updateText` 一条输入。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+// - 实测耗时：两条用例合计 30 ms（单文件 39 s，含既有 449 条）。
+test('an input written while the task is paused keeps the user pause', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'paused-enqueue';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const coordinator = h.queue.orcaCoordinator();
+  // What the Host's control_session(pause) does (sessionExecutionActions).
+  coordinator.setExecutionPaused(id, true);
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'stays queued' });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'the write guard must not lift the user pause');
+  assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  session.emit({ type: 'done', data: {} });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
+  assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  // The explicit Resume still delivers the retained input, exactly once. Wait for
+  // the send event rather than a poll budget: a send checks the working directory on disk.
+  const delivered = new Promise((resolve, reject) => {
+    // A hanging guard, never the expected wait: the send event clears it.
+    // real-wait: only fires when the resumed input never reaches the engine.
+    const limit = setRealTimeout(() => {
+      off();
+      reject(new Error(`the resumed input did not reach the engine: ${JSON.stringify(h.queue.projection(id))}`));
+    }, ENQUEUE_EVENT_LIMIT_MS);
+    const off = h.maker.onSent(sessionId => {
+      if (sessionId !== id || session.sent.length < 2) return;
+      clearRealTimeout(limit);
+      off();
+      resolve();
+    });
+  });
+  delivered.catch(() => {});
+  await h.queue.resume(id);
+  await delivered;
+  assert.deepEqual(session.sent, ['long job', 'stays queued']);
+});
+
+// Editing, removing or moving a queued input writes the queue under the same guard.
+test('a queue write while paused keeps the user pause', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'paused-mutate';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'next job' });
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.updateText(id, 'queued', 'next job, edited');
+  assert.equal(coordinator.isExecutionPaused(id), true, 'editing a queued message must not resume the task');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.text), ['next job, edited']);
+});
+
+// #15052: scheduler 的写入不走每任务 command() 队列，所以 control_session(pause) 能在
+// 写盘守卫仍持有的时候落地。守卫的持有权必须独立于用户暂停：写完只释放自己那份。
+// 这里直接在队列协调器上复现这个交错（真实写盘窗口在单测里不可控），断言暂停仍在、
+// 且回合结束后队首不会被提前派发。
+//
+// 测试价值
+// - 生产入口与可观察结果：`sessionControlCommand`（Host 的 control_session(pause)）与
+//   队列守卫共用的 `execution-pause` 交互锁；观察写盘结束后 `isExecutionPaused` 与
+//   队列是否被自动派发。
+// - Bug／规则依据：#15052（#14970 的同一类残留竞态）；用户显式暂停不能被写盘释放解除。
+// - 现有覆盖缺口：相邻用例只覆盖「写盘前就已经暂停」，没有覆盖「写盘期间用户才按暂停」。
+// - 最小失败输入：写盘守卫持有时执行 control_session(pause)，随后释放守卫。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+test('a control pause landing during a queue write survives the write', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'pause-during-write';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const coordinator = h.queue.orcaCoordinator();
+  const session = h.maker.getSession(id);
+  // A durable queue write is in flight: the guard the queue takes around its snapshot.
+  coordinator.setInputWritePause(id, true);
+  // control_session(pause) lands while that write is still pending.
+  await h.queue.sessionControlCommand(id, () => {
+    coordinator.setExecutionPaused(id, true);
+    return { ok: true };
+  }, { resumeInteractions: true });
+  // The write finishes and gives back only its own holder.
+  coordinator.setInputWritePause(id, false);
+  assert.equal(coordinator.isExecutionPaused(id), true,
+    'the finished write must not lift the pause the user asked for');
+  assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  session.emit({ type: 'done', data: {} });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
+  assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  // An explicit Resume releases the owner's holder and delivers exactly once.
+  await h.queue.enqueue(id, { clientId: 'after-resume', text: 'stays queued' });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'a later write still keeps the owner pause');
+  // Wait for the send event rather than a poll budget: a send probes the working directory
+  // on disk, which can take seconds on a loaded worker.
+  const delivered = new Promise((resolve, reject) => {
+    // real-wait: only fires when the resumed input never reaches the engine.
+    const limit = setRealTimeout(() => {
+      off();
+      reject(new Error(`the resumed input did not reach the engine: ${JSON.stringify(h.queue.projection(id))}`));
+    }, ENQUEUE_EVENT_LIMIT_MS);
+    const off = h.maker.onSent(sessionId => {
+      if (sessionId !== id || session.sent.length < 2) return;
+      clearRealTimeout(limit);
+      off();
+      resolve();
+    });
+  });
+  delivered.catch(() => {});
+  await h.queue.resume(id);
+  await delivered;
+  assert.deepEqual(session.sent, ['long job', 'stays queued']);
+});
 
 // v1 control must invoke the engine's actual compaction capability. The relay
 // test covers the wire; this test covers the Host runtime boundary it delegates to.
@@ -1952,11 +2083,13 @@ test('the next input is not dispatched before the reply rows settle, even past t
   assert.deepEqual(h.queue.projection('held-write').pendingQueue.map(item => item.clientId), ['b'],
     'the coordinator keeps the next input queued');
   assert.equal(h.queue.projection('held-write').turnInProgress, true);
+  assert.equal(h.queue.isTurnSettling('held-write'), true);
   assert.deepEqual(session.sent, ['first'], 'the next input waits for the reply row');
   assert.equal(h.maker.sessions.size, 1, 'no other runtime is started');
   releaseWrite();
   for (let i = 0; i < 20 && session.sent.length < 2; i += 1) { await settle(); t.mock.timers.tick(250); }
   await settleUntil(() => session.sent.length >= 2, 'the next input reached the engine');
+  assert.equal(h.queue.isTurnSettling('held-write'), false);
   assert.deepEqual(session.sent, ['first', 'second']);
   t.mock.timers.reset();
   await h.queue.dispose();
@@ -2378,6 +2511,91 @@ test('failed snapshot rejects acceptance and blocks dispatch until persistence r
   await h.queue.resume('s');
   await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
   assert.deepEqual(h.maker.getSession('s').sent, ['must be durable']);
+  await h.queue.dispose();
+});
+
+// Unit, deterministic IO gate: a rejected queue mutation must release the pause it
+// took, or the queue never sends again. The persistence half keeps its own pause.
+test('a rejected queue mutation does not strand the queue', async () => {
+  const h = createHarness();
+  await enqueue(h, 'hold-reject', { clientId: 'a', text: 'first' });
+  await enqueue(h, 'hold-reject', { clientId: 'b', text: 'second' });
+  await waitFor(() => h.maker.sessions.get('hold-reject')?.sent.length === 1);
+  await assert.rejects(
+    h.queue.setHold('hold-reject', 'b', { expectedClearBoundaryMs: 987654 }),
+    /REMOTE_OPTIMISTIC_INPUT_CLEARED/,
+  );
+  const session = h.maker.getSession('hold-reject');
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'second']);
+  await h.queue.dispose();
+});
+
+// #15052: editing a queued input takes the same write guard, and a rejected snapshot write
+// used to leave that guard's holder behind. `persistenceFailed` keeps its own pause, so the
+// owner resume after storage recovers only clears that one; the leaked holder then keeps
+// `execution-pause` and the edited queue never dispatches again.
+//
+// 测试价值
+// - 生产入口与可观察结果：`updateContent`（队列编辑入口）的写盘失败 + `resume`；观察
+//   `queueInteractionLocks` 不再含 `execution-pause`，且回合结束后编辑过的输入被派发。
+// - Bug／规则依据：#15052；写盘守卫只持有写盘期间那份暂停，失败路径也必须归还。
+// - 现有覆盖缺口：既有用例只覆盖写盘成功时保留用户暂停，没有覆盖写盘失败后的持有权。
+// - 最小失败输入：`persistQueueSnapshot` 在 `updateContent` 时抛错一次后放行。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+test('a rejected queue write hands its dispatch holder back', async t => {
+  let fail = false;
+  const h = createHarness({ persistQueueSnapshot: async () => { if (fail) throw new Error('disk full'); } });
+  t.after(() => h.queue.dispose());
+  const id = 'write-failure-holder';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  await enqueue(h, id, { clientId: 'queued', text: 'queued job' });
+  fail = true;
+  await assert.rejects(h.queue.updateContent(id, 'queued', { text: 'queued job, edited' }), /disk full/);
+  fail = false;
+  await h.queue.resume(id);
+  assert.ok(!h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'done', data: {} });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['long job', 'queued job, edited']);
+});
+
+// Unit, deterministic authorization fence: while setHold waits behind another queue
+// command the caller's permission can be revoked. The gate must be re-asserted
+// inside the command that lands the hold (same shape as stop's assertAuthority),
+// and a rejected hold must leave the queue unchanged and unstuck.
+test('setHold re-asserts authorization inside the command that lands the hold', async () => {
+  let armed = false, releaseWrite;
+  const gate = new Promise(resolve => { releaseWrite = resolve; });
+  const h = createHarness({ persistQueueSnapshot: async () => { if (armed) await gate; } });
+  await enqueue(h, 'auth-fence', { clientId: 'a', text: 'first' });
+  await enqueue(h, 'auth-fence', { clientId: 'b', text: 'second' });
+  await waitFor(() => h.maker.sessions.get('auth-fence')?.sent.length === 1);
+  let revoked = false, gateCalls = 0;
+  const assertAuthorized = async () => {
+    gateCalls += 1;
+    if (revoked) throw new Error('PLUGIN_REVOKED');
+  };
+  armed = true;
+  const writing = h.queue.updateText('auth-fence', 'b', 'edited');
+  const holding = h.queue.setHold('auth-fence', 'b', { assertAuthorized });
+  // 入口断言已过、命令排在 updateText 后;此刻撤销权限,闸门内必须拦住。
+  revoked = true;
+  armed = false;
+  releaseWrite();
+  await writing;
+  await assert.rejects(holding, /PLUGIN_REVOKED/);
+  assert.equal(gateCalls, 2);
+  const row = h.queue.projection('auth-fence').pendingQueue.find(item => item.clientId === 'b');
+  assert.equal(row?.held, undefined);
+  // 拒绝路径不留下副作用:队列照常发完,不会被卡在暂停态。
+  const session = h.maker.getSession('auth-fence');
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'edited']);
   await h.queue.dispose();
 });
 
@@ -6354,6 +6572,102 @@ test('auto-resume exit 2: interruptions until the budget is spent end the stream
   await r.h.queue.dispose();
 });
 
+// 测试价值
+// - 生产入口与可观察结果：Node Host 事件链路（turn-executor.mjs -> noteAutoResumeProgress /
+//   handTerminalToCoordinator -> auto-resume.ts -> input-queue.mjs）；验证 Antigravity ACP
+//   瞬态 404 在全新无进展会话首拍立即失败、在已有实质输出（经 turn-executor noteAutoResumeProgress
+//   记录）或 resumedFromNativeSession 时自动续跑（上限 2 次）并通过 closeRuntime 重建运行时且保留
+//   sessionProvider。
+// - Bug／规则依据：PR #15093 review 要求实证 Host 侧 progress 记录、首拍拦截与中段续跑重建闭环。
+// - 现有覆盖缺口：既有 Host auto-resume 测试未覆盖 Antigravity 404 上下文门槛、noteAutoResumeProgress
+//   打通以及 closeRuntime 重建。
+// - 最小失败输入：Antigravity providerId 的 Host 会话收到 acp-request-failed 404（无进展 vs 已有文本输出）。
+// - tier：unit。
+test('auto-resume Antigravity transient 404: Host fails fast on fresh first beat and rebuilds after observed progress or native resume', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_404 = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+
+  // 1) Brand-new Host session with zero progress: first-beat 404 fails fast (no auto-resume).
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    fresh.session.emit({ type: 'error', data: AGY_404 });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat 404 must fail fast');
+    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
+    assert.equal(fresh.errorRows().length, 1);
+    assert.equal(fresh.session.sent.length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  // 2) Fresh Host session after substantive output (recorded via turn-executor noteAutoResumeProgress):
+  //    mid-turn 404 auto-resumes with cap=2, rebuilds runtime via closeRuntime, and preserves providerId.
+  const progressed = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = progressed.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    firstSession.emit({ type: 'error', data: AGY_404 });
+    await settle();
+    assert.equal(progressed.response.writableEnded, false, 'mid-turn 404 after output must auto-resume');
+    const pending = progressed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS);
+
+    for (let i = 0; i < 100; i += 1) {
+      const current = progressed.h.maker.sessions.get('r');
+      if (current && current !== firstSession && current.sent.length >= 1) break;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    const rebuiltSession = progressed.h.maker.sessions.get('r');
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale runtime must be closed and rebuilt on retry');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    rebuiltSession.emit({ type: 'text', data: { text: 'finished after rebuild', isFinal: true } });
+    rebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(progressed.response.writableEnded, true);
+    assert.deepEqual(progressed.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await progressed.h.queue.dispose();
+  }
+
+  // 3) Reopened / resumed native Host session (resumedFromNativeSession=true) before new output:
+  //    first-beat 404 still auto-resumes.
+  const resumed = await resumeHarness(t, agyOverrides);
+  try {
+    resumed.session.resumedFromNativeSession = true;
+    resumed.session.emit({ type: 'error', data: AGY_404 });
+    await settle();
+    assert.equal(resumed.response.writableEnded, false, 'resumed native session 404 must auto-resume');
+    const pending = resumed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS);
+  } finally {
+    t.mock.timers.reset();
+    await resumed.h.queue.dispose();
+  }
+});
+
 // Rule: a person's message is written through the one user-row entry (register.ts
 // createUserMessageDurably, wired into the send transaction at register.ts:17811), which recharges the
 // resume budget. Gap: the Host's send transaction wrote the user row directly, so after a spent
@@ -10042,6 +10356,85 @@ for (const [boundary, enter] of [
     assert.equal(h.queue.projection('waiter').credentialSwitchWait?.clientId, 'b1');
   });
 }
+
+// Regression (P1 #1): Host supports scheduled tasks executing on another same-account computer
+// (`supportsScheduledDeviceAgent: true`). When cold-start fails before user-turn persistence with
+// a retryable `LAZY_CREATE_FAILED` (e.g. remote peer restarting / `[TIMEOUT]`), the Host input
+// queue must take over with `remote-startup-restart-recovery` and automatically retry the same
+// queue-head input once rather than permanently rejecting it.
+test('scheduled remote device task auto-recovers once after transient cold-start LAZY_CREATE_FAILED', async () => {
+  const scheduledRow = {
+    id: 'sched-remote-restart',
+    status: 'active',
+    source: 'scheduler',
+    agentDeviceId: 'dev-remote-peer',
+    remoteHostId: null,
+    agentKind: 'claude-code',
+    model: 'stored-model',
+    workingDir: os.tmpdir(),
+    providerId: 'xd',
+    permissionMode: 'ask',
+    planModeEnabled: false,
+  };
+  let createCalls = 0;
+  let scheduledRetryFn = null;
+  const h = createHarness({
+    supportsScheduledDeviceAgent: true,
+    remoteStartupRecoveryDelayMs: () => 0,
+    remoteStartupRecoverySetTimer: (fn) => {
+      scheduledRetryFn = fn;
+      return setTimeout(() => {}, 0);
+    },
+    readSession: async () => scheduledRow,
+  });
+  const realCreate = h.maker.createSession.bind(h.maker);
+  const retriedSent = Promise.withResolvers();
+  h.maker.createSession = async (opts) => {
+    createCalls += 1;
+    if (createCalls === 1) throw new Error('[TIMEOUT] remote peer restarting');
+    const session = await realCreate(opts);
+    const origSend = session.send.bind(session);
+    session.send = async (...args) => {
+      const res = await origSend(...args);
+      retriedSent.resolve();
+      return res;
+    };
+    return session;
+  };
+  const projections = [];
+  const off = h.onHubEvent((event) => {
+    if (event.type === 'queue_projection' && event.sessionId === scheduledRow.id) {
+      projections.push(event.projection);
+    }
+  });
+  try {
+    await h.queue.enqueue(scheduledRow.id, { clientId: 'sched-cold-1', text: 'run scheduled job' });
+    await settleUntil(
+      () => scheduledRetryFn !== null || h.queue.projection(scheduledRow.id).error !== null,
+      'first cold-start attempt settles',
+    );
+    assert.equal(createCalls, 1);
+    const pendingBeforeRetry = h.queue.projection(scheduledRow.id).autoResumePending;
+    assert.equal(
+      pendingBeforeRetry?.reason === 'remote-startup-restart-recovery' && pendingBeforeRetry?.attempt === 1,
+      true,
+      `expected remote-startup-restart-recovery takeover, got autoResumePending=${JSON.stringify(pendingBeforeRetry)}, error=${JSON.stringify(h.queue.projection(scheduledRow.id).error)}`,
+    );
+    assert.equal(typeof scheduledRetryFn, 'function', 'expected scheduled retry callback');
+    scheduledRetryFn();
+    await retriedSent.promise;
+    await settleUntil(() => !h.queue.projection(scheduledRow.id).autoResumePending, 'auto-resume clears after dispatch');
+    const live = h.maker.getSession(scheduledRow.id);
+    assert.ok(live, 'expected remote session to be created on automatic retry');
+    assert.deepEqual(live.sent, ['run scheduled job']);
+    assert.equal(createCalls, 2);
+    assert.equal(h.queue.projection(scheduledRow.id).error, null);
+    assert.equal(h.queue.projection(scheduledRow.id).autoResumePending, undefined);
+  } finally {
+    off();
+    await h.queue.dispose();
+  }
+});
 
 // The cross-version desktop integration test drives this Host fixture over stdio.
 test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CINDY_L342_TEST_BRIDGE !== '1' }, async t => {

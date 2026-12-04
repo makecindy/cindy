@@ -1,3 +1,4 @@
+import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
@@ -480,5 +481,20 @@ export function buildCommandCodeUsageCard(
     windows,
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnapshot | null, t: TFunction): UsageCardAccount {
+  const current = snapshot && (snapshot.resetsAt === null || snapshot.resetsAt > Date.now()) ? snapshot : null;
+  return {
+    title: t('providerAccountUsage.bailian.title'),
+    windows: current ? [{
+      key: 'bailian-monthly',
+      title: t('providerAccountUsage.kimi.limit_month_total'),
+      showRemaining: true,
+      window: { utilization: current.usedPercent, resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000 },
+    }] : [],
+    updatedAt: current?.fetchedAt,
+    emptyText: current ? undefined : t('quotaCard.waiting'),
   };
 }

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isLinuxX11Session } from '../../linuxX11Session.js';
 import { AppShortcutStore, APP_SHORTCUTS_FILE_NAME } from '../../app-shortcuts/AppShortcutStore.js';
 import { inspectVoiceInputSettings } from '../../voice-input/VoiceInputDataStore.js';
 import { inspectVoiceInputModelSelection } from '../../voice-input/VoiceInputModelSelection.js';
@@ -99,14 +100,15 @@ export function inspectInteractionSettings(options: InteractionInspectionOptions
     }
   });
   domain(['shortcuts.'], () => {
-    const state = new AppShortcutStore({ platform, getFilePath: () => path.join(options.userDataPath, APP_SHORTCUTS_FILE_NAME) }).inspect();
+    const linuxX11 = isLinuxX11Session(platform);
+    const state = new AppShortcutStore({ platform, linuxX11, getFilePath: () => path.join(options.userDataPath, APP_SHORTCUTS_FILE_NAME) }).inspect();
     const shortcut = voiceState.shortcut;
     const yieldTo = shortcut && shortcut.trigger !== 'modifier' && !shortcut.modifiers.fn
       ? [{ code: shortcut.code, meta: shortcut.modifiers.meta, ctrl: shortcut.modifiers.ctrl, alt: shortcut.modifiers.alt, shift: shortcut.modifiers.shift }] : [];
-    const combos = state.status === 'ready' ? getEffectiveAppShortcuts(state.value, platform, yieldTo) : null;
+    const combos = state.status === 'ready' ? getEffectiveAppShortcuts(state.value, platform, yieldTo, linuxX11) : null;
     for (const def of APP_SHORTCUT_DEFINITIONS) {
       const id = `shortcuts.${def.id}`;
-      if (!isAppShortcutAvailableOnPlatform(def.id, platform)) { fields[id] = { status: 'unsupported' }; continue; }
+      if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) { fields[id] = { status: 'unsupported' }; continue; }
       if (state.status !== 'ready' || !combos) { fields[id] = { status: 'unreadable' }; continue; }
       const value = combos.get(def.id) ?? [];
       if (value.some(combo => !keyCodes.has(combo.code))) { fields[id] = { status: 'private' }; continue; }

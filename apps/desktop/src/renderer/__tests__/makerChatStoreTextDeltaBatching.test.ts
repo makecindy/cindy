@@ -2959,6 +2959,103 @@ describe('makerChatStore text delta batching', () => {
       broadcastRow(sessionId, 'bg-row-30', 'row-30', 31);
       expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThanOrEqual(10);
     });
+
+    // listMessage:true 的远端后台推送过去会写 _lastViewedAt，误把未打开会话当成「用户看过」
+    // 从而彻底绕过 MEM-OPT-3。修复后必须照常按 10 条 / 128KB 裁剪，同时保留 _lastViewedAt 供软淘汰回收。
+    it('still caps unopened online remote sessions that receive listMessage pushes', () => {
+      const sessionId = backgroundSession('background-remote-list-msg');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Online Mac', [
+        { id: sessionId, status: 'active', title: 'Remote list task' } as Session,
+      ]);
+
+      onRemotePush?.({
+        deviceId: 'device-1',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId,
+          listMessage: true,
+          message: serverMessage({
+            id: 'list-huge',
+            clientId: 'list-huge',
+            sessionId,
+            role: 'assistant',
+            content: 'x'.repeat(300 * 1024),
+            createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, 0)).toISOString(),
+          }),
+        },
+      });
+      for (let index = 1; index <= 30; index += 1) {
+        onRemotePush?.({
+          deviceId: 'device-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId,
+            listMessage: true,
+            message: serverMessage({
+              id: `list-row-${index}`,
+              clientId: `list-row-${index}`,
+              sessionId,
+              role: 'assistant',
+              content: `list-${index}`,
+              createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, index)).toISOString(),
+            }),
+          },
+        });
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(makerChatStore.__activeViewTest.getLastViewedAt(sessionId)).toBeDefined();
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('list-30');
+    });
+
+    // 后台流式生成期间（streamingClientId !== null）必须保住当前流式气泡，
+    // 但不能豁免前面堆积的已完成历史/大体积工具行，否则多任务并发流式会把渲染器堆顶爆。
+    it('caps older completed rows while preserving the active streaming row on an unopened session', () => {
+      const sessionId = backgroundSession('background-streaming-cap');
+      emitTextDelta('partial-reply', sessionId, 'stream-row');
+      vi.advanceTimersByTime(32);
+
+      const after = Date.now() + 60_000;
+      broadcastRow(sessionId, 'bg-huge-while-streaming', 'x'.repeat(300 * 1024), 0, new Date(after).toISOString());
+      for (let index = 1; index <= 30; index += 1) {
+        broadcastRow(sessionId, `bg-row-${index}`, `row-${index}`, index, new Date(after + index).toISOString());
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.some((row) => row.clientId === 'stream-row')).toBe(true);
+      expect(rows.length).toBeLessThanOrEqual(11);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('row-30');
+    });
+
+    // 后台未打开会话连续收到实时 tool_use / tool_result（maker:event）时同样需要即时裁剪，
+    // 不能等到下一条非流式 DB 回声才回收。
+    it('caps live maker:event tool bursts on an unopened background session', () => {
+      const sessionId = backgroundSession('background-live-tools');
+
+      for (let index = 0; index < 25; index += 1) {
+        onEvent?.({
+          sessionId,
+          persistId: `live-tool-${index}`,
+          event: {
+            type: 'tool_use',
+            source: 'codex',
+            data: {
+              toolUseId: `tu-${index}`,
+              toolName: 'Write',
+              input: { file_path: `/tmp/f-${index}.ts`, content: index === 0 ? 'y'.repeat(300 * 1024) : `body-${index}` },
+            },
+          },
+        });
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => row.clientId === 'live-tool-0')).toBe(false);
+      expect(rows[rows.length - 1]?.clientId).toBe('live-tool-24');
+    });
   });
 
   it('flushes a pending high-frequency batch immediately when terminal done arrives', () => {
@@ -3510,6 +3607,7 @@ describe('makerChatStore text delta batching', () => {
       preserveWorkspace: true,
     });
     expect(input.retryLastError).toHaveBeenCalledOnce();
+    expect(input.retryLastError).toHaveBeenCalledWith(SESSION_ID);
     expect(input.enqueue).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
@@ -3818,6 +3916,25 @@ describe('makerChatStore text delta batching', () => {
     makerChatStore.purgeSession(SESSION_ID);
     await reloadHistory([errorTailUserRow, persistedErrorRow('legacy-timeout', 'upstream timed out', { dismissed: true }), errorTailLocationRow]);
     expect(findErrorTailMessage(makerChatStore.getSnapshot(SESSION_ID).messages)).toBeNull();
+  });
+
+  // 测试价值：验证未绑定 errorPersistId 的实时错误横幅在历史尚未加载完前被用户关闭后，
+  // 历史加载完成时会同步把匹配的尾部 error 行标 dismissed，不会再弹出第二层 ErrorTailErrorBanner；
+  // 此前 _disposedLiveErrorIntents 只在 error-persisted 脏信号到达时消费，忽略已经落库的首次历史加载；
+  // 生产入口 makerChatStore.clearError + ensureInitialMessages + findErrorTailMessage；
+  // 最小失败输入为未带 errorPersistId 的投影 -> clearError -> reloadHistory；tier: unit。
+  it('disposes a matching persisted tail error when history finishes loading after an unbound live dismiss', async () => {
+    const error = persistedErrorRow('already-persisted-overload', 'Selected model is at capacity.');
+    onInputProjection?.(projection(SESSION_ID, { error: 'Selected model is at capacity.' }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBeNull();
+
+    makerChatStore.clearError(SESSION_ID);
+    await reloadHistory([errorTailUserRow, error]);
+
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(messageService.dismissError).toHaveBeenCalledWith(SESSION_ID, 'already-persisted-overload');
+    expect(findErrorTailMessage(state.messages, state.disposedErrorPersistId)).toBeNull();
   });
 
   it('keeps a newer same-text failure while an exact-ID dismissal is pending across a location record', async () => {
@@ -5624,6 +5741,23 @@ describe('makerChatStore text delta batching', () => {
     reads[0]({ ...old, queueSnapshot: { host: 'old', sequence: 2 } });
     await flushPromises();
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
+  });
+
+  // #14549, unit: controls in the remote Worker view must address its pinned device and actual session.
+  it.each(['retry', 'withdraw'] as const)('routes a Worker queue-head %s to its execution device', async action => {
+    remoteProjectsStore.pinSessionOrigin('windows-worker', SESSION_ID);
+    const head = activeTurnRecoveryItem('A', 'a');
+    const next = activeTurnRecoveryItem('B', 'b');
+    onInputProjection?.(projection(SESSION_ID, {
+      pendingQueue: [head, next], recovery: { kind: 'queue-head', clientId: head.clientId },
+    }));
+    deviceLinkInvoke.mockResolvedValue(projection(SESSION_ID, { pendingQueue: [next] }));
+    if (action === 'retry') await makerChatStore.retryLastError(SESSION_ID);
+    else await makerChatStore.removeFromQueue(SESSION_ID, head.clientId);
+    const channel = action === 'retry' ? 'maker:input:retry-last-error' : 'maker:input:remove';
+    expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toMatchObject([
+      ['windows-worker', channel, expect.arrayContaining(action === 'retry' ? [SESSION_ID] : [SESSION_ID, head.clientId])],
+    ]);
   });
 
   // Unit regression: remove B captured A before a second device withdrew A.

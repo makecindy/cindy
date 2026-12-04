@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { validateGhostManifest as validateProtocolManifest, validateStoredGhostManifest as validateStoredProtocolManifest, type GhostHostUi } from '@cindy/plugin-protocol';
+import {
+  GHOST_CONNECTION_SOURCES as PROTOCOL_CONNECTION_SOURCES,
+  GHOST_RUNTIME_DEFAULT_ON_HOOKS as PROTOCOL_RUNTIME_DEFAULT_ON_HOOKS,
+  GHOST_SECRET_SOURCES as PROTOCOL_SECRET_SOURCES,
+  GHOST_SUBSCRIBE_TOPICS as PROTOCOL_SUBSCRIBE_TOPICS,
+  validateGhostManifest as validateProtocolManifest,
+  validateStoredGhostManifest as validateStoredProtocolManifest,
+  type GhostHostUi,
+} from '@cindy/plugin-protocol';
+import { createGhostPageBridge } from '../ghostPageBridge';
 
 // 测试价值：validateGhostManifest 的主视图图标提示须在安装解析后保留，
 // 依据 plugin-security-and-authoring §6 的双解析器契约；既有 icon 用例未覆盖 preferredIcon。
@@ -67,6 +76,29 @@ it('accepts imEntrance only with tasks and targets, in both readers, without a n
   expect(diffGhostPermissionItems(before.manifest, after.manifest).added).toEqual([]);
 });
 
+// 测试价值：协议正本与 Desktop 镜像对网络凭证预算必须同步（plugin-security §6）；
+// 网页搜索插件接入第 5 个自备 provider 时靠这次上限调整放行。
+// 最小输入：同一清单分别声明 4/6/7 条 secrets；tier=unit，纯内存解析。
+it('keeps the Desktop and protocol network secret budgets in sync', () => {
+  const secrets = (count: number) => Array.from({ length: count }, (_, index) => ({
+    key: `provider_key_${index}`,
+    label: `Provider ${index}`,
+    inject: { header: 'X-Api-Key', format: '{value}', hosts: ['api.example.com'] },
+  }));
+  const base = {
+    schemaVersion: 3, minCindyVersion: '0.1.64', id: 'secret-budget', name: 'Secret budget',
+    version: '1.0.0', kind: 'chip', entry: 'main.js', settingsHtml: 'settings.html',
+  };
+  for (const count of [4, 6]) {
+    const manifest = { ...base, network: { hosts: ['api.example.com'], secrets: secrets(count) } };
+    expect(validateGhostManifest(manifest), String(count)).toMatchObject({ ok: true });
+    expect(validateProtocolManifest(manifest), String(count)).toMatchObject({ ok: true });
+  }
+  const over = { ...base, network: { hosts: ['api.example.com'], secrets: secrets(7) } };
+  expect(validateGhostManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
+  expect(validateProtocolManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
+});
+
 // 第23项：HTTPS 域名旧批准不能变成 HTTP 或自定义端口批准；双 validator 与权限 diff 共用真实入口。
 it('keeps exact-origin network permissions separate from existing HTTPS domain approvals', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'local-service', name: 'Local service', version: '1.0.0', kind: 'chip', entry: 'main.js' };
@@ -89,10 +121,15 @@ import {
   GHOST_CARD_ACTION_ID_RE,
   GHOST_CINDY_DEPOSIT_QUOTA_BYTES,
   GHOST_CINDY_EMBED_MAX_TEXTS,
+  GHOST_CONNECTION_SOURCES,
   GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   GHOST_MAIN_VIEW_ICONS,
+  GHOST_RUNTIME_DEFAULT_ON_HOOKS,
+  GHOST_SECRET_SOURCES,
+  GHOST_SUBSCRIBE_TOPICS,
   changedBuiltinOauthClientSecretKeys,
   deriveGhostSessionContext,
+  toGhostSessionContextSnapshot,
   diffGhostPermissionItems,
   ghostAppContextLocale,
   ghostAppContextLanguages,
@@ -2426,6 +2463,53 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     if (r.ok) expect(r.manifest.subscribe).toEqual({ topics: ['turn', 'session', 'activity'] });
   });
 
+  // Installation disclosure: applying to every task of this computer is its own permission row,
+  // shown only when the manifest declares it, and only pure optimisation controls may declare it.
+  it('defaultOn 只接受纯优化节点,并单列一项权限', () => {
+    const hooks = ['will-model-request', 'did-tool-result'];
+    const result = validateGhostManifest(withSub({ hooks, defaultOn: true }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.manifest.subscribe).toEqual({ hooks, defaultOn: true });
+      expect(ghostPermissionItems(result.manifest)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'runtime-default-on', labelKey: 'runtimeDefaultOn' }),
+      ]));
+    }
+    expect(validateGhostManifest(withSub({ hooks: ['will-model-request', 'will-start-turn'], defaultOn: true })).ok).toBe(false);
+    expect(validateGhostManifest(withSub({ hooks, defaultOn: false })).ok).toBe(false);
+    const plain = validateGhostManifest(withSub({ hooks }));
+    expect(plain.ok && ghostPermissionItems(plain.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
+  });
+
+  // Compatibility: Hosts that predate this field never validated it, so installed snapshots may
+  // carry `defaultOn: false` or a non-optimisation hook set. Such a snapshot must keep every other
+  // capability and merely lose default-on; only newly installed packages are rejected.
+  it('installed snapshots keep a historical defaultOn declaration usable but never default-on', () => {
+    const hooks = ['will-model-request', 'did-tool-result'];
+    for (const subscribe of [
+      { hooks, defaultOn: false },
+      { hooks, defaultOn: 'true' },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) {
+      const installed = validateInstalledGhostManifest(withSub(subscribe));
+      expect(installed.ok).toBe(true);
+      if (!installed.ok) continue;
+      expect(installed.manifest.subscribe?.defaultOn).toBeUndefined();
+      expect(ghostPermissionItems(installed.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
+    }
+    const legacy = withSub({ defaultOn: false });
+    for (const read of [validateInstalledGhostManifest, validateStoredGhostManifest]) {
+      const result = read(legacy);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.manifest.subscribe).toBeUndefined();
+      expect(read(withSub({})).ok).toBe(false);
+    }
+    expect(validateGhostManifest(legacy).ok).toBe(false);
+    const valid = validateInstalledGhostManifest(withSub({ hooks, defaultOn: true }));
+    expect(valid.ok).toBe(true);
+    if (valid.ok) expect(valid.manifest.subscribe).toEqual({ hooks, defaultOn: true });
+  });
+
   it('hooks 必须搭配 launch:"resident",否则拒装', () => {
     const noResident = validateGhostManifest(withSub({ hooks: ['will-user-message'] }));
     expect(noResident.ok).toBe(false);
@@ -4472,6 +4556,67 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       workdir_is_local: true,
       workdir_is_read_only: false,
     });
+    // 依据：docs/host-capabilities-plan.md Phase 1 统一只读任务快照与 SSOT 校验；
+    // 最小输入：完整原始快照经 toGhostSessionContextSnapshot 转换后应一次性透出低敏感状态位；
+    // 协议枚举与 @cindy/plugin-protocol 必须零漂移；cindy.host.capabilities() 走 host-request kind:'capabilities'。tier: unit。
+    expect(
+      deriveGhostSessionContext(
+        's1',
+        null,
+        toGhostSessionContextSnapshot(
+          {
+            workingDir: '/proj',
+            remoteHostId: null,
+            workspaceKind: 'project',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            titleSource: 'user',
+            pinnedAt: null,
+            hiddenAt: null,
+            worktreePath: '/proj/.wt',
+            hasTags: true,
+            isCompanion: false,
+          },
+          { workdirIsReadOnly: false, goalActive: false },
+        ),
+      ),
+    ).toEqual({
+      session_id: 's1',
+      workdir: '/proj',
+      workdir_is_local: true,
+      workdir_is_read_only: false,
+      workspace_kind: 'project',
+      task_kind: 'chat',
+      has_tags: true,
+      title_customized: true,
+      pinned: false,
+      archived: false,
+      hidden: false,
+      has_worktree: true,
+    });
+  });
+
+  it('keeps Desktop manifest enums strictly aligned with @cindy/plugin-protocol SSOT and routes host.capabilities()', async () => {
+    expect([...GHOST_SUBSCRIBE_TOPICS]).toEqual([...PROTOCOL_SUBSCRIBE_TOPICS]);
+    expect([...GHOST_RUNTIME_DEFAULT_ON_HOOKS]).toEqual([...PROTOCOL_RUNTIME_DEFAULT_ON_HOOKS]);
+    // Historical exemption: `login-feishu-token` was retired on Desktop (2026-07-17) while retained in
+    // plugin-protocol for legacy catalog compatibility; every active secret source must stay in sync.
+    expect(new Set(GHOST_SECRET_SOURCES)).toEqual(
+      new Set(PROTOCOL_SECRET_SOURCES.filter((source) => source !== 'login-feishu-token')),
+    );
+    expect([...GHOST_CONNECTION_SOURCES]).toEqual([...PROTOCOL_CONNECTION_SOURCES]);
+
+    const sent: unknown[] = [];
+    const bridge = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'demo' }),
+      send: async (payload) => {
+        sent.push(payload);
+        return { ok: true, protocolVersion: 1 };
+      },
+    });
+    await bridge.api.host.capabilities();
+    expect(sent).toEqual([{ type: 'host-request', kind: 'capabilities' }]);
   });
 });
 

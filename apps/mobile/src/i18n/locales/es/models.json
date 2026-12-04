@@ -179,7 +179,9 @@
       "autoBalance": "Toma carga mientras otras fuentes están ajustadas u ocupadas",
       "autoBalanceQuota": "Equilibrada por margen de cuota y carga ({{left}}% de cuota restante)",
       "lessBusy": "Otras fuentes están ejecutando tareas, así que esta libre va primero",
-      "paygFallback": "Suscripciones y fuentes compartidas no disponibles; se usa pago por uso"
+      "paygFallback": "Suscripciones y fuentes compartidas no disponibles; se usa pago por uso",
+      "secondaryFallback": "Las fuentes principales no están disponibles o van justas; se usa una fuente de respaldo",
+      "tierFallback": "Las fuentes principales y de respaldo no están disponibles; se usa una fuente de reserva"
     },
     "picker": {
       "switched": "«{{name}}» cambió esta tarea a {{model}}",
@@ -191,8 +193,9 @@
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
       "autoTab": "Auto",
       "routeDefault": "Predet. de ruta",
-      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
-      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
+      "taskEffortHint": "Solo esta tarea",
+      "draftEffortHint": "Solo esta tarea",
+      "customEffort": "Personalizado"
     },
     "anotherDevice": "Otro equipo",
     "sourceRouteTitle_one": "{{name}} · Ruta inteligente ({{count}} fuente)",

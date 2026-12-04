@@ -35,9 +35,16 @@ export interface ImRuntimePorts {
     | 'applyPiImModelSelectionUnderLock' | 'clearPendingCredentialSwitchForSession'
     | 'getPendingCredentialSwitchTarget' | 'registerPendingCredentialSwitchForSession'
     | 'isSessionInTurn' | 'wakeSessionInputAfterCredentialSwitch'> & {
-      acquirePendingAgentSwitchForDirectSend(sessionId: string): Promise<() => void>;
+      acquirePendingAgentSwitchForDirectSend(
+        sessionId: string,
+        selection?: unknown,
+        scheduledModelOverride?: unknown,
+        preSendPolicy?: unknown,
+        options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+      ): Promise<() => void>;
       startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
+      canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
   persistUserMessage: typeof persistence.persistUserMessage;

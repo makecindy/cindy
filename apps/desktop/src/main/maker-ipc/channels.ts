@@ -75,6 +75,8 @@ export const MAKER_INVOKE = {
   /** 整条内容替换(文本+附件+mentions),排队消息复用 composer 编辑的保存入口。 */
   INPUT_UPDATE_CONTENT: 'maker:input:update-content',
   INPUT_MOVE: 'maker:input:move',
+  /** 设置/清除队列停点: clientId = 挂起那一条, null = 恢复。 */
+  INPUT_SET_HOLD: 'maker:input:set-hold',
   INPUT_SET_EXPANDED: 'maker:input:set-expanded',
   INPUT_SET_INTERACTION_LOCK: 'maker:input:set-interaction-lock',
   INPUT_SET_EDIT_LOCK: 'maker:input:set-edit-lock',
@@ -617,6 +619,7 @@ export const MAKER_INVOKE = {
    * 例外条款:renderer 需要 error 渲染分类文案与重试入口）。快照不含密钥材料;虽只读,
    * 但会把该供应商已存 key 发往其官方端点,不进 device-link 白名单（口径同 test-connection）。
    */
+  PROVIDER_BAILIAN_QUOTA_CONNECTION: 'maker:provider:bailian-quota-connection',
   PROVIDER_ACCOUNT_USAGE: 'maker:provider:account-usage',
   /**
    * 供应商「获取模型列表」—— 用表单值（baseUrl / modelsUrl / key / headers 内存透传）GET

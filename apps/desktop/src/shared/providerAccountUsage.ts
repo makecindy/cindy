@@ -1,3 +1,4 @@
+import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
  *
@@ -61,7 +62,8 @@ export type ProviderAccountUsageSnapshot =
   | ZhipuCodingPlanQuotaSnapshot
   | KimiCodingUsageSnapshot
   | OpenCodeGoUsageSnapshot
-  | CommandCodeUsageSnapshot;
+  | CommandCodeUsageSnapshot
+  | BailianPersonalUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {
@@ -87,6 +89,7 @@ export interface ZhipuCodingPlanQuotaSnapshot {
 }
 
 export type ProviderAccountUsageError =
+  | 'official-cli-missing'
   | 'no-credentials'
   | 'updating'
   | 'auth'

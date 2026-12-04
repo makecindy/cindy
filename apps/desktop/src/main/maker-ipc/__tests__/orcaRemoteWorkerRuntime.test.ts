@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
 import type { AgentInputProjection } from '../../../shared/agentInputQueue.js';
 import type { OrcaRemotePendingReport } from '../../../shared/orcaRemoteWorker.js';
 
@@ -29,6 +30,7 @@ interface FakeHistoryMessage {
 
 interface FakeDevice {
   agentKind?: string;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
   offline: boolean;
   running: boolean;
   receipts: Record<string, string>;
@@ -62,7 +64,7 @@ function setup(device: Partial<FakeDevice> = {}) {
       case 'maker:list-active':
         return {
           format: 'active-sessions-v2',
-          sessions: [{ sessionId: 'remote-1', isTurnRunning: state.running }],
+          sessions: [{ sessionId: 'remote-1', isTurnRunning: state.running, workerModelIdentity: state.modelIdentity }],
         };
       case 'local-db:sessions:get':
         return {
@@ -161,13 +163,13 @@ function setup(device: Partial<FakeDevice> = {}) {
 describe('orca remote worker runtime', () => {
   // #13817, unit: a durable pending receipt used to hide a failed lazy create indefinitely.
   // Exercise dispatch and polling across an unrelated recovery, a blocked head and its eventual reply.
-  it('notifies the Lead once about its blocked head and still bridges the recovered input', async () => {
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('notifies the Lead once about its %s head and still bridges the recovered input', async code => {
     const { runtime, deps, state } = setup();
-    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Run', clientId: 'original' });
+    await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: 'Run', clientId: 'original', initialTask: code === 'LAZY_CREATE_FAILED' });
     const head = state.enqueued[0] as AgentInputProjection['pendingQueue'][number];
     state.inputProjection = {
       pendingQueue: [head],
-      error: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] private account details',
+      error: `${code}: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] private account details`,
       recovery: { kind: 'queue-head', clientId: 'unrelated' },
     };
     await runtime.pollNow();
@@ -184,6 +186,26 @@ describe('orca remote worker runtime', () => {
     await runtime.pollNow();
     expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'Finished' });
     expect(state.enqueued).toHaveLength(1);
+  });
+
+  // #14549, unit: A is withdrawn while the proxy still awaits A+B; only B executes.
+  it('settles a withdrawn head with the following assignment after its reply', async () => {
+    const { runtime, deps, state } = setup();
+    for (const clientId of ['a', 'b']) {
+      await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: clientId, clientId, initialTask: clientId === 'a' });
+    }
+    state.receipts.a = 'removed';
+    await runtime.pollNow();
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(true);
+    expect(deps.onTurnEnded).not.toHaveBeenCalled();
+    state.receipts.b = 'accepted';
+    state.assistant = { id: 'reply-b', content: 'B finished' };
+    await runtime.pollNow();
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'B finished' });
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(false);
+    expect(deps.saveReport).toHaveBeenLastCalledWith(ref.workerId, null, 'reply-b');
+    expect(state.enqueued).toHaveLength(2);
   });
 
   // #9346 P1, unit: the Lead queue survives but remote retirement fails/crashes.
@@ -420,10 +442,33 @@ describe('orca remote worker runtime', () => {
     await started;
     try {
       await h.runtime.pollNow();
-      expect(h.invoke).toHaveBeenCalledWith('mac-mini', 'maker:list-active', [{ summary: true, snapshotVersion: 2 }]);
+      expect(h.invoke).toHaveBeenCalledWith('mac-mini', 'maker:list-active', [{ summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['remote-1'] }]);
       expect(h.deps.readLeadReportReceipt).not.toHaveBeenCalled();
     } finally { release(); await report; h.runtime.stop(); }
   });
+  // Production entry: pollNow -> modelIdentity/worker change. Existing status/dispatch tests
+  // had no identity update case. An idle Worker can detach a route or be served by a legacy
+  // device; the next existing poll must clear the star without an extra request. Unit tier.
+  it('refreshes an idle remotely executed Worker model identity on the existing poll', async () => {
+    const h = setup({ modelIdentity: { agentKind: 'codex', model: 'gpt-5', effort: 'high',
+      providerId: 'openai', modelGroupRouteName: 'Research route' } });
+    await h.runtime.pollNow();
+    expect(h.runtime.modelIdentity('proxy-1')).toMatchObject({ modelGroupRouteName: 'Research route' });
+    vi.mocked(h.deps.onWorkerStateChanged).mockClear();
+    h.state.modelIdentity = { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai' };
+    h.invoke.mockClear();
+    await h.runtime.pollNow();
+    expect(h.runtime.modelIdentity('proxy-1')).not.toHaveProperty('modelGroupRouteName');
+    expect(h.deps.onWorkerStateChanged).toHaveBeenCalledWith('lead-1');
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith('mac-mini', 'maker:list-active', [
+      { summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['remote-1'] },
+    ]);
+    h.state.modelIdentity = undefined;
+    await h.runtime.pollNow();
+    expect(h.runtime.modelIdentity('proxy-1')).toBeUndefined();
+    h.runtime.stop();
+  });
+
   it('enqueues a Lead message on the execution device with the device task’s own settings', async () => {
     const { runtime, state } = setup();
     await expect(

@@ -109,7 +109,45 @@ export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "press_key",
   "hotkey",
   "scroll",
+  "invoke_menu",
+  "bring_to_front",
+  "set_window_frame",
 ]);
+
+/** Window-scoped action tools permitted inside a guarded run_steps batch. */
+export const RUN_STEPS_ALLOWED_TOOLS = [
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'type_text',
+  'set_value',
+  'press_key',
+  'hotkey',
+  'scroll',
+  'invoke_menu',
+  'bring_to_front',
+  'set_window_frame',
+] as const satisfies readonly ComputerMcpToolName[];
+
+const CLICK_ACTION_VALUES = [
+  'press',
+  'show_menu',
+  'pick',
+  'confirm',
+  'cancel',
+  'open',
+  'show_alternate_ui',
+  'show_default_ui',
+] as const;
+
+const DESKTOP_CAPTURE_ID_ARG = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    'Fresh capture_id from get_desktop_state. Only valid with target:{kind:"desktop",display_id:"primary"}; never pass a get_window_state capture_id or snapshot_id here.',
+  );
 
 /** Keep an action's follow-up read in the same bounded window scope. */
 export const WINDOW_READ_SCOPE = {
@@ -149,7 +187,13 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       name: z.string().optional(),
       bundle_id: z.string().optional(),
       urls: z.array(z.string()).optional(),
-      electron_debugging_port: z.number().int().optional(),
+      electron_debugging_port: z
+        .number()
+        .int()
+        .optional()
+        .describe(
+          'Legacy drivers only. On newer cua-driver versions (0.45+), pass ["--remote-debugging-port=<port>"] via additional_arguments instead.',
+        ),
       webkit_inspector_port: z.number().int().optional(),
       creates_new_application_instance: z.boolean().optional(),
       additional_arguments: z.array(z.string()).optional(),
@@ -172,6 +216,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       query: z.string().optional(),
       workspace_root: z.string().optional(),
       process_name: z.string().optional(),
+      session: z.string().optional(),
     },
   },
   {
@@ -213,23 +258,29 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
         .literal(false)
         .optional()
         .describe("Use get_window_state for a host-managed screenshot."),
+      session: z.string().optional(),
     },
   },
   {
     name: 'click',
     description:
-      'Click a window by element or window-local coordinates. Always include pid for window input. For menu-bar/status items outside a window, use explicit target:{kind:"desktop",display_id:"primary"}, capture_id and screenshot pixels from get_desktop_state, with delivery_mode:"foreground" after user authorization. Do not reuse window elements for desktop input.',
+      'Click a window by element or window-local coordinates. Always include pid for window input. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (which can be refused with select_menu_would_raise_window). For menu-bar/status items outside a window, use explicit target:{kind:"desktop",display_id:"primary"}, capture_id and screenshot pixels from get_desktop_state, with delivery_mode:"foreground" after user authorization. Do not reuse window elements for desktop input.',
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
-      capture_id: z.string().min(1).optional(),
+      capture_id: DESKTOP_CAPTURE_ID_ARG,
       window_id: z.number().int().nonnegative().optional(),
       element_index: z.number().int().nonnegative().optional(),
       x: z.number().optional(),
       element_token: ELEMENT_TOKEN_ARG,
       delivery_mode: z.enum(['background', 'foreground']).optional(),
       y: z.number().optional(),
-      action: z.string().optional(),
+      action: z
+        .enum(CLICK_ACTION_VALUES)
+        .optional()
+        .describe(
+          'Accessibility action to perform on the target element (default: "press"). Do not pass "raise"; use bring_to_front to raise a window.',
+        ),
       count: z.number().int().positive().optional(),
       modifier: z.array(z.string()).optional(),
       from_zoom: z.boolean().optional(),
@@ -278,7 +329,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
-      capture_id: z.string().min(1).optional(),
+      capture_id: DESKTOP_CAPTURE_ID_ARG,
       window_id: z.number().int().nonnegative().optional(),
       delivery_mode: z.enum(['background', 'foreground']).optional(),
       from_x: z.number(),
@@ -312,7 +363,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'set_value',
     description:
-      'Set a text field value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables) and for minimized/background fields. Requires element_token from the latest get_window_state (query:"AXTextArea" or "AXTextField" finds it). Replaces the whole value; confirm with observe:{}.',
+      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Replaces the whole value; confirm with observe:{}.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -369,6 +420,86 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
     },
   },
   {
+    name: 'invoke_menu',
+    description:
+      'Invoke an application menu bar item by exact path (e.g. ["File", "Save"] or ["Edit", "Find", "Find..."]) without stealing focus or moving the real pointer. Always include pid and window_id.',
+    inputShape: {
+      pid: z.number().int().positive(),
+      window_id: z.number().int().nonnegative(),
+      path: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(16)
+        .describe('Ordered menu titles from top-level menu bar item to target item, e.g. ["File", "New Window"].'),
+      session: z.string().optional(),
+    },
+  },
+  {
+    name: 'bring_to_front',
+    description:
+      'Activate an application and bring its window to the foreground. Steals foreground focus and is refused while the person is actively using this computer (USER_INPUT_ACTIVE). Foreground pointer/keyboard actions already activate their target; call bring_to_front only when a window must become visible or stay frontmost.',
+    inputShape: {
+      pid: z.number().int().positive(),
+      window_id: z.number().int().nonnegative().optional(),
+      session: z.string().optional(),
+    },
+  },
+  {
+    name: 'set_window_frame',
+    description:
+      'Move and/or resize a window to explicit screen coordinates (x, y, width, height) without moving the real pointer. Always include pid and window_id.',
+    inputShape: {
+      pid: z.number().int().positive(),
+      window_id: z.number().int().nonnegative(),
+      x: z.number(),
+      y: z.number(),
+      width: z.number().positive(),
+      height: z.number().positive(),
+      session: z.string().optional(),
+    },
+  },
+  {
+    name: 'run_steps',
+    description:
+      'Execute 1 to 8 sequential window-scoped actions against one exact window through Cindy\'s normal per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, user-input yield), with one optional final observe read. Stops immediately on the first refusal, error, or uncertain outcome. Cannot target the whole desktop or nest run_steps/replay_trajectory.',
+    inputShape: {
+      pid: z.number().int().positive(),
+      window_id: z.number().int().nonnegative(),
+      steps: z
+        .array(
+          z
+            .object({
+              tool: z.enum(RUN_STEPS_ALLOWED_TOOLS),
+              args: z.record(z.string(), z.unknown()).default({}),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(8)
+        .describe(
+          'Ordered window-scoped actions (max 8). Each step inherits the top-level pid and window_id when omitted. Do not pass per-step observe, postcondition, or desktop target.',
+        ),
+      delay_ms: z
+        .number()
+        .int()
+        .min(0)
+        .max(2000)
+        .optional()
+        .describe('Optional delay in milliseconds between consecutive steps (0-2000, default 0).'),
+      observe: z
+        .object({
+          ...WINDOW_READ_SCOPE,
+          include_screenshot: z.boolean().optional(),
+        })
+        .strict()
+        .optional()
+        .describe(
+          'Read the target window once after the final step completes (or after an uncertain failure), returning observation with a fresh usable snapshot.',
+        ),
+      session: z.string().optional(),
+    },
+  },
+  {
     name: 'zoom',
     description:
       'Capture a zoomed region from a window screenshot for pixel-level targeting. Use screenshot pixel bounds x1,y1,x2,y2.',
@@ -411,6 +542,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
     readOnly: true,
     inputShape: {
       cursor_id: z.string().optional(),
+      session: z.string().optional(),
     },
   },
   {
