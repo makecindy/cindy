@@ -591,7 +591,7 @@ describe('model advanced editor', () => {
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
         id: 'private-chat', name: 'Private', reasoning: true,
-        reasoningEfforts: ['minimal', 'low', 'high'], reasoningDefaultEffort: 'high',
+        reasoningEfforts: ['minimal', 'low', 'high'], reasoningDefaultEffort: 'minimal',
       }] },
     } }), connected: true } as ProviderView;
     try {
@@ -607,6 +607,8 @@ describe('model advanced editor', () => {
       expect(config.runtimes.pi!.models[0]).toMatchObject({
         reasoning: true,
         reasoningEfforts: expect.arrayContaining(['minimal', 'low', 'high', 'max']),
+        // 用户没动默认选择器，隐藏的已存默认也不能被悄悄改成第一个可见档位。
+        reasoningDefaultEffort: 'minimal',
       });
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });

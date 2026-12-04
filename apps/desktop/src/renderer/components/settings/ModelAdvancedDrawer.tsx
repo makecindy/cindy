@@ -373,6 +373,8 @@ export function ModelAdvancedDrawer({
    * never be saved, and a later refresh would repopulate the tiers.
    */
   const [reasoningTouched, setReasoningTouched] = useState(false);
+  /** Whether the default was picked explicitly, so a hidden stored default is kept otherwise. */
+  const [reasoningDefaultTouched, setReasoningDefaultTouched] = useState(false);
   const [reasoningSaving, setReasoningSaving] = useState(false);
   const declaredReasoningKey = declaredReasoningEfforts.join(',');
   useEffect(() => {
@@ -384,6 +386,7 @@ export function ModelAdvancedDrawer({
         : declaredReasoningEfforts[0] ?? null,
     );
     setReasoningTouched(false);
+    setReasoningDefaultTouched(false);
   }, [open, primaryModel?.id, declaredReasoningKey, declaredReasoningDefault]);
   const toggleReasoningEffort = (effort: PiReasoningEffort, enabled: boolean) => {
     const next = DECLARABLE_EFFORTS.filter((value) =>
@@ -415,8 +418,19 @@ export function ModelAdvancedDrawer({
       : (primaryModel?.userModelConfig?.reasoningEfforts ?? [])
           .filter((effort) => !DECLARABLE_EFFORTS.includes(effort));
     const efforts = [...new Set([...reasoningDraft, ...hiddenStoredEfforts])];
-    const defaultEffort =
-      reasoningDefault && efforts.includes(reasoningDefault) ? reasoningDefault : efforts[0] ?? null;
+    // The default selector cannot show a hidden tier, so keep the stored hidden default
+    // unless the user picked a default explicitly.
+    const storedDefaultCandidate = explicitReasoning
+      ? (primaryModel?.userModelConfig?.reasoningDefaultEffort ?? primaryModel?.defaultEffort)
+      : primaryModel?.defaultEffort;
+    const hiddenStoredDefault =
+      !reasoningDefaultTouched && storedDefaultCandidate
+        && !DECLARABLE_EFFORTS.includes(storedDefaultCandidate as PiReasoningEffort)
+        && efforts.includes(storedDefaultCandidate as PiReasoningEffort)
+        ? storedDefaultCandidate as PiReasoningEffort
+        : null;
+    const defaultEffort = hiddenStoredDefault
+      ?? (reasoningDefault && efforts.includes(reasoningDefault) ? reasoningDefault : efforts[0] ?? null);
     const edit: CustomModelEdit = { kind: 'reasoning-efforts', efforts, defaultEffort };
     const edits = chatAgents.flatMap((agent) => {
       const model = row.byAgent[agent];
@@ -442,6 +456,7 @@ export function ModelAdvancedDrawer({
       // The declaration is now stored (including an explicit empty one), so the empty
       // draft no longer represents an unsaved change.
       setReasoningTouched(false);
+      setReasoningDefaultTouched(false);
     } catch {
       toast.error(t('settings.providers.custom.toast.saveFailed'));
     } finally {
@@ -1436,7 +1451,10 @@ export function ModelAdvancedDrawer({
                             width="sm"
                             value={reasoningDefault ?? ''}
                             disabled={configSaving || !reasoningDraft.length || paymentRequired || !selectionAvailable}
-                            onValueChange={(value) => setReasoningDefault(value as PiReasoningEffort)}
+                            onValueChange={(value) => {
+                              setReasoningDefault(value as PiReasoningEffort);
+                              setReasoningDefaultTouched(true);
+                            }}
                             options={reasoningDraft.map((effort) => ({
                               value: effort,
                               label: t(`effortLevels.${effort}`),
