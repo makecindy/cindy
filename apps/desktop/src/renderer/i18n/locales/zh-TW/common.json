@@ -961,6 +961,11 @@
       "deleted": "已刪除 {{provider}} 的電腦組"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "請安裝 Node.js，將其執行檔所在目錄加入啟動 Cindy 時使用的 PATH，然後重新啟動 Cindy 並再次產生執行前檢查。",
+    "title": "以下自動化的執行前檢查需要 Node.js",
+    "repair": "Cindy 的 PATH 中找不到 node。如未安裝，請先安裝 Node.js。在終端機執行 node -p process.execPath 取得絕對路徑。編輯每項自動化，僅將 xdt-node 換成加引號的該路徑，保留後續參數。在執行前檢查中按「測試」，再儲存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "適合寬度",
@@ -7837,7 +7842,9 @@
         "updateAria": "檢視並管理「{{name}}」的更新",
         "offlineReason": "裝置離線",
         "controlOffReason": "已關閉「控制它」",
-        "notReadyReason": "目前狀態不可用"
+        "notReadyReason": "目前狀態不可用",
+        "menuAria": "「{{name}}」的更多操作",
+        "deleteOnlineReason": "裝置離線後才能刪除"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -17250,11 +17257,15 @@
       "label_other": "{{count}} 則新訊息"
     },
     "messageNavRail": {
+      "onlyMine": "只看我的提問",
+      "showAll": "顯示全部提問",
       "you": "你",
       "aria": "提問導航",
       "jumpAria": "跳轉到第 {{index}} 則提問：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
       "attachmentOnly_other": "附件 {{count}} 件",
+      "hiddenEarlierOwn_one": "更早還有 {{count}} 則你的提問",
+      "hiddenEarlierOwn_other": "更早還有 {{count}} 則你的提問",
       "hiddenEarlier_one": "更早還有 {{count}} 則提問",
       "hiddenEarlier_other": "更早還有 {{count}} 則提問"
     },

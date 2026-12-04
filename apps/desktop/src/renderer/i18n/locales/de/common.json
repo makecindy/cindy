@@ -973,6 +973,11 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Installiere Node.js und füge den Ordner der ausführbaren Datei zum PATH hinzu, mit dem Cindy gestartet wird. Starte Cindy neu und erstelle die Vorabprüfung erneut.",
+    "title": "Diese Automatisierungen benötigen Node.js",
+    "repair": "Cindy findet node nicht im PATH. Installiere bei Bedarf Node.js. Führe im Terminal node -p process.execPath aus. Ersetze in jeder Automatisierung nur xdt-node durch den absoluten Pfad in Anführungszeichen. Behalte die Argumente bei. Teste die Vorabprüfung und speichere die Änderung."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",
@@ -7883,7 +7888,9 @@
         "updateAria": "Updates für {{name}} prüfen und verwalten",
         "offlineReason": "Gerät ist offline",
         "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
-        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar",
+        "menuAria": "Weitere Aktionen für {{name}}",
+        "deleteOnlineReason": "Erst möglich, wenn das Gerät offline ist"
       },
       "updateDialog": {
         "title": "Updates · {{name}}",
@@ -17288,11 +17295,15 @@
       "label_other": "{{count}} neue Nachrichten"
     },
     "messageNavRail": {
+      "onlyMine": "Nur meine Fragen anzeigen",
+      "showAll": "Alle Fragen anzeigen",
       "you": "Du",
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
       "attachmentOnly_other": "{{count}} Anhänge",
+      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
+      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
       "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
       "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
     },

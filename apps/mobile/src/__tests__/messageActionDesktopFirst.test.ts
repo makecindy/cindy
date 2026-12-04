@@ -58,6 +58,7 @@ vi.mock('@/theme', async () => ({
   ...await import('@/theme/tokens'), useTheme: () => ({ colors: lightColors }),
   useThemedStyles: () => ({}),
 }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/components/AppText', () => ({ Text: (props: any) => View(props) }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 const leaf = () => null;
