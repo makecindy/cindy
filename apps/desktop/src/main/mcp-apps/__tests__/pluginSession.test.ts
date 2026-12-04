@@ -36,6 +36,8 @@ import { ghostInstallApprovalToken, GHOST_INSTALL_MANIFEST_MAX_BYTES, type Insta
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { marketSourceKey, pluginMarketFetchAddress } from '../../../shared/pluginMarket';
 import { bindPluginSessionPage, requirePluginSessionView } from '../pluginSession';
+import { McpAppsHost, appServerRevision } from '../host';
+import type { AppConnection, AppServerConfig } from '../connection';
 import { pagePermissionSessionChanged } from '../pagePermissions';
 
 const registry = vi.hoisted(() => ({
@@ -135,6 +137,103 @@ it('binds the recorded provider and task, distinguishes unavailable installs, an
       await expect(b.assertOperation!()).rejects.toThrow('MCP_APP_OWNER_CHANGED');
     } finally { stop(); }
   } finally { sqlite.close(); }
+});
+
+/*
+ * 测试价值（GLOBAL-54SD-M26R：真实 bindPluginSessionPage + McpAppsHost.assertViewAuthorized 单次鉴权不放大）
+ * - 生产入口与可观察结果：bindPluginSessionPage + McpAppsHost.openResource / assertViewAuthorized；
+ *   断言同步路径下 assertViewAuthorized 仅调用一次 plugin.assertCurrent（原实现调用 4 次），
+ *   单独调用 binding.assertCurrent() 仍会完整调用 plugin.assertCurrent，且删除会话／viewer 失效／
+ *   plugin.assertCurrent 抛错均严格阻断。
+ * - Bug／规则依据：GLOBAL-54SD-M26R（assertCurrentView 同步放大）；plugin-security-and-authoring.md。
+ * - 现有覆盖缺口：上方 bindPluginSessionPage 用例未经过 McpAppsHost.assertViewAuthorized 链路，
+ *   无法验证 host 与 pluginSession 协作时不重复触发 plugin.assertCurrent 且保留所有拒绝分支。
+ * - 最小失败输入：经 bindPluginSessionPage 打开 1 个真实 View 后执行一次 assertViewAuthorized。
+ * - tier：unit（内存 SQLite + 真实 McpAppsHost，无外部 IO）。
+ */
+it('runs plugin.assertCurrent once per assertViewAuthorized for bindPluginSessionPage while preserving all revocations', async () => {
+  const sqlite = createBetterSqliteDatabase(':memory:');
+  sqlite.exec(`
+    CREATE TABLE sessions (id text primary key, title text, status text, source text);
+    CREATE TABLE plugin_task_requests (id text primary key, plugin_id text, operation text, payload text);
+    INSERT INTO sessions VALUES ('page-1', 'Demo', 'active', 'plugin-page');
+    INSERT INTO plugin_task_requests VALUES ('page-1', 'origin', 'createPage', '{"viewId":"page","name":"Provider A","sourceKey":"market-a"}');
+  `);
+  let pluginRevoked = false;
+  let viewerCurrent = true;
+  const assertPlugin = vi.fn(() => {
+    if (pluginRevoked) throw new Error('MCP_APP_SERVER_CHANGED');
+  });
+  const savedConfig = registry.entry.config;
+  const testConfig: AppServerConfig = {
+    id: 'plugin-session',
+    url: '',
+    transport: 'in-process',
+    plugin: {
+      ghostId: 'origin',
+      instance: 'origin',
+      revision: 'rev-1',
+      packageSha256: 'a'.repeat(64),
+      directory: '/fixture',
+      title: 'Provider A',
+      trust: 'unverified',
+      installationSource: { kind: 'unknown' },
+      domains: [],
+      assertCurrent: assertPlugin,
+      createTransport: () => { throw new Error('unused'); },
+    },
+  };
+  registry.entry.config = testConfig as never;
+  registry.ghost = { enabled: true, origin: 'market-a' };
+  const owner = { client: { drizzle: drizzle(sqlite, { schema }) } } as unknown as CurrentDbClientSnapshot;
+  const connection = {
+    config: testConfig,
+    isClosed: false,
+    getClient: async () => ({ getServerCapabilities: () => ({}) }),
+    resource: async () => ({ result: { contents: [{ uri: 'ui://fixture', mimeType: 'text/html;profile=mcp-app', text: '<html>Page</html>' }] } }),
+    listen: () => () => {},
+    close: async () => {},
+  } as unknown as AppConnection;
+  const host = new McpAppsHost({
+    owner: () => owner,
+    config: () => testConfig,
+    readCard: async () => { throw new Error('unused'); },
+    writeCard: async () => {},
+    authorizeTool: async () => {},
+    sendMessage: async () => {},
+    connection: () => connection,
+  });
+  try {
+    const binding = await bindPluginSessionPage('page-1', {
+      currentOwner: () => owner,
+      revision: (cfg) => appServerRevision(cfg),
+      assertViewer: () => { if (!viewerCurrent) throw new Error('VIEWER_EXPIRED'); },
+    });
+    const doc = await host.openResource('renderer:1', 'page-1', binding, {});
+    assertPlugin.mockClear();
+
+    await host.assertViewAuthorized('renderer:1', 'page-1', doc.viewId);
+    expect(assertPlugin).toHaveBeenCalledTimes(1);
+
+    // Standalone binding.assertCurrent() still executes plugin.assertCurrent().
+    assertPlugin.mockClear();
+    binding.assertCurrent();
+    expect(assertPlugin).toHaveBeenCalledTimes(1);
+
+    // Binding-local checks (viewer expiry, session deletion) and plugin revocation all fail closed.
+    viewerCurrent = false;
+    await expect(host.assertViewAuthorized('renderer:1', 'page-1', doc.viewId)).rejects.toThrow('VIEWER_EXPIRED');
+    viewerCurrent = true;
+    pluginRevoked = true;
+    await expect(host.assertViewAuthorized('renderer:1', 'page-1', doc.viewId)).rejects.toThrow('MCP_APP_SERVER_CHANGED');
+    pluginRevoked = false;
+    pagePermissionSessionChanged('page-1', { status: 'deleted' });
+    await expect(host.assertViewAuthorized('renderer:1', 'page-1', doc.viewId)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+  } finally {
+    await host.reset();
+    registry.entry.config = savedConfig;
+    sqlite.close();
+  }
 });
 
 /*

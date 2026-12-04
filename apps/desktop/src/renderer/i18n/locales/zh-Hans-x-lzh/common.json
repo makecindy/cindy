@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套额"
+    },
     "bailian": {
       "dashboard": "启百炼用量页",
       "title": "百炼账户余量",
@@ -1797,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "所记支出 {{amount}}",
-      "subscriptionEstimate": "订阅估值 {{amount}}",
-      "estimateNote": "订阅等值＝依 API 参考价折算订阅所耗之量，非帐单也。",
       "deviceSelf": "此 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
       "deviceJoiner": " + ",
-      "allDevices": "诸机＝{{list}}。",
-      "spendLine": "所记支出 {{spent}} · 订阅估值 {{value}}"
+      "allDevices": "诸机＝{{list}}。"
     },
     "manage": {
       "balance": "余资 · 不自回满",
@@ -1859,6 +1859,7 @@
       "back": "归",
       "usageTitle": "耗用",
       "wideCaptionMoney_other": "近 {{n}} 日 · 订阅等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 日 · Token 之耗",
       "scopeLocal": "此机",
       "scopeAll": "诸机",
       "noUsage": "无耗用",
@@ -2462,6 +2463,7 @@
         "visibilityHint": "0% 隐壁纸，100% 尽显壁纸。",
         "desktopVisibilityLabel": "桌面透明度",
         "desktopVisibilityHint": "透见 Cindy 后之桌面与窗口，文字控件仍清晰。",
+        "desktopVisibilityHintWindows": "透见 Cindy 后之桌面与窗口，文字控件仍清晰。启之而桌面未现，须重启应用方生效。",
         "desktopBlurLabel": "桌面模糊",
         "desktopBlurHint": "模糊窗后桌面；0 则关闭，值愈大则愈朦胧。系统若不可调，仍用预设之效。",
         "desktopBlurSwitchHint": "以 Windows 系统之效模糊窗后桌面；须 Windows 11 22H2 或更新之版。关之，须重启应用方生效。",
@@ -3875,6 +3877,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 件方行",
+          "awaiting_other": "{{count}} 件待君",
+          "error_other": "{{count}} 件有误",
+          "idle_other": "{{count}} 件差事在用",
+          "awaitingAtLeast": "{{amount}}+ 件待君",
+          "errorAtLeast": "{{amount}}+ 件有误",
+          "idleAtLeast": "{{amount}}+ 件差事在用"
+        },
+        "status": {
+          "running": "方行",
+          "awaiting": "待君处置",
+          "error": "有误",
+          "idle": "闲置"
+        },
+        "close": "阖",
+        "title": "方用 {{provider}} 之差事",
+        "total_other": "凡 {{count}} 件",
+        "menu": "在用之差事",
+        "activeGroup_other": "方动 <qty>{{count}}</qty>",
+        "idleGroup_other": "闲置 <qty>{{count}}</qty>",
+        "tip_other": "凡 {{count}} 件差事用此供方。点阅之",
+        "tipRunning_other": "凡 {{count}} 件差事用此供方，{{running}} 件方行。点阅之",
+        "allShown_other": "已悉示 {{count}} 件",
+        "smartRouting": "智能路由",
+        "hint": "欲少用此供方，启差事而易模型。标「智能路由」者由路由分配，调其路由更有效。",
+        "totalAtLeast": "凡 {{amount}}+ 件",
+        "activeGroupAtLeast": "方动 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "闲置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "凡 {{amount}}+ 件差事用此供方。点阅之",
+        "tipRunningAtLeast": "凡 {{amount}}+ 件差事用此供方，{{running}} 件方行。点阅之",
+        "recentShown_other": "已示近动 {{count}} 件"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服务方行于他一 Cindy 实例中。请于彼处取下模型或改上下文，或先止该实例之服务。",
         "primaryPick": "首荐 · 先试此",
@@ -7862,7 +7898,8 @@
         "deleteFailed": "删除未成",
         "disconnected": "诸远程连接已断",
         "disconnectFailed": "断开远程连接未成",
-        "remoteSessionEnded": "远程设备已结此远程差事"
+        "remoteSessionEnded": "远程设备已结此远程差事",
+        "remotePowerControlToggleFailed": "更易遥眠重启之设未成"
       },
       "control": "控",
       "standbyHint": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
@@ -7941,6 +7978,31 @@
         "activityTasksAndBackground_one": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
         "activityTasksAndBackground_other": "此机方有 {{count}} 项事务在行，兼有幕后指令、生成或定时之务。对话事务可于更新后复续，幕后指令与在途生成则径止。",
         "activityBackgroundOnly": "此机无在行对话事务，然有幕后指令、生成或定时之务方行，重启将径止之。"
+      },
+      "remotePowerControl": "允许远程休眠与重启",
+      "remotePowerControlHint": "默认关闭，防止意外断电或中断运行中的任务。开启后，同账号下的其他设备经二次确认可请求本机休眠或重启；远程唤醒（WOL）无需开启此开关。",
+      "wol": {
+        "wakeButton": "远程唤醒",
+        "wakeAria": "通过局域网远程唤醒 {{name}}",
+        "waking": "唤醒中…",
+        "waitingOnline": "候其上线…",
+        "sent": "已向“{{name}}”发唤醒包，候其上线…",
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。",
+        "sleepButton": "远程休眠",
+        "sleepAria": "让 {{name}} 进入休眠",
+        "sleepConfirmTitle": "让“{{name}}”进入休眠？",
+        "sleepConfirmDescription": "“{{name}}”将立即进入休眠并暂停远程连接，正在运行的任务可能会被中断。",
+        "sleepConfirmAction": "确认休眠",
+        "sleepSent": "已向“{{name}}”发送休眠指令。",
+        "sleepDisabled": "“{{name}}”未开启允许远程休眠与重启。",
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "trustedProxy": "代唤之机",
+        "trustedProxyAria": "许 {{name}} 存本机网口之籍以代发唤醒",
+        "trustedProxyFailed": "更易代唤授权未成。"
       }
     },
     "imBot": {
@@ -14070,6 +14132,8 @@
       "title": "立同伴",
       "generate": "造同伴",
       "modelRequired": "请于上方择可用模型，乃续。",
+      "remoteDefaultModelRequired": "请于「{{device}}」先择同伴可用之预设模型，再试。",
+      "remoteCreateUnconfirmed": "「{{device}}」建伴与否未明。可重试，以启原同伴。",
       "modelFollowsDefault": "从同伴预设模型。",
       "modelForThisBot": "此择仅用于此同伴。",
       "duplicateName": "已有同名同伴，易一易辨之名可也。",
@@ -16051,6 +16115,7 @@
       "addRemoteProject": "增远程之案"
     },
     "modelSelector": {
+      "accountPoolAlias": "账号池别名",
       "displayPricing": {
         "components": {
           "text": "文",
@@ -17432,6 +17497,7 @@
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未发。",
+      "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
       "retryTitle": "再遣末一讯",
@@ -18215,6 +18281,7 @@
       "editStopTimeout": "候差事停止逾时，请稍后再试",
       "editQueueNotEmpty": "差事有排队之讯，请先遣出或移除，再修",
       "editNotLast": "差事中已有更新之讯，此条非末条，不能修而重遣",
+      "editQueuedBatchFollower": "此讯与前诸讯同轮发出，请退此轮而重发。",
       "editPendingPersist": "此讯尚未遣出，暂不能修而重遣",
       "editFailed": "修而重遣未成，请再试",
       "editCancel": "罢",
@@ -18270,9 +18337,11 @@
         "summaryEmpty": "此讯以后未察案卷改动，续之则除后续言谈录。",
         "summaryEmptyWithNote": "后续之讯将弃。",
         "runningNotice": "差事犹方行。确认后先止差事，再依最新之状回退。",
+        "batchRunningNotice": "差事方行，请先止之，再回退此组消息。",
         "runningQueueNotice": "排队之讯留而暂停，不自遣。",
         "summaryPrefix": "凡 {{count}} 卷，",
         "linesSuffix": "行",
+        "queuedBatchMessages": "同轮以下诸讯将一并撤回：",
         "errorHint": "提示：可 fork 一新差事续修。",
         "cancel": "罢",
         "confirm": "确认回退",
@@ -25510,6 +25579,9 @@
       "back": "归智能路由",
       "name": "名",
       "nameHint": "择模型时显此名。",
+      "note": "用途之注",
+      "noteHint": "明记此路所宜，智械择模型时以为凭。",
+      "notePlaceholder": "如：繁难构架、疑难排障，或日常轻务",
       "routeType": "路径之类",
       "routeTypeModel": "自定之路",
       "routeTypeProvider": "合并之供应商",
@@ -26001,5 +26073,10 @@
         "restoreDetail": "上线即自复诸务。"
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "许远程终端",
+    "allowHint": "许已登门之同名籍设备，以今系统户权于此机启交互终端。决不授于共享差事之客；闭之即断诸活跃远程终端。",
+    "saveError": "未能更远程终端之设，请重试。"
   }
 }

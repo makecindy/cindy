@@ -1,3 +1,4 @@
+import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
 import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer } from '@cindy/mcps';
@@ -42,6 +43,7 @@ interface Options {
   owner(): DataOwnerPushStamp;
   current(): boolean;
   profileHold?(): ProfileHold | null;
+  hasFeishuConnection?(): boolean;
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
@@ -208,6 +210,12 @@ export function createHostToolService(options: Options) {
   // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
+    feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
+    feishuInteractiveCard: (input, session) => {
+      if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
+          options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
+      return runFeishuCard(input, session);
+    },
     ...(options.scheduler ? { scheduler: {
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {

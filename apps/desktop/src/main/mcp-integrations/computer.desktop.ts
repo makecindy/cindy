@@ -33,6 +33,7 @@ export const {
   resetComputerDriverAppIconCacheForTests,
   cancelComputerDriverPermissionGrant,
   grantComputerDriverPermissions,
+  hasActiveComputerDriverOperations,
   USER_INPUT_ACTIVE_WINDOW_MS,
   resetDesktopInputGuardStateForTests,
   seedDesktopScreenLocked,

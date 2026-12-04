@@ -460,9 +460,12 @@ export class PrFollowWatch {
           this.retryPendingAgain = false;
           capacityBlocked = false;
           const now = this.now();
-          for (const [id, entry] of Array.from(this.pending)) {
+          // Snapshot only the ids: each retry awaits, and meanwhile a newer trigger may run the
+          // schedule (consuming its wakeup) or replace the wakeup. Always act on the live entry.
+          for (const id of Array.from(this.pending.keys())) {
             if (generation !== this.generation) return;
-            if (entry.notBefore > now) continue;
+            const entry = this.pending.get(id);
+            if (!entry || entry.notBefore > now) continue;
             if (!this.deps.hasCapacity()) {
               capacityBlocked = true;
               return;
