@@ -18150,6 +18150,18 @@
       "orcaFromWorker": "Message from Worker",
       "orcaFromWorkerBatch": "System report: {{count}} Worker results",
       "orcaFromWorkerNamed": "Message from Worker “{{role}}”",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} Worker reports",
+        "task": "Another task",
+        "autoDone": "Sent back automatically when the Worker finished",
+        "autoFailed": "Worker stopped with an error · sent back automatically",
+        "openWorker": "Show in collaboration panel",
+        "openTask": "Open task",
+        "expand": "Show full message",
+        "collapse": "Collapse"
+      },
       "hookChannelFrom": "From {{channel}}",
       "deviceSentMobileNamed": "Sent from phone “{{name}}”",
       "deviceSentMobile": "Sent from phone",

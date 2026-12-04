@@ -213,6 +213,17 @@
     "fromWorkerNamed": "Nachricht von Worker „{{role}}“",
     "fromWorker": "Nachricht vom Worker",
     "fromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker-Berichte",
+      "task": "Andere Aufgabe",
+      "autoDone": "Nach Abschluss des Workers automatisch zurückgemeldet",
+      "autoFailed": "Worker mit Fehler beendet · automatisch zurückgemeldet",
+      "openTask": "Aufgabe öffnen",
+      "expand": "Ganze Nachricht anzeigen",
+      "collapse": "Einklappen"
+    },
     "emptyMessageBody": "(Leere Nachricht)"
   },
   "contextSheet": {

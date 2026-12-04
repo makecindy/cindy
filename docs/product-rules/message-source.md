@@ -192,7 +192,35 @@ Agent 用 `send_to_session` 把消息发给另一台电脑上的任务时（包�
 占用主人的位置。当时写在起始模板 hand-off 技能第 2 版。
 
 伙伴对话里的来信（2026-11-10 主人裁决）：其他任务发来的消息在桌面端与手机端伙伴对话里不画成主人一侧的右侧气泡，收成左侧与伙伴回复对齐的一行
-（与「开了任务」同形的胶囊：任务名 + 回信 + 首行预览），点开看全文和「打开任务」，展开后才有操作栏；右侧只代表主人本人或替主人发的输入。普通任务页、Orca 卡片和 Hook 卡片不变。桌面端入口是 `UserMessage.tsx`，手机端入口是 `MessageRenderer.tsx`。
+（与「开了任务」同形的胶囊：任务名 + 回信 + 首行预览），点开看全文和「打开任务」，展开后才有操作栏；右侧只代表主人本人或替主人发的输入。普通任务页与 Hook 卡片不变；协同任务里 Lead / Worker 互发的消息见下一节。桌面端入口是 `UserMessage.tsx`，手机端入口是 `MessageRenderer.tsx`。
+
+## 协同任务里 Agent 发来的消息（2026-12-04）
+
+Lead 发给 Worker 的指令、Worker 发给 Lead 的汇报（含宿主自动回传与系统合批）原先折成一行「来自 Worker …」的卡片，
+不点开看不到内容。现在桌面与手机同形（参考上游 xdanger/cindy#154 的网页版）：
+
+- **只认宿主盖章。** `agentMeta.origin.kind === 'orca'` 才算 Agent 发来的；正文 `{ orcaSource, content }` 信封只用来区分方向。
+  只有信封、没有来源的行（手打同格式文本、早期记录）保持既有展示；插件派发、IM 渠道、其他设备与群聊里人说的话不变。
+  识别与显示投影在 `packages/maker-shared/src/messageSender.ts`（`readMessageSender`、`messageSenderDisplay`），两端共用。
+  它同样识别普通任务来信（`task`），但桌面与手机暂只把协同发送方（Lead / Worker / 合批）画成本节形态，普通任务页的任务来信不变。
+- **回复侧一行发送方。** 不画成右侧用户气泡；顺序是发送方图标、角色名（Lead、Worker 的 role、「N 条 Worker 回报」）、
+  自动回传图标、打开图标。从图标连下一条 1px 细竖线（沿用工作步骤轨道 token），右侧是回复同款 Markdown 正文，
+  `cindy-ui` 块按不可交互的文字显示。桌面的「由任务「X」发送」标签并入这一行，不再单独显示。
+- **按实际高度折叠。** 渲染高度超过约 5 行时折叠并在底部渐隐，点发送方一行或底部箭头展开 / 收起；短消息完整展示，
+  没有展开控件。触屏点击区扩到 40pt 以上而不拉高行高；展开只变高度。
+- **自动回传。** 只有宿主标了 `autoBridge` 的行，正文开头写给 Lead 模型的 `[Auto-bridged: …]` 一行改成名字旁的图标；
+  开头是 `[Auto-bridged: worker 异常终止]` 时图标与细线用语义红（Desktop `--error-fg`、Mobile `statusError`）。落库原文不变，复制得到全文。
+  该固定开头与桌面 main 的 `ORCA_AUTO_BRIDGE_FAILURE_HEADER` 共用 `ORCA_AUTO_BRIDGE_FAILURE_MARKER`。
+- **打开发送方。** 宿主给了发送方任务才有打开图标：桌面上当前 Lead 的 Worker 在协同面板里选中，其他情况按来源任务打开
+  （`deviceId::sessionId` 按来源设备打开）；手机一律打开来源任务。共享任务访客的 orca 来源已去掉任务 id，不显示。
+- **文件属于发送方。** 汇报里的路径按发送方的设备与工作目录解析，不套用接收任务的工作目录或同名本地路径。桌面取发送任务的目录
+  （本机任务列表、远程镜像或跨设备 Worker 的执行目录），取不到时相对路径不解析；跨设备发送方按那台设备读取。手机不给正文
+  文件上下文：任务内路径保持文字，媒体只按公开地址显示。
+- **不是本人输入。** 桌面操作栏只有复制、复制链接与加入对话，没有编辑、分叉、回退、删除与分享为图片（与改版前的协同卡片一致）；
+  不会把对方正文填进输入框。手机正文可长按选字。
+- 实现：桌面 `AgentMessage.tsx`、`UserAgentMessage.tsx`、`agentMessageSender.ts`；手机 `AgentMessageView.tsx` 与
+  `MessageRenderer.tsx` 的 `OrcaAgentMessage`。回归见 `messageSender.test.ts`、`AgentMessage.test.tsx`、`agentMessageView.test.tsx`，
+  浅色 / 深色与窄屏界面验证见 `pnpm ui:check --page agent-message --case all --theme all`。
 
 ## 跨任务委派：代办轮的转交带授权，正文是原文
 

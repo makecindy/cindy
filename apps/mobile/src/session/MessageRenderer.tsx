@@ -315,6 +315,8 @@ import {
   classifyInlineCodePathCandidate,
 } from '@/session/chatPathCandidate';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
+import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
+import { AgentMessageView } from '@/session/AgentMessageView';
 import { MailLinkSpan } from '@/session/MailLinkSpan';
 import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
 import { useMarkdownSessionLink } from '@/session/useMarkdownSessionLink';
@@ -3575,7 +3577,11 @@ const RenderItemView = memo(function RenderItemView({
             <CompanionCardMarkdown messageKey={item.key} text={text} actions={actions} />
           )}
         />
-      ) : item.message.orcaCard
+      ) : item.message.agentSender && item.message.orcaCard
+        ? (
+          <OrcaAgentMessage message={item.message} messageKey={item.key} actions={actions} />
+        )
+        : item.message.orcaCard
         ? (
           <>
             {item.message.sessionOrigin ? (
@@ -6592,6 +6598,7 @@ function MobileAutoResumeActionRow({
 
 // Orca 协同卡片:Lead 派活(dispatch)/ worker 回报(report)。与 SubagentCard 共用 CollabCardShell
 // chrome(同款 leadingIcon+title+可折叠 body),视觉一致;数据路径仍是 message.orcaCard,不碰 parentUuid。
+// 宿主盖章的 Lead / Worker 互发消息走 OrcaAgentMessage;这里只剩派活卡与没有宿主来源的旧互发行。
 // Lead 派活和 worker 回报均默认收起;正文可选中(长按复制)。识别/文案抽取在 @/session/orcaCollab。
 function OrcaCollabCard({ card, screenWidth, blockKey }: {
   card: OrcaCollabCardModel; screenWidth?: number; blockKey: string;
@@ -6677,6 +6684,42 @@ const ViewabilityGatedMathFormula = memo(function ViewabilityGatedMathFormula({
     />
   );
 });
+
+/**
+ * Orca Lead / Worker message the host stamped (agentMeta.origin.kind='orca'): reply-side sender row + rail +
+ * five-line Markdown preview (Desktop AgentMessage). Paths in the report belong to the sender's task and computer,
+ * so the body gets no file context of its own: task-local paths stay text and media resolve only from public URLs,
+ * never from this (receiving) task's same-named files. `cindy-ui` blocks stay inert text (no rich answers).
+ */
+function OrcaAgentMessage({ message, messageKey, actions }: {
+  message: NormalizedRemoteMessage; messageKey: string; actions: MessageActions;
+}) {
+  const styles = useMessageReadingStyles();
+  const sender = message.agentSender!;
+  const display = useMemo(() => messageSenderDisplay(sender, message.body), [sender, message.body]);
+  const layout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
+  const bodyLineHeight = StyleSheet.flatten(styles.messageText)?.lineHeight ?? lineHeight.body;
+  const senderSessionId = message.sessionOrigin?.senderSessionId;
+  const openOrigin = actions.onOpenOriginSession;
+  const onOpen = openOrigin && senderSessionId && parseSourceSessionTarget(senderSessionId)
+    ? () => openOrigin(senderSessionId)
+    : undefined;
+  return (
+    <AgentMessageView
+      sender={sender}
+      display={display}
+      blockKey={JSON.stringify([actions.remoteDeviceId, messageKey])}
+      bodyLineHeight={bodyLineHeight}
+      onOpen={onOpen}
+      renderBody={(text) => (
+        <ChatFilePathContext.Provider value={null}>
+          <MarkdownBody publicMediaOnly pinContentWidth markdownImageCacheKey={messageKey} layout={layout} text={text}
+            selectable onOpenPayload={actions.onOpenPayload} onOpenSessionLink={actions.onOpenSessionLink} />
+        </ChatFilePathContext.Provider>
+      )}
+    />
+  );
+}
 
 /** A frozen task result reads like a reply: same Markdown, links and file chips (Desktop MarkdownRenderer). */
 function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; actions: MessageActions; messageKey: string;

@@ -18283,6 +18283,18 @@
       "orcaFromWorker": "Mensaje de Worker",
       "orcaFromWorkerBatch": "Informe del sistema: {{count}} resultados de Worker",
       "orcaFromWorkerNamed": "Mensaje del Worker “{{role}}”",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} informes de Worker",
+        "task": "Otra tarea",
+        "autoDone": "Devuelto automáticamente al terminar el Worker",
+        "autoFailed": "El Worker se detuvo con un error · devuelto automáticamente",
+        "openWorker": "Ver en el panel de colaboración",
+        "openTask": "Abrir tarea",
+        "expand": "Ver el mensaje completo",
+        "collapse": "Contraer"
+      },
       "hookChannelFrom": "De {{channel}}",
       "deviceSentMobileNamed": "Enviado desde el teléfono “{{name}}”",
       "deviceSentMobile": "Enviado desde un teléfono",

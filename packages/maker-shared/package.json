@@ -76,6 +76,7 @@
     "./mcp-app-controller": "./src/mcpAppController.ts",
     "./message-presentation": "./src/messagePresentation.ts",
     "./message-search": "./src/messageSearch.ts",
+    "./message-sender": "./src/messageSender.ts",
     "./message-source": "./src/messageSource.ts",
     "./message-window": "./src/messageWindow.ts",
     "./orca-team": "./src/orcaTeam.ts",

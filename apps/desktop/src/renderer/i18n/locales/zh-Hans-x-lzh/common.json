@@ -18065,6 +18065,18 @@
       "orcaFromWorker": "Worker 之讯",
       "orcaFromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之讯",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所报凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事毕，自动回报",
+        "autoFailed": "Worker 中辍 · 自动回报",
+        "openWorker": "于协同栏观之",
+        "openTask": "启此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 来",
       "deviceSentMobileNamed": "自手机「{{name}}」所遣",
       "deviceSentMobile": "自手机所遣",

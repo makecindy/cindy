@@ -18073,6 +18073,18 @@
       "orcaFromWorker": "來自 Worker 的訊息",
       "orcaFromWorkerBatch": "系統回傳的 {{count}} 條 Worker 結果",
       "orcaFromWorkerNamed": "來自 Worker「{{role}}」的訊息",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} 條 Worker 回報",
+        "task": "其他任務",
+        "autoDone": "Worker 完成後自動回傳",
+        "autoFailed": "Worker 異常終止 · 自動回傳",
+        "openWorker": "在協同面板中檢視",
+        "openTask": "開啟任務",
+        "expand": "展開全文",
+        "collapse": "收合"
+      },
       "hookChannelFrom": "來自 {{channel}}",
       "deviceSentMobileNamed": "從手機「{{name}}」傳送",
       "deviceSentMobile": "從手機傳送",

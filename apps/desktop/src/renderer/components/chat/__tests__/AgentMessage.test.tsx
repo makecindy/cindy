@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`UserMessage`（Desktop 唯一的 user 行入口）。宿主盖章的 Orca 行画成回复侧发送方一行 +
+ *   细竖线 + Markdown 正文；长正文按实际高度折叠、短正文无展开控件；自动回传显示图标、正文去掉宿主说明行但复制仍是全文；
+ *   异常终止为语义红；发送方是当前 Lead 的 Worker 时在协同面板选中，否则打开发送任务。
+ * - 规则依据：docs/product-rules/message-source.md「协同任务里 Agent 发来的消息（2026-12-04）」。
+ * - 现有覆盖缺口：messageLinkActions.test.tsx 只验证合批正文完整，不覆盖折叠、自动回传、跳转与未盖章信封。
+ * - 最小失败输入：未盖章的 `{"orcaSource":"worker"}` 信封（必须保持旧卡片，不显示发送方一行）；
+ *   `[Auto-bridged: worker 异常终止]` 开头的盖章行（必须显示 failed、正文去掉前缀、复制保留前缀）。
+ * - tier：unit（jsdom，单独运行约 3s）。
+ */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+
+const mocks = vi.hoisted(() => ({
+  writeText: vi.fn(async () => undefined),
+  reveal: vi.fn(async () => 'attached' as const),
+  workers: [] as Array<Record<string, unknown>>,
+}));
+vi.mock('react-i18next', async (original) => ({
+  ...(await original<typeof import('react-i18next')>()),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { count?: number; role?: string }) =>
+    opts?.count !== undefined ? `${key}:${opts.count}` : opts?.role ? `${key}:${opts.role}` : key }),
+}));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('../useForkAtMessage', () => ({ useForkAtMessage: () => async () => {}, textToTiptapDoc: () => null }));
+vi.mock('../useDeleteMessage', () => ({ useDeleteMessage: () => async () => {} }));
+vi.mock('@/features/right-sidebar/plugins/orca-workers/actions', () => ({ revealOrcaWorkersTab: mocks.reveal }));
+vi.mock('@/features/cc-agent/hooks/workerProjectionStore', async (original) => {
+  const actual = await original<typeof import('@/features/cc-agent/hooks/workerProjectionStore')>();
+  const snapshot = { get workers() { return mocks.workers; } };
+  return { ...actual, getWorkerProjectionSnapshot: () => snapshot, subscribeWorkerProjection: () => () => undefined };
+});
+
+import { Tooltip } from '@/components/ui/tooltip';
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { UserMessage } from '../UserMessage';
+import { agentSenderFileContext, findSenderWorker } from '../agentMessageSender';
+import type { ChatSessionFileContextValue } from '../ChatSessionFileContext';
+
+function Location() {
+  return <output data-testid="location">{useLocation().pathname}</output>;
+}
+
+function renderRow(content: string, origin?: Record<string, unknown>) {
+  return render(
+    <MemoryRouter initialEntries={['/cc-agent/lead-1']}>
+      <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content={content} workingDir="/workspace"
+        sessionId="lead-1" messageClientId="m-1" automationOrigin={toMessageAutomationOrigin(origin)} />
+      <Location />
+    </MemoryRouter>,
+    { wrapper: Tooltip.Provider },
+  );
+}
+
+const report = (body: string) => JSON.stringify({ orcaSource: 'worker', content: body });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.workers = [];
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: mocks.writeText } });
+});
+afterEach(cleanup);
+
+describe('agent messages in a collaboration', () => {
+  it('keeps a hand-typed envelope without a host stamp as before', () => {
+    renderRow(report('looks like a report'));
+    expect(document.querySelector('[data-agent-message]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'chat.userMessage.orcaFromWorker' })).toBeTruthy();
+  });
+
+  it('draws a short Worker report whole on the reply side, with no expand control', () => {
+    renderRow(report('All **green**.'), { kind: 'orca', senderLabel: 'frontend', senderSessionId: 'worker-1' });
+    const message = document.querySelector('[data-agent-message]') as HTMLElement;
+    expect(message.dataset.agentSender).toBe('worker');
+    expect(message.textContent).toContain('frontend');
+    expect(message.querySelector('strong')?.textContent).toBe('green');
+    expect(message.closest('.justify-end')).toBeNull();
+    expect(message.querySelector('[data-agent-message-toggle]')).toBeNull();
+    expect(document.querySelector('[data-agent-message-more]')).toBeNull();
+    // Not the person's own input: no fork, edit, rewind or delete.
+    expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
+  });
+
+  it('folds a body taller than five lines and expands it from the sender row or the arrow', () => {
+    const heights = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.parentElement?.closest('[data-agent-message-body]') ? 600 : 0;
+    });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-agent-message-body') ? 120 : 0;
+    });
+    try {
+      renderRow(report(Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n\n')),
+        { kind: 'orca', senderLabel: 'qa', senderSessionId: 'worker-2' });
+      const body = document.querySelector('[data-agent-message-body]') as HTMLElement;
+      expect(body.dataset.agentMessageBody).toBe('folded');
+      expect(body.textContent).toContain('line 29');
+      fireEvent.click(document.querySelector('[data-agent-message-more]') as HTMLElement);
+      expect(body.dataset.agentMessageBody).toBe('full');
+      const toggle = document.querySelector('[data-agent-message-toggle]') as HTMLElement;
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(body.dataset.agentMessageBody).toBe('folded');
+    } finally {
+      heights.mockRestore();
+      client.mockRestore();
+    }
+  });
+
+  it('shows a failed automatic report with an error mark, hides the host line, and copies the full text', async () => {
+    const stored = '[Auto-bridged: worker 异常终止]\n\nQuota exceeded.';
+    renderRow(report(stored), { kind: 'orca', senderLabel: 'qa', senderSessionId: 'worker-2', autoBridge: true });
+    const auto = document.querySelector('[data-agent-auto-report]') as HTMLElement;
+    expect(auto.dataset.agentAutoReport).toBe('failed');
+    expect(auto.getAttribute('aria-label')).toBe('chat.userMessage.agentSender.autoFailed');
+    expect(document.querySelector('[data-agent-message-rail]')?.className).toContain('--error-fg');
+    const body = document.querySelector('[data-agent-message-body]') as HTMLElement;
+    expect(body.textContent).toContain('Quota exceeded.');
+    expect(body.textContent).not.toContain('Auto-bridged');
+    fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.copy' }));
+    await waitFor(() => expect(mocks.writeText).toHaveBeenCalledWith(stored));
+  });
+
+  it("selects the Lead's Worker in the collaboration panel and opens any other sender's task", () => {
+    mocks.workers = [{ workerId: 'w', sessionId: 'worker-1', role: 'frontend' }];
+    renderRow(report('done'), { kind: 'orca', senderLabel: 'frontend', senderSessionId: 'worker-1' });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' }));
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1' });
+    cleanup();
+
+    renderRow(JSON.stringify({ orcaSource: 'lead', content: 'please do' }),
+      { kind: 'orca', senderLabel: 'Lead', senderSessionId: 'lead-9' });
+    expect(document.querySelector('[data-agent-message]')?.getAttribute('data-agent-sender')).toBe('lead');
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' }));
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-9');
+  });
+});
+
+// Paths in a report are the sender's: never resolved against the receiving task's directory or device.
+describe('agent message file context', () => {
+  const host: ChatSessionFileContextValue = { sessionId: 'lead-1', workingDir: '/lead', origin: { kind: 'local' }, localConfirmed: true };
+  it.each<[string, Parameters<typeof agentSenderFileContext>[1], string | null, string | undefined, Partial<ChatSessionFileContextValue>]>([
+    ['merged reports borrow no directory', null, null, undefined, { sessionId: 'lead-1', workingDir: '', origin: { kind: 'local' }, localConfirmed: false }],
+    ['same-device sender with its own directory', { sessionId: 'w-1' }, '/worktree', undefined,
+      { sessionId: 'w-1', workingDir: '/worktree', origin: { kind: 'local' }, localConfirmed: true }],
+    ['same-device sender not loaded yet: relative paths stay unresolved', { sessionId: 'w-1' }, null, undefined,
+      { sessionId: 'w-1', workingDir: '', localConfirmed: false }],
+    ['sender on another computer reads there', { sessionId: 'w-2', deviceId: 'dev-b' }, '/b', 'dev-a',
+      { sessionId: 'w-2', workingDir: '/b', origin: { kind: 'device', deviceId: 'dev-b' }, localConfirmed: false }],
+    ['sender on the viewing computer reads locally', { sessionId: 'w-2', deviceId: 'dev-a' }, null, 'dev-a',
+      { sessionId: 'w-2', workingDir: '', origin: { kind: 'local' } }],
+  ])('%s', (_name, target, dir, viewer, expected) => {
+    expect(agentSenderFileContext(host, target, dir, viewer)).toMatchObject(expected);
+  });
+
+  it("finds the Lead's Worker by its local task or its real task on the execution device", () => {
+    const remote = { workerId: 'r', sessionId: 'proxy-1', executionDevice: { deviceId: 'dev-b', remoteSessionId: 'real-1' } };
+    const workers = [{ workerId: 'l', sessionId: 'w-1' }, remote] as unknown as Parameters<typeof findSenderWorker>[0];
+    expect(findSenderWorker(workers, { sessionId: 'proxy-1' })).toBe(remote);
+    expect(findSenderWorker(workers, { sessionId: 'real-1', deviceId: 'dev-b' })).toBe(remote);
+    expect(findSenderWorker(workers, { sessionId: 'real-1', deviceId: 'dev-c' })).toBeUndefined();
+  });
+});

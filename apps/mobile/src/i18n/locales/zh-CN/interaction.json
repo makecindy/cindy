@@ -213,6 +213,17 @@
     "fromWorkerNamed": "来自 Worker「{{role}}」的消息",
     "fromWorker": "来自 Worker 的消息",
     "fromWorkerBatch": "系统回传的 {{count}} 条 Worker 结果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} 条 Worker 回报",
+      "task": "其他任务",
+      "autoDone": "Worker 完成后自动回传",
+      "autoFailed": "Worker 异常终止 · 自动回传",
+      "openTask": "打开任务",
+      "expand": "展开全文",
+      "collapse": "收起"
+    },
     "emptyMessageBody": "（空消息）"
   },
   "contextSheet": {
