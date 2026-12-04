@@ -433,6 +433,38 @@ describe('creating on another computer', () => {
     expect(invoke.mock.calls.map(call => call[0])).toEqual(['desk-b', 'desk-b']);
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
   });
+  it.each([false, true])('unlocks a confirmed name conflict so a renamed submission gets a new intent (prior uncertainty: %s)', async uncertain => {
+    const invoke = vi.fn();
+    if (uncertain) invoke.mockResolvedValueOnce(getEditor('lost-grant')).mockRejectedValueOnce(new Error('Connection lost'));
+    invoke.mockResolvedValueOnce(getEditor('name-grant')).mockRejectedValueOnce(new Error('[ALREADY_EXISTS] Buddy name already exists'))
+      .mockResolvedValueOnce(getEditor('renamed-grant')).mockResolvedValueOnce({
+        effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_renamed' } } }],
+      });
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    const name = screen.getByRole('textbox') as HTMLInputElement;
+    if (uncertain) {
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('remoteCreateUnconfirmed'));
+      expect(name.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('duplicateName'));
+    expect(name.disabled).toBe(false);
+    fireEvent.change(name, { target: { value: 'Editor' } });
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk-b/bot_renamed'));
+    const submits = invoke.mock.calls.filter(([, channel]) => channel === 'maker:remote-resources:invoke');
+    expect(submits.map(([host, , [req]]) => [host, req.input.name])).toEqual([
+      ...(uncertain ? [['desk-b', 'Writer']] : []), ['desk-b', 'Writer'], ['desk-b', 'Editor'],
+    ]);
+    const ids = submits.map(([, , [req]]) => req.input.requestId);
+    if (uncertain) expect(ids[0]).toBe(ids[1]);
+    expect(ids.at(-1)).not.toBe(ids[0]);
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
   it('reopens the same buddy on B after an interrupted creation receipt', async () => {
     const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant-1')).mockRejectedValueOnce(new Error('Disconnected'))
       .mockResolvedValueOnce(getEditor('grant-2')).mockResolvedValueOnce({

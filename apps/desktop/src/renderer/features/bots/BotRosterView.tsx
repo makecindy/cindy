@@ -96,7 +96,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     setCreating(true);
     setError(null);
     const owner = getDataOwnerGeneration();
-    let sent = !!pending;
+    let sent = false;
     try {
       if (target) {
         const base64 = portrait.split(',')[1];
@@ -128,11 +128,12 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     } catch (cause) {
       if (!alive.current || !isDataOwnerGenerationCurrent(owner)) return;
       const code = extractIpcError(cause)?.code;
-      if (target && !pending && (code === 'ALREADY_EXISTS' || code === 'INVALID_PARAMS')) setPending(null);
-      if (target && code === 'ALREADY_EXISTS') setError(t('bots.guided.duplicateName'));
+      const nameRejected = sent && code === 'ALREADY_EXISTS';
+      if (nameRejected || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
+      if (nameRejected) setError(t('bots.guided.duplicateName'));
       else if (target && (code === 'DEVICE_LINK_ACCESS_REVOKED' || code === 'DEVICE_LINK_REMOTE_DISABLED' || code === 'DEVICE_LINK_CONTROL_DISABLED')) setError(t('bots.cloud.homeControlOff', { device: target.name }));
       else if (target && !sent && (code === 'DEVICE_LINK_NOT_CONNECTED' || code === 'DEVICE_LINK_DEVICE_OFFLINE')) setError(t('bots.cloud.homeOffline', { device: target.name }));
-      else if (target && sent && code !== 'INVALID_PARAMS') setError(t('bots.guided.remoteCreateUnconfirmed', { device: target.name }));
+      else if (target && (pending || (sent && code !== 'INVALID_PARAMS'))) setError(t('bots.guided.remoteCreateUnconfirmed', { device: target.name }));
       else setError(t(cause instanceof BotModelSelectionRequiredError
         ? 'bots.guided.modelRequired' : 'bots.createWizard.createFailed'));
     } finally {
