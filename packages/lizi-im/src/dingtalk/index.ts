@@ -1469,7 +1469,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
   const prefixes: MarkdownBlocks["prefixes"] = new Map();
   const code: MarkdownBlocks["code"] = [];
   const opaque: MarkdownBlocks["opaque"] = definitions?.slice() ?? [];
-  const referenceLines: Array<{ start: number; end: number; content: string; eligible: boolean }> = [];
+  const referenceLines: Array<{ start: number; end: number; content: string; eligible: boolean; breakBefore: boolean }> = [];
   let definitionIndex = 0;
   const emptyItems: MarkdownBlocks["emptyItems"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
@@ -1532,7 +1532,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
     const referenceLine = { start: line.index, end: line.index + line[0].length,
-      content: line[0].replace(/\r\n?$/, "\n"), eligible: false };
+      content: line[0].replace(/\r\n?$/, "\n"), eligible: false, breakBefore: false };
     if (!definitions) referenceLines.push(referenceLine);
     while (definitions?.[definitionIndex] && definitions[definitionIndex].end <= line.index) definitionIndex += 1;
     const definition = definitions?.[definitionIndex];
@@ -1550,6 +1550,8 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
     const base = listIndentForLine(indent, quote.length, quoteDepth);
     const physical = quotedListBase(lineText, base, quoteDepth);
     const contentColumn = physical.base + (lineText.slice(physical.base).match(/^[ \t]*/)?.[0].length ?? 0);
+    referenceLine.breakBefore = physical.depth < (previous?.quoteDepth ?? 0) ||
+      (Boolean(content.trim()) && matchedListCount(contentColumn, physical.depth) < lists.length);
     if (fence) {
       if (physical.depth < fence.quoteDepth || (content.trim() && matchedListCount(contentColumn, physical.depth) < fence.listDepth)) {
         code.push({ start: fence.start, end: line.index, block: true });
@@ -1693,7 +1695,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
         while (column < containerIndent && offset < line[0].length) {
           column += line[0][offset++] === "\t" ? 4 - column % 4 : 1;
         }
-        referenceLine.content = lazyQuote ? "\n" : line[0].slice(offset).replace(/\r\n?$/, "\n");
+        referenceLine.content = line[0].slice(offset).replace(/\r\n?$/, "\n");
         referenceLine.eligible = !lazyQuote && (line.index === 0 || boundaries.has(line.index - 1));
       }
     }
@@ -1752,21 +1754,28 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
   // and optional multiline titles do not participate in inline code pairing.
   const definition = / {0,3}\[((?!\s*\])(?:\\[\s\S]|[^[\]\\])+)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<.*?>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)("(?:\\"?|[^"\\])*"|'[^'\n]*(?:\n[^'\n]+)*\n?'|\([^()]*\)))? *(?:\n+|$)/y;
   const foundDefinitions: MarkdownBlocks["opaque"] = [];
-  let offset = 0;
-  const view = referenceLines.map((line) => {
-    const start = offset;
-    offset += line.content.length;
-    return { ...line, start, sourceStart: line.start };
-  });
-  const source = referenceLines.map((line) => line.content).join("");
-  let matchedEnd = 0;
-  for (const line of view) {
-    if (line.start < matchedEnd || (!line.eligible && line.start !== matchedEnd)) continue;
-    definition.lastIndex = line.start;
-    if (!definition.exec(source)) continue;
-    matchedEnd = definition.lastIndex;
-    const final = view[markdownSpanIndex(view, matchedEnd) - 1];
-    foundDefinitions.push({ start: line.sourceStart, end: final.end });
+  let previousDefinitionEnd = -1;
+  for (let first = 0; first < referenceLines.length;) {
+    let last = first + 1;
+    while (last < referenceLines.length && !referenceLines[last].breakBefore) last += 1;
+    let offset = 0;
+    const view = referenceLines.slice(first, last).map((line) => {
+      const start = offset;
+      offset += line.content.length;
+      return { ...line, start, sourceStart: line.start };
+    });
+    const source = view.map((line) => line.content).join("");
+    let matchedEnd = 0;
+    for (const line of view) {
+      if (line.start < matchedEnd || (!line.eligible && line.sourceStart !== previousDefinitionEnd)) continue;
+      definition.lastIndex = line.start;
+      if (!definition.exec(source)) continue;
+      matchedEnd = definition.lastIndex;
+      const final = view[markdownSpanIndex(view, matchedEnd) - 1];
+      foundDefinitions.push({ start: line.sourceStart, end: final.end });
+      previousDefinitionEnd = final.end;
+    }
+    first = last;
   }
   // Reuse the block classifier with definitions known, so following indented
   // lines are code after a block, rather than lazy paragraph continuations.
