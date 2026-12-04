@@ -16,10 +16,12 @@
   分桶，默认空 fail-closed，切换账号后自动隔离且默认拒绝，不信任客户端自报的 `platform` 字段；
   未获授权的同账号设备一律返回 `[WOL_PROFILE_FORBIDDEN]`，仅允许调用脱敏 `op: "probe"` 摘要）。
   落盘于账号隔离的 `<userData>/device-link-wol-registry.json`（POSIX 权限 `0600`）；批次选定时捕获
-  设备代次，删除设备、切换账号，或目标机在后续同步中显式拒绝（`WOL_PROFILE_FORBIDDEN` /
-  `WOL_ACCESS_REVOKED` / `ACCESS_REVOKED` / `REMOTE_DISABLED`）时立即清理缓存与持久化档案并使等待
-  槽位及在途同步失效（目标正常离线或瞬时超时仍保留缓存，确保离线唤醒可用）；原始 MAC 与局域网 IP
-  不写入公开／上报日志，不返回给移动端、渲染层或 Agent。
+  设备代次，删除设备、切换账号、目标机在线通告关闭远控（`online: true && remoteControlEnabled: false`），
+  或目标机在后续同步中显式拒绝（`WOL_PROFILE_FORBIDDEN` / `WOL_ACCESS_REVOKED` / `ACCESS_REVOKED` /
+  `REMOTE_DISABLED`）时立即清理缓存与持久化档案并使等待槽位及在途同步/唤醒失效（若删除落盘失败，
+  进程内立即写入撤权墓碑阻止后续 `probe`/`wake` 读取旧档案并显式报告失败待重试；目标正常离线或瞬时超时
+  仍保留缓存，确保离线唤醒可用）；原始 MAC 与局域网 IP 不写入公开／上报日志，不返回给移动端、
+  渲染层或 Agent。
 - `{ op: "probe" }`：只返回代理端本机私有子网 `selfSubnets`、当前账号内已登记且处于同一私有子网的可唤醒
   `wakeableTargets: [{ deviceId, subnetCidrs, updatedAt }]` 及 `remotePowerEnabled`，不含任何原始 MAC。
 - `{ op: "wake", targetDeviceId, port?: 7 | 9 }`：只接受已登记设备 ID，协议层显式拒绝携带任意 `mac`、
@@ -27,9 +29,9 @@
   非手机设备；② 账号隔离持久化库中存在该设备已验证的合法单播 MAC（排除全零、广播与多播 MAC）；③ 目标
   至少一个网卡与代理端当前活跃物理网卡位于同一 RFC1918 私有 IPv4 子网；④ 通过防滥用频控（单目标 10 秒冷却
   且 5 分钟最多 5 次；单控制端 5 分钟最多 10 次；在 UDP 发送前同步占槽，防止并发绕过）；⑤ 在每个 UDP
-  socket `bind` 完成之后、`socket.send` 之前最后一次复核控制端授权、账号范围与服务存活状态，一旦失效立即
-  关闭 socket 且不发包。通过后构造标准 102 字节 UDP 魔术包（`6x 0xFF + 16x MAC`）向匹配子网的定向广播地址
-  发送（默认 UDP 9 端口）。目标已在线时幂等返回 `alreadyOnline: true`、`packetsSent: 0`。
+  socket `bind` 完成之后、`socket.send` 之前最后一次复核控制端授权、账号范围、目标代次/有效档案与服务存活
+  状态，一旦失效立即关闭 socket 且不发包。通过后构造标准 102 字节 UDP 魔术包（`6x 0xFF + 16x MAC`）向匹配
+  子网的定向广播地址发送（默认 UDP 9 端口）。目标已在线时幂等返回 `alreadyOnline: true`、`packetsSent: 0`。
 - `{ op: "power", action: "sleep" | "restart" }`：默认关闭。目标电脑须由本机用户在「设置 → 通用 → 离开电脑时」
   中显式开启 `remotePowerControlEnabled`（默认 `false`），否则返回 `[WOL_POWER_CONTROL_DISABLED]`；控制端
   发起前须做二次确认，执行侧带 30 秒频控。延迟执行前再次复核开关、控制端授权与账号状态，并在关开关、撤权、

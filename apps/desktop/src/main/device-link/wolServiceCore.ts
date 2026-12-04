@@ -229,6 +229,7 @@ function isWakeAbortError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
   return (
     /\[WOL_ACCESS_REVOKED\]/.test(message)
+    || /\[WOL_TARGET_UNKNOWN\]/.test(message)
     || /\[WOL_UNAVAILABLE\]\s+(?:Wake-on-LAN service has stopped|Account context changed)/.test(message)
   );
 }
@@ -419,6 +420,51 @@ export function createWolService(ports: WolServicePorts) {
     return deviceGeneration.get(deviceId) ?? 0;
   }
 
+  function invalidateTargetProfile(accountScope: string, deviceId: string): void {
+    const id = deviceId.trim();
+    if (!id) return;
+    peerSyncedAt.delete(id);
+    deviceGeneration.set(id, getDeviceGeneration(id) + 1);
+    const removeResult = registry.removeDevice(accountScope, id);
+    if (!removeResult.persisted) {
+      log.warn('wol target profile blocked in-memory; disk deletion failed and will retry', {
+        target: shortRef(id),
+        code: removeResult.errorCode ?? 'WRITE_ERROR',
+      });
+    }
+  }
+
+  function applyAuthoritativeDirectoryState(
+    accountScope: string,
+    selfDeviceId: string,
+    devices: readonly WolAccountDevice[],
+  ): void {
+    if (devices.length === 0) return;
+    const registeredIds = new Set(devices.map((d) => d.deviceId));
+    const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds);
+    for (const removedId of pruned.removedIds) {
+      peerSyncedAt.delete(removedId);
+      deviceGeneration.set(removedId, getDeviceGeneration(removedId) + 1);
+    }
+    if (!pruned.persisted) {
+      log.warn('wol unregistered profile prune blocked in-memory; disk deletion failed and will retry', {
+        count: pruned.removedIds.length,
+        code: pruned.errorCode ?? 'WRITE_ERROR',
+      });
+    }
+
+    for (const d of devices) {
+      if (d.isSelf || d.deviceId === selfDeviceId || isMobilePlatform(d.platform)) continue;
+      // An online target explicitly advertising remoteControlEnabled === false has disabled
+      // remote control. Purge its cached profile and bump its generation immediately so any
+      // in-flight sync/wake is invalidated before the device later goes offline. Offline peers
+      // retain their cached profile so normal Wake-on-LAN continues to work.
+      if (d.online && d.remoteControlEnabled === false) {
+        invalidateTargetProfile(accountScope, d.deviceId);
+      }
+    }
+  }
+
   function getLocalInterfaces(): WolInterfaceTarget[] {
     return collectWolInterfacesFromNetworkMap(readNetworkInterfaces());
   }
@@ -477,10 +523,11 @@ export function createWolService(ports: WolServicePorts) {
     }
     const { accountScope, selfDeviceId } = requireAccountContext();
     const capturedAccountGen = accountGeneration;
+    const capturedTargetGen = getDeviceGeneration(normalizedTarget);
     if (normalizedTarget === selfDeviceId) {
       throw new Error('[WOL_INVALID_TARGET] Cannot wake the current device');
     }
-    const assertWakeStillValid = () => {
+    const assertWakeStillValid = (requireCachedProfile = false) => {
       if (disposed) {
         throw new Error('[WOL_UNAVAILABLE] Wake-on-LAN service has stopped');
       }
@@ -490,11 +537,17 @@ export function createWolService(ports: WolServicePorts) {
       if (!options.isLocalController) {
         assertRemoteControllerAuthorized(controllerDeviceId, context);
       }
+      if (
+        getDeviceGeneration(normalizedTarget) !== capturedTargetGen
+        || (requireCachedProfile && !registry.getDevice(accountScope, normalizedTarget))
+      ) {
+        throw new Error('[WOL_TARGET_UNKNOWN] Target Wake-on-LAN profile was revoked or removed');
+      }
     };
 
-    assertWakeStillValid();
+    assertWakeStillValid(false);
     const devices = await ports.listAccountDevices();
-    assertWakeStillValid();
+    assertWakeStillValid(false);
 
     const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
     if (!targetDevice) {
@@ -504,6 +557,9 @@ export function createWolService(ports: WolServicePorts) {
       throw new Error('[WOL_INVALID_TARGET] Target device is not eligible for Wake-on-LAN');
     }
     if (targetDevice.online) {
+      if (targetDevice.remoteControlEnabled === false) {
+        invalidateTargetProfile(accountScope, normalizedTarget);
+      }
       return {
         version: WOL_PROTOCOL_VERSION,
         targetDeviceId: normalizedTarget,
@@ -527,7 +583,7 @@ export function createWolService(ports: WolServicePorts) {
       throw new Error('[WOL_LAN_MISMATCH] Target device is not on the same local subnet as this proxy');
     }
 
-    assertWakeStillValid();
+    assertWakeStillValid(true);
     const limit = rateLimiter.checkWake(controllerDeviceId, normalizedTarget);
     if (!limit.allowed) {
       throw new Error(`[WOL_RATE_LIMITED] Wake rate limit exceeded; retry after ${Math.ceil(limit.retryAfterMs / 1000)}s`);
@@ -539,12 +595,12 @@ export function createWolService(ports: WolServicePorts) {
     let packetsSent = 0;
     const sentCidrs: string[] = [];
     for (const iface of matched) {
-      assertWakeStillValid();
+      assertWakeStillValid(true);
       const packet = buildWolMagicPacket(iface.mac);
       let abortedByGuard = false;
       const beforeSend = () => {
         try {
-          assertWakeStillValid();
+          assertWakeStillValid(true);
         } catch (err) {
           abortedByGuard = true;
           throw err;
@@ -749,6 +805,21 @@ export function createWolService(ports: WolServicePorts) {
     options: { force?: boolean } = {},
   ): Promise<void> {
     if (disposed) return;
+    const preAccountScope = observeAccountScope();
+    const preSelfDeviceId = ports.getSelfDeviceId()?.trim();
+    if (preAccountScope && preSelfDeviceId) {
+      const flushed = registry.flushPendingChanges();
+      if (!flushed.persisted) {
+        log.warn('wol pending registry flush still failing', {
+          code: flushed.errorCode ?? 'WRITE_ERROR',
+        });
+      }
+      if (providedDevices && providedDevices.length > 0) {
+        // Apply authoritative directory invalidations immediately even if a previous sync is
+        // still in flight, so an online target disabling remote control invalidates in-flight work.
+        applyAuthoritativeDirectoryState(preAccountScope, preSelfDeviceId, providedDevices);
+      }
+    }
     if (syncInFlight && !options.force) return syncInFlight;
     const work = (async () => {
       const accountScope = observeAccountScope();
@@ -768,8 +839,9 @@ export function createWolService(ports: WolServicePorts) {
       }
       if (devices.length === 0) return;
 
-      const registeredIds = new Set(devices.map((d) => d.deviceId));
-      registry.pruneUnregisteredDevices(accountScope, registeredIds);
+      if (!providedDevices) {
+        applyAuthoritativeDirectoryState(accountScope, selfDeviceId, devices);
+      }
 
       const currentTs = now();
       const onlinePeers = devices.filter((d) => {
@@ -814,7 +886,7 @@ export function createWolService(ports: WolServicePorts) {
         } catch (error) {
           // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
           // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
-          // device generation so stale in-flight syncs cannot write back. Transient offline /
+          // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
           // timeout / network failures keep the cached profile so normal offline WOL still works.
           if (
             isExplicitWolProfileRevocationError(error)
@@ -822,8 +894,7 @@ export function createWolService(ports: WolServicePorts) {
             && observeAccountScope() === accountScope
             && accountGeneration === capturedAccountGen
           ) {
-            registry.removeDevice(accountScope, peer.deviceId);
-            deviceGeneration.set(peer.deviceId, getDeviceGeneration(peer.deviceId) + 1);
+            invalidateTargetProfile(accountScope, peer.deviceId);
           }
         }
       });
@@ -1106,13 +1177,16 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   function forgetDevice(deviceId: string): void {
+    const normalized = deviceId.trim();
+    if (!normalized) return;
     const accountScope = observeAccountScope();
     if (accountScope) {
-      registry.removeDevice(accountScope, deviceId);
+      invalidateTargetProfile(accountScope, normalized);
+    } else {
+      deviceGeneration.set(normalized, getDeviceGeneration(normalized) + 1);
+      peerSyncedAt.delete(normalized);
     }
-    deviceGeneration.set(deviceId, getDeviceGeneration(deviceId) + 1);
     directoryEpoch += 1;
-    peerSyncedAt.delete(deviceId);
     syncInFlight = null;
   }
 

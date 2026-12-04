@@ -34,9 +34,37 @@ interface WolRegistryFileData {
   accounts: Record<string, Record<string, WolStoredDeviceRecord>>;
 }
 
+export interface WolRegistryFsOps {
+  mkdirSync: typeof fs.mkdirSync;
+  statSync: typeof fs.statSync;
+  readFileSync: typeof fs.readFileSync;
+  writeFileSync: typeof fs.writeFileSync;
+  chmodSync: typeof fs.chmodSync;
+  renameSync: typeof fs.renameSync;
+  unlinkSync: typeof fs.unlinkSync;
+}
+
 export interface WolRegistryStorePorts {
   getUserDataDir: () => string;
   now?: () => number;
+  fsOps?: Partial<WolRegistryFsOps>;
+}
+
+export interface WolRegistryPersistResult {
+  persisted: boolean;
+  errorCode?: string;
+}
+
+export interface WolRegistryRemoveResult extends WolRegistryPersistResult {
+  removed: boolean;
+}
+
+export interface WolRegistryPruneResult extends WolRegistryPersistResult {
+  removedIds: string[];
+}
+
+export interface WolRegistryClearResult extends WolRegistryPersistResult {
+  cleared: boolean;
 }
 
 const REGISTRY_FILE_NAME = 'device-link-wol-registry.json';
@@ -115,31 +143,79 @@ function interfacesEqual(a: readonly WolInterfaceTarget[], b: readonly WolInterf
 
 export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   const now = ports.now ?? Date.now;
+  const fsOps: WolRegistryFsOps = {
+    mkdirSync: ports.fsOps?.mkdirSync ?? fs.mkdirSync,
+    statSync: ports.fsOps?.statSync ?? fs.statSync,
+    readFileSync: ports.fsOps?.readFileSync ?? fs.readFileSync,
+    writeFileSync: ports.fsOps?.writeFileSync ?? fs.writeFileSync,
+    chmodSync: ports.fsOps?.chmodSync ?? fs.chmodSync,
+    renameSync: ports.fsOps?.renameSync ?? fs.renameSync,
+    unlinkSync: ports.fsOps?.unlinkSync ?? fs.unlinkSync,
+  };
   let cachedPath: string | null = null;
   let cachedMtimeMs = -1;
   let cachedData: WolRegistryFileData | null = null;
+  // In-process revocation tombstones guarantee a removed/revoked device or cleared account
+  // is immediately blocked for this process even if disk persistence (write/rename) fails.
+  const tombstonedByScope = new Map<string, Set<string>>();
+  const clearedScopes = new Set<string>();
+  let pendingPersist = false;
+  let lastPersistErrorCode: string | null = null;
 
   function filePath(): string {
     return path.join(ports.getUserDataDir(), REGISTRY_FILE_NAME);
   }
 
-  function readData(): WolRegistryFileData {
-    const targetPath = filePath();
+  function syncPathCache(targetPath: string): void {
     if (cachedPath !== targetPath) {
       cachedPath = targetPath;
       cachedMtimeMs = -1;
       cachedData = null;
+      tombstonedByScope.clear();
+      clearedScopes.clear();
+      pendingPersist = false;
+      lastPersistErrorCode = null;
     }
-    try {
-      const stat = fs.statSync(targetPath);
-      if (cachedData && stat.mtimeMs === cachedMtimeMs) {
-        return cachedData;
+  }
+
+  function applyTombstones(data: WolRegistryFileData): WolRegistryFileData {
+    if (clearedScopes.size === 0 && tombstonedByScope.size === 0) {
+      return data;
+    }
+    const accounts: Record<string, Record<string, WolStoredDeviceRecord>> = {};
+    for (const [scopeKey, bucket] of Object.entries(data.accounts)) {
+      if (clearedScopes.has(scopeKey)) continue;
+      const tombstoned = tombstonedByScope.get(scopeKey);
+      if (!tombstoned || tombstoned.size === 0) {
+        accounts[scopeKey] = bucket;
+        continue;
       }
-      const raw = fs.readFileSync(targetPath, 'utf8');
+      const filtered: Record<string, WolStoredDeviceRecord> = {};
+      for (const [id, rec] of Object.entries(bucket)) {
+        if (!tombstoned.has(id)) {
+          filtered[id] = rec;
+        }
+      }
+      if (Object.keys(filtered).length > 0) {
+        accounts[scopeKey] = filtered;
+      }
+    }
+    return { version: 1, accounts };
+  }
+
+  function readData(): WolRegistryFileData {
+    const targetPath = filePath();
+    syncPathCache(targetPath);
+    try {
+      const stat = fsOps.statSync(targetPath);
+      if (cachedData && stat.mtimeMs === cachedMtimeMs) {
+        return applyTombstones(cachedData);
+      }
+      const raw = fsOps.readFileSync(targetPath, 'utf8');
       const parsed = normalizeRegistryData(JSON.parse(raw));
       cachedMtimeMs = stat.mtimeMs;
       cachedData = parsed;
-      return parsed;
+      return applyTombstones(parsed);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code !== 'ENOENT') {
@@ -147,42 +223,59 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
       cachedMtimeMs = -1;
       cachedData = { version: 1, accounts: {} };
-      return cachedData;
+      return applyTombstones(cachedData);
     }
   }
 
-  function writeData(data: WolRegistryFileData): void {
+  function writeData(data: WolRegistryFileData): WolRegistryPersistResult {
     const targetPath = filePath();
+    syncPathCache(targetPath);
     const dir = path.dirname(targetPath);
-    fs.mkdirSync(dir, { recursive: true });
     const tmpPath = `${targetPath}.${process.pid}.${now()}.tmp`;
     const serialized = JSON.stringify(data, null, 2);
     try {
-      fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+      fsOps.mkdirSync(dir, { recursive: true });
+      fsOps.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
       try {
-        fs.chmodSync(tmpPath, 0o600);
+        fsOps.chmodSync(tmpPath, 0o600);
       } catch {
         // Windows / restricted filesystems may not support POSIX chmod.
       }
-      fs.renameSync(tmpPath, targetPath);
+      fsOps.renameSync(tmpPath, targetPath);
       try {
-        const stat = fs.statSync(targetPath);
+        const stat = fsOps.statSync(targetPath);
         cachedPath = targetPath;
         cachedMtimeMs = stat.mtimeMs;
       } catch {
         cachedMtimeMs = -1;
       }
       cachedData = data;
+      tombstonedByScope.clear();
+      clearedScopes.clear();
+      pendingPersist = false;
+      lastPersistErrorCode = null;
+      return { persisted: true };
     } catch (error) {
       try {
-        fs.unlinkSync(tmpPath);
+        fsOps.unlinkSync(tmpPath);
       } catch {
         // ignore cleanup error
       }
-      log.warn('failed to persist wol registry', {
-        code: (error as NodeJS.ErrnoException | null)?.code ?? 'WRITE_ERROR',
-      });
+      const errorCode = (error as NodeJS.ErrnoException | null)?.code ?? 'WRITE_ERROR';
+      pendingPersist = true;
+      lastPersistErrorCode = errorCode;
+      log.warn('failed to persist wol registry', { code: errorCode });
+      return { persisted: false, errorCode };
     }
+  }
+
+  function addTombstone(scopeKey: string, deviceId: string): void {
+    let set = tombstonedByScope.get(scopeKey);
+    if (!set) {
+      set = new Set<string>();
+      tombstonedByScope.set(scopeKey, set);
+    }
+    set.add(deviceId);
   }
 
   function upsertDevice(
@@ -201,8 +294,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const data = readData();
     const bucket = data.accounts[scopeKey] ?? {};
     const existing = bucket[id];
-    // Avoid redundant disk writes when interfaces are identical and recently saved (< 5 min).
-    if (existing && interfacesEqual(existing.interfaces, interfaces) && updatedAt - existing.updatedAt < 300_000) {
+    // Avoid redundant disk writes when interfaces are identical and recently saved (< 5 min),
+    // unless a previous persistence failure left pending tombstones to flush.
+    if (
+      !pendingPersist
+      && existing
+      && interfacesEqual(existing.interfaces, interfaces)
+      && updatedAt - existing.updatedAt < 300_000
+    ) {
       return false;
     }
 
@@ -210,14 +309,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       ...bucket,
       [id]: { deviceId: id, interfaces, updatedAt },
     };
-    writeData({
+    const res = writeData({
       version: 1,
       accounts: {
         ...data.accounts,
         [scopeKey]: nextBucket,
       },
     });
-    return true;
+    return res.persisted;
   }
 
   function getDevice(rawAccountScope: string, deviceId: string): WolStoredDeviceRecord | null {
@@ -247,66 +346,105 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }));
   }
 
-  function removeDevice(rawAccountScope: string, deviceId: string): boolean {
+  function removeDevice(rawAccountScope: string, deviceId: string): WolRegistryRemoveResult {
     const scope = rawAccountScope.trim();
     const id = deviceId.trim();
-    if (!scope || !id) return false;
+    if (!scope || !id) return { removed: false, persisted: true };
     const scopeKey = hashWolAccountScope(scope);
     const data = readData();
     const bucket = data.accounts[scopeKey];
-    if (!bucket || !(id in bucket)) return false;
-    const nextBucket = { ...bucket };
-    delete nextBucket[id];
-    const nextAccounts = { ...data.accounts };
-    if (Object.keys(nextBucket).length > 0) {
-      nextAccounts[scopeKey] = nextBucket;
-    } else {
-      delete nextAccounts[scopeKey];
+    const alreadyTombstoned = tombstonedByScope.get(scopeKey)?.has(id) === true;
+    const existed = Boolean(bucket && id in bucket);
+    if (!existed && !alreadyTombstoned) {
+      return { removed: false, persisted: true };
     }
-    writeData({ version: 1, accounts: nextAccounts });
-    return true;
+    // Block this device immediately in-process BEFORE touching disk so write/rename failures
+    // can never allow subsequent probes or wakes in this process to read the revoked record.
+    addTombstone(scopeKey, id);
+    const nextAccounts = { ...data.accounts };
+    if (bucket && id in bucket) {
+      const nextBucket = { ...bucket };
+      delete nextBucket[id];
+      if (Object.keys(nextBucket).length > 0) {
+        nextAccounts[scopeKey] = nextBucket;
+      } else {
+        delete nextAccounts[scopeKey];
+      }
+    }
+    const persist = writeData({ version: 1, accounts: nextAccounts });
+    return {
+      removed: true,
+      persisted: persist.persisted,
+      ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+    };
   }
 
   function pruneUnregisteredDevices(
     rawAccountScope: string,
     registeredDeviceIds: ReadonlySet<string>,
-  ): number {
+  ): WolRegistryPruneResult {
     const scope = rawAccountScope.trim();
-    if (!scope) return 0;
+    if (!scope) return { removedIds: [], persisted: true };
     const scopeKey = hashWolAccountScope(scope);
     const data = readData();
     const bucket = data.accounts[scopeKey];
-    if (!bucket) return 0;
-    let removed = 0;
+    if (!bucket) return { removedIds: [], persisted: true };
+    const removedIds: string[] = [];
     const nextBucket: Record<string, WolStoredDeviceRecord> = {};
     for (const [id, record] of Object.entries(bucket)) {
       if (registeredDeviceIds.has(id)) {
         nextBucket[id] = record;
       } else {
-        removed += 1;
+        removedIds.push(id);
+        addTombstone(scopeKey, id);
       }
     }
-    if (removed === 0) return 0;
+    if (removedIds.length === 0) return { removedIds: [], persisted: true };
     const nextAccounts = { ...data.accounts };
     if (Object.keys(nextBucket).length > 0) {
       nextAccounts[scopeKey] = nextBucket;
     } else {
       delete nextAccounts[scopeKey];
     }
-    writeData({ version: 1, accounts: nextAccounts });
-    return removed;
+    const persist = writeData({ version: 1, accounts: nextAccounts });
+    return {
+      removedIds,
+      persisted: persist.persisted,
+      ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+    };
   }
 
-  function clearAccount(rawAccountScope: string): boolean {
+  function clearAccount(rawAccountScope: string): WolRegistryClearResult {
     const scope = rawAccountScope.trim();
-    if (!scope) return false;
+    if (!scope) return { cleared: false, persisted: true };
     const scopeKey = hashWolAccountScope(scope);
     const data = readData();
-    if (!(scopeKey in data.accounts)) return false;
+    const alreadyCleared = clearedScopes.has(scopeKey);
+    const existed = scopeKey in data.accounts;
+    if (!existed && !alreadyCleared) return { cleared: false, persisted: true };
+    clearedScopes.add(scopeKey);
     const nextAccounts = { ...data.accounts };
     delete nextAccounts[scopeKey];
-    writeData({ version: 1, accounts: nextAccounts });
-    return true;
+    const persist = writeData({ version: 1, accounts: nextAccounts });
+    return {
+      cleared: true,
+      persisted: persist.persisted,
+      ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
+    };
+  }
+
+  function flushPendingChanges(): WolRegistryPersistResult {
+    if (!pendingPersist) return { persisted: true };
+    const data = readData();
+    return writeData(data);
+  }
+
+  function hasPendingPersistenceFailure(): boolean {
+    return pendingPersist;
+  }
+
+  function getLastPersistenceErrorCode(): string | null {
+    return lastPersistErrorCode;
   }
 
   return {
@@ -316,6 +454,9 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     removeDevice,
     pruneUnregisteredDevices,
     clearAccount,
+    flushPendingChanges,
+    hasPendingPersistenceFailure,
+    getLastPersistenceErrorCode,
   };
 }
 

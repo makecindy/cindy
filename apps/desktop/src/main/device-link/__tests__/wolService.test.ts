@@ -23,7 +23,7 @@ import {
   type WolPowerAction,
   type WolRequest,
 } from '@cindy/device-link';
-import { createWolRegistryStore } from '../wolRegistryStore.js';
+import { createWolRegistryStore, type WolRegistryFsOps } from '../wolRegistryStore.js';
 import {
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
@@ -67,6 +67,7 @@ describe('WolService & WolRegistryStore', () => {
     schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
     probeTimeoutMs?: number;
     snapshotTotalTimeoutMs?: number;
+    registryFsOps?: Partial<WolRegistryFsOps>;
   } = {}) {
     let clock = 1_700_000_000_000;
     let accountScope = overrides.accountScope !== undefined ? overrides.accountScope : 'global:user-1';
@@ -92,6 +93,7 @@ describe('WolService & WolRegistryStore', () => {
     const registryStore = createWolRegistryStore({
       getUserDataDir: () => tempDir,
       now: () => clock,
+      fsOps: overrides.registryFsOps,
     });
 
     const service = createWolService({
@@ -1039,5 +1041,244 @@ describe('WolService & WolRegistryStore', () => {
         { controllerPlatform: 'darwin', isMobileController: false },
       ),
     ).rejects.toThrow(/\[WOL_PROFILE_FORBIDDEN\]/);
+  });
+
+  it('aborts inside sendWolMagicPacketUdp with zero sends when target profile is deleted or revoked while socket.bind is pending', async () => {
+    const createDeferredSocket = () => {
+      let bindCb: (() => void) | null = null;
+      let sendCalls = 0;
+      let closeCalls = 0;
+      const socket: WolUdpSocketLike = {
+        once: () => socket,
+        bind: (_port, cb) => {
+          bindCb = cb;
+          return socket;
+        },
+        setBroadcast: () => socket,
+        send: (_msg, _offset, _length, _port, _addr, cb) => {
+          sendCalls += 1;
+          cb(null);
+          return socket;
+        },
+        close: () => {
+          closeCalls += 1;
+          return socket;
+        },
+      };
+      return {
+        socket,
+        triggerBind: () => bindCb?.(),
+        getSendCalls: () => sendCalls,
+        getCloseCalls: () => closeCalls,
+      };
+    };
+
+    // Case A: forgetDevice(target-pc) while UDP socket.bind is pending across 2 matched NICs -> 0 sends.
+    const socketsDelete: Array<ReturnType<typeof createDeferredSocket>> = [];
+    const hDelete = makeHarness({
+      localNetworks: {
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        en1: [{ address: '10.0.0.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:31', internal: false }],
+      },
+      sendUdpPacket: (packet, broadcastAddress, port, beforeSend) => {
+        const fake = createDeferredSocket();
+        socketsDelete.push(fake);
+        return sendWolMagicPacketUdp(packet, broadcastAddress, port, beforeSend, () => fake.socket);
+      },
+    });
+    hDelete.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      { mac: 'A4:83:E7:12:34:57', broadcastAddress: '10.0.0.255', subnetCidr: '10.0.0.0/24' },
+    ]);
+    const wakeDelete = hDelete.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'ctrl-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(socketsDelete).toHaveLength(1);
+    hDelete.service.forgetDevice('target-pc');
+    socketsDelete[0]!.triggerBind();
+    await expect(wakeDelete).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(socketsDelete).toHaveLength(1);
+    expect(socketsDelete[0]!.getSendCalls()).toBe(0);
+    expect(socketsDelete[0]!.getCloseCalls()).toBe(1);
+
+    // Case B: target explicitly revokes proxy authorization while UDP socket.bind is pending -> 0 sends.
+    const socketsRevoke: Array<ReturnType<typeof createDeferredSocket>> = [];
+    const hRevoke = makeHarness({
+      invokePeerWol: async () => {
+        throw new Error('[WOL_PROFILE_FORBIDDEN] Peer is not authorized as a LAN wake proxy for this computer');
+      },
+      sendUdpPacket: (packet, broadcastAddress, port, beforeSend) => {
+        const fake = createDeferredSocket();
+        socketsRevoke.push(fake);
+        return sendWolMagicPacketUdp(packet, broadcastAddress, port, beforeSend, () => fake.socket);
+      },
+    });
+    hRevoke.registryStore.upsertDevice('global:user-1', 'target-pc', [
+      { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+    ]);
+    const wakeRevoke = hRevoke.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'ctrl-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(socketsRevoke).toHaveLength(1);
+    await hRevoke.service.syncOnlinePeers(
+      [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-pc', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      { force: true },
+    );
+    socketsRevoke[0]!.triggerBind();
+    await expect(wakeRevoke).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(socketsRevoke[0]!.getSendCalls()).toBe(0);
+    expect(socketsRevoke[0]!.getCloseCalls()).toBe(1);
+  });
+
+  it('invalidates cached profile and in-flight sync when an online target disables remote control before going offline, while preserving normal offline cache', async () => {
+    let releaseSlowProfile!: (value: unknown) => void;
+    let slowMode = false;
+    const h = makeHarness({
+      devices: [
+        { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-disabled', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'target-normal', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ],
+      invokePeerWol: async (deviceId, req) => {
+        if (req.op !== 'profile') throw new Error('unexpected op');
+        if (deviceId === 'target-disabled' && slowMode) {
+          return new Promise((resolve) => {
+            releaseSlowProfile = resolve;
+          });
+        }
+        return {
+          version: 1,
+          interfaces: [
+            {
+              mac: deviceId === 'target-disabled' ? 'A4:83:E7:12:34:56' : 'A4:83:E7:12:34:57',
+              broadcastAddress: '192.168.1.255',
+              subnetCidr: '192.168.1.0/24',
+            },
+          ],
+          remotePowerEnabled: false,
+        };
+      },
+    });
+
+    // Both targets start online with remote control enabled and persist their profiles.
+    await h.service.syncOnlinePeers();
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'target-disabled')).not.toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'target-normal')).not.toBeNull();
+
+    // Start an in-flight sync for target-disabled, then receive authoritative directory state
+    // showing target-disabled is online with remoteControlEnabled: false (while target-normal went offline).
+    h.advanceClock(65_000);
+    slowMode = true;
+    const staleSync = h.service.syncOnlinePeers();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const onlineDisabledDirectory: WolAccountDevice[] = [
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-disabled', online: true, platform: 'win32', remoteControlEnabled: false, controlEnabled: true, isSelf: false },
+      { deviceId: 'target-normal', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    const disableSync = h.service.syncOnlinePeers(onlineDisabledDirectory);
+    // Authoritative online-disabled directory state invalidates the cached profile immediately,
+    // even while the earlier sync is still awaiting its in-flight reply.
+    expect(freshReader.getDevice('global:user-1', 'target-disabled')).toBeNull();
+
+    // Release the pre-disable in-flight profile reply: must NOT resurrect target-disabled.
+    releaseSlowProfile({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await Promise.all([staleSync, disableSync]);
+
+    // target-disabled later goes offline: cached profile must stay purged; target-normal stays wakeable.
+    h.setDevices([
+      { deviceId: 'proxy-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'target-disabled', online: false, platform: 'win32', remoteControlEnabled: false, controlEnabled: true, isSelf: false },
+      { deviceId: 'target-normal', online: false, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ]);
+    expect(freshReader.getDevice('global:user-1', 'target-disabled')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'target-normal')).not.toBeNull();
+
+    const probe = await h.service.handleRemoteRequest({ op: 'probe' }, 'phone-1');
+    expect('wakeableTargets' in probe && probe.wakeableTargets.map((t) => t.deviceId)).toEqual(['target-normal']);
+    await expect(
+      h.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-disabled' }, 'phone-1'),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    const normalWake = await h.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-normal' }, 'phone-1');
+    expect('packetsSent' in normalWake && normalWake.packetsSent).toBe(1);
+    expect(h.sentPackets).toHaveLength(1);
+  });
+
+  it('blocks revoked profiles immediately in-process and reports explicit persistence failure on registry write or rename errors, flushing once disk recovers', async () => {
+    let failMode: 'none' | 'write' | 'rename' = 'none';
+    const h = makeHarness({
+      registryFsOps: {
+        writeFileSync: ((file, data, options) => {
+          if (failMode === 'write') {
+            throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          }
+          return fs.writeFileSync(file, data, options);
+        }) as typeof fs.writeFileSync,
+        renameSync: ((oldPath, newPath) => {
+          if (failMode === 'rename') {
+            throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+          }
+          return fs.renameSync(oldPath, newPath);
+        }) as typeof fs.renameSync,
+      },
+    });
+
+    // Save two targets while filesystem is healthy.
+    expect(
+      h.registryStore.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      h.registryStore.upsertDevice('global:user-1', 'target-2', [
+        { mac: 'A4:83:E7:12:34:57', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]),
+    ).toBe(true);
+
+    // Case 1: renameSync fails on removeDevice -> explicit persisted: false, but in-process reads/probe/wake immediately block target-pc.
+    failMode = 'rename';
+    const renameFail = h.registryStore.removeDevice('global:user-1', 'target-pc');
+    expect(renameFail).toEqual({ removed: true, persisted: false, errorCode: 'EACCES' });
+    expect(h.registryStore.hasPendingPersistenceFailure()).toBe(true);
+
+    // Even if disk file mtime changes (forcing a reload from stale disk file), tombstone blocks target-pc in this process.
+    const registryPath = path.join(tempDir, 'device-link-wol-registry.json');
+    const futureTime = new Date(Date.now() + 10_000);
+    fs.utimesSync(registryPath, futureTime, futureTime);
+
+    expect(h.registryStore.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(h.registryStore.listAccountDevices('global:user-1').map((r) => r.deviceId)).toEqual(['target-2']);
+    const probeAfterRenameFail = await h.service.handleRemoteRequest({ op: 'probe' }, 'phone-1');
+    expect('wakeableTargets' in probeAfterRenameFail && probeAfterRenameFail.wakeableTargets).toEqual([]);
+    await expect(
+      h.service.handleRemoteRequest({ op: 'wake', targetDeviceId: 'target-pc' }, 'phone-1'),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(h.sentPackets).toHaveLength(0);
+
+    // Case 2: writeFileSync fails on removing target-2 -> explicit persisted: false (ENOSPC) and blocked in-process.
+    failMode = 'write';
+    const writeFail = h.registryStore.removeDevice('global:user-1', 'target-2');
+    expect(writeFail).toEqual({ removed: true, persisted: false, errorCode: 'ENOSPC' });
+    expect(h.registryStore.getDevice('global:user-1', 'target-2')).toBeNull();
+
+    // Once filesystem recovers, syncOnlinePeers / flushPendingChanges persists the pending removals to disk.
+    failMode = 'none';
+    const flushed = h.registryStore.flushPendingChanges();
+    expect(flushed).toEqual({ persisted: true });
+    expect(h.registryStore.hasPendingPersistenceFailure()).toBe(false);
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'target-pc')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'target-2')).toBeNull();
   });
 });
