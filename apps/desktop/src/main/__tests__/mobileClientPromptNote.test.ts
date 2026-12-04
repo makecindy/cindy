@@ -348,6 +348,40 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
     expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'codex', names)).toBe(true);
   });
 
+  // Review (Codex P1): 队列消息引用文件时是 `[text, mention…]`（agentInputQueue 的
+  // buildMakerUserMessage），正文仍在第一块；Claude 侧把它们折叠回纯文本时命令仍在开头。
+  // 之前这里要求 content.length === 1，取不到正文 → 照旧加说明 → 命令被顶开。
+  it('引用文件的命令消息仍按行首命令处理，mention 只是元数据', () => {
+    const names = ['subtask-fork'];
+    expect(shouldPrependMobileClientPromptNote(
+      {
+        type: 'user',
+        content: [
+          { type: 'text', text: '/subtask-fork @"docs/spec.md"' },
+          { type: 'mention', name: 'spec.md', path: 'docs/spec.md', kind: 'file' },
+        ],
+      },
+      'claude-code',
+      names,
+    )).toBe(false);
+    // 内置命令同样不受 mention 影响。
+    expect(shouldPrependMobileClientPromptNote(
+      { type: 'user', content: [{ type: 'text', text: '/compact' }, { type: 'mention', path: 'a.md' }] },
+      'claude-code',
+    )).toBe(false);
+    // 清单外的命令、正文不在行首、图片 / 文件块仍照旧加说明。
+    expect(shouldPrependMobileClientPromptNote(
+      { type: 'user', content: [{ type: 'text', text: '/subtask-forked' }, { type: 'mention', path: 'a.md' }] },
+      'claude-code',
+      names,
+    )).toBe(true);
+    expect(shouldPrependMobileClientPromptNote(
+      { type: 'user', content: [{ type: 'image', path: '/tmp/a.png' }, { type: 'text', text: '/subtask-fork' }] },
+      'claude-code',
+      names,
+    )).toBe(true);
+  });
+
   it('ACP 插件引擎的句首斜杠指令保持在消息开头，多段文件路径不受影响', () => {
     expect(shouldPrependMobileClientPromptNote('/plan', 'acp')).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/plan 重构登录流程', 'acp')).toBe(false);

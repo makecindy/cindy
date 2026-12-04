@@ -96,14 +96,20 @@ function singleTextContent(message: unknown): string | null {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return null;
   const content = (message as { content?: unknown }).content;
   if (typeof content === 'string') return content;
-  if (!Array.isArray(content) || content.length !== 1) return null;
-  const part = content[0];
+  if (!Array.isArray(content) || content.length === 0) return null;
+  const [part, ...rest] = content;
   if (!part || typeof part !== 'object' || Array.isArray(part)) return null;
   const { type, text } = part as { type?: unknown; text?: unknown };
-  return (
-    (type === 'text' || type === 'input_text' || type === 'output_text')
-    && typeof text === 'string'
-  ) ? text : null;
+  if (type !== 'text' && type !== 'input_text' && type !== 'output_text') return null;
+  if (typeof text !== 'string') return null;
+  // 引用文件时队列消息是 `[text, mention…]`（agentInputQueue 的 buildMakerUserMessage）：
+  // mention 只是元数据，正文仍在第一块，Claude 侧折叠回纯文本时命令仍在开头。
+  // 图片 / 文件块不算 —— 它们会把正文挤出开头，那种消息照旧加说明。
+  const metadataOnly = rest.every((block) => (
+    block !== null && typeof block === 'object' && !Array.isArray(block)
+    && (block as { type?: unknown }).type === 'mention'
+  ));
+  return metadataOnly ? text : null;
 }
 
 /**
