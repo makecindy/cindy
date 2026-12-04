@@ -2,10 +2,9 @@
 // Existing registration tests require an existing folder and cannot cover allocation.
 // Minimum failures: two creates with the same name; rejected clone; owner switch.
 // Exercises prepareNewProject on isolated temporary folders with injected Git.
-import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GitRunError } from '../git-review/gitRunner';
 import { inspectProjectFolder, prepareNewProject } from '../projectCreation';
@@ -14,10 +13,6 @@ import {
   parseProjectRepository,
   projectCreationFolderName,
 } from '@cindy/maker-shared/project-alias-sync';
-vi.mock('node:timers/promises', async (importOriginal) => ({
-  ...await importOriginal<typeof import('node:timers/promises')>(),
-  setTimeout: vi.fn(async () => undefined),
-}));
 vi.mock('../dialogue-workspace-settings.js', () => ({ dialogueWorkspaceRoots: () => [] }));
 let root: string;
 beforeEach(async () => {
@@ -142,10 +137,10 @@ it.each([
   ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
 });
-// #15627 (unit): the previous timeout test assumes cleanup succeeds. Inject the
-// Windows sharing violation at the removal boundary and assert the public error
-// and the resulting on-disk state for a released or continuously held lock.
-it.each([false, true])('preserves the clone timeout when the cleanup lock persists: %s', async (persistentLock) => {
+// #15627 (unit): the existing timeout test assumes cleanup succeeds. Inject
+// a Windows sharing violation on the first removal and check that no second
+// recursive removal is attempted at the public path.
+it('preserves the clone timeout without retrying a busy directory by path', async () => {
   const d = deps();
   d.git.mockImplementationOnce(async (args) => {
     await writeFile(path.join(args[args.length - 1]!, 'partial'), 'incomplete');
@@ -153,56 +148,17 @@ it.each([false, true])('preserves the clone timeout when the cleanup lock persis
       args, timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '',
     });
   });
-  const busy = Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
-  const remove = vi.spyOn(fs, 'rm');
-  const retryDelay = vi.mocked(delay);
-  retryDelay.mockClear();
-  if (persistentLock) remove.mockRejectedValue(busy);
-  else remove.mockRejectedValueOnce(busy);
-  try {
-    await expect(
-      prepareNewProject({ name: 'stalled', repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
-    ).rejects.toMatchObject({
-      message: '[PRECONDITION_FAILED] Git reported no clone progress for 5 minutes. The clone timed out.',
-    });
-    expect(await readdir(root)).toEqual(persistentLock ? ['stalled'] : []);
-    expect(retryDelay.mock.calls.map(([ms]) => ms)).toEqual(persistentLock ? [100, 200, 400] : [100]);
-  } finally {
-    remove.mockRestore();
-  }
-});
-// #15627 (unit): while the retry is waiting, a directory can be replaced.
-// A failed removal followed by a rename and mkdir must leave the new files intact.
-it('leaves a replacement directory with a reused inode intact after a clone cleanup retry', async () => {
-  const stalled = path.join(root, 'stalled');
-  const d = deps();
-  d.git.mockRejectedValueOnce(new GitRunError({
-    args: [], timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '',
-  }));
   const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(
     Object.assign(new Error('sharing violation'), { code: 'EBUSY' }),
   );
-  const stat = vi.spyOn(fs, 'lstat');
-  vi.mocked(delay).mockImplementationOnce(async () => {
-    const original = await fs.lstat(stalled, { bigint: true });
-    await rename(stalled, path.join(root, 'original'));
-    await mkdir(stalled);
-    await writeFile(path.join(stalled, 'keep'), 'replacement');
-    const replacement = await fs.lstat(stalled, { bigint: true });
-    replacement.dev = original.dev;
-    replacement.ino = original.ino;
-    replacement.birthtimeNs = original.birthtimeNs + 1n;
-    stat.mockResolvedValueOnce(replacement);
-  });
   try {
     await expect(
       prepareNewProject({ name: 'stalled', repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
     ).rejects.toMatchObject({
       message: '[PRECONDITION_FAILED] Git reported no clone progress for 5 minutes. The clone timed out.',
     });
-    expect(await readFile(path.join(stalled, 'keep'), 'utf8')).toBe('replacement');
+    expect(await readFile(path.join(root, 'stalled', 'partial'), 'utf8')).toBe('incomplete');
   } finally {
-    stat.mockRestore();
     remove.mockRestore();
   }
 });

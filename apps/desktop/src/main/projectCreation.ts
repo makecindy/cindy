@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   type ProjectDirectory,
   type ProjectFolderAvailability,
@@ -30,7 +29,6 @@ import { inferProjectsRoot } from './projectRootInference.js';
 export { inferProjectsRoot } from './projectRootInference.js';
 
 const log = createLogger('project-creation');
-const cloneCleanupRetryDelaysMs = [100, 200, 400];
 
 export async function projectCreationRoot(): Promise<string> {
   const configured = readProjectsRootDirectory();
@@ -134,40 +132,24 @@ export async function prepareNewProject(
   let cloneStarted = false;
   const cleanup = async () => {
     if (!identity) return;
-    for (let attempt = 0; ; attempt++) {
-      const current = await fs.lstat(directory, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      if (
-        !current ||
-        !current.isDirectory() ||
-        current.dev !== identity.dev ||
-        current.ino !== identity.ino ||
-        current.birthtimeNs !== identity.birthtimeNs
-      ) {
-        return;
-      }
-      if (!cloneStarted) {
-        await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
-        });
-        return;
-      }
-      try {
-        await fs.rm(directory, { recursive: true, force: true });
-        return;
-      } catch (error) {
-        const retryDelay = cloneCleanupRetryDelaysMs[attempt];
-        // A filesystem without a creation time cannot distinguish a reused inode.
-        if (
-          (error as NodeJS.ErrnoException).code !== 'EBUSY' ||
-          retryDelay === undefined ||
-          identity.birthtimeNs <= 0n
-        ) throw error;
-        await delay(retryDelay);
-      }
+    const current = await fs.lstat(directory, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (
+      !current ||
+      !current.isDirectory() ||
+      current.dev !== identity.dev ||
+      current.ino !== identity.ino ||
+      current.birthtimeNs !== identity.birthtimeNs
+    ) {
+      return;
     }
+    if (cloneStarted) await fs.rm(directory, { recursive: true, force: true });
+    else
+      await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+      });
   };
   try {
     const lexical = validateLocalProjectDirectory(directory);
