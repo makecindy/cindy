@@ -25,6 +25,7 @@ import {
   takeOrcaStartFailure,
   updateOrcaWorker,
 } from '@/session/orcaTeam';
+import { DeviceLinkError, type DeviceLinkErrorCode } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { defaultOrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
@@ -648,23 +649,36 @@ describe('mobile Orca collaboration mutations', () => {
     expect(truncatedSingleMsg).toBeGreaterThanOrEqual(80_000_000 - 60_000 + 1);
     expect(truncatedSingleMsg).toBeLessThanOrEqual(80_000_000);
 
-    // 未确认判定覆盖超时、DELIVERY_UNKNOWN 与传输断链；宿主机明确业务拒绝返回 false。
-    for (const msg of [
-      '[INVOKE_TIMEOUT] timed out',
-      '[ORCA_ACTION_UNCONFIRMED] unconfirmed',
-      '[DELIVERY_UNKNOWN] uncertain',
-      '[NOT_CONNECTED] socket closed',
-      '[LINK_NOT_OPEN] link closed',
-      '[DEVICE_OFFLINE] peer offline',
-      'Network request failed',
+    // 未确认判定覆盖超时、in-flight DeviceLinkError、未知送达结果与全部传输层故障；宿主机明确拒绝返回 false。
+    for (const err of [
+      new Error('[INVOKE_TIMEOUT] timed out'),
+      new Error('[ORCA_ACTION_UNCONFIRMED] unconfirmed'),
+      new Error('[DELIVERY_UNKNOWN] uncertain'),
+      new Error('[REMOTE_RESULT_UNKNOWN] lost result'),
+      new Error('[PEER_RESET] peer transport reset'),
+      new Error('[BACKPRESSURE] queue saturated'),
+      new Error('[NETWORK_ERROR] socket drop'),
+      new Error('[DEVICE_UNRESPONSIVE] circuit open'),
+      new Error('[DEVICE_LINK_NOT_CONNECTED] relay offline'),
+      new Error('[NOT_CONNECTED] socket closed'),
+      new Error('[LINK_NOT_OPEN] link closed'),
+      new Error('[DEVICE_OFFLINE] peer offline'),
+      new Error('Network request failed'),
+      new DeviceLinkError('PEER_RESET', 'transport reset'),
+      new DeviceLinkError('BACKPRESSURE', 'buffer full'),
+      new DeviceLinkError('DEVICE_UNRESPONSIVE' as DeviceLinkErrorCode, 'device unresponsive'),
+      Object.assign(new DeviceLinkError('INTERNAL', 'dropped while in-flight'), { inFlight: true }),
     ]) {
-      expect(isOrcaDispatchOutcomeUnconfirmed(new Error(msg))).toBe(true);
+      expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(true);
     }
     for (const msg of [
       '[WORKER_NOT_FOUND] gone',
       '[PRECONDITION_FAILED] wrong state',
       '[INVALID_PARAMS] bad task',
       '[DUPLICATE_LABEL] taken',
+      '[CHANNEL_NOT_ALLOWED] unsupported',
+      '[ACCESS_REVOKED] revoked',
+      '[REMOTE_DISABLED] disabled',
     ]) {
       expect(isOrcaDispatchOutcomeUnconfirmed(new Error(msg))).toBe(false);
     }

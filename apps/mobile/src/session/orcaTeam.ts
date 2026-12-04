@@ -18,7 +18,11 @@ import {
   type OrcaWorkerAgentKind,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
-import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import {
+  formatRemoteError,
+  isDeviceUnresponsiveRemoteError,
+  isTransientRemoteError,
+} from '@cindy/maker-shared/device-link-contract';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute } from '@cindy/model-providers';
 import {
   chatEligibleSourcesForModel,
@@ -35,7 +39,7 @@ import type {
   MobileOrcaEnableOptions,
 } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
-import type { OrcaExecutionDeviceView } from '@cindy/device-link';
+import { isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
@@ -273,21 +277,33 @@ export function isOrcaAmbiguousTimeout(error: unknown): boolean {
   return isAmbiguousTimeout(error);
 }
 
+const UNCONFIRMED_DISPATCH_ERROR_MARKERS = [
+  'ORCA_ACTION_UNCONFIRMED',
+  'DELIVERY_UNKNOWN',
+  'REMOTE_RESULT_UNKNOWN',
+  'PEER_RESET',
+  'BACKPRESSURE',
+  'NETWORK_ERROR',
+  'DEVICE_LINK_NOT_CONNECTED',
+  'NOT_CONNECTED',
+  'LINK_NOT_OPEN',
+  'DEVICE_OFFLINE',
+  'DEVICE_UNRESPONSIVE',
+  'NETWORK_UNAVAILABLE',
+  'Network request failed',
+] as const;
+
 /**
  * 派单写操作结果是否未确认（可能已送达宿主机并登记 runAssignmentOnce 去重键）：
- * 涵盖超时、ORCA_ACTION_UNCONFIRMED、DELIVERY_UNKNOWN 以及传输层断链错误。
- * 调用方遇到这类错误时应保留同一 snapshotBeforeMs，重试即可命中宿主机去重而不重复执行。
+ * 涵盖所有 in-flight 传输异常、瞬态链路故障、超时、熔断快速失败以及未知送达结果。
+ * 调用方遇到这类错误时应保留同一 snapshotBeforeMs，重试即可命中宿主机去重而不重复执行；
+ * 仅在宿主机返回明确业务拒绝时才返回 false 并清除待重试键。
  */
 export function isOrcaDispatchOutcomeUnconfirmed(error: unknown): boolean {
-  if (isAmbiguousTimeout(error)) return true;
+  if (isInFlightDeviceLinkError(error) || isAmbiguousTimeout(error)) return true;
+  if (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)) return true;
   const text = formatRemoteError(error);
-  return text.includes('ORCA_ACTION_UNCONFIRMED')
-    || text.includes('DELIVERY_UNKNOWN')
-    || text.includes('NOT_CONNECTED')
-    || text.includes('LINK_NOT_OPEN')
-    || text.includes('DEVICE_OFFLINE')
-    || text.includes('NETWORK_UNAVAILABLE')
-    || text.includes('Network request failed');
+  return UNCONFIRMED_DISPATCH_ERROR_MARKERS.some((marker) => text.includes(marker));
 }
 
 function isAmbiguousTimeout(error: unknown): boolean {
