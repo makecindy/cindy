@@ -672,6 +672,58 @@ export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean)
   return (colorBlindFriendly ? accessiblePalettes : palettes)[mode];
 }
 
+/**
+ * 首页账号头像连接圆环的渐变色停点（DESIGN.md §2 Gradient System 登记例外，只服务
+ * `HomeConnectionAvatar`）。顺序固定为 deep → core → mid → highlight，沿视觉左下 → 右上的
+ * 对角线排布；core 恒等于当前色板的语义状态色（已连接 statusDone、连接中 warningFg），
+ * 其余停点只做明暗与色相上的微移，保证圆环仍读作同一状态色。辨色友好色板沿用
+ * accessibleStatusInks 的蓝 / 橙两族，不引入绿红。几何见下方 `homeAvatarRingGeometry`。
+ */
+export interface HomeAvatarRingStops {
+  deep: string;
+  core: string;
+  mid: string;
+  highlight: string;
+}
+
+export interface HomeAvatarRingPalette {
+  connected: HomeAvatarRingStops;
+  connecting: HomeAvatarRingStops;
+  /** 顶层白色高光弧的颜色与整层不透明度（浅色底上压低，深色底上提亮）。 */
+  sheen: { color: string; opacity: number };
+}
+
+const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, HomeAvatarRingPalette>> = {
+  standard: {
+    light: {
+      connected: { deep: '#0B6E4F', core: lightColors.statusDone, mid: '#0E9AA0', highlight: '#0A86B8' },
+      connecting: { deep: '#8A4A12', core: lightColors.warningFg, mid: '#C27A0E', highlight: '#B8650A' },
+      sheen: { color: '#FFFFFF', opacity: 0.22 },
+    },
+    dark: {
+      connected: { deep: '#168964', core: darkColors.statusDone, mid: '#36C4DA', highlight: '#C8EEF4' },
+      connecting: { deep: '#CB6B1F', core: darkColors.warningFg, mid: '#EEB52B', highlight: '#F9EEB7' },
+      sheen: { color: '#FFFFFF', opacity: 0.78 },
+    },
+  },
+  friendly: {
+    light: {
+      connected: { deep: '#114D92', core: accessibleStatusInks.light.positive, mid: '#1258C2', highlight: '#017CBB' },
+      connecting: { deep: '#7A480A', core: accessibleStatusInks.light.attention, mid: '#9B5304', highlight: '#995E05' },
+      sheen: { color: '#FFFFFF', opacity: 0.22 },
+    },
+    dark: {
+      connected: { deep: '#4192EA', core: accessibleStatusInks.dark.positive, mid: '#6F9DF2', highlight: '#CADFFB' },
+      connecting: { deep: '#D98B31', core: accessibleStatusInks.dark.attention, mid: '#F6B734', highlight: '#FCEDAF' },
+      sheen: { color: '#FFFFFF', opacity: 0.78 },
+    },
+  },
+};
+
+export function resolveHomeAvatarRingPalette(mode: ThemeMode, colorBlindFriendly: boolean): HomeAvatarRingPalette {
+  return homeAvatarRingPalettes[colorBlindFriendly ? 'friendly' : 'standard'][mode];
+}
+
 export const READING_SCALE_VALUES = { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1.25 } as const;
 export type ReadingScale = keyof typeof READING_SCALE_VALUES;
 export const READING_SCALES = Object.keys(READING_SCALE_VALUES) as ReadingScale[];
@@ -917,6 +969,17 @@ export const iconStroke = {
   regular: 2,
   medium: 2.2,
   bold: 2.5,
+} as const;
+
+/**
+ * 首页账号头像连接圆环几何（顶栏 compact 32pt、抽屉 regular 44pt）。圆环外沿贴齐头像外框，
+ * 不越界裁切；`gap` 是圆环内沿到头像照片的同心留白，`inset = stroke + gap` 传给
+ * MobileUserAvatar。高光弧压在圆环外半带上：半径外移 `sheenOffset`，线宽 `sheenStroke`
+ * （约为圆环线宽 36%），整条落在圆环色带内。色值见 `resolveHomeAvatarRingPalette`。
+ */
+export const homeAvatarRingGeometry = {
+  compact: { stroke: iconStroke.regular, gap: 1.75, inset: 3.75, sheenStroke: 0.72, sheenOffset: 0.32 },
+  regular: { stroke: iconStroke.bold, gap: 2, inset: 4.5, sheenStroke: 0.9, sheenOffset: 0.4 },
 } as const;
 
 /**
