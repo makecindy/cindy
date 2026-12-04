@@ -258,9 +258,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     return n;
   };
   // 回注投递状态:已退出但完成报告还在重试/失败/被丢弃的条目。生命周期独立于
-  // running(治理收尾会删条目,retry 循环可能仍在跑);get_background_commands 读它,
-  // 把「报告滞留队列」从完全静默变成可查询(2026-12-04 打包会话事故:报告入队后
-  // 未派发,日志零痕迹,任务方无从核对)。
+  // running(治理收尾会删条目,retry 循环可能仍在跑)。这是宿主侧的交付诊断面:
+  // 首次 retry 与丢弃都会打 WARN(2026-12-04 打包会话事故:报告入队后未派发,
+  // 日志零痕迹);后续宿主侧自愈/升级看护也以此为数据源。
   const pendingReports = new Map<string, BackgroundCommandPendingReport>();
   // 切账号时置位:在途报告(含 retry 循环)不再投递——旧账号会话的回注不能落进新账号。
   let disposed = false;
@@ -897,8 +897,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     },
 
     /**
-     * get_background_commands 的数据源:运行中条目 + 回注未收尾条目。已退出且
-     * 报告已受理的条目只剩治理收尾(杀树计时),对状态查询是噪音,不列。
+     * 交付诊断快照(测试与后续宿主侧看护用):运行中条目 + 回注未收尾条目。
+     * 已退出且报告已受理的条目只剩治理收尾(杀树计时),不算滞留,不列。
      */
     getStatusSnapshot(): BackgroundCommandStatusSnapshot {
       // failed/discarded 诊断条目 2h 过期;retrying 由退避循环维持,进程重启后
@@ -1017,7 +1017,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
 
 export type BackgroundCommandService = ReturnType<typeof createBackgroundCommandService>;
 
-/** get_background_commands 的单条状态：运行中、或已退出且回注未收尾的条目。 */
+/** 投递诊断的单条状态：运行中、或已退出且回注未收尾的条目。 */
 export interface BackgroundCommandStatusEntry {
   runId: string;
   sessionId: string;

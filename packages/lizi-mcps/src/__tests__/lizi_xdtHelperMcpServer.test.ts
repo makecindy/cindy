@@ -815,53 +815,6 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  // Unit: get_background_commands 只在宿主提供 status 回调时注册,把「回注滞留队列」
-  // 从完全不可见变成一次性可核对(2026-12-04 打包事故:报告入队后未派发,任务方
-  // 无从核对,只能无限被动等待);payload 用 snake_case,与工具层其它回执一致。
-  it('exposes get_background_commands only when the host provides a status callback', async () => {
-    const baseConfig = {
-      agentKind: 'pi' as const, workingDir: '/repo', sessionId: 'current-task',
-      getSessionContext: () => ({ agentKind: 'pi' as const, workingDir: '/repo', sessionId: 'current-task' } as never),
-    };
-    const status = vi.fn(async () => ({
-      entries: [{
-        runId: 'bg-9', sessionId: 'current-task', commandPreview: 'pnpm test',
-        startedAt: 1, logPath: '/tmp/bg-9.log', active: true,
-      }],
-      pendingReports: [{
-        runId: 'bg-8', sessionId: 'current-task', textPreview: 'pnpm build',
-        attempts: 3, state: 'retrying' as const, sinceMs: 2,
-      }],
-    }));
-    const server = createXdtHelperMcpServer(
-      { backgroundCommands: vi.fn(), backgroundCommandsStatus: status },
-      baseConfig,
-    );
-    const client = new Client({ name: 'bg-status-test', version: '1' });
-    const [ct, st] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.connect(st), client.connect(ct)]);
-    try {
-      expect(parsePayload(await client.callTool({
-        name: 'call_tool',
-        arguments: { name: 'get_background_commands', args: {} },
-      }))).toMatchObject({
-        ok: true,
-        entries: [{ run_id: 'bg-9', command_preview: 'pnpm test', log_path: '/tmp/bg-9.log', active: true }],
-        pending_reports: [{ run_id: 'bg-8', attempts: 3, state: 'retrying' }],
-      });
-    } finally { await client.close(); await server.close(); }
-    const bare = createXdtHelperMcpServer({ backgroundCommands: vi.fn() }, baseConfig);
-    const client2 = new Client({ name: 'bg-status-absent-test', version: '1' });
-    const [ct2, st2] = InMemoryTransport.createLinkedPair();
-    await Promise.all([bare.connect(st2), client2.connect(ct2)]);
-    try {
-      await expect(client.callTool({
-        name: 'call_tool',
-        arguments: { name: 'get_background_commands', args: {} },
-      })).rejects.toThrow();
-    } finally { await client2.close(); await bare.close(); }
-  });
-
   // Unit: 受理宽限窗内退出的命令,结果随 start 调用同步返回——失败以 error hint
   // (退出码+日志尾部)呈现供当回合自纠,成功以 ok payload 呈现且注明不再有回报;
   // 坏了会退回「等回注」的旧路径,秒败白占一轮。

@@ -361,7 +361,7 @@ it('名额让出后治理仍在：win32 硬顶到点留痕，POSIX 组探测等�
   }
 });
 
-it('get_background_commands：运行中条目可见，dispose 丢弃的回注进入诊断态', async () => {
+it('投递诊断：运行中条目可见，dispose 丢弃的回注进入诊断态', async () => {
   const warn = vi.fn();
   const capture = vi.fn();
   const service = buildService(capture, undefined, { logger: { info: () => {}, warn } });
@@ -385,7 +385,7 @@ it('get_background_commands：运行中条目可见，dispose 丢弃的回注进
   expect(disposed.pendingReports).toHaveLength(0);
 }, 10_000);
 
-it('get_background_commands：回注 retry 对快照可见，受理后收尾；首次 retry 留痕', async () => {
+it('投递诊断：回注 retry 对快照可见，受理后收尾；首次 retry 留痕', async () => {
   const warn = vi.fn();
   let calls = 0;
   const capture = vi.fn(async () => {
@@ -420,7 +420,7 @@ it('get_background_commands：回注 retry 对快照可见，受理后收尾；�
   expect(warn).toHaveBeenCalledTimes(1);
 }, 10_000);
 
-it('get_background_commands：滞留报告遇 dispose 落 discarded 诊断态', async () => {
+it('投递诊断：滞留报告遇 dispose 落 discarded 诊断态', async () => {
   const capture = vi.fn(async () => ({ retry: true } as const));
   const service = buildService(capture, undefined, {
     reportRetryDelayMs: 200,
@@ -434,7 +434,7 @@ it('get_background_commands：滞留报告遇 dispose 落 discarded 诊断态', 
   expect(result.ok).toBe(true);
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   // 报告滞留期间服务被作废：下一次 attempt 看到 disposed，落 discarded 诊断态
-  // （get_background_commands 能查到「报告被丢弃」，不再无声消失）。
+  // （诊断快照能看到「报告被丢弃」，宿主日志也有 WARN，不再无声消失）。
   service.dispose();
   await vi.waitFor(
     () => expect(service.getStatusSnapshot().pendingReports).toMatchObject([

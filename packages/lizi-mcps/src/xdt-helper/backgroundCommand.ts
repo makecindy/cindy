@@ -29,35 +29,6 @@ export interface BackgroundCommandStartRequest {
   timeoutMs?: number;
 }
 
-/** get_background_commands 的单条状态：运行中、或已退出且回注未收尾的条目。 */
-export interface BackgroundCommandStatusEntry {
-  runId: string;
-  sessionId: string;
-  /** 命令前 120 字 + 省略号；完整命令看任务消息与日志。 */
-  commandPreview: string;
-  startedAt: number;
-  logPath: string;
-  /** true=仍在运行；false=已退出、治理收尾中。 */
-  active: boolean;
-}
-
-/** 已退出但完成回注尚未被任务队列受理（或投递失败/被丢弃）的条目。 */
-export interface BackgroundCommandPendingReport {
-  runId: string;
-  sessionId: string;
-  textPreview: string;
-  attempts: number;
-  /** retrying=退避重试中；failed=投递异常已放弃；discarded=服务作废丢弃。 */
-  state: 'retrying' | 'failed' | 'discarded';
-  /** 进入当前状态的时刻（Date.now()）。 */
-  sinceMs: number;
-}
-
-export interface BackgroundCommandStatusSnapshot {
-  entries: BackgroundCommandStatusEntry[];
-  pendingReports: BackgroundCommandPendingReport[];
-}
-
 export interface BackgroundCommandToolDeps {
   getSessionContext: () => LiziMcpSessionContext | undefined;
   /** 宿主侧服务入口(maker-host/background-commands);缺失 = HOST_NOT_READY。 */
@@ -81,11 +52,6 @@ export interface BackgroundCommandToolDeps {
       }
     | { ok: false; errorCode: string; message: string }
   >;
-  /**
-   * 宿主侧状态快照（maker-host/background-commands 的 getStatusSnapshot）。
-   * 缺失时不注册 get_background_commands 工具。
-   */
-  status?: () => Promise<BackgroundCommandStatusSnapshot>;
 }
 
 const DESCRIPTION =
@@ -95,7 +61,6 @@ const DESCRIPTION =
   "注意:命令以当前任务工作目录为 cwd 在本机执行(远程/SSH 会话不可用),由 shell 参数点名的解释器执行——bash(Git Bash -lc,默认)或 powershell(pwsh 优先、Windows PowerShell 兜底),与前台 bash/powershell 工具同一份菜单:用什么语法写就报什么,不需要为后台改写口径;日志文件保留 14 天、单条输出上限 5MB(超过即终止命令树,完成报告会标记超限并附终止前的日志尾部——预估输出很大的命令请自行分步或重定向);应用重启会丢失完成回报,但日志文件保留;并发上限 8 条,命令自行脱离的后代(`&`/`start /b`)同样计入名额。" +
   "不要让命令自行后台化:请让命令自身持续运行,宿主会在 24h 硬顶到点时连同子进程树一起结束它。POSIX 上同进程组的后代随硬顶一并清理;Windows 上 shell 退出后宿主不再按 PID 查杀后代(防 PID 复用误杀),这类自行脱离的后代不受硬顶治理。" +
   "启动成功后不要 sleep 或反复查看;完成报告在本回合边界之后才投递(会话正忙时排队,回合结束后派发),依赖本结果的步骤在受理成功后即可结束回合,不依赖的可以继续做别的。" +
-  "长时间没等到「后台命令完成」时,调 get_background_commands 一次性核对状态(仍在跑/报告滞留队列),不要轮询;" +
   "分工:若本任务已启用 /pr 后台跟进(PR 心跳门),CI、bot review、维护者动作等外部事件的等待不要再起本工具,直接结束回合交由门唤醒(含 PR 状态变化即触发);本工具留给本地长命令(测试/构建/门禁)和未启用跟进时的等待。";
 
 export function registerBackgroundCommandTool(
@@ -194,41 +159,6 @@ export function registerBackgroundCommandTool(
         log_path: result.logPath,
         pid: result.pid ?? null,
         note: "命令已在后台运行。本任务会在它结束时自动收到退出码与日志尾部;应用若在期间重启,回报会丢失但日志保留。结束回合即可,不要轮询。",
-      });
-    },
-  });
-
-  const readStatus = deps.status;
-  if (!readStatus) return;
-  const STATUS_DESCRIPTION =
-    "查询本机后台命令的实时状态,不启动新命令。entries:仍在运行或退出后治理收尾中的条目(run_id/命令摘要/开始时间/日志路径/是否仍在运行);" +
-    "pendingReports:已退出但完成回注尚未被任务队列受理的条目(attempts=重试次数;retrying=退避重试中,failed=投递异常已放弃,discarded=账号边界丢弃)。" +
-    "适用:回合被任何消息唤醒后核对后台任务的一次性检查——长时间未收到「后台命令完成」时,用它确认命令是还在跑、还是报告滞留在队列;" +
-    "不要用它做轮询等待,运行中的条目完成时会自动回注。";
-  registry.register({
-    name: "get_background_commands",
-    category: "control",
-    description: STATUS_DESCRIPTION,
-    inputShape: {},
-    handler: async () => {
-      const snapshot = await readStatus();
-      return okPayload({
-        entries: snapshot.entries.map((entry) => ({
-          run_id: entry.runId,
-          session_id: entry.sessionId,
-          command_preview: entry.commandPreview,
-          started_at: entry.startedAt,
-          log_path: entry.logPath,
-          active: entry.active,
-        })),
-        pending_reports: snapshot.pendingReports.map((report) => ({
-          run_id: report.runId,
-          session_id: report.sessionId,
-          text_preview: report.textPreview,
-          attempts: report.attempts,
-          state: report.state,
-          since_ms: report.sinceMs,
-        })),
       });
     },
   });
