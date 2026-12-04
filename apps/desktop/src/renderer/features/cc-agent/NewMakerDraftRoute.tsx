@@ -185,6 +185,7 @@ import {
   setEffortForModel,
   setProjectWorktreePreference,
   setWorktreePreference,
+  isOmittedHostAcpCollabIncompatibleWithLead,
   type VendorPrefs,
   type CollabDraft,
 } from '@/state/newMakerDraft';
@@ -574,7 +575,13 @@ function draftEnableOrcaOptions(
       providerId: cfg?.providerId ?? undefined,
       model: cfg?.model,
       effort: cfg?.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
-      agentDeviceId: null,
+      ...(cfg?.agentDeviceId !== undefined ? { agentDeviceId: cfg.agentDeviceId } : {}),
+      ...(cfg?.executionDeviceId
+        ? {
+            executionDeviceId: cfg.executionDeviceId,
+            ...(cfg.executionWorkingDir ? { workingDir: cfg.executionWorkingDir } : {}),
+          }
+        : {}),
       delegateTask: cfg?.initialTask,
       workerPermissionMode: cfg?.workerPermissionMode,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
@@ -6070,9 +6077,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         );
         return false;
       }
-      const shouldEnableCollab = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
+      const collabRequested = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
       // 插件模型：发送那一帧的选择为准；插件给出的真实模型只用于这次新建，不改草稿里的默认模型。
-      const pluginModelAtSend = shouldEnableCollab ? null : activePluginModel;
+      const pluginModelAtSend = collabRequested ? null : activePluginModel;
       // 模型组同理：按它选出的具体模型只用于这次新建。
       const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? activeModelGroup;
       // device-link 切设备后,capabilities/providers hook 可能还没 re-render 到新设备快照;
@@ -6300,6 +6307,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           }
           const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
+          // 省略 agentDeviceId 的旧宿主 ACP 依赖主进程继承宿主位置；若最终 Lead 路由到他机/分享，不再携带该协同配置（独立运行设备不继承 Lead 位置）。
+          const shouldEnableCollab =
+            collabRequested && !isOmittedHostAcpCollabIncompatibleWithLead(effectiveCollab, routeAgentDeviceId);
           const persistedAgentKind = routedTo?.agentKind ?? sendBaseRoute.persistedAgentKind;
           const isRoutedPluginEngine = persistedAgentKind === 'acp';
           const capabilityAgentKind = dbToMakerAgentKind(
@@ -7638,8 +7648,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             throw new Error(t('newChat.collaboration.disabledHint'));
           }
         }
-        const shouldEnableCollab = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
-        const goalPluginModel = shouldEnableCollab ? null : activePluginModel;
+        const collabRequested = effectiveCollab.enabled && collabPolicyEligible && policyEnabled;
+        const goalPluginModel = collabRequested ? null : activePluginModel;
         const goalModelGroup = goalPluginModel ? null
           : activeModelGroup ?? (sourceRoutesImplicit
             ? implicitSourceRouteSelection(modelGroupsConfig, { ...goalBaseRoute, agentDeviceId: effectiveAgentDeviceId }) : null);
@@ -7715,6 +7725,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!keptHasSource) throw new Error(t('newChat.noProvider.description'));
         }
         const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
+        // 同 handleSend：省略 agentDeviceId 的旧宿主 ACP 仅在 Lead 位于宿主时成立（独立运行设备除外）。
+        const shouldEnableCollab =
+          collabRequested && !isOmittedHostAcpCollabIncompatibleWithLead(effectiveCollab, routeAgentDeviceId);
         const persistedAgentKind = routedTo?.agentKind ?? goalBaseRoute.persistedAgentKind;
         const isRoutedPluginEngine = persistedAgentKind === 'acp';
         const capabilityAgentKind = dbToMakerAgentKind(
@@ -9256,7 +9269,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           submitLabel={t('orca.createWorker.enableCollabSubmit')}
           requireWorkerPermissionModeSupport
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
-          pluginEnginesEnabled={!effectiveDeviceLinkDeviceId && !effectiveRemoteHostId}
+          pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}
