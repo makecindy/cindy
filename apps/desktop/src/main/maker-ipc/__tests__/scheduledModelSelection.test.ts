@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import {
@@ -1340,13 +1343,14 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
   it('sends the failed head once on the explicitly selected local runtime', async () => {
     const { AgentInputCoordinator } = await import('../agent-input-coordinator.desktop');
     const { applyPendingAgentSwitchIfIdle } = await import('../sessionAgentSwitchHandler');
-    const { createSessionControlRuntimeWriter } = await import('../sessionControlRuntimeWriter');
+    const { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } = await import('../sessionControlRuntimeWriter');
     const { createSessionControlService } = await import('../sessionControlService');
     const { getSessionRuntimeControlSnapshot } = await import('../sessionRuntimeControl');
     const { runModelGroupBeforeSend } = await import('../../model-groups/applyTurnRouting');
     const store = testModelChoiceStore(() => 'fixture-owner');
     const model = 'gpt-6.2-astra';
     const h = await setupSetModelHarness({ agentKind: 'codex', model, providerId: 'openai', scheduledModelBaseline: null }, { choiceStore: store });
+    h.row.source = 'bot';
     const profile = { agentKind: 'codex' as const, model, providerId: 'openai', agentDeviceId: null, effort: 'high' as const, fastMode: false };
     const deps = {
       getSessionRow: async () => ({ ...h.row, id: h.id }), getLiveSession: () => ({ isTurnRunning: () => false }),
@@ -1356,7 +1360,10 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     const writer = createSessionControlRuntimeWriter({
       agentSwitchPending: h.pending, agentSwitchDeps: deps, assertModelRouteUsable: async () => undefined,
       getDesktopProviderService: () => ({ listProviders: async () => h.providers as never }),
-      keepSessionTaskChoice: async () => {}, readSessionRuntimeProfiles: async () => ({
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        updateScheduledPreference: h.updateScheduledPreference,
+        reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+      }), readSessionRuntimeProfiles: async () => ({
         baseline: profile, effective: profile, control: getSessionRuntimeControlSnapshot(h.id), pendingMutation: null,
       }), readUsableAgentDeviceProviders: async () => [], shouldApplyExclusiveProviderRerouteLive: () => false,
       applySessionRuntimeSelection: (id, m, p, s, options) => h.handleSetModel(id, m, p, undefined, s, options),
@@ -1367,6 +1374,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     const persisted = vi.fn();
     const dispatched = vi.fn();
     const accepted = vi.fn();
+    const botGroup = vi.fn(async () => ({ type: 'route' as const, id: 'bot-profile' }));
     const { createMakerSendTransaction } = await import('../makerSendTransaction');
     const { getMainClassicalStyle, getResolvedMainLocale } = await import('../../i18n.desktop');
     const local: import('../makerSendTransaction').MakerSendTransactionSession = {
@@ -1396,7 +1404,8 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         await applyPendingAgentSwitchIfIdle(deps, id);
         await runModelGroupBeforeSend({
           readSession: async () => h.row, readDeferredChoice: store.read,
-          resolveDeferredSelection: staleSelection, evaluateTurnRouting: async () => ({ action: 'keep' }),
+          resolveDeferredSelection: staleSelection, readBotProfileModelGroup: botGroup,
+          evaluateTurnRouting: async () => ({ action: 'keep' }),
         } as never, id);
       },
     });
@@ -1408,6 +1417,10 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       onAcceptedQueuedMessage: accepted,
     });
     const clientId = 'original';
+    const owner = await import('../../ownerContext');
+    const fixtureDir = await mkdtemp(join(tmpdir(), 'cindy-next-send-'));
+    const ownerId = vi.spyOn(owner, 'activeDataOwnerId').mockReturnValue('fixture-owner');
+    const ownerPath = vi.spyOn(owner, 'ownerScopedPath').mockImplementation((...parts) => join(fixtureDir, ...parts));
     try {
       const previous = await store.write(h.id, { kind: 'route', selection: { type: 'route', id: 'old' }, options: {} });
       coordinator.enqueue(h.id, { clientId, text: 'fixture', persistedContent: 'fixture', workingDir: '/repo',
@@ -1433,9 +1446,13 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       expect(dispatched).toHaveBeenCalledExactlyOnceWith(null, 'openai', model);
       expect(accepted).toHaveBeenCalledOnce();
       expect(staleSelection).toHaveBeenCalledOnce();
+      expect(botGroup).toHaveBeenCalledExactlyOnceWith(h.id);
       expect(coordinator.getProjection(h.id).pendingQueue).toHaveLength(0);
     } finally {
+      ownerPath.mockRestore();
+      ownerId.mockRestore();
       h.cleanup();
+      await rm(fixtureDir, { recursive: true, force: true });
     }
   });
 

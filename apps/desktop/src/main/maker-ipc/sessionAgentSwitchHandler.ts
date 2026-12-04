@@ -623,8 +623,13 @@ export interface PublicAgentSwitchIntent {
 }
 
 /** Pending switch choices, consumed only at the send boundary. */
+type SelectionWriteGuard = {
+  beforeMutation?: () => Promise<void>;
+  assertSelectionCurrent?: () => void;
+};
+
 export interface PendingAgentSwitchRegistry {
-  set(sessionId: string, intent: PendingAgentSwitchIntent): void | Promise<void>;
+  set(sessionId: string, intent: PendingAgentSwitchIntent, guard?: SelectionWriteGuard): void | Promise<void>;
   get(sessionId: string): PendingAgentSwitchIntent | undefined;
   clear(sessionId: string): void | Promise<void>;
   /** Clears a persisted deferred smart-route choice (`kind: 'route'`) when the user picks a concrete model directly. */
@@ -711,7 +716,7 @@ export function createPendingAgentSwitchRegistry(
       forget(sessionId);
     }
   };
-  function change(sessionId: string, intent?: PendingAgentSwitchIntent, expectedRevision?: number) {
+  function change(sessionId: string, intent?: PendingAgentSwitchIntent, expectedRevision?: number, guard?: SelectionWriteGuard) {
     const snapshot = state();
     const apply = () => {
       const revision = snapshot.revisions.get(sessionId) ?? 0;
@@ -746,6 +751,10 @@ export function createPendingAgentSwitchRegistry(
         const userChoice = isUserPendingAgentSwitchIntent(intent);
         if (userChoice || explicitAgentChoice) {
           const saved = await persistence.read(sessionId);
+          if (explicitAgentChoice) {
+            if (guard?.beforeMutation) await guard.beforeMutation();
+            guard?.assertSelectionCurrent?.();
+          }
           assertCurrent();
           if (saved && (userChoice || saved.choice.kind === 'route')) {
             const cleared = await persistence.clear(sessionId, saved.raw);
@@ -788,7 +797,7 @@ export function createPendingAgentSwitchRegistry(
   return {
     restore: persistence ? restore : undefined,
     canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
-    set: (sessionId, intent) => { const result = change(sessionId, intent); if (result instanceof Promise) return result.then(() => undefined); },
+    set: (sessionId, intent, guard) => { const result = change(sessionId, intent, undefined, guard); if (result instanceof Promise) return result.then(() => undefined); },
     get: (sessionId) => state().pending.get(sessionId),
     forget,
     markModelGroupPick: (sessionId, pickedKey) => {
@@ -1581,7 +1590,7 @@ export async function performSessionAgentSwitch(
       intent.targetAgentDeviceId = targetAgentDeviceId;
       intent.rememberRemoteSelection = true;
     }
-    await deps.pendingSwitches.set(sessionId, intent);
+    await deps.pendingSwitches.set(sessionId, intent, params);
     if (!intent.rememberRemoteSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
     }

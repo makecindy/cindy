@@ -582,6 +582,21 @@ describe('runtime harness selection', () => {
 
     // Passing self-mac normalizes to agentDeviceId: null and triggers onExplicitRouteSelected.
     expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
+    // The write guard must still approve at the final store boundary.
+    const readChoice = store.read;
+    let writeAllowed = true;
+    vi.spyOn(store, 'read').mockImplementationOnce(async id => {
+      const choice = await readChoice(id);
+      writeAllowed = false;
+      return choice;
+    });
+    const denied = new Error('write no longer admitted');
+    await expect(writer({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' },
+      beforeMutation: async () => { if (!writeAllowed) throw denied; },
+    })).rejects.toBe(denied);
+    expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
+    expect(pending.get('writer-s1')).toBeUndefined();
     // A newer selection written after the read owns its revision. The older call must fail before staging.
     clearChoice.mockImplementationOnce(async (id, expected) => {
       await store.write(id, { kind: 'route', selection: { type: 'route', id: 'newer' }, options: {} }, expected);
