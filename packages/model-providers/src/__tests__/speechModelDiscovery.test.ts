@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
-import { isAgentSelectableModel } from '../classification.js';
+import { classifyModel, isAgentSelectableModel } from '../classification.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
 import { mergeDiscoveredRuntimeModels, pickModelMetadata, validModelMetadata } from '../modelMetadataLayers.js';
 import { resolveCatalogModelNativeApi, resolveModelNativeApi } from '../modelRegistry.js';
@@ -17,6 +17,39 @@ function provider(models: ProviderRuntimeModelConfig[], id = 'speech-account') {
 }
 
 describe('BYOK speech discovery and projection', () => {
+  // Unit, #15359: a bare ID from the OpenAI preset used to opt both engines into Responses.
+  // Exercise fresh discovery and the same provider reopened with pre-fix ID-only records.
+  it('keeps official transcription and realtime endpoints out of both agent selectors', () => {
+    const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api', 'gpt-6.2-sol'];
+    const baseUrl = 'https://API.OpenAI.com:443/v1/';
+    const discovered = parseModelsListResponse({ data: ids.map(id => ({ id })) }, baseUrl + 'models')!;
+    expect(discovered[0].discoveredMetadata?.mode).toBeUndefined();
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'openai-api')!;
+    for (const models of [mergeDiscoveredRuntimeModels([], discovered), ids.map(id => ({ id, name: id }))]) {
+      const p = buildUserProvider({ id: 'official-account', name: 'OpenAI', runtimes: {
+        codex: { ...preset.runtimes.codex!, baseUrl, catalogPresetId: preset.id, models },
+        pi: { ...preset.runtimes.pi!, baseUrl, catalogPresetId: preset.id, models },
+      } }, { modelRegistry: registry, presets: BUNDLED_CATALOG.presets });
+      expect(p.audioModels?.map(m => [m.id, m.mode])).toEqual([
+        ['gpt-transcribe', 'audio_transcription'], ['gpt-live-transcribe', 'realtime'],
+        ['gpt-realtime-translate', 'realtime'],
+      ]);
+      for (const agent of ['codex', 'pi'] as const) {
+        const rows = p.models[agent]!;
+        expect(rows.find(m => m.id === 'gpt-5-search-api')).toMatchObject({
+          mode: 'web_search', nativeApi: 'openai-completions', interfaceUnavailable: true,
+        });
+        expect(rows.filter(m => classifyModel(m) === 'stt').map(m => m.id)).toEqual(['gpt-transcribe']);
+        expect(rows.filter(m => isAgentSelectableModel(m, { userProvider: true }))
+          .map(m => m.id)).toEqual(['gpt-6.2-sol']);
+      }
+    }
+    const relay = provider(ids.map(id => ({ id, name: id })));
+    expect(relay.audioModels).toBeUndefined();
+    expect(isAgentSelectableModel(relay.models.codex!.find(m => m.id === 'gpt-5-search-api')!,
+      { userProvider: true })).toBe(true);
+  });
+
   it.each([
     [null, undefined, null],
     ['openai-completions', undefined, 'openai-completions'],

@@ -1,0 +1,1038 @@
+// Native macOS ScreenCaptureKit + VideoToolbox hardware H.264 capture helper
+// for Cindy Remote Daemon (`cindy-remote-media` H264Command video source).
+//
+// Incorporates PR #15027 production macOS optimizations directly on the native path:
+//   1. Stationary-frame skip: ignores SCFrameStatusIdle & empty SCStreamFrameInfoDirtyRects
+//      so unchanged screens never trigger redundant VideoToolbox hardware encodes.
+//   2. Post-unlock settle (~750ms) + bounded retry backoff on SCShareableContent / SCStream
+//      transient `code=5` errors during macOS login/unlock transitions.
+//   3. Independent cached cursor overlay (PNG + hotspot + standard CSS shape) pushed via
+//      the same stdout binary stream (`kFlagCursorJson = 0x02`) into `peer.rs` `latest_cursor`.
+//   4. Upstream capture pause/resume on `viewer-hidden` (`'p'` pauses encoding & cursor poll;
+//      `'r'` resumes and forces an immediate SPS/PPS + IDR keyframe).
+//
+// Wire format on stdout (big-endian, matching native-media/src/encoder.rs H264StreamFramer):
+//   [u32 payload_len][u8 flags][u32 duration_ms][payload]
+//   flags:
+//     0x01 (kFlagKeyframe)   -> H.264 IDR keyframe (with prepended SPS/PPS)
+//     0x02 (kFlagCursorJson) -> UTF-8 JSON RemoteDesktopCursor (or "null")
+//
+// Control on stdin:
+//   'k' -> force an immediate IDR keyframe (SPS/PPS + IDR) on next encoded frame.
+//   'p' -> pause capture encoding & cursor polling (`viewer-hidden = true`).
+//   'r' -> resume capture encoding & cursor polling + force immediate IDR keyframe.
+//   EOF -> gracefully stop SCStream + VTCompressionSession and exit 0.
+//
+// Usage:
+//   cindy-macos-h264-capture --self-test
+//   cindy-macos-h264-capture <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds]
+//                            [--cursor-overlay] [--post-unlock-delay-ms <ms>]
+
+#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreImage/CoreImage.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <ImageIO/ImageIO.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <VideoToolbox/VideoToolbox.h>
+#import <arpa/inet.h>
+#import <dlfcn.h>
+#import <errno.h>
+#import <signal.h>
+#import <stdatomic.h>
+#import <stdint.h>
+#import <unistd.h>
+
+static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
+static const uint8_t kFlagKeyframe = 0x01;
+static const uint8_t kFlagCursorJson = 0x02;
+
+static const int kContentMaxAttempts = 4;
+static const int64_t kContentRetryDelayNs = 300 * NSEC_PER_MSEC;
+static const int kStreamMaxRestarts = 3;
+static const int64_t kStreamRestartDelayNs = 350 * NSEC_PER_MSEC;
+
+typedef void (^H264PacketCallback)(NSData *annexB, BOOL keyframe, uint32_t durationMs);
+
+static NSData *encodeSnapshot(CVPixelBufferRef pixels) {
+  CIImage *image = [CIImage imageWithCVPixelBuffer:pixels];
+  CIContext *context = [CIContext contextWithOptions:nil];
+  CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  NSData *jpeg = nil;
+  for (NSNumber *quality in @[@0.55, @0.35, @0.15]) {
+    jpeg = [context JPEGRepresentationOfImage:image colorSpace:color
+      options:@{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: quality}];
+    if (jpeg.length && jpeg.length <= 180000) break;
+  }
+  CGColorSpaceRelease(color);
+  return jpeg.length <= 180000 ? jpeg : nil;
+}
+
+static BOOL writeFramedPacket(int fd, NSData *payload, uint8_t flags, uint32_t durationMs) {
+  if (!payload || payload.length == 0 || payload.length > 8 * 1024 * 1024) return NO;
+  uint8_t header[9];
+  uint32_t lenBe = htonl((uint32_t)payload.length);
+  uint32_t durBe = htonl(durationMs > 0 ? durationMs : 33);
+  memcpy(header, &lenBe, 4);
+  header[4] = flags;
+  memcpy(header + 5, &durBe, 4);
+
+  const uint8_t *parts[2] = {header, payload.bytes};
+  size_t lens[2] = {sizeof(header), payload.length};
+  for (int i = 0; i < 2; i++) {
+    const uint8_t *p = parts[i];
+    size_t rem = lens[i];
+    while (rem > 0) {
+      ssize_t written = write(fd, p, rem);
+      if (written < 0) {
+        if (errno == EINTR) continue;
+        return NO;
+      }
+      if (written == 0) return NO;
+      p += written;
+      rem -= (size_t)written;
+    }
+  }
+  return YES;
+}
+
+static BOOL dirtyRectArrayHasChanges(NSArray *dirtyRects) {
+  if (!dirtyRects) return YES; // Unknown dirty region -> encode conservatively.
+  if (dirtyRects.count == 0) return NO;
+  for (id item in dirtyRects) {
+    if (![item isKindOfClass:[NSDictionary class]]) return YES;
+    CGRect rect = CGRectZero;
+    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)item, &rect)) {
+      return YES;
+    }
+    if (!CGRectIsEmpty(rect)) return YES;
+  }
+  return NO;
+}
+
+// ─── VideoToolbox Hardware H.264 Encoder ──────────────────────────────────────
+
+@interface CindyVTH264Encoder : NSObject
+@property(nonatomic, assign, readonly) int32_t width;
+@property(nonatomic, assign, readonly) int32_t height;
+@property(nonatomic, assign, readonly) int32_t fps;
+@property(nonatomic, assign, readonly) int32_t bitrateBps;
+- (nullable instancetype)initWithWidth:(int32_t)width
+                                height:(int32_t)height
+                                   fps:(int32_t)fps
+                            bitrateBps:(int32_t)bitrateBps
+                              callback:(H264PacketCallback)callback;
+- (void)requestKeyframe;
+- (BOOL)hasPendingKeyframe;
+- (BOOL)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer pts:(CMTime)pts duration:(CMTime)duration;
+- (void)flushAndInvalidate;
+@end
+
+static BOOL isSampleKeyframe(CMSampleBufferRef sampleBuffer) {
+  CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+  if (!attachments || CFArrayGetCount(attachments) == 0) return YES;
+  CFDictionaryRef dict = CFArrayGetValueAtIndex(attachments, 0);
+  if (!dict) return YES;
+  CFBooleanRef notSync = CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+  return (notSync == NULL || !CFBooleanGetValue(notSync));
+}
+
+static NSData *extractAnnexBFromSampleBuffer(CMSampleBufferRef sampleBuffer, BOOL keyframe) {
+  NSMutableData *out = [NSMutableData data];
+
+  if (keyframe) {
+    CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sampleBuffer);
+    if (format) {
+      size_t paramCount = 0;
+      OSStatus countStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+          format, 0, NULL, NULL, &paramCount, NULL);
+      if (countStatus == noErr) {
+        for (size_t i = 0; i < paramCount; i++) {
+          const uint8_t *psPtr = NULL;
+          size_t psLen = 0;
+          if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                  format, i, &psPtr, &psLen, NULL, NULL) == noErr &&
+              psPtr != NULL && psLen > 0) {
+            [out appendBytes:kAnnexBStartCode length:4];
+            [out appendBytes:psPtr length:psLen];
+          }
+        }
+      }
+    }
+  }
+
+  CMBlockBufferRef blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer);
+  if (!blockBuffer) return nil;
+
+  size_t lengthAtOffset = 0;
+  size_t totalLength = 0;
+  char *dataPtr = NULL;
+  if (CMBlockBufferGetDataPointer(blockBuffer, 0, &lengthAtOffset, &totalLength, &dataPtr) !=
+          kCMBlockBufferNoErr ||
+      totalLength == 0) {
+    return nil;
+  }
+
+  NSMutableData *contiguousCopy = nil;
+  const uint8_t *bytes = (const uint8_t *)dataPtr;
+  if (!dataPtr || lengthAtOffset < totalLength) {
+    contiguousCopy = [NSMutableData dataWithLength:totalLength];
+    if (CMBlockBufferCopyDataBytes(blockBuffer, 0, totalLength, contiguousCopy.mutableBytes) !=
+        kCMBlockBufferNoErr) {
+      return nil;
+    }
+    bytes = (const uint8_t *)contiguousCopy.bytes;
+  }
+
+  size_t offset = 0;
+  while (offset + 4 <= totalLength) {
+    uint32_t nalLenBe = 0;
+    memcpy(&nalLenBe, bytes + offset, 4);
+    uint32_t nalLen = ntohl(nalLenBe);
+    offset += 4;
+    if (nalLen == 0 || offset + nalLen > totalLength) break;
+    [out appendBytes:kAnnexBStartCode length:4];
+    [out appendBytes:bytes + offset length:nalLen];
+    offset += nalLen;
+  }
+
+  return out.length > 0 ? out : nil;
+}
+
+@implementation CindyVTH264Encoder {
+  VTCompressionSessionRef _session;
+  H264PacketCallback _callback;
+  atomic_bool _forceKeyframe;
+  uint32_t _defaultDurationMs;
+}
+
+static void vtOutputCallback(void *outputCallbackRefCon,
+                             void *sourceFrameRefCon,
+                             OSStatus status,
+                             VTEncodeInfoFlags infoFlags,
+                             CMSampleBufferRef sampleBuffer) {
+  (void)sourceFrameRefCon;
+  (void)infoFlags;
+  if (status != noErr || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) return;
+  CindyVTH264Encoder *self = (__bridge CindyVTH264Encoder *)outputCallbackRefCon;
+  if (!self || !self->_callback) return;
+
+  BOOL keyframe = isSampleKeyframe(sampleBuffer);
+  NSData *annexB = extractAnnexBFromSampleBuffer(sampleBuffer, keyframe);
+  if (!annexB || annexB.length == 0) return;
+
+  CMTime dur = CMSampleBufferGetDuration(sampleBuffer);
+  uint32_t durMs = self->_defaultDurationMs;
+  if (CMTIME_IS_VALID(dur) && !CMTIME_IS_INDEFINITE(dur) && dur.timescale > 0) {
+    double secs = CMTimeGetSeconds(dur);
+    if (secs > 0.001 && secs < 1.0) durMs = (uint32_t)(secs * 1000.0);
+  }
+  self->_callback(annexB, keyframe, durMs);
+}
+
+- (nullable instancetype)initWithWidth:(int32_t)width
+                                height:(int32_t)height
+                                   fps:(int32_t)fps
+                            bitrateBps:(int32_t)bitrateBps
+                              callback:(H264PacketCallback)callback {
+  if ((self = [super init])) {
+    _width = (width & ~1);
+    _height = (height & ~1);
+    if (_width < 2 || _height < 2) return nil;
+    _fps = fps < 5 ? 5 : (fps > 60 ? 60 : fps);
+    _bitrateBps = bitrateBps < 250000 ? 250000 : bitrateBps;
+    _defaultDurationMs = (uint32_t)(1000 / _fps);
+    _callback = [callback copy];
+    atomic_init(&_forceKeyframe, true);
+
+    NSDictionary *encoderSpec = @{
+      (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
+    };
+    OSStatus status = VTCompressionSessionCreate(
+        kCFAllocatorDefault,
+        _width,
+        _height,
+        kCMVideoCodecType_H264,
+        (__bridge CFDictionaryRef)encoderSpec,
+        NULL,
+        NULL,
+        vtOutputCallback,
+        (__bridge void *)self,
+        &_session);
+    if (status != noErr || !_session) return nil;
+
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_ProfileLevel,
+                         kVTProfileLevel_H264_Baseline_AutoLevel);
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_AverageBitRate,
+                         (__bridge CFTypeRef)@(_bitrateBps));
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_ExpectedFrameRate,
+                         (__bridge CFTypeRef)@(_fps));
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                         (__bridge CFTypeRef)@(_fps * 2));
+    VTSessionSetProperty(_session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
+                         (__bridge CFTypeRef)@(2.0));
+    VTCompressionSessionPrepareToEncodeFrames(_session);
+  }
+  return self;
+}
+
+- (void)requestKeyframe {
+  atomic_store(&_forceKeyframe, true);
+}
+
+- (BOOL)hasPendingKeyframe {
+  return atomic_load(&_forceKeyframe);
+}
+
+- (BOOL)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer pts:(CMTime)pts duration:(CMTime)duration {
+  if (!_session || !pixelBuffer) return NO;
+  NSDictionary *props = nil;
+  if (atomic_exchange(&_forceKeyframe, false)) {
+    props = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
+  }
+  OSStatus status = VTCompressionSessionEncodeFrame(
+      _session, pixelBuffer, pts, duration, (__bridge CFDictionaryRef)props, NULL, NULL);
+  return status == noErr;
+}
+
+- (void)flushAndInvalidate {
+  if (_session) {
+    VTCompressionSessionCompleteFrames(_session, kCMTimeInvalid);
+    VTCompressionSessionInvalidate(_session);
+    CFRelease(_session);
+    _session = NULL;
+  }
+}
+
+- (void)dealloc {
+  [self flushAndInvalidate];
+}
+@end
+
+// ─── Cached Cursor PNG + Shape Overlay (aligned with PR #15027) ───────────────
+
+@interface CindyCursorCacheEntry : NSObject
+@property(nonatomic, copy) NSString *pngBase64;
+@property(nonatomic, copy) NSString *shape;
+@property(nonatomic, assign) double width;
+@property(nonatomic, assign) double height;
+@end
+@implementation CindyCursorCacheEntry
+@end
+
+@interface CindyCursorImageCache : NSObject
+@property(nonatomic, assign, readonly) NSUInteger encodeCount;
+- (nullable CindyCursorCacheEntry *)entryForImageData:(NSData *)tiffData
+                                                image:(nullable NSImage *)image
+                                                 size:(NSSize)size
+                                              hotSpot:(NSPoint)hotSpot
+                                                shape:(NSString *)shape;
+@end
+
+@implementation CindyCursorImageCache {
+  NSMutableDictionary<NSString *, CindyCursorCacheEntry *> *_entries;
+  NSMutableArray<NSString *> *_order;
+  NSUInteger _encodeCount;
+}
+- (instancetype)init {
+  if ((self = [super init])) {
+    _entries = [NSMutableDictionary dictionary];
+    _order = [NSMutableArray array];
+  }
+  return self;
+}
+- (NSUInteger)encodeCount {
+  return _encodeCount;
+}
+- (nullable CindyCursorCacheEntry *)entryForImageData:(NSData *)tiffData
+                                                image:(nullable NSImage *)image
+                                                 size:(NSSize)size
+                                              hotSpot:(NSPoint)hotSpot
+                                                shape:(NSString *)shape {
+  if (!tiffData || tiffData.length == 0 || size.width <= 0 || size.height <= 0) return nil;
+  // Fast FNV-1a 64-bit hash + length + geometry key to avoid re-encoding PNGs on stationary cursors.
+  uint64_t h = 1469598103934665603ULL;
+  const uint8_t *bytes = tiffData.bytes;
+  for (NSUInteger i = 0; i < tiffData.length; i++) {
+    h ^= bytes[i];
+    h *= 1099511628211ULL;
+  }
+  NSString *key = [NSString stringWithFormat:@"%.1fx%.1f:%.1f,%.1f:%lu:%llx",
+      size.width, size.height, hotSpot.x, hotSpot.y, (unsigned long)tiffData.length, h];
+  CindyCursorCacheEntry *cached = _entries[key];
+  if (cached) return cached;
+
+  NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiffData];
+  if (!rep && image) {
+    CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
+    if (cg) rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+  }
+  if (!rep) return nil;
+  NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+  if (!png || png.length == 0 || png.length > 48 * 1024) return nil;
+
+  NSString *b64 = [png base64EncodedStringWithOptions:0];
+  if (!b64 || b64.length > 65536) return nil;
+
+  _encodeCount += 1;
+  CindyCursorCacheEntry *entry = [CindyCursorCacheEntry new];
+  entry.pngBase64 = b64;
+  entry.shape = shape ?: @"default";
+  entry.width = MIN(256.0, MAX(1.0, size.width));
+  entry.height = MIN(256.0, MAX(1.0, size.height));
+
+  if (_order.count >= 32) {
+    NSString *oldest = _order.firstObject;
+    if (oldest) {
+      [_entries removeObjectForKey:oldest];
+      [_order removeObjectAtIndex:0];
+    }
+  }
+  _entries[key] = entry;
+  [_order addObject:key];
+  return entry;
+}
+@end
+
+static NSString *standardCursorShape(NSCursor *cursor) {
+  if (!cursor) return @"default";
+  NSCursor *cursors[] = {
+    NSCursor.arrowCursor, NSCursor.IBeamCursor, NSCursor.pointingHandCursor,
+    NSCursor.crosshairCursor, NSCursor.openHandCursor, NSCursor.closedHandCursor,
+    NSCursor.resizeLeftRightCursor, NSCursor.resizeUpDownCursor,
+    NSCursor.operationNotAllowedCursor, NSCursor.dragCopyCursor,
+    NSCursor.dragLinkCursor, NSCursor.IBeamCursorForVerticalLayout
+  };
+  NSArray<NSString *> *shapes = @[
+    @"default", @"text", @"pointer", @"crosshair", @"grab", @"grabbing",
+    @"ew-resize", @"ns-resize", @"not-allowed", @"copy", @"alias", @"vertical-text"
+  ];
+  for (NSUInteger i = 0; i < sizeof(cursors) / sizeof(cursors[0]); i++) {
+    NSCursor *cand = cursors[i];
+    if (cand && [cursor isEqual:cand]) return shapes[i];
+  }
+  return @"default";
+}
+
+static NSDictionary *readCursorForBounds(CGRect bounds, CindyCursorImageCache *cache) {
+  if (CGRectIsEmpty(bounds)) return nil;
+  typedef boolean_t (*CursorVisibleFn)(void);
+  CursorVisibleFn isVisibleFn = (CursorVisibleFn)dlsym(RTLD_DEFAULT, "CGCursorIsVisible");
+  BOOL visible = isVisibleFn ? (isVisibleFn() != 0) : YES;
+  NSCursor *cursor = [NSCursor currentSystemCursor];
+  if (!cursor || !cursor.image) return nil;
+
+  CGEventRef ev = CGEventCreate(NULL);
+  CGPoint loc = ev ? CGEventGetLocation(ev) : CGPointZero;
+  if (ev) CFRelease(ev);
+
+  if (!CGRectContainsPoint(bounds, loc)) {
+    visible = NO;
+  }
+  double nx = (loc.x - bounds.origin.x) / MAX(1.0, bounds.size.width);
+  double ny = (loc.y - bounds.origin.y) / MAX(1.0, bounds.size.height);
+  nx = MIN(1.0, MAX(0.0, nx));
+  ny = MIN(1.0, MAX(0.0, ny));
+
+  NSData *tiff = cursor.image.TIFFRepresentation;
+  CindyCursorCacheEntry *entry = [cache entryForImageData:tiff
+                                                    image:cursor.image
+                                                     size:cursor.image.size
+                                                  hotSpot:cursor.hotSpot
+                                                    shape:standardCursorShape(cursor)];
+  if (!entry) return nil;
+  double hotX = MIN(entry.width, MAX(0.0, cursor.hotSpot.x));
+  double hotY = MIN(entry.height, MAX(0.0, cursor.hotSpot.y));
+  return @{
+    @"visible": @(visible),
+    @"x": @(nx),
+    @"y": @(ny),
+    @"width": @(entry.width),
+    @"height": @(entry.height),
+    @"hotX": @(hotX),
+    @"hotY": @(hotY),
+    @"shape": entry.shape,
+    @"png": entry.pngBase64,
+  };
+}
+
+// ─── ScreenCaptureKit Stream Output (with stationary-frame skip + pause gate) ─
+
+API_AVAILABLE(macos(12.3))
+@interface H264ScreenOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+@property(nonatomic, strong) CindyVTH264Encoder *encoder;
+@property(nonatomic, copy) void (^onSnapshot)(CVPixelBufferRef pixels);
+@property(nonatomic, copy) void (^onStreamStopped)(void);
+@property(nonatomic, assign) int32_t fps;
+@property(nonatomic, assign) int64_t frameIndex;
+@property(nonatomic, assign) BOOL emittedFirstFrame;
+@property(nonatomic, assign) atomic_bool *pausedFlag;
+- (void)reencodeCachedKeyframe;
+@end
+
+@implementation H264ScreenOutput {
+  CVPixelBufferRef _lastPixelBuffer;
+}
+
+- (void)dealloc {
+  if (_lastPixelBuffer) {
+    CVPixelBufferRelease(_lastPixelBuffer);
+    _lastPixelBuffer = NULL;
+  }
+}
+
+- (void)reencodeCachedKeyframe {
+  if (!_lastPixelBuffer || !self.encoder) return;
+  if (self.pausedFlag && atomic_load(self.pausedFlag)) return;
+  [self.encoder requestKeyframe];
+  CMTime pts = CMTimeMake(self.frameIndex, self.fps);
+  CMTime dur = CMTimeMake(1, self.fps);
+  self.frameIndex += 1;
+  if ([self.encoder encodePixelBuffer:_lastPixelBuffer pts:pts duration:dur]) {
+    self.emittedFirstFrame = YES;
+  }
+}
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+  (void)stream;
+  if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer)) return;
+  if (self.pausedFlag && atomic_load(self.pausedFlag)) return;
+
+  @autoreleasepool {
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    NSDictionary *info = (attachments && CFArrayGetCount(attachments) > 0)
+        ? (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0)
+        : nil;
+
+    NSNumber *statusNum = [info[SCStreamFrameInfoStatus] isKindOfClass:[NSNumber class]]
+        ? info[SCStreamFrameInfoStatus]
+        : nil;
+    if (statusNum) {
+      NSInteger st = statusNum.integerValue;
+      // Skip stationary/idle frames unless a viewer explicitly requested an IDR keyframe (#15027).
+      if (st == SCFrameStatusIdle || st == SCFrameStatusBlank || st == SCFrameStatusSuspended) {
+        if (st == SCFrameStatusIdle && [self.encoder hasPendingKeyframe] && _lastPixelBuffer) {
+          [self reencodeCachedKeyframe];
+        }
+        return;
+      }
+      if (st == SCFrameStatusStopped) {
+        if (self.onStreamStopped) self.onStreamStopped();
+        return;
+      }
+    }
+
+    // Even a Complete sample can report zero non-empty dirty rectangles.
+    // Skip encoding once we have an initial frame and no IDR keyframe is pending.
+    if (self.emittedFirstFrame && ![self.encoder hasPendingKeyframe]) {
+      NSArray *dirtyRects = [info[SCStreamFrameInfoDirtyRects] isKindOfClass:[NSArray class]]
+          ? info[SCStreamFrameInfoDirtyRects]
+          : nil;
+      if (dirtyRects && !dirtyRectArrayHasChanges(dirtyRects)) {
+        return;
+      }
+    }
+
+    CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!pb) return;
+    if (!self.encoder) {
+      void (^snapshot)(CVPixelBufferRef) = self.onSnapshot;
+      self.onSnapshot = nil;
+      if (snapshot) snapshot(pb);
+      return;
+    }
+    if (_lastPixelBuffer != pb) {
+      if (_lastPixelBuffer) CVPixelBufferRelease(_lastPixelBuffer);
+      _lastPixelBuffer = CVPixelBufferRetain(pb);
+    }
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    if (!CMTIME_IS_VALID(pts)) pts = CMTimeMake(self.frameIndex, self.fps);
+    CMTime dur = CMTimeMake(1, self.fps);
+    self.frameIndex += 1;
+    if ([self.encoder encodePixelBuffer:pb pts:pts duration:dur]) {
+      self.emittedFirstFrame = YES;
+    }
+  }
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+  (void)stream;
+  (void)error;
+  if (self.onStreamStopped) self.onStreamStopped();
+}
+@end
+
+// ─── Self-Test (no TCC Screen Recording permission required) ──────────────────
+
+static int runSelfTest(void) {
+  __block NSUInteger packetCount = 0;
+  __block NSUInteger keyframeCount = 0;
+  __block BOOL sawAnnexB = NO;
+  __block BOOL sawSpsAndIdr = NO;
+
+  CindyVTH264Encoder *enc = [[CindyVTH264Encoder alloc]
+      initWithWidth:320
+             height:180
+                fps:30
+         bitrateBps:1500000
+           callback:^(NSData *annexB, BOOL keyframe, uint32_t durationMs) {
+             (void)durationMs;
+             packetCount += 1;
+             if (keyframe) keyframeCount += 1;
+             const uint8_t *b = annexB.bytes;
+             if (annexB.length >= 5 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 1) {
+               sawAnnexB = YES;
+               BOOL hasSps = NO, hasIdr = NO;
+               for (size_t i = 0; i + 4 < annexB.length; i++) {
+                 if (b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 0 && b[i + 3] == 1) {
+                   uint8_t nalType = b[i + 4] & 0x1F;
+                   if (nalType == 7) hasSps = YES;
+                   if (nalType == 5) hasIdr = YES;
+                 }
+               }
+               if (hasSps && hasIdr) sawSpsAndIdr = YES;
+             }
+           }];
+  if (!enc) {
+    fprintf(stderr, "VideoToolbox encoder init failed\n");
+    return 1;
+  }
+
+  // Verify stationary dirty-rect detection helper (#15027).
+  NSDictionary *emptyDict = CFBridgingRelease(CGRectCreateDictionaryRepresentation(CGRectZero));
+  NSDictionary *nonEmptyDict = CFBridgingRelease(CGRectCreateDictionaryRepresentation(CGRectMake(10, 10, 40, 20)));
+  if (dirtyRectArrayHasChanges(@[]) || dirtyRectArrayHasChanges(@[emptyDict])) {
+    fprintf(stderr, "dirtyRectArrayHasChanges failed empty check\n");
+    return 5;
+  }
+  if (!dirtyRectArrayHasChanges(@[emptyDict, nonEmptyDict]) || !dirtyRectArrayHasChanges(nil)) {
+    fprintf(stderr, "dirtyRectArrayHasChanges failed changed check\n");
+    return 6;
+  }
+
+  // Verify cursor PNG image cache hits without redundant PNG encodes (#15027).
+  NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+      initWithBitmapDataPlanes:NULL
+                    pixelsWide:16
+                    pixelsHigh:16
+                 bitsPerSample:8
+               samplesPerPixel:4
+                      hasAlpha:YES
+                      isPlanar:NO
+                colorSpaceName:NSCalibratedRGBColorSpace
+                   bytesPerRow:0
+                  bitsPerPixel:0];
+  NSData *sampleTiff = rep.TIFFRepresentation;
+  CindyCursorImageCache *cursorCache = [CindyCursorImageCache new];
+  CindyCursorCacheEntry *c1 = [cursorCache entryForImageData:sampleTiff
+                                                       image:nil
+                                                        size:NSMakeSize(16, 16)
+                                                     hotSpot:NSMakePoint(2, 2)
+                                                       shape:@"default"];
+  CindyCursorCacheEntry *c2 = [cursorCache entryForImageData:sampleTiff
+                                                       image:nil
+                                                        size:NSMakeSize(16, 16)
+                                                     hotSpot:NSMakePoint(2, 2)
+                                                       shape:@"default"];
+  if (!c1 || !c2 || ![c1.pngBase64 isEqualToString:c2.pngBase64] || cursorCache.encodeCount != 1) {
+    fprintf(stderr, "CindyCursorImageCache dedup self-test failed (encodes=%lu)\n",
+            (unsigned long)cursorCache.encodeCount);
+    return 7;
+  }
+
+  for (int i = 0; i < 6; i++) {
+    if (i == 4) [enc requestKeyframe];
+    CVPixelBufferRef pb = NULL;
+    NSDictionary *attrs = @{
+      (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+    };
+    CVReturn cr = CVPixelBufferCreate(
+        kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA,
+        (__bridge CFDictionaryRef)attrs, &pb);
+    if (cr != kCVReturnSuccess || !pb) return 2;
+    CVPixelBufferLockBaseAddress(pb, 0);
+    uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+    size_t stride = CVPixelBufferGetBytesPerRow(pb);
+    for (size_t y = 0; y < 180; y++) {
+      uint8_t *row = base + y * stride;
+      for (size_t x = 0; x < 320; x++) {
+        row[x * 4 + 0] = (uint8_t)((x + i * 20) & 0xFF);
+        row[x * 4 + 1] = (uint8_t)((y + i * 10) & 0xFF);
+        row[x * 4 + 2] = 200;
+        row[x * 4 + 3] = 255;
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+    if (i == 0 && encodeSnapshot(pb).length < 4) {
+      CVPixelBufferRelease(pb);
+      return 8;
+    }
+    BOOL ok = [enc encodePixelBuffer:pb pts:CMTimeMake(i, 30) duration:CMTimeMake(1, 30)];
+    CVPixelBufferRelease(pb);
+    if (!ok) return 3;
+  }
+
+  [enc flushAndInvalidate];
+  if (packetCount < 6 || keyframeCount < 2 || !sawAnnexB || !sawSpsAndIdr) {
+    fprintf(stderr,
+            "VideoToolbox self-test failed: packets=%lu keyframes=%lu annexB=%d spsIdr=%d\n",
+            (unsigned long)packetCount, (unsigned long)keyframeCount, sawAnnexB, sawSpsAndIdr);
+    return 4;
+  }
+  printf("{\"ok\":true,\"encoder\":\"VideoToolbox\",\"packets\":%lu,\"keyframes\":%lu,\"cursorCacheEncodes\":%lu,\"dirtyRectSkipVerified\":true}\n",
+         (unsigned long)packetCount, (unsigned long)keyframeCount, (unsigned long)cursorCache.encodeCount);
+  return 0;
+}
+
+static int listDisplays(void) {
+  uint32_t count = 0;
+  if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess) return 1;
+  NSMutableData *storage = [NSMutableData dataWithLength:count * sizeof(CGDirectDisplayID)];
+  CGDirectDisplayID *displayIds = storage.mutableBytes;
+  if (count > 0 && CGGetActiveDisplayList(count, displayIds, &count) != kCGErrorSuccess) return 1;
+  NSMutableArray *displays = [NSMutableArray arrayWithCapacity:count];
+  for (uint32_t index = 0; index < count; index++) {
+    CGDirectDisplayID display = displayIds[index];
+    CGRect bounds = CGDisplayBounds(display);
+    [displays addObject:@{
+      @"id": [NSString stringWithFormat:@"%u", display],
+      @"name": [NSString stringWithFormat:@"Display %u", index + 1],
+      @"width": @(bounds.size.width),
+      @"height": @(bounds.size.height),
+      @"x": @(bounds.origin.x),
+      @"y": @(bounds.origin.y),
+    }];
+  }
+  NSData *json = [NSJSONSerialization dataWithJSONObject:displays options:0 error:NULL];
+  if (!json || fwrite(json.bytes, 1, json.length, stdout) != json.length) return 1;
+  return 0;
+}
+
+int main(int argc, const char *argv[]) {
+  @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "--list-displays") == 0) {
+      return listDisplays();
+    }
+    if (argc == 2 && strcmp(argv[1], "--self-test") == 0) {
+      return runSelfTest();
+    }
+    BOOL snapshot = argc == 3 && strcmp(argv[1], "--snapshot") == 0;
+    if (!snapshot && argc < 5) {
+      fprintf(stderr, "Usage: cindy-macos-h264-capture --snapshot <displayId> | <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds] [--cursor-overlay] [--post-unlock-delay-ms <ms>]\n");
+      return 2;
+    }
+
+    CGMainDisplayID();
+    char *end = NULL;
+    const char *displayArg = argv[snapshot ? 2 : 1];
+    unsigned long displayVal = strtoul(displayArg, &end, 10);
+    if (*displayArg < '0' || *displayArg > '9' || *end || !displayVal || displayVal > UINT32_MAX) {
+      return 2;
+    }
+
+    CGDirectDisplayID display = (CGDirectDisplayID)displayVal;
+    int32_t fps = snapshot ? 15 : atoi(argv[2]);
+    int32_t bitrate = snapshot ? 0 : atoi(argv[3]);
+    int32_t maxEdge = snapshot ? 960 : atoi(argv[4]);
+    NSString *excluded = @"";
+    BOOL cursorOverlay = NO;
+    int postUnlockDelayMs = 0;
+
+    for (int i = 5; i < argc; i++) {
+      if (strcmp(argv[i], "--cursor-overlay") == 0) {
+        cursorOverlay = YES;
+      } else if (strcmp(argv[i], "--post-unlock-delay-ms") == 0 && i + 1 < argc) {
+        int val = atoi(argv[++i]);
+        postUnlockDelayMs = val < 0 ? 0 : (val > 3000 ? 3000 : val);
+      } else if (argv[i][0] != '-') {
+        excluded = [NSString stringWithUTF8String:argv[i]];
+      }
+    }
+
+    // Wait out post-unlock display wake settle BEFORE checking CGDisplayIsOnline / pixel geometry (#15027).
+    if (postUnlockDelayMs > 0) {
+      usleep((useconds_t)postUnlockDelayMs * 1000u);
+    }
+    if (!CGDisplayIsOnline(display)) {
+      return 2;
+    }
+    if (!CGPreflightScreenCaptureAccess()) return 3;
+
+    size_t width = CGDisplayPixelsWide(display);
+    size_t height = CGDisplayPixelsHigh(display);
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    if (mode) {
+      size_t pw = CGDisplayModeGetPixelWidth(mode), ph = CGDisplayModeGetPixelHeight(mode);
+      CGDisplayModeRelease(mode);
+      if (pw > width && ph > height) { width = pw; height = ph; }
+    }
+    if (maxEdge > 0) {
+      double scale = MIN(1.0, (double)maxEdge / (double)MAX(width, height));
+      width = (size_t)(width * scale);
+      height = (size_t)(height * scale);
+    }
+    width = MAX((size_t)2, width & ~(size_t)1);
+    height = MAX((size_t)2, height & ~(size_t)1);
+
+    IOPMAssertionID activity = kIOPMNullAssertionID;
+    if (!snapshot) IOPMAssertionDeclareUserActivity(CFSTR("Cindy remote desktop H.264 stream"), kIOPMUserActiveLocal, &activity);
+
+    signal(SIGPIPE, SIG_IGN);
+    dispatch_queue_attr_t serialAutoPool = dispatch_queue_attr_make_with_autorelease_frequency(
+        DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+    dispatch_queue_t encodeQueue = dispatch_queue_create("cindy.h264.capture", serialAutoPool);
+    dispatch_queue_t writeQueue = dispatch_queue_create("cindy.h264.stdout", serialAutoPool);
+    dispatch_queue_t controlQueue = dispatch_queue_create("cindy.h264.control", DISPATCH_QUEUE_SERIAL);
+
+    static atomic_bool gPaused;
+    atomic_init(&gPaused, false);
+    __block atomic_bool stopping = false;
+    __block SCStream *activeStream = nil;
+    __block H264ScreenOutput *activeOutput = nil;
+    __block uint64_t streamGeneration = 0;
+    __block int streamRestarts = 0;
+    __block CindyVTH264Encoder *encoder = nil;
+    __block dispatch_source_t cursorTimer = nil;
+
+    void (^shutdown)(int) = ^(int code) {
+      if (atomic_exchange(&stopping, true)) return;
+      dispatch_async(controlQueue, ^{
+        if (cursorTimer) {
+          dispatch_source_cancel(cursorTimer);
+          cursorTimer = nil;
+        }
+        streamGeneration += 1;
+        SCStream *s = activeStream;
+        activeStream = nil;
+        activeOutput = nil;
+        if (s) {
+          [s stopCaptureWithCompletionHandler:^(NSError *err) {
+            (void)err;
+            dispatch_sync(encodeQueue, ^{
+              [encoder flushAndInvalidate];
+            });
+            _exit(code);
+          }];
+          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
+                         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ _exit(code); });
+        } else {
+          dispatch_sync(encodeQueue, ^{
+            [encoder flushAndInvalidate];
+          });
+          _exit(code);
+        }
+      });
+    };
+
+    void (^emitPacket)(NSData *, uint8_t, uint32_t) = ^(NSData *data, uint8_t flags, uint32_t durMs) {
+      dispatch_async(writeQueue, ^{
+        if (atomic_load(&stopping)) return;
+        if (!writeFramedPacket(STDOUT_FILENO, data, flags, durMs)) {
+          shutdown(0);
+        }
+      });
+    };
+
+    if (!snapshot) {
+      encoder = [[CindyVTH264Encoder alloc]
+        initWithWidth:(int32_t)width
+               height:(int32_t)height
+                  fps:fps
+           bitrateBps:bitrate
+             callback:^(NSData *annexB, BOOL keyframe, uint32_t durationMs) {
+               if (atomic_load(&stopping)) return;
+               emitPacket(annexB, keyframe ? kFlagKeyframe : 0, durationMs);
+             }];
+      if (!encoder) return 4;
+    }
+
+    // Start capture with PR #15027 bounded retry on SCShareableContent and transient SCStream code=5.
+    __block void (^startStreamAttempt)(int);
+    __weak __block void (^weakStartStreamAttempt)(int);
+    startStreamAttempt = ^(int contentAttempt) {
+      if (atomic_load(&stopping)) return;
+      [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                   onScreenWindowsOnly:NO
+                                                     completionHandler:^(SCShareableContent *content, NSError *error) {
+        dispatch_async(controlQueue, ^{
+          if (atomic_load(&stopping)) return;
+          SCDisplay *target = nil;
+          if (!error && content) {
+            for (SCDisplay *cand in content.displays) {
+              if (cand.displayID == display) { target = cand; break; }
+            }
+          }
+          if (!target) {
+            if (contentAttempt + 1 < kContentMaxAttempts) {
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kContentRetryDelayNs), controlQueue, ^{
+                void (^strongFn)(int) = weakStartStreamAttempt;
+                if (strongFn) strongFn(contentAttempt + 1);
+              });
+            } else {
+              shutdown(5);
+            }
+            return;
+          }
+
+          NSMutableArray<SCWindow *> *excludedWins = [NSMutableArray array];
+          if (excluded.length > 0) {
+            NSArray<NSString *> *ids = [excluded componentsSeparatedByString:@","];
+            for (SCWindow *w in content.windows) {
+              if ([ids containsObject:[NSString stringWithFormat:@"%u", w.windowID]]) {
+                [excludedWins addObject:w];
+              }
+            }
+          }
+
+          SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:excludedWins];
+          SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+          cfg.width = width;
+          cfg.height = height;
+          cfg.minimumFrameInterval = CMTimeMake(1, encoder ? encoder.fps : fps);
+          cfg.showsCursor = !cursorOverlay;
+          cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+          cfg.queueDepth = 3;
+
+          streamGeneration += 1;
+          uint64_t thisGen = streamGeneration;
+          H264ScreenOutput *out = [H264ScreenOutput new];
+          out.encoder = encoder;
+          out.fps = encoder ? encoder.fps : fps;
+          if (snapshot) {
+            out.onSnapshot = ^(CVPixelBufferRef pixels) {
+              if (atomic_load(&stopping)) return;
+              NSData *jpeg = encodeSnapshot(pixels);
+              BOOL wrote = jpeg.length && fwrite(jpeg.bytes, 1, jpeg.length, stdout) == jpeg.length && fflush(stdout) == 0;
+              shutdown(wrote ? 0 : 5);
+            };
+          }
+          out.pausedFlag = &gPaused;
+          out.onStreamStopped = ^{
+            dispatch_async(controlQueue, ^{
+              if (atomic_load(&stopping) || streamGeneration != thisGen) return;
+              streamGeneration += 1;
+              SCStream *failedStream = activeStream;
+              activeStream = nil;
+              activeOutput = nil;
+              if (failedStream) {
+                [failedStream stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; }];
+              }
+              if (streamRestarts < kStreamMaxRestarts) {
+                streamRestarts += 1;
+                [encoder requestKeyframe];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kStreamRestartDelayNs), controlQueue, ^{
+                  void (^strongFn)(int) = weakStartStreamAttempt;
+                  if (strongFn) strongFn(0);
+                });
+              } else {
+                shutdown(5);
+              }
+            });
+          };
+
+          SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:out];
+          NSError *addErr = nil;
+          if (![stream addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:encodeQueue error:&addErr]) {
+            shutdown(5);
+            return;
+          }
+          activeStream = stream;
+          activeOutput = out;
+          [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
+            dispatch_async(controlQueue, ^{
+              if (atomic_load(&stopping) || streamGeneration != thisGen) return;
+              if (startErr) {
+                streamGeneration += 1;
+                activeStream = nil;
+                activeOutput = nil;
+                if (streamRestarts < kStreamMaxRestarts) {
+                  streamRestarts += 1;
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kStreamRestartDelayNs), controlQueue, ^{
+                    void (^strongFn)(int) = weakStartStreamAttempt;
+                    if (strongFn) strongFn(0);
+                  });
+                } else {
+                  shutdown(5);
+                }
+              }
+            });
+          }];
+        });
+      }];
+    };
+    weakStartStreamAttempt = startStreamAttempt;
+
+    dispatch_async(controlQueue, ^{ startStreamAttempt(0); });
+
+    // Independent cached cursor overlay (20Hz when not paused; zero sends when unchanged).
+    if (cursorOverlay) {
+      CindyCursorImageCache *cursorCache = [CindyCursorImageCache new];
+      __block NSData *lastCursorJson = nil;
+      __block BOOL cursorInFlight = NO;
+      cursorTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, controlQueue);
+      dispatch_source_set_timer(cursorTimer, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
+                                50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+      dispatch_source_set_event_handler(cursorTimer, ^{
+        if (atomic_load(&stopping) || atomic_load(&gPaused) || cursorInFlight) return;
+        cursorInFlight = YES;
+        CGRect bounds = CGDisplayBounds(display);
+        dispatch_async(dispatch_get_main_queue(), ^{
+          NSDictionary *cursorDict = readCursorForBounds(bounds, cursorCache);
+          NSData *jsonData = cursorDict
+              ? [NSJSONSerialization dataWithJSONObject:cursorDict options:0 error:nil]
+              : [@"null" dataUsingEncoding:NSUTF8StringEncoding];
+          dispatch_async(controlQueue, ^{
+            cursorInFlight = NO;
+            if (atomic_load(&stopping) || atomic_load(&gPaused) || !jsonData) return;
+            if (!lastCursorJson || ![lastCursorJson isEqualToData:jsonData]) {
+              lastCursorJson = jsonData;
+              emitPacket(jsonData, kFlagCursorJson, 50);
+            }
+          });
+        });
+      });
+      dispatch_resume(cursorTimer);
+    }
+
+    // Control loop on stdin: 'k' = force IDR, 'p' = pause (viewer-hidden), 'r' = resume + IDR.
+    if (!snapshot) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      char cmd;
+      for (;;) {
+        ssize_t n = read(STDIN_FILENO, &cmd, 1);
+        if (n < 0) {
+          if (errno == EINTR) continue;
+          break;
+        }
+        if (n == 0) break;
+        if (cmd == 'k') {
+          [encoder requestKeyframe];
+          dispatch_async(controlQueue, ^{
+            H264ScreenOutput *out = activeOutput;
+            if (out) {
+              dispatch_async(encodeQueue, ^{ [out reencodeCachedKeyframe]; });
+            }
+          });
+        } else if (cmd == 'p') {
+          atomic_store(&gPaused, true);
+        } else if (cmd == 'r') {
+          atomic_store(&gPaused, false);
+          [encoder requestKeyframe];
+          dispatch_async(controlQueue, ^{
+            H264ScreenOutput *out = activeOutput;
+            if (out) {
+              dispatch_async(encodeQueue, ^{ [out reencodeCachedKeyframe]; });
+            }
+          });
+        }
+      }
+      shutdown(0);
+    });
+
+    dispatch_main();
+  }
+}

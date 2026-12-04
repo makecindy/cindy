@@ -1736,15 +1736,16 @@ it('aligns plugin engine group header, Sources quota bar/label, model rows, and 
     },
   });
 
-  // Group header keeps the two pools apart, each on its weekly remaining (not 5h 8%).
+  // Group header focuses on the single active/first visible pool (Gemini 95%), without surfacing
+  // unrelated Claude & GPT balances in the header; Sources still keeps the multi-pool overview.
   const agyGroup = test.view.pluginEngines.groups[0];
   expect(agyGroup.quota).toMatchObject({
-    summary: 'Gemini 95% · Claude & GPT 60%',
-    remaining: 60,
+    summary: 'Gemini 95%',
+    remaining: 95,
     isMultiGroup: true,
   });
   expect(agyGroup.quota.groups.map((group: any) => [group.label, group.remaining, group.level]))
-    .toEqual([['Gemini', 95, 'normal'], ['Claude & GPT', 60, 'warn']]);
+    .toEqual([['Gemini', 95, 'normal']]);
 
   // Sources filter uses weekly remaining + built-in `[countdown, remaining]` label format.
   const agyFilter = test.view.filters.find((item: any) => item.pluginEngineMark?.name === 'Antigravity');
@@ -1763,6 +1764,85 @@ it('aligns plugin engine group header, Sources quota bar/label, model rows, and 
   // Plugin engine favorite row also receives Gemini's weekly quota.
   const favGroup = test.view.groups.find((group: any) => group.key === 'favorites');
   expect(favGroup?.items?.[0]?.row?.quotaLabel).toContain('95%');
+});
+
+// 2026-12-04 product ruling (unit): viewing Gemini isolates header from exhausted Claude & GPT,
+// Sources bar prioritizes still-available pools, exhausted rows surface exhaustion instead of 50%,
+// and focusing on the exhausted pool renders calm neutral statusText (level 'normal', never 'crit').
+it('isolates focused pool and keeps exhausted pool calm in Mobile UnifiedModelPickerSheet', async () => {
+  const now = 1_700_000_000_000;
+  test.now = now;
+  const agy = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    name: 'Antigravity',
+    reportsUsage: true,
+    availability: { state: 'available' as const },
+    models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const], defaultEffort: 'high' as const },
+      { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7', efforts: ['high' as const], defaultEffort: 'high' as const },
+    ],
+    permissionModes: [{ id: 'default', displayName: 'Default' }],
+    defaultPermissionMode: 'default',
+  };
+  test.pluginEngineQuotas = {
+    [agy.providerId]: {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 19, resetsAt: now + 4 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 97, resetsAt: now + 3 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+      ],
+    },
+  };
+
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: {
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(async () => true),
+      },
+    },
+  });
+
+  const geminiFocused = test.view.pluginEngines.groups[0];
+  expect(geminiFocused.quota).toMatchObject({ summary: 'Gemini 19%', remaining: 19, level: 'warn' });
+  expect(geminiFocused.quota.groups).toHaveLength(1);
+  // Sources filter bar prioritizes available Gemini (19%) rather than mixing in exhausted Claude's 50%.
+  const agyFilter = test.view.filters.find((item: any) => item.pluginEngineMark?.name === 'Antigravity');
+  expect(agyFilter?.quota?.remaining).toBe(19);
+  // Exhausted Claude row surfaces quotaExhausted rather than healthy weekly 50%.
+  const claudeRow = geminiFocused.rows.find((row: any) => row.modelId === 'claude-opus-4-7');
+  expect(claudeRow?.quotaLabel).toContain('providerShare.manage.computers.status.quotaExhausted');
+  expect(claudeRow?.quotaLabel).not.toContain('50%');
+
+  // Focusing Claude Opus 4.7 switches header to calm exhausted Claude & GPT statusText with level 'normal'.
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: {
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'claude-opus-4-7', effort: 'high' },
+        onSelect: vi.fn(async () => true),
+      },
+    },
+  });
+  const claudeFocused = test.view.pluginEngines.groups[0];
+  expect(claudeFocused.quota?.level).toBe('normal');
+  expect(claudeFocused.quota?.groups?.[0]).toMatchObject({
+    label: 'Claude & GPT',
+    level: 'normal',
+    statusText: expect.stringContaining('providerShare.manage.computers.status.quotaExhausted'),
+  });
 });
 
 // 回归(2026-11-29)：保存的智能路由选中且预览到插件引擎时，面板只亮路由行，不同时高亮插件引擎行。tier: unit。

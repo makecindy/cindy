@@ -1,3 +1,4 @@
+import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
@@ -217,7 +218,10 @@ type MakerSendOptions = {
    * 落库 agentMeta.sourceDevice;只用于归属,不是权限判据。
    */
   sourceDevice?: MessageSourceDevice;
+  [QUEUED_TURN_BATCH]?: NonNullable<MakerSendOptions['persistUserMessage']>[];
+  [QUEUED_TURN_BATCH_ATTEMPT]?: QueuedTurnBatchAttempt;
   persistUserMessage?: {
+    [AUTO_REVIEW_SOURCE_CONTENT]?: string;
     [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
@@ -282,10 +286,10 @@ function isClosingOrClosedSession(sess: MakerSendTransactionSession | null | und
   return sess.hasStartedClosing?.() === true || sess.getStatus?.() === 'closed';
 }
 
-function isSessionClosingOrClosedError(err: unknown): boolean {
+function isSessionUnavailableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  return code === 'SESSION_CLOSING' || code === 'SESSION_CLOSED';
+  return code === 'SESSION_CLOSING' || code === 'SESSION_CLOSED' || code === 'SESSION_ERROR';
 }
 
 export interface MakerSendTransactionSession {
@@ -640,6 +644,7 @@ export interface SharedReconnectRecovery {
 }
 
 function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
+  [AUTO_REVIEW_SOURCE_CONTENT]?: string;
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
@@ -664,6 +669,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   if (!persist || typeof persist.clientId !== 'string') return null;
   const sourcePlugin = readWireSourcePlugin(persist.sourcePlugin);
   return {
+    ...(Object.hasOwn(persist, AUTO_REVIEW_SOURCE_CONTENT) ? { [AUTO_REVIEW_SOURCE_CONTENT]: typeof persist[AUTO_REVIEW_SOURCE_CONTENT] === 'string' ? persist[AUTO_REVIEW_SOURCE_CONTENT] : undefined } : {}),
     ...(persist[FORWARDED_REQUEST_RECEIPT] && typeof persist[FORWARDED_REQUEST_RECEIPT] === 'object' ? { [FORWARDED_REQUEST_RECEIPT]: persist[FORWARDED_REQUEST_RECEIPT] } : {}),
     ...(persist.botTaskCoordination ? { botTaskCoordination: persist.botTaskCoordination } : {}),
     ...(persist.sharedTaskAuthor ? { sharedTaskAuthor: persist.sharedTaskAuthor } : {}),
@@ -711,6 +717,26 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
       ? { expectedInputGeneration: persist.expectedInputGeneration }
       : {}),
   };
+}
+
+/** Validate the same Main-owned receipt for each history row independently. */
+function readDesktopQueueSendContext(
+  persistUserMessage: ReturnType<typeof readPersistUserMessageOption>,
+  so: MakerSendOptions,
+): MainOwnedSendContext | undefined {
+  const trustedDesktopQueueReceipt = readTrustedDesktopQueueReceipt(persistUserMessage);
+  return trustedDesktopQueueReceipt !== undefined &&
+    trustedDesktopQueueReceipt.clientId === persistUserMessage?.clientId &&
+    trustedDesktopQueueReceipt.persistedContent === persistUserMessage?.content &&
+    persistUserMessage.agentFacingWireContent !== undefined &&
+    extractIpcUserMessageText(persistUserMessage.agentFacingWireContent) === trustedDesktopQueueReceipt.text &&
+    !containsManagedAttachment(persistUserMessage?.content) &&
+    !containsManagedAttachment(persistUserMessage.agentFacingWireContent) &&
+    !persistUserMessage?.autoResume &&
+    !so.origin &&
+    !so.fromMobileClient
+      ? { origin: { kind: 'desktop' as const }, rawChannelText: trustedDesktopQueueReceipt.text }
+      : undefined;
 }
 
 function normalizeExpectedClearBoundary(value: unknown): number | null | undefined {
@@ -764,6 +790,12 @@ export function containsManagedAttachment(value: unknown): boolean {
  * accepted=false，让调用方按未派发状态回滚。不要新增“先 emit error 再静默
  * return”的路径，除非同步更新 queue / bubble / DB / dispatch 状态协议。
  */
+function stoppedSubscriptionAdmission(error: unknown) {
+  if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
+}
+
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
   async function loadExtraDirsIfNeeded(
     sessionId: string,
@@ -1022,10 +1054,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
       }
       // Let the input coordinator own verified group quota waits; generic host
@@ -1163,10 +1195,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
       }
       // Same boundary as rehydrate: preserve the branded error and its reset data.
@@ -1426,6 +1458,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           dispatchProductTurn,
           undefined,
           retryHandoff,
+          true,
         );
       }
       await deps.ensureRemoteReadyForSessionStart({ session: sess, createOpts });
@@ -1620,6 +1653,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // exists; otherwise the pre-accept cleanup would delete the only media
       // reference still used by the transcript.
       let userMessagePersisted = !!recovery;
+      let providerDispatchStarted = false;
       let sendAccepted = false;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
@@ -1929,20 +1963,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : undefined;
       const meta = await deps.getSessionMeta(sessionId).catch(() => null);
       let persistUserMessage = readPersistUserMessageOption(so);
-      const trustedDesktopQueueReceipt = readTrustedDesktopQueueReceipt(persistUserMessage);
-      const directDesktopContext =
-        trustedDesktopQueueReceipt !== undefined &&
-        trustedDesktopQueueReceipt.clientId === persistUserMessage?.clientId &&
-        trustedDesktopQueueReceipt.persistedContent === persistUserMessage?.content &&
-        persistUserMessage.agentFacingWireContent !== undefined &&
-        extractIpcUserMessageText(persistUserMessage.agentFacingWireContent) === trustedDesktopQueueReceipt.text &&
-        !containsManagedAttachment(persistUserMessage?.content) &&
-        !containsManagedAttachment(persistUserMessage.agentFacingWireContent) &&
-        !persistUserMessage?.autoResume &&
-        !so.origin &&
-        !so.fromMobileClient
-          ? { origin: { kind: 'desktop' as const }, rawChannelText: trustedDesktopQueueReceipt.text }
-          : undefined;
+      const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
+        .flatMap(row => {
+          const parsed = readPersistUserMessageOption({ persistUserMessage: row });
+          return parsed ? [parsed] : [];
+        });
+      const persistedBatchRows = new Set<string>();
+      const headBatchClientId = persistUserMessage?.clientId;
+      const directDesktopContext = readDesktopQueueSendContext(persistUserMessage, so);
       const mainOwnedSendContext = so[MAIN_OWNED_SEND_CONTEXT] ?? directDesktopContext;
       // Capture before handoff, reconciliation and mobile notes. Identity-bearing channels
       // still use MAIN_OWNED_SEND_CONTEXT.rawChannelText in core; do not mint owner identity.
@@ -2069,10 +2097,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         }
         staleUserMessageRewound = true;
         try {
-          await deps.rewindPersistedUserMessageAfterClear?.(
-            sessionId,
-            persistedUserMessage.clientId,
-          );
+          for (const clientId of new Set([persistedUserMessage.clientId, ...persistedBatchRows])) {
+            await deps.rewindPersistedUserMessageAfterClear?.(sessionId, clientId);
+          }
         } catch (err) {
           // The send is already stale; cleanup remains best-effort and must not
           // turn a clear race into a duplicate retry prompt.
@@ -2087,6 +2114,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let directPreDispatchHookStarted = false;
       let userPromptPreviewSessionId: string | null = null;
       let userPromptPreviewClientId: string | null = null;
+      const userPromptPreviewClientIds: string[] = [];
       const reconnectInput = requestedSendOpts.reconnectRecovery;
       const reconnect = !recovery && createOpts && persistUserMessage && reconnectInput
         && reconnectInput.canCapture?.(sess) !== false
@@ -2248,6 +2276,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             : {}),
           onAccepted: persistUserMessage
             ? async (signal) => {
+              for (const row of [persistUserMessage, ...additionalPersistRows]) {
+                const persistUserMessage = row;
+                const rowAuthoredText = Object.hasOwn(row, AUTO_REVIEW_SOURCE_CONTENT)
+                  ? row[AUTO_REVIEW_SOURCE_CONTENT] ?? readDesktopQueueSendContext(row, so)?.rawChannelText
+                  : additionalPersistRows.length > 0
+                    ? readDesktopQueueSendContext(row, so)?.rawChannelText
+                    : trustedUserText;
                 if (!recovery) persistUserMessage.onPersisting?.();
                 if (!persistUserMessage.botTaskCoordination) {
                   deps.previewUserPrompt?.(sess, persistUserMessage.content, {
@@ -2256,6 +2291,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   });
                   userPromptPreviewSessionId = sessionId;
                   userPromptPreviewClientId = persistUserMessage.clientId;
+                  userPromptPreviewClientIds.push(userPromptPreviewClientId);
                 }
                 try {
                   // The first attempt already persisted this input. Only the
@@ -2278,14 +2314,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         // 来源标签数据(只用于归属展示,不是权限判据)。
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
-                        uuid: so.messageUuid,
+                        ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),
+                        ...(additionalPersistRows.length ? { queuedBatchHeadClientId: headBatchClientId } : {}),
                         ...(persistUserMessage[FORWARDED_REQUEST_RECEIPT]
                           ? { autoReviewUserText: persistUserMessage[FORWARDED_REQUEST_RECEIPT] }
                           : scheduledOrigin
                           ? { autoReviewUserText: { kind: 'scheduled-continuation' } }
                           : so[AUTO_REVIEW_DELEGATED_CONTINUATION]
                             ? { autoReviewUserText: { kind: 'delegated-continuation' } }
-                          : trustedUserText !== undefined ? { autoReviewUserText: trustedUserText } : {}),
+                          : rowAuthoredText !== undefined ? { autoReviewUserText: rowAuthoredText } : {}),
                         sdkSessionId: persistUserMessage.sdkSessionId,
                         ...(persistUserMessage.delivery
                           ? { delivery: persistUserMessage.delivery }
@@ -2302,7 +2339,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.agentFacingWireContent
                           ? { agentFacingWireContent: persistUserMessage.agentFacingWireContent }
                           : {}),
-                        ...(cindyLearnInvocation
+                        ...(cindyLearnInvocation && !additionalPersistRows.includes(row)
                           ? { cindyLearnInvocation }
                           : {}),
                         // 队列来源写入 agentMeta,不发给 maker-core。Orca 只在 persist
@@ -2335,10 +2372,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   throw err;
                 }
                 userMessagePersisted = true;
+                persistedBatchRows.add(persistUserMessage.clientId);
                 await rewindPersistedUserMessageAfterClearIfStale();
                 // onPersisted 里可能挂着排队 orca 消息的 accepted 副作用(置 running /
                 // autoBridgePending), 必须 await 完再放行 turn(同直发路径语义)。
                 await persistUserMessage.onPersisted?.(signal);
+              }
               }
             : directPreDispatchHook ? async (signal) => {
                 await directPreDispatchHook(sessionId, signal);
@@ -2359,9 +2398,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               );
             }
             deps.assertBeforeVendorDispatch?.(sessionId, finalFenceSendOpts, !!scheduledOrigin);
+            const batchAttempt = requestedSendOpts[QUEUED_TURN_BATCH_ATTEMPT];
+            if (batchAttempt) batchAttempt.handedToVendor = true;
             recovery?.onDispatching();
             if (persistUserMessage?.clientId) {
               deps.onModelDispatched?.(sessionId, persistUserMessage.clientId);
+              for (const row of additionalPersistRows) deps.onModelDispatched?.(sessionId, row.clientId);
             }
             activateTelegramQuestionReply(so[TELEGRAM_QUESTION_ORIGIN], sess);
             dispatchProductTurn?.();
@@ -2373,11 +2415,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               deps.onManualPiDispatch?.(sess.id);
             }
             if (userPromptPreviewSessionId) {
-              deps.dispatchUserPromptPreview?.(
-                userPromptPreviewSessionId,
-                userPromptPreviewClientId ?? undefined,
-              );
+              for (const clientId of userPromptPreviewClientIds) deps.dispatchUserPromptPreview?.(userPromptPreviewSessionId, clientId);
             }
+            providerDispatchStarted = true;
           },
         })));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
@@ -2386,6 +2426,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (sendResult.accepted) recovery?.onDispatched?.();
         if (inputHandoffOwnerNote && sendResult.accepted) deps.inputHandoffOwnerNoteDelivered?.(sessionId);
         sendAccepted = sendResult.accepted;
+        const batchAttempt = requestedSendOpts[QUEUED_TURN_BATCH_ATTEMPT];
+        if (batchAttempt && sendAccepted) batchAttempt.accepted = true;
         if (sendAccepted) {
           appContext?.consume();
           cleanupAfterAcceptance?.();
@@ -2431,11 +2473,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         }
         if (userPromptPreviewSessionId && userPromptPreviewClientId) {
           if (sendResult.accepted) {
-            deps.commitUserPromptPreview?.(userPromptPreviewSessionId, userPromptPreviewClientId);
+            for (const clientId of userPromptPreviewClientIds) deps.commitUserPromptPreview?.(userPromptPreviewSessionId, clientId);
           } else {
-            deps.rollbackUserPromptPreview?.(
+            for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
               userPromptPreviewSessionId,
-              userPromptPreviewClientId,
+              clientId,
               'maker_send:not-dispatched',
             );
           }
@@ -2457,9 +2499,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           !closingRetry &&
           Boolean(createOpts) &&
           !userMessagePersisted &&
+          !providerDispatchStarted &&
+          !sendEvidence?.handedToTransport &&
+          sendEvidence?.failure?.kind !== 'unconfirmed' &&
           !sendAccepted &&
           !requestedSendOpts.signal?.aborted &&
-          isSessionClosingOrClosedError(err) &&
+          isSessionUnavailableError(err) &&
           (!latestSession ||
             latestSession !== sess ||
             isClosingOrClosedSession(latestSession) ||
@@ -2467,9 +2512,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (canRebuildClosedSession) {
           deps.log.info('send: active session began closing before dispatch; rebuilding once', { sessionId });
           if (userPromptPreviewSessionId && userPromptPreviewClientId) {
-            deps.rollbackUserPromptPreview?.(
+            for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
               userPromptPreviewSessionId,
-              userPromptPreviewClientId,
+              clientId,
               'maker_send:failed-before-dispatch',
             );
           }
@@ -2505,9 +2550,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           await cleanupRejectedMaterialization();
         }
         if (userPromptPreviewSessionId && userPromptPreviewClientId) {
-          deps.rollbackUserPromptPreview?.(
+          for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
             userPromptPreviewSessionId,
-            userPromptPreviewClientId,
+            clientId,
             'maker_send:failed-before-dispatch',
           );
         }

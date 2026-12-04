@@ -224,11 +224,68 @@ describe('theme package installation and loading', () => {
     expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
   });
 
+  // Decorations are v2 package data rendered by the client. Known slots must
+  // survive install/restart; slots from newer clients must not block install.
+  // No earlier coverage: decorations are new. Unit, real ZIP/disk.
+  it('loads v2 decorations and ignores slots this client does not know', async () => {
+    const hover = { placement: 'underline', viewBox: [0, 0, 120, 8], paths: ['M0 4 Q30 0 60 4 T120 4'], tile: true, color: 'accent', revealMs: 160 };
+    const selected = { placement: 'frame', viewBox: [0, 0, 48, 34], paths: ['M9 2 Q24 1 39 2 Q46 2 46 9 L46 25 Q46 32 39 32 L9 32 Q2 32 2 25 L2 9 Q2 2 9 2'], slice: 9, glideMs: 230 };
+    const signature = { viewBox: [0, 0, 200, 60], lines: ['M10 40 C40 10 60 50 90 20'], lineWidth: 3, writeMs: 1200 };
+    const theme = { ...light, decorations: { row: { hover: { ...hover, wobble: 'future' }, selected }, signature, sticker: { at: 'corner' } } };
+    await installThemePackage(await packageFile([theme], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual({ row: { hover, selected }, signature });
+    expect((await loadLocalThemes()).themes).toEqual(loadLocalThemesSync().themes);
+  });
+
+  // Minimal invalid inputs per slot: markup escaping path data, out-of-range
+  // numbers, a misplaced field, a value from a newer schema. None may reach the
+  // loaded theme, and only that slot is dropped, so a package written for a
+  // newer client keeps its colors and other decorations here.
+  const selection = { style: 'wavy-underline', color: '#e8618c' };
+  const frame = { placement: 'frame', viewBox: [0, 0, 40, 40], paths: ['M0 0 L40 40'], slice: 12 };
+  it.each([
+    [{ row: { hover: { placement: 'underline', viewBox: [0, 0, 10, 4], paths: ['M0 2"/><script>'] }, selected: frame } }, { row: { selected: frame } }],
+    [{ row: { selected: { ...frame, slice: 20 } }, selection }, { selection }],
+    [{ row: { hover: { ...frame, glideMs: 200 }, selected: frame } }, { row: { selected: frame } }],
+    [{ row: { selected: { ...frame, glideMs: 401 } }, selection }, { selection }],
+    [{ row: { hover: { ...frame, placement: 'corner' } }, selection }, { selection }],
+    [{ composer: { rest: { ...frame, placement: undefined, outset: 99 } }, selection }, { selection }],
+    [{ composer: { rest: { viewBox: [0, 0, 4096, 40], paths: ['M0 0 L40 40'], slice: 8 } }, selection }, { selection }],
+    [{ selection: { style: ['highlight'], background: '#ffcc00' }, row: { selected: frame } }, { row: { selected: frame } }],
+    [{ signature: { viewBox: [0, 0, 10, 10], fill: ['M0 0 L10 10 Z'], writeMs: 800 }, selection }, { selection }],
+    [{ signature: { viewBox: [0, 0, 10, 10], lines: ['M0 0 L10 10'], pen: [{ d: 'M0 0 L10 10', delayMs: 1000, durationMs: 900 }] }, selection }, { selection }],
+    [{ signature: { viewBox: [0, 0, 10, 10], lines: ['M0 0 L10 10'], color: 'url(x)' }, selection }, { selection }],
+  ])('drops only the invalid decoration slot: %j', async (decorations, expected) => {
+    await installThemePackage(await packageFile([{ ...light, decorations }], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual(expected);
+  });
+
+  it.each([{ selection }, { selection: { style: 'bogus' } }, { futureSlot: {} }, {}, null])('rejects decorations %j in a v1 package before publication', async (decorations) => {
+    const inspected = await packageFile([{ ...light, decorations }], { 'assets/icon.png': icon }, { formatVersion: 1 });
+    await expect(installThemePackage(inspected, getLocalThemesDir())).rejects.toMatchObject({ code: 'invalid' });
+    expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
+  });
+
+  // Upgrade regression: a v1 package installed by an older client that ignored
+  // unknown keys must keep loading. Rejecting it here removes the user's theme.
+  it('keeps an already-installed v1 package that carries a decorations key, ignoring it', async () => {
+    const inspected = await packageFile();
+    await installThemePackage(inspected, getLocalThemesDir());
+    const themePath = path.join(getLocalThemesDir(), '.packages', inspected.packageSha256, 'themes/0.json');
+    const authored = JSON.parse(fs.readFileSync(themePath, 'utf8'));
+    fs.writeFileSync(themePath, JSON.stringify({ ...authored, decorations: { selection } }));
+
+    const loaded = loadLocalThemesSync();
+    expect(loaded.diagnostics).toEqual([]);
+    expect(loaded.themes.map(theme => theme.id)).toEqual(['mist-light-local', 'mist-dark-local']);
+    expect(loaded.themes[0].decorations).toBeUndefined();
+  });
+
   it('loads both variants and local assets, preserves old themes, and repeats without duplication', async () => {
     const dir = getLocalThemesDir();
     fs.mkdirSync(dir, { recursive: true });
     const legacy = JSON.stringify({ ...light, id: 'unrelated', family: 'unrelated', brand: undefined,
-      appearance: { unknown: true, density: 99 } }, null, 4) + '\n';
+      appearance: { unknown: true, density: 99 }, decorations: { selection: { style: 'wavy-underline' } } }, null, 4) + '\n';
     fs.writeFileSync(path.join(dir, 'old.json'), legacy);
     const inspected = await packageFile();
     expect(await installThemePackage(inspected, dir)).toEqual(['Mist']);

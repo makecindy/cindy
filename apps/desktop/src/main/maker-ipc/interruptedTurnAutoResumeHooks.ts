@@ -55,6 +55,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     rescheduleWaitingDelay?: AutoResumeBookkeeping['rescheduleWaitingDelay'];
   };
   resumeQuotaWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
+  resumeNetworkWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
   botFallbackInputs: { has(createOpts: object): boolean };
   modelGroupInputs?: {
     get(createOpts: object): 'enabled' | 'disabled' | undefined;
@@ -88,7 +89,13 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   providerGroupHeldErrors: { stash(sessionId: string, holdId: number, detail: unknown): void };
   providerGroupHeldTerminals: { stash(sessionId: string, holdId: number, terminal: unknown): void };
   pendingSchedulerAutoResumeRunBySession: {
-    get(sessionId: string): { runId: string; attemptToken: number; usageLimitToken?: number; retryClientId?: string } | undefined;
+    get(sessionId: string): {
+      runId: string;
+      attemptToken: number;
+      usageLimitToken?: number;
+      networkRecoveryToken?: number;
+      retryClientId?: string;
+    } | undefined;
   };
   notifySchedulerAutoResumeFailed(sessionId: string, runId: string, attemptToken?: number): void;
   autoResumeAttemptToken(item: AgentInputQueuedMessage): number | null;
@@ -105,7 +112,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
  * surface or flush the held error when no attempt runs. Shared by the desktop and the Node Host.
  */
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
-  inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
+  inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
@@ -335,6 +342,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);
+                } else if (released && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
+                  resumeNetworkWait?.(sessionId, item, signals);
                 }
                 return;
               }
@@ -470,7 +479,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
     },
     onUnconfirmedAutoResumeTurn: (sessionId, item) => {
       const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
-      if (pending?.usageLimitToken !== undefined && pending.retryClientId === item.clientId) {
+      if (
+        (pending?.usageLimitToken !== undefined || pending?.networkRecoveryToken !== undefined) &&
+        pending.retryClientId === item.clientId
+      ) {
         // Outcome is uncertain: settle the waiter without restoring/replaying input.
         notifySchedulerAutoResumeFailed(sessionId, pending.runId, pending.attemptToken);
       }

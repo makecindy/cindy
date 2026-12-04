@@ -2,10 +2,11 @@ import type { ViewInstance, TextInstance } from 'react-native';
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, BackHandler, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { Text } from "@/components/AppText";
-import Svg, { Circle, Path } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import {
   emptyRateHistory,
+  formatThinkingShare,
   loadCachedRateHistory,
   recordRunningTokenRate,
   saveCachedRateHistory,
@@ -237,7 +238,14 @@ export function RunningTokenRatePopover({
   const line = points
     .map((point, index) => `${index ? "L" : "M"}${point.x},${point.y}`)
     .join(" ");
-  const last = points.at(-1);
+  const thinkingShare =
+    (startedAt === null || startedAt === history.startedAt) &&
+    history.markStartedAt === history.startedAt
+      ? formatThinkingShare(
+          history.turnThinkingTokens ?? -1,
+          history.turnThinkingOutputTokens ?? 0,
+        )
+      : null;
   const rateText = (rate: number | null) =>
     rate === null
       ? "—"
@@ -313,20 +321,9 @@ export function RunningTokenRatePopover({
                 />
               </>
             )}
-            {points.map((point, index) => samples[index].kind === "request" && (
-              <Circle key={index} cx={point.x} cy={point.y} r={2} fill={colors.textPrimary} />
-            ))}
-            {last && (
-              <Circle
-                cx={last.x}
-                cy={last.y}
-                r={2.5}
-                fill={colors.textPrimary}
-              />
-            )}
           </Svg>
         </View>
-        <View style={styles.top}>
+        <View style={thinkingShare !== null ? styles.metricsSpread : styles.top}>
           {[
             ["averageRate", rateText(average)],
             [
@@ -339,8 +336,9 @@ export function RunningTokenRatePopover({
               }),
             ],
             ["observedPeak", rateText(samples.length || history.peak > 0 ? history.peak : null)],
+            ...(thinkingShare !== null ? [["thinkingShare", thinkingShare]] : []),
           ].map(([key, value]) => (
-            <View style={styles.metric} key={key}>
+            <View style={thinkingShare !== null ? styles.metricCompact : styles.metric} key={key}>
               <Text style={styles.label}>{t(`session.screen.${key}`)}</Text>
               <Text style={styles.detail}>{value}</Text>
             </View>
@@ -435,7 +433,14 @@ const makeStyles = (colors: ThemeColors) =>
       gap: spacing.md,
     },
     top: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+    metricsSpread: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: spacing.sm,
+    },
     metric: { flex: 1, gap: spacing.xs },
+    metricCompact: { flexShrink: 1, gap: spacing.xs },
     label: {
       color: colors.textSecondary,
       fontSize: typeScale.caption,
