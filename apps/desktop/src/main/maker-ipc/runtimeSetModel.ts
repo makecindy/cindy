@@ -22,6 +22,7 @@ import {
 import type { PendingCredentialSwitch, PendingCredentialSwitchTarget } from './pendingCredentialSwitch.js';
 
 interface RuntimeSetModelSession {
+  appliedClaudeToolSearch?: string;
   agentKind: EngineKind;
   remoteHostId?: string | null;
   codexProxyActive?: boolean | null;
@@ -249,6 +250,7 @@ export async function applyRuntimeSetModelChange(
         currentModel: sess.model,
         nextModel: model,
         currentCodexProxyActive: sess.codexProxyActive,
+        appliedClaudeToolSearch: sess.appliedClaudeToolSearch,
         currentCodexThreadModelProviderId: sess.codexThreadModelProviderId,
         currentCodexCindyRemoteCompactionCompatible: sess.codexCindyRemoteCompactionCompatible,
         codexAuthInjection: input.codexAuthInjection,

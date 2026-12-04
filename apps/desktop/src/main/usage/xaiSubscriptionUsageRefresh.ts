@@ -161,7 +161,7 @@ export function createXaiSubscriptionUsageReader(
       const result = await deps.fetchSnapshot(credentials);
       if (generation !== refreshGeneration) return;
       const stillCurrent = await readCredentialsSafe();
-      if (!stillCurrent || stillCurrent.accessToken !== credentials.accessToken) return;
+      if (generation !== refreshGeneration || !stillCurrent || stillCurrent.accessToken !== credentials.accessToken) return;
       if (result === 'empty') {
         await deps.clearSnapshot();
         markSuccessSettled();

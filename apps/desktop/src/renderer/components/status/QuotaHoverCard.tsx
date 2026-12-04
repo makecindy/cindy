@@ -120,6 +120,7 @@ function WindowBlock({
   window,
   showRemaining = true,
   paceWindowMinutes,
+  capacityNote,
   detail,
   breakdown,
   showAbsoluteReset = false,
@@ -134,6 +135,7 @@ function WindowBlock({
   window: UsageCardWindow['window'];
   showRemaining?: boolean;
   paceWindowMinutes?: number;
+  capacityNote?: string;
   detail?: string;
   breakdown?: UsageCardWindow['breakdown'];
   showAbsoluteReset?: boolean;
@@ -277,6 +279,14 @@ function WindowBlock({
           className="mt-[3px] text-12 tabular-nums text-[var(--text-secondary)]"
         >
           {paceLine}
+        </div>
+      ) : null}
+      {capacityNote ? (
+        <div
+          data-testid="quota-capacity"
+          className="mt-[3px] text-12 tabular-nums text-[var(--text-secondary)]"
+        >
+          {capacityNote}
         </div>
       ) : null}
     </section>

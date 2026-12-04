@@ -18,6 +18,7 @@ import { mobilePluginSetupActions } from '@/plugins/pluginSetupActions';
 import { isPluginMarketSourceIdentity } from '@/plugins/pluginManagementTypes';
 import { declaredTaskCardConsent, pluginConsentAllowance } from '@/plugins/pluginConsentAllowance';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
+import { playHaptic } from '@/platform/haptics';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -731,6 +732,7 @@ function InteractionItem({
     // 取消其实没生效时留下一张被抑制、再也灌不回来的幽灵卡 —— 那类卡走非乐观
     // 路径,等被控端 dismiss 推送为准。
     const optimisticDismiss = options.optimisticDismiss !== false && item.retainedDraft !== true;
+    playHaptic('commit');
     submittingRequestIdRef.current = currentRequestId;
     setBusy(true);
     onError(null);
@@ -746,8 +748,14 @@ function InteractionItem({
       remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
     );
-    if (optimisticDismiss) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId);
+    if (optimisticDismiss) {
+      remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
+        item: itemSnapshot,
+        decision,
+      });
+    }
     try {
+      let retainedDraftUsedSupplement = false;
       if (item.retainedDraft) {
         const needsSupplement = await asyncQuestionNeedsSupplement(
           () => maker.resolveInteraction(currentRequestId, decision),
@@ -761,6 +769,7 @@ function InteractionItem({
         const text = formatAsyncQuestionSupplement(normalizeAskQuestions(item.request.questions),
           (decision.answers ?? {}) as Record<string, string>, { late: !runStatus.isRunning });
         if (needsSupplement && text) {
+          retainedDraftUsedSupplement = true;
           const session = await maker.getSession(sessionId);
           if (!current()) return;
           // Delivery context can change after a lost receipt; user-answer identity cannot.
@@ -791,6 +800,9 @@ function InteractionItem({
         await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
       }
       if (item.retainedDraft) {
+        if (!retainedDraftUsedSupplement) {
+          remoteSessionStore.applyOptimisticInteractionResolution(sessionId, currentRequestId, itemSnapshot, decision);
+        }
         remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId);
       }
       remoteSessionStore.releaseProtectedQuestion(sessionId, currentRequestId);
@@ -1741,6 +1753,7 @@ function AskUserQuestionForm({
   };
 
   const toggleLabel = (label: string) => {
+    playHaptic('selection');
     onStartAnswer();
     if (!isMulti) {
       setShowCustomInput(false);

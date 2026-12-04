@@ -23,9 +23,14 @@ import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton';
 import { onUiSessionIntervention } from '../maker-ipc/uiContinuationSignal';
 import { prependHandoffToUserMessage } from '../maker-ipc/agentHandoff';
 import {
+  GOAL_NETWORK_RECOVERY_BACKOFF_MS,
+  GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
+  GOAL_NETWORK_RECOVERY_MAX_WAIT_MS,
   MAX_CONSECUTIVE_OVERLOAD_TURNS,
+  NETWORK_OUTAGE_LAST_REASON,
   OVERLOAD_LAST_REASON,
   OVERLOAD_RESUME_DELAY_MS,
+  classifyTurnNetworkOutage,
   classifyTurnOverload,
   classifyTurnUsageLimit,
   readStructuredUsageResetAt,
@@ -207,11 +212,11 @@ export interface TurnOutcome {
   /** Raw terminal error payload forwarded to Smart Routing failure classification when errored. */
   errorData?: unknown;
   /**
-   * 错误归类:'usage_limit' = 账号限流,'overload' = 上游模型没容量。两者都置
-   * usageLimited(可恢复、到点自动续),区别只在等多久——限额等账号周期重置,
-   * 过载等一分钟(见 usageLimit.ts)。其它错误按 abort/真错处理。
+   * 错误归类:'usage_limit' = 账号限流,'overload' = 上游模型没容量,'network' = 断网/代理不可达。
+   * 三者都置 usageLimited(可恢复、到点自动续),区别只在恢复判据——限额等账号周期重置,
+   * 过载等一分钟,断网等连通恢复(见 usageLimit.ts)。其它错误按 abort/真错处理。
    */
-  errorKind?: 'usage_limit' | 'overload';
+  errorKind?: 'usage_limit' | 'overload' | 'network';
 }
 
 export interface GoalDecision {
@@ -258,14 +263,22 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
   //  - 其它错误 → blocked(止损,避免反复撞错空转),用户处理后可重起。
   if (outcome.errored) {
     const msg = outcome.errorMessage ?? 'unknown error';
-    // 账号限流 / 上游过载 → usageLimited(可恢复、到点自动续;resetAt 由 finalizeTurn
-    // 按 errorKind 分别补:限额读账号快照,过载用固定短窗口)。
-    if (outcome.errorKind === 'usage_limit' || outcome.errorKind === 'overload') {
+    // 账号限流 / 上游过载 / 断网 → usageLimited(可恢复、到点自动续;resetAt 由 finalizeTurn
+    // 按 errorKind 分别补:限额读账号快照,过载用固定短窗口,断网按退避并响应连通恢复事件)。
+    if (
+      outcome.errorKind === 'usage_limit' ||
+      outcome.errorKind === 'overload' ||
+      outcome.errorKind === 'network'
+    ) {
       return {
         status: 'usageLimited',
         lastReason:
-          outcome.errorKind === 'overload' ? OVERLOAD_LAST_REASON : 'usage limit reached',
-        turnsUsed,
+          outcome.errorKind === 'overload'
+            ? OVERLOAD_LAST_REASON
+            : outcome.errorKind === 'network'
+              ? NETWORK_OUTAGE_LAST_REASON
+              : 'usage limit reached',
+        turnsUsed: outcome.errorKind === 'network' ? prev.turnsUsed : turnsUsed,
         tokensUsed,
         noProgressStreak: prev.noProgressStreak,
         shouldFire: false,
@@ -482,6 +495,11 @@ export class GoalController {
    * 动 schema。有产出的一轮(或手动 resume)即清零。
    */
   private readonly consecutiveOverloadTurns = new Map<string, number>();
+  /** 断网等待态（首错时刻、当前退避阶梯、已确认在线后仍失败的次数），按 sessionId。 */
+  private readonly networkOutageState = new Map<
+    string,
+    { firstFailedAt: number; step: number; onlineAttempts: number }
+  >();
   private readonly now: () => number;
   private readonly debounceMs: number;
   private disposed = false;
@@ -560,6 +578,7 @@ export class GoalController {
     // 否则上一个目标撞过载上限变 blocked 后，新目标会继承耗尽的计数，第一次容量
     // 错误就直接 blocked、拿不到自己的重试预算。
     this.consecutiveOverloadTurns.delete(sessionId);
+    this.networkOutageState.delete(sessionId);
     if (entryBoundary?.pendingCompletion) {
       // 旧目标已经进入“达成记录 → clear”顺序提交区。新 /goal 先同步接管 owner，
       // 等旧 clear 完成后再读行；否则旧 clear 可能在新目标 upsert 之后把它删掉。
@@ -757,6 +776,8 @@ export class GoalController {
         tokensUsed: 0,
         noProgressStreak: 0,
         usageResetAt: null,
+        networkFirstFailedAt: null,
+        networkOnlineAttempts: 0,
         lastReason: null,
         agentKind,
         startedAt: ts,
@@ -1120,6 +1141,7 @@ export class GoalController {
     if (this.disposed || this.disposing) return;
     this.clarificationApplied.delete(sessionId);
     this.consecutiveOverloadTurns.delete(sessionId);
+    this.networkOutageState.delete(sessionId);
     this.cancelDeferredManualResume(sessionId);
     this.cancelUsageResume(sessionId);
     // 只中断 GoalController 自己发起的 turn。目标仍挂着时，用户可能已经让一条普通
@@ -1195,6 +1217,8 @@ export class GoalController {
         this.deps.storage.update(sessionId, {
           status: 'paused',
           usageResetAt: null,
+          networkFirstFailedAt: null,
+          networkOnlineAttempts: 0,
           lastReason: reason ?? 'paused by user',
           updatedAt: this.now(),
         }),
@@ -1287,6 +1311,7 @@ export class GoalController {
     // 等于让计数永远回到 0,止损闸门形同不存在。
     if (!opts?.auto) {
       this.consecutiveOverloadTurns.delete(sessionId);
+      this.networkOutageState.delete(sessionId);
       this.dispatchRejectionRetries.delete(sessionId);
     }
     const budgetAlreadyExhausted = exceedsGoalBudget(state);
@@ -1330,6 +1355,8 @@ export class GoalController {
           status: 'active',
           noProgressStreak: 0, // 给一次干净续跑机会(原暂停可能正是空轮触顶)
           usageResetAt: null, // 恢复后清掉限额重置标记
+          // 用户显式恢复会清掉断网预算；自动续跑必须保留首次失败时刻和已用次数。
+          ...(opts?.auto ? {} : { networkFirstFailedAt: null, networkOnlineAttempts: 0 }),
           lastReason: null,
           updatedAt: this.now(),
         }),
@@ -1608,6 +1635,15 @@ export class GoalController {
     for (const g of limited) {
       if (this.disposed || this.disposing) return;
       if (g.usageResetAt == null) continue;
+      if (g.lastReason === NETWORK_OUTAGE_LAST_REASON) {
+        const originAt = g.networkFirstFailedAt
+          ?? (Number.isFinite(g.updatedAt) && g.updatedAt > 0 ? g.updatedAt : this.now());
+        this.networkOutageState.set(g.sessionId, {
+          firstFailedAt: originAt,
+          step: 0,
+          onlineAttempts: Math.max(0, g.networkOnlineAttempts ?? 0),
+        });
+      }
       this.scheduleUsageResume(g.sessionId, g.usageResetAt);
       rescheduled += 1;
     }
@@ -1646,6 +1682,7 @@ export class GoalController {
     this.deferredManualResumeContexts.clear();
     this.unpersistedDispatchFailures.clear();
     this.consecutiveOverloadTurns.clear();
+    this.networkOutageState.clear();
     this.dispatchRejectionRetries.clear();
     this.disposePromise = Promise.allSettled(pendingWrites).then(() => {
       this.disposed = true;
@@ -1844,11 +1881,13 @@ export class GoalController {
         if (d && typeof d.text === 'string') {
           if (d.isFinal) turn.text = d.text;
           else turn.text += d.text;
+          if (d.text.trim()) this.networkOutageState.delete(sessionId);
         }
         return;
       }
       case 'tool_use': {
         turn.sawToolUse = true;
+        this.networkOutageState.delete(sessionId);
         return;
       }
       case 'status': {
@@ -1936,8 +1975,14 @@ export class GoalController {
     // token、不推进 noProgressStreak,所以必须有一个不依赖用户配置的上限。
     // 本轮不是过载(成功、真错、或用户 Stop)→ 立刻清零,只掐"连续"过载。
     const isOverloadTurn = errored && classifyTurnOverload(event.data);
+    const isUsageLimitTurn = errored && !isOverloadTurn && classifyTurnUsageLimit(event.data);
+    const isNetworkOutageTurn =
+      errored && !isOverloadTurn && !isUsageLimitTurn && classifyTurnNetworkOutage(event.data);
     if (!isOverloadTurn) {
       this.consecutiveOverloadTurns.delete(sessionId);
+    }
+    if (!isNetworkOutageTurn) {
+      this.networkOutageState.delete(sessionId);
     }
     const overloadStreak = isOverloadTurn
       ? (this.consecutiveOverloadTurns.get(sessionId) ?? 0) + 1
@@ -1954,6 +1999,47 @@ export class GoalController {
         max: MAX_CONSECUTIVE_OVERLOAD_TURNS,
       });
     }
+    let networkOutageResetAt: number | null = null;
+    let networkOutageExhausted = false;
+    let networkOutageTrack: { firstFailedAt: number; onlineAttempts: number } | null = null;
+    if (isNetworkOutageTurn) {
+      const now = this.now();
+      const prevNet = this.networkOutageState.get(sessionId);
+      // 本轮已有正文或工具产出 = 实质进展，必须从这一刻重新计预算，不能沿用
+      // 持久化行里上一次断网周期的首次失败时刻与次数。
+      const sawProgress = Boolean(turn?.sawToolUse || turn?.text.trim());
+      const firstFailedAt = sawProgress
+        ? now
+        : prevNet?.firstFailedAt ?? state.networkFirstFailedAt ?? now;
+      const onlineAttempts = sawProgress
+        ? 0
+        : prevNet?.onlineAttempts ?? Math.max(0, state.networkOnlineAttempts ?? 0);
+      const step = prevNet ? prevNet.step : 0;
+      if (
+        now - firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS ||
+        onlineAttempts >= GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS
+      ) {
+        networkOutageExhausted = true;
+        this.networkOutageState.delete(sessionId);
+        this.deps.logger.warn('[goal] network-outage recovery exhausted — stopping auto-resume', {
+          sessionId,
+          onlineAttempts,
+          elapsedMs: now - firstFailedAt,
+        });
+      } else {
+        const delay =
+          GOAL_NETWORK_RECOVERY_BACKOFF_MS[
+            Math.min(step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
+          ];
+        this.networkOutageState.set(sessionId, {
+          firstFailedAt,
+          step: Math.min(step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
+          onlineAttempts,
+        });
+        networkOutageTrack = { firstFailedAt, onlineAttempts };
+        networkOutageResetAt = now + delay;
+      }
+    }
     const outcome: TurnOutcome = {
       origin,
       sawToolUse: turn?.sawToolUse ?? false,
@@ -1963,8 +2049,8 @@ export class GoalController {
       errorMessage,
       errorReason,
       errorData: errored ? event.data : undefined,
-      // 被动检测:本轮以"账号限流"或"上游没容量"型 error 收尾 → 标记,
-      // decideNextGoalState 据此置 usageLimited(非终态、到点自动续)。
+      // 被动检测:本轮以"账号限流"、"上游没容量"或"断网/代理不可达"型 error 收尾 → 标记,
+      // decideNextGoalState 据此置 usageLimited(非终态、到点/恢复后自动续)。
       // **过载优先判**:529 同时命中两条判定,但只有过载分支能拿到可用的 resetAt
       // ——走限额分支会因 getAccountLimit 不报 limited 而停在原地等人手动 resume。
       // 连续过载超上限后不再当可恢复态:命中过载但预算已耗尽时留空 errorKind,
@@ -1974,9 +2060,11 @@ export class GoalController {
         ? overloadBudgetExhausted
           ? {}
           : { errorKind: 'overload' as const }
-        : errored && classifyTurnUsageLimit(event.data)
+        : isUsageLimitTurn
           ? { errorKind: 'usage_limit' as const }
-          : {}),
+          : isNetworkOutageTurn && !networkOutageExhausted
+            ? { errorKind: 'network' as const }
+            : {}),
     };
     const decision = decideNextGoalState(
       {
@@ -2048,6 +2136,9 @@ export class GoalController {
     // 让目标停在 usageLimited 等人手动 resume。
     if (status === 'usageLimited' && outcome.errorKind === 'overload') {
       usageResetAt = this.now() + OVERLOAD_RESUME_DELAY_MS;
+      shouldFire = false;
+    } else if (status === 'usageLimited' && outcome.errorKind === 'network') {
+      usageResetAt = networkOutageResetAt;
       shouldFire = false;
     } else if (status === 'usageLimited' && reportedResetAt != null) {
       // 错误自带重置时刻(Claude 订阅):比账号快照准,直接用。
@@ -2136,6 +2227,14 @@ export class GoalController {
         tokensUsed: decision.tokensUsed,
         noProgressStreak: switchedByModelGroup ? 0 : decision.noProgressStreak,
         usageResetAt: status === 'usageLimited' ? usageResetAt : null,
+        networkFirstFailedAt:
+          status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
+            ? networkOutageTrack?.firstFailedAt ?? null
+            : null,
+        networkOnlineAttempts:
+          status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
+            ? networkOutageTrack?.onlineAttempts ?? 0
+            : 0,
         ...(objectiveRewrite ? { objective: objectiveRewrite } : {}),
         updatedAt: this.now(),
       }),
@@ -2171,6 +2270,66 @@ export class GoalController {
     }
   }
 
+  private async deferNetworkOutageDispatchFailure(
+    sessionId: string,
+    state: GoalState,
+    boundary: TurnAccumulator,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (!isCurrent()) return true;
+    const now = this.now();
+    const prevNet = this.networkOutageState.get(sessionId);
+    const firstFailedAt = prevNet?.firstFailedAt
+      ?? state.networkFirstFailedAt
+      ?? now;
+    const onlineAttempts = prevNet?.onlineAttempts
+      ?? Math.max(0, state.networkOnlineAttempts ?? 0);
+    const step = prevNet ? prevNet.step : 0;
+    if (
+      now - firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS ||
+      onlineAttempts >= GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS
+    ) {
+      this.networkOutageState.delete(sessionId);
+      return false;
+    }
+    const delay =
+      GOAL_NETWORK_RECOVERY_BACKOFF_MS[
+        Math.min(step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
+      ];
+    this.networkOutageState.set(sessionId, {
+      firstFailedAt,
+      step: Math.min(step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
+      onlineAttempts,
+    });
+    const usageResetAt = now + delay;
+    try {
+      const updated = await this.trackPersistence(
+        boundary,
+        this.deps.storage.update(sessionId, {
+          status: 'usageLimited',
+          lastReason: NETWORK_OUTAGE_LAST_REASON,
+          usageResetAt,
+          networkFirstFailedAt: firstFailedAt,
+          networkOnlineAttempts: onlineAttempts,
+          updatedAt: now,
+        }),
+      );
+      if (!isCurrent()) return true;
+      if (updated) this.emit(updated, 'active');
+    } catch (persistError) {
+      this.deps.logger.error('[goal] failed to persist network-outage wait', {
+        sessionId,
+        error: String(persistError),
+      });
+      return false;
+    }
+    if (isCurrent()) {
+      this.stopSession(sessionId);
+      this.scheduleUsageResume(sessionId, usageResetAt);
+    }
+    return true;
+  }
+
   private async blockDispatchFailure(
     sessionId: string,
     boundary: TurnAccumulator,
@@ -2184,6 +2343,8 @@ export class GoalController {
         this.deps.storage.update(sessionId, {
           status: 'blocked',
           lastReason,
+          networkFirstFailedAt: null,
+          networkOnlineAttempts: 0,
           updatedAt: this.now(),
         }),
       );
@@ -2308,15 +2469,49 @@ export class GoalController {
     this.deferredManualResumeTimers.set(sessionId, timer);
   }
 
-  /** A confirmed quota refresh can satisfy an existing wait; overload backoff stays unchanged. */
+  /** A confirmed quota refresh can satisfy an existing wait; overload and network waits stay unchanged. */
   async resumeRestoredQuota(matches: (sessionId: string) => Promise<boolean>): Promise<void> {
     for (const [sessionId, timer] of this.usageResumeTimers) {
       const state = await this.deps.storage.get(sessionId).catch(() => null);
-      if (state?.status !== 'usageLimited' || state.lastReason === OVERLOAD_LAST_REASON) continue;
+      if (
+        state?.status !== 'usageLimited' ||
+        state.lastReason === OVERLOAD_LAST_REASON ||
+        state.lastReason === NETWORK_OUTAGE_LAST_REASON
+      ) {
+        continue;
+      }
       if (!await matches(sessionId) || this.usageResumeTimers.get(sessionId) !== timer) continue;
       clearTimeout(timer);
       await this.autoResumeFromUsageLimit(sessionId);
     }
+  }
+
+  /** Event-driven connectivity wake: reset backoff and stagger-wake network-waiting Goals. */
+  async notifyConnectivityRecovered(): Promise<void> {
+    if (this.disposed || this.disposing || this.usageResumeTimers.size === 0) return;
+    const pendingSessionIds = [...this.usageResumeTimers.keys()];
+    const targets: string[] = [];
+    for (const sessionId of pendingSessionIds) {
+      const state = await this.deps.storage.get(sessionId).catch(() => null);
+      if (this.disposed || this.disposing) return;
+      if (
+        this.usageResumeTimers.has(sessionId) &&
+        state?.status === 'usageLimited' &&
+        state.lastReason === NETWORK_OUTAGE_LAST_REASON
+      ) {
+        targets.push(sessionId);
+      }
+    }
+    targets.forEach((sessionId, index) => {
+      if (!this.usageResumeTimers.has(sessionId)) return;
+      const existing = this.networkOutageState.get(sessionId);
+      if (existing) {
+        this.networkOutageState.set(sessionId, { ...existing, step: 0 });
+      }
+      // 1.5s settle debounce before the first wake so DHCP/local proxy finishes stabilizing.
+      const staggerMs = 1_500 + Math.min(index * 1_500, 30_000);
+      this.scheduleUsageResume(sessionId, this.now() + staggerMs);
+    });
   }
 
   /**
@@ -2380,6 +2575,62 @@ export class GoalController {
         this.deps.logger.info('[goal] skipped usage auto resume — task is shared', { sessionId });
         return;
       }
+      // 断网等待：先检查 24h 上限，再用共享探针确认连通后再恢复，避免离线期间反复拉起或落假卡片。
+      let networkOutageTrack: { firstFailedAt: number; step: number; onlineAttempts: number } | null = null;
+      const rescheduleNetworkOutage = async (
+        track: { firstFailedAt: number; step: number; onlineAttempts: number },
+      ): Promise<void> => {
+        const delay =
+          GOAL_NETWORK_RECOVERY_BACKOFF_MS[
+            Math.min(track.step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
+          ];
+        this.networkOutageState.set(sessionId, {
+          ...track,
+          step: Math.min(track.step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
+        });
+        const nextResetAt = this.now() + delay;
+        const rescheduled = await this.deps.storage
+          .update(sessionId, {
+            usageResetAt: nextResetAt,
+            networkFirstFailedAt: track.firstFailedAt,
+            networkOnlineAttempts: track.onlineAttempts,
+          })
+          .catch(() => null);
+        if (isCurrent()) {
+          if (rescheduled) this.emit(rescheduled, 'usageLimited');
+          this.scheduleUsageResume(sessionId, nextResetAt);
+        }
+      };
+      if (state.lastReason === NETWORK_OUTAGE_LAST_REASON) {
+        const now = this.now();
+        networkOutageTrack = this.networkOutageState.get(sessionId) ?? {
+          firstFailedAt: state.networkFirstFailedAt
+            ?? (Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now),
+          step: 0,
+          onlineAttempts: Math.max(0, state.networkOnlineAttempts ?? 0),
+        };
+        if (now - networkOutageTrack.firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS) {
+          this.networkOutageState.delete(sessionId);
+          const blocked = await this.deps.storage.update(sessionId, {
+            status: 'blocked',
+            lastReason: 'network unavailable (24h wait expired)',
+            usageResetAt: null,
+            networkFirstFailedAt: null,
+            networkOnlineAttempts: 0,
+            updatedAt: now,
+          });
+          if (isCurrent() && blocked) this.emit(blocked, 'usageLimited');
+          return;
+        }
+        if (this.deps.probeConnectivity) {
+          const online = await this.deps.probeConnectivity().catch(() => false);
+          if (!isCurrent()) return;
+          if (!online) {
+            await rescheduleNetworkOutage(networkOutageTrack);
+            return;
+          }
+        }
+      }
       // 预算已经用尽时一条都不该说：下面的 resumeGoal → fireTurn 有 preflight 预算守卫，
       // 会立刻把目标转成 budgetLimited、一轮都不发，而这张卡片已经落库，会在会话里永久
       // 留下一句「正在重试目标 / 用量已恢复」——那次重试根本没发生（review #844 codex P1）。
@@ -2395,6 +2646,8 @@ export class GoalController {
       // 用户手动 resume 或下次启动的 usageLimited 重排(见 start() 里按 listUsageLimited 补排
       // timer)都会再试一次;既不落假卡片,也不把目标推进一个停滞的 active。
       // 刻意不在这里重排 timer:hydrate 不出来通常不是几十秒能自愈的,循环重排只会空转。
+      // 断网/远端设备离线等待是例外:本地探针通过时远端执行机可能仍未上线,必须继续按退避重排
+      // (受 24h 上限约束),并保留在 usageResumeTimers 里以便 peer-online 信号唤醒。
       // ensureSession 是幂等的 ensure 语义,下面 resumeGoal 再调一次拿到的是同一个 session。
       // **预算已耗尽的目标不需要 live session 就能收口**: fireTurn 的预算 preflight 跑在
       // ensureSession 之前, 会把状态转成 budgetLimited(终态)并 stopSession。把下面的
@@ -2409,7 +2662,26 @@ export class GoalController {
           sessionId,
           lastReason: state.lastReason ?? null,
         });
+        if (networkOutageTrack) {
+          await rescheduleNetworkOutage(networkOutageTrack);
+        }
         return;
+      }
+      if (networkOutageTrack) {
+        const nextTrack = {
+          ...networkOutageTrack,
+          step: 0,
+          onlineAttempts: networkOutageTrack.onlineAttempts + 1,
+        };
+        this.networkOutageState.set(sessionId, nextTrack);
+        await this.trackPersistence(
+          lifecycleBoundary,
+          this.deps.storage.update(sessionId, {
+            networkFirstFailedAt: nextTrack.firstFailedAt,
+            networkOnlineAttempts: nextTrack.onlineAttempts,
+          }),
+        );
+        if (!isCurrent()) return;
       }
       if (this.deps.persistGoalNotice && !budgetAlreadyExhausted) {
         // 过载与账号限流共用 usageLimited 状态和这同一个 timer，但说法必须分开：
@@ -2417,7 +2689,11 @@ export class GoalController {
         // 判据用存档的 lastReason 而不是内存计数——后者在进程重启后会丢，而
         // usageLimited 目标恰好会在重启后按存档的 usageResetAt 重排 timer。
         const noticeKind =
-          state.lastReason === OVERLOAD_LAST_REASON ? 'capacity-resumed' : 'usage-resumed';
+          state.lastReason === OVERLOAD_LAST_REASON
+            ? 'capacity-resumed'
+            : state.lastReason === NETWORK_OUTAGE_LAST_REASON
+              ? 'network-resumed'
+              : 'usage-resumed';
         try {
           await this.deps.persistGoalNotice(sessionId, noticeKind);
         } catch (e) {
@@ -2739,6 +3015,18 @@ export class GoalController {
       }
 
       const errorMessage = e instanceof Error ? e.message : String(e);
+      if (
+        classifyTurnNetworkOutage({ message: errorMessage }) &&
+        !this.deps.isSessionShared?.(sessionId)
+      ) {
+        const deferred = await this.deferNetworkOutageDispatchFailure(
+          sessionId,
+          state,
+          failureBoundary,
+          isCurrentFailure,
+        );
+        if (deferred) return;
+      }
       const persisted = await this.blockDispatchFailure(
         sessionId,
         failureBoundary,
