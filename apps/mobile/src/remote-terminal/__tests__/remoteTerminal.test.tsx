@@ -301,6 +301,22 @@ describe('AnsiTerminalBuffer & mobile key helpers', () => {
     expect(buf.plainText()).toBe('fresh');
   });
 
+  it('bounds continuous single-line output and huge CSI cursor forward padding', () => {
+    const buf = new AnsiTerminalBuffer({ maxLines: 20, maxChars: 4096 });
+    for (let i = 0; i < 40; i += 1) {
+      buf.append(`${String(i).padStart(2, '0')}${'x'.repeat(4094)}`);
+    }
+    const snap = buf.snapshot();
+    expect(snap.truncated).toBe(true);
+    expect(buf.plainText().length).toBeLessThanOrEqual(4096);
+    expect(buf.plainText()).toContain('39xxxx');
+
+    // Huge CSI C cursor jump must not allocate unbounded spaces
+    const padBuf = new AnsiTerminalBuffer({ maxLines: 20, maxChars: 4096 });
+    padBuf.append('a\x1b[999999Cb');
+    expect(padBuf.plainText().length).toBeLessThanOrEqual(4096);
+  });
+
   it('encodes sticky Ctrl modifier keys cleanly', () => {
     expect(encodeCtrlKey('c')).toBe('\x03');
     expect(encodeCtrlKey('C')).toBe('\x03');
@@ -469,6 +485,206 @@ describe('RemoteTerminalScreen', () => {
           ch === DL_REMOTE_TERMINAL_CHANNEL &&
           (args[0] as { op: string; sessionId?: string }).op === 'close' &&
           (args[0] as { sessionId?: string }).sessionId === 'term_12345678',
+      ),
+    ).toBe(true);
+  });
+
+  it('flushes pending draft on Tab/arrow shortcuts and clears draft on Ctrl+C', async () => {
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+      if (req.op === 'open') {
+        return {
+          version: 1,
+          sessionId: 'term_draft_1',
+          generation: 'gen-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1002,
+          cwd: '/Users/dev',
+          cols: 80,
+          rows: 24,
+          cursor: 0,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    const setInputValue = async (val: string) => {
+      const input = container.querySelector('[data-testid="remoteTerminal.input"]') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      await act(async () => {
+        setter?.call(input, val);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const click = async (testId: string) => {
+      const el = container.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement;
+      await act(async () => {
+        el.click();
+      });
+    };
+
+    await setInputValue('git che');
+    await click('remoteTerminal.key.tab');
+    await setInputValue('echo hi');
+    await click('remoteTerminal.key.left');
+    await setInputValue('abandoned');
+    await click('remoteTerminal.key.ctrlC');
+
+    const writes = mocks.invoke.mock.calls
+      .filter(([, ch, args]) => ch === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op: string }).op === 'write')
+      .map(([, , args]) => (args[0] as { data: string }).data);
+    expect(writes).toEqual([
+      'git che\t',
+      `echo hi${TERMINAL_SHORTCUT_SEQUENCES.left}`,
+      TERMINAL_SHORTCUT_SEQUENCES.ctrlC,
+    ]);
+    const input = container.querySelector('[data-testid="remoteTerminal.input"]') as HTMLInputElement;
+    expect(input.value).toBe('');
+  });
+
+  it('buffers live pushes during multi-page catch-up (>4 pages) without skipping replay chunks', async () => {
+    let resolvePage1!: (value: unknown) => void;
+    let readCall = 0;
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string; cursor?: number };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+      if (req.op === 'open') {
+        return {
+          version: 1,
+          sessionId: 'term_replay_1',
+          generation: 'gen-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1003,
+          cwd: '/Users/dev',
+          cols: 80,
+          rows: 24,
+          cursor: 6,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      if (req.op === 'read') {
+        readCall += 1;
+        if (readCall === 1) {
+          return new Promise((resolve) => {
+            resolvePage1 = resolve;
+          });
+        }
+        // Serve 6 total pages (>4) so we prove pagination does not stop at 4 rounds.
+        return {
+          version: 1,
+          sessionId: 'term_replay_1',
+          generation: 'gen-1',
+          chunks: [{ seq: readCall, data: `[P${readCall}]` }],
+          cursor: readCall,
+          hasMore: readCall < 6,
+          resetRequired: false,
+          truncated: false,
+          droppedBytes: 0,
+          exit: null,
+        };
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    // Live push seq=7 arrives BEFORE page 1 of replay resolves.
+    await act(async () => {
+      for (const listener of mocks.eventListeners) {
+        listener('pc-1', {
+          sessionId: 'term_replay_1',
+          generation: 'gen-1',
+          event: { type: 'data', seq: 7, chunk: '[LIVE7]' },
+        });
+      }
+    });
+
+    // Now resolve page 1 and let pages 2..6 drain + live push apply in order.
+    await act(async () => {
+      resolvePage1({
+        version: 1,
+        sessionId: 'term_replay_1',
+        generation: 'gen-1',
+        chunks: [{ seq: 1, data: '[P1]' }],
+        cursor: 1,
+        hasMore: true,
+        resetRequired: false,
+        truncated: false,
+        droppedBytes: 0,
+        exit: null,
+      });
+    });
+    await act(async () => {});
+
+    expect(readCall).toBe(6);
+    expect(container.textContent).toContain('[P1][P2][P3][P4][P5][P6][LIVE7]');
+  });
+
+  it('closes late-resolving open session if screen unmounted while open was in flight', async () => {
+    let resolveOpen!: (value: unknown) => void;
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+      if (req.op === 'open') {
+        return new Promise((resolve) => {
+          resolveOpen = resolve;
+        });
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    // Unmount BEFORE open resolves.
+    await act(async () => {
+      root.unmount();
+    });
+
+    await act(async () => {
+      resolveOpen({
+        version: 1,
+        sessionId: 'term_late_unmount',
+        generation: 'gen-1',
+        shellId: 'zsh',
+        shellDisplayName: 'zsh',
+        pid: 1004,
+        cwd: '/Users/dev',
+        cols: 80,
+        rows: 24,
+        cursor: 0,
+        status: 'running',
+        exit: null,
+        reattached: false,
+      });
+    });
+    await act(async () => {});
+
+    expect(
+      mocks.invoke.mock.calls.some(
+        ([, ch, args]) =>
+          ch === DL_REMOTE_TERMINAL_CHANNEL &&
+          (args[0] as { op: string; sessionId?: string }).op === 'close' &&
+          (args[0] as { sessionId?: string }).sessionId === 'term_late_unmount',
       ),
     ).toBe(true);
   });

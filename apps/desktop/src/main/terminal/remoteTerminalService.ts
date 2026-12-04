@@ -51,7 +51,6 @@ const log = createLogger('remote-terminal');
 
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
-const RING_SLICE_MAX_CHARS = 4 * 1024;
 const READ_MAX_BYTES = 32 * 1024;
 
 export type RemoteTerminalPushSender = (
@@ -62,6 +61,7 @@ export type RemoteTerminalPushSender = (
 export interface RemoteTerminalHostDeps {
   terminalService: HostTerminalService;
   isEnabled: () => boolean;
+  isControllerAllowed?: (controllerDeviceId: string) => boolean;
   getDefaultShellPref?: () => ShellId;
   getDefaultCwd?: () => string;
   getEnvForWorkingDir?: (cwd: string) => Record<string, string> | undefined;
@@ -124,23 +124,6 @@ function remotePtyId(sessionId: string): string {
   return `remote-cli:${sessionId}`;
 }
 
-/** Split text into UTF-16 surrogate-safe slices so multi-byte / emoji chars are never torn. */
-function sliceSurrogateSafe(text: string, maxChars: number): string[] {
-  if (text.length <= maxChars) return [text];
-  const parts: string[] = [];
-  for (let start = 0; start < text.length; ) {
-    let end = Math.min(text.length, start + maxChars);
-    if (end < text.length) {
-      const code = text.charCodeAt(end - 1);
-      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-    }
-    if (end <= start) end = Math.min(text.length, start + 1);
-    parts.push(text.slice(start, end));
-    start = end;
-  }
-  return parts;
-}
-
 /** Slice a prefix whose UTF-8 byte length does not exceed `maxBytes`, surrogate-safe. */
 function splitByUtf8Bytes(text: string, maxBytes: number): [string, string] {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text, ''];
@@ -160,12 +143,40 @@ function splitByUtf8Bytes(text: string, maxBytes: number): [string, string] {
     if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
   }
   if (cut <= 0) cut = 1;
+  if (cut === 1 && text.length >= 2) {
+    const first = text.charCodeAt(0);
+    const second = text.charCodeAt(1);
+    if (first >= 0xd800 && first <= 0xdbff && second >= 0xdc00 && second <= 0xdfff) {
+      cut = 2;
+    }
+  }
   return [text.slice(0, cut), text.slice(cut)];
+}
+
+/** Split text into UTF-8 byte-bounded, surrogate-safe slices before seq assignment. */
+function splitAllByUtf8Bytes(text: string, maxBytes: number): string[] {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text];
+  const parts: string[] = [];
+  let remaining = text;
+  while (remaining.length > 0) {
+    const [prefix, rest] = splitByUtf8Bytes(remaining, maxBytes);
+    parts.push(prefix);
+    remaining = rest;
+  }
+  return parts;
+}
+
+interface PendingOpen {
+  sessionId: string;
+  controllerDeviceId: string;
+  cancelled: boolean;
+  promise: Promise<RemoteTerminalOpenReply>;
 }
 
 export class RemoteTerminalHostService {
   private readonly terminalService: HostTerminalService;
   private readonly isEnabled: () => boolean;
+  private readonly isControllerAllowed?: (controllerDeviceId: string) => boolean;
   private readonly getDefaultShellPref: () => ShellId;
   private readonly getDefaultCwd: () => string;
   private readonly getEnvForWorkingDir?: (cwd: string) => Record<string, string> | undefined;
@@ -179,12 +190,14 @@ export class RemoteTerminalHostService {
   private readonly maxSessionsTotal: number;
 
   private readonly sessions = new Map<string, RemoteTerminalSession>();
+  private readonly pendingOpens = new Map<string, PendingOpen>();
   private readonly ptyToSessionId = new Map<string, string>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(deps: RemoteTerminalHostDeps) {
     this.terminalService = deps.terminalService;
     this.isEnabled = deps.isEnabled;
+    this.isControllerAllowed = deps.isControllerAllowed;
     this.getDefaultShellPref = deps.getDefaultShellPref ?? (() => 'auto');
     this.getDefaultCwd = deps.getDefaultCwd ?? (() => os.homedir());
     this.getEnvForWorkingDir = deps.getEnvForWorkingDir;
@@ -220,6 +233,10 @@ export class RemoteTerminalHostService {
     }
 
     if (req.op === 'close') {
+      const pending = this.pendingOpens.get(req.sessionId);
+      if (pending && pending.controllerDeviceId === controllerDeviceId) {
+        pending.cancelled = true;
+      }
       const existing = this.sessions.get(req.sessionId);
       if (existing && existing.controllerDeviceId === controllerDeviceId) {
         this.disposeSession(existing, 'closed', false);
@@ -229,6 +246,9 @@ export class RemoteTerminalHostService {
 
     if (!this.isEnabled()) {
       throw new Error('[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer');
+    }
+    if (this.isControllerAllowed && !this.isControllerAllowed(controllerDeviceId)) {
+      throw new Error('[ACCESS_REVOKED] remote terminal access revoked');
     }
 
     switch (req.op) {
@@ -248,6 +268,11 @@ export class RemoteTerminalHostService {
   }
 
   controllerGone(controllerDeviceId: string): void {
+    for (const pending of this.pendingOpens.values()) {
+      if (pending.controllerDeviceId === controllerDeviceId) {
+        pending.cancelled = true;
+      }
+    }
     const toDispose: RemoteTerminalSession[] = [];
     for (const session of this.sessions.values()) {
       if (session.controllerDeviceId === controllerDeviceId) {
@@ -260,6 +285,9 @@ export class RemoteTerminalHostService {
   }
 
   closeAll(reason: RemoteTerminalCloseReason = 'closed'): void {
+    for (const pending of this.pendingOpens.values()) {
+      pending.cancelled = true;
+    }
     const all = [...this.sessions.values()];
     for (const session of all) {
       this.disposeSession(session, reason, true);
@@ -284,7 +312,7 @@ export class RemoteTerminalHostService {
     return session;
   }
 
-  private async handleOpen(
+  private handleOpen(
     controllerDeviceId: string,
     req: Extract<ReturnType<typeof parseRemoteTerminalRequest>, { op: 'open' }>,
     sendPush: RemoteTerminalPushSender,
@@ -293,7 +321,9 @@ export class RemoteTerminalHostService {
       const existing = this.sessions.get(req.sessionId);
       if (existing) {
         if (existing.controllerDeviceId !== controllerDeviceId) {
-          throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
+          return Promise.reject(
+            new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found'),
+          );
         }
         existing.sendPush = sendPush;
         existing.lastActivityAt = this.now();
@@ -302,7 +332,17 @@ export class RemoteTerminalHostService {
           existing.cols = req.cols;
           existing.rows = req.rows;
         }
-        return this.toOpenReply(existing, true);
+        return Promise.resolve(this.toOpenReply(existing, true));
+      }
+
+      const pending = this.pendingOpens.get(req.sessionId);
+      if (pending) {
+        if (pending.controllerDeviceId !== controllerDeviceId) {
+          return Promise.reject(
+            new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found'),
+          );
+        }
+        return pending.promise;
       }
     }
 
@@ -310,102 +350,135 @@ export class RemoteTerminalHostService {
     for (const s of this.sessions.values()) {
       if (s.controllerDeviceId === controllerDeviceId) controllerCount += 1;
     }
+    for (const p of this.pendingOpens.values()) {
+      if (p.controllerDeviceId === controllerDeviceId) controllerCount += 1;
+    }
+    const totalCount = this.sessions.size + this.pendingOpens.size;
     if (
       controllerCount >= this.maxSessionsPerController ||
-      this.sessions.size >= this.maxSessionsTotal
+      totalCount >= this.maxSessionsTotal
     ) {
-      throw new Error('[REMOTE_TERMINAL_LIMIT] remote terminal session limit reached');
-    }
-
-    const cwd = await this.resolveWorkingDir(req.cwd);
-    if (!this.isEnabled()) {
-      throw new Error('[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer');
-    }
-
-    const sessionId = req.sessionId ?? randomUUID().replace(/-/g, '').slice(0, 24);
-    const ptyId = remotePtyId(sessionId);
-    const cols = req.cols ?? DEFAULT_COLS;
-    const rows = req.rows ?? DEFAULT_ROWS;
-    const shellPref = req.shellPref === undefined ? this.getDefaultShellPref() : req.shellPref;
-    const owner = new RemoteControllerPtyOwner();
-
-    const session: RemoteTerminalSession = {
-      sessionId,
-      ptyId,
-      generation: randomUUID(),
-      controllerDeviceId,
-      owner,
-      cwd,
-      shellId: 'sh',
-      shellDisplayName: 'Shell',
-      pid: 0,
-      cols,
-      rows,
-      exit: null,
-      lastActivityAt: this.now(),
-      sendPush,
-      seq: 0,
-      ring: [],
-      ringBytes: 0,
-      ringTruncated: false,
-      ringDroppedBytes: 0,
-      pending: [],
-      pendingBytes: 0,
-      pendingTruncated: false,
-      pendingDroppedBytes: 0,
-      flushTimer: null,
-    };
-
-    this.terminalService.attachOwnerSink(owner, {
-      emitData: (payload) => {
-        const sid = this.ptyToSessionId.get(payload.id);
-        if (!sid) return;
-        const target = this.sessions.get(sid);
-        if (target) this.onPtyData(target, payload.chunk);
-      },
-      emitExit: (payload) => {
-        const sid = this.ptyToSessionId.get(payload.id);
-        if (!sid) return;
-        const target = this.sessions.get(sid);
-        if (target) this.onPtyExit(target, payload.exit);
-      },
-    });
-
-    this.sessions.set(sessionId, session);
-    this.ptyToSessionId.set(ptyId, sessionId);
-
-    try {
-      const multiboxEnv = this.getEnvForWorkingDir?.(cwd);
-      const created = this.terminalService.manager.create({
-        id: ptyId,
-        cwd,
-        cols,
-        rows,
-        shellPref,
-        owner,
-        retainOutput: false,
-        ...(multiboxEnv ? { env: multiboxEnv } : {}),
-      });
-      session.shellId = created.shellId === 'program' ? 'sh' : created.shellId;
-      session.shellDisplayName = created.shellDisplayName;
-      session.pid = created.pid;
-      this.ensureSweepTimer();
-      log.info('remote terminal opened', {
-        safe: { sessionId, shellId: created.shellId, cols, rows },
-      });
-      return this.toOpenReply(session, false);
-    } catch (error) {
-      this.sessions.delete(sessionId);
-      this.ptyToSessionId.delete(ptyId);
-      this.terminalService.detachOwnerSink(owner);
-      owner.destroy();
-      log.warn('remote terminal spawn failed', {
-        safe: { sessionId, cols, rows },
-      });
-      throw new Error(
-        `[REMOTE_TERMINAL_SPAWN_FAILED] ${error instanceof Error ? error.message : 'failed to spawn shell'}`,
+      return Promise.reject(
+        new Error('[REMOTE_TERMINAL_LIMIT] remote terminal session limit reached'),
       );
     }
+
+    let sessionId = req.sessionId ?? randomUUID().replace(/-/g, '').slice(0, 24);
+    while (!req.sessionId && (this.sessions.has(sessionId) || this.pendingOpens.has(sessionId))) {
+      sessionId = randomUUID().replace(/-/g, '').slice(0, 24);
+    }
+
+    const pendingEntry: PendingOpen = {
+      sessionId,
+      controllerDeviceId,
+      cancelled: false,
+      promise: Promise.resolve(null as unknown as RemoteTerminalOpenReply),
+    };
+    this.pendingOpens.set(sessionId, pendingEntry);
+
+    const openPromise = (async (): Promise<RemoteTerminalOpenReply> => {
+      try {
+        const cwd = await this.resolveWorkingDir(req.cwd);
+        if (!this.isEnabled()) {
+          throw new Error('[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer');
+        }
+        if (
+          pendingEntry.cancelled ||
+          (this.isControllerAllowed && !this.isControllerAllowed(controllerDeviceId))
+        ) {
+          throw new Error('[ACCESS_REVOKED] remote terminal access revoked');
+        }
+
+        const ptyId = remotePtyId(sessionId);
+        const cols = req.cols ?? DEFAULT_COLS;
+        const rows = req.rows ?? DEFAULT_ROWS;
+        const shellPref = req.shellPref === undefined ? this.getDefaultShellPref() : req.shellPref;
+        const owner = new RemoteControllerPtyOwner();
+
+        const session: RemoteTerminalSession = {
+          sessionId,
+          ptyId,
+          generation: randomUUID(),
+          controllerDeviceId,
+          owner,
+          cwd,
+          shellId: 'sh',
+          shellDisplayName: 'Shell',
+          pid: 0,
+          cols,
+          rows,
+          exit: null,
+          lastActivityAt: this.now(),
+          sendPush,
+          seq: 0,
+          ring: [],
+          ringBytes: 0,
+          ringTruncated: false,
+          ringDroppedBytes: 0,
+          pending: [],
+          pendingBytes: 0,
+          pendingTruncated: false,
+          pendingDroppedBytes: 0,
+          flushTimer: null,
+        };
+
+        this.terminalService.attachOwnerSink(owner, {
+          emitData: (payload) => {
+            const sid = this.ptyToSessionId.get(payload.id);
+            if (!sid) return;
+            const target = this.sessions.get(sid);
+            if (target) this.onPtyData(target, payload.chunk);
+          },
+          emitExit: (payload) => {
+            const sid = this.ptyToSessionId.get(payload.id);
+            if (!sid) return;
+            const target = this.sessions.get(sid);
+            if (target) this.onPtyExit(target, payload.exit);
+          },
+        });
+
+        this.sessions.set(sessionId, session);
+        this.ptyToSessionId.set(ptyId, sessionId);
+
+        try {
+          const multiboxEnv = this.getEnvForWorkingDir?.(cwd);
+          const created = this.terminalService.manager.create({
+            id: ptyId,
+            cwd,
+            cols,
+            rows,
+            shellPref,
+            owner,
+            retainOutput: false,
+            ...(multiboxEnv ? { env: multiboxEnv } : {}),
+          });
+          session.shellId = created.shellId === 'program' ? 'sh' : created.shellId;
+          session.shellDisplayName = created.shellDisplayName;
+          session.pid = created.pid;
+          this.ensureSweepTimer();
+          log.info('remote terminal opened', {
+            safe: { sessionId, shellId: created.shellId, cols, rows },
+          });
+          return this.toOpenReply(session, false);
+        } catch (error) {
+          this.sessions.delete(sessionId);
+          this.ptyToSessionId.delete(ptyId);
+          this.terminalService.detachOwnerSink(owner);
+          owner.destroy();
+          log.warn('remote terminal spawn failed', {
+            safe: { sessionId, cols, rows },
+          });
+          throw new Error(
+            `[REMOTE_TERMINAL_SPAWN_FAILED] ${error instanceof Error ? error.message : 'failed to spawn shell'}`,
+          );
+        }
+      } finally {
+        this.pendingOpens.delete(sessionId);
+      }
+    })();
+
+    pendingEntry.promise = openPromise;
+    return openPromise;
   }
 
   private handleWrite(
@@ -533,6 +606,9 @@ export class RemoteTerminalHostService {
       });
       return this.toOpenReply(session, false);
     } catch (error) {
+      // PtyManager.restart() disposes the old PTY before re-spawning, so remove the
+      // broken session instead of leaving a ghost "running" entry with no underlying PTY.
+      this.disposeSession(session, 'closed', false);
       throw new Error(
         `[REMOTE_TERMINAL_SPAWN_FAILED] ${error instanceof Error ? error.message : 'restart failed'}`,
       );
@@ -566,7 +642,10 @@ export class RemoteTerminalHostService {
 
   private onPtyData(session: RemoteTerminalSession, chunk: string): void {
     if (!chunk) return;
-    const parts = sliceSurrogateSafe(chunk, RING_SLICE_MAX_CHARS);
+    // Split by UTF-8 byte budget BEFORE assigning seq so live push and reconnect read
+    // share identical atomic seq-indexed frames (no duplicate seq across split multi-byte frames).
+    const sliceMaxBytes = Math.max(4, Math.min(this.maxPushBytes, READ_MAX_BYTES));
+    const parts = splitAllByUtf8Bytes(chunk, sliceMaxBytes);
     for (const data of parts) {
       const bytes = Buffer.byteLength(data, 'utf8');
       const seq = ++session.seq;
@@ -628,23 +707,7 @@ export class RemoteTerminalHostService {
 
       while (session.pending.length > 0) {
         const head = session.pending[0]!;
-        if (combinedBytes === 0 && head.bytes > this.maxPushBytes) {
-          const [prefix, rest] = splitByUtf8Bytes(head.data, this.maxPushBytes);
-          const prefixBytes = Buffer.byteLength(prefix, 'utf8');
-          combined = prefix;
-          combinedBytes = prefixBytes;
-          lastSeq = head.seq;
-          if (rest.length > 0) {
-            const restBytes = Buffer.byteLength(rest, 'utf8');
-            session.pending[0] = { seq: head.seq, data: rest, bytes: restBytes };
-            session.pendingBytes -= head.bytes - restBytes;
-          } else {
-            session.pending.shift();
-            session.pendingBytes -= head.bytes;
-          }
-          break;
-        }
-        if (combinedBytes + head.bytes > this.maxPushBytes) break;
+        if (combinedBytes > 0 && combinedBytes + head.bytes > this.maxPushBytes) break;
         session.pending.shift();
         session.pendingBytes -= head.bytes;
         combined += head.data;

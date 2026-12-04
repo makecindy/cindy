@@ -18,6 +18,8 @@ export function getDesktopRemoteTerminalService(create = true): RemoteTerminalHo
         const settings = readDeviceLinkSettings();
         return settings.remoteControlEnabled && settings.remoteTerminalEnabled === true;
       },
+      isControllerAllowed: (controllerDeviceId) =>
+        !readDeviceLinkSettings().revokedControllers.includes(controllerDeviceId),
       getDefaultShellPref,
       getEnvForWorkingDir: getMultiboxEnvForWorkingDir,
     });

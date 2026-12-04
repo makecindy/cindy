@@ -140,6 +140,7 @@ function ansiColorToTone(code: number): AnsiTone {
 export class AnsiTerminalBuffer {
   private readonly maxLines: number;
   private readonly maxChars: number;
+  private readonly maxLineCells: number;
   private lines: MutableLine[] = [];
   private nextLineId = 1;
   private cursorCol = 0;
@@ -149,9 +150,13 @@ export class AnsiTerminalBuffer {
   private droppedLines = 0;
   private pendingEscape = '';
 
-  constructor(options: { maxLines?: number; maxChars?: number } = {}) {
+  constructor(options: { maxLines?: number; maxChars?: number; maxLineCells?: number } = {}) {
     this.maxLines = Math.max(20, options.maxLines ?? 500);
     this.maxChars = Math.max(4096, options.maxChars ?? 128 * 1024);
+    this.maxLineCells = Math.max(
+      256,
+      Math.min(this.maxChars, options.maxLineCells ?? 4096),
+    );
     this.lines.push({ id: this.nextLineId++, cells: [] });
   }
 
@@ -342,6 +347,9 @@ export class AnsiTerminalBuffer {
 
   private writeChar(ch: string): void {
     const line = this.currentLine();
+    if (this.cursorCol > line.cells.length && this.cursorCol > this.maxLineCells) {
+      this.cursorCol = Math.max(line.cells.length, this.maxLineCells);
+    }
     while (line.cells.length < this.cursorCol) {
       line.cells.push({ ch: ' ', style: { ...DEFAULT_STYLE } });
       this.totalChars += 1;
@@ -355,6 +363,9 @@ export class AnsiTerminalBuffer {
       this.totalChars += ch.length;
     }
     this.cursorCol += 1;
+    if (line.cells.length > this.maxLineCells + 256 || this.totalChars > this.maxChars + 512) {
+      this.enforceLimits();
+    }
   }
 
   private handleCsi(params: string, cmd: string): void {
@@ -384,7 +395,7 @@ export class AnsiTerminalBuffer {
     }
     if (cmd === 'G') {
       const col = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      this.cursorCol = col - 1;
+      this.cursorCol = Math.min(this.maxLineCells, col - 1);
       return;
     }
     if (cmd === 'D') {
@@ -394,7 +405,7 @@ export class AnsiTerminalBuffer {
     }
     if (cmd === 'C') {
       const n = Math.max(1, Number.parseInt(params || '1', 10) || 1);
-      this.cursorCol += n;
+      this.cursorCol = Math.min(this.maxLineCells, this.cursorCol + n);
       return;
     }
   }
@@ -453,6 +464,30 @@ export class AnsiTerminalBuffer {
     }
   }
 
+  private trimCurrentLine(): void {
+    const line = this.currentLine();
+    if (line.cells.length === 0) return;
+    if (line.cells.length <= this.maxLineCells && this.totalChars <= this.maxChars) return;
+
+    const excessCells = Math.max(0, line.cells.length - this.maxLineCells);
+    const excessChars = Math.max(0, this.totalChars - this.maxChars);
+    let dropCount = 0;
+    let removedChars = 0;
+    while (
+      dropCount < line.cells.length &&
+      (dropCount < excessCells || removedChars < excessChars)
+    ) {
+      removedChars += line.cells[dropCount]!.ch.length;
+      dropCount += 1;
+    }
+    if (dropCount > 0) {
+      line.cells.splice(0, dropCount);
+      this.totalChars = Math.max(0, this.totalChars - removedChars);
+      this.cursorCol = Math.max(0, this.cursorCol - dropCount);
+      this.truncated = true;
+    }
+  }
+
   private enforceLimits(): void {
     while (
       this.lines.length > 1 &&
@@ -464,5 +499,6 @@ export class AnsiTerminalBuffer {
       this.truncated = true;
     }
     if (this.totalChars < 0) this.totalChars = 0;
+    this.trimCurrentLine();
   }
 }

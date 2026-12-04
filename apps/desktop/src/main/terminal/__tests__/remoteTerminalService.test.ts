@@ -325,4 +325,148 @@ describe('RemoteTerminalHostService', () => {
     expect(harness.spawned[2]!.__killed).toBe(true);
     expect(pushes.some((p) => p.sessionId === s3.sessionId && p.event.type === 'closed' && p.event.reason === 'disabled')).toBe(true);
   });
+
+  it('assigns unique monotonic seq across multi-byte UTF-8 frames exceeding maxPushBytes', async () => {
+    const harness = createFakePtyHarness();
+    const terminalService = new HostTerminalService({ spawn: harness.spawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+      maxPushBytes: 8 * 1024,
+      pendingMaxBytes: 32 * 1024,
+      ringMaxBytes: 64 * 1024,
+      flushIntervalMs: 40,
+    });
+    const pushes: RemoteTerminalPushPayload[] = [];
+    const sendPush = (_ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => {
+      pushes.push(payload);
+    };
+
+    const opened = (await service.handleInvoke('phone-a', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
+    const pty = harness.spawned[0]!;
+
+    // 4096 CJK characters = 12288 UTF-8 bytes (> 8 KiB maxPushBytes)
+    const cjkPayload = '汉'.repeat(4096);
+    pty.__triggerData(cjkPayload);
+
+    await vi.advanceTimersByTimeAsync(200);
+    const dataPushes = pushes
+      .map((p) => p.event)
+      .filter((e): e is Extract<RemoteTerminalPushPayload['event'], { type: 'data' }> => e.type === 'data');
+    expect(dataPushes.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < dataPushes.length; i += 1) {
+      expect(Buffer.byteLength(dataPushes[i]!.chunk, 'utf8')).toBeLessThanOrEqual(8 * 1024);
+      if (i > 0) {
+        expect(dataPushes[i]!.seq).toBeGreaterThan(dataPushes[i - 1]!.seq);
+      }
+    }
+    expect(dataPushes.map((d) => d.chunk).join('')).toBe(cjkPayload);
+
+    // Read catch-up matches the exact same complete payload without gaps.
+    const readReply = (await service.handleInvoke(
+      'phone-a',
+      { op: 'read', sessionId: opened.sessionId, cursor: 0, generation: opened.generation },
+      sendPush,
+    )) as RemoteTerminalReadReply;
+    expect(readReply.chunks.map((c) => c.data).join('')).toBe(cjkPayload);
+    service.closeAll('closed');
+  });
+
+  it('enforces session quotas across concurrent opens and coalesces duplicate sessionId opens', async () => {
+    const harness = createFakePtyHarness();
+    const terminalService = new HostTerminalService({ spawn: harness.spawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+      maxSessionsPerController: 2,
+      maxSessionsTotal: 3,
+    });
+    const sendPush = vi.fn();
+
+    // Fire 5 concurrent open requests from the same controller; only 2 may succeed.
+    const results = await Promise.allSettled([
+      service.handleInvoke('phone-a', { op: 'open' }, sendPush),
+      service.handleInvoke('phone-a', { op: 'open' }, sendPush),
+      service.handleInvoke('phone-a', { op: 'open' }, sendPush),
+      service.handleInvoke('phone-a', { op: 'open' }, sendPush),
+      service.handleInvoke('phone-a', { op: 'open' }, sendPush),
+    ]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(2);
+    expect(rejected).toHaveLength(3);
+    expect(harness.spawned).toHaveLength(2);
+
+    // Invalid relative cwd must not leak pending quota.
+    await expect(
+      service.handleInvoke('phone-b', { op: 'open', cwd: 'relative/path' }, sendPush),
+    ).rejects.toThrow(/REMOTE_TERMINAL_INVALID/);
+
+    // Concurrent opens with the same explicit sessionId coalesce into one PTY spawn.
+    const [r1, r2] = (await Promise.all([
+      service.handleInvoke('phone-b', { op: 'open', sessionId: 'shared-sid-1' }, sendPush),
+      service.handleInvoke('phone-b', { op: 'open', sessionId: 'shared-sid-1' }, sendPush),
+    ])) as [RemoteTerminalOpenReply, RemoteTerminalOpenReply];
+    expect(r1.sessionId).toBe('shared-sid-1');
+    expect(r2.sessionId).toBe('shared-sid-1');
+    expect(r1.generation).toBe(r2.generation);
+    expect(harness.spawned).toHaveLength(3);
+
+    service.closeAll('closed');
+  });
+
+  it('aborts in-flight open when controller is revoked during async cwd resolution', async () => {
+    const harness = createFakePtyHarness();
+    const terminalService = new HostTerminalService({ spawn: harness.spawn });
+    let allowed = true;
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      isControllerAllowed: () => allowed,
+      getDefaultCwd: () => TEST_CWD,
+    });
+    const sendPush = vi.fn();
+
+    const openPromise = service.handleInvoke('phone-a', { op: 'open' }, sendPush);
+    // Revoke immediately while resolveWorkingDir is still awaiting fs.realpath/stat.
+    allowed = false;
+    service.controllerGone('phone-a');
+
+    await expect(openPromise).rejects.toThrow(/ACCESS_REVOKED/);
+    expect(harness.spawned).toHaveLength(0);
+    expect(service.activeSessionCount()).toBe(0);
+  });
+
+  it('removes broken session instead of reporting running when restart spawn fails', async () => {
+    const harness = createFakePtyHarness();
+    let spawnCount = 0;
+    const flakySpawn = vi.fn((...args: Parameters<typeof harness.spawn>) => {
+      spawnCount += 1;
+      if (spawnCount === 2) {
+        throw new Error('EAGAIN: fork failed');
+      }
+      return harness.spawn(...args);
+    });
+    const terminalService = new HostTerminalService({ spawn: flakySpawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+    const sendPush = vi.fn();
+
+    const opened = (await service.handleInvoke('phone-a', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
+    harness.spawned[0]!.__triggerExit({ exitCode: 1 });
+
+    await expect(
+      service.handleInvoke('phone-a', { op: 'restart', sessionId: opened.sessionId }, sendPush),
+    ).rejects.toThrow(/REMOTE_TERMINAL_SPAWN_FAILED/);
+
+    expect(service.activeSessionCount()).toBe(0);
+    await expect(
+      service.handleInvoke('phone-a', { op: 'ping', sessionId: opened.sessionId }, sendPush),
+    ).rejects.toThrow(/REMOTE_TERMINAL_NOT_FOUND/);
+  });
 });

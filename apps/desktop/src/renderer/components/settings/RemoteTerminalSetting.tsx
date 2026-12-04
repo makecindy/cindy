@@ -15,30 +15,38 @@ export function RemoteTerminalSetting() {
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const revision = useRef(0);
+  const stateRevision = useRef(0);
+  const toggleRequestId = useRef(0);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     const api = window.electronAPI?.deviceLink;
-    if (!api?.getState || !api.setRemoteTerminalEnabled) return;
+    if (!api?.getState || !api.setRemoteTerminalEnabled) {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
     let cancelled = false;
-    const current = revision.current;
+    const current = stateRevision.current;
     void api
       .getState()
       .then((state) => {
-        if (!cancelled && current === revision.current) {
+        if (!cancelled && current === stateRevision.current) {
           setEnabled(state.remoteTerminalEnabled === true);
         }
       })
       .catch(() => {
-        if (!cancelled && current === revision.current) setError(true);
+        if (!cancelled && current === stateRevision.current) setError(true);
       });
     const off = api.onRemoteTerminalEnabledChanged?.((payload) => {
       if (!cancelled) {
-        revision.current += 1;
+        stateRevision.current += 1;
         setEnabled(payload.remoteTerminalEnabled === true);
       }
     });
     return () => {
+      mountedRef.current = false;
       cancelled = true;
       off?.();
     };
@@ -72,20 +80,23 @@ export function RemoteTerminalSetting() {
           onCheckedChange={(next) => {
             const setRemoteTerminalEnabled = window.electronAPI?.deviceLink?.setRemoteTerminalEnabled;
             if (!setRemoteTerminalEnabled) return;
-            const current = ++revision.current;
+            const reqId = ++toggleRequestId.current;
+            const revAtStart = ++stateRevision.current;
             setBusy(true);
             setError(false);
             void setRemoteTerminalEnabled(next)
               .then((res) => {
-                if (revision.current !== current) return;
+                if (!mountedRef.current || stateRevision.current !== revAtStart) return;
                 setEnabled(res.remoteTerminalEnabled);
               })
               .catch(() => {
-                if (revision.current !== current) return;
+                if (!mountedRef.current || toggleRequestId.current !== reqId) return;
                 setError(true);
               })
               .finally(() => {
-                if (revision.current === current) setBusy(false);
+                if (mountedRef.current && toggleRequestId.current === reqId) {
+                  setBusy(false);
+                }
               });
           }}
         />
