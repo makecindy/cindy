@@ -109,7 +109,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
             throw new Error('Device access changed');
         };
         assertCurrent();
-        const botId = await createRemoteBuddy(target.id, i18n.language, input, () => {
+        const botId = await createRemoteBuddy(target.id, i18n.language, input, !!pending, () => {
           assertCurrent();
           sent = true;
           setPending(input);
@@ -127,10 +127,14 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
       onClose?.();
     } catch (cause) {
       if (!alive.current || !isDataOwnerGenerationCurrent(owner)) return;
-      const code = extractIpcError(cause)?.code;
+      const failure = extractIpcError(cause);
+      const code = failure?.code;
       const nameRejected = sent && code === 'ALREADY_EXISTS';
       if (nameRejected || (sent && !pending && code === 'INVALID_PARAMS')) setPending(null);
-      if (nameRejected) setError(t('bots.guided.duplicateName'));
+      if (target && (code === 'BOT_CREATION_MODEL_UNAVAILABLE' ||
+        (code === 'INVALID_PARAMS' && failure?.message.endsWith('Model route unavailable'))))
+        setError(t('bots.guided.remoteDefaultModelRequired', { device: target.name }));
+      else if (nameRejected) setError(t('bots.guided.duplicateName'));
       else if (target && (code === 'DEVICE_LINK_ACCESS_REVOKED' || code === 'DEVICE_LINK_REMOTE_DISABLED' || code === 'DEVICE_LINK_CONTROL_DISABLED')) setError(t('bots.cloud.homeControlOff', { device: target.name }));
       else if (target && !sent && (code === 'DEVICE_LINK_NOT_CONNECTED' || code === 'DEVICE_LINK_DEVICE_OFFLINE')) setError(t('bots.cloud.homeOffline', { device: target.name }));
       else if (target && (pending || (sent && code !== 'INVALID_PARAMS'))) setError(t('bots.guided.remoteCreateUnconfirmed', { device: target.name }));

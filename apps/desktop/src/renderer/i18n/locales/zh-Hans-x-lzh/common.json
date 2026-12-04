@@ -14068,6 +14068,7 @@
       "title": "立同伴",
       "generate": "造同伴",
       "modelRequired": "请于上方择可用模型，乃续。",
+      "remoteDefaultModelRequired": "请于「{{device}}」先择同伴可用之预设模型，再试。",
       "remoteCreateUnconfirmed": "「{{device}}」建伴与否未明。可重试，以启原同伴。",
       "modelFollowsDefault": "从同伴预设模型。",
       "modelForThisBot": "此择仅用于此同伴。",

@@ -14068,6 +14068,7 @@
       "title": "仲間を作成",
       "generate": "仲間を生成",
       "modelRequired": "上で利用可能なモデルを選択して続けてください。",
+      "remoteDefaultModelRequired": "{{device}} で仲間の既定モデルを利用可能なものに設定し、もう一度お試しください。",
       "remoteCreateUnconfirmed": "{{device}} での作成を確認できません。もう一度試すと同じ仲間を開けます。",
       "modelFollowsDefault": "仲間の既定モデルに従います。",
       "modelForThisBot": "この選択はこの仲間にのみ適用されます。",

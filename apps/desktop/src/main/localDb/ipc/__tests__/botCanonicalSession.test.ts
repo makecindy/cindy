@@ -2277,11 +2277,12 @@ describe('Bot canonical Session lifecycle', () => {
       if (state === 'empty') readDefault.mockResolvedValue([]);
       const sharp = (await import('sharp')).default;
       const bytes = await sharp(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png')).resize(256, 256).jpeg({ quality: 80 }).toBuffer();
+      const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
       await expect(botRemoteManagement.invoke(context, {
         collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id,
         client: { protocolVersion: 1, primitives: ['form'], locale: 'en' },
         input: { name: 'Stale default', avatarImageBase64: bytes.toString('base64'), requestId: 'stale-default-intent-001' },
-      })).rejects.toThrow('Model route unavailable');
+      }).catch(transport.rethrowRegistryError)).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] Model route unavailable' });
       expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').all()).toEqual(before);
     } finally { readDefault.mockRestore(); }
   });

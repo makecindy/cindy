@@ -400,9 +400,9 @@ describe('creating on another computer', () => {
     expect(screen.getByRole('alert').textContent).toContain(state === 'revoked' ? 'homeControlOff' : 'homeOffline');
   });
   const ref = { collectionId: 'teammates', kind: 'bot', id: 'create' };
-  const getEditor = (grant: string) => ({
+  const getEditor = (grant: string, creationModelChain?: string) => ({
       ref, revision: '1', display: { title: 'Create' }, actions: [{ id: grant, label: 'Create' }],
-      blocks: [{ id: 'create', primitive: 'form', fallbackMarkdown: 'Create', data: { actionId: grant } }],
+      blocks: [{ id: 'create', primitive: 'form', fallbackMarkdown: 'Create', data: { actionId: grant, ...(creationModelChain === undefined ? {} : { creationModelChain }) } }],
     });
 
   it.each([
@@ -465,9 +465,22 @@ describe('creating on another computer', () => {
     expect(ids.at(-1)).not.toBe(ids[0]);
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
   });
+  it('keeps the form editable without writing when B has no default model', async () => {
+    const invoke = vi.fn().mockResolvedValue(getEditor('grant', '[]'));
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('remoteDefaultModelRequired'));
+    expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByRole('combobox') as HTMLButtonElement).disabled).toBe(false);
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:remote-resources:get']);
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
   it('reopens the same buddy on B after an interrupted creation receipt', async () => {
     const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant-1')).mockRejectedValueOnce(new Error('Disconnected'))
-      .mockResolvedValueOnce(getEditor('grant-2')).mockResolvedValueOnce({
+      .mockResolvedValueOnce(getEditor('grant-2', '[]')).mockResolvedValueOnce({
         effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }],
       });
     Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });

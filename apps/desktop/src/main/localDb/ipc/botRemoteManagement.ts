@@ -101,10 +101,16 @@ const getEditor = createBotRemoteEditors({ ...deps,
       else {
         const chain = await readEffectiveBotModelChain({});
         deps.assertOwner(owner);
-        if (!chain.length) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
+        if (!chain.length) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Model route unavailable');
         // Match the primary advertised by the creation form, without rejecting
         // an otherwise usable default because an optional backup is unavailable.
-        await validateModelChain(chain.slice(0, 1));
+        try { await validateModelChain(chain.slice(0, 1)); }
+        catch (error) {
+          deps.assertOwner(owner);
+          if (extractIpcError(error)?.code === 'INVALID_PARAMS')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Model route unavailable');
+          throw error;
+        }
       }
       deps.assertOwner(owner);
       try {
