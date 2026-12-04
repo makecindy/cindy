@@ -561,3 +561,21 @@ v2 同名扩展字段不具有 Host 引擎语义。该名单仅用于发现，�
 
 - **旧端兼容**：不新增 channel、wire 字段、能力位或中转帧。新控制端仅在直连分享（`share:<id>`）的插件引擎 `open` 载荷携带既有可选 `acceptsGroupSwitch: true`（绝不携带 `groupAssigned`，自有电脑远程插件引擎继续省略两者），旧执行端忽略该字段并按原路径执行；旧控制端不发 `acceptsGroupSwitch: true`，新执行端不下发切换凭证，保持原错误与历史不变。官方与自建中转按既有 `maker:remote-agent:v1` 透传，无需同步修改。
 - **实现与回归**：`apps/desktop/src/main/plugin-engine-accounts/{runtime,agent}.ts`、`apps/desktop/src/main/remote-agent/host/{runHost,service}.ts`、`apps/desktop/src/main/remote-agent/controller/{service,startRemote}.ts`、`apps/desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts`；回归见 `plugin-engine-accounts/__tests__/runtime.test.ts`、`remote-agent/__tests__/roundtrip.test.ts` 与 `maker-ipc/__tests__/sessionAgentSwitchHandler.test.ts`。
+
+## 会话参数里的 MCP 起不来时的失败说明（2026-12-04）
+
+`session/new` 只回 `-32603 Internal error`、又没有 `error.data._meta.cindy` 分类时，maker-core 以前把对端原文直接抛给用户，
+失败原因只剩一句 Internal error（#13431）。现在只在下面的条件同时成立时才改抛 `AcpSessionSetupError`：握手带了 MCP 服务器；
+`error.data.details` 里出现了**Cindy 自己下发的服务名**（取最长匹配，≥3 字符，不解析对端文案）；且对端原文不像网络故障。
+消息点名这个服务，指引用户去设置的「工具 → 外部」检查。
+
+- 其它 `-32603` 保持原样：模型、配置、工作目录这类与 MCP 无关的失败仍抛原错误（不把用户指向外部工具）；
+  `connect ECONNREFUSED …` 这类网络形态也原样抛出，发送入口据此照常自动重试。
+- 日志只在能归属到某个服务时记一条，带 `code`、`failedServer` 与经 `redactSensitiveText` 处理、300 字符内的对端原文；
+  不写 `details` 原文、URL、请求头或令牌。
+- 不改 wire：不新增请求字段、错误字段或能力位，旧插件照旧只回 `-32603`，行为差异只在客户端提示与日志。
+- 插件侧仍应优先用 §「引擎账号」的 `error.data._meta.cindy` 给 `usage-limit` / `auth-required` / `overloaded` /
+  `network-error`；这些分类照旧映射为原错误类型，不会被上面这条覆盖。
+- 通用层不识别任何具体 CLI 的错误文案（`acp-plugin-harness.md` §1）；插件点名服务器时，把服务名原样写进 `details` 即可。
+- 回归：`packages/maker-core/src/agents/acp/acp-session.test.ts` 的「keeps a failed MCP identifiable …」与
+  「leaves a -32603 that is not a named MCP failure alone」。

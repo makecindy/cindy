@@ -32,6 +32,7 @@ import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
+  redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -101,6 +102,7 @@ import {
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_STEERING_METHOD,
+  JSONRPC_INTERNAL_ERROR,
   JSONRPC_INVALID_PARAMS,
   JSONRPC_METHOD_NOT_FOUND,
   acpCindyErrorSignals,
@@ -468,6 +470,28 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
+/**
+ * An agent that cannot start one of the MCP servers Cindy hands it often refuses the whole
+ * `session/new` with a bare `-32603 Internal error`, naming the server only in `error.data.details`.
+ * ACP has no field for it and peers word the reason differently, so the fix names a server only when
+ * the peer's diagnostic contains a name Cindy sent itself — never the peer's wording
+ * (docs/dev-rules/acp-plugin-harness.md §1: no CLI-specific handling here).
+ */
+export class AcpSessionSetupError extends Error {
+  constructor(readonly code: number, readonly failedServer: string, readonly cause?: unknown) {
+    super(`MCP server "${failedServer}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
+    this.name = 'AcpSessionSetupError';
+  }
+}
+
+/** The server Cindy sent whose name the peer's diagnostic mentions, if it mentions one. */
+function readFailedMcpServer(data: unknown, sent: readonly string[]): string | undefined {
+  const details = asRecord(data).details;
+  if (typeof details !== 'string' || details.length > 2000) return undefined;
+  // Longest first so `cindy_bridge` wins over `cindy`; ignore names too short to be a real mention.
+  return [...sent].sort((a, b) => b.length - a.length).find((name) => name.length >= 3 && details.includes(name));
+}
+
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
@@ -665,7 +689,22 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init);
+        const mapped = authAware(error, init);
+        if (mapped !== error) throw mapped;
+        if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR || accepted.length === 0) throw error;
+        const failedServer = readFailedMcpServer(error.data, accepted.map((server) => server.name));
+        // The peer's text is user data: log it redacted, and only when it attributes the refusal.
+        if (failedServer) {
+          opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
+            code: error.code,
+            failedServer,
+            detail: redactSensitiveText(error.peerMessage ?? ''),
+          });
+        }
+        // Anything else under the generic code (a model, config or directory failure, or a transient
+        // network fault the send path must still recognise as retryable) keeps its own identity.
+        if (!failedServer || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
+        throw new AcpSessionSetupError(error.code, failedServer, error);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
