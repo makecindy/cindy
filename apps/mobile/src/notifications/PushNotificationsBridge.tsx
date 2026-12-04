@@ -84,12 +84,15 @@ export function PushNotificationsBridge() {
     if (!auth.initialized || !auth.isAuthenticated || !pushAccountId) return;
     let cancelled = false;
     let running = false;
-    let replay = false;
+    let queuedForce: boolean | undefined;
     let profileRetryAvailable = true;
     let retryBlockedUntil = 0;
     let retryDelayMs = 1_000;
-    async function reconcile(skipConfirmed: boolean, force = false) {
-      if (running) { replay = true; return; }
+    async function reconcile(skipConfirmed: boolean, force = false, replaying = false) {
+      if (running) {
+        queuedForce = force || queuedForce === true;
+        return;
+      }
       if (!force && Date.now() < retryBlockedUntil) return;
       running = true;
       try {
@@ -115,7 +118,11 @@ export function PushNotificationsBridge() {
         retryDelayMs = Math.min(retryDelayMs * 2, 60_000);
       } finally {
         running = false;
-        if (replay && !cancelled) { replay = false; void reconcile(true); }
+        const replayForce = queuedForce;
+        queuedForce = undefined;
+        if (replayForce !== undefined && !cancelled) {
+          void reconcile(true, replayForce && !replaying, true);
+        }
       }
     }
     onProfileRefresh.current = () => {
@@ -163,8 +170,7 @@ export function PushNotificationsBridge() {
         if (!enabled) { if (lastToken === token) lastToken = undefined; return; }
         // Keep the dedupe marker when registration fails. Native token reads
         // may emit this same value repeatedly, and clearing it here would send
-        // one network registration per read. Foreground recovery clears the
-        // marker and retries through the normal bootstrap path.
+        // one network registration per read.
         await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken });
       })().catch(() => undefined);
     });
