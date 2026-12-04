@@ -514,12 +514,16 @@ export function clearConfirmedScheduleRunReads(
   const marked = new Set(markedRunIds);
   const unreadRunIds = info.unreadRunIds.filter((runId) => !marked.has(runId));
   if (unreadRunIds.length === info.unreadRunIds.length) return current;
+  const unreadFailedRunIds = info.unreadFailedRunIds?.filter((runId) => !marked.has(runId));
   const next = new Map(current);
   next.set(sessionId, {
     ...info,
     unreadRunIds,
+    unreadFailedRunIds,
     unreadCount: unreadRunIds.length,
-    hasUnreadFailedRun: unreadRunIds.length > 0 && info.hasUnreadFailedRun,
+    hasUnreadFailedRun: unreadFailedRunIds
+      ? unreadFailedRunIds.length > 0
+      : unreadRunIds.length > 0 && info.hasUnreadFailedRun,
   });
   return next;
 }
@@ -542,6 +546,7 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.scheduleName === b.scheduleName
     && a.unreadCount === b.unreadCount
     && !!a.hasUnreadFailedRun === !!b.hasUnreadFailedRun
+    && stringListsEqual(a.unreadFailedRunIds ?? [], b.unreadFailedRunIds ?? [])
     && a.latestFailedRun?.runId === b.latestFailedRun?.runId
     && a.latestFailedRun?.firedAt === b.latestFailedRun?.firedAt
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt
