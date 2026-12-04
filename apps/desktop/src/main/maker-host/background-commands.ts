@@ -392,6 +392,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     logPath: string;
     logTruncated: boolean;
     durationMs: number;
+    // preset(对账补投的定格报告)存在时不会用它;实时路径必传。
+    tail?: string;
     exit: {
       code: number | null;
       signal: NodeJS.Signals | null;
@@ -419,7 +421,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       attempts += 1;
       // preset(启动对账从 settled meta 读出的定格报告)存在时直接用:补投的是
       // 当时的真实结果,不是按当前日志重新拼的。
-      const { text, persistedContent } = params.preset ?? buildReport(params);
+      const { text, persistedContent } = params.preset ?? buildReport({ ...params, tail: params.tail ?? '' });
       if (disposed) {
         // 服务已被账号边界作废:报告丢弃,也不再排下一次 retry。
         setPending('discarded');
