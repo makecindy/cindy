@@ -56,7 +56,7 @@ export interface HostStartOptionsPorts {
    * Runs a pending restart of the shared Codex runtime before a local Codex session joins it, as the
    * desktop's start hook does (maker-host/index.ts setBeforeLocalCodexSessionStartHook).
    */
-  beforeLocalCodexSessionStart?: () => Promise<void>;
+  beforeLocalCodexSessionStart?: () => Promise<unknown>;
 }
 
 function providerNotReady(): Error {

@@ -25205,8 +25205,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 新本地 Codex 会话加入 shared host 前先尝试兑现 pending 的延迟重启,
   // 让它直接在新状态的 fresh host 上起跑(maker-host onBeforeStart 接线)。
   setBeforeLocalCodexSessionStartHook(async () => {
-    await gatewayCodexRestartService.flushBeforeLocalCodexSessionStart();
-    await deferredCodexRestartService.flushBeforeLocalCodexSessionStart();
+    const hadGatewayRestartPending = await gatewayCodexRestartService.flushBeforeLocalCodexSessionStart();
+    const hadDeferredRestartPending = await deferredCodexRestartService.flushBeforeLocalCodexSessionStart();
+    return hadGatewayRestartPending || hadDeferredRestartPending;
   });
 
   const requireSessionId = (value: unknown): string => {
