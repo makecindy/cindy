@@ -632,18 +632,18 @@ export async function syncDesktopOrgSplashCache(options: {
   const isCurrent = () => state.generation === myGen;
 
   const existing = readManifestSync(userDataPath);
-  const lightStillCached = Boolean(
-    existing
-    && existing.lightUrl === lightUrl
-    && existing.lightFile
-    && isContainedRegularCacheFileSync(userDataPath, existing.lightFile),
-  );
-  const darkStillCached = Boolean(
-    existing
-    && existing.darkUrl === darkUrl
-    && existing.darkFile
-    && isContainedRegularCacheFileSync(userDataPath, existing.darkFile),
-  );
+  const cachedFileForUrl = (url: string | null): string | null => {
+    if (!url || !existing || existing.orgId !== membership.orgId) return null;
+    if (existing.lightUrl === url && isContainedRegularCacheFileSync(userDataPath, existing.lightFile)) {
+      return existing.lightFile;
+    }
+    if (existing.darkUrl === url && isContainedRegularCacheFileSync(userDataPath, existing.darkFile)) {
+      return existing.darkFile;
+    }
+    return null;
+  };
+  const cachedLight = cachedFileForUrl(lightUrl);
+  const cachedDark = darkUrl === lightUrl ? cachedLight : cachedFileForUrl(darkUrl);
 
   // 版本、URL 与展示参数完全一致且文件都在 → 零网络直接返回
   if (
@@ -653,8 +653,10 @@ export async function syncDesktopOrgSplashCache(options: {
     && existing.fitMode === fitMode
     && existing.bgLight === bgLight
     && existing.bgDark === bgDark
-    && (lightUrl === null ? existing.lightFile === null : lightStillCached)
-    && (darkUrl === null ? existing.darkFile === null : darkStillCached)
+    && existing.lightUrl === lightUrl
+    && existing.darkUrl === darkUrl
+    && (lightUrl === null ? existing.lightFile === null : existing.lightFile === cachedLight && cachedLight !== null)
+    && (darkUrl === null ? existing.darkFile === null : existing.darkFile === cachedDark && cachedDark !== null)
   ) {
     return;
   }
@@ -665,13 +667,13 @@ export async function syncDesktopOrgSplashCache(options: {
       const [lightFile, darkFile] = await Promise.all([
         lightUrl === null
           ? Promise.resolve(null)
-          : lightStillCached
-            ? Promise.resolve(existing!.lightFile)
+          : cachedLight
+            ? Promise.resolve(cachedLight)
             : downloadAndCacheSplashImage(userDataPath, lightUrl, fetchImpl, controller.signal, isCurrent),
         darkUrl === null
           ? Promise.resolve(null)
-          : darkStillCached
-            ? Promise.resolve(existing!.darkFile)
+          : cachedDark
+            ? Promise.resolve(cachedDark)
             : darkUrl === lightUrl
               ? Promise.resolve(null)
               : downloadAndCacheSplashImage(userDataPath, darkUrl, fetchImpl, controller.signal, isCurrent),

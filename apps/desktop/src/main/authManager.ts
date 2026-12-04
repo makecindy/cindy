@@ -4441,7 +4441,6 @@ function clearAuth(
         'passive shared-userData instance keeps the persisted refresh token (local sign-out only)',
       );
     } else {
-      clearActiveDesktopOrgSplash(app.getPath('userData'));
       removeSafe(AUTH_SESSION_KEY);
       removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
       removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
@@ -4454,6 +4453,8 @@ function clearAuth(
   // 下次更新轮询就会把自己当 stable 用户,拉到错误的 manifest(见 manifestService
   // fetchManifest)。passive 只登出本进程,不改这个共享文件。
   if (!isPassiveSharedUserDataInstance()) {
+    // Startup artwork belongs to the active owner, not the persisted token.
+    clearActiveDesktopOrgSplash(app.getPath('userData'));
     canaryFlagStore.clear();
   }
   // provider key(XD / Mivo)是绑定账号的本机密钥,**不在登出时清** —— 同账号重新登录 /

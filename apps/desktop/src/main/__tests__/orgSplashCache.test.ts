@@ -116,6 +116,27 @@ describe('orgSplashCache (Desktop)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  // Unit regression for PR #15452: use the real sync and manifest reader to
+  // verify moving a cached URL between theme slots publishes without a new GET.
+  it('reuses the cached file when its URL moves to the other theme', async () => {
+    const fetchImpl = vi.fn(async () => new Response(PNG_BYTES));
+    const membership = makeOrgMembership();
+    const splash = membership.orgSplash!;
+    const url = splash.desktop.darkUrl;
+    const sync = (lightUrl: string | null, darkUrl: string | null) =>
+      syncDesktopOrgSplashCache({
+        userDataPath: tmpDir,
+        membership: { ...membership, orgSplash: { ...splash, desktop: { ...splash.desktop, lightUrl, darkUrl } } },
+        fetchImpl,
+      });
+    await sync(null, url);
+    const original = readActiveDesktopOrgSplashSync(tmpDir)?.darkSrc;
+    expect(original).toBeTruthy();
+    await sync(url, null);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(readActiveDesktopOrgSplashSync(tmpDir)).toMatchObject({ lightSrc: original, darkSrc: null });
+  });
+
   it('clears active pointer when switching to personal account, server disables splash, or logout', async () => {
     const fetchMock = vi.fn(async () => new Response(PNG_BYTES, { status: 200 })) as unknown as typeof fetch;
     await syncDesktopOrgSplashCache({
