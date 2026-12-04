@@ -2670,6 +2670,44 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
     });
 
+    it('win32 writeCommit 首次搬运退避期间流暂存目录被换成库外链接时，中止流不删库外同名文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/seed.txt', content: 'seed' });
+      const begin = await vault.writeBegin({ path: 'docs/item.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const outside = path.join(tmpRoot, 'outside');
+      await fs.promises.mkdir(outside);
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let outsideTwin = '';
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst).includes('.cindy-library-publish-')) {
+          attempts += 1;
+          if (attempts === 1) {
+            // 首次搬运遇锁；退避期间流暂存目录被换成指向库外的链接，库外恰有同名文件。
+            const streamDir = path.dirname(String(src));
+            outsideTwin = path.join(outside, path.basename(String(src)));
+            await fs.promises.writeFile(outsideTwin, 'outside-original');
+            await realRename(streamDir, `${streamDir}-old`);
+            await fs.promises.symlink(outside, streamDir, 'junction');
+          }
+          throw errno('EBUSY', 'stream move lock');
+        }
+        await realRename(src, dst);
+      });
+
+      const res = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(attempts).toBe(1);
+      expect(res.ok).toBe(false);
+      expect(outsideTwin).not.toBe('');
+      expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
+    });
+
     it('win32 write 退避期间临时目录被换成库外链接时，中止后的清理不删库外同名文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');

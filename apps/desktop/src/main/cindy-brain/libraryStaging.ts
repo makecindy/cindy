@@ -553,7 +553,7 @@ export class LibraryStagingStore {
       if (names.has('tombstone.json')) {
         const marker = await this.readTombstone(stagingId);
         if (!marker.ok) return marker;
-        const cleaned = await this.finishReleaseUnlocked(stagingId);
+        const cleaned = (await this.finishReleaseUnlocked(stagingId)).failure;
         if (cleaned) {
           // Fail closed without installing a partial journal. Retry after repair
           // must not see a half-loaded durables map. Do not count the pre-delete
@@ -838,8 +838,35 @@ export class LibraryStagingStore {
     return { error: null };
   }
 
-  private async finishReleaseUnlocked(stagingId: string): Promise<LibraryStagingFailure | null> {
-    const blob = await this.vault.delete({ path: blobPath(stagingId) });
+  private async finishReleaseUnlocked(
+    stagingId: string,
+    confirmLibrary?: () => Promise<LibraryStagingFailure | null>,
+  ): Promise<{ failure: LibraryStagingFailure | null; libraryUnconfirmed: boolean }> {
+    // win32 删原件遇锁会退避重试：每次重试前重新确认 Library 正本，等待期间正本被删或被改时不再删原件。
+    const confirmState: { failure: LibraryStagingFailure | null } = { failure: null };
+    const blob = await this.vault.delete({
+      path: blobPath(stagingId),
+      ...(confirmLibrary
+        ? {
+          assertCurrent: async () => {
+            try {
+              confirmState.failure = await confirmLibrary();
+            } catch {
+              confirmState.failure = fail('ACK_MISMATCH', 'Library 正本无法确认,原件已保留');
+            }
+            return confirmState.failure === null;
+          },
+        }
+        : {}),
+    });
+    if (confirmState.failure) return { failure: confirmState.failure, libraryUnconfirmed: true };
+    return { failure: await this.finishReleaseMetadataUnlocked(stagingId, blob), libraryUnconfirmed: false };
+  }
+
+  private async finishReleaseMetadataUnlocked(
+    stagingId: string,
+    blob: Awaited<ReturnType<LibraryVault['delete']>>,
+  ): Promise<LibraryStagingFailure | null> {
     if (!blob.ok && blob.errorCode !== 'NOT_FOUND') return vaultFail(blob);
     const manifest = await this.vault.delete({ path: manifestPath(stagingId) });
     if (!manifest.ok && manifest.errorCode !== 'NOT_FOUND') return vaultFail(manifest);
@@ -1216,7 +1243,7 @@ export class LibraryStagingStore {
             : tomb;
         }
         const cleaned = await this.finishReleaseUnlocked(stagingId);
-        if (cleaned) return cleaned;
+        if (cleaned.failure) return cleaned.failure;
         return { ok: true as const, stagingId, released: false };
       }
       if (req.ack.sha256 !== record.sha256 || req.ack.bytes !== record.bytes) {
@@ -1242,8 +1269,11 @@ export class LibraryStagingStore {
       if (blockedAfterSync) {
         return await rollbackTombstone() ?? blockedAfterSync;
       }
-      const cleaned = await this.finishReleaseUnlocked(stagingId);
-      if (cleaned) return cleaned;
+      const cleaned = await this.finishReleaseUnlocked(stagingId, confirm);
+      if (cleaned.libraryUnconfirmed && cleaned.failure) {
+        return await rollbackTombstone() ?? cleaned.failure;
+      }
+      if (cleaned.failure) return cleaned.failure;
       this.durables.delete(stagingId);
       this.byTask.delete(taskKey(record.taskId, record.sourceRevision));
       this.durableBytes = Math.max(0, this.durableBytes - record.bytes);

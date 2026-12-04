@@ -1742,6 +1742,16 @@ export class LibraryVault {
       // 待发布文件与暂存文件所在的目录链：mkdir 之后、首次搬运前锚定。退避窗口内任一级被换成
       // 库外 junction 时，归位与清理都不再沿旧路径执行（否则会改动/删除库外同名文件）。
       let isPublishChainCurrent: () => Promise<boolean> = async () => true;
+      // 首次搬运进入退避后才可能出现目录链被换：此后的流中止先复验链，被换时只撤销内存流、保留残片，
+      // 不沿旧路径删 stream.tmpAbs（否则会删掉库外同名文件）。
+      const abortStreamAfterRetry = async (): Promise<void> => {
+        if (await isPublishChainCurrent()) {
+          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+          return;
+        }
+        await this.abortStreamUnlocked(stream.streamId, { keepFile: true });
+        this.deps.log?.warn('library writeCommit stream abort cleanup skipped: directory chain replaced');
+      };
       try {
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await fs.promises.mkdir(path.dirname(resolved.target), { recursive: true });
@@ -1771,11 +1781,11 @@ export class LibraryVault {
         published = true;
       } catch (err) {
         if (guard.wasAborted()) {
-          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+          await abortStreamAfterRetry();
           return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
         }
         if (publishingChanged || err instanceof TransientRetrySourceChangedError) {
-          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+          await abortStreamAfterRetry();
           return fail('INTERNAL', '待发布文件在等待期间已变更，分块提交已中止');
         }
         if (isRetryableFsError(err)) {
@@ -1788,15 +1798,15 @@ export class LibraryVault {
               current = false;
             }
             if (!current) {
-              await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+              await abortStreamAfterRetry();
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
             }
             if (!(await isPublishChainCurrent())) {
-              await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+              await abortStreamAfterRetry();
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
             }
             if (!(await isPublishingIdentityCurrent())) {
-              await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+              await abortStreamAfterRetry();
               return fail('INTERNAL', '待发布文件在等待期间已变更，分块提交已中止');
             }
             try {
@@ -1818,7 +1828,7 @@ export class LibraryVault {
             }
           }
         }
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamAfterRetry();
         const failure = this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
         return fail(failure.errorCode, failure.message, failure.reason ? { reason: failure.reason } : undefined);
       } finally {
@@ -1844,7 +1854,7 @@ export class LibraryVault {
       }
       if (!matchesStagedIdentity(after, stream.stagedIdentity)) {
         this.usageNeedsRescan = true;
-        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        await abortStreamAfterRetry();
         return fail('INTERNAL', '分块提交就位后内容与暂存文件不符，不回执摘要');
       }
       this.streams.delete(stream.streamId);
@@ -1942,11 +1952,12 @@ export class LibraryVault {
     return toStagedIdentity(st);
   }
 
-  private async abortStreamUnlocked(streamId: string): Promise<void> {
+  private async abortStreamUnlocked(streamId: string, opts?: { keepFile?: boolean }): Promise<void> {
     const stream = this.streams.get(streamId);
     if (!stream) return;
     this.streams.delete(streamId);
     this.deps.onStreamClosed?.(streamId);
+    if (opts?.keepFile) return;
     await fs.promises.unlink(stream.tmpAbs).catch(() => {});
   }
 

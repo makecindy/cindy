@@ -16,6 +16,50 @@ const sha256Of = (s: string | Buffer): string => createHash('sha256').update(s).
 const HEX_A = 'a'.repeat(64);
 const DEFAULT_READ_CHUNK = DEFAULT_LIBRARY_STAGING_LIMITS.maxChunkBytes;
 
+/** 推进 win32 退避的假定时器，直到被测调用结束（不引入真实等待）。 */
+async function driveFakeRetryTimers<T>(start: () => Promise<T>): Promise<T> {
+  let settled = false;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    const fn = wake;
+    wake = null;
+    fn?.();
+  };
+  // 手动替换而非 vi.spyOn：afterEach 的 restoreAllMocks 会把已还原的 spy 再次写回假时钟，泄漏到后续用例。
+  const fakeSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((
+    cb: (...args: unknown[]) => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    const handle = fakeSetTimeout(cb, ms, ...args);
+    notify();
+    return handle;
+  }) as typeof globalThis.setTimeout;
+  try {
+    const pending = start().finally(() => {
+      settled = true;
+      notify();
+    });
+    pending.catch(() => {});
+    while (!settled) {
+      if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+      else {
+        await new Promise<void>((resolve) => {
+          if (settled || vi.getTimerCount() > 0) {
+            resolve();
+            return;
+          }
+          wake = resolve;
+        });
+      }
+    }
+    return await pending;
+  } finally {
+    globalThis.setTimeout = fakeSetTimeout;
+  }
+}
+
 describe('LibraryStagingStore 故障恢复', () => {
   let tmp: string;
   let scope: string | null = 'local:owner-a:1';
@@ -622,6 +666,52 @@ describe('LibraryStagingStore 故障恢复', () => {
     expect(afterRelease.ok).toBe(true);
   });
 
+  it('win32 release 删原件退避期间 Library 正本被删时，重试前复核失败：撤回释放标记并保留原件', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-reconfirm', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    let libraryPresent = true;
+    let blobAttempts = 0;
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      if (String(target) === blobAbs(root, stagingId)) {
+        blobAttempts += 1;
+        if (blobAttempts === 1) {
+          // 首次删除遇锁；外部进程在退避期间删掉了 Library 正本。
+          libraryPresent = false;
+          throw Object.assign(new Error('blob locked'), { code: 'EBUSY' });
+        }
+      }
+      await realUnlink(target);
+    });
+    const confirmLibrary = () => (libraryPresent
+      ? null
+      : { ok: false as const, errorCode: 'ACK_MISMATCH' as const, message: 'Library 正本已变化,原件已保留' });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary,
+      }));
+      expect(res).toMatchObject({ ok: false, errorCode: 'ACK_MISMATCH' });
+      expect(blobAttempts).toBe(1);
+      expect(await fs.promises.readFile(blobAbs(root, stagingId), 'utf8')).toBe(body);
+      expect(fs.existsSync(manifestAbs(root, stagingId))).toBe(true);
+      expect(fs.existsSync(tombstoneAbs(root, stagingId))).toBe(false);
+
+      // 正本恢复后同一 stagingId 仍能正常释放。
+      libraryPresent = true;
+      const released = await store.release({ ghostId, stagingId, ack: matchingAck(commit), confirmLibrary });
+      expect(released).toEqual({ ok: true, stagingId, released: true });
+      expect(fs.existsSync(blobAbs(root, stagingId))).toBe(false);
+    } finally {
+      await store.dispose();
+      unlinkSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('有效 tombstone+残留 blob/manifest:新 Store 成功清理后立即归还全部 bytes,不得把已删除 leftover 计入 orphan', async () => {
     const root = path.join(tmp, 'tombstone-quota', ghostId);
     const maxTotalBytes = 40;
@@ -1208,47 +1298,6 @@ describe('LibraryStagingStore 故障恢复', () => {
   it('win32 staging.commit 遇 writeCommit 可重试失败时保留 stagingId，解除锁后重试成功且不重传分块', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    const driveTimers = async <T>(start: () => Promise<T>): Promise<T> => {
-      let settled = false;
-      let wake: (() => void) | null = null;
-      const notify = () => {
-        const fn = wake;
-        wake = null;
-        fn?.();
-      };
-      const fakeSetTimeout = globalThis.setTimeout;
-      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-        cb: (...args: unknown[]) => void,
-        ms?: number,
-        ...args: unknown[]
-      ) => {
-        const handle = fakeSetTimeout(cb, ms, ...args);
-        notify();
-        return handle;
-      }) as typeof globalThis.setTimeout);
-      try {
-        const pending = start().finally(() => {
-          settled = true;
-          notify();
-        });
-        pending.catch(() => {});
-        while (!settled) {
-          if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
-          else {
-            await new Promise<void>((resolve) => {
-              if (settled || vi.getTimerCount() > 0) {
-                resolve();
-                return;
-              }
-              wake = resolve;
-            });
-          }
-        }
-        return await pending;
-      } finally {
-        timeoutSpy.mockRestore();
-      }
-    };
     const root = path.join(tmp, 'win32-retry-commit', ghostId);
     const store = makeStore(root, { maxTotalBytes: 1024 });
     const started = await beginChunk(store, 'retry-staging', 'payload-bytes');
@@ -1261,7 +1310,7 @@ describe('LibraryStagingStore 故障恢复', () => {
       await realRename(src, dst);
     });
     try {
-      const failed = await driveTimers(() => store.commit({ ghostId, stagingId: started.stagingId }));
+      const failed = await driveFakeRetryTimers(() => store.commit({ ghostId, stagingId: started.stagingId }));
       expect(failed).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
 
       blockBlob = false;
