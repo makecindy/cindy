@@ -4182,7 +4182,16 @@ const GHOST_SCHEMA_SINGLE_KEYWORDS = [
 const GHOST_SCHEMA_ARRAY_KEYWORDS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'] as const;
 
 function ghostJsonPointerChild(pointer: string, segment: string | number): string {
-  const escaped = String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
+  if (typeof segment === 'number') return `${pointer}/${segment}`;
+  const hasTilde = segment.includes('~');
+  const hasSlash = segment.includes('/');
+  if (!hasTilde && !hasSlash) return `${pointer}/${segment}`;
+  const escaped =
+    hasTilde && hasSlash
+      ? segment.replace(/~/g, '~0').replace(/\//g, '~1')
+      : hasTilde
+        ? segment.replace(/~/g, '~0')
+        : segment.replace(/\//g, '~1');
   return `${pointer}/${escaped}`;
 }
 
@@ -4202,27 +4211,30 @@ function collectGhostSchemaLocaleShape(
   for (const keyword of GHOST_SCHEMA_MAP_KEYWORDS) {
     const children = schema[keyword];
     if (!isPlainObject(children)) continue;
-    for (const [key, child] of Object.entries(children)) {
-      collectGhostSchemaLocaleShape(
-        child,
-        ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), key),
-        result,
-      );
+    const keys = Object.keys(children);
+    if (keys.length === 0) continue;
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index]!;
+      const child = children[key];
+      if (!isPlainObject(child)) continue;
+      collectGhostSchemaLocaleShape(child, ghostJsonPointerChild(keywordPointer, key), result);
     }
   }
   for (const keyword of GHOST_SCHEMA_SINGLE_KEYWORDS) {
-    collectGhostSchemaLocaleShape(schema[keyword], ghostJsonPointerChild(pointer, keyword), result);
+    const child = schema[keyword];
+    if (!isPlainObject(child)) continue;
+    collectGhostSchemaLocaleShape(child, ghostJsonPointerChild(pointer, keyword), result);
   }
   for (const keyword of GHOST_SCHEMA_ARRAY_KEYWORDS) {
     const children = schema[keyword];
-    if (!Array.isArray(children)) continue;
-    children.forEach((child, index) => {
-      collectGhostSchemaLocaleShape(
-        child,
-        ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), index),
-        result,
-      );
-    });
+    if (!Array.isArray(children) || children.length === 0) continue;
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
+    for (let index = 0; index < children.length; index++) {
+      const child = children[index];
+      if (!isPlainObject(child)) continue;
+      collectGhostSchemaLocaleShape(child, ghostJsonPointerChild(keywordPointer, index), result);
+    }
   }
   return result;
 }
@@ -4239,18 +4251,31 @@ function resolveGhostSchemaLocale(
   for (const keyword of GHOST_SCHEMA_MAP_KEYWORDS) {
     const children = schema[keyword];
     if (!isPlainObject(children)) continue;
-    result[keyword] = Object.fromEntries(
-      Object.entries(children).map(([key, child]) => [
-        key,
-        isPlainObject(child)
-          ? resolveGhostSchemaLocale(
-              child,
-              localized,
-              ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), key),
-            )
-          : child,
-      ]),
-    );
+    const keys = Object.keys(children);
+    if (keys.length === 0) {
+      result[keyword] = {};
+      continue;
+    }
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
+    const nextChildren: Record<string, unknown> = {};
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index]!;
+      const child = children[key];
+      const nextChild = isPlainObject(child)
+        ? resolveGhostSchemaLocale(child, localized, ghostJsonPointerChild(keywordPointer, key))
+        : child;
+      if (key === '__proto__') {
+        Object.defineProperty(nextChildren, key, {
+          value: nextChild,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        nextChildren[key] = nextChild;
+      }
+    }
+    result[keyword] = nextChildren;
   }
   for (const keyword of GHOST_SCHEMA_SINGLE_KEYWORDS) {
     const child = schema[keyword];
@@ -4264,18 +4289,32 @@ function resolveGhostSchemaLocale(
   for (const keyword of GHOST_SCHEMA_ARRAY_KEYWORDS) {
     const children = schema[keyword];
     if (!Array.isArray(children)) continue;
+    if (children.length === 0) {
+      result[keyword] = [];
+      continue;
+    }
+    const keywordPointer = ghostJsonPointerChild(pointer, keyword);
     result[keyword] = children.map((child, index) =>
       isPlainObject(child)
-        ? resolveGhostSchemaLocale(
-            child,
-            localized,
-            ghostJsonPointerChild(ghostJsonPointerChild(pointer, keyword), index),
-          )
+        ? resolveGhostSchemaLocale(child, localized, ghostJsonPointerChild(keywordPointer, index))
         : child,
     );
   }
   return result;
 }
+
+const GHOST_LOCALE_ALLOWED_TOP_LEVEL_FIELDS = new Set([
+  'name',
+  'description',
+  'whenToUse',
+  'tools',
+  'panel',
+  'mainView',
+  'taskView',
+  'network',
+  'node',
+  'setup',
+]);
 
 /**
  * 校验 locale 文件。翻译是可选项(2026-07-25 起):文件里**提供**的条目严格
@@ -4288,19 +4327,9 @@ export function validateGhostManifestLocaleResource(
   manifest: GhostManifest,
 ): { ok: true; resource: GhostManifestLocaleResource } | { ok: false; reason: string } {
   if (!isPlainObject(raw)) return { ok: false, reason: 'locale 文件必须是对象' };
-  const allowedTopLevelFields = new Set([
-    'name',
-    'description',
-    'whenToUse',
-    'tools',
-    'panel',
-    'mainView',
-    'taskView',
-    'network',
-    'node',
-    'setup',
-  ]);
-  const unknownTopLevelField = Object.keys(raw).find((field) => !allowedTopLevelFields.has(field));
+  const unknownTopLevelField = Object.keys(raw).find(
+    (field) => !GHOST_LOCALE_ALLOWED_TOP_LEVEL_FIELDS.has(field),
+  );
   if (unknownTopLevelField) {
     return { ok: false, reason: `locale 含未知字段 ${JSON.stringify(unknownTopLevelField)}` };
   }
@@ -4371,10 +4400,10 @@ export function validateGhostManifestLocaleResource(
           reason: `locale.tools[${JSON.stringify(tool.name)}].description 必须是 1–1024 字符的非空字符串`,
         };
       }
-      const parameterShape = collectGhostSchemaLocaleShape(tool.parameters);
-      const parameterPointers = Object.keys(parameterShape);
       let parameters: Record<string, GhostSchemaLocaleText> | undefined;
       if (localized.parameters !== undefined) {
+        const parameterShape = collectGhostSchemaLocaleShape(tool.parameters);
+        const parameterPointers = Object.keys(parameterShape);
         if (parameterPointers.length === 0) {
           return {
             ok: false,
@@ -4387,9 +4416,8 @@ export function validateGhostManifestLocaleResource(
             reason: `locale.tools[${JSON.stringify(tool.name)}].parameters 必须按 JSON Pointer 提供参数文案`,
           };
         }
-        const expectedPointers = new Set(parameterPointers);
         const unknownPointer = Object.keys(localized.parameters).find(
-          (pointer) => !expectedPointers.has(pointer),
+          (pointer) => parameterShape[pointer] === undefined,
         );
         if (unknownPointer) {
           return {
@@ -4408,12 +4436,12 @@ export function validateGhostManifestLocaleResource(
               reason: `locale.tools[${JSON.stringify(tool.name)}].parameters[${JSON.stringify(pointer)}] 必须是对象`,
             };
           }
-          const allowedFields = new Set([
-            ...(shape.title ? ['title'] : []),
-            ...(shape.description ? ['description'] : []),
-          ]);
           const unknownField = Object.keys(localizedText).find(
-            (field) => !allowedFields.has(field),
+            (field) =>
+              !(
+                (field === 'title' && shape.title) ||
+                (field === 'description' && shape.description)
+              ),
           );
           if (unknownField) {
             return {
@@ -4568,9 +4596,10 @@ export function validateGhostManifestLocaleResource(
       if (!isPlainObject(localized)) {
         return { ok: false, reason: `${fieldPath}[${JSON.stringify(declaration.key)}] 必须是对象` };
       }
-      const allowedFields =
-        declaration.hint !== undefined ? new Set(['label', 'hint']) : new Set(['label']);
-      const unknownField = Object.keys(localized).find((field) => !allowedFields.has(field));
+      const allowHint = declaration.hint !== undefined;
+      const unknownField = Object.keys(localized).find(
+        (field) => field !== 'label' && !(allowHint && field === 'hint'),
+      );
       if (unknownField) {
         return {
           ok: false,
@@ -4665,14 +4694,14 @@ export function validateGhostManifestLocaleResource(
     node = secretBindings.labels !== undefined ? { secretBindings: secretBindings.labels } : {};
   }
 
-  const setupKvDecls = new Map<string, { key: string }>();
-  for (const group of manifest.setup?.requires ?? []) {
-    for (const requirement of group.anyOf) {
-      if (requirement.kind === 'kv') setupKvDecls.set(requirement.key, { key: requirement.key });
-    }
-  }
   let setup: GhostManifestLocaleResource['setup'];
   if (raw.setup !== undefined) {
+    const setupKvDecls = new Map<string, { key: string }>();
+    for (const group of manifest.setup?.requires ?? []) {
+      for (const requirement of group.anyOf) {
+        if (requirement.kind === 'kv') setupKvDecls.set(requirement.key, { key: requirement.key });
+      }
+    }
     if (setupKvDecls.size === 0) {
       return { ok: false, reason: 'locale.setup 不应存在：原 manifest 未声明 setup kv 项' };
     }

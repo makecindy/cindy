@@ -25,7 +25,7 @@ const root = { id: 'root', sequence: 1, kind: 'message' as const, authorKind: 'b
   authorBotId: bot.id, authorName: bot.name, content: text, mentions: { all: false, botIds: [] },
   noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1792990000000 };
 
-// PR #9182 UI regression: real topic rows with a read receipt and both toolbar sides.
+// Real topic rows with read receipts and action menus.
 const actionRoot = { ...root, authorKind: 'user' as const, isSelf: true,
   content: '请核对这条消息。', readByOthers: true };
 const actionReplies = [
@@ -46,6 +46,9 @@ const reportRoot = { ...root, content: report + '\n\n交付物：逐日、分来
   { id: 'csv', name: reportName, path: '/fixture/report.csv', url: null, category: 'text' as const, mimeType: 'text/csv', size: 100 },
   { id: 'pending', name: reportName, path: null, url: null, category: 'text' as const, mimeType: 'text/csv', size: 100, state: 'loading' as const },
 ] };
+const narrowSelfReply = { ...actionRoot, id: 'narrow-self', sequence: 2, authorBotId: null,
+  authorName: 'Alexandria Morgan-Sutherland · International Technical Documentation',
+  content: 'https://example.com/report?run=alpha' };
 
 function AttachmentComposer() {
   const [files, setFiles] = useState([{ id: 'csv', name: reportName, path: '/fixture/report.csv', ext: '.csv', category: 'text' as const, mimeType: 'text/csv', size: 100 }]);
@@ -72,7 +75,8 @@ function Scenario({ kind }: { kind: string }) {
         <button type="button" onClick={() => setClosed(false)} data-ui-page-control>Reopen thread</button> : null}
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
-      group={{ id: 'fixture-group', members: [], messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : root] } as unknown as BotGroupDetail}
+      group={{ id: 'fixture-group', members: [], supportsMessageReaders: kind === 'group-narrow',
+        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : root] } as unknown as BotGroupDetail}
       rootId="root" onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
       state={kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
@@ -100,9 +104,13 @@ void mountPage({
         : { url: photoUrl },
       maker: { onBotGroupChanged: subscription('groupChanged'), chatServer: {
         reactors: async () => ({ ok: true, reactors: [] }),
+        readers: async ({ messageId }: { messageId: string }) => ({ ok: true, readers: {
+          messageId, listed: true, eligibleCount: 1, readCount: 1,
+          readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
+        } }),
         thread: async () => ({ ok: true,
           root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case === 'group-actions' ? actionReplies : [], hasMore: false, following }),
+          replies: ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;
