@@ -1,3 +1,5 @@
+import type { LiveScreenFrameBatch } from '../../../shared/remoteDesktop';
+
 /**
  * A plugin live screen as a video track: H.264 messages are decoded with
  * WebCodecs (hardware when available), drawn upright on a canvas and handed to
@@ -44,9 +46,10 @@ export function screenRotation(payload: Uint8Array, current: number): number {
 }
 
 export async function liveScreenStream(
-  read: (keyframe: boolean) => Promise<Uint8Array[] | null>,
+  read: (keyframe: boolean) => Promise<Uint8Array[] | LiveScreenFrameBatch | null>,
   alive: () => boolean,
   failed: () => void,
+  options?: { initialPrivacyEpoch?: number },
 ): Promise<{
   stream: MediaStream;
   invalidate(nextPrivacyEpoch: number): void;
@@ -63,6 +66,7 @@ export async function liveScreenStream(
   let stopped = false;
   let rotation = 0;
   let decoder: VideoDecoder | null = null;
+  let decoderEpoch = -1;
   /** The plugin sends the avcC once per stream, so a rebuilt decoder needs ours. */
   let description: Uint8Array | null = null;
   let awaitingKey = true;
@@ -70,8 +74,11 @@ export async function liveScreenStream(
   let timestamp = 0;
   let painted = false;
   let frameEpoch = 0;
-  /** Minimum host privacy epoch required for exporting pixels; bumped on lock/privacy/handoff transitions. */
-  let currentPrivacyEpoch = 0;
+  /** Minimum host privacy epoch required for exporting pixels; synced from host on start and transitions. */
+  let currentPrivacyEpoch =
+    typeof options?.initialPrivacyEpoch === 'number' && Number.isFinite(options.initialPrivacyEpoch)
+      ? options.initialPrivacyEpoch
+      : 0;
   /** Privacy epoch active at the moment a real decoded plugin frame was last painted onto the canvas. */
   let paintedAtPrivacyEpoch = -1;
   /** Still pictures: one decode at a time, newest waiting, so a slow decode never queues up. */
@@ -174,14 +181,17 @@ export async function liveScreenStream(
       hardwareAcceleration: 'prefer-hardware',
     });
     decoder = current;
+    decoderEpoch = decoderPrivacyEpoch;
     awaitingKey = true;
   };
-  const handle = (message: Uint8Array) => {
+  const handle = (message: Uint8Array, framePrivacyEpoch: number) => {
     const type = message[0];
     const payload = message.subarray(1);
     if (type === SCREEN) rotation = screenRotation(payload, rotation);
     else if (type === DESCRIPTION) configure(payload);
     else if (type === KEY || type === DELTA) {
+      if (framePrivacyEpoch !== currentPrivacyEpoch) return;
+      if (decoder && decoderEpoch !== currentPrivacyEpoch) resetDecoder();
       if (!decoder || decoder.state !== 'configured') return;
       if (type === DELTA && awaitingKey) return;
       // A decoder that cannot keep up would only add delay: start over from a keyframe.
@@ -200,7 +210,8 @@ export async function liveScreenStream(
         resetDecoder();
       }
     } else if (type === JPEG || type === PNG) {
-      imageNext = { type, payload: payload.slice(), privacyEpoch: currentPrivacyEpoch };
+      if (framePrivacyEpoch !== currentPrivacyEpoch) return;
+      imageNext = { type, payload: payload.slice(), privacyEpoch: framePrivacyEpoch };
       if (!imageBusy) void drawImages();
     }
   };
@@ -263,10 +274,25 @@ export async function liveScreenStream(
       while (!stopped && alive()) {
         const keyframe = wantKey;
         wantKey = false;
-        const messages = await read(keyframe);
-        if (messages === null) throw new Error('DESKTOP_SCREEN_ENDED');
+        const readEpochBefore = currentPrivacyEpoch;
+        const raw = await read(keyframe);
+        if (raw === null) throw new Error('DESKTOP_SCREEN_ENDED');
         if (stopped || !alive()) break;
-        for (const message of messages) if (message.length) handle(message);
+        const batchEpoch = Array.isArray(raw) ? readEpochBefore : raw.privacyEpoch;
+        const messages = Array.isArray(raw) ? raw : raw.messages;
+        if (batchEpoch > currentPrivacyEpoch) {
+          invalidate(batchEpoch);
+        }
+        const stalePixels = batchEpoch < currentPrivacyEpoch;
+        for (const message of messages) {
+          if (!message.length) continue;
+          const type = message[0];
+          if (stalePixels && type !== SCREEN && type !== DESCRIPTION) continue;
+          handle(message, batchEpoch);
+        }
+        if (stalePixels) {
+          wantKey = true;
+        }
       }
       stop();
     } catch {

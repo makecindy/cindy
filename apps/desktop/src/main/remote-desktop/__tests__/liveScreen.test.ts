@@ -421,4 +421,65 @@ describe('live screen session', () => {
     expect(sent[1].at(-1)).toEqual({ kind: 'press', button: 'home' });
     session.close();
   });
+
+  // 测试价值：经真实 LiveScreenSession 队列与 pullBatch 入口，验证插件帧从宿主入队起绑定宿主 privacyEpoch：
+  // 隐私代次推进时立即丢弃旧队列中的像素帧（保留 description/screen 非像素头）、唤醒在途 pullBatch 返回新代次空批并请求新关键帧，
+  // 仅恢复后新代次到达的帧才随新代次交付给渲染器。
+  it('binds host privacyEpoch at queue entry, discards stale pixels and wakes in-flight pulls on epoch change', async () => {
+    let response: http.ServerResponse | null = null;
+    const url = await serve((res) => {
+      response = res;
+    });
+    const plugin = source(url);
+    let hostEpoch = 1;
+    const session = new LiveScreenSession(
+      'sim',
+      'UDID-1',
+      screen,
+      { width: 10, height: 20 },
+      { url, screen: { ...screen, width: 10, height: 20 } },
+      plugin,
+      vi.fn(),
+      () => hostEpoch,
+    );
+    await session.connect();
+    await vi.waitFor(() => expect(response).not.toBeNull());
+
+    // 1. Normal initial batch carries host starting epoch 1.
+    response!.write(Buffer.concat([frame(0x01, 1, 2, 3), frame(0x04, 0xff, 0xd8)]));
+    const first = await session.pullBatch(1000);
+    const firstRest = first && first.messages.length < 2 ? await session.pullBatch(1000) : null;
+    expect(first?.privacyEpoch).toBe(1);
+    expect([...(first?.messages ?? []), ...(firstRest?.messages ?? [])].map((m) => m[0])).toEqual([
+      0x01,
+      0x04,
+    ]);
+
+    // 2. While an in-flight pullBatch is waiting, host privacy epoch advances to 2:
+    // the waiting pull wakes immediately with epoch 2 and zero pixel messages, requesting a fresh keyframe.
+    const inFlightPull = session.pullBatch(5000);
+    hostEpoch = 2;
+    session.syncPrivacyEpoch(2);
+    const woken = await inFlightPull;
+    expect(woken).toEqual({ privacyEpoch: 2, messages: [] });
+    expect(plugin.control).toHaveBeenCalledWith('sim', 'UDID-1', { keyframe: true });
+
+    // 3. Queued pre-privacy pixel frames are dropped on epoch transition while non-pixel headers survive.
+    response!.write(Buffer.concat([frame(0x01, 9), frame(0x04, 0xaa, 0xbb)]));
+    await vi.waitFor(() => {
+      expect((session as unknown as { queue: unknown[] }).queue.length).toBeGreaterThanOrEqual(2);
+    });
+    hostEpoch = 3;
+    session.syncPrivacyEpoch(3);
+    const afterTransition = await session.pullBatch(1000);
+    expect(afterTransition?.privacyEpoch).toBe(3);
+    expect(afterTransition?.messages.map((m) => m[0])).toEqual([0x01]);
+
+    // 4. Fresh frame arriving after epoch 3 is delivered with epoch 3.
+    response!.write(frame(0x04, 0xcc, 0xdd));
+    const recovered = await session.pullBatch(1000);
+    expect(recovered?.privacyEpoch).toBe(3);
+    expect(recovered?.messages.map((m) => [...m])).toEqual([[0x04, 0xcc, 0xdd]]);
+    session.close();
+  });
 });

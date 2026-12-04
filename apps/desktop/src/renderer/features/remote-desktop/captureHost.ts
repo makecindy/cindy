@@ -185,6 +185,12 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       if (command.portalCapture && command.lease) portal.prepare(command.lease);
       return;
     }
+    if (command.op === 'privacy-invalidate') {
+      if (live && command.lease === activeLease && typeof command.privacyEpoch === 'number') {
+        live.invalidate(command.privacyEpoch);
+      }
+      return;
+    }
     if (command.op === 'frame') {
       try {
         const captured = !command.lease
@@ -407,6 +413,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             (keyframe) => api.liveScreenFrames!(lease, keyframe),
             () => current === generation,
             () => stop(),
+            { initialPrivacyEpoch: command.privacyEpoch },
           );
           if (current !== generation) {
             result.stop();

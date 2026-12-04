@@ -154,7 +154,12 @@ import {
 } from './inputHost';
 import { getDeepLinkMainWindow } from '../deepLink';
 import { RemoteDesktopPermissionsService } from './permissions';
-import { LiveScreenRetirement, LiveScreenSession, type LiveScreenProvider } from './liveScreen';
+import {
+  LIVE_SCREEN_MESSAGE,
+  LiveScreenRetirement,
+  LiveScreenSession,
+  type LiveScreenProvider,
+} from './liveScreen';
 import {
   MAC_ACCESSIBILITY_SETTINGS_URL,
   MAC_SCREEN_RECORDING_SETTINGS_URL,
@@ -301,6 +306,7 @@ const applyExcludedWindows = () =>
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
   applyExcludedWindows();
+  currentPrivacyInvalidationEpoch();
 }
 async function linuxInputSupported(): Promise<boolean> {
   // The managed cloud X11 desktop keeps its guarded X11 input adapter.
@@ -318,6 +324,7 @@ const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
     applyExcludedWindows();
+    currentPrivacyInvalidationEpoch();
   },
   () => {
     return remoteDesktop
@@ -907,12 +914,15 @@ async function liveScreenOffer(
       throw new Error('DESKTOP_LEASE_EXPIRED');
     setVideoLease(lease.lease);
     videoAttempt = attemptId;
+    const initialPrivacyEpoch = currentPrivacyInvalidationEpoch();
+    session.syncPrivacyEpoch(initialPrivacyEpoch);
     const result = await requestHost(
       {
         id: randomUUID(),
         op: 'offer',
         liveScreen: true,
         lease: lease.lease,
+        privacyEpoch: initialPrivacyEpoch,
         sdp,
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
@@ -984,6 +994,7 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
             liveRetirement.retire(session);
             ended();
           },
+          () => currentPrivacyInvalidationEpoch(),
         );
         liveSession = session;
         liveSessionGeneration += 1;
@@ -1175,10 +1186,42 @@ function readPrivacyGuardSignature(): string {
   return `${sessionTransition}:${covered ? 1 : 0}:${idleLocked ? 1 : 0}:${sensitive ? 1 : 0}:${handoffEpoch}`;
 }
 
+function notifyLiveScreenPrivacyEpoch(epoch: number): void {
+  liveSession?.syncPrivacyEpoch(epoch);
+  const currentHost = host;
+  if (
+    currentHost &&
+    !currentHost.isDestroyed() &&
+    videoLease &&
+    remoteDesktop.liveScreen(videoLease)
+  ) {
+    try {
+      currentHost.send(DESKTOP_LOCAL.COMMAND, {
+        id: randomUUID(),
+        op: 'privacy-invalidate',
+        lease: videoLease,
+        privacyEpoch: epoch,
+      } satisfies DesktopHostCommand);
+    } catch {
+      /* best-effort push; pullBatch() and frame() enforce epoch synchronously */
+    }
+  }
+}
+
+function bumpPrivacyInvalidationEpoch(): number {
+  privacyInvalidationEpoch += 1;
+  lastPrivacyGuardSignature = readPrivacyGuardSignature();
+  notifyLiveScreenPrivacyEpoch(privacyInvalidationEpoch);
+  return privacyInvalidationEpoch;
+}
+
 function currentPrivacyInvalidationEpoch(): number {
   const sig = readPrivacyGuardSignature();
   if (lastPrivacyGuardSignature && sig !== lastPrivacyGuardSignature) {
     privacyInvalidationEpoch += 1;
+    lastPrivacyGuardSignature = sig;
+    notifyLiveScreenPrivacyEpoch(privacyInvalidationEpoch);
+    return privacyInvalidationEpoch;
   }
   lastPrivacyGuardSignature = sig;
   return privacyInvalidationEpoch;
@@ -1374,7 +1417,7 @@ function handoffWindowDeps(): Pick<
 }
 
 async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promise<void> {
-  privacyInvalidationEpoch += 1;
+  bumpPrivacyInvalidationEpoch();
   if (
     enabled &&
     (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
@@ -1943,6 +1986,7 @@ export function registerRemoteDesktopIpc(
   });
   const sessionChanged = (unlock = false) => {
     const transition = ++sessionTransition;
+    currentPrivacyInvalidationEpoch();
     nativeCapture.stop(); // do not retain pixels from the previous OS session state
     clearX11CaptureDisplayCache();
     // ScreenCaptureKit rejects content queries while macOS is still switching
@@ -2079,9 +2123,21 @@ export function registerRemoteDesktopIpc(
         !remoteDesktop.liveScreen(lease)
       )
         throwIpcError('PERMISSION_DENIED', 'Invalid live screen lease');
-      const messages = await session.pull(1000, keyframe);
+      const batch = await session.pullBatch(1000, keyframe);
       if (liveSession !== session || lease !== videoLease) return null;
-      return messages;
+      if (!batch) return null;
+      const latestEpoch = currentPrivacyInvalidationEpoch();
+      if (batch.privacyEpoch < latestEpoch) {
+        return {
+          privacyEpoch: latestEpoch,
+          messages: batch.messages.filter(
+            (message) =>
+              message[0] === LIVE_SCREEN_MESSAGE.description ||
+              message[0] === LIVE_SCREEN_MESSAGE.screen,
+          ),
+        };
+      }
+      return batch;
     },
   );
   ipcMain.handle(DESKTOP_LOCAL.VIEW_HEARTBEAT, (event, lease: unknown) => {

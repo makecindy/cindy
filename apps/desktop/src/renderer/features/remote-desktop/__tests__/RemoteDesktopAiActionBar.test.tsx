@@ -220,22 +220,27 @@ describe('RemoteDesktopAiActionBar', () => {
       close: vi.fn(),
     }));
 
-    const pendingReads: Array<(value: Uint8Array[] | null) => void> = [];
+    const pendingReads: Array<
+      (value: { privacyEpoch: number; messages: Uint8Array[] } | null) => void
+    > = [];
     const read = vi.fn(
       () =>
-        new Promise<Uint8Array[] | null>((resolve) => {
+        new Promise<{ privacyEpoch: number; messages: Uint8Array[] } | null>((resolve) => {
           pendingReads.push(resolve);
         }),
     );
 
     try {
-      const startPromise = liveScreenStream(read, () => true, vi.fn());
-      // Deliver initial JPEG frame (0x04 + bytes) painted at privacyEpoch 0.
-      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0xff, 0xd9])]);
+      const startPromise = liveScreenStream(read, () => true, vi.fn(), { initialPrivacyEpoch: 1 });
+      // Deliver initial JPEG frame (0x04 + bytes) painted at host privacyEpoch 1.
+      pendingReads.shift()!({
+        privacyEpoch: 1,
+        messages: [new Uint8Array([0x04, 0xff, 0xd8, 0xff, 0xd9])],
+      });
       const live = await startPromise;
 
-      // Static frame painted at epoch 0 exports cleanly at epoch 0.
-      expect(live.frame(0)).toBe(Buffer.from('frame-1').toString('base64'));
+      // Static frame painted at epoch 1 exports cleanly on the very first screenshot at epoch 1.
+      expect(live.frame(1)).toBe(Buffer.from('frame-1').toString('base64'));
 
       // Host transitions through lock / privacy cover / sensitive handoff (epoch advances to 2),
       // while plugin screen stays static (no new frame sent). Export must invalidate old canvas
@@ -245,9 +250,12 @@ describe('RemoteDesktopAiActionBar', () => {
       await vi.advanceTimersByTimeAsync(3_000);
       expect(live.frame(2)).toBeNull();
 
-      // Once a genuinely new plugin frame paints AFTER recovery, export succeeds with the new frame.
+      // Once a genuinely new plugin frame paints AFTER recovery (epoch 2), export succeeds with the new frame.
       expect(pendingReads.length).toBeGreaterThan(0);
-      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0x01, 0xff, 0xd9])]);
+      pendingReads.shift()!({
+        privacyEpoch: 2,
+        messages: [new Uint8Array([0x04, 0xff, 0xd8, 0x01, 0xff, 0xd9])],
+      });
       for (let i = 0; i < 6; i++) await Promise.resolve();
       expect(live.frame(2)).toBe(Buffer.from('frame-2').toString('base64'));
 
@@ -259,10 +267,11 @@ describe('RemoteDesktopAiActionBar', () => {
     }
   });
 
-  // 测试价值：经真实 liveScreenStream 入口，验证在隐私代次推进前已进入异步 createImageBitmap 解码的旧帧，
-  // 若在 privacyEpoch 推进并清空画布之后才完成解码，paint() 必须按入队时绑定的帧隐私代次直接丢弃并 close bitmap，
-  // 绝不重新绘制到画布或被 frame(newEpoch) 导出。
-  it('drops an in-flight async image decode that finishes after privacyEpoch advances and never exports the stale frame', async () => {
+  // 测试价值：经真实 liveScreenStream 入口，验证三类完整隐私代次场景：
+  // 1) 建立流时同步宿主初始代次（如 1）后，正常首张截图直接成功且不误清有效首帧；
+  // 2) 代次切换时（1 -> 2），既丢弃迟到完成的异步 createImageBitmap 旧帧（并 close bitmap）及迟到的旧批次读取，
+  // 3) 也仅在新代次真正到达新帧后恢复导出。
+  it('succeeds on the initial screenshot with host initialPrivacyEpoch, drops late async image decodes and stale read batches on epoch switch, and recovers on a fresh frame', async () => {
     const clearRect = vi.fn();
     const drawnTags: string[] = [];
     let lastDrawn = '';
@@ -318,50 +327,217 @@ describe('RemoteDesktopAiActionBar', () => {
       return Promise.resolve({ tag: 'post-recovery-frame', width: 320, height: 180, close: freshClose });
     });
 
-    const pendingReads: Array<(value: Uint8Array[] | null) => void> = [];
+    const pendingReads: Array<
+      (value: { privacyEpoch: number; messages: Uint8Array[] } | null) => void
+    > = [];
     const read = vi.fn(
       () =>
-        new Promise<Uint8Array[] | null>((resolve) => {
+        new Promise<{ privacyEpoch: number; messages: Uint8Array[] } | null>((resolve) => {
           pendingReads.push(resolve);
         }),
     );
 
     try {
-      const startPromise = liveScreenStream(read, () => true, vi.fn());
-      // 1. Initial frame paints at privacyEpoch 0.
-      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0x01])]);
+      // Host starts at privacyEpoch 1; stream initializes with the same epoch so the very first screenshot works.
+      const startPromise = liveScreenStream(read, () => true, vi.fn(), { initialPrivacyEpoch: 1 });
+      pendingReads.shift()!({
+        privacyEpoch: 1,
+        messages: [new Uint8Array([0x04, 0xff, 0xd8, 0x01])],
+      });
       const live = await startPromise;
-      expect(live.frame(0)).toBe(Buffer.from('initial-frame').toString('base64'));
+      expect(live.frame(1)).toBe(Buffer.from('initial-frame').toString('base64'));
 
-      // 2. A second pre-privacy frame arrives at privacyEpoch 0 and enters async createImageBitmap.
-      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0x02])]);
+      // A second pre-privacy frame arrives at privacyEpoch 1 and enters async createImageBitmap.
+      pendingReads.shift()!({
+        privacyEpoch: 1,
+        messages: [new Uint8Array([0x04, 0xff, 0xd8, 0x02])],
+      });
       for (let i = 0; i < 4; i++) await Promise.resolve();
       expect(decodeCall).toBe(2);
 
-      // 3. Privacy epoch advances to 1 BEFORE the second frame finishes decoding; canvas is cleared.
-      expect(live.frame(1)).toBeNull();
+      // Privacy epoch advances to 2 BEFORE the second frame finishes decoding; canvas is cleared.
+      expect(live.frame(2)).toBeNull();
       expect(clearRect).toHaveBeenCalled();
 
-      // 4. Now the pre-privacy async decode finishes without any new frame arriving.
+      // The pre-privacy async decode finishes late without any new frame arriving.
       resolveStaleDecode({ tag: 'stale-pre-privacy-frame', width: 320, height: 180, close: staleClose });
       for (let i = 0; i < 8; i++) await Promise.resolve();
-
-      // Must close the stale bitmap, never draw it onto the canvas, and keep frame(1) returning null.
       expect(staleClose).toHaveBeenCalledTimes(1);
       expect(drawnTags).not.toContain('stale-pre-privacy-frame');
-      expect(live.frame(1)).toBeNull();
+      expect(live.frame(2)).toBeNull();
 
-      // 5. Only a new frame arriving AFTER privacyEpoch 1 paints and exports cleanly.
-      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0x03])]);
+      // A late in-flight read batch tagged with old privacyEpoch 1 is also dropped without decoding.
+      pendingReads.shift()!({
+        privacyEpoch: 1,
+        messages: [new Uint8Array([0x04, 0xff, 0xd8, 0x99])],
+      });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(decodeCall).toBe(2);
+      expect(live.frame(2)).toBeNull();
+
+      // Only a fresh frame tagged with privacyEpoch 2 paints and exports cleanly.
+      pendingReads.shift()!({
+        privacyEpoch: 2,
+        messages: [new Uint8Array([0x04, 0xff, 0xd8, 0x03])],
+      });
       for (let i = 0; i < 8; i++) await Promise.resolve();
       expect(freshClose).toHaveBeenCalledTimes(1);
       expect(drawnTags).toContain('post-recovery-frame');
-      expect(live.frame(1)).toBe(Buffer.from('post-recovery-frame').toString('base64'));
+      expect(live.frame(2)).toBe(Buffer.from('post-recovery-frame').toString('base64'));
 
       live.stop();
     } finally {
       pendingReads.forEach((resolve) => resolve(null));
       (globalThis as unknown as { createImageBitmap: unknown }).createImageBitmap = origCreateImageBitmap;
+    }
+  });
+
+  // 测试价值：经真实 liveScreenStream 的 WebCodecs VideoDecoder 路径，验证正常首张 H.264 截图直接成功，
+  // 隐私代次推进后旧 VideoDecoder 迟到输出的 VideoFrame 被直接丢弃并 close()、绝不重绘导出，
+  // 直到新代次重建的解码器收到新关键帧后才恢复导出。
+  it('drops delayed WebCodecs VideoDecoder output after privacyEpoch transition and recovers on a post-recovery keyframe', async () => {
+    const drawnTags: string[] = [];
+    let lastDrawn = '';
+    const fakeContext = {
+      setTransform: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      drawImage: (...args: unknown[]) => {
+        if (args[0] && typeof args[0] === 'object' && 'tag' in (args[0] as Record<string, unknown>)) {
+          const tag = String((args[0] as { tag: string }).tag);
+          drawnTags.push(tag);
+          lastDrawn = tag;
+        }
+      },
+      clearRect: vi.fn(() => {
+        lastDrawn = '';
+      }),
+      save: vi.fn(),
+      restore: vi.fn(),
+      globalCompositeOperation: 'source-over',
+    };
+    const fakeTrack = { requestFrame: vi.fn(), stop: vi.fn() };
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      if (tagName.toLowerCase() === 'canvas') {
+        return {
+          width: 2,
+          height: 2,
+          getContext: () => fakeContext,
+          captureStream: () => ({ getVideoTracks: () => [fakeTrack] }),
+          toDataURL: () => `data:image/jpeg;base64,${Buffer.from(lastDrawn).toString('base64')}`,
+        } as unknown as HTMLCanvasElement;
+      }
+      return origCreateElement(tagName);
+    }) as typeof document.createElement);
+
+    const decoders: Array<{
+      output: (frame: unknown) => void;
+      close: ReturnType<typeof vi.fn>;
+      decode: ReturnType<typeof vi.fn>;
+      state: string;
+      decodeQueueSize: number;
+    }> = [];
+    const origVideoDecoder = (globalThis as Record<string, unknown>).VideoDecoder;
+    const origEncodedVideoChunk = (globalThis as Record<string, unknown>).EncodedVideoChunk;
+    class FakeEncodedVideoChunk {
+      constructor(public readonly init: Record<string, unknown>) {}
+    }
+    class FakeVideoDecoder {
+      state = 'unconfigured';
+      decodeQueueSize = 0;
+      output: (frame: unknown) => void;
+      close = vi.fn(() => {
+        this.state = 'closed';
+      });
+      configure = vi.fn(() => {
+        this.state = 'configured';
+      });
+      decode = vi.fn();
+      constructor(init: { output: (frame: unknown) => void }) {
+        this.output = init.output;
+        decoders.push(this);
+      }
+    }
+    (globalThis as Record<string, unknown>).VideoDecoder = FakeVideoDecoder;
+    (globalThis as Record<string, unknown>).EncodedVideoChunk = FakeEncodedVideoChunk;
+
+    const pendingReads: Array<
+      (value: { privacyEpoch: number; messages: Uint8Array[] } | null) => void
+    > = [];
+    const read = vi.fn(
+      () =>
+        new Promise<{ privacyEpoch: number; messages: Uint8Array[] } | null>((resolve) => {
+          pendingReads.push(resolve);
+        }),
+    );
+
+    const avcC = new Uint8Array([0x01, 0x01, 0x42, 0x00, 0x1e, 0xff, 0xe1, 0x00]);
+    try {
+      const startPromise = liveScreenStream(read, () => true, vi.fn(), { initialPrivacyEpoch: 1 });
+      pendingReads.shift()!({
+        privacyEpoch: 1,
+        messages: [avcC, new Uint8Array([0x02, 0x11])],
+      });
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(decoders).toHaveLength(1);
+      const firstFrameClose = vi.fn();
+      decoders[0]!.output({
+        tag: 'h264-initial',
+        displayWidth: 320,
+        displayHeight: 180,
+        close: firstFrameClose,
+      });
+      const live = await startPromise;
+      expect(firstFrameClose).toHaveBeenCalledTimes(1);
+      expect(live.frame(1)).toBe(Buffer.from('h264-initial').toString('base64'));
+
+      // A second H.264 delta enters decode at epoch 1, then privacy transitions to epoch 2 BEFORE output fires.
+      pendingReads.shift()!({
+        privacyEpoch: 1,
+        messages: [new Uint8Array([0x03, 0x22])],
+      });
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(decoders[0]!.decode).toHaveBeenCalledTimes(2);
+
+      expect(live.frame(2)).toBeNull();
+      expect(decoders[0]!.close).toHaveBeenCalledTimes(1);
+      expect(decoders).toHaveLength(2);
+
+      // Delayed output from the old epoch-1 decoder must be discarded and closed without painting.
+      const staleFrameClose = vi.fn();
+      decoders[0]!.output({
+        tag: 'h264-stale-pre-privacy',
+        displayWidth: 320,
+        displayHeight: 180,
+        close: staleFrameClose,
+      });
+      expect(staleFrameClose).toHaveBeenCalledTimes(1);
+      expect(drawnTags).not.toContain('h264-stale-pre-privacy');
+      expect(live.frame(2)).toBeNull();
+
+      // Fresh keyframe arriving at epoch 2 decodes through the rebuilt epoch-2 decoder and exports cleanly.
+      pendingReads.shift()!({
+        privacyEpoch: 2,
+        messages: [new Uint8Array([0x02, 0x33])],
+      });
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(decoders[1]!.decode).toHaveBeenCalledTimes(1);
+      const freshFrameClose = vi.fn();
+      decoders[1]!.output({
+        tag: 'h264-post-recovery',
+        displayWidth: 320,
+        displayHeight: 180,
+        close: freshFrameClose,
+      });
+      expect(freshFrameClose).toHaveBeenCalledTimes(1);
+      expect(live.frame(2)).toBe(Buffer.from('h264-post-recovery').toString('base64'));
+
+      live.stop();
+    } finally {
+      pendingReads.forEach((resolve) => resolve(null));
+      (globalThis as Record<string, unknown>).VideoDecoder = origVideoDecoder;
+      (globalThis as Record<string, unknown>).EncodedVideoChunk = origEncodedVideoChunk;
     }
   });
 });

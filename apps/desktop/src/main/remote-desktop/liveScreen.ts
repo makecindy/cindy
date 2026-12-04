@@ -21,6 +21,7 @@ import {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import type { LiveScreenEvent, LiveScreenOpened } from '../cindy-brain/liveScreenHost';
+import type { LiveScreenFrameBatch } from '../../shared/remoteDesktop';
 
 const log = createLogger('remote-desktop:live-screen');
 
@@ -120,9 +121,10 @@ export class LiveScreenSession {
   private opened: LiveScreenOpened | null;
   private reopening: Promise<void> | null = null;
   private request: http.ClientRequest | null = null;
-  private queue: Uint8Array[] = [];
+  private queue: Array<{ message: Uint8Array; privacyEpoch: number }> = [];
   private queuedBytes = 0;
-  private waiter: ((messages: Uint8Array[] | null) => void) | null = null;
+  private waiter: ((batch: LiveScreenFrameBatch | null) => void) | null = null;
+  private privacyEpoch: number;
   private streamEnded = false;
   /** Deltas are useless until the next keyframe after a drop or a decoder reset. */
   private awaitingKey = false;
@@ -149,8 +151,11 @@ export class LiveScreenSession {
     opened: LiveScreenOpened,
     private readonly source: LiveScreenSource,
     private readonly ended: () => void,
+    private readonly readPrivacyEpoch: () => number = () => 1,
   ) {
     this.opened = opened;
+    const initialEpoch = this.readPrivacyEpoch();
+    this.privacyEpoch = Number.isFinite(initialEpoch) ? initialEpoch : 1;
     this.keepalive = setInterval(() => {
       void this.source.control(this.plugin, this.id, {}).then(
         () => {
@@ -234,7 +239,33 @@ export class LiveScreenSession {
     return () => this.shapeListeners.delete(listener);
   }
 
+  /**
+   * Advances the session's privacy epoch, drops queued pre-privacy pixel messages
+   * (retaining non-pixel codec/geometry headers), requests a fresh keyframe, and
+   * immediately wakes any waiting pull with an empty batch at the new epoch.
+   */
+  syncPrivacyEpoch(nextEpoch = this.readPrivacyEpoch()): number {
+    if (!Number.isFinite(nextEpoch) || nextEpoch <= this.privacyEpoch) {
+      return this.privacyEpoch;
+    }
+    this.privacyEpoch = nextEpoch;
+    this.queue = this.queue.filter(
+      (item) =>
+        item.message[0] === LIVE_SCREEN_MESSAGE.description ||
+        item.message[0] === LIVE_SCREEN_MESSAGE.screen,
+    );
+    this.queuedBytes = this.queue.reduce((sum, item) => sum + item.message.length, 0);
+    this.requestKeyframe();
+    if (this.waiter) {
+      const waiter = this.waiter;
+      this.waiter = null;
+      waiter({ privacyEpoch: this.privacyEpoch, messages: [] });
+    }
+    return this.privacyEpoch;
+  }
+
   private enqueue(message: Uint8Array): void {
+    const epoch = this.syncPrivacyEpoch(this.readPrivacyEpoch());
     const type = message[0];
     if (type === LIVE_SCREEN_MESSAGE.screen) {
       const shape = uprightShape(message);
@@ -249,13 +280,14 @@ export class LiveScreenSession {
       // Keep configuration and geometry; drop pictures until the next keyframe.
       this.queue = this.queue.filter(
         (item) =>
-          item[0] === LIVE_SCREEN_MESSAGE.description || item[0] === LIVE_SCREEN_MESSAGE.screen,
+          item.message[0] === LIVE_SCREEN_MESSAGE.description ||
+          item.message[0] === LIVE_SCREEN_MESSAGE.screen,
       );
-      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.length, 0);
+      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.message.length, 0);
       this.requestKeyframe();
       if (type === LIVE_SCREEN_MESSAGE.delta) return;
     }
-    this.queue.push(message);
+    this.queue.push({ message, privacyEpoch: epoch });
     this.queuedBytes += message.length;
     this.flush();
   }
@@ -264,10 +296,18 @@ export class LiveScreenSession {
     if (!this.waiter || (!this.queue.length && !this.streamEnded)) return;
     const waiter = this.waiter;
     this.waiter = null;
-    const messages = this.queue;
+    const epoch = this.privacyEpoch;
+    const messages = this.queue
+      .filter(
+        (item) =>
+          item.privacyEpoch >= epoch ||
+          item.message[0] === LIVE_SCREEN_MESSAGE.description ||
+          item.message[0] === LIVE_SCREEN_MESSAGE.screen,
+      )
+      .map((item) => item.message);
     this.queue = [];
     this.queuedBytes = 0;
-    waiter(messages.length || !this.streamEnded ? messages : null);
+    waiter(messages.length || !this.streamEnded ? { privacyEpoch: epoch, messages } : null);
   }
 
   private streamClosed(): void {
@@ -302,32 +342,44 @@ export class LiveScreenSession {
   }
 
   /**
-   * The capture page's next messages, waiting up to `waitMs` for one; `[]`
-   * when none arrived, null once the stream ended. `keyframe` means the page
-   * lost its decoder state and needs a new keyframe before any delta.
+   * The capture page's next frame batch (`{ privacyEpoch, messages }`), waiting up to
+   * `waitMs` for one; empty messages when none arrived, null once the stream ended.
+   * `keyframe` means the page lost its decoder state and needs a new keyframe before any delta.
    */
-  pull(waitMs: number, keyframe = false): Promise<Uint8Array[] | null> {
+  pullBatch(waitMs: number, keyframe = false): Promise<LiveScreenFrameBatch | null> {
+    this.syncPrivacyEpoch(this.readPrivacyEpoch());
     if (keyframe) {
-      this.queue = this.queue.filter((item) => item[0] !== LIVE_SCREEN_MESSAGE.delta);
-      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.length, 0);
+      this.queue = this.queue.filter((item) => item.message[0] !== LIVE_SCREEN_MESSAGE.delta);
+      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.message.length, 0);
       this.requestKeyframe();
     }
     // Only one capture page pulls; a newer pull supersedes an older one.
-    this.waiter?.([]);
+    this.waiter?.({ privacyEpoch: this.privacyEpoch, messages: [] });
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (this.waiter === settle) {
           this.waiter = null;
-          resolve([]);
+          this.syncPrivacyEpoch(this.readPrivacyEpoch());
+          resolve({ privacyEpoch: this.privacyEpoch, messages: [] });
         }
       }, waitMs);
-      const settle = (messages: Uint8Array[] | null) => {
+      const settle = (batch: LiveScreenFrameBatch | null) => {
         clearTimeout(timer);
-        resolve(messages);
+        resolve(batch);
       };
       this.waiter = settle;
       this.flush();
     });
+  }
+
+  /**
+   * The capture page's next messages, waiting up to `waitMs` for one; `[]`
+   * when none arrived, null once the stream ended. `keyframe` means the page
+   * lost its decoder state and needs a new keyframe before any delta.
+   */
+  async pull(waitMs: number, keyframe = false): Promise<Uint8Array[] | null> {
+    const batch = await this.pullBatch(waitMs, keyframe);
+    return batch ? batch.messages : null;
   }
 
   /** Stops the current frame stream; the lease and the plugin's view stay. */
