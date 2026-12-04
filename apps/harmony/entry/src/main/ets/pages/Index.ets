@@ -11,6 +11,9 @@ import { common } from '@kit.AbilityKit';
 import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
+import { ModelPickerRow, ModelSettingsPanel } from './ModelPickerRow';
+import { selectedModel } from '../services/modelPicker';
+import { ModelSettings, ModelParameterChange } from '../services/workspace';
 import { AccountSwitcher } from './AccountSwitcher';
 import { HomeManagementPage } from './HomeManagementPage';
 import { HomeConnectionAvatar, HomeDrawerMenu } from './HomeDrawerMenu';
@@ -141,6 +144,9 @@ struct Index {
   @State engine: string = '';
   @State engineOptions: string[] = [];
   @State choices: PreferenceOption[] = [];
+  @State private settingsOption?: PreferenceOption = undefined;
+  @State private modelSettings?: ModelSettings = undefined;
+  @State private loadingModels: boolean = false;
   @State folders: FolderList = { path: '', parent: '', rows: [] };
   @State manualInputHeight?: number = undefined;
   @State measuredInputHeight: number = 48;
@@ -246,6 +252,7 @@ struct Index {
         (this.panel === 'shared-guest' || this.panel.startsWith('manage-'));
       this.taskQuery = ''; this.searchHit = ''; this.searchIds = []; this.linkedFile = undefined;
       this.sessionPanel = undefined; this.menuUsage = undefined; this.childPanel = ''; this.parentPanel = '';
+      this.settingsOption = undefined; this.modelSettings = undefined;
       this.dismissPalette(); this.sharingRows = false; this.selectedRows = [];
       this.renameGeneration++; this.suggesting = false;
       this.drawerIntent = ''; this.drawerOpen = false;
@@ -588,7 +595,7 @@ struct Index {
   }
 
   private expanded(): boolean {
-    return this.inputOpen || !!this.view.voice || this.panel === 'permission' || this.panel === 'model';
+    return this.inputOpen || !!this.view.voice || this.panel === 'permission' || this.panel === 'model' || this.panel === 'model-settings';
   }
 
   private foldComposer(): void {
@@ -928,8 +935,8 @@ struct Index {
               available: !this.busy && this.view.linked, onTap: () => this.run(() => this.showChoices('permission')) })
           }
           Row() {
-            if (this.view.model || (this.creating && this.view.agent)) {
-              ComposerModelButton({ model: this.view.model || this.view.agent || '', option: this.view.modelInfo, effort: this.view.effort || '',
+            if (this.view.model || this.creating) {
+              ComposerModelButton({ model: this.view.model || '', option: this.view.modelInfo, effort: this.view.effort || '',
                 fast: !!this.view.fastMode && this.view.modelInfo?.supportsFast !== false, available: !this.busy && this.view.linked,
                 open: () => this.run(() => this.showChoices('model')) })
             }
@@ -1548,6 +1555,18 @@ struct Index {
   }
 
   private async showChoices(kind: string): Promise<void> {
+    if (kind === 'model') {
+      this.panel = 'model';
+      this.choices = [];
+      this.loadingModels = true;
+      try {
+        const rows = await this.workspace.preferences('model');
+        if (this.panel === 'model') this.choices = rows;
+      } finally {
+        this.loadingModels = false;
+      }
+      return;
+    }
     const origin = this.panel;
     this.choices = [];
     if (kind === 'engines') this.engineOptions = await this.workspace.engines();
@@ -1557,7 +1576,34 @@ struct Index {
 
   private async chooseEngine(engine: string): Promise<void> {
     await this.workspace.configureNew(engine);
-    if (this.creating && this.panel === 'engines') { this.engine = engine; this.panel = ''; }
+    if (this.creating && this.panel === 'engines') {
+      this.engine = engine;
+      if (this.parentPanel === 'model') await this.showChoices('model');
+      else this.panel = '';
+    }
+  }
+
+  private async showModelSettings(option: PreferenceOption): Promise<void> {
+    const settings = await this.workspace.modelSettings(option.id);
+    if (this.panel !== 'model') return;
+    this.settingsOption = option;
+    this.modelSettings = settings;
+    this.openChild('model-settings');
+  }
+
+  private async changeModelParameter(change: ModelParameterChange): Promise<void> {
+    const option = this.settingsOption;
+    if (!option) return;
+    try {
+      const settings = await this.workspace.setModelParameter(option.id, change);
+      if (this.panel === 'model-settings' && this.settingsOption?.id === option.id) this.modelSettings = settings;
+    } catch (error) {
+      if (this.panel === 'model-settings' && this.settingsOption?.id === option.id) {
+        const restored = await this.workspace.modelSettings(option.id);
+        if (this.panel === 'model-settings' && this.settingsOption?.id === option.id) this.modelSettings = restored;
+      }
+      throw error as Error;
+    }
   }
 
   private hostName(id: string): string {
@@ -1779,6 +1825,7 @@ struct Index {
       case 'engines': return $r('app.string.engine');
       case 'projects': case 'path': case 'browse': return $r('app.string.workspace_label');
       case 'model': return $r('app.string.model');
+      case 'model-settings': return this.settingsOption?.title || $r('app.string.settings');
       case 'permission': return $r('app.string.permission_mode');
       default: return this.creating ? $r('app.string.create_new') : this.view.shareLabel ? $r('app.string.choose_target') : this.headerTitle();
     }
@@ -2193,10 +2240,17 @@ struct Index {
         else await this.workspace.rename(this.renaming);
         this.actionRow = undefined; this.panel = '';
       }) })
+    } else if (this.panel === 'model-settings' && this.settingsOption && this.modelSettings) {
+      ModelSettingsPanel({ option: this.settingsOption, settings: this.modelSettings, agent: this.view.agent || '',
+        available: !this.busy && this.view.linked && !this.view.running,
+        change: (patch: ModelParameterChange) => { this.run(() => this.changeModelParameter(patch)); } })
     } else if (this.panel === 'model' || this.panel === 'permission') {
       List() {
         if (this.creating && this.panel === 'model' && !this.view.legacyPicker) {
-          ListItem() { OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(() => this.showChoices('engines')), control: 'picker-engine' }) }.sheetInset()
+          ListItem() { OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(async () => {
+            const engines = await this.workspace.engines();
+            if (this.panel === 'model') { this.engineOptions = engines; this.openChild('engines'); }
+          }), control: 'picker-engine' }) }.sheetInset()
         }
         ForEach(this.choices, (opt: PreferenceOption) => {
           if (opt.sectionBrand) {
@@ -2207,16 +2261,31 @@ struct Index {
               }.padding({ left: 12, right: 12, top: 8, bottom: 4 }).width('100%').accessibilityGroup(true)
             }.sheetInset()
           }
-          ListItem() { ChoiceRow({ label: this.panel === 'permission' ? permissionLabel(opt.id, opt.title) : opt.title,
-            detail: opt.provider ? '' : opt.summary || '', description: opt.summary || '',
-            brand: opt.brand, control: 'pref-' + opt.id, group: this.panel,
-            selected: this.panel === 'permission' ? opt.id === this.view.permission :
-              opt.provider ? opt.model === this.view.model && !!opt.activeSource : opt.id === this.view.model,
-            available: !this.busy && this.view.linked && !this.view.running, action: () => this.run(async () => {
-              await this.workspace.applyPreference(this.panel, opt.id); this.panel = '';
-            }) }) }.sheetInset()
+          ListItem() {
+            if (this.panel === 'model') {
+              ModelPickerRow({ option: opt, selected: selectedModel(opt, this.view.model, this.view.provider),
+                available: !this.busy && this.view.linked && !this.view.running,
+                choose: () => this.run(async () => {
+                  await this.workspace.applyPreference('model', opt.id);
+                  if (this.panel === 'model') this.panel = '';
+                }), configure: () => this.run(() => this.showModelSettings(opt)) })
+            } else {
+              ChoiceRow({ label: permissionLabel(opt.id, opt.title), detail: opt.summary || '', description: opt.summary || '',
+                control: 'pref-' + opt.id, group: 'permission', selected: opt.id === this.view.permission,
+                available: !this.busy && this.view.linked && !this.view.running, action: () => this.run(async () => {
+                  await this.workspace.applyPreference('permission', opt.id); this.panel = '';
+                }) })
+            }
+          }.sheetInset()
         }, (opt: PreferenceOption) => opt.id)
-        if (!this.choices.length) { ListItem() { Text($r('app.string.no_choices')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')).padding(16) }.sheetInset() }
+        if (this.loadingModels) {
+          ListItem() { LoadingProgress().width(24).height(24).margin(16) }.sheetInset()
+        } else if (this.panel === 'model' && this.notice && !this.choices.length) {
+          ListItem() { PillAction({ label: $r('app.string.retry'), available: !this.busy && this.view.linked,
+            onTap: () => this.run(() => this.showChoices('model')) }).id('model-retry') }.sheetInset()
+        } else if (!this.choices.length) {
+          ListItem() { Text($r('app.string.no_choices')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')).padding(16) }.sheetInset()
+        }
       }.layoutWeight(1).width('100%')
     }
   }
@@ -2244,7 +2313,7 @@ struct Index {
   }
 
   private sheetGutter(): number {
-    return ['hosts', 'new-host', 'projects', 'browse', 'filter', 'detail', 'model', 'permission', 'accounts'].includes(this.panel) ? 0 : 16;
+    return ['hosts', 'new-host', 'projects', 'browse', 'filter', 'detail', 'model', 'model-settings', 'permission', 'accounts'].includes(this.panel) ? 0 : 16;
   }
 
   @Builder
@@ -2275,6 +2344,11 @@ struct Index {
         OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(() => this.showChoices('engines')), control: 'new-task-engine' })
       }
       OptionRow({ label: $r('app.string.workspace_label'), value: this.project ? this.basename(this.project) : $r('app.string.dialogue'), action: () => { this.panel = 'projects'; }, control: 'new-task-project' })
+      if (!this.expanded()) {
+        OptionRow({ label: $r('app.string.model'), value: this.view.modelInfo?.title || this.view.model || $r('app.string.picker_select_model'),
+          action: () => this.run(() => this.showChoices('model')), control: 'new-task-model' })
+          .enabled(!this.busy && this.view.linked)
+      }
       if (this.treeChoice) {
         Row(){
           Text($r('app.string.worktree_use')).fontColor($r('app.color.ink')).layoutWeight(1)

@@ -23,6 +23,7 @@ import { Companions, resolveCompanion } from './companions';
 import { HomeDevices } from './homeDevices';
 import { readHomeDisplay, homeTask, cachedHomeTitle } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
+import { missingPickerChannel, modelControls, modelParameters, selectedModel } from './modelPicker';
 import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
@@ -825,6 +826,7 @@ export class Workspace {
     this.modelQuery = undefined;
     this.modelOptions = undefined;
     this.legacyPlan = undefined;
+    this.preferenceList = undefined;
     this.accountProvider = undefined;
     this.textStream = new TaskTextStream();
     this.timeline?.dispose();
@@ -1177,7 +1179,7 @@ export class Workspace {
       if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
-      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
+      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: row.fastMode || false, permission: row.permissionMode || '' });
       this.show({collabActive:row.orcaRole === 'lead'});
       if (tools && !this.botSession) this.taskActions().goal('read','').catch(() => {});
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
@@ -1252,7 +1254,7 @@ export class Workspace {
         if (payload.patch && wire in payload.patch) prefs[field] = payload.patch[wire] || '';
       }
       if (payload.patch && 'orcaRole' in payload.patch) prefs.collabActive = this.taskRow?.orcaRole === 'lead';
-      if (payload.patch && 'fastMode' in payload.patch) prefs.fastMode = !!payload.patch.fastMode;
+      if (payload.patch && 'fastMode' in payload.patch) prefs.fastMode = payload.patch.fastMode || false;
       if (Object.keys(prefs).length) this.show(prefs);
       const start = payload.patch?.activeTurnStartedAt;
       const end = payload.patch?.lastTurnEndedAt;
@@ -1542,30 +1544,34 @@ export class Workspace {
   async configureNew(engine = '') {
     const draft = this.newDraft, version = this.version;
     if (!draft || !this.state.linked) return;
+    const request = {};
+    this.newDefaultsRequest = request;
+    const current = () => this.newDraft === draft && this.newDefaultsRequest === request && this.version === version;
     const defaults = await this.invoke('maker:get-new-maker-defaults', [engine || 'codex'], version);
+    if (!current()) return;
     const agent = engine || defaults.selectedAgentKind || 'codex';
     const selected = !engine && agent !== 'codex'
       ? await this.invoke('maker:get-new-maker-defaults', [agent], version) : defaults;
-    if (this.newDraft !== draft) return;
+    if (!current()) return;
     let directory, legacyPicker = false;
     try {
       directory = await this.invoke('maker:provider:list', providerPickerListArgs({
         agent, providerId: selected.providerId || null, modelId: selected.model
       }), version);
     } catch (error) {
-      if (!['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'].includes(error.code)) throw error;
+      if (!missingPickerChannel(error)) throw error;
       legacyPicker = true;
     }
-    if (this.newDraft !== draft) return;
+    if (!current()) return;
     if (!legacyPicker && !Array.isArray(directory?.providers)) throw new Error('模型目录暂不可用，请重试');
-    this.newDraft = {};
+    for (const field of ['model', 'provider', 'effort', 'fastMode', 'permission']) delete draft[field];
     this.preferenceList = null;
     this.modelOptionsAgent = agent;
     this.accountProvider = directory?.providers?.find(provider => provider.id === selected.providerId);
     this.modelOptions = directory && this.catalogOptions(directory, agent, selected.providerId, selected.model);
     this.modelQuery = undefined;
     this.show({ agent, model: selected.model || '', permission: selected.permissionMode || 'ask',
-      provider: selected.providerId || '', effort: selected.effort || '', fastMode: !!selected.fastMode, legacyPicker });
+      provider: selected.providerId || '', effort: selected.effort || '', fastMode: selected.fastMode || false, legacyPicker });
   }
   async rename(title) {
     const v = this.version, task = this.state.task, value = title.trim();
@@ -1680,7 +1686,7 @@ export class Workspace {
       return models.map((model, index) => ({
         id: JSON.stringify([provider.id, model.id]), title: model.name || model.displayName || model.id,
         summary: provider.name || provider.id, model: model.id, provider: provider.id,
-        effortNames: model.effortDisplayNames, supportsFast: model.supportsFastMode || model.supportsUltrafastMode,
+        ...modelControls(model),
         brand: modelBrand(model.icon, source), sectionBrand: index === 0 ? source : undefined,
         activeSource: provider.id === sections.activeSourceId
       }));
@@ -1696,8 +1702,7 @@ export class Workspace {
           agent, providerId: this.state.provider || null, modelId: this.state.model
         }));
       } catch (e) {
-        const unsupported = ['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'].includes(e.code);
-        if (!unsupported && (this.newDraft || e.code !== 'NOT_FOUND')) throw e;
+        if (!missingPickerChannel(e)) throw e;
         directory = null;
       }
       if (directory?.providers?.length || (this.newDraft && Array.isArray(directory?.providers))) {
@@ -1716,7 +1721,7 @@ export class Workspace {
         const currentSource = o.id === this.state.model && this.state.provider ? providerBrand({ id:this.state.provider }) : undefined;
         return { id: o.id, title: o.displayName || o.label || o.id, summary: o.description || '', model: o.id,
           runtimeProvider: o.id === this.state.model ? this.state.provider || '' : undefined,
-          effortNames: o.effortDisplayNames, supportsFast: o.supportsFastMode || o.supportsUltrafastMode || caps?.hasFastMode,
+          ...(kind === 'model' ? modelControls(o) : {}),
           brand: kind === 'model' ? modelBrand(o.icon, currentSource) : undefined };
       });
     }
@@ -1744,35 +1749,132 @@ export class Workspace {
   }
 
   async preferences(kind) {
-    const v = this.version, draft = this.newDraft;
+    const v = this.version, draft = this.newDraft, task = this.state.task;
+    if (this.newDraft && !this.state.agent) await this.configureNew();
+    this.guard(v);
+    if (draft !== this.newDraft || task !== this.state.task) return [];
+    const agent = this.state.agent;
     const options = kind === 'model' ? await this.readModels() : await this.readOptions(kind, v, this.state.agent);
     this.guard(v);
-    if (draft !== this.newDraft) return [];
-    this.preferenceList = { v, kind, options, draft };
+    if (draft !== this.newDraft || task !== this.state.task || agent !== this.state.agent) return [];
+    this.preferenceList = { v, kind, options, draft, task, agent };
     return options;
   }
-  async applyPreference(kind, value) {
+  preferenceOption(kind, value, list = this.preferenceList) {
     const v = this.version, task = this.state.task;
-    const choices = this.preferenceList;
-    if ((!this.newDraft && (!this.ready || !task)) || !this.state.linked || this.state.running || choices?.v !== v || choices.draft !== this.newDraft ||
-        choices.kind !== kind || !choices.options.some(o => o.id === value)) throw new Error('请重新选择当前任务的选项');
-    const option = choices.options.find(o => o.id === value);
+    const option = list?.options.find(o => o.id === value);
+    if ((!this.newDraft && (!this.ready || !task)) || !this.state.linked || this.state.running || !option ||
+        list !== this.preferenceList || list.v !== v || list.draft !== this.newDraft || list.task !== task ||
+        list.agent !== this.state.agent || list.kind !== kind) throw new Error('请重新选择当前任务的选项');
+    return option;
+  }
+
+  async pickerCapabilities(list) {
+    // A sheet may inspect several models. The engine capability is shared by those rows.
+    list.capabilities ??= this.invoke('maker:get-capabilities', [list.agent], list.v).catch(error => {
+      if (missingPickerChannel(error)) return {};
+      delete list.capabilities;
+      throw error;
+    });
+    return list.capabilities;
+  }
+
+  async modelSettings(id, inspect = true) {
+    const list = this.preferenceList, option = this.preferenceOption('model', id, list);
+    const key = this.key(JSON.stringify(['model-parameters', list.agent, option.provider || '', option.model]), this.state.device, '');
+    const saved = await this.cache.read(key);
+    this.preferenceOption('model', id, list);
+    const checkSpeed = option.supportsFast && (inspect || saved?.fastMode !== undefined);
+    const caps = checkSpeed ? await this.pickerCapabilities(list) : undefined;
+    this.preferenceOption('model', id, list);
+    const supportsFast = !!option.supportsFast && (!checkSpeed || caps?.hasFastMode === true);
+    const active = selectedModel(option, this.state.model, this.state.provider);
+    return { ...modelParameters({ ...option, supportsFast, supportsUltrafast: supportsFast && option.supportsUltrafast },
+      saved, active ? this.state : undefined), supportsFast, key };
+  }
+
+  async setModelParameter(id, change) {
+    const list = this.preferenceList, option = this.preferenceOption('model', id, list);
+    const settings = await this.modelSettings(id);
+    this.preferenceOption('model', id, list);
+    const effort = change.effort !== undefined;
+    const field = effort ? 'effort' : 'fastMode';
+    if (!effort && !settings.supportsFast) throw feedbackError('action_unavailable');
+    const preset = modelParameters(option, { ...settings.preset, ...change }).preset;
+    if (preset[field] === undefined || preset[field] !== change[field]) throw feedbackError('action_unavailable');
+    if (selectedModel(option, this.state.model, this.state.provider)) {
+      if (this.newDraft) {
+        Object.assign(this.newDraft, { model: option.model, provider: option.provider || this.state.provider }, change);
+        this.show(change);
+      } else {
+        const reply = await this.invoke(effort ? 'maker:set-effort' : 'maker:set-fast-mode', [this.state.task, change[field]], list.v);
+        this.checkModelReply(reply);
+        this.preferenceOption('model', id, list);
+        await this.readTaskPreferences(list.task, list.v);
+        if (!selectedModel(option, this.state.model, this.state.provider) || this.state[field] !== change[field]) throw feedbackError('action_unavailable');
+      }
+    }
+    await this.cache.write(settings.key, preset);
+    this.preferenceOption('model', id, list);
+    return { ...settings, ...change, preset };
+  }
+
+  checkModelReply(reply) {
+    const needsConfirmation = reply !== null && typeof reply === 'object' &&
+      ('contextWindowConfirmationRequired' in reply || 'contextTokensForConfirmation' in reply);
+    if (reply?.deferred || reply?.superseded || needsConfirmation) throw feedbackError('action_unavailable');
+  }
+
+  async readTaskPreferences(task, v) {
+    const row = await this.invoke('local-db:sessions:get', [task], v);
+    if (row?.id !== task || this.state.task !== task) throw feedbackError('action_unavailable');
+    this.show({ model: row.model || '', provider: row.providerId || '', effort: row.effort || '',
+      fastMode: row.fastMode || false, permission: row.permissionMode || '' });
+    return row;
+  }
+
+  async applyPreference(kind, value) {
+    const list = this.preferenceList, option = this.preferenceOption(kind, value, list);
+    const v = list.v, task = this.state.task;
+    if (!this.newDraft && kind === 'model' && selectedModel(option, this.state.model, this.state.provider)) return;
+    const settings = kind === 'model' ? await this.modelSettings(value, false) : null;
+    this.preferenceOption(kind, value, list);
     if (this.newDraft) {
       if (kind === 'model') {
-        Object.assign(this.newDraft, { model: option.model, provider: option.provider });
-        this.show({ model: option.model, provider: option.provider || '' });
+        const provider = option.provider || option.runtimeProvider || '';
+        const patch = { model: option.model, provider, effort: settings.effort, fastMode: settings.fastMode };
+        Object.assign(this.newDraft, patch);
+        this.show(patch);
       } else {
         this.newDraft.permission = value;
         this.show({ permission: value });
       }
       return;
     }
-    const args = [task, kind === 'model' ? option.model : value];
-    if (kind === 'model' && option.provider) args.push(option.provider);
-    const result = await this.invoke(kind === 'model' ? 'maker:set-model' : 'maker:set-permission-mode', args, v);
-    if (result?.superseded || result?.deferred) throw new Error('电脑正在处理变更，请稍后查看任务信息');
-    const row = await this.invoke('local-db:sessions:get', [task], v);
-    if (row?.id === task) this.show({ model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
+    if (kind !== 'model') {
+      this.checkModelReply(await this.invoke('maker:set-permission-mode', [task, value], v));
+      await this.readTaskPreferences(task, v);
+      return;
+    }
+    const tuned = Object.keys(settings.preset).length > 0;
+    const atomic = tuned && (await this.pickerCapabilities(list))?.supportsModelWindowSwitchGuard === true;
+    this.preferenceOption(kind, value, list);
+    const args = atomic ? [task, option.model, option.provider || null, null, { effort: settings.effort || null, fastMode: settings.fastMode }] :
+      option.provider ? [task, option.model, option.provider] : [task, option.model];
+    this.checkModelReply(await this.invoke('maker:set-model', args, v));
+    const row = await this.readTaskPreferences(task, v);
+    if (row.model !== option.model || (option.provider && row.providerId !== option.provider)) throw feedbackError('action_unavailable');
+    if (tuned && !atomic) {
+      for (const [field, channel] of [['effort','maker:set-effort'], ['fastMode','maker:set-fast-mode']]) {
+        const desired = settings.preset[field];
+        if (desired === undefined || desired === this.state[field]) continue;
+        this.preferenceOption(kind, value, list);
+        this.checkModelReply(await this.invoke(channel, [task, desired], v));
+        await this.readTaskPreferences(task, v);
+        if (!selectedModel(option, this.state.model, this.state.provider) || this.state[field] !== desired) throw feedbackError('action_unavailable');
+      }
+    }
+    if (atomic && Object.entries(settings.preset).some(([key, expected]) => this.state[key] !== expected)) throw feedbackError('action_unavailable');
   }
   addFilePathToDraft(path) {
     if (!this.state.task || !this.state.taskDirectory || typeof path !== 'string' || !path ||
@@ -1799,6 +1901,20 @@ export class Workspace {
     return {status:choice.status, baseRepo:choice.baseRepo, sourceBranch:choice.sourceBranch,
       branches:[...new Set([choice.sourceBranch,...(Array.isArray(branches)?branches.filter(branch=>typeof branch==='string' && branch):[])])]};
   }
+  async canCreateWithModel(agent, providerId, modelId, isHostDefault, version) {
+    // Legacy model lists omit sources. Only the fresh host default confirms a model/source pair.
+    if (this.state.legacyPicker) return isHostDefault;
+    let catalog;
+    try {
+      catalog = await this.invoke('maker:provider:list', providerPickerListArgs({ agent, providerId, modelId }), version);
+    } catch (error) {
+      if (missingPickerChannel(error)) return isHostDefault;
+      throw error;
+    }
+    const sections = buildMobileModelSections({ providers: catalog?.providers || [], agentKind: agent,
+      selectedProviderId: providerId, selectedModelId: modelId, visibilityOverrides: catalog?.modelVisibilityOverrides });
+    return flattenProviderSections(sections.sections).some(r => r.provider.id === providerId && r.model.id === modelId);
+  }
   async create(title, project = '', firstText = '', engine = '', draftOnly = false, worktree, cleanupKey) {
     if (this.creating) return this.creating;
     this.creating = this.afterUpload(() => this.createTask(title.trim(), project, firstText, engine, draftOnly, worktree, cleanupKey), true).finally(() => { this.creating = null; });
@@ -1818,6 +1934,8 @@ export class Workspace {
     }
     if (this.newDraft?.model) Object.assign(options, { model: this.newDraft.model,
       provider: this.newDraft.provider || '', agent: this.state.agent });
+    if (this.newDraft?.effort !== undefined) options.effort = this.newDraft.effort;
+    if (this.newDraft?.fastMode !== undefined) options.fastMode = this.newDraft.fastMode;
     if (this.newDraft?.permission) Object.assign(options, { permission: this.newDraft.permission, agent: this.state.agent });
     if (!intent) {
       intent = { id: util.generateRandomUUID(true), title, project, firstText, engine, attachments, options, draftOnly };
@@ -1841,19 +1959,12 @@ export class Workspace {
       if (!requested && agentKind !== 'codex') defaults = await this.invoke('maker:get-new-maker-defaults', [agentKind], version);
       const model = intent.options?.model || defaults.model;
       if (!model) throw new Error('请先在这台电脑上选择新任务的默认模型');
-      if (intent.options?.provider) {
-        const catalog = await this.invoke('maker:provider:list', providerPickerListArgs({
-          agent: agentKind, providerId: intent.options.provider, modelId: model
-        }), version);
-        const sections = buildMobileModelSections({ providers: catalog?.providers || [], agentKind,
-          selectedProviderId: intent.options.provider, selectedModelId: model, visibilityOverrides: catalog?.modelVisibilityOverrides });
-        if (!flattenProviderSections(sections.sections).some(r => r.provider.id === intent.options.provider && r.model.id === model)) {
-          // No create was dispatched. Release this intent so the user can pick a current route.
-          await this.cache.write(key, null);
-          throw new Error('所选模型或来源已变更，请重新选择');
-        }
-      }
       const defaultModel = model === defaults.model && (!intent.options?.model || (intent.options.provider || '') === (defaults.providerId || ''));
+      if (intent.options?.provider && !await this.canCreateWithModel(agentKind, intent.options.provider, model, defaultModel, version)) {
+        // No create was dispatched. Release this intent so the user can pick a current route.
+        await this.cache.write(key, null);
+        throw new Error('所选模型或来源已变更，请重新选择');
+      }
       if (intent.options?.worktree && !intent.treePath) {
         const selection=intent.options.worktree;
         const eligible=await this.worktreeChoices(intent.project,true);
@@ -1881,7 +1992,9 @@ export class Workspace {
         this.guard(version);
       }
       const result = await this.invoke('maker:create-session', [{ id: intent.id, workspaceKind: intent.project ? 'project' : 'dialogue', ...(intent.project ? { workingDir: intent.treePath || intent.project } : {}), agentKind,
-        model, providerId: (intent.options?.model ? intent.options.provider : defaults.providerId) || undefined, effort: defaultModel ? defaults.effort || '' : '', fastMode: defaultModel ? defaults.fastMode : undefined,
+        model, providerId: (intent.options?.model ? intent.options.provider : defaults.providerId) || undefined,
+        effort: intent.options?.effort ?? (defaultModel ? defaults.effort || '' : ''),
+        fastMode: intent.options?.fastMode ?? (defaultModel ? defaults.fastMode : undefined),
         permissionMode: permissionModeOrAsk(intent.options?.permission || defaults.permissionMode) }], version);
       if (result?.sessionId !== intent.id) throw new Error('电脑返回的任务与创建请求不一致');
     }

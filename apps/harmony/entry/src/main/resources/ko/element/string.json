@@ -751,6 +751,16 @@
     {"name": "feedback_worktree_pending", "value": "이전 작업 트리 생성을 확인할 수 없습니다. 사용하지 않은 트리를 정리하고 다시 시도할까요? 변경되었거나 작업이 연결된 트리는 유지됩니다."},
     {"name": "worktree_retry_cleanup", "value": "정리 후 다시 시도"},
     {"name": "feedback_guest_agent_net", "value": "이 초대에는 Agent-Net이 필요합니다. Agent-Net을 지원하는 Cindy에서 여세요."},
-    {"name": "feedback_schedule_uncertain", "value": "생성 결과를 확인할 수 없습니다. 다시 만들기 전에 자동화 목록을 확인하세요."}
+    {"name": "feedback_schedule_uncertain", "value": "생성 결과를 확인할 수 없습니다. 다시 만들기 전에 자동화 목록을 확인하세요."},
+    {"name": "picker_select_model", "value": "모델 선택"},
+    {"name": "picker_configure_model", "value": "%1$s 구성"},
+    {"name": "picker_context_window", "value": "컨텍스트 창"},
+    {"name": "picker_source", "value": "공급원"},
+    {"name": "picker_effort", "value": "추론 강도"},
+    {"name": "picker_fast_mode", "value": "빠른 모드"},
+    {"name": "picker_speed", "value": "속도"},
+    {"name": "picker_standard", "value": "표준"},
+    {"name": "picker_fast", "value": "빠름"},
+    {"name": "picker_ultrafast", "value": "초고속"}
   ]
 }

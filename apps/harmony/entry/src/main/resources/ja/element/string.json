@@ -751,6 +751,16 @@
     {"name": "feedback_worktree_pending", "value": "前回の作業ツリー作成を確認できません。未使用の作業ツリーを整理して再試行しますか？変更済みまたは使用中のツリーは保持されます。"},
     {"name": "worktree_retry_cleanup", "value": "整理して再試行"},
     {"name": "feedback_guest_agent_net", "value": "この招待には Agent-Net が必要です。Agent-Net 対応の Cindy で開いてください。"},
-    {"name": "feedback_schedule_uncertain", "value": "作成結果を確認できません。もう一度作成する前に、自動化の一覧を確認してください。"}
+    {"name": "feedback_schedule_uncertain", "value": "作成結果を確認できません。もう一度作成する前に、自動化の一覧を確認してください。"},
+    {"name": "picker_select_model", "value": "モデルを選択"},
+    {"name": "picker_configure_model", "value": "%1$s を設定"},
+    {"name": "picker_context_window", "value": "コンテキストウィンドウ"},
+    {"name": "picker_source", "value": "接続元"},
+    {"name": "picker_effort", "value": "推論強度"},
+    {"name": "picker_fast_mode", "value": "高速モード"},
+    {"name": "picker_speed", "value": "速度"},
+    {"name": "picker_standard", "value": "標準"},
+    {"name": "picker_fast", "value": "高速"},
+    {"name": "picker_ultrafast", "value": "超高速"}
   ]
 }

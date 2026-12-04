@@ -65,6 +65,7 @@ export struct ComposerModelButton {
   open: () => void = () => {};
 
   private summary(): string {
+    if (!this.model) return this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.picker_select_model').id);
     const model = this.option?.title && this.option.title !== this.model ? this.option.title :
       this.model.slice(this.model.lastIndexOf('/') + 1) || this.model;
     if (!this.effort) return model;

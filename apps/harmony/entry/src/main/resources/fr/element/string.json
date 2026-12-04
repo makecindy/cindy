@@ -751,6 +751,16 @@
     {"name": "feedback_worktree_pending", "value": "La création du dernier arbre de travail reste incertaine. Nettoyer cet arbre inutilisé et réessayer ? Les arbres modifiés ou associés à une tâche sont conservés."},
     {"name": "worktree_retry_cleanup", "value": "Nettoyer et réessayer"},
     {"name": "feedback_guest_agent_net", "value": "Cette invitation nécessite Agent-Net. Ouvrez-la dans une version de Cindy compatible avec Agent-Net."},
-    {"name": "feedback_schedule_uncertain", "value": "La création reste à confirmer. Consultez les automatisations avant d’en créer une autre."}
+    {"name": "feedback_schedule_uncertain", "value": "La création reste à confirmer. Consultez les automatisations avant d’en créer une autre."},
+    {"name": "picker_select_model", "value": "Choisir un modèle"},
+    {"name": "picker_configure_model", "value": "Configurer %1$s"},
+    {"name": "picker_context_window", "value": "Fenêtre de contexte"},
+    {"name": "picker_source", "value": "Source"},
+    {"name": "picker_effort", "value": "Effort de raisonnement"},
+    {"name": "picker_fast_mode", "value": "Mode rapide"},
+    {"name": "picker_speed", "value": "Vitesse"},
+    {"name": "picker_standard", "value": "Standard"},
+    {"name": "picker_fast", "value": "Rapide"},
+    {"name": "picker_ultrafast", "value": "Ultra-rapide"}
   ]
 }

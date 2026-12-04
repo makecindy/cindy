@@ -2464,6 +2464,16 @@
     {"name": "answer_remove_row", "value": "删除这一行"},
     {"name": "manage_delete", "value": "删除"},
     {"name": "group_invite_link", "value": "邀请链接"},
-    {"name": "worktree_retry_cleanup", "value": "清理并重试"}
+    {"name": "worktree_retry_cleanup", "value": "清理并重试"},
+    {"name": "picker_select_model", "value": "选择模型"},
+    {"name": "picker_configure_model", "value": "配置 %1$s"},
+    {"name": "picker_context_window", "value": "上下文窗口"},
+    {"name": "picker_source", "value": "来源"},
+    {"name": "picker_effort", "value": "推理强度"},
+    {"name": "picker_fast_mode", "value": "快速模式"},
+    {"name": "picker_speed", "value": "速度"},
+    {"name": "picker_standard", "value": "标准"},
+    {"name": "picker_fast", "value": "快速"},
+    {"name": "picker_ultrafast", "value": "超快"}
   ]
 }

@@ -751,6 +751,16 @@
     {"name": "feedback_worktree_pending", "value": "Die letzte Worktree-Erstellung wurde nicht bestätigt. Den unbenutzten Worktree aufräumen und erneut versuchen? Geänderte oder verknüpfte Worktrees bleiben erhalten."},
     {"name": "worktree_retry_cleanup", "value": "Aufräumen und wiederholen"},
     {"name": "feedback_guest_agent_net", "value": "Diese Einladung benötigt Agent-Net. Öffne sie in einem Cindy-Client mit Agent-Net-Unterstützung."},
-    {"name": "feedback_schedule_uncertain", "value": "Die Erstellung wurde noch nicht bestätigt. Prüfe die Automationen, bevor du eine weitere erstellst."}
+    {"name": "feedback_schedule_uncertain", "value": "Die Erstellung wurde noch nicht bestätigt. Prüfe die Automationen, bevor du eine weitere erstellst."},
+    {"name": "picker_select_model", "value": "Modell auswählen"},
+    {"name": "picker_configure_model", "value": "%1$s konfigurieren"},
+    {"name": "picker_context_window", "value": "Kontextfenster"},
+    {"name": "picker_source", "value": "Quelle"},
+    {"name": "picker_effort", "value": "Denkintensität"},
+    {"name": "picker_fast_mode", "value": "Schnellmodus"},
+    {"name": "picker_speed", "value": "Geschwindigkeit"},
+    {"name": "picker_standard", "value": "Standard"},
+    {"name": "picker_fast", "value": "Schnell"},
+    {"name": "picker_ultrafast", "value": "Ultraschnell"}
   ]
 }

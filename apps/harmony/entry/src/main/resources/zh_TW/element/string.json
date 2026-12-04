@@ -751,6 +751,16 @@
     {"name": "feedback_worktree_pending", "value": "上次建立工作樹的結果尚未確認。要清理該次建立的未使用工作樹並重試嗎？電腦會保留已連結或有變更的工作樹。"},
     {"name": "worktree_retry_cleanup", "value": "清理並重試"},
     {"name": "feedback_guest_agent_net", "value": "此邀請需要 Agent-Net。請在支援 Agent-Net 的 Cindy 用戶端開啟。"},
-    {"name": "feedback_schedule_uncertain", "value": "尚未確認是否建立成功，請先檢查自動化列表再新增。"}
+    {"name": "feedback_schedule_uncertain", "value": "尚未確認是否建立成功，請先檢查自動化列表再新增。"},
+    {"name": "picker_select_model", "value": "選擇模型"},
+    {"name": "picker_configure_model", "value": "設定 %1$s"},
+    {"name": "picker_context_window", "value": "上下文視窗"},
+    {"name": "picker_source", "value": "來源"},
+    {"name": "picker_effort", "value": "推理強度"},
+    {"name": "picker_fast_mode", "value": "快速模式"},
+    {"name": "picker_speed", "value": "速度"},
+    {"name": "picker_standard", "value": "標準"},
+    {"name": "picker_fast", "value": "快速"},
+    {"name": "picker_ultrafast", "value": "超快"}
   ]
 }

@@ -2464,6 +2464,16 @@
     {"name": "answer_remove_row", "value": "Remove row"},
     {"name": "manage_delete", "value": "Delete"},
     {"name": "group_invite_link", "value": "Invitation link"},
-    {"name": "worktree_retry_cleanup", "value": "Clean up and retry"}
+    {"name": "worktree_retry_cleanup", "value": "Clean up and retry"},
+    {"name": "picker_select_model", "value": "Select model"},
+    {"name": "picker_configure_model", "value": "Configure %1$s"},
+    {"name": "picker_context_window", "value": "Context window"},
+    {"name": "picker_source", "value": "Source"},
+    {"name": "picker_effort", "value": "Reasoning Effort"},
+    {"name": "picker_fast_mode", "value": "Fast Mode"},
+    {"name": "picker_speed", "value": "Speed"},
+    {"name": "picker_standard", "value": "Standard"},
+    {"name": "picker_fast", "value": "Fast"},
+    {"name": "picker_ultrafast", "value": "Ultrafast"}
   ]
 }

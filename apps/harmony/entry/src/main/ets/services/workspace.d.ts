@@ -20,7 +20,13 @@ export interface WorktreeChoice {baseRepo:string; sourceBranch:string; branches:
 export interface GroupMember extends Companion { role?: string; kind?: string; owned?: boolean; assistant?: boolean; status?: string;
   displayName?: string; nickname?: string; ownerName?: string; orgName?: string; showOrgName?: boolean; department?: string; departmentPath?: string }
 export interface GroupProfile { assistantEnabled?: boolean; managerRole?:string; managerId?:string; self?:string; allowAll?:boolean; allowBots?:boolean; writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
-export interface PreferenceOption extends Row { brand?: PickerBrand; sectionBrand?: PickerBrand; provider?: string; model?: string; activeSource?: boolean; effortNames?: Record<string, string>; supportsFast?: boolean }
+export type ModelSpeed = boolean | 'ultrafast';
+export interface ModelParameterChange { effort?: string; fastMode?: ModelSpeed }
+export interface ModelSettings { effort: string; fastMode: ModelSpeed; supportsFast: boolean }
+export interface PreferenceOption extends Row {
+  brand?: PickerBrand; sectionBrand?: PickerBrand; provider?: string; model?: string; activeSource?: boolean;
+  efforts?: string[]; effortNames?: Record<string, string>; supportsFast?: boolean; supportsUltrafast?: boolean; contextWindow?: number;
+}
 export interface Choice { label: string; detail: string; selected: boolean }
 export interface Question { key: string; valid?: boolean; label: string; multi: boolean; free: boolean; value: string; options: Choice[] }
 export interface Card { id: string; revision: number; kind: string; title: string; detail: string; questions: Question[]; complete?: boolean; approvalKey?: string; risk?: string; code?: string }
@@ -59,7 +65,7 @@ export interface ViewState {savedAccounts?:Row[]; callPhase?:string;callMuted?:b
   liveHosts?: string[]; uploadPending?: boolean; legacyPicker?: boolean; homeIndex?: Row[]; attachments: Attachment[]; transfer: string; voice: string; pushEnabled: boolean; pushPreview?: boolean; selfName?: string; pushStatus: string; pushDetail?: string; shareLabel: string;
   ssoWaiting: boolean; ssoMethods: Row[]; verification: string; accounts: Row[]; account: string; accountEmail?: string; accountAvatar?: string; accountOrg?: string; accountOrgLogo?: string; avatarConnection?: string; drawerBadgeRevision?: number; relay: string; devices: Row[]; tasks: Row[]; messages: Row[];
   linked: boolean; moreTasks: boolean; hasOlder: boolean; paused: boolean; running: boolean;
-  retryable: boolean; activity: string; draft: string; delivery: string; pendingLabel?: string; agent?: string; model?: string; provider?: string; permission?: string; modelInfo?: PreferenceOption; effort?: string; fastMode?: boolean; voicePreview?: string; voiceCaret?: number; pendingUploads?: PendingUpload[]; pickingFiles?: boolean; waitingToCreate?: boolean; failedFile?: string; shareVersion?: number; shareFiles?: string[]; shareText?: string; cards: Card[];
+  retryable: boolean; activity: string; draft: string; delivery: string; pendingLabel?: string; agent?: string; model?: string; provider?: string; permission?: string; modelInfo?: PreferenceOption; effort?: string; fastMode?: ModelSpeed; voicePreview?: string; voiceCaret?: number; pendingUploads?: PendingUpload[]; pickingFiles?: boolean; waitingToCreate?: boolean; failedFile?: string; shareVersion?: number; shareFiles?: string[]; shareText?: string; cards: Card[];
   device: string; task: string; live: string; error: string;
 }
 export interface VoiceTerm { key: string; text: string; aliases: string[] }
@@ -157,6 +163,8 @@ export class Workspace {
   shareImage(index: number): string;
   engines(): Promise<string[]>;
   preferences(kind: string): Promise<PreferenceOption[]>;
+  modelSettings(id: string): Promise<ModelSettings>;
+  setModelParameter(id: string, change: ModelParameterChange): Promise<ModelSettings>;
   applyPreference(kind: string, value: string): Promise<void>;
   removeUpload(id: string): void;
   retryFile(id?: string): Promise<boolean | undefined>;

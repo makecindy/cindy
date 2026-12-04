@@ -3021,6 +3021,109 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   await assert.rejects(guest.send('after removal'));
 });
 
+// Tier 2. A row and its settings share a model ID across sources. Inspecting or
+// editing the inactive row must not switch a task. Selecting it must carry its
+// own parameters to the real create/set-model request, including on older hosts.
+test('select models and configure a separate row in new and existing tasks', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('model-row-actions', async () => assert.fail());
+  const model = { id: 'same', name: 'Same', efforts: ['low', 'high'], displayEfforts: ['low', 'high', 'ultra'],
+    defaultEffort: 'low', supportsFastMode: true };
+  const providers = ['one', 'two'].map(id => ({
+    id, name: id, connected: true, agents: ['codex'], routing: { codex: {} }, models: { codex: [model] }
+  }));
+  const writes = [];
+  let session, legacy = false, atomic = true, deny = false, fastAvailable = true, sessionReads = 0;
+  app.show({ task: '', device: 'test-host', linked: true });
+  app.invoke = async (channel, args, version) => {
+    app.guard(version);
+    switch (channel) {
+      case 'maker:get-new-maker-defaults': return { selectedAgentKind: 'codex', model: legacy ? 'same' : '',
+        providerId: legacy ? 'two' : '', permissionMode: 'ask' };
+      case 'maker:list-available-agents': return ['codex'];
+      case 'maker:provider:list':
+        if (legacy) throw Object.assign(new Error('unsupported directory'), { code: 'NOT_FOUND' });
+        return { providers };
+      case 'maker:get-capabilities': return fastAvailable === undefined ? undefined :
+        { availableModels: [model], hasFastMode: fastAvailable, supportsModelWindowSwitchGuard: atomic };
+      case 'local-db:sessions:get-many': return [];
+      case 'local-db:sessions:get': sessionReads++; return { ...session };
+      case 'maker:create-session':
+        session = { ...args[0] }; writes.push(channel); return { sessionId: session.id };
+      case 'maker:set-model':
+        writes.push([channel, args[2], args[4]]);
+        if (deny) return { contextTokensForConfirmation: 0 };
+        Object.assign(session, { model: args[1], providerId: args[2] }, args[4]);
+        return {};
+      case 'maker:set-effort': session.effort = args[1]; writes.push(channel); return {};
+      case 'maker:set-fast-mode': session.fastMode = args[1]; writes.push(channel); return {};
+      default: assert.fail(channel);
+    }
+  };
+  app.openTask = async () => {
+    app.resetTask(); app.ready = true;
+    app.show({ task: session.id, agent: 'codex', model: session.model, provider: session.providerId,
+      effort: session.effort, fastMode: session.fastMode, running: false });
+  };
+  app.beginNew();
+  const [first, second] = await app.preferences('model');
+  assert.equal(app.state.model, '');
+  assert.deepEqual(second.efforts, ['low', 'high']);
+  await assert.rejects(app.setModelParameter(second.id, { effort: 'ultra' }));
+  await app.setModelParameter(second.id, { effort: 'high' });
+  await app.setModelParameter(second.id, { fastMode: true });
+  assert.equal((await app.modelSettings(first.id)).effort, 'low');
+  assert.equal(app.state.model, '');
+  assert.deepEqual(writes, []);
+  await app.applyPreference('model', second.id);
+  assert.deepEqual([app.state.model, app.state.provider, app.state.effort, app.state.fastMode], ['same', 'two', 'high', true]);
+  await app.create('', '', '', '', true);
+  assert.deepEqual([session.model, session.providerId, session.effort, session.fastMode], ['same', 'two', 'high', true]);
+  await app.preferences('model');
+  await app.setModelParameter(first.id, { effort: 'high' });
+  assert.deepEqual(writes, ['maker:create-session']);
+  assert.equal(app.state.provider, 'two');
+  await app.setModelParameter(second.id, { effort: 'low' });
+  assert.equal(session.effort, 'low');
+  deny = true;
+  const beforeDenial = sessionReads;
+  await assert.rejects(app.applyPreference('model', first.id));
+  assert.equal(sessionReads, beforeDenial);
+  assert.equal(app.state.provider, 'two');
+  deny = false;
+  await app.applyPreference('model', first.id);
+  assert.deepEqual(writes.at(-1), ['maker:set-model', 'one', { effort: 'high', fastMode: false }]);
+  assert.equal(app.state.provider, 'one');
+  assert.equal(session.fastMode, false);
+  atomic = false;
+  await app.preferences('model');
+  await app.applyPreference('model', second.id);
+  assert.deepEqual([session.providerId, session.effort, session.fastMode], ['two', 'low', true]);
+  assert.deepEqual(writes.slice(-3), [['maker:set-model', 'two', undefined], 'maker:set-effort', 'maker:set-fast-mode']);
+  fastAvailable = false;
+  await app.preferences('model');
+  assert.equal((await app.modelSettings(first.id)).supportsFast, false);
+  await assert.rejects(app.setModelParameter(first.id, { fastMode: true }));
+  fastAvailable = undefined;
+  await app.preferences('model');
+  assert.equal((await app.modelSettings(first.id)).supportsFast, false);
+  fastAvailable = true;
+
+  app.resetTask();
+  app.show({ task: '', device: 'different-host', model: '', provider: '' });
+  app.beginNew();
+  await app.preferences('model');
+  assert.equal((await app.modelSettings(first.id)).effort, 'low');
+  legacy = true;
+  await app.configureNew();
+  const [flat] = await app.preferences('model');
+  assert.equal(app.state.legacyPicker, true);
+  await app.applyPreference('model', flat.id);
+  assert.equal(app.state.model, 'same');
+  await app.create('', '', '', '', true);
+  assert.equal(session.providerId, 'two');
+});
+
 // Tier 2. Choosing a non-default branch and losing create's acknowledgement used
 // to let the follow-up create use the original project or silently replace the tree.
 test('new task uses the selected worktree branch and only cleans an uncertain reservation after confirmation',async t=>{
