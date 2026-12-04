@@ -169,9 +169,14 @@ export function EffortQuickMenu({
               <button
                 type="button"
                 data-effort-quick-reset
-                onClick={resetAction.onClick}
+                disabled={disabled}
+                onClick={() => {
+                  setPendingEffort(null);
+                  resetAction.onClick();
+                }}
                 className={cn(
                   'inline-flex items-center rounded text-11 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
+                  'disabled:cursor-not-allowed disabled:opacity-50',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
                 )}
               >

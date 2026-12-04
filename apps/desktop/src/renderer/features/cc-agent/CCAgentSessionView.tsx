@@ -3290,6 +3290,18 @@ function CCAgentSessionContent({
       finishSwitch();
     }
   }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, modelGroupsTaskDeviceId]);
+  const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
+    if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
+    if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
+    const finishSwitch = beginAgentSwitchOperation(sessionId);
+    try {
+      return modelGroupsTaskDeviceId
+        ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, effectiveManagedBinding.selection, {})
+        : await stageSessionModelGroup(sessionId, effectiveManagedBinding.selection, {});
+    } finally {
+      finishSwitch();
+    }
+  }, [sessionId, effectiveManagedBinding, modelGroupsTaskDeviceId]);
   const taskModelGroups = useMemo(() => (modelGroupsInTask && modelGroupsConfig
     ? {
         config: modelGroupsConfig,
@@ -3298,6 +3310,9 @@ function CCAgentSessionContent({
         onDetach: effectiveManagedBinding ? detachTaskModelGroup : undefined,
         detachDisabled: taskModelGroupSwitchBusy,
         onSelect: (selection: ModelGroupSelection) => switchTaskByModelGroup(selection),
+        ...(effectiveManagedBinding?.pendingSwitch && !effectiveManagedBinding.isSourceRoute
+          ? { onResetDeferredEffort: resetDeferredModelGroupEffort }
+          : {}),
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
           onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' }) =>
@@ -3310,7 +3325,7 @@ function CCAgentSessionContent({
           ),
         }),
       }
-    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
+    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, resetDeferredModelGroupEffort, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
   // 本地隐藏态:点主按钮后立即隐藏,不等新消息入流(视觉连续性,规则 7)。
   // 「忽略/关闭」走 store 的乐观 errorDismissed 更新,无需本地态。
   // 按错误行 clientId 归属(不是 sessionId,review P2):续跑后同一会话再次以

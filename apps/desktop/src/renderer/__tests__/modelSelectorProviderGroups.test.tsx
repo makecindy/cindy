@@ -1697,6 +1697,93 @@ describe('saved user routes', () => {
     expect(onChange).toHaveBeenLastCalledWith(null);
     overriddenView.unmount();
 
+    // 进行中待切换混合自定义路由（pendingSwitch: true + deferredEffort: 'high'）：
+    // 打开推理强度浮层应提供「恢复自定义」按钮，点击后调用 onResetDeferredEffort 清除待切换强度。
+    const onResetDeferredEffort = vi.fn();
+    const pendingSelection = { type: 'route' as const, id: 'expert' };
+    const pendingMixedView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mixedConfig,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: '专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'high',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const pendingResetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(pendingResetBtn.textContent).toContain('modelGroups.picker.restoreCustomEffort');
+    await act(async () => fireEvent.click(pendingResetBtn));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    pendingMixedView.unmount();
+
+    // 进行中待切换统一默认档路由（route.effort: 'high' + deferredEffort: 'medium'）：
+    // 拖回路由默认档 high 时调用 onResetDeferredEffort 清除任务覆写而非继续写入固定档位。
+    onResetDeferredEffort.mockClear();
+    const onUniformEffortChange = vi.fn();
+    const uniformPendingConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'uniform-expert',
+          name: '统一专家',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5' },
+          ],
+        },
+      ],
+    };
+    const uniformSelection = { type: 'route' as const, id: 'uniform-expert' };
+    const pendingUniformView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: onUniformEffortChange,
+      modelGroups: {
+        config: uniformPendingConfig,
+        active: uniformSelection,
+        managedMeta: {
+          selection: uniformSelection,
+          routeName: '统一专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const uniformSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(uniformSlider, { key: 'ArrowRight' }));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    expect(onUniformEffortChange).not.toHaveBeenCalled();
+    pendingUniformView.unmount();
+
     // 已落地托管态：运行模型命中自定义路由中引用合并供应商且单独配置 effort:'high' 的行，
     // 虽然路由默认是 low，拉杆仍将 high 标为「路由默认」。
     const mergedSettledConfig: ModelGroupsConfig = {

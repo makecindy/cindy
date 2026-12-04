@@ -5884,6 +5884,8 @@ export function ModelSelector({
       const taskOverride = sanitizeModelGroupRouteEffort(deferredRouteEffort) as Effort | null;
       const customEffortLabel = t('modelGroups.picker.customEffort');
       const activeEffortValue: Effort | null = taskOverride ?? uniform;
+      const resetDeferredEffort = modelGroups?.onResetDeferredEffort
+        ?? (managedSelection && modelGroups?.onSelect ? () => modelGroups.onSelect(managedSelection) : undefined);
       return {
         label: activeEffortValue ? routeLabelOf(activeEffortValue) : customEffortLabel,
         title: t('newChat.modelSelector.unified.routeTaskEffort', { name: shownModelGroupRow.name }),
@@ -5892,8 +5894,23 @@ export function ModelSelector({
         recommended: uniform,
         ...(uniform ? { recommendedLabel: routeDefaultLabel } : {}),
         ...(uniform === null ? { unselectedLabel: customEffortLabel } : {}),
+        ...(uniform === null && taskOverride !== null && resetDeferredEffort
+          ? {
+              resetAction: {
+                label: t('modelGroups.picker.restoreCustomEffort'),
+                onClick: () => {
+                  void resetDeferredEffort();
+                },
+              },
+            }
+          : {}),
         labelOf: routeLabelOf,
-        onEffortChange: (value: Effort) => onEffortChange(value),
+        onEffortChange: (value: Effort) => {
+          if (uniform !== null && value === uniform && taskOverride !== null && modelGroups?.onResetDeferredEffort) {
+            return modelGroups.onResetDeferredEffort();
+          }
+          return onEffortChange(value);
+        },
         hint: taskHint,
         action: managedRouteAction,
         disabled: switching || disabled,

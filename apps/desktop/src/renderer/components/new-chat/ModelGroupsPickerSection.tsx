@@ -51,6 +51,11 @@ export interface ModelGroupsPickerProps {
    */
   onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
   /**
+   * 进行中的任务在待切换自定义路由（pendingSwitch）上清除已写入的待切换推理强度覆盖（deferredEffort），
+   * 恢复按路由默认或各来源独立设置生效。
+   */
+  onResetDeferredEffort?(): void | boolean | Promise<void | boolean>;
+  /**
    * 进行中的任务处于智能路由持续托管时的元信息：按钮显示实际运行的模型 + 路由标记，
    * 选择器顶部显示当前托管路由并提供显式「解除托管」入口(2026-11-27)。
    */
