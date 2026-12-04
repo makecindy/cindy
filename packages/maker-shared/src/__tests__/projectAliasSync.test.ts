@@ -9,8 +9,10 @@ import {
   parseHostProjectAliasesSnapshot,
   projectAliasComparisonKey,
   resolveProjectAliasForSessions,
+  resolveProjectSettingsNamePatch,
   type HostProjectAliasesSnapshot,
   type ProjectAliasSessionLike,
+  type ProjectSettingsNamePatchInput,
 } from '../projectAliasSync';
 
 function snapshot(alias: string | null, owner = 'owner-a'): HostProjectAliasesSnapshot {
@@ -359,6 +361,52 @@ describe('project alias mirror lifecycle', () => {
     expect(read).toHaveBeenCalledTimes(2);
     expect(mirror.getSnapshot().get('dev-a')).toEqual(snapshot('After'));
   });
+
+  // Unit regression: back-to-back passive session-list refreshes previously re-fetched
+  // unchanged project aliases on every sessions:list RPC. Verify freshness TTL, failure/rejection
+  // non-caching, and invalidation/suspend bypass on the real mirror.
+  it('skips passive refreshes within freshWindowMs while bypassing on invalidate, suspend, rejection or error', async () => {
+    let clock = 1_000;
+    const mirror = createProjectAliasMirror({ now: () => clock });
+    const read = vi.fn().mockResolvedValue(snapshot('First'));
+
+    // Cold cache hydration does not satisfy freshWindowMs: first live read still runs.
+    mirror.hydrate('dev-a', { aliases: [{ projectKey: 'local:/repo/app', alias: 'Cached' }], platform: 'darwin' });
+    await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Passive refresh within TTL is skipped.
+    clock += 10_000;
+    await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Explicit invalidation bypasses TTL immediately.
+    read.mockResolvedValueOnce(snapshot('Renamed'));
+    await mirror.invalidate('dev-a', read);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(mirror.getSnapshot().get('dev-a')).toEqual(snapshot('Renamed'));
+
+    // After TTL elapses, passive refresh runs again.
+    clock += 30_000;
+    read.mockResolvedValueOnce(snapshot('Expired'));
+    await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
+    expect(read).toHaveBeenCalledTimes(3);
+
+    // Suspend clears freshness immediately (reconnect / background resume).
+    mirror.suspend('dev-a');
+    read.mockRejectedValueOnce(new Error('temporary offline'));
+    await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
+    expect(read).toHaveBeenCalledTimes(4);
+
+    // Failed or rejected reads must NOT mark the device fresh.
+    read.mockResolvedValueOnce(snapshot('Rejected'));
+    await mirror.refresh('dev-a', read, (value) => value === undefined, { freshWindowMs: 30_000 });
+    expect(read).toHaveBeenCalledTimes(5);
+    read.mockResolvedValueOnce(snapshot('Accepted'));
+    await mirror.refresh('dev-a', read, undefined, { freshWindowMs: 30_000 });
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(mirror.getSnapshot().get('dev-a')).toEqual(snapshot('Accepted'));
+  });
 });
 
 // An icon-only update must invalidate the same mirror used by project names.
@@ -376,4 +424,109 @@ it('publishes icon changes and restoration without renaming the project', async 
   await mirror.invalidate('host', async () => ({...base, icons:{}}));
   expect(mirror.getSnapshot().get('host')?.icons).toEqual({});
   expect(listener).toHaveBeenCalledTimes(4);
+});
+
+describe('resolveProjectSettingsNamePatch', () => {
+  const cases: readonly [string, ProjectSettingsNamePatchInput, string | undefined][] = [
+    [
+      'preserves explicit folder basename when renaming a disambiguated project',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: 'ubuntu/source/smg',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'preserves explicit folder basename when renaming an aliased colliding project',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: '  smg  ',
+        initialName: 'smg-host',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'clears alias when the user empties the name field',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: '   ',
+        initialName: 'smg-host',
+        defaultName: 'smg',
+        nameEdited: false,
+      },
+      '',
+    ],
+    [
+      'omits name when unchanged',
+      {
+        create: false,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: 'smg',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      undefined,
+    ],
+    [
+      'omits untouched auto-filled folder name when creating on an existing directory without a saved alias',
+      {
+        create: true,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: '',
+        defaultName: 'smg',
+        nameEdited: false,
+      },
+      undefined,
+    ],
+    [
+      'preserves explicitly edited folder basename when creating on an existing directory',
+      {
+        create: true,
+        directory: '/home/ubuntu/source/smg',
+        name: 'smg',
+        initialName: '',
+        defaultName: 'smg',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'preserves name when creating without a chosen directory (automatic creation root)',
+      {
+        create: true,
+        directory: '',
+        name: 'smg',
+        initialName: '',
+        defaultName: '',
+        nameEdited: true,
+      },
+      'smg',
+    ],
+    [
+      'omits blank name when creating without a chosen directory',
+      {
+        create: true,
+        directory: '',
+        name: '   ',
+        initialName: '',
+        defaultName: '',
+        nameEdited: false,
+      },
+      undefined,
+    ],
+  ];
+
+  it.each(cases)('%s', (_label, input, expected) => {
+    expect(resolveProjectSettingsNamePatch(input)).toBe(expected);
+  });
 });

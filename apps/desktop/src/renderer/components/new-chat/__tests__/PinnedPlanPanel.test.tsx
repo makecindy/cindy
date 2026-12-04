@@ -2,9 +2,10 @@
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getLatestMessageTodoState, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
-import { PinnedPlanPanel } from '../PinnedPlanPanel';
+import { createPinnedPlanStateProjection, PinnedPlanPanel } from '../PinnedPlanPanel';
 
 vi.mock('@/components/chat/TodoListCard', () => ({
   TodoListCard: ({
@@ -1032,5 +1033,67 @@ describe('PinnedPlanPanel terminal seal', () => {
     expect(screen.queryByTestId('plan-pill')).not.toBeNull();
     act(() => vi.advanceTimersByTime(2_000));
     expect(screen.queryByTestId('plan-pill')).toBeNull();
+  });
+});
+
+// 测试价值：createPinnedPlanStateProjection 让胶囊在流式 flush（每 32ms 一次新的
+// messages 数组）只增长尾部正文/思考时复用计划状态，不再每次重扫全量并重解析 Task
+// 结果（streamingTailProjection.bench.ts：2.4k 行带 Task 计划时约 9.6ms/次）。这条
+// 用例锁住缓存的失效边界：尾部文本增长复用；新的计划事件、计划行变化与
+// taskHistoryMayBeIncomplete 切换都重新派生，且结果与直接派生一致。上面的组件用例
+// 每次都换整份消息，覆盖不到复用路径。最小失败输入：复用后到达一条 TaskUpdate；
+// tier unit。
+describe('createPinnedPlanStateProjection', () => {
+  it('reuses plan state while only the streaming tail grows and re-derives on plan changes', () => {
+    const project = createPinnedPlanStateProjection();
+    const derive = (rows: ChatMessage[], incomplete: boolean) => ({
+      todoState: getLatestMessageTodoState(rows, { taskHistoryMayBeIncomplete: incomplete }),
+      latestPlanUserBoundaryIndex: rows.findLastIndex(isPlanUserBoundary),
+    });
+    const grow = (rows: ChatMessage[], content: string) => [
+      ...rows.slice(0, -1),
+      { ...rows[rows.length - 1], content },
+    ];
+    let messages: ChatMessage[] = [
+      { clientId: 'user-1', role: 'user', content: 'Plan it' },
+      ...legacyPlanMessages('task'),
+      { clientId: 'answer', role: 'assistant', content: 'Working', isStreaming: true },
+    ];
+    const first = project(messages, false);
+    expect(first).toEqual(derive(messages, false));
+    expect(first.todoState.insertion?.todos.map((todo) => todo.content)).toEqual([
+      'Inspect renderer',
+      'Run tests',
+    ]);
+    messages = grow(messages, 'Working on the first step');
+    expect(project(messages, false)).toBe(first);
+
+    messages = [
+      ...messages,
+      {
+        clientId: 'update-1',
+        role: 'tool_use',
+        content: '',
+        toolName: 'TaskUpdate',
+        toolUseId: 'update-1',
+        toolInput: { taskId: '1', status: 'completed' },
+      },
+      { clientId: 'update-1-result', role: 'tool_result', content: 'Updated task #1 status', toolUseId: 'update-1' },
+      { clientId: 'thinking', role: 'thinking', content: 'Next', isStreaming: true },
+    ];
+    const updated = project(messages, false);
+    expect(updated).toEqual(derive(messages, false));
+    expect(updated.todoState.insertion?.todos.map((todo) => todo.status)).toEqual([
+      'completed',
+      'pending',
+    ]);
+    messages = grow(messages, 'Next, run the tests');
+    expect(project(messages, false)).toBe(updated);
+
+    const corrected = messages.map((row) =>
+      row.clientId === 'task-2' ? { ...row, toolInput: { subject: 'Run all tests' } } : row,
+    );
+    expect(project(corrected, false)).toEqual(derive(corrected, false));
+    expect(project(corrected, true)).toEqual(derive(corrected, true));
   });
 });

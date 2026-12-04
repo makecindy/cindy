@@ -16,6 +16,8 @@ import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPast
  *   聚焦与触屏时常显；话题入口是气泡下方一行。
  * - @ 点名在所有消息里都高亮：正文仍交给 MarkdownRenderer，高亮走 CSS Custom Highlight
  *   （不改 Markdown 的 DOM，也就不会和 React 抢节点）。
+ * - 话题面板（`presentation="thread"`）去掉原消息及各方回复外层气泡：所有作者统一走左侧 28px 头像行
+ *   + 全宽正文，已读标记行内随作者时间戳展示，表情回应排在正文下方，操作栏悬停浮在行右上角（触屏回落流内）。
  * - 轮次结束、分工结束与系统提示是居中的一行小字。
  *
  * 行用 `memo` 包住：父组件只在这条消息（或它的引用、安排快照、高亮状态）真的变了时才会
@@ -23,7 +25,7 @@ import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPast
  */
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { memo, useMemo, useEffect, useState, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { memo, useMemo, useEffect, useState, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-react';
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
@@ -31,7 +33,7 @@ import { BotGroupThreadPreview, BotGroupThreadShareQuote, botGroupThreadShareLab
 import { toast } from '@/lib/toast';
 import { editBotGroupSend, retryBotGroupSend, type BotGroupOutboxEntry } from './botGroupOutbox';
 
-import { formatBotTimelineClock, formatBotTimelineDate } from '@cindy/maker-shared/botTimeline';
+import { formatBotTimelineClock, formatBotTimelineDate, formatBotTimelineInlineTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
@@ -151,6 +153,8 @@ const MENTION_CARD_CLOSE_MS = 150;
  */
 /** Room the read check takes at the end of the last line (its 24px button reaches 16px into the text area). */
 const READ_TAIL_WIDTH = 22;
+const READ_TAIL_INLINE = new Set('SPAN A STRONG B EM I CODE DEL S SUB SUP MARK SMALL ABBR KBD BR TIME WBR'.split(' '));
+const READ_TAIL_BLOCK = new Set('P DIV SECTION ARTICLE BLOCKQUOTE UL OL LI H1 H2 H3 H4 H5 H6 HEADER FOOTER MAIN ASIDE FIGURE FIGCAPTION DL DT DD'.split(' '));
 const READ_TAIL_BLOCKED = new Set(['PRE', 'TABLE', 'IMG', 'SVG', 'VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'HR', 'BUTTON', 'INPUT', 'TEXTAREA']);
 const hasContent = (el: Element) => el.textContent?.trim() !== '' || el.querySelector('img,svg,video,audio,canvas') !== null;
 
@@ -167,9 +171,9 @@ function placeReadTail(root: HTMLElement): boolean {
     const children = [...block.children].filter(child => !child.hasAttribute('data-read-tail') && hasContent(child));
     const last = children.at(-1);
     if (!last) break;
-    if (READ_TAIL_BLOCKED.has(last.tagName.toUpperCase())) return false;
-    const display = getComputedStyle(last).display;
-    if (display.startsWith('inline')) break;
+    const tag = last.tagName.toUpperCase();
+    if (READ_TAIL_BLOCKED.has(tag)) return false;
+    if (READ_TAIL_INLINE.has(tag) || (!READ_TAIL_BLOCK.has(tag) && getComputedStyle(last).display.startsWith('inline'))) break;
     block = last;
   }
   if (block !== root && !hasContent(block)) return false;
@@ -302,21 +306,22 @@ export function BotGroupNameTag({ children, title }: { children: ReactNode; titl
 }
 
 /** One quiet centered line per local day, in the flow like the private chat's time stamps. */
-export function BotGroupDateDivider({ timestamp, locale }: { timestamp: number; locale: string }) {
+export function BotGroupDateDivider({ timestamp, locale, timelineDay }: { timestamp: number; locale: string; timelineDay: number }) {
   return (
     <div data-testid="bot-group-date-divider" className="mt-6 flex select-none justify-center first:mt-0">
       <span className="text-11 leading-4 text-[var(--text-tertiary)]">
-        {formatBotTimelineDate(timestamp, locale)}
+        {formatBotTimelineDate(timestamp, locale, timelineDay)}
       </span>
     </div>
   );
 }
 
 /** Unread boundary on the group main timeline, matching the 1:1 companion chat's NEW divider. */
-export function BotGroupUnreadDivider({ thread = false }: { thread?: boolean }) {
+export function BotGroupUnreadDivider({ ref, thread = false }: { ref?: Ref<HTMLDivElement>; thread?: boolean }) {
   const { t } = useTranslation();
   return (
     <div
+      ref={ref}
       data-testid={thread ? 'bot-group-thread-new-replies' : 'bot-group-new-messages'}
       data-selection-quote-scope=""
       className="mt-4 flex select-none items-center gap-3 first:mt-0"
@@ -335,10 +340,16 @@ export function BotGroupUnreadDivider({ thread = false }: { thread?: boolean }) 
 // ---- The row ---------------------------------------------------------------------------
 
 export interface BotGroupTimelineItemProps {
+  firstRow?: boolean;
+  /** `thread` renders a full-width, bubble-free discussion row inside the right-side 话题 panel. */
+  presentation?: 'bubble' | 'thread';
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   message: BotGroupTimelineMessage;
   /** Same author as the row above within five minutes: no avatar or name. */
   continued: boolean;
+  /** Fold compact date + clock into this row's timestamp instead of a centered date divider. */
+  inlineDate?: boolean;
+  timelineDay?: number;
   /** Author name as this reader sees it (`伙伴名 (主人昵称)` where it applies). */
   authorName: string;
   /** Avatar identity of the author (the organizer on a 安排卡). */
@@ -405,7 +416,9 @@ export interface BotGroupTimelineItemProps {
   joinedNames?: readonly string[];
 }
 
-function Row({ message, highlighted, focusable, entering, block, children }: {
+function Row({ message, highlighted, focusable, entering, block, children, firstRow = true, thread = false }: {
+  firstRow?: boolean;
+  thread?: boolean;
   message: BotGroupTimelineMessage; highlighted?: boolean; focusable?: boolean; entering?: boolean;
   /** Space above: a new author block, a merged line, or a compact system line. */
   block: 'author' | 'continued' | 'system';
@@ -416,9 +429,9 @@ function Row({ message, highlighted, focusable, entering, block, children }: {
       data-bot-group-message-id={message.id}
       tabIndex={focusable ? -1 : undefined}
       className={cn(
-        'rounded-lg outline-none first:mt-0',
+        'rounded-lg outline-none', firstRow && 'first:mt-0',
         CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
-        block === 'continued' ? 'mt-0.5' : block === 'author' ? 'mt-3.5' : 'mt-3',
+        block === 'continued' ? (thread ? 'mt-1' : 'mt-0.5') : block === 'author' ? (thread ? 'mt-4' : 'mt-3.5') : 'mt-3',
         entering && 'animate-fade-in motion-reduce:animate-none',
         highlighted && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
       )}
@@ -489,8 +502,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const controls = useChatReactions(props.reactionGroupId, message, props.onChanged, props.reactionReads);
   const attribution = message.maskAttribution ? { self: maskIdentity(message.maskAttribution.self), companion: maskIdentity(message.maskAttribution.companion) }
     : mask?.attributions[message.id];
+  const thread = props.presentation === 'thread';
   const continued = props.continued && !attribution;
-  const rowProps = { message, highlighted: props.highlighted, focusable: props.focusable, entering: props.entering };
+  const rowProps = { message, firstRow: props.firstRow, thread, highlighted: props.highlighted, focusable: props.focusable, entering: props.entering };
 
   if (message.kind === 'round-end') {
     return (
@@ -564,15 +578,15 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const hasReadMark = self && message.readByOthers !== undefined && shareable && !message.outbox && !message.deleted && (hasText || hasAttachments) && !message.threadShare;
   const readMark = hasReadMark ? (
     <ChatReadReceipt groupId={props.reactionGroupId} messageId={message.id} read={message.readByOthers!} members={members}
-      interactive={props.readersEnabled === true && !sharing} />
+      interactive={props.readersEnabled === true && !sharing} placement={thread ? 'inline' : 'bubble-corner'} />
   ) : null;
-  const reactions = !message.pending ? <ChatMessageReactions groupId={props.reactionGroupId} message={message} members={members} reactionRevision={props.reactionRevision} align={self ? 'right' : 'left'} controls={controls} /> : null;
+  const reactions = !message.pending ? <ChatMessageReactions groupId={props.reactionGroupId} message={message} members={members} reactionRevision={props.reactionRevision} align={self && !thread ? 'right' : 'left'} inline={thread} controls={controls} /> : null;
   const quote = props.quoteDisplay ? (
     <BotGroupQuoteBlock
       display={props.quoteDisplay}
       onLocate={props.onLocateQuote && message.quote ? () => props.onLocateQuote!(message.quote!) : undefined}
       // In a bubble the quote leads the text; without one it lines up with the message's side.
-      align={self && (message.threadShare || (!hasText && !hasAttachments)) ? 'right' : 'left'}
+      align={!thread && self && (message.threadShare || (!hasText && !hasAttachments)) ? 'right' : 'left'}
     />
   ) : null;
   const attachmentGroupId = props.attachmentGroupId ?? props.reactionGroupId;
@@ -592,7 +606,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const shareBody = share ? <>
     <p className="flex select-none items-center gap-1 text-12 text-[var(--text-tertiary)]">
       <CornerDownRight size={12} aria-hidden />{sending ? t('bots.groupChat.timeline.sending') : botGroupThreadShareLabel(share, t)}</p>
-    <BotGroupThreadShareQuote corner={self ? reactions : undefined} share={share} members={members} inset={!self} richScope={props.reactionGroupId ?? shareScope}
+    <BotGroupThreadShareQuote corner={self && !thread ? reactions : undefined} share={share} members={members} inset={!self && !thread} richScope={props.reactionGroupId ?? shareScope}
       attachments={<BotGroupMessageAttachments attachments={share.attachments} align="start" onRetryAttachment={retryAttachment} />}
       onOpenThread={!message.pending && props.onOpenThread ? () => props.onOpenThread!(share.threadRootId, share.messageId) : undefined} />
   </> : null;
@@ -605,7 +619,8 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         shareScope={shareScope}
         message={message}
         members={members}
-        align={self ? 'right' : 'left'}
+        align={self && !thread ? 'right' : 'left'}
+        toolbarPlacement={thread ? 'overlay' : 'side'}
         onQuote={props.onQuote ? () => props.onQuote!(message.id) : undefined}
         onReply={props.onOpenThread ? () => props.onOpenThread!(message.id) : undefined}
         controls={controls}
@@ -618,11 +633,15 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
 
   const timed = Number.isFinite(message.createdAt) && message.createdAt > 0;
   const clock = timed ? formatBotTimelineClock(message.createdAt, locale) : '';
+  const headerTime = timed
+    ? (props.inlineDate ? formatBotTimelineInlineTime(message.createdAt, locale, props.timelineDay) : clock)
+    : '';
   const dateTime = timed ? new Date(message.createdAt).toISOString() : undefined;
   const selfMember = self ? members.find(member => member.isSelf === true) : undefined;
   const resolvedAuthorName = authorName
     || (selfMember ? (selfMember.nickname?.trim() || selfMember.displayName?.trim() || selfMember.name) : '')
-    || message.authorName;
+    || message.authorName
+    || (self ? t('bots.dmThread.you') : '');
   const resolvedAvatar = props.avatar ?? (selfMember
     ? { name: resolvedAuthorName || selfMember.name, avatar: selfMember.avatar ?? null, avatarUrl: selfMember.avatarUrl, avatarColor: selfMember.avatarColor ?? null }
     : { name: resolvedAuthorName, avatar: null, avatarColor: null });
@@ -648,9 +667,20 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     </span>
   );
 
-  if (message.kind === 'message' && self) {
+  if (message.kind === 'message' && self && !thread) {
     return (
       <Row {...rowProps} block={continued ? 'continued' : 'author'}>
+        {props.inlineDate && timed ? (
+          <div className={cn('mb-1 flex justify-end', attribution && 'pr-10')}>
+            <time
+              dateTime={dateTime}
+              data-testid="bot-group-self-inline-time"
+              className="select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]"
+            >
+              {headerTime}
+            </time>
+          </div>
+        ) : null}
         <article
           {...shareAttrs}
           {...shareSpeakerAttr}
@@ -722,6 +752,11 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         <div className="chat-bubble-layout flex min-w-0 gap-2.5">
           <span aria-hidden className="w-7 shrink-0" />
           <div data-testid="bot-group-arrangement" className={cn('w-full min-w-0', CHAT_BUBBLE_COLUMN_CLASS)}>
+            {props.inlineDate && timed ? (
+              <time dateTime={dateTime} className="mb-1 block select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]">
+                {headerTime}
+              </time>
+            ) : null}
             <div className="w-full min-w-0 max-w-full">
               <BotGroupPlanCard
                 plan={props.plan}
@@ -754,17 +789,18 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   </> : <BotAvatar bot={resolvedAvatar} size="sm" />;
   const authorHeaderContent = (
     <>
-      <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{resolvedAuthorName}</span>
+      <span title={thread ? resolvedAuthorName : undefined} className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{resolvedAuthorName}</span>
       {props.external ? <BotGroupExternalBadge /> : null}
       {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
       {isPlanCard ? <BotGroupOrganizerTag /> : null}
       {props.stepNumber ? <BotGroupNameTag>{t('bots.groupChat.timeline.stepTag', { count: props.stepNumber })}</BotGroupNameTag> : null}
       {props.ownerOf ? <BotGroupNameTag>{t('bots.groupChat.ownerOf', { name: props.ownerOf })}</BotGroupNameTag> : null}
       {timed ? (
-        <time dateTime={dateTime} className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
-          {clock}
+        <time dateTime={dateTime} className="shrink-0 whitespace-nowrap text-11 tabular-nums text-[var(--text-tertiary)]">
+          {headerTime}
         </time>
       ) : null}
+      {thread && self ? readMark : null}
     </>
   );
   return (
@@ -773,6 +809,10 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         {...shareAttrs}
         {...shareSpeakerAttr}
         {...(sharing ? { [SHARE_STRIP_CLASS_ATTR]: 'ml-8' } : {})}
+        data-reaction-anchor={thread ? '' : undefined}
+        data-testid={thread && message.outbox ? 'bot-group-outbox' : undefined}
+        data-status={thread ? message.outbox?.status : undefined}
+        aria-busy={thread && sending && message.outbox?.status !== 'failed' ? true : undefined}
         className={cn('group/message relative flex min-w-0 items-start gap-2.5 rounded-lg py-0.5', sharing && 'ml-8')}
       >
         {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
@@ -796,16 +836,17 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             authorAvatarNode
           )}
         </div>
-        <div className="chat-bubble-layout flex min-w-0 flex-1 flex-col items-start gap-1">
-          {!continued && <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className="flex min-w-0 max-w-full select-none items-baseline gap-1.5">
+        <div className={cn('chat-bubble-layout flex min-w-0 flex-1 flex-col items-start gap-1', thread && sending && message.outbox?.status !== 'failed' && 'opacity-60 transition-opacity')}>
+          {!continued && <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none gap-1.5', thread ? 'chat-thread-author items-center' : 'items-baseline')}>
             {authorHeaderContent}
           </span>}
           {exportHeader}
-          <div className={cn('relative flex min-w-0 flex-col', CHAT_BUBBLE_COLUMN_CLASS,
-            message.authorKind === 'bot' && hasRichAnswer(share?.content ?? message.content) && 'w-full')}>
+          <div className={cn('relative flex min-w-0 flex-col',
+            thread ? 'w-full' : CHAT_BUBBLE_COLUMN_CLASS,
+            !thread && message.authorKind === 'bot' && hasRichAnswer(share?.content ?? message.content) && 'w-full')}>
             {message.process && message.process.groupId === props.reactionGroupId ? <BotGroupProcess process={message.process}
               member={members.find(member => member.botId === message.authorBotId)} /> : null}
-            <ChatBubble data-reaction-anchor="" data-testid="bot-group-bubble" className="flex flex-col gap-2">
+            <ChatBubble bare={thread} data-reaction-anchor={thread ? undefined : ''} data-thread-bare={thread ? '' : undefined} data-testid={self ? 'bot-group-self-bubble' : 'bot-group-bubble'} className="flex flex-col gap-2">
               {isPlanCard ? (
                 <div>
                   <BotGroupPlanCard
@@ -830,7 +871,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   {shareBody}
                   {!share && hasText ? (
                     <div className="min-w-0">
-                      <BotGroupMessageText sharing={sharing} authorKind={message.authorKind} readableLinks messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
+                      <BotGroupMessageText sharing={sharing} authorKind={message.authorKind} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
                         onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} />
                     </div>
                   ) : null}
@@ -846,12 +887,17 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   <BotGroupHandoffFiles files={message.files ?? []} workDir={props.plan?.workDir ?? null} />
                 </>
               )}
-              {actions}
-              {reactions}
+              {!thread ? actions : null}
+              {!thread ? reactions : null}
             </ChatBubble>
+            {thread ? reactions : null}
+            {thread && continued && self && readMark ? <div className="mt-0.5 flex items-center">{readMark}</div> : null}
           </div>
           {threadPreview}
           {props.footer}
+          {thread && message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} align="start" /> : null}
+          {thread && sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}
+          {thread ? actions : null}
         </div>
       </article>
     </Row>
@@ -861,7 +907,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
 export const BotGroupTimelineItem = memo(BotGroupTimelineItemImpl);
 
 /** Queue feedback shares the same message row, so receipts do not remount its content. */
-function BotGroupOutboxStatus({ entry, readOnly }: { entry: BotGroupOutboxEntry; readOnly?: boolean }) {
+function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGroupOutboxEntry; readOnly?: boolean; align?: 'start' | 'end' }) {
   const { t } = useTranslation();
   const sending = entry.status === 'sending';
   const [slow, setSlow] = useState(false);
@@ -884,7 +930,7 @@ function BotGroupOutboxStatus({ entry, readOnly }: { entry: BotGroupOutboxEntry;
         </p>
       ) : null}
       {entry.status === 'failed' ? (
-        <div role="alert" className="flex flex-wrap items-center justify-end gap-2">
+        <div role="alert" className={cn('flex flex-wrap items-center gap-2', align === 'start' ? 'justify-start' : 'justify-end')}>
           <span className="flex select-none items-center gap-1 text-12 leading-[1.33] text-[var(--text-danger)]">
             <CircleAlert size={13} aria-hidden className="shrink-0" />
             {t('bots.groupChat.outbox.failed')}

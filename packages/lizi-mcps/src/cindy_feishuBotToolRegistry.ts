@@ -9,6 +9,7 @@
  */
 
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -135,6 +136,7 @@ export class FeishuBotToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
     // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
     // 失败分支已带 schema + hint,agent 可据此自纠重试。
+    ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {

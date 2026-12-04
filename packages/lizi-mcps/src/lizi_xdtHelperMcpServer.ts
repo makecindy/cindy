@@ -97,6 +97,8 @@ import {
   registerUpdateSessionQueuedMessageTool,
   registerSteerSessionQueuedMessageTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerCancelSessionQueuedMessageTool,
   registerSteerSessionTool,
   registerStopSessionTurnTool,
@@ -129,7 +131,7 @@ import {
   registerTeammateProjectTools,
   type TeammateProjectsCallback,
 } from './xdt-helper/teammate_projects.js';
-import { registerRemoteControlRequestTool, registerListMachinesTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
+import { registerRemoteControlRequestTool, registerListMachinesTool, registerWakeMachineTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
 import { registerTeammateHomeTools, type TeammateHomeCallbacks } from './xdt-helper/teammate_home.js';
 import { registerWorkspaceMigrationTool, type WorkspaceMigrationCallbacks } from './xdt-helper/workspace_migration.js';
 import {
@@ -186,7 +188,7 @@ const CALL_TOOL_INPUT = {
 
 // list_tools 入口类目: cindy(自省) / control(会话控制面) / history(聊天历史) / feedback(官方反馈提交) / handoff(session 间 handoff)。
 // 协同 team 工具已拆到独立 cindy_orca server(插件开关 gate)。
-const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'groups', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage'] as const;
+const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage', 'groups'] as const;
 
 /**
  * 类目概览里每个类目的一句话用途 + 作用范围(本机 / 可跨电脑)。只陈述事实:模型在概览
@@ -270,8 +272,8 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '其余本机。',
   ].join(''),
   groups: [
-    '群聊消息读、查、写（以当前登录人类用户本人身份操作）：列出与查看已加入的群（list_groups / get_group）、在云端权威消息库中单群或跨群检索消息并带回上下文（search_group_messages）、按序号或围绕消息精确读取上下文与话题楼层（read_group_messages / list_group_threads）、在主群发言或引用回复（send_group_message）、围绕消息生成新话题或回复已有话题（reply_group_thread）、添加或移除消息 emoji 表情（set_group_reaction）。',
-    '群内任务可省略 group_id；普通任务、伙伴私聊、Subagent、Worker 及远程任务共用宿主云端群聊连接。',
+    '仅用于已加入的多人群聊（以当前登录人类用户身份）：查群、搜/读群消息与话题、发言/回复话题、点表情；',
+    '共用宿主云端群聊连接（群内任务可省略 group_id）。查普通任务、老对话或伙伴私聊请用 history。',
   ].join(''),
 };
 
@@ -298,12 +300,14 @@ interface HelperSurfaceAllow {
   /** null means every registered category. An empty set means none. */
   categories: ReadonlySet<string> | null;
   tools?: ReadonlySet<string>;
+  excludedTools?: ReadonlySet<string>;
 }
 
 function toolAllowed(
   allow: HelperSurfaceAllow,
   tool: { name: string; category: string },
 ): boolean {
+  if (allow.excludedTools?.has(tool.name)) return false;
   if (!allow.categories) return true;
   return allow.categories.has(tool.category) || allow.tools?.has(tool.name) === true;
 }
@@ -355,7 +359,7 @@ function registerListToolsEntry(
                 tools: tools.map((t) => ({
                   name: t.name,
                   description: t.description,
-                  ...(t.category === 'settings' || t.category === 'bots' || t.category === 'groups' || t.category === 'skills' || t.category === 'auth' ? {
+                  ...(t.category === 'settings' || t.category === 'bots' || t.category === 'skills' || t.category === 'auth' ? {
                     inputSchema: z.toJSONSchema(z.strictObject(registry.get(t.name)!.inputShape)),
                   } : {}),
                 })),
@@ -390,8 +394,18 @@ function registerListToolsEntry(
   );
 }
 
-function registerCallToolEntry(
-  server: McpServer,
+const EMPTY_CATEGORIES: ReadonlySet<string> = new Set();
+const REMOTE_BOT_ONLY_CATEGORIES: ReadonlySet<string> = new Set(['auth', 'cindy', 'groups']);
+const DEFAULT_LOCAL_CATEGORIES: ReadonlySet<string> = new Set(
+  CATEGORY_ENUM.filter((category) => category !== 'bots'),
+);
+const DEFAULT_REMOTE_CATEGORIES: ReadonlySet<string> = new Set(
+  CATEGORY_ENUM.filter((category) => category !== 'bots' && category !== 'app_update' && category !== 'settings' && category !== 'usage'),
+);
+const DEFAULT_LOCAL_NO_SESSION_ALLOW: HelperSurfaceAllow = { categories: DEFAULT_LOCAL_CATEGORIES };
+const NONE_ALLOW: HelperSurfaceAllow = { categories: EMPTY_CATEGORIES };
+
+function createXdtHelperCallHandler(
   registry: XdtHelperToolRegistry,
   telemetry: {
     logger?: LiziMcpLogger;
@@ -401,7 +415,7 @@ function registerCallToolEntry(
   },
   allowedSurface: () => Promise<HelperSurfaceAllow>,
 ): HostToolRuntime['call'] {
-  const call: HostToolRuntime['call'] = async (name, args, signal) => {
+  return async (name, args, signal) => {
     const allowed = await allowedSurface();
     const definition = registry.get(name);
     if (definition && !toolAllowed(allowed, definition)) {
@@ -431,8 +445,13 @@ function registerCallToolEntry(
     });
     return result;
   };
+}
+
+function registerCallToolEntry(
+  server: McpServer,
+  call: HostToolRuntime['call'],
+): void {
   server.tool('call_tool', D_CALL_TOOL, CALL_TOOL_INPUT, ({ name, args }, extra) => call(name, args, extra?.signal));
-  return call;
 }
 
 /** Teammate discovery and a group lane's private message to its owner. */
@@ -648,43 +667,49 @@ export interface XdtHelperMcpSessionCtx {
   hostCaller?: import('./types.js').LiziMcpSessionContext['hostCaller'];
 }
 
-export function createXdtHelperMcpServer(
+function createXdtHelperCore(
   deps: XdtHelperMcpDeps,
   sessionCtx: XdtHelperMcpSessionCtx,
-): HostToolMcpServer {
-  const server = new McpServer({
-    name: 'cindy_helper',
-    version: '1.0.0',
-  });
-
+): {
+  registry: XdtHelperToolRegistry;
+  allowedSurface: () => Promise<HelperSurfaceAllow>;
+  discoverySurface: () => Promise<HelperSurfaceAllow>;
+  call: HostToolRuntime['call'];
+} {
   const registry = new XdtHelperToolRegistry();
-  const none: HelperSurfaceAllow = { categories: new Set() };
   const allowedSurface = async (): Promise<HelperSurfaceAllow> => {
     const context = resolveLiziMcpSessionContext(sessionCtx);
     const sessionId = context.sessionId;
+    if (!sessionId && !context.remoteHostId) return DEFAULT_LOCAL_NO_SESSION_ALLOW;
     const remoteBotOnly = !!context.remoteHostId && context.agentKind !== 'pi';
-    const defaultCategories = new Set(CATEGORY_ENUM.filter((category) => category !== 'bots'));
     // Remote Pi retains the regular helper surface, but a remote task cannot
     // check the local desktop updater; keep that unavailable tool undiscoverable.
-    if (context.remoteHostId) {
-      defaultCategories.delete('app_update');
-      defaultCategories.delete('settings');
-      defaultCategories.delete('usage');
-    }
+    const defaultCategories = context.remoteHostId ? DEFAULT_REMOTE_CATEGORIES : DEFAULT_LOCAL_CATEGORIES;
     const allow = (categories: ReadonlySet<string>): HelperSurfaceAllow => ({
       categories,
       ...(sessionId && !remoteBotOnly ? { tools: new Set(['list_agents', ...(!context.remoteHostId ? ['teammate_workspace_migration'] : [])]) } : {}),
     });
-    if (!sessionId) return allow(remoteBotOnly ? new Set() : defaultCategories);
-    if (!deps.resolveSurface) return allow(remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories);
+    if (!sessionId) return allow(remoteBotOnly ? EMPTY_CATEGORIES : defaultCategories);
+    if (!deps.resolveSurface) return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
       // Companion identity adds self-management, not a narrower ordinary tool surface.
-      const categories = remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories;
+      const categories = remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories;
       return allow(new Set([...categories, 'bots']));
     }
-    if (surface === 'restricted') return none;
-    return allow(remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories);
+    if (surface === 'restricted') return NONE_ALLOW;
+    return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
+  };
+
+  // Owner interactions act on this computer, even when the rest of the auth
+  // category is available remotely. Apply this only to discovery; keep the
+  // existing generic call path and its admission/error handling intact.
+  const ownerInteractionNames = new Set([INPUT_HANDOFF_TOOL_NAME]);
+  const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
+    const allowed = await allowedSurface();
+    return resolveLiziMcpSessionContext(sessionCtx).remoteHostId
+      ? { ...allowed, excludedTools: ownerInteractionNames }
+      : allowed;
   };
 
   if (deps.terminal) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -694,14 +719,13 @@ export function createXdtHelperMcpServer(
   if (deps.hostDiagnostics) registerHostDiagnosticsTools(registry, deps.hostDiagnostics, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.subscriptionUsage) registerSubscriptionUsageTools(registry, deps.subscriptionUsage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.github) registerGithubTools(registry, deps.github, () => resolveLiziMcpSessionContext(sessionCtx));
-  if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
 
   // 'cindy' 类: 自省 (无 host 依赖, 始终注册)。
   registerGetCapabilitiesTool(registry, deps.runtimeCapabilities
     ? (query) => deps.runtimeCapabilities!(resolveLiziMcpSessionContext(sessionCtx), query)
     : undefined, deps.productHelpDocs, createControlReader({
       registry,
-      allowedNames: async () => { const allow = await allowedSurface(); return new Set(registry.list().filter(tool => toolAllowed(allow, tool)).map(tool => tool.name)); },
+      allowedNames: async () => { const allow = await discoverySurface(); return new Set(registry.list().filter(tool => toolAllowed(allow, tool)).map(tool => tool.name)); },
       local: () => !resolveLiziMcpSessionContext(sessionCtx).remoteHostId,
       scopeKey: () => { const ctx = resolveLiziMcpSessionContext(sessionCtx); return `${ctx.sessionId ?? ''}:${ctx.getSessionContext?.()?.sessionInstanceId ?? ''}:${ctx.agentKind ?? ''}`; },
       readRuntime: deps.runtimeCapabilities ? query => deps.runtimeCapabilities!(resolveLiziMcpSessionContext(sessionCtx), query) : undefined,
@@ -837,6 +861,8 @@ export function createXdtHelperMcpServer(
     registerCancelSessionQueuedMessageTool(registry, controlDeps);
     registerSteerSessionQueuedMessageTool(registry, controlDeps);
     registerMoveSessionQueuedMessageTool(registry, controlDeps);
+    registerHoldSessionQueuedMessageTool(registry, controlDeps);
+    registerReleaseSessionQueueHoldTool(registry, controlDeps);
     registerSteerSessionTool(registry, controlDeps);
     registerStopSessionTurnTool(registry, controlDeps);
     registerGetSessionRuntimeTool(registry, controlDeps);
@@ -865,6 +891,7 @@ export function createXdtHelperMcpServer(
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
+      supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
       ...(sessionUrl ? { sessionUrl } : {}),
@@ -932,10 +959,16 @@ export function createXdtHelperMcpServer(
       callbacks: deps.botProfiles,
     });
   }
-  const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
-  const sendToSession = registry.get('send_to_session');
-  registerListToolsEntry(server, registry, allowedSurface, sessionCtx, sendToSessionScope);
-  const call = registerCallToolEntry(server, registry, {
+  if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.machines) {
+    registerRemoteControlRequestTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
+    });
+    registerWakeMachineTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
+    });
+  }
+  const call = createXdtHelperCallHandler(registry, {
     logger: deps.logger,
     // per-call 解析:codex HTTP bridge 的 server factory 阶段 ctx 是空的,
     // tool-call 阶段由 AsyncLocalStorage 恢复,所以 sessionId 必须调用时再取。
@@ -943,12 +976,66 @@ export function createXdtHelperMcpServer(
     getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
     ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
   }, allowedSurface);
+  return { registry, allowedSurface, discoverySurface, call };
+}
+
+function buildXdtHelperHostTools(
+  registry: XdtHelperToolRegistry,
+  call: HostToolRuntime['call'],
+  close: () => Promise<void>,
+): HostToolRuntime {
+  return {
+    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    describe: (name: string) => {
+      const tool = registry.get(name);
+      return tool ? { name: tool.name, category: tool.category } : undefined;
+    },
+    call,
+    close,
+  };
+}
+
+/**
+ * Lightweight in-process HostToolRuntime without McpServer instantiation,
+ * direct tool MCP registration, or eager JSON Schema serialization.
+ */
+export function createXdtHelperHostTools(
+  deps: XdtHelperMcpDeps,
+  sessionCtx: XdtHelperMcpSessionCtx,
+): HostToolRuntime {
+  const { registry, call } = createXdtHelperCore(deps, sessionCtx);
+  return buildXdtHelperHostTools(registry, call, async () => {});
+}
+
+export function createXdtHelperMcpServer(
+  deps: XdtHelperMcpDeps,
+  sessionCtx: XdtHelperMcpSessionCtx,
+): HostToolMcpServer {
+  const server = new McpServer({
+    name: 'cindy_helper',
+    version: '1.0.0',
+  });
+  const { registry, allowedSurface, discoverySurface, call } = createXdtHelperCore(deps, sessionCtx);
+  const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
+  const sendToSession = registry.get('send_to_session');
+  registerListToolsEntry(server, registry, discoverySurface, sessionCtx, sendToSessionScope);
+  registerCallToolEntry(server, call);
+
+  const pi = sessionCtx.agentKind === 'pi';
+  // Preserve the SDK's input schema dialect/metadata for Pi's saved disclosures.
+  const schema = (shape: z.ZodRawShape, entry = false): Tool['inputSchema'] =>
+    (pi
+      ? z.toJSONSchema(entry ? z.object(shape) : z.strictObject(shape), { target: 'draft-7', io: 'input' })
+      : z.toJSONSchema(z.strictObject(shape))) as Tool['inputSchema'];
+  const directListing = (name: string, description: string, shape: z.ZodRawShape, entry = false): Tool => ({
+    name, description, inputSchema: schema(shape, entry),
+    ...(pi ? { execution: { taskSupport: 'forbidden' as const } } : {}),
+  });
 
   // Input handoff is independently discoverable; it never replaces question tools.
   const handoffDefinition = registry.get(INPUT_HANDOFF_TOOL_NAME);
   const handoffAvailable = async () => !!handoffDefinition
-    && toolAllowed(await allowedSurface(), handoffDefinition)
-    && !resolveLiziMcpSessionContext(sessionCtx).remoteHostId;
+    && toolAllowed(await discoverySurface(), handoffDefinition);
   if (handoffDefinition) {
     server.registerTool(handoffDefinition.name, {
       description: handoffDefinition.description,
@@ -962,11 +1049,9 @@ export function createXdtHelperMcpServer(
       }, () => registry.call(handoffDefinition.name, args));
     });
   }
-  const handoffListing = async (): Promise<Tool[]> => await handoffAvailable() ? [{
-    name: handoffDefinition!.name,
-    description: handoffDefinition!.description,
-    inputSchema: z.toJSONSchema(z.strictObject(handoffDefinition!.inputShape)) as Tool['inputSchema'],
-  }] : [];
+  const handoffListing = async (): Promise<Tool[]> => await handoffAvailable()
+    ? [directListing(handoffDefinition!.name, handoffDefinition!.description, handoffDefinition!.inputShape)]
+    : [];
 
   // A dedicated identity preserves root-only provenance; no generic call_tool alias.
   const questions = new XdtHelperToolRegistry();
@@ -987,15 +1072,14 @@ export function createXdtHelperMcpServer(
     }, async (args) => questions.call(definition.name, args));
   }
   const asyncQuestionListing = async (): Promise<Tool[]> => {
-    const allowed = await allowedSurface();
+    const allowed = pi ? undefined : await allowedSurface();
     const context = resolveLiziMcpSessionContext(sessionCtx);
-    if (allowed.categories && !allowed.categories.has('cindy')) return [];
+    if (allowed?.categories && !allowed.categories.has('cindy')) return [];
     return ['ask_user_question_async', 'manage_user_questions'].flatMap((name) => {
       const definition = questions.get(name);
-      if (!definition || (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
-        : !['codex', 'claude-code', 'pi'].includes(context.agentKind ?? ''))) return [];
-      return [{ name, description: definition.description,
-        inputSchema: z.toJSONSchema(z.strictObject(definition.inputShape)) as Tool['inputSchema'] }];
+      if (!definition || (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
+        : !['codex', 'claude-code', 'pi'].includes(context.agentKind ?? '')))) return [];
+      return [directListing(name, definition.description, definition.inputShape)];
     });
   };
 
@@ -1010,7 +1094,7 @@ export function createXdtHelperMcpServer(
     registerRemoteControlRequestTool(machineTools, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
     });
-    registerRemoteControlRequestTool(registry, {
+    registerWakeMachineTool(machineTools, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
     });
     for (const summary of machineTools.list('cindy')) {
@@ -1031,18 +1115,17 @@ export function createXdtHelperMcpServer(
     }
   }
   const machineListing = async (): Promise<Tool[]> => {
-    if (!(await allowedSurface()).categories?.has('cindy')) return [];
+    if (!pi && !(await allowedSurface()).categories?.has('cindy')) return [];
     return machineTools.list('cindy').map(summary => {
       const definition = machineTools.get(summary.name)!;
-      return { name: definition.name, description: definition.description, inputSchema: z.toJSONSchema(z.strictObject(definition.inputShape)) as Tool['inputSchema'] };
+      return directListing(definition.name, definition.description, definition.inputShape);
     });
   };
 
   // Pi already provides direct Bot tools through its native bridge. CC and Codex
   // consume MCP tools/list instead; expose the same registered definitions there.
-  // Pi keeps the SDK entry definition stable for saved tool disclosures.
   // Resolve identity per request: Codex's HTTP server is shared across sessions.
-  if (sessionCtx.agentKind !== 'pi') {
+  if (!pi) {
     const listToolsWithSendDiscovery = `发消息给另一个任务会话（含伙伴主对话，${sendToSessionScope}）时，` +
       '先用 list_tools({name:"send_to_session"}) 查参数，再用 call_tool 传 target_session_id 和 message。' +
       D_LIST_TOOLS;
@@ -1068,8 +1151,6 @@ export function createXdtHelperMcpServer(
         return result;
       });
     }
-    const schema = (shape: z.ZodRawShape): Tool['inputSchema'] =>
-      z.toJSONSchema(z.strictObject(shape)) as Tool['inputSchema'];
     const entryTools: Tool[] = [
       { name: 'list_tools', description: D_LIST_TOOLS, inputSchema: schema(LIST_TOOLS_INPUT) },
       { name: 'call_tool', description: D_CALL_TOOL, inputSchema: schema(CALL_TOOL_INPUT) },
@@ -1093,14 +1174,16 @@ export function createXdtHelperMcpServer(
           ? withCindyGatedBotToolDescriptions(botTools, cindyAvailableForSession(sessionCtx)) : []),
       ] };
     });
+  } else {
+    // Pi still owns its native tool registrations. Filter just the host-only
+    // owner interactions while keeping the other SDK entries/schema stable.
+    server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
+      directListing('list_tools', D_LIST_TOOLS, LIST_TOOLS_INPUT, true),
+      directListing('call_tool', D_CALL_TOOL, CALL_TOOL_INPUT, true),
+      ...(await handoffListing()),
+      ...(await asyncQuestionListing()),
+      ...(await machineListing()),
+    ] }));
   }
-  return Object.assign(server, { hostTools: {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
-    describe(name: string) {
-      const tool = registry.get(name);
-      return tool ? { name: tool.name, category: tool.category } : undefined;
-    },
-    call,
-    close: () => server.close(),
-  } });
+  return Object.assign(server, { hostTools: buildXdtHelperHostTools(registry, call, () => server.close()) });
 }

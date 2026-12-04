@@ -149,6 +149,24 @@ export function confirmedHarnesses(
   return shown?.some(item => item.key === 'harnesses') ? declared : [];
 }
 
+/**
+ * 默认生效的同意。这一项与执行引擎不同口径：它让插件读取、改写本机**所有**任务的模型请求，
+ * 只能由用户本人在安装／更新确认里同意，服务端默认安装与随包种子不代批（其余控制节点仍按
+ * 发行方声明视为已批准）。未确认时为 false，已同意的由更新延续。
+ */
+export function confirmedRuntimeDefaultOn(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): boolean {
+  if (next.subscribe?.defaultOn !== true) return false;
+  if (decision.mode !== 'confirmed') return false;
+  // 与确认页底同一条：换源（freshGrant）按首装计，否则默认生效会被当成旧权限而漏发。
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === 'runtime-default-on') ?? false;
+}
+
 /** Approved extensions shown in the install or update confirmation. */
 export function confirmedFileOpenerExtensions(
   decision: GhostInstallConsentDecision,
@@ -262,13 +280,20 @@ export async function obtainGhostInstallConsent(
     ? Math.floor(rawRunningEngineTurnCount)
     : 0;
   const forced = policy.mode === 'prompt' && (policy.force === true || runningEngineTurnCount > 0);
-  const freshGrant = policy.mode === 'prompt' && policy.freshGrant === true;
+  const localReplacement = policy.mode === 'prompt' && (policy.origin === 'local-file' || policy.origin === 'forge') &&
+    policy.target?.sourceChanged === true;
+  const freshGrant = policy.mode === 'prompt' && (policy.freshGrant === true || localReplacement);
   const facts = evaluateGhostInstallConsent(freshGrant ? null : installed, manifest, forced);
   if (!facts) return { mode: 'unprompted' };
   if (policy.mode === 'automatic') throw new GhostInstallConsentRequiredError(facts);
   const nextUi = describeConsentUi(manifest);
   const previousUi = describeConsentUi(installed?.manifest);
-  const summary = (facts.kind === 'install' ? manifest.description : manifest.releaseNotes)?.trim();
+  // Keep the update/version and account-change context while asking for all new-source grants.
+  const update = localReplacement && installed ? evaluateGhostInstallConsent(installed, manifest, true) : null;
+  const displayed = update?.kind === 'update' && facts.kind === 'install'
+    ? { ...update, added: facts.permissions, unchangedCount: 0, risks: facts.risks }
+    : facts;
+  const summary = (displayed.kind === 'install' ? manifest.description : manifest.releaseNotes)?.trim();
   let confirmed: boolean;
   try {
     confirmed = await policy.prompt({
@@ -287,7 +312,7 @@ export async function obtainGhostInstallConsent(
       ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
       ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       facts: {
-        ...facts,
+        ...displayed,
         ...(summary ? { summary } : {}),
         ...(nextUi || previousUi ? { uiPresentation: { next: nextUi, previous: previousUi } } : {}),
       },
@@ -298,7 +323,7 @@ export async function obtainGhostInstallConsent(
   if (!confirmed) {
     throwIpcError(
       'MUTATION_CANCELLED',
-      facts.kind === 'install' ? '用户取消了插件安装' : '用户取消了插件更新',
+      displayed.kind === 'install' ? '用户取消了插件安装' : '用户取消了插件更新',
     );
   }
   return {
@@ -392,6 +417,7 @@ export function verifyGhostPackageApproval(
     approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
     approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
+    approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),

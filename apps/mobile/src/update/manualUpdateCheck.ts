@@ -20,7 +20,7 @@ export type ManualUpdateCheckOutcome =
   /** 新 bundle 已下载但重启失败:它会在下次冷启动生效,只能引导用户手动重开。 */
   | { kind: 'restart-required' }
   | { kind: 'busy' }
-  | { kind: 'error'; reason: 'bundle-check' | 'ota-check'; detail?: string };
+  | { kind: 'error'; reason: 'bundle-check' | 'ota-check' | 'testflight-check'; detail?: string };
 
 export interface ManualOtaClient {
   checkForUpdateAsync: () => Promise<{ isAvailable: boolean }>;

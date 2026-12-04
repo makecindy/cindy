@@ -3,7 +3,8 @@
  * - 生产入口与可观察结果：
  *   1. Host 的插件运行时与 page handler（createGhostPageHandler + handleGhostHarnessesRequest +
  *      configurePluginHarnessRegistry + createHostNodeRuntimeBroker）处理 PUT/GET /harnesses，
- *      经真实 Node 子进程以 raw-stdio 模式（node-process.ts + createAcpProcessTransport）启动并通信。
+ *      经真实 Node 子进程以 raw-stdio 模式（node-process.ts + createAcpProcessTransport）启动并通信，
+ *      验证宿主已设 VITEST_MAX_FORKS 且不继承环境时本机仍收到限核值，远端不注入。
  *   2. createHostAgentGraph 在插件引擎注册表上线后自动注册 AcpAgent，注入 Host 的 MCP 桥、
  *      花名册与 listSessionSkills（含禁用 Skill 过滤），并在 disposePluginEngines 后退订。
  *   3. createHostPluginEngines 与 createHostDeviceLink 暴露 PLUGIN_ENGINES_INVOKE（list / refresh /
@@ -35,6 +36,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import { obtainGhostInstallConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.ts';
 import { createGhostPageHandler } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.ts';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.ts';
 import {
@@ -45,6 +47,7 @@ import {
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
 import { setRemoteBotSessionLookup } from '../../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
 import { createAcpProcessTransport } from '../../../desktop/src/main/maker-host/acp-transport.ts';
+import { computeToolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.ts';
 import { admitPluginEngineSession } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.ts';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.ts';
 import { setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
@@ -159,6 +162,12 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-harnesses' });
   configureAppDataDir(path.join(profile, 'app-data'));
+  const previousForks = process.env.VITEST_MAX_FORKS;
+  process.env.VITEST_MAX_FORKS = '12';
+  t.after(() => {
+    if (previousForks === undefined) delete process.env.VITEST_MAX_FORKS;
+    else process.env.VITEST_MAX_FORKS = previousForks;
+  });
 
   const pluginDir = path.join(profile, 'plugin-demo-acp');
   fs.mkdirSync(pluginDir, { recursive: true });
@@ -176,7 +185,7 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
         buf = buf.slice(idx + 1);
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
-        process.stdout.write(JSON.stringify({ id: msg.id, args: process.argv.slice(2), echo: msg.method }) + '\\n');
+        process.stdout.write(JSON.stringify({ id: msg.id, args: process.argv.slice(2), echo: msg.method, cap: process.env.VITEST_MAX_FORKS ?? null }) + '\\n');
       }
     });
   `);
@@ -192,6 +201,8 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
     readSecret: () => null,
     secretSaved: () => false,
     sendToGhost: () => {},
+    resolveLocalHarnessExtraEnv: (baseEnv = process.env) =>
+      computeToolchainThreadCapEnv({ capToolchainThreads: true, processPriority: 'low' }, baseEnv, 6),
     log: { info() {}, warn() {}, error() {} },
   });
   t.after(() => broker.destroyAll());
@@ -255,8 +266,23 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
   });
   transport.write(JSON.stringify({ id: 1, method: 'initialize' }));
   await gotLine;
-  assert.deepEqual(received, [{ id: 1, args: ['--cindy-remote-workspace'], echo: 'initialize' }]);
+  assert.deepEqual(received, [{ id: 1, args: ['--cindy-remote-workspace'], echo: 'initialize', cap: null }]);
   await transport.close();
+
+  // Local workspace spawn receives local toolchain thread cap env via the Host broker too.
+  const localProc = await getPluginHarnessRegistry().spawn(harnessKey);
+  const localTransport = createAcpProcessTransport(localProc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+  const localReceived = [];
+  const gotLocalLine = new Promise(resolve => {
+    localTransport.onLine((line) => {
+      localReceived.push(JSON.parse(line));
+      resolve();
+    });
+  });
+  localTransport.write(JSON.stringify({ id: 2, method: 'initialize' }));
+  await gotLocalLine;
+  assert.deepEqual(localReceived, [{ id: 2, args: [], echo: 'initialize', cap: '3' }]);
+  await localTransport.close();
 });
 
 test('createHostAgentGraph registers AcpAgent with Skills/roster/MCP bridge and cleans up on dispose', { timeout: TEST_TIMEOUT_MS }, async (t) => {
@@ -621,6 +647,28 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
     }],
   });
   assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
+  // Before starting the engine the host asks the task computer to prepare its MCP handshakes (#13143).
+  // Answer like a task computer that predates it (404): the host then forwards the handshakes as before.
+  let prewarmRequestId;
+  for (let cursor = 0; !prewarmRequestId;) {
+    const polled = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'poll', runs: [{ runId: '00000000-0000-4000-8000-000000000012', cursor }], waitMs: 5000 }],
+    });
+    assert.equal(polled.ok, true, JSON.stringify(polled));
+    const run = polled.result.runs[0];
+    cursor = run.cursor;
+    for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+      const item = JSON.parse(line);
+      if (item.t === 'request' && item.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = item.requestId;
+    }
+  }
+  const prewarmReply = await controller.invoke(hostDeviceId, {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{ op: 'reply', runId: '00000000-0000-4000-8000-000000000012', requestId: prewarmRequestId,
+      payload: { json: { type: 'http', status: 404, headers: [] } } }],
+  });
+  assert.equal(prewarmReply.ok, true, JSON.stringify(prewarmReply));
   await hostedStarted;
   assert.equal(hostedStarts.length, 1);
   assert.equal(hostedStarts[0].kind, 'acp');
@@ -668,16 +716,21 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
     });
   `);
 
-  let ghost = makeHarnessGhost(pluginDir);
+  let ghost = makeHarnessGhost(pluginDir, { namespace: 'local' });
   const ghostKey = installedGhostStoragePart(ghost);
   const harnessKey = `${ghostKey}:engine`;
   let desktopHeld = false;
+  const packageSha256 = 'a'.repeat(64);
+  const trust = { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false };
   const manager = {
     list: () => [ghost],
     listAsync: async () => [ghost],
     listNotificationCandidatesAsync: async () => [],
     findInstalledInstance: (id) => (id === ghostKey ? ghost : null),
     hasPendingMutationRecovery: () => false,
+    startupUninstallRejection: () => null,
+    readApprovedInstallReceipt: () => ({ id: ghost.manifest.id, namespace: 'local', packageSha256, trust }),
+    update: async () => ({ ghost }),
     setEnabled: async (_relId, next, _token, check) => {
       check?.();
       ghost = { ...ghost, enabled: next };
@@ -730,8 +783,40 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
   // Baseline spawn works.
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
 
+  // #14989 / PR #15197: the Host update transaction must reach the actual raw-stdio
+  // close payload. Existing spawn/recovery checks did not observe stop attribution.
+  // Minimal integration input: a confirmed local update with one live harness; disable
+  // is the negative control. Only package placement is replaced by the memory manager.
+  const observeStop = async (stop) => {
+    const proc = await getPluginHarnessRegistry().spawn(harnessKey);
+    const transport = createAcpProcessTransport(proc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+    try {
+      const ready = new Promise(resolve => transport.onLine(resolve));
+      transport.write(JSON.stringify({ id: 1, method: 'ping' }));
+      await ready;
+      const closed = new Promise(resolve => transport.onClose(resolve));
+      await stop();
+      return await closed;
+    } finally {
+      await transport.close();
+    }
+  };
+  const inspected = { manifest: ghost.manifest, canonicalManifest: ghost.manifest, packageSha256, trust };
+  const consent = await obtainGhostInstallConsent({
+    mode: 'prompt', initiator: 'user', origin: 'local-file', force: true,
+    prompt: async () => true,
+  }, ghost, inspected.manifest, packageSha256);
+  assert.equal(consent.mode, 'confirmed');
+  const updateClose = await observeStop(() => pluginRuntime.updateLocalPackage(
+    path.join(profile, 'synthetic.cindy'), ghost, inspected, consent, () => {},
+  ));
+  assert.equal(updateClose.hostStopReason, 'plugin-update');
+  assert.equal(updateClose.reason, 'peer-exited');
+  assert.deepEqual(await pingHarness(), { id: 1, ok: true });
+
   // 1. Disable -> blocked; re-enable -> harnessSpawnBlocked lifted and spawn succeeds again.
-  await pluginRuntime.setEnabled(ghostKey, false);
+  const disableClose = await observeStop(() => pluginRuntime.setEnabled(ghostKey, false));
+  assert.equal(disableClose.hostStopReason, undefined);
   assert.equal(getPluginHarnessRegistry().list().length, 0);
   await assert.rejects(getPluginHarnessRegistry().spawn(harnessKey), /not available|stopping/i);
 

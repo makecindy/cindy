@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import type { PluginUsageBucketFormat } from '@cindy/plugin-protocol';
 import { PluginUsageBuckets } from '../buckets.js';
 
 // Unit uses the production scheduler with a clock and ACK sink. The previous
@@ -35,14 +36,14 @@ it('coalesces calls by UTC window and release, then drains partial receipts with
   expect(send.mock.calls[1]![1]).toEqual(rows.slice(1));
 });
 
-function harness() {
+function harness(resolveFormat?: ConstructorParameters<typeof PluginUsageBuckets>[0]['resolveFormat']) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   vi.setSystemTime(600_001);
   let scope: string | null = 'owner:global';
   const send = vi.fn<ConstructorParameters<typeof PluginUsageBuckets>[0]['send']>(
     async (_target, rows) => ({ accepted: rows.map(({ eventId, count }) => ({ eventId, count })), duplicate: [], rejected: [] }),
   );
-  const queue = new PluginUsageBuckets({ send, scope: () => scope, jitter: () => 0 });
+  const queue = new PluginUsageBuckets({ send, resolveFormat, scope: () => scope, jitter: () => 0 });
   const target = { serverRoot: 'https://market.example', ownerId: 'owner', pluginId: 'plugin', scope: 'public' as const, organizationId: null };
   return {
     queue, send, setScope: (value: string | null) => { scope = value; },
@@ -50,6 +51,38 @@ function harness() {
     target,
   };
 }
+
+it.each(['usage-buckets-v1', 'usage-buckets-v2'] as const)(
+  'keeps historical increments and freezes format/ID through an upgrade or old replica: %s',
+  async initial => {
+    let format: PluginUsageBucketFormat = initial;
+    const { queue, send, target } = harness(async () => format);
+    send.mockRejectedValueOnce({ statusCode: 400 });
+    const admission = queue.admit();
+    queue.add(admission, 'subject', target, 'release', 600_001, 'tool');
+    queue.add(admission, 'subject', target, 'release', 600_001, 'execution');
+    queue.add(admission, 'subject', target, 'release', 600_001, 'panel', 'user');
+    queue.add(admission, 'subject', target, 'release', 600_001, 'panel', 'automatic');
+    await vi.advanceTimersByTimeAsync(600_000);
+    const first = send.mock.calls[0]!;
+    expect(first[4]).toBe(initial);
+    if (initial === 'usage-buckets-v1') {
+      expect(first[1]).toEqual([{ eventId: expect.any(String), releaseId: 'release',
+        bucketStart: '1970-01-01T00:10:00.000Z', count: 2 }]);
+    } else {
+      expect(first[1]).toMatchObject([
+        { kind: 'tool', source: 'unspecified', count: 1 },
+        { kind: 'execution', source: 'unspecified', count: 1 },
+        { kind: 'panel', source: 'user', count: 1 },
+        { kind: 'panel', source: 'automatic', count: 1 },
+      ]);
+    }
+    format = initial === 'usage-buckets-v1' ? 'usage-buckets-v2' : 'usage-buckets-v1';
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(send.mock.calls[1]![1]).toEqual(first[1]);
+    expect(send.mock.calls[1]![4]).toBe(initial);
+  },
+);
 
 it.each([
   { releaseLength: 20, batches: [100, 100, 5] },

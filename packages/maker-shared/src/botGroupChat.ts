@@ -784,6 +784,8 @@ export interface BotGroupSummary {
   supportsMemberAvatar?: boolean;
   assistantDeviceId?: string | null;
   assistantComputers?: Array<{ id: string; name: string }>;
+  /** This computer's own device ID on Chat Server (`me.deviceId`); absent on older hosts and direct phone reads. */
+  assistantSelfDeviceId?: string | null;
   /** This member's own group-Cindy requests waiting for a computer; shown only to them. Absent on older hosts. */
   assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
   supportsNotificationSettings?: boolean;
@@ -890,6 +892,7 @@ export interface BotGroupDetail extends BotGroupSummary {
   threadShareVersion?: number;
   hasMoreBefore: boolean;
   /** Oldest sequence in the server page when notices were hidden, even if no visible rows remain. */
+  forwardCursor?: string | null;
   pageOldestSequence?: number;
   /** Newest sequence in that same page, for detecting gaps on refresh. */
   pageNewestSequence?: number;
@@ -954,7 +957,7 @@ export interface BotGroupFailure {
   message: string;
 }
 
-export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | BotGroupFailure;
+export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupGetResult = { ok: true; group: BotGroupDetail } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupCreateResult = { ok: true; groupId: string } | BotGroupFailure;
 export type BotGroupMutationResult = {
@@ -1039,6 +1042,8 @@ export interface BotGroupGetOptions {
   conversationKind?: 'direct';
   /** Load messages with a smaller sequence (older page). */
   beforeSequence?: number;
+  /** Main timeline page immediately following this exact server sequence. */
+  afterSequence?: string;
   limit?: number;
   /** Reconcile execution state for real messages already displayed on older pages. */
   sourceMessageIds?: string[];

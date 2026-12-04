@@ -80,6 +80,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const pendingTask = useRef<string | null>(null);
   const pendingDeleted = useRef<string | null>(null);
   const pendingWallpaper = useRef<{ key: string; name: string } | null>(null);
+  const pendingGlobalVoice = useRef<string | null>(null);
   const wallpaperKey =
     resource?.ref.kind === 'bot'
       ? companionWallpaperKey(resource.ref.id, deviceId, props.isCloudCompanion)
@@ -408,7 +409,21 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       botName={name}
       online={online}
       onClose={() => setModelStage('closing-voice')}
-      onClosed={() => setModelStage('profile')}
+      onOpenGlobalVoiceSettings={() => {
+        pendingGlobalVoice.current = deviceId;
+        setModelStage('closing-voice');
+      }}
+      onClosed={() => {
+        const targetDeviceId = pendingGlobalVoice.current;
+        pendingGlobalVoice.current = null;
+        if (targetDeviceId) {
+          onClose();
+          props.onClosed?.();
+          router.push({ pathname: '/settings/voice', params: { deviceId: targetDeviceId } });
+          return;
+        }
+        setModelStage('profile');
+      }}
     />
   ) : null;
   const openArtifactTask = (taskId: string) => { pendingTask.current = taskId; onClose(); };
@@ -448,12 +463,16 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     onSearch={onOpenSearch} {...(onOpenHome ? { onHome: onOpenHome } : {})} /></>;
 
   // Android mirrors the iOS page map, entry order and save rules; only the surface is platform-drawn.
+  const isModelPage = page === 'models';
+  const headerSavePanel = (isModelPage || page === 'profile' || page === 'memory' || page === 'permissions'
+    || (page === 'editor' && panel?.id === 'avatar')) && panel?.action && !editorLoading && !deleted && !confirmation
+    ? panel : undefined;
   const save = (target: ProfilePanel, blocked: boolean) => <MainWindowActionButton action={{ label: t('devices.companionProfile.save'), busy,
     disabled: blocked || !online || !dirty || conflict?.page === page, onPress: () => void submit(target) }} />;
   const formPanel = (target: ProfilePanel | undefined) => target?.action ? <>
     {['capability', 'follow-up', 'project', 'automation'].includes(target.id) && target.text ? noteText(target.text) : null}
     <CompanionProfileForm panel={target} values={editing ? values : target.values} onChange={changeValues} disabled={busy || !online || !!target.action.disabled} />
-    {save(target, !!target.action.disabled)}
+    {headerSavePanel !== target ? save(target, !!target.action.disabled) : null}
   </> : target?.text ? <Text selectable style={styles.body}>{target.text}</Text> : !data && online ? spinner : note('hostUpgrade');
   const actionRow = (item: ProfilePanel, onPress: () => void, destructive = false) => <ContextSheetRow key={item.id} icon={null} disabled={busy || !online}
     destructive={destructive} label={label(item.action!.label)} onPress={onPress} testID={`companionProfile.action.${item.id}`} />;
@@ -511,9 +530,11 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
 
   return <>{modelPicker}{voiceSettingsSheet}<CompanionSheet visible={visible && modelStage === 'profile'} onClosed={afterClosed} onClose={dismiss}
       preventDismiss={dirty || busy || !!confirmation || memory.dirty || memory.busy}
-      trailingAction={page === 'models' && panel?.action && !editorLoading && !deleted && !confirmation ? {
-        label: t('devices.common.save'), busy, testID: 'companionProfile.models.save',
-        disabled: !online || !dirty || conflict?.page === page, onPress: () => void submit(panel),
+      balanceTitleForTrailingAction={!!headerSavePanel && !isModelPage}
+      trailingAction={headerSavePanel ? {
+        label: t('devices.common.save'), busy, testID: `companionProfile.${headerSavePanel.id}.save`,
+        disabled: !online || !dirty || conflict?.page === page || (!isModelPage && !!headerSavePanel.action?.disabled),
+        onPress: () => void submit(headerSavePanel),
       } : undefined}
       onBack={page !== 'home' || confirmation ? () => void leave(false) : undefined}
       title={confirmation?.action?.confirmation ? label(confirmation.action.confirmation.title) : page === 'editor' && editor ? label(editor.resource.display.title) : t(`devices.companionProfile.${titleKey}`)} testID="companionProfile">
