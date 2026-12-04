@@ -203,7 +203,7 @@ export function registerSubscriptionAccountsIpc(): void {
         });
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
       if (!context && isPluginEngineProviderIdShape(command.providerId)
-        && (command.action === 'login' || command.action === 'add') && pluginLoginErrorKeys.has(reason))
+        && (command.action === 'login' || command.action === 'add' || command.action === 'create') && pluginLoginErrorKeys.has(reason))
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
       if (unreachable)
         throwIpcError(

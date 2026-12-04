@@ -22,7 +22,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
   item: OfficialModelPlugin;
   owner: DataOwnerGeneration;
   onBack: () => void;
-  onDone: () => void;
+  onDone: (providerId?: string) => void;
 }) {
   const { t } = useTranslation();
   const ghosts = useInstalledGhosts();
@@ -118,7 +118,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
     </div>
     <div className="flex items-center justify-between px-4 py-3">
       <Button data-settings-search-action="Return to the provider list" variant="secondary" onClick={onBack}>{t('settings.providers.wizard.back')}</Button>
-      {configured ? <Button data-settings-search-action="Finish configuring the selected plugin" variant="cta" onClick={() => { requestPluginEnginesRefresh(instance); onDone(); }}>{t('settings.providers.wizard.finish')}</Button> :
+      {configured ? <Button data-settings-search-action="Finish configuring the selected plugin" variant="cta" onClick={() => { requestPluginEnginesRefresh(instance); onDone(engines[0]?.providerId); }}>{t('settings.providers.wizard.finish')}</Button> :
         canInstall || approved ? <Button data-settings-search-action="Install, update or enable the selected plugin" variant="cta" loading={busy} disabled={busy} onClick={() => void act()}>
           {t(canInstall ? 'settings.providers.wizard.installAndConfigure' : needsEngineUpdate ? 'settings.ghosts.market.update' : 'settings.ghosts.detail.enable')}</Button> :
         error ? <Button data-settings-search-action="Retry loading the selected plugin" variant="secondary" onClick={() => { setActionError(''); setReload(v => v + 1); }}>{t('settings.providers.wizard.retryPlugin')}</Button> : null}

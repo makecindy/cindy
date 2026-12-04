@@ -1234,3 +1234,169 @@ it('does not inherit whole-provider tier overrides onto merged pay-as-you-go API
     { providerId: 'openai', accountId: 'key-member' },
   ]);
 });
+
+// 回归（#15255）：Anthropic 账号池不产出工作区级 subscriptionAccountKeys（subscription-account-pools.md）；
+// 两台同账号在线设备均提供相同 Claude 模型且任一侧为缺完整账号键的 Anthropic 订阅池时，
+// buildAutoSourceRoutes 不得经 listedSourceFolds 退化为按供应商 ID（"anthropic" === "anthropic"）提前剔除远端设备。
+// 生产入口：effectiveModelGroupsConfig + pickModelGroupCandidate。
+// 覆盖缺口：此前多机账号池去重用例均使用带 subscriptionAccountKeys 的 OpenAI，未覆盖生产端无 accountKey 的 Anthropic 池。
+// 最小失败输入：本机 Anthropic 池 {1,2}（无 accountKey）+ 远端 B 同模型 Anthropic 池 {1,2,3}（无 subscriptionAccountKeys）。Tier: unit。
+it('keeps remote Anthropic pool devices in auto:anthropic when subscriptionAccountKeys are absent and routes to/away from B per toggle', () => {
+  const models = ['claude-sonnet-4-6', 'claude-opus-4-6'];
+  const claudeView = (extra: Record<string, unknown> = {}) => view('anthropic', 'Anthropic', 'claude-code', models, {
+    auth: { method: 'oauth', native: 'claude' },
+    logoKind: 'anthropic',
+    ...extra,
+  });
+  const localPoolA = claudeView({ subscriptionAccountPool: 'anthropic' });
+  const remotePoolB = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    remoteInvocationEnabled: true,
+    subscriptionAccount: { source: 'local', identity: 'acc1@example.test' },
+  });
+  const localAccountsA = new Map([['anthropic', [
+    { id: 'default', label: 'acc1@example.test', usable: true },
+    { id: 'acc-2', label: 'acc2@example.test', usable: true },
+  ]]]);
+  const catalogA = {
+    views: [localPoolA],
+    localAccounts: localAccountsA,
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]]]),
+    available: () => true,
+  };
+
+  // 1. A 的「可用的来源」保留两个本机账号和一行 B 的 Anthropic。
+  const configA = effectiveModelGroupsConfig({ routes: [] }, catalogA);
+  expect(configA.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+  ]);
+  const sonnetDefault = childrenOf(configA, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  expect(sonnetDefault.candidates.map((c) => [c.providerId, c.accountId ?? null, c.agentDeviceId ?? null])).toEqual([
+    ['anthropic', 'default', null],
+    ['anthropic', 'acc-2', null],
+    ['anthropic', null, 'device-b'],
+  ]);
+
+  // 2. 同一模型展开后，仅启用 B 时能选中 B；关闭 B 后不再选中它。
+  const factsOf = (candidates: readonly ModelGroupCandidate[]) => candidates.map((candidate) => ({
+    candidate,
+    available: true,
+    modelName: candidate.model,
+    sourceName: candidate.agentDeviceId ? 'Anthropic · device-b' : 'Anthropic',
+    windows: [],
+  }));
+  const onlyBConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default', off: true },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b' },
+      ],
+    },
+  }, catalogA);
+  const sonnetOnlyB = childrenOf(onlyBConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedB = pickModelGroupCandidate(sonnetOnlyB, factsOf(sonnetOnlyB.candidates), { now: 1_000_000 });
+  expect(pickedB.index).not.toBeNull();
+  expect(sonnetOnlyB.candidates[pickedB.index!]).toMatchObject({ providerId: 'anthropic', agentDeviceId: 'device-b' });
+
+  const bOffConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default' },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b', off: true },
+      ],
+    },
+  }, catalogA);
+  const sonnetBOff = childrenOf(bOffConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedWithoutB = pickModelGroupCandidate(sonnetBOff, factsOf(sonnetBOff.candidates), { now: 1_000_000 });
+  expect(pickedWithoutB.index).not.toBeNull();
+  expect(sonnetBOff.candidates[pickedWithoutB.index!]).toMatchObject({ providerId: 'anthropic', accountId: 'default' });
+  expect(sonnetBOff.candidates[pickedWithoutB.index!]?.agentDeviceId).toBeUndefined();
+
+  const allOffConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default', off: true },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b', off: true },
+      ],
+    },
+  }, catalogA);
+  const sonnetAllOff = childrenOf(allOffConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedNone = pickModelGroupCandidate(sonnetAllOff, factsOf(sonnetAllOff.candidates), { now: 1_000_000 });
+  expect(pickedNone.index).toBeNull();
+
+  // 3. 任一侧为缺账号键的 Anthropic 订阅池时（单账号本机 + 多账号远端 / 多账号本机 + 单账号内置远端 / 无本机 + 多台远端池），都不因 ID 相同误折。
+  const singleLocalVsRemotePool = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [claudeView()],
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]]]),
+    available: () => true,
+  });
+  expect(singleLocalVsRemotePool.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic' },
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+  ]);
+
+  const remoteSingleOtherEmail = claudeView({
+    remoteInvocationEnabled: true,
+    subscriptionAccount: { source: 'local', identity: 'acc4@example.test' },
+  });
+  const localPoolVsSingleRemote = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [localPoolA],
+    localAccounts: localAccountsA,
+    agents: AGENTS,
+    remote: new Map([['device-c', [remoteSingleOtherEmail]]]),
+    available: () => true,
+  });
+  expect(localPoolVsSingleRemote.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', agentDeviceId: 'device-c' },
+  ]);
+
+  const twoRemotePools = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [],
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]], ['device-c', [remotePoolB]]]),
+    available: () => true,
+  });
+  expect(twoRemotePools.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+    { providerId: 'anthropic', agentDeviceId: 'device-c' },
+  ]);
+
+  // 4. 对照（#13495）：若未来能核实完整 subscriptionAccountKeys 且 B 上未停用的本机账号完全覆盖 A，反向仍照常收起 A。
+  const verifiedLocalB = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    subscriptionAccountKeys: ['c1', 'c2', 'c3'],
+  });
+  const verifiedRemoteA = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    subscriptionAccountKeys: ['c1', 'c2'],
+    remoteInvocationEnabled: true,
+  });
+  const verifiedCoveredOnB = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [verifiedLocalB],
+    localAccounts: new Map([['anthropic', [
+      { id: 'default', label: 'acc1@example.test', accountKey: 'c1', usable: true },
+      { id: 'acc-2', label: 'acc2@example.test', accountKey: 'c2', usable: true },
+      { id: 'acc-3', label: 'acc3@example.test', accountKey: 'c3', usable: true },
+    ]]]),
+    agents: AGENTS,
+    remote: new Map([['device-a', [verifiedRemoteA]]]),
+    available: () => true,
+  });
+  expect(verifiedCoveredOnB.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', accountId: 'acc-3' },
+  ]);
+});

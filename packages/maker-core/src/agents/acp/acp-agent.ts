@@ -52,6 +52,8 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import {
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpRequiredMcpUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
@@ -60,6 +62,7 @@ import {
   type AcpVerificationRecovery,
   type AcpSession,
   type AcpReportedModelDetails,
+  type OpenAcpSessionOptions,
 } from './session.js';
 
 export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
@@ -123,6 +126,7 @@ export interface AcpAgentDeps extends AgentDeps {
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   /** Scoped to the same local provider as the model details; never observes hosted tasks. */
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
+  observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
   /** Optional host persistence for ACP context watermarks across idle release / restarts. */
   contextWatermarkStore?: AcpContextWatermarkStore;
   /**
@@ -266,6 +270,7 @@ export class AcpAgent extends BaseAgent {
     if (!harnessKey) {
       throw new AgentStartupStoppedError(new Error('A plugin engine task needs its harness id (acp-plugin:<plugin>:<harness>)'));
     }
+    const onPromptSent = hosted?.guest ? undefined : this.acpDeps.observeTurnStart?.(harnessKey, opts.sessionId);
 
     let reviewReadGrants: ReviewReadGrant[] = [];
     if (reviewMode) {
@@ -537,6 +542,7 @@ export class AcpAgent extends BaseAgent {
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
+          ...(onPromptSent ? { onPromptSent } : {}),
           logger,
           onVendorOptionsChange: (patch) => {
             for (const [key, value] of Object.entries(patch)) {
@@ -548,9 +554,10 @@ export class AcpAgent extends BaseAgent {
           onEnded: disposeBridge,
         });
       } catch (error) {
-        // The agent turned the session down because of its account (signed out, used up, busy): end
-        // this endpoint now so the host can prove it stopped and try another account right away.
-        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError)) {
+        // The agent turned the session down because of its account, connectivity, or missing model
+        // catalog: end this endpoint now so the host gets exit proof for failover or retry.
+        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError
+          || error instanceof AcpNetworkError || error instanceof AcpModelCatalogUnavailableError)) {
           await tracked.transport.close().catch(() => {});
         }
         if (tracked.stopped()) throw new AgentStartupStoppedError(error);

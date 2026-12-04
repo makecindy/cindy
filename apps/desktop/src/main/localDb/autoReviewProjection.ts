@@ -22,6 +22,7 @@ export function readAutoReviewProjection(
     throw new Error('Invalid authorization projection identity');
   }
   const { sessionId, leadId } = input;
+  const projectionVersion = 4;
   const installed = db
     .prepare(
       `SELECT count(*) AS count FROM sqlite_master WHERE type='trigger'
@@ -149,7 +150,7 @@ export function readAutoReviewProjection(
       CREATE TEMP TRIGGER auto_review_project AFTER UPDATE OF revision ON main.auto_review_projections
       WHEN (SELECT depth FROM auto_review_projection_batch) = 0
       BEGIN
-        UPDATE auto_review_projections SET payload = cindy_authority_projection_v1(CASE WHEN OLD.projected_revision = OLD.revision AND OLD.version = 3
+        UPDATE auto_review_projections SET payload = cindy_authority_projection_v1(CASE WHEN OLD.projected_revision = OLD.revision AND OLD.version = ${projectionVersion}
           AND cindy_authority_projection_valid_v1(OLD.payload) = 1
           AND json_extract(NEW.payload, '$.appendEvent.role') = 'user'
           AND json_extract(NEW.payload, '$.appendEvent.visible') = 1
@@ -163,6 +164,7 @@ export function readAutoReviewProjection(
           AND coalesce(CASE WHEN json_valid(json_extract(NEW.payload, '$.appendEvent.agentMeta'))
             THEN substr(json_extract(json_extract(NEW.payload, '$.appendEvent.agentMeta'), '$.autoReviewUserText'), 1, 19)
             ELSE NULL END, '') <> '[UI_ACTION_TRIGGER]'
+          AND substr(coalesce(json_extract(NEW.payload, '$.appendEvent.clientId'), ''), 1, 24) <> 'question-reply:answered:'
           AND json_extract(NEW.payload, '$.appendEvent.createdAt') > (CASE WHEN json_valid(OLD.payload) THEN json_extract(OLD.payload, '$.lastEventAt') ELSE NULL END)
           THEN NULL ELSE (
           SELECT json_group_array(json_object('sessionId', session_id, 'clientId', client_id,
@@ -177,7 +179,7 @@ export function readAutoReviewProjection(
                 THEN json_extract(m.agent_meta,'$.autoReviewUserText.acceptedAt') ELSE m.created_at END
               ELSE m.created_at END,
               CASE WHEN m.session_id = NEW.lead_id THEN 0 ELSE 1 END, m.rowid)
-        ) END, NEW.session_id, OLD.payload, json_extract(NEW.payload, '$.appendEvent')), projected_revision = NEW.revision, version = 3
+        ) END, NEW.session_id, OLD.payload, json_extract(NEW.payload, '$.appendEvent')), projected_revision = NEW.revision, version = ${projectionVersion}
         WHERE session_id = NEW.session_id AND lead_id = NEW.lead_id;
       END`);
   }
@@ -197,13 +199,13 @@ export function readAutoReviewProjection(
     let row = select.get(sessionId, leadId) as Row;
     // First use after upgrade or a legacy writer rebuilds from current evidence
     // inside this transaction. Never fall back to the previous payload.
-    if (row.version !== 3 || row.projected_revision !== row.revision || !parseState(row.payload)) {
+    if (row.version !== projectionVersion || row.projected_revision !== row.revision || !parseState(row.payload)) {
       db.prepare(
         "UPDATE auto_review_projections SET revision = revision + 1, payload = CASE WHEN json_valid(payload) THEN json_remove(payload, '$.appendEvent') ELSE NULL END WHERE session_id = ? AND lead_id = ?",
       ).run(sessionId, leadId);
       row = select.get(sessionId, leadId) as Row;
     }
-    if (row.version !== 3 || row.projected_revision !== row.revision || !row.payload)
+    if (row.version !== projectionVersion || row.projected_revision !== row.revision || !row.payload)
       throw new Error('Authorization projection is not synchronized');
     const value = parseState(row.payload);
     if (!Number.isSafeInteger(row.revision) || !value) {
