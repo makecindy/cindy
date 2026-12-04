@@ -1653,7 +1653,7 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
     // A Setext underline must belong to an existing paragraph in the same
     // physical quote/list containers; an isolated '=' is ordinary text.
     const html = content.match(/^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i);
-    const blockTag = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$)/i.test(content);
+    const blockTag = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$)/i.test(content);
     MARKDOWN_HTML_TOKEN.lastIndex = 0;
     const tag = /^ {0,3}<\/?[a-z]/i.test(content) ? MARKDOWN_HTML_TOKEN.exec(content.trim()) : null;
     // Complete non-block tags start HTML blocks only outside a paragraph.
