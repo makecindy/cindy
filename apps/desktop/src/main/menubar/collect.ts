@@ -23,6 +23,7 @@ import type {
 } from '@cindy/maker-shared/subscription-usage';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 
 import type { MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
@@ -107,6 +108,8 @@ export interface MenubarCollectDeps {
   readPluginEnginePool?(providerId: string): Promise<SubscriptionPoolView>;
   /** Models of the local execution leases for this exact account, not aggregate token history. */
   readLocalPluginAccountQuotaModels?(engineKey: string, accountId: string, nowMs: number): readonly string[];
+  /** Local API-equivalent capacity estimates for a single-account (non-pooled) local source. */
+  readSubscriptionCapacity?(source: MenubarSubscriptionInput, nowMs: number): readonly SubscriptionCapacityEstimate[];
   /** Reads one plugin engine's current account usage; null when unreadable or empty. */
   readPluginEngineUsage?(key: string): Promise<GhostHarnessUsage | null>;
   /** Subscriptions on the user's other computers, already read and mapped. */
@@ -276,6 +279,21 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     ...currentRemote.filter((source) => source.lastSeenAtMs == null),
   ];
   const distinct = distinctLocalSubscriptions(sources);
+  if (deps.readSubscriptionCapacity) {
+    for (const source of distinct) {
+      if (
+        source.kind === 'subscription' &&
+        !source.pooled &&
+        !source.device &&
+        !source.shared &&
+        !source.capacity?.length &&
+        source.windows.length > 0
+      ) {
+        const capacity = deps.readSubscriptionCapacity(source, collectedAt);
+        if (capacity.length > 0) source.capacity = capacity;
+      }
+    }
+  }
   sources.splice(0, sources.length, ...distinct, ...distinctRemoteSubscriptions(distinct, currentRemote));
 
   let updatedAtMs: number | null = null;
@@ -668,6 +686,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
       accountKeys: [...(source.accountKeys ?? []), ...(account.accountKey ? [`${source.family}:verified:${account.accountKey}`] : []), ...(identity ? [`${source.family}:identity:${identity.toLowerCase()}`] : [])],
       pooled: true,
       consuming: account.running > 0,
+      ...(signedIn && account.capacity?.length ? { capacity: account.capacity } : {}),
       resetCredits: null,
     };
   });
@@ -1201,6 +1220,7 @@ export function pluginEnginePoolSources(
       accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],
       pooled: true,
       consuming: account.running > 0,
+      ...(account.capacity?.length ? { capacity: account.capacity } : {}),
       ...(focusModels?.length ? { focusModels: pluginQuotaModelRefs(engine, focusModels) } : {}),
     }];
   });

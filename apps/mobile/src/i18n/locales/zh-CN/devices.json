@@ -483,7 +483,8 @@
       "orcaRemoteLead": "来自 {{device}} 的协同",
       "createdByTask": "由其他任务创建",
       "createdByTaskNamed": "由任务「{{title}}」创建",
-      "unknownDevice": "另一台电脑"
+      "unknownDevice": "另一台电脑",
+      "im": "IM 分组"
     },
     "accounts": {
       "title": "切换账号",
@@ -640,7 +641,8 @@
       "groupHint": {
         "device": "最外层",
         "dialogue": "没有项目的任务",
-        "automation": "自动化运行的任务"
+        "automation": "自动化运行的任务",
+        "im": "来自 IM 渠道的任务"
       },
       "sortByHint": {
         "priority": "等你处理的在前",
@@ -656,12 +658,15 @@
       "hideOptions": {
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
-        "teammates": "伙伴的任务"
+        "teammates": "伙伴的任务",
+        "im": "IM 任务"
       },
       "taskInfoSection": {
         "identity": "任务标识",
         "meta": "右侧信息 · 按勾选顺序显示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "搜索标题或内容…",

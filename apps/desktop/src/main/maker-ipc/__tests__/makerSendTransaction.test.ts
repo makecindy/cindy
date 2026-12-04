@@ -5877,7 +5877,7 @@ describe('session-agent-switch handoff injection', () => {
       const pending = new Map([['session-1', { targetAgentKind }]]);
       const beforeSend = vi.fn(async () => undefined);
       const bindings = {
-        scheduledModelScope: { restore: vi.fn(async () => undefined) },
+        scheduledModelScope: { restoreBeforeSend: vi.fn(async () => undefined) },
         applySilentGatewaySwitchForSend: vi.fn(async () => undefined),
         // UI-origin cross-engine preparation can return without clearing the intent.
         applyPendingAgentSwitchIfIdle: vi.fn(async () => undefined),

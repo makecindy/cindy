@@ -87,6 +87,7 @@ struct MBFact: Decodable, Equatable, Hashable {
   let label: String
   let value: String
   let sub: String
+  let detail: String?
 }
 
 struct MBAction: Decodable, Equatable {
@@ -228,9 +229,25 @@ struct MBScopeData: Decodable, Equatable {
   let note: String
 }
 
+struct MBPlanCapacity: Decodable, Identifiable, Equatable {
+  let id: String
+  let sourceId: String
+  let name: String
+  let subtitle: String
+  let logoSvg: String
+  let color: String
+  let ready: Bool
+  let fullValue: Double
+  let remainingValue: Double
+  let valueLabel: String
+  let meta: String
+  let remainingFraction: Double
+}
+
 struct MBUsage: Decodable, Equatable {
   let days: [String]
   let scopes: [String: MBScopeData]
+  let plans: [MBPlanCapacity]?
 }
 
 struct MBManageRow: Decodable, Identifiable, Equatable {
@@ -689,6 +706,7 @@ enum Page: Equatable {
 enum UsageList: String {
   case models
   case tasks
+  case plans
 }
 
 @MainActor
@@ -3425,7 +3443,7 @@ struct DetailPage: View {
           .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(content.facts, id: \.self) { fact in
+          ForEach(Array(content.facts.enumerated()), id: \.offset) { _, fact in
             FactCard(fact: fact)
           }
         }
@@ -3508,10 +3526,43 @@ struct DetailPage: View {
 
 struct FactCard: View {
   let fact: MBFact
+  @State private var expanded = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var hasDetail: Bool {
+    guard let detail = fact.detail else { return false }
+    return !detail.isEmpty
+  }
 
   var body: some View {
+    if hasDetail {
+      Button {
+        if reduceMotion {
+          expanded.toggle()
+        } else {
+          withAnimation(Motion.quick) { expanded.toggle() }
+        }
+      } label: {
+        cardContent
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(fact.detail ?? "")
+    } else {
+      cardContent
+    }
+  }
+
+  private var cardContent: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+      HStack(spacing: 4) {
+        Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+        if hasDetail {
+          Spacer(minLength: 2)
+          Image(systemName: expanded ? "info.circle.fill" : "info.circle")
+            .font(.system(size: 9.5))
+            .foregroundStyle(expanded ? Palette.ink2 : Palette.ink3)
+        }
+      }
       Text(fact.value)
         .font(.system(size: fact.value.count > 14 ? 12 : 15, weight: .semibold))
         .tracking(fact.value.count > 14 ? 0 : -0.3)
@@ -3519,12 +3570,24 @@ struct FactCard: View {
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.top, fact.value.count > 14 ? 4 : 2)
-      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1).padding(.top, 1)
+      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.85).padding(.top, 1)
+      if expanded, let detail = fact.detail, !detail.isEmpty {
+        Rectangle()
+          .fill(Palette.line)
+          .frame(height: 0.5)
+          .padding(.vertical, 6)
+        Text(detail)
+          .font(.system(size: 10.5))
+          .foregroundStyle(Palette.ink2)
+          .lineSpacing(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(EdgeInsets(top: 9, leading: 11, bottom: 9, trailing: 11))
     .background(RoundedRectangle(cornerRadius: 12, style: .circular).fill(Palette.tile))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+    .contentShape(RoundedRectangle(cornerRadius: 12, style: .circular))
   }
 }
 
@@ -3571,25 +3634,40 @@ struct UsagePage: View {
             .padding(EdgeInsets(top: 4, leading: 18, bottom: 0, trailing: 18))
           harnessSplit(byHarness: byHarness, total: total)
             .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
-          Picker("", selection: $store.usageList) {
-            Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
-            Text(store.s("listTasks")).tag(UsageList.tasks)
+          let plans = view.usage.plans ?? []
+          let effectiveList: UsageList = store.usageList == .plans && plans.isEmpty ? .models : store.usageList
+          if plans.isEmpty {
+            Picker("", selection: $store.usageList) {
+              Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
+              Text(store.s("listTasks")).tag(UsageList.tasks)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
+          } else {
+            HStack(spacing: 14) {
+              usageListTab(.models, title: store.s("listModels", ["n": String(range)]), active: effectiveList == .models)
+              usageListTab(.tasks, title: store.s("listTasks"), active: effectiveList == .tasks)
+              usageListTab(.plans, title: store.s("listPlans"), active: effectiveList == .plans)
+              Spacer(minLength: 0)
+            }
+            .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
           }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .controlSize(.small)
-          .fixedSize()
-          .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
           Group {
-            if store.usageList == .models {
+            if effectiveList == .models {
               modelList(data?.models[String(range)] ?? [])
-            } else {
+            } else if effectiveList == .tasks {
               taskList
+            } else {
+              planList(plans)
             }
           }
           .padding(.horizontal, 10)
-          if let note = data?.note, !note.isEmpty {
-            Text(note)
+          let footnoteText = effectiveList == .plans ? store.s("plansNote") : (data?.note ?? "")
+          if !footnoteText.isEmpty {
+            Text(footnoteText)
               .font(.system(size: 10.5))
               .foregroundStyle(Palette.ink3)
               .lineSpacing(2)
@@ -3764,6 +3842,39 @@ struct UsagePage: View {
     }
   }
 
+  private func usageListTab(_ tab: UsageList, title: String, active: Bool) -> some View {
+    Button { store.usageList = tab } label: {
+      Text(title)
+        .foregroundStyle(active ? Palette.ink : Palette.ink3)
+        .font(.system(size: 12, weight: .medium))
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .frame(minHeight: 28)
+        .overlay(alignment: .bottomLeading) {
+          Capsule().fill(active ? Palette.ink2 : .clear).frame(width: 12, height: 1.5)
+        }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(active ? .isSelected : [])
+  }
+
+  private func planList(_ plans: [MBPlanCapacity]) -> some View {
+    let maxFull = max(plans.filter(\.ready).map(\.fullValue).max() ?? 0, 0.01)
+    return VStack(spacing: 4) {
+      if plans.isEmpty {
+        emptyRow(store.s("noUsage"))
+      }
+      ForEach(plans) { plan in
+        UsagePlanRow(plan: plan, maxFull: maxFull) {
+          if view.details[plan.sourceId] != nil {
+            store.go(.detail(plan.sourceId))
+          }
+        }
+      }
+    }
+  }
+
   private var taskList: some View {
     let tasks = view.tasks.sorted { $0.value > $1.value }
     return VStack(spacing: 0) {
@@ -3785,6 +3896,74 @@ struct UsagePage: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 8)
       .frame(height: 26)
+  }
+}
+
+struct UsagePlanRow: View {
+  let plan: MBPlanCapacity
+  let maxFull: Double
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 7) {
+          LogoView(svg: plan.logoSvg, size: 12)
+          Text(plan.name)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          if !plan.subtitle.isEmpty {
+            Text(plan.subtitle)
+              .font(.system(size: 10.5))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+          Spacer(minLength: 6)
+          Text(plan.valueLabel)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(plan.ready ? Palette.ink : Palette.ink3)
+            .monospacedDigit()
+            .lineLimit(1)
+        }
+        if plan.ready, plan.fullValue > 0 {
+          GeometryReader { geo in
+            let totalFraction = CGFloat(min(1, max(0.06, plan.fullValue / maxFull)))
+            let remainFraction = totalFraction * CGFloat(min(1, max(0, plan.remainingFraction)))
+            let barColor = Palette.named(plan.color)
+            ZStack(alignment: .leading) {
+              Capsule().fill(Palette.ink5)
+              Capsule()
+                .fill(barColor.opacity(0.28))
+                .frame(width: max(4, geo.size.width * totalFraction))
+              if remainFraction > 0.005 {
+                Capsule()
+                  .fill(barColor)
+                  .frame(width: max(4, geo.size.width * remainFraction))
+              }
+            }
+          }
+          .frame(height: 4)
+        }
+        Text(plan.meta)
+          .font(.system(size: 10.5))
+          .foregroundStyle(Palette.ink3)
+          .monospacedDigit()
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 6)
+      .background(RoundedRectangle(cornerRadius: 8, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(plan.name), \(plan.valueLabel), \(plan.meta)")
   }
 }
 

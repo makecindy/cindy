@@ -61,8 +61,8 @@ const DEFAULT_POLL_MS = 600;
 const WAKEUP_POLL_MS = 50;
 const CHAT_SYNC_DEBOUNCE_MS = 150;
 const PROGRESS_INITIAL_DELAY_MS = 18_000;
-const PROGRESS_MIN_INTERVAL_MS = 25_000;
-const PROGRESS_MAX_UPDATES = 1;
+const PROGRESS_MIN_INTERVAL_MS = 60_000;
+const PROGRESS_MAX_UPDATES = 4;
 
 export type VoiceChatMessageSnapshot = {
   role: 'user' | 'assistant' | 'error';

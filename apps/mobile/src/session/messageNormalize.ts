@@ -70,6 +70,7 @@ import {
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
 import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
+import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   parseMobilePersistedSessionReferenceMetadata,
   type MobilePersistedSessionReferenceMetadata,
@@ -164,6 +165,11 @@ export interface NormalizedRemoteMessage {
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   /** Orca 协同卡片(Lead 派活 / Lead↔worker 互发消息);存在时由 MessageRenderer 渲染成专属卡片而非普通气泡。 */
   orcaCard?: OrcaCollabCard;
+  /**
+   * 宿主盖章(agentMeta.origin.kind='orca')的 Orca 互发消息的发送方:与 orcaCard 同时存在,渲染层优先按它画成
+   * 回复侧「发送方一行 + 正文预览」;只有信封、没有宿主来源的旧行没有它,保持原协同卡片。
+   */
+  agentSender?: MessageSender;
   /** Structured settled ask_user classification for rich history card & safe expired follow-up. */
   askUserCard?: {
     requestId?: string;
@@ -627,6 +633,7 @@ export function normalizeRemoteMessages(
         orcaAutoBridgeBatchCount(orcaOrigin),
       );
       if (reportCard) {
+        const agentSender = readMessageSender(message.content, message.agentMeta);
         result.push({
           key: messageNormalizeKey(message),
           source: message,
@@ -637,6 +644,7 @@ export function normalizeRemoteMessages(
           label: reportCard.variant === 'report' ? 'orca:report' : 'user',
           body: reportCard.body,
           orcaCard: reportCard,
+          ...(isOrcaMessageSender(agentSender) ? { agentSender } : {}),
           align: 'agent',
           createdAt: message.createdAt,
           ...(orcaAutoBridgeBatchCount(orcaOrigin) ? {} : readSessionOrigin(message)),

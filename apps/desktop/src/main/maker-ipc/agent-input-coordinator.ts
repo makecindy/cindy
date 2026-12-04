@@ -842,6 +842,7 @@ export interface AgentInputCoordinatorDeps {
     sessionId: string,
     items: AgentInputQueueSnapshotItem[],
     orcaReportsStopped?: boolean,
+    queuePausedByUser?: boolean,
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
@@ -2048,13 +2049,19 @@ export class AgentInputCoordinator {
     return this.projectQueueInspection(state);
   }
 
-  /** The original input is still queued because its working directory was unavailable before dispatch. */
-  getWorkdirBlockedQueueHead(sessionId: string): string | undefined {
+  /** Explain a still-blocked head to a caller that explicitly resumed the queue. */
+  getQueueBlockAfterResume(sessionId: string) {
     const state = this.states.get(sessionId);
-    if (state?.recovery?.kind !== 'queue-head' || !state.error?.startsWith('WORKDIR_MISSING: ')) return;
+    if (state?.recovery?.kind !== 'queue-head' || this.isDispatchBoundaryBusy(sessionId, state)) return;
     const head = state.pendingQueue[0];
-    if (head?.clientId === state.recovery.clientId && !this.isDispatchBoundaryBusy(sessionId, state)) {
-      return head.clientId;
+    if (!head || head.clientId !== state.recovery.clientId) return;
+    if (state.error?.startsWith('WORKDIR_MISSING: ')) {
+      return { code: 'WORKDIR_MISSING', queuedMessageId: head.clientId, nextAction: 'retry',
+        message: 'Restore the working directory, then retry the queued message.' };
+    }
+    if (head.origin?.kind === 'session' && state.error === '[NOT_FOUND] Session does not exist') {
+      return { code: 'NOT_FOUND', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
+        message: 'Check the target queue and history for this message ID. Retry only if the session is available, the same ID is still the failed head, and delivery is confirmed absent.' };
     }
   }
 
@@ -2176,9 +2183,11 @@ export class AgentInputCoordinator {
     }
     let items: SnapshotQueueItem[];
     let savedOrcaReportsStopped = false;
+    let savedQueuePausedByUser = false;
     try {
       const snapshot = await this.deps.loadQueueSnapshot!(sessionId);
       savedOrcaReportsStopped = !Array.isArray(snapshot) && snapshot.orcaReportsStopped;
+      savedQueuePausedByUser = !Array.isArray(snapshot) && snapshot.queuePausedByUser === true;
       items = (Array.isArray(snapshot) ? snapshot : snapshot.items)
         .map(sanitizeQueuedMessageForPersistence)
         .map(normalizeRestoredSyntheticTrigger)
@@ -2284,7 +2293,7 @@ export class AgentInputCoordinator {
     // 收口点直接跳过,避免每次打开会话都发一次冗余覆盖写/删除。只要有丢弃项就
     // 留空，让 maybePersistQueueSnapshot 把清理后的快照写回盘面。
     if (staleClearItems.length === 0) {
-      this.lastQueueSnapshotJson.set(sessionId, JSON.stringify([items, savedOrcaReportsStopped]));
+      this.lastQueueSnapshotJson.set(sessionId, JSON.stringify([items, savedOrcaReportsStopped, savedQueuePausedByUser]));
     } else {
       this.lastQueueSnapshotJson.delete(sessionId);
     }
@@ -2397,7 +2406,12 @@ export class AgentInputCoordinator {
       : [...restoredQueue, ...state.pendingQueue];
     // A cold Stop may finish aborting after this read. Keep recovered inputs
     // paused even while the old vendor turn still reports itself as running.
-    if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
+    // Preserve an explicit pre-restart user pause (Stop / Rewind) as non-restore
+    // pause so startup auto-resume or subsequent turn completions never unlock it.
+    if (savedQueuePausedByUser && !state.queuePaused && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+    } else if (!state.queuePaused && (wasQuiet || state.orcaReportsStopped === true)) {
       state.queuePaused = true;
       state.queuePausedByRestore = true;
     }
@@ -2405,12 +2419,13 @@ export class AgentInputCoordinator {
       sessionId,
       restored: restoredQueue.length,
       paused: state.queuePaused,
+      userPaused: savedQueuePausedByUser,
     });
     // 清除 in-flight 标记 BEFORE scheduleDrain:drain 的微任务检查
     // queueRestorePromises,必须在此之前清掉否则 getDrainableHead 永远返回 null。
     this.queueRestorePromises.delete(sessionId);
     this.emit(sessionId);
-    if (!state.queuePaused || this.restoredOrcaReports.has(state.pendingQueue[0]))
+    if (!state.queuePaused || (state.queuePausedByRestore && this.restoredOrcaReports.has(state.pendingQueue[0])))
       this.scheduleDrain(sessionId, 'queue-snapshot-restored');
   }
 
@@ -2539,6 +2554,48 @@ export class AgentInputCoordinator {
     }
     this.enqueue(sessionId, item, { [startupInterruptedContinuation]: true });
     return true;
+  }
+
+  /**
+   * Release a restore-only pause on startup for an active session whose pre-restart
+   * queued inputs were not explicitly paused by the user and have no interrupted turn
+   * or blocking recovery ahead of them.
+   */
+  resumeRestoredQueueForStartup(sessionId: string): boolean {
+    const state = this.getState(sessionId);
+    if (
+      !this.isQueueRestored(sessionId) ||
+      this.isDispatchBoundaryBusy(sessionId, state) ||
+      state.lastUserActionAt !== null ||
+      !this.canAutoReleaseRestorePausedQueue(state)
+    ) {
+      return false;
+    }
+    state.queuePaused = false;
+    state.queuePausedByRestore = false;
+    log.info('released restore-paused queue on startup', {
+      sessionId,
+      remainingQueued: state.pendingQueue.length,
+    });
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'startup-restored-queue');
+    return true;
+  }
+
+  private canAutoReleaseRestorePausedQueue(state: SessionInputState): boolean {
+    const head = state.pendingQueue[0];
+    return Boolean(
+      state.queuePaused &&
+      state.queuePausedByRestore &&
+      state.orcaReportsStopped !== true &&
+      head &&
+      !this.queuedRemoteCompatRefusals.has(head) &&
+      !state.recovery &&
+      !state.error &&
+      !state.autoResumePending &&
+      !state.queueAbortPending &&
+      state.queueInteractionLocks.length === 0,
+    );
   }
 
   /**
@@ -4154,14 +4211,18 @@ export class AgentInputCoordinator {
     if (state.activeTurn && state.activeTurn.continuationOwnerClientId !== null) {
       state.activeTurn.continuationOwnerClientId = null;
     }
+    const wasUserPaused = state.queuePaused && !state.queuePausedByRestore;
+    const isServiceShutdown = lifecycle === 'service-shutdown';
     const shouldPause = Boolean(preserveQueue && opts?.pauseQueue && (
       state.pendingQueue.length > 0
       || (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId))
     ));
     state.queuePaused = shouldPause;
-    // Ordinary Stop remains explicit. Restart, like crash recovery, may be
-    // released by the next deliberate user input, never by background enqueue.
-    state.queuePausedByRestore = shouldPause && opts?.resumeOnUserInput === true;
+    // Ordinary Stop remains explicit. Service shutdown and restart, like crash recovery,
+    // preserve an existing explicit user pause while never turning an active queue into one.
+    state.queuePausedByRestore = shouldPause && (
+      opts?.resumeOnUserInput === true || (isServiceShutdown && !wasUserPaused)
+    );
     state.uncertainDeliveryClientId = null;
     state.queueAbortPending = shouldPause && this.isDispatchBoundaryBusy(sessionId, state);
     const abortBoundaryToken = Symbol('agent-input-abort-boundary');
@@ -6204,6 +6265,18 @@ export class AgentInputCoordinator {
         !active.item.sharedTaskAuthor && !isSchedulerOriginItem(active.item)) {
       state.providerContinuationCandidate = { turn: active, sessionIdentity };
     }
+    // Pre-restart queued inputs that were not explicitly paused by the user should
+    // automatically unlock and continue once an active/resumed turn completes cleanly.
+    // Explicit user pauses (Stop / Rewind) keep queuePausedByRestore=false and stay paused;
+    // failed turns take the error branch above and never skip ahead to queued follow-ups.
+    if (active && !active.stopped && this.canAutoReleaseRestorePausedQueue(state)) {
+      state.queuePaused = false;
+      state.queuePausedByRestore = false;
+      log.info('released restore-paused queue after turn completed', {
+        sessionId,
+        remainingQueued: state.pendingQueue.length,
+      });
+    }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'turn-done');
   }
@@ -6444,12 +6517,15 @@ export class AgentInputCoordinator {
     if (!state) return;
     const items = this.computeQueueSnapshotItems(sessionId, state);
     const orcaReportsStopped = state.orcaReportsStopped === true;
-    const json = JSON.stringify([items, orcaReportsStopped]);
+    const queuePausedByUser = items.length > 0 && state.queuePaused && !state.queuePausedByRestore;
+    const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
-    const result = orcaReportsStopped
-      ? this.deps.persistQueueSnapshot(sessionId, items, true)
-      : this.deps.persistQueueSnapshot(sessionId, items);
+    const result = queuePausedByUser
+      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, true)
+      : orcaReportsStopped
+        ? this.deps.persistQueueSnapshot(sessionId, items, true)
+        : this.deps.persistQueueSnapshot(sessionId, items);
     if (result && typeof (result as Promise<void>).catch === 'function') {
       (result as Promise<void>).catch(() => {
         if (this.lastQueueSnapshotJson.get(sessionId) === json) {

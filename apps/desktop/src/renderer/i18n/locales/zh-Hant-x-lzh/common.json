@@ -1760,7 +1760,19 @@
       "deviceSub": "君之他機",
       "full": "滿額",
       "notStarted": "尚未啟計",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "週滿額約估",
+      "monthlyCapacity": "月滿額約估",
+      "windowCapacity": "期滿額約估",
+      "capacitySub": "餘 {{remaining}} · 約 {{tokens}} token",
+      "capacityTokensOnly": "約 {{tokens}} token",
+      "capacityLeftOnly": "餘 {{remaining}}",
+      "capacityLocalOnly": "本機參估",
+      "capacityDetail": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%）推算，他機耗用不計入校準。",
+      "capacityDetailCache": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）推算，他機耗用不計入校準。",
+      "capacityWarmingProgress": "已採 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待續用以校準",
+      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新開差事",
@@ -1887,7 +1899,13 @@
       "needsInput_other": "{{n}} 件差事待君定奪",
       "unreadCount_other": "{{n}} 件未閱",
       "moreRunning": "+{{n}} 件方行",
-      "runningCount_other": "{{n}} 件方行"
+      "runningCount_other": "{{n}} 件方行",
+      "listPlans": "方案體量",
+      "plansNote": "依公開 API 參價與本機所觀限額之變於本地推算，實得 token 數隨模型與快取比例而異。"
+    },
+    "plans": {
+      "meta": "餘 {{remaining}} · 約 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "餘 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11628,7 +11646,9 @@
     "paceTrendFast": "依今均速，偏快（約略之勢）",
     "paceTrendNormal": "依今均速，如常（約略之勢）",
     "paceTrendSlow": "依今均速，偏慢（約略之勢）",
-    "includedLabel": "內含 {{name}}"
+    "includedLabel": "內含 {{name}}",
+    "capacityLine": "尚餘 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
+    "capacityLineNoTokens": "尚餘 {{remaining}} / 滿額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -18177,6 +18197,18 @@
       "orcaFromWorker": "Worker 之訊",
       "orcaFromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之訊",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所報凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事畢，自動回報",
+        "autoFailed": "Worker 中輟 · 自動回報",
+        "openWorker": "於協同欄觀之",
+        "openTask": "啟此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 來",
       "deviceSentMobileNamed": "自手機「{{name}}」所遣",
       "deviceSentMobile": "自手機所遣",
@@ -19043,12 +19075,14 @@
         "flat": "平列",
         "device": "機",
         "dialogue": "言談",
-        "automation": "自運"
+        "automation": "自運",
+        "im": "即時通訊"
       },
       "filterGroupByHint": {
         "device": "最外之層",
         "dialogue": "無案之差事",
-        "automation": "自運所行之差事"
+        "automation": "自運所行之差事",
+        "im": "即時通訊所來之差事"
       },
       "filterGroupByDeviceManualTip": "手動排序時，暫不能依裝置分組",
       "deviceGroup": {
@@ -19108,7 +19142,8 @@
       "hideOptions": {
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
-        "teammates": "同伴之務"
+        "teammates": "同伴之務",
+        "im": "即時通訊之務"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已擇 {{count}} 位",
@@ -19428,6 +19463,10 @@
         "rename": "案易名",
         "pin": "置頂此案",
         "unpin": "解置頂此案",
+        "hideProject": "隱專案",
+        "hideProjectTitle": "自專案錄隱「{{name}}」乎？",
+        "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。",
+        "hideProjectFailed": "專案未能隱。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
         "removeFromSidebarConfirmDescription": "未歸檔之差事凡 {{count}}，仍可於「對話」續辦。",
@@ -19464,7 +19503,8 @@
         "project": "案",
         "dialogue": "言談",
         "automation": "自運",
-        "device": "機"
+        "device": "機",
+        "im": "即時通訊"
       },
       "taskStatusHeading": "差事狀態",
       "taskStatus": {
@@ -22998,6 +23038,64 @@
           "contact": "聯絡人",
           "phone": "聯絡電話",
           "email": "信箱"
+        },
+        "selfService": {
+          "subtitle": "具填發票諸項，呈遞後自入開票之序。",
+          "orderSummaryLabel": "單據大略",
+          "titleTypeLabel": "抬頭之別",
+          "personalTab": "個人抬頭",
+          "companyTab": "企業抬頭",
+          "titlePlaceholder": "填姓名或「個人」",
+          "deliveryEmail": "收票郵址",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "聯絡人（可略）",
+          "contactPlaceholder": "聯絡人姓名",
+          "phoneOptional": "電話（可略）",
+          "phonePlaceholder": "電話號碼",
+          "holdHint": "付款滿七日，自呈司庫開具，成則發至上列郵址。",
+          "companyMailHint": "請以鈐蓋公章之報銷說明並單據寄至",
+          "submitAction": "呈遞開票",
+          "submitting": "呈遞中…",
+          "detailTitle": "開票進度",
+          "statusLabel": "狀態",
+          "invoiceNumber": "發票編號",
+          "copyNumber": "謄錄編號",
+          "issuedAt": "開票之日",
+          "cancelAction": "撤回所請",
+          "canceling": "撤回中…",
+          "statuses": {
+            "REQUESTED": "待開票",
+            "SENT": "開票中",
+            "ISSUED": "已開票",
+            "VOID_REQUESTED": "紅沖中",
+            "VOIDED": "已作廢",
+            "REJECTED": "已駁回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款滿七日自呈司庫，未呈之前皆可撤回更易。",
+            "SENT": "已呈司庫開具，成則徑發至收票郵址。",
+            "ISSUED": "發票既成，已發至收票郵址。",
+            "VOID_REQUESTED": "方候司庫紅沖作廢。",
+            "VOIDED": "此票已作廢。",
+            "REJECTED": "此請未准，可復呈之。",
+            "CANCELED": "此請已撤，可復呈之。"
+          },
+          "toasts": {
+            "submitted": "開票之請已呈遞",
+            "canceled": "開票之請已撤回",
+            "numberCopied": "發票編號已謄錄",
+            "numberCopyFailed": "謄錄編號未成，請重試"
+          },
+          "errors": {
+            "titleRequired": "請填發票抬頭",
+            "emailInvalid": "請填有效之收票郵址",
+            "invalidParams": "請核抬頭與郵址後再試",
+            "notAvailable": "此單現不可開票，請重新整理後再試",
+            "submitFailed": "呈遞未成，請少頃再試",
+            "cancelNotAllowed": "此請已入司庫之序，今不可撤回",
+            "cancelFailed": "撤回未成，請重新整理後再試"
+          }
         }
       },
       "states": {
@@ -25262,7 +25360,19 @@
     "quotaUpdating": "餘量待新",
     "quotaResetSoon": "將重置",
     "quotaAverageHint": "週限額 · 諸帳號等權均值",
-    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。"
+    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。",
+    "capacity": {
+      "weeklyLabel": "週滿額參估",
+      "monthlyLabel": "月滿額參估",
+      "readyFull": "{{full}}（尚餘 {{remaining}} · 約 {{tokens}} token）",
+      "readyTokens": "{{full}}（約 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚餘 {{remaining}}）",
+      "warmingProgress": "採錄中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "採錄中，續用乃估",
+      "provenance": "據本機 {{samples}} 次限額之變（累 {{delta}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "provenanceCache": "據本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "warmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其參估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此輪已畢，終答如下：",

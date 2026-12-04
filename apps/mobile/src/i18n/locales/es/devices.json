@@ -486,7 +486,8 @@
       "orcaRemoteLead": "Colaboración desde {{device}}",
       "createdByTask": "Abierta por otra tarea",
       "createdByTaskNamed": "Abierta por la tarea «{{title}}»",
-      "unknownDevice": "otro ordenador"
+      "unknownDevice": "otro ordenador",
+      "im": "Grupo de IM"
     },
     "accounts": {
       "title": "Cambiar de cuenta",
@@ -644,7 +645,8 @@
       "groupHint": {
         "device": "Nivel exterior",
         "dialogue": "Sesiones sin proyecto",
-        "automation": "Ejecuciones de automatizaciones"
+        "automation": "Ejecuciones de automatizaciones",
+        "im": "Tareas de canales de IM"
       },
       "sortByHint": {
         "priority": "Primero las que te esperan",
@@ -660,12 +662,15 @@
       "hideOptions": {
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
-        "teammates": "Tareas de amigos"
+        "teammates": "Tareas de amigos",
+        "im": "Tareas de IM"
       },
       "taskInfoSection": {
         "identity": "Identificadores de la sesión",
         "meta": "Detalles a la derecha · en el orden en que los eliges"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM"
     },
     "search": {
       "placeholder": "Buscar en títulos o contenido…",
