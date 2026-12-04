@@ -114,7 +114,7 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
     const modelName = findCatalogModel(source, route.model, agent)?.name
       ?? findCatalogModel(provider, route.model, agent)?.name
       ?? displayNameOfStoredModelId(route.model);
-    const routingLabelClass = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-4 text-[var(--text-secondary)]';
+    const routingLabelClass = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-[1.455] text-[var(--text-secondary)]';
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
     return <div key={session.id} className="provider-task-row relative flex min-h-14 items-center gap-2 rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
@@ -123,11 +123,11 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
           {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-14 font-medium leading-5 text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
-          <span className="block truncate text-12 leading-4 text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
+          <span className="block truncate text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)}</span>
+          <span className="block truncate text-12 leading-[1.333] text-[var(--text-tertiary)]">{t(`${key}.status.${status}`)}{project ? ` · ${project}` : ''}</span>
         </span>
       </button>
-      <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-4 text-[var(--text-secondary)]">
+      <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
         <div className="flex max-w-full items-center gap-1.5">
           <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
           {selection && (selection.deviceId
@@ -160,8 +160,8 @@ export function ProviderTasksDialog({ provider, providerCatalog, rows, summary, 
       }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
         <div className="flex shrink-0 items-start gap-3 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-15 font-medium leading-5 text-[var(--text-primary)]">{t(`${key}.title`, { provider: providerDisplayName(provider, t) })}</Dialog.Title>
-            <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-4 text-[var(--text-tertiary)]">
+            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(`${key}.title`, { provider: providerDisplayName(provider, t) })}</Dialog.Title>
+            <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
               {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
               <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
             </Dialog.Description>
