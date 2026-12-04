@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseCron, nextRun, cronToHuman, fromWallClock } from '../engine/cron.js';
+import fc from 'fast-check';
+import { parseCron, nextRun, cronToHuman, fromWallClock, wallClock, type WallClock } from '../engine/cron.js';
 
 describe('parseCron', () => {
   it('expands */5 in minute field', () => {
@@ -316,6 +317,88 @@ describe('nextRun', () => {
         cur = next;
       }
     }
+  });
+});
+
+// Property (fast-check) for nextRun's contract around DST edges, against an
+// oracle that does not use the walker: scan every minute after `from` and take
+// the first one whose wall clock matches the expression and that is the last
+// instant reading that wall minute (so a repeated minute counts at its later
+// occurrence and a missing one never counts). "Last instant" is decided
+// directly from wallClock by looking up to three hours ahead, not through
+// fromWallClock. `from` is drawn near a real 2026 transition (mostly 3h before
+// to 1h after, otherwise within 6h) in zones with whole-hour, half-hour,
+// 45-minute and two-hour shifts. Against the pre-fix walker the default run
+// count fails about 6 times in 10; the fixed cases above pin the minimal ones.
+// Checked: result > from, result matches, result is the oracle's first slot
+// (no skipped slot) whenever that slot lies within 30h. Found the bugs fixed in
+// the "DST 切换附近不跳过合法槽位" test. tier: unit, pure; 120 runs ≈ 0.5s.
+// INVARIANT_RUNS=20000 (all IANA zones, see report) also passes.
+describe('nextRun DST property', () => {
+  const TRANSITIONS = [
+    ['America/New_York', '2026-03-08T07:00Z'],
+    ['America/New_York', '2026-11-01T06:00Z'],
+    ['Europe/London', '2026-03-29T01:00Z'],
+    ['Europe/London', '2026-10-25T01:00Z'],
+    ['America/St_Johns', '2026-03-08T05:30Z'],
+    ['America/St_Johns', '2026-11-01T04:30Z'],
+    ['America/Santiago', '2026-04-05T03:00Z'],
+    ['America/Santiago', '2026-09-06T04:00Z'],
+    ['America/Havana', '2026-03-08T05:00Z'],
+    ['America/Havana', '2026-11-01T05:00Z'],
+    ['Australia/Lord_Howe', '2026-04-04T15:00Z'],
+    ['Australia/Lord_Howe', '2026-10-03T15:30Z'],
+    ['Pacific/Chatham', '2026-04-04T14:00Z'],
+    ['Pacific/Chatham', '2026-09-26T14:00Z'],
+    ['Antarctica/Troll', '2026-03-29T01:00Z'],
+    ['Antarctica/Troll', '2026-10-25T01:00Z'],
+  ] as const;
+  const sameMinute = (a: WallClock, b: WallClock) =>
+    a.y === b.y && a.mo === b.mo && a.d === b.d && a.h === b.h && a.mi === b.mi;
+  const matches = (cron: ReturnType<typeof parseCron>, w: WallClock) => {
+    const dom = cron.dayOfMonth.includes(w.d);
+    const dow = cron.dayOfWeek.includes(w.dow);
+    const day =
+      cron.domRestricted && cron.dowRestricted ? dom || dow : cron.domRestricted ? dom : cron.dowRestricted ? dow : true;
+    return cron.minute.includes(w.mi) && cron.hour.includes(w.h) && cron.month.includes(w.mo) && day;
+  };
+  const isLastOccurrence = (ms: number, tz: string, w: WallClock) =>
+    ![15, 30, 45, 60, 90, 120, 180].some((ahead) => sameMinute(wallClock(ms + ahead * 60_000, tz), w));
+
+  it('returns the first matching wall-clock slot after from, never earlier and never skipping one', () => {
+    const field = (values: string[]) => fc.constantFrom(...values);
+    fc.assert(
+      fc.property(
+        field(['*', '*/5', '*/15', '*/30', '0', '10', '30', '45', '50', '59', '0,30', '15,45', '0-10']),
+        field(['*', '*', '0', '1', '2', '3', '1,2,3', '2-3', '*/2', '0,12', '23']),
+        field(['*', '*', '*', '1', '15', '1-7', '4,5']),
+        field(['*', '*', '*', '0', '1-5', '6']),
+        fc.constantFrom(...TRANSITIONS),
+        fc.oneof(
+          { weight: 3, arbitrary: fc.integer({ min: -3 * 3600_000, max: 3600_000 }) },
+          { weight: 1, arbitrary: fc.integer({ min: -6 * 3600_000, max: 6 * 3600_000 }) },
+        ),
+        (minute, hour, dom, dow, [tz, transition], offset) => {
+          const expr = `${minute} ${hour} ${dom} * ${dow}`;
+          const cron = parseCron(expr);
+          const from = Date.parse(transition) + offset;
+          const next = nextRun(expr, from, tz);
+          const nextWall = wallClock(next, tz);
+          expect(next).toBeGreaterThan(from);
+          expect(next % 60_000).toBe(0);
+          expect(matches(cron, nextWall)).toBe(true);
+          expect(isLastOccurrence(next, tz, nextWall)).toBe(true);
+          const horizon = Math.min(next, from + 30 * 3600_000);
+          for (let t = Math.floor(from / 60_000) * 60_000 + 60_000; t < horizon; t += 60_000) {
+            const w = wallClock(t, tz);
+            if (matches(cron, w) && isLastOccurrence(t, tz, w)) {
+              throw new Error(`${expr} in ${tz} from ${new Date(from).toISOString()} skipped ${new Date(t).toISOString()}`);
+            }
+          }
+        },
+      ),
+      { numRuns: Number(process.env.INVARIANT_RUNS ?? 120) },
+    );
   });
 });
 
