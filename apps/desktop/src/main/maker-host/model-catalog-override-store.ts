@@ -196,6 +196,21 @@ function widenAgentsForDeclaredTargets(
   entry.agents = [...declared, ...missing];
 }
 
+/**
+ * 写入面挡住条目数超限：sanitize 只保留按键排序后的前 MAX_OVERRIDE_ENTRIES_PER_SECTION 条，
+ * 超出的尾部（含本次新写的）下次读就被丢掉，且丢失检查随后会把文件判为不可写，
+ * 用户必须手改文件才能继续在设置里保存（评审 P2）。这里提前拒绝本次保存。
+ */
+function assertPatchCountWithinLimit(patches: Record<string, ModelCatalogOverrideEntry>): void {
+  const count = Object.keys(patches).length;
+  if (count <= MAX_OVERRIDE_ENTRIES_PER_SECTION) return;
+  throw new ModelCatalogOverrideLossError(
+    `model-catalog-overrides.json 的 patches 条目已达上限 ${MAX_OVERRIDE_ENTRIES_PER_SECTION}，` +
+      `本次保存后将有 ${count} 条；超出上限的条目下次启动就会被丢弃。` +
+      '请先在文件里删掉不再需要的条目再保存。',
+  );
+}
+
 /** 从条目里拿指定 agent 的有效思考档位声明（perAgent 覆盖 base，与合并侧一致）。 */
 function effectiveThinking(
   entry: ModelCatalogOverrideEntry | undefined,
