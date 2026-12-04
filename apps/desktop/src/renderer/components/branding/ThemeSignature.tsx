@@ -56,16 +56,12 @@ export function ThemeSignature({ signature, write = false, label, className, sty
   const strokes = useMemo(() => penStrokes(signature), [signature]);
   const explicit = strokes.length > 0 && strokes.every(stroke => stroke.delayMs !== undefined);
   const writable = strokes.length > 0 && (explicit || (signature.writeMs ?? 0) > 0);
-  const [writing, setWriting] = useState(() => write && writable && !reducedMotion);
-  const [measured, setMeasured] = useState<PenTiming[] | null>(null);
-  // A theme switch mid-write can change the strokes before they are re-measured.
-  const timings = measured?.length === strokes.length ? measured : null;
+  const [writingSignature, setWritingSignature] = useState(() => write && writable && !reducedMotion ? signature : null);
+  const writing = write && !reducedMotion && writingSignature === signature;
+  if (writingSignature && !writing) setWritingSignature(null);
+  const [timings, setTimings] = useState<PenTiming[] | null>(null);
   const penRefs = useRef<Array<SVGPathElement | null>>([]);
   const finishedRef = useRef(new Set<number>());
-
-  useEffect(() => {
-    if (reducedMotion) setWriting(false);
-  }, [reducedMotion]);
 
   // Lengths are measured once from the mounted pen paths before the first frame paints.
   useLayoutEffect(() => {
@@ -77,22 +73,21 @@ export function ThemeSignature({ signature, write = false, label, className, sty
         return 0;
       }
     });
-    setMeasured(penTimings(strokes, signature.writeMs ?? 0, lengths));
+    setTimings(penTimings(strokes, signature.writeMs ?? 0, lengths));
   }, [writing, strokes, signature.writeMs]);
 
   useEffect(() => {
     if (!writing || !timings) return;
-    finishedRef.current.clear();
     // Strokes report their own end; the timer only guards against a missed
     // animationend (hidden window, throttled frames) so the mask never lingers.
     const end = Math.max(0, ...timings.map(t => t.delayMs + t.durationMs));
-    const timer = window.setTimeout(() => setWriting(false), end + 500);
+    const timer = window.setTimeout(() => setWritingSignature(null), end + 500);
     return () => window.clearTimeout(timer);
   }, [writing, timings]);
 
   const handlePenEnd = (index: number) => {
     finishedRef.current.add(index);
-    if (finishedRef.current.size >= strokes.length) setWriting(false);
+    if (finishedRef.current.size >= strokes.length) setWritingSignature(null);
   };
 
   const [x, y, w, h] = signature.viewBox;

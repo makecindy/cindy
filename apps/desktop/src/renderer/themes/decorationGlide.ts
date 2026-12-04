@@ -26,8 +26,6 @@ const STATE = 'data-theme-decor-state';
 const SELECTED = `${ROW}[${STATE}="selected"]`;
 /** A remembered starting row older than this belongs to an earlier interaction. */
 const ORIGIN_TTL_MS = 1000;
-/** A new row selected this long after the old one cleared just appears; no ornament was visible meanwhile. */
-const LATE_COMMIT_MS = 200;
 /** A row scrolled out of view starts flush with that list edge, and at least this far from its target. */
 const ENTRY_OFFSET_PX = 14;
 /** Fraction of the glide spent travelling; the rest settles back from the overshoot. */
@@ -180,8 +178,7 @@ interface Flight {
 
 function startRowGlide(glideMs: number): () => void {
   // `before` lists the rows selected at input time, so a row mounted already selected can be told apart.
-  const origins = new WeakMap<Element, { box: GlideBox; at: number; intent: Element | null; before: Element[] | null }>();
-  const clearedAt = new WeakMap<Element, number>();
+  const origins = new WeakMap<Element, { box: GlideBox; at: number; intent: Element | null; before: Element[] }>();
   let flight: Flight | null = null;
 
   /** Positions the clip over the visible list and the glider at the row, by measurement. */
@@ -306,28 +303,20 @@ function startRowGlide(glideMs: number): () => void {
         gained.set(pane, [...(gained.get(pane) ?? []), row]);
       }
     }
-    for (const [pane, row] of lost) {
-      const known = origins.get(pane);
-      if (!known || now - known.at > ORIGIN_TTL_MS) origins.set(pane, { box: paddingBox(row), at: now, intent: null, before: null });
-    }
     for (const pane of new Set([...lost.keys(), ...gained.keys()])) {
-      const origin = origins.get(pane);
+      const remembered = origins.get(pane);
+      const origin = remembered && now - remembered.at <= ORIGIN_TTL_MS ? remembered : undefined;
+      origins.delete(pane);
       // A row mounted already selected sends no attribute record; only input tells it from rows
       // that were selected before (another nav entry), which must never become the target.
       const before = origin?.before;
       const candidates = gained.get(pane)
         ?? (before ? [...pane.querySelectorAll(SELECTED)].filter(row => !before.includes(row)) : []);
       const row = pickRow(candidates, origin?.intent ?? null);
-      if (!row) {
-        // The new row arrives in a later commit; remember when the old ornament went away.
-        if (lost.has(pane)) clearedAt.set(pane, now);
-        continue;
-      }
-      const cleared = lost.has(pane) ? undefined : clearedAt.get(pane);
-      clearedAt.delete(pane);
-      origins.delete(pane);
-      if (!origin || now - origin.at > ORIGIN_TTL_MS || (cleared !== undefined && now - cleared > LATE_COMMIT_MS)) continue;
-      glide(pane, row, origin.box);
+      if (!row) continue;
+      const previous = lost.get(pane);
+      const from = origin?.box ?? (previous ? paddingBox(previous) : undefined);
+      if (from) glide(pane, row, from);
     }
   });
 

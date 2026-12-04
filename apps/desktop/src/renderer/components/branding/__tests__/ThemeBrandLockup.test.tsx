@@ -138,13 +138,14 @@ describe('ThemeSignature writing', () => {
     expect(view.container.querySelector('svg')?.hasAttribute('data-signature-writing')).toBe(false);
   });
 
-  // Independent review 2026-12-04: a theme switch mid-write (e.g. the system
-  // turning dark) to a signature with more strokes read stale timings and threw.
-  it('re-times the pens when the signature changes while writing', () => {
-    const view = render(<ThemeSignature signature={{ ...signature, lines: [signature.lines![0]] }} write label="Cindy" />);
+  it.each([{ lines: ['M1 2 L3 4', 'M5 6 L7 8'] }, { lines: ['M1 2 L3 4'] }])('settles instead of replaying when a different signature takes over: $lines', ({ lines }) => {
+    const view = render(<ThemeSignature signature={signature} write label="Cindy" />);
+    expect(view.container.querySelector('mask')).not.toBeNull();
+    view.rerender(<ThemeSignature signature={{ ...signature, lines }} write label="Cindy" />);
+    expect(view.container.querySelector('mask')).toBeNull();
+    expect(view.container.querySelector('g path')?.getAttribute('d')).toBe(lines[0]);
     view.rerender(<ThemeSignature signature={signature} write label="Cindy" />);
-    const pens = Array.from(view.container.querySelectorAll<SVGPathElement>('mask path'));
-    expect(pens.map(pen => pen.style.animationDelay)).toEqual(['0ms', '500ms']);
+    expect(view.container.querySelector('mask')).toBeNull();
   });
 
   it('finishes from the fallback when stroke ends are never delivered', () => {

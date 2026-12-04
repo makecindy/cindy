@@ -197,7 +197,7 @@ export function LoginBrandStage() {
           {signature ? (
             <ThemeSignature
               signature={signature}
-              write={writeSignature}
+              write={writeSignature && handoff.phase !== 'done' && handoff.brandLayout === 'splash'}
               label={BRAND_NAME}
               className="pointer-events-none absolute select-none"
               style={{

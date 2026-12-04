@@ -182,6 +182,21 @@ describe('theme decoration selection glide', () => {
     expect(fresh.hasAttribute('data-theme-decor-gliding')).toBe(true);
   });
 
+  it('does not bring a cleared ornament back when a selection arrives in a later update', async () => {
+    themeService.applyTheme(gliding);
+    const { rows } = renderPane();
+    const old = row(rows, 100, 36, true);
+    const next = row(rows, 300);
+    next.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    old.removeAttribute(STATE);
+    await flush();
+    next.setAttribute(STATE, 'selected');
+    await flush();
+
+    expect(flights).toHaveLength(0);
+    expect(next.hasAttribute('data-theme-decor-gliding')).toBe(false);
+  });
+
   // Found in the app: opening a task scrolls its message list in the same frame,
   // which cut every glide short. Other areas are ignored; the list's own scroll
   // moves the overlay with the row, and scrolling the row away lands it.

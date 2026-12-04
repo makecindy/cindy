@@ -260,8 +260,8 @@ describe('theme package installation and loading', () => {
     expect(loadLocalThemesSync().themes[0].decorations).toEqual(expected);
   });
 
-  it('rejects decorations in a v1 package before publication', async () => {
-    const inspected = await packageFile([{ ...light, decorations: { selection } }], { 'assets/icon.png': icon }, { formatVersion: 1 });
+  it.each([{ selection }, { selection: { style: 'bogus' } }, { futureSlot: {} }, {}, null])('rejects decorations %j in a v1 package before publication', async (decorations) => {
+    const inspected = await packageFile([{ ...light, decorations }], { 'assets/icon.png': icon }, { formatVersion: 1 });
     await expect(installThemePackage(inspected, getLocalThemesDir())).rejects.toMatchObject({ code: 'invalid' });
     expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
   });
