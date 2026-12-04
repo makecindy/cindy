@@ -45,6 +45,7 @@ import {
 import type { ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
+import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
 import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
@@ -338,6 +339,7 @@ import {
 } from '../shared/secondaryWindow';
 import type {
   SidebarTabReturnedPayload,
+  SidebarTabWindowFocusOptions,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -375,6 +377,7 @@ import { BILLING_INVOKE, type BillingRendererApi } from '../shared/billing';
 import {
   REGION_SCREENSHOT_COMPOSE_CHANNEL,
   type RegionScreenshotComposeRequest,
+  type RegionScreenshotComposeTarget,
 } from '../shared/regionScreenshot';
 import {
   REMOTE_PRECREATED_WORKTREE_LEDGER_CHANNELS,
@@ -943,6 +946,7 @@ const fanOutMakerAuthStateChanged = createIpcFanOut('maker:auth:state-changed');
 const fanOutPluginEnginesChanged = createIpcFanOut('maker:plugin-engines-changed');
 const fanOutMakerAuthLoginProgress = createIpcFanOut('maker:auth:login-progress');
 // 自定义供应商增删改广播 → 各 useProviders 实例 refetch（设置页列表 + 对话模型选择器 live 刷新）。
+const fanOutBailianQuotaChanged = createIpcFanOut('maker:provider:bailian-quota-changed');
 const fanOutMakerProvidersChanged = createIpcFanOut('maker:provider:changed');
 const fanOutMakerChatEmbeddingChanged = createIpcFanOut('maker:chat-embedding:changed');
 const fanOutMakerLocalModelStatus = createIpcFanOut('maker:local-model:status');
@@ -1963,6 +1967,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Library(持久作品库)设置面:概览/选位置(宿主弹原生选择器)/绑定/
     // 迁移/回默认/解绑/删除。删除的破坏性确认在 Renderer 完成。
     usageSummary: (id: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-summary', id),
+    recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation): Promise<void> =>
+      ipcRenderer.invoke('ghosts:record-view-activation', activation),
     usageHistory: (): Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]> => ipcRenderer.invoke('ghosts:usage-history'),
     usageHistorySummary: (subjectId: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-history-summary', subjectId),
     clearUsage: (subjectId: string | null): Promise<void> => ipcRenderer.invoke('ghosts:usage-clear', subjectId),
@@ -2018,6 +2024,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   pluginMarket: {
+    reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
+      ipcRenderer.invoke('plugin-market:review-target', request),
+    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
+      ipcRenderer.invoke('plugin-market:reviews', target, cursor),
+    myReview: (target: import('../shared/pluginMarket').PluginReviewTarget): Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse> =>
+      ipcRenderer.invoke('plugin-market:my-review', target),
+    putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>): Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse> =>
+      ipcRenderer.invoke('plugin-market:put-my-review', target, input),
+    deleteMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget): Promise<void> =>
+      ipcRenderer.invoke('plugin-market:delete-my-review', target),
     lookup: (ghostIds: string[]): Promise<import('../shared/pluginMarket').PluginMarketSnapshot> =>
       ipcRenderer.invoke('plugin-market:lookup', ghostIds),
     query: (input: import('../shared/pluginMarket').PluginMarketQuery): Promise<import('../shared/pluginMarket').PluginMarketPage> =>
@@ -2031,6 +2047,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:snapshot'),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
+    authorUsage: (pluginId: string): Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null> =>
+      ipcRenderer.invoke('plugin-market:author-usage', pluginId),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>
       ipcRenderer.invoke('plugin-market:prepare-share', pluginId, options),
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean): Promise<import('../shared/share').SharePreparation> =>
@@ -2152,6 +2170,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     realtimeCustomVoices: (route, id) => ipcRenderer.invoke('voice-conversation:realtime-custom-voices', route, id),
     cancelRealtimeCustomVoices: (id) => ipcRenderer.invoke('voice-conversation:cancel-realtime-custom-voices', id),
     realtimeModels: () => ipcRenderer.invoke('voice-conversation:realtime-models'),
+    globalPreference: () => ipcRenderer.invoke('voice-conversation:global-preference'),
+    setGlobalMode: (mode) => ipcRenderer.invoke('voice-conversation:set-global-mode', mode),
+    setGlobalRealtimePreference: (selection) => ipcRenderer.invoke('voice-conversation:set-global-realtime', selection),
+    setGlobalSpeechPreference: (selection, sentencePlayback) =>
+      ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback),
+    setGlobalOpeningGreeting: (enabled) =>
+      ipcRenderer.invoke('voice-conversation:set-global-opening-greeting', enabled),
+    playOpeningGreeting: (callId) =>
+      ipcRenderer.invoke('voice-conversation:play-opening-greeting', callId),
+    setCompanionOverride: (botId, override) =>
+      ipcRenderer.invoke('voice-conversation:set-companion-override', botId, override),
+    effectiveConfig: (botId) => ipcRenderer.invoke('voice-conversation:effective-config', botId),
     setRealtimePreference: (botId, selection) => ipcRenderer.invoke('voice-conversation:set-realtime-preference', botId, selection),
     setRealtimeQuestion: (callId, pending) => ipcRenderer.invoke('voice-conversation:realtime-question', callId, pending),
     promoteTurn: (callId, inputId) => ipcRenderer.invoke("voice-conversation:promote-turn", callId, inputId),
@@ -2191,6 +2221,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('voice-conversation:event', listener);
       return () => ipcRenderer.removeListener('voice-conversation:event', listener);
     },
+    runVoiceConductorBenchmark: (input) => ipcRenderer.invoke('voice-conversation:benchmark-run', input),
   } satisfies VoiceConversationApi,
   voiceInput: {
     supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
@@ -2634,7 +2665,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 把页签弹出到独立窗口;已弹出则聚焦。 */
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: { userInitiated?: boolean }): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     /** 页签已在侧边栏关闭:销毁其弹出窗口,不交回。 */
     closeForTab: (tabId: string): Promise<void> =>
@@ -4751,6 +4782,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+        | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
     ) => void,
   ): (() => void) =>
@@ -4759,6 +4791,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const p = payload as {
         type?: unknown;
         target?: unknown;
+        engineKey?: unknown;
         id?: unknown;
         workingDir?: unknown;
         filePath?: unknown;
@@ -4815,6 +4848,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       } else if (p.type === 'settings-navigation') {
         const target = parseSettingsNavigationTarget(p.target);
         if (target) callback({ type: 'settings-navigation', target });
+      } else if (
+        p.type === 'plugin-engine-settings' &&
+        typeof p.engineKey === 'string' &&
+        /^(?:(?:_root__|_ns__[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?__)?[a-z0-9][a-z0-9-]{0,31}):[a-z][a-z0-9-]{0,31}$/.test(p.engineKey)
+      ) {
+        // Main resolves engineKey from the plugin harness registry (`${installedGhostStoragePart}:${harnessId}`);
+        // reject malformed keys and strip any extra fields at the context-bridge boundary.
+        callback({ type: 'plugin-engine-settings', engineKey: p.engineKey });
       } else if (p.type === 'settings' && (p.tab === 'voice-input' || p.tab === 'providers' || p.tab === 'remote-control' || p.tab === 'builtin-tools' || p.tab === 'im-bot')) {
         // connect 只对 providers 页有意义;主进程已做 id 白名单,这里按纵深防御
         // 原样复用同一规则。字段存在但不合法时丢弃整个 payload,不降级成半执行。
@@ -4893,11 +4934,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+    | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
 
-  // 全局截图交给新任务: main 入仓后唤醒, MainLayout 挂载与每次唤醒时取走一次。
+  // 全局截图交给主窗口: main 入仓后唤醒, MainLayout 挂载与每次唤醒时取走一次。
+  // start: 输入框「+」菜单发起截图, 完成后添加到该输入框 (只认主窗口)。
   regionScreenshotCompose: {
     onWake: (callback: () => void): (() => void) => {
       const listener = () => callback();
@@ -4906,6 +4949,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     take: (): Promise<RegionScreenshotComposeRequest | null> =>
       ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.TAKE),
+    start: (target: RegionScreenshotComposeTarget): Promise<boolean> =>
+      ipcRenderer.invoke(REGION_SCREENSHOT_COMPOSE_CHANNEL.START, target),
   },
 
   // ── TextLightbox (text-lightbox F4/F5) ──
@@ -5604,6 +5649,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 隧道(远程会话控制)在 M3 接入。
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }): Promise<void> =>
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
+  // 设备终端窗口：只传设备，ssh 别名由 main 查。
+  openDeviceTerminal: (target: { deviceId: string; name: string }): Promise<void> =>
+    ipcRenderer.invoke(DEVICE_TERMINAL.OPEN, target),
   remoteDesktop: {
     state: (checkWindowsSupport) => ipcRenderer.invoke(DESKTOP_LOCAL.STATE, checkWindowsSupport),
     onPermissionGuideChanged: (listener) => fanOutRemoteDesktopGuideChanged(() => listener()),
@@ -6833,6 +6881,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       interruptedResumeCandidates: (): Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       > => ipcRenderer.invoke('local-db:sessions:interrupted-resume-candidates'),
+      /** 启动期无人值守中断任务自动恢复摘要，供轻量提示消费。 */
+      startupAutoResumeSummary: (): Promise<{
+        mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+        count: number;
+      }> => ipcRenderer.invoke('local-db:sessions:startup-auto-resume-summary'),
       /** 红点派生的周期性重算源:尾部停在未 dismissed 错误行的 active 会话 id。
        *  与 interruptedPending 分开消费——后者只在启动首拉一次(它对正在跑的 turn
        *  天然成立,周期性重跑会把运行中的会话误判为中断)。 */
@@ -7060,7 +7113,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:task-tags:execute', request),
     },
     projectAliases: {
-      snapshot: () => ipcRenderer.invoke('sidebar-settings:get-project-aliases'),
+      snapshot: (input?: { previewName: string }) => ipcRenderer.invoke('sidebar-settings:get-project-aliases', ...(input ? [input] : [])),
       autoIcon: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-auto-icon', input),
       iconImage: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-icon-image', input),
       updateInfo: (input: unknown) => ipcRenderer.invoke('sidebar-settings:set-project-info', input),
@@ -7640,6 +7693,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
      * 供应商账户余额查询（API Key 计费连接的余额卡）。查询型结构化结果：
      * ready 带 snapshot；unsupported / unavailable(error) 不拖拽 UI，快照不含密钥材料。
      */
+    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'disconnect' }): Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult> =>
+      ipcRenderer.invoke('maker:provider:bailian-quota-connection', input),
     fetchProviderAccountUsage: (input: {
       providerId: string;
       forceRefresh?: boolean;
@@ -7705,6 +7760,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       failure?: import('@cindy/model-providers').ProviderModelDiscoveryFailureView;
     }> => ipcRenderer.invoke('maker:provider:models-rediscover', providerId),
     /** 自定义供应商变更广播订阅（返回 off）。 */
+    onBailianQuotaChanged: fanOutBailianQuotaChanged,
     onProvidersChanged: fanOutMakerProvidersChanged,
     localModelStatus: (): Promise<import('../shared/localModelRuntime').LocalRuntimeStatus> =>
       ipcRenderer.invoke('maker:local-model:status'),
@@ -9354,8 +9410,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     // ── Agent 联合状态 (取代老 electronAPI.codex.binary.getStatus) ──────────
     agent: {
-      getStatus: (agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown> =>
-        ipcRenderer.invoke('maker:agent:status', agentKind),
+      getStatus: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { binaryOnly?: boolean },
+      ): Promise<unknown> =>
+        options
+          ? ipcRenderer.invoke('maker:agent:status', agentKind, options)
+          : ipcRenderer.invoke('maker:agent:status', agentKind),
       /** spawn 当前应用使用的 binary `--version`, 进程内缓存。About 面板用。 */
       getBinaryVersion: (
         agentKind: 'claude-code' | 'codex' | 'pi',

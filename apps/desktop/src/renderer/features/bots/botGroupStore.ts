@@ -22,6 +22,7 @@ import {
   isDataOwnerPushCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import type {
+  BotGroupDetail,
   BotGroupMutationResult,
   BotGroupPlanAction,
   BotGroupPlanActionInput,
@@ -45,12 +46,15 @@ let generation = 0;
 const personalList = new Map<string, { hidden: boolean; revision: number }>();
 const visibleGroups = (groups: readonly BotGroupSummary[]) => groups.filter(group => !personalList.get(group.id)?.hidden);
 let inFlight: Promise<void> | null = null;
-let refreshQueued = false;
+let pendingRefresh: 'none' | 'passive' | 'explicit' = 'none';
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryDeadline = 0;
 let readFailures = 0;
 let syncUsers = 0;
 let hydratedOwner = '';
+let restorePromise: Promise<readonly BotGroupSummary[]> | null = null;
+let restoredGroups: readonly BotGroupSummary[] = [];
 let listReadVersion = 0;
 /** Pushes within this window collapse into one list read. */
 const PUSH_REFRESH_DELAY_MS = 300;
@@ -76,10 +80,13 @@ function ensureOwner(): void {
   owner = getDataOwnerGeneration();
   generation += 1;
   inFlight = null;
-  refreshQueued = false;
+  pendingRefresh = 'none';
   cancelPushRefresh();
   cancelRetryRefresh();
+  retryDeadline = 0;
   readFailures = 0;
+  restorePromise = null;
+  restoredGroups = [];
   snapshot = EMPTY_SNAPSHOT;
   personalList.clear();
 }
@@ -94,25 +101,42 @@ function cancelRetryRefresh(): void {
   retryTimer = null;
 }
 
+function isInRetryCooldown(): boolean {
+  return retryTimer !== null && Date.now() < retryDeadline;
+}
+
 /** A failed final push must recover even when the room has no more activity. */
-function scheduleRetryRefresh(): void {
+function scheduleRetryRefresh(retryAt?: number): void {
   if (syncUsers === 0 || retryTimer !== null) return;
   const requestOwner = owner;
   const requestGeneration = generation;
-  const delay = Math.min(30000, 1000 * 2 ** Math.min(readFailures++, 5));
+  const backoff = Math.min(30000, 1000 * 2 ** Math.min(readFailures++, 5));
+  const now = Date.now();
+  if (typeof retryAt === 'number' && Number.isFinite(retryAt) && retryAt > now) {
+    retryDeadline = Math.max(retryDeadline, Math.min(now + 300_000, retryAt));
+    // Cancel any passive push timer queued before the rate-limit response arrived so it
+    // cannot cancel this retry timer and emit another IPC call during cooldown.
+    cancelPushRefresh();
+  }
+  const serverDelay = Math.max(0, retryDeadline - now);
+  const delay = Math.max(backoff, serverDelay);
   retryTimer = setTimeout(() => {
     retryTimer = null;
     if (syncUsers === 0 || requestGeneration !== generation || !isDataOwnerGenerationCurrent(requestOwner)) return;
-    refreshBotGroups();
+    runRefreshBotGroups('explicit');
   }, delay);
 }
 
 /** A push changed something: read the list once the burst has settled. */
 function schedulePushRefresh(): void {
   if (pushTimer !== null) return;
+  // During an explicit server rate-limit cooldown, keep the scheduled retry deadline
+  // instead of firing redundant IPC calls on every push burst.
+  if (isInRetryCooldown()) return;
   pushTimer = setTimeout(() => {
     pushTimer = null;
-    refreshBotGroups();
+    if (isInRetryCooldown()) return;
+    runRefreshBotGroups('passive');
   }, PUSH_REFRESH_DELAY_MS);
 }
 
@@ -121,32 +145,120 @@ function applySnapshot(next: BotGroupListSnapshot): void {
   emit();
 }
 
+function summaryFromDetail(detail: BotGroupDetail): BotGroupSummary {
+  const {
+    metadataRetryAt: _metadataRetryAt,
+    historyRevision: _historyRevision,
+    messageUpdates: _messageUpdates,
+    reactionRevision: _reactionRevision,
+    reactionRevisions: _reactionRevisions,
+    messages: _messages,
+    executionFailures: _executionFailures,
+    threadShareUpdates: _threadShareUpdates,
+    threadShareVersion: _threadShareVersion,
+    hasMoreBefore: _hasMoreBefore,
+    forwardCursor: _forwardCursor,
+    pageOldestSequence: _pageOldestSequence,
+    pageNewestSequence: _pageNewestSequence,
+    round: _round,
+    plans: _plans,
+    threads: _threads,
+    readSequence: _readSequence,
+    threadsSyncing: _threadsSyncing,
+    threadsReady: _threadsReady,
+    ...summary
+  } = detail;
+  return summary;
+}
+
+/**
+ * Hydrate an archived/dissolved group's list summary from a freshly loaded `getBotGroup()`
+ * detail so `BotGroupSettingsDrawer` has authoritative members/roles (unarchive, leave,
+ * members tab) even after cold start when `listGroups()` skips per-room snapshot reads.
+ */
+export function syncBotGroupSummaryFromDetail(detail: BotGroupDetail): void {
+  ensureOwner();
+  if (detail.conversationKind === 'direct') return;
+  const index = snapshot.groups.findIndex(group => group.id === detail.id);
+  if (index < 0) return;
+  const current = snapshot.groups[index]!;
+  if (!detail.archived && !detail.dissolvedAt && !(current.members.length === 0 && detail.members.length > 0)) return;
+  const nextSummary = summaryFromDetail(detail);
+  if (JSON.stringify(current) === JSON.stringify(nextSummary)) return;
+  const groups = snapshot.groups.slice();
+  groups[index] = nextSummary;
+  applySnapshot({ ...snapshot, groups });
+  persistList();
+}
+
 function persistList(): void {
   if (!owner.dataOwnerId || isSecondaryWindow()) return;
   void botGroupApi()?.chatDisplayCache?.({ action: 'write', key: 'groups', owner, value: snapshot.groups }).catch(() => undefined);
 }
 
-function restoreList(): void {
+function restoreList(): Promise<readonly BotGroupSummary[]> | null {
   const key = JSON.stringify(owner);
-  if (!owner.dataOwnerId || hydratedOwner === key) return;
+  if (!owner.dataOwnerId) return null;
+  if (hydratedOwner === key) return restorePromise;
   hydratedOwner = key;
   const requestOwner = owner;
   const version = listReadVersion;
-  void botGroupApi()?.chatDisplayCache?.({ action: 'read', key: 'groups', owner }).then(value => {
-    if (!isDataOwnerGenerationCurrent(requestOwner) || listReadVersion !== version || !Array.isArray(value)) return;
-    if (!value.every(row => row && typeof row.id === 'string' && typeof row.name === 'string' && Array.isArray(row.members))) return;
-    applySnapshot({ groups: visibleGroups(value as BotGroupSummary[]), loaded: false });
-  }).catch(() => undefined);
+  const read = botGroupApi()?.chatDisplayCache?.({ action: 'read', key: 'groups', owner });
+  if (!read) {
+    restorePromise = null;
+    return null;
+  }
+  const pending = read.then(value => {
+    if (!isDataOwnerGenerationCurrent(requestOwner) || !Array.isArray(value)) return [] as readonly BotGroupSummary[];
+    if (!value.every(row => row && typeof row.id === 'string' && typeof row.name === 'string' && Array.isArray(row.members))) {
+      return [] as readonly BotGroupSummary[];
+    }
+    const groups = visibleGroups(value as BotGroupSummary[]);
+    restoredGroups = groups;
+    if (listReadVersion === version) applySnapshot({ groups, loaded: false });
+    return groups;
+  }).catch(() => [] as readonly BotGroupSummary[]);
+  restorePromise = pending;
+  return pending;
 }
 
-/** Re-read the list from main; concurrent calls collapse into one follow-up. */
-export function refreshBotGroups(): void {
+/**
+ * Archived and dissolved rooms skip per-room snapshot reads during list refresh, so cold-start
+ * list results may arrive with `members: []`. Preserve persisted member projections from the
+ * previous/restored list so member-name search (TeammateSearchResults) still finds them.
+ */
+function mergePersistedInactiveMembers(
+  incoming: readonly BotGroupSummary[],
+  cached: readonly BotGroupSummary[],
+): BotGroupSummary[] {
+  if (cached.length === 0) return incoming as BotGroupSummary[];
+  const byId = new Map<string, BotGroupSummary>();
+  for (const group of cached) {
+    if (group.members.length > 0) byId.set(group.id, group);
+  }
+  if (byId.size === 0) return incoming as BotGroupSummary[];
+  return incoming.map(group => {
+    if ((!group.archived && !group.dissolvedAt) || group.members.length > 0) return group;
+    const previous = byId.get(group.id);
+    if (!previous) return group;
+    return {
+      ...group,
+      members: previous.members,
+      organizerBotId: group.organizerBotId ?? previous.organizerBotId,
+      lastMessage: group.lastMessage ?? previous.lastMessage,
+      lastReplyAt: group.lastReplyAt || previous.lastReplyAt,
+    };
+  });
+}
+
+function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
   ensureOwner();
   const api = botGroupApi();
   if (!api) return;
-  restoreList();
+  if (mode === 'passive' && isInRetryCooldown()) return;
+  const restore = restoreList();
   if (inFlight) {
-    refreshQueued = true;
+    if (mode === 'explicit' || pendingRefresh === 'none') pendingRefresh = mode;
     return;
   }
   cancelRetryRefresh();
@@ -159,11 +271,21 @@ export function refreshBotGroups(): void {
       // Every change kind re-reads the list, including 'plan' (open-plan status in the row).
       const result = await api.listBotGroups();
       if (!isCurrent()) return;
-      if (result.ok) { readFailures = 0; listReadVersion++; }
-      else scheduleRetryRefresh();
-      if (result.ok) seedBotGroupReadState(visibleGroups(result.groups));
+      if (result.ok) { readFailures = 0; retryDeadline = 0; listReadVersion++; }
+      else scheduleRetryRefresh(result.retryAt);
+      let nextGroups = result.ok ? visibleGroups(result.groups) : [];
+      if (result.ok) {
+        const needsPersistedMembers = nextGroups.some(group => (group.archived || group.dissolvedAt) && group.members.length === 0);
+        if (needsPersistedMembers && restore) await restore;
+        if (!isCurrent()) return;
+        nextGroups = mergePersistedInactiveMembers(
+          nextGroups,
+          snapshot.groups.length > 0 ? [...restoredGroups, ...snapshot.groups] : restoredGroups,
+        );
+        seedBotGroupReadState(nextGroups);
+      }
       if (result.ok && snapshot.loaded) {
-        const listed = new Map(visibleGroups(result.groups).map(group => [group.id, group]));
+        const listed = new Map(nextGroups.map(group => [group.id, group]));
         let newestUnread: BotGroupSummary | undefined;
         for (const previous of snapshot.groups) {
           const group = listed.get(previous.id);
@@ -176,14 +298,15 @@ export function refreshBotGroups(): void {
         if (newestUnread) void preloadBotGroupDetail(newestUnread.id, newestUnread.conversationKind === 'direct');
       }
       // An unchanged list keeps its snapshot: subscribers (sidebar, Dock badge) do not re-render.
-      if (result.ok && snapshot.loaded && JSON.stringify(visibleGroups(result.groups)) === JSON.stringify(snapshot.groups)) return;
+      if (result.ok && snapshot.loaded && JSON.stringify(nextGroups) === JSON.stringify(snapshot.groups)) return;
       // 失败时保留上一份列表：侧栏不因一次读失败把所有群清空。
-      applySnapshot(result.ok ? { groups: visibleGroups(result.groups), loaded: true } : { ...snapshot, loaded: true });
+      if (!result.ok && snapshot.loaded) return;
+      applySnapshot(result.ok ? { groups: nextGroups, loaded: true } : { ...snapshot, loaded: true });
       if (result.ok) persistList();
     } catch {
       if (isCurrent()) {
         scheduleRetryRefresh();
-        applySnapshot({ ...snapshot, loaded: true });
+        if (!snapshot.loaded) applySnapshot({ ...snapshot, loaded: true });
       }
     }
   })();
@@ -191,11 +314,17 @@ export function refreshBotGroups(): void {
   void request.finally(() => {
     if (inFlight !== request) return;
     inFlight = null;
-    if (refreshQueued) {
-      refreshQueued = false;
-      refreshBotGroups();
+    const next = pendingRefresh;
+    pendingRefresh = 'none';
+    if (next === 'explicit' || (next === 'passive' && !isInRetryCooldown())) {
+      runRefreshBotGroups(next);
     }
   });
+}
+
+/** Re-read the list from main; concurrent calls collapse into one follow-up. */
+export function refreshBotGroups(): void {
+  runRefreshBotGroups('explicit');
 }
 
 /**
@@ -319,10 +448,13 @@ export function resetBotGroupStoreForTests(): void {
   syncUsers = 0;
   generation += 1;
   inFlight = null;
-  refreshQueued = false;
+  pendingRefresh = 'none';
   cancelPushRefresh();
   cancelRetryRefresh();
+  retryDeadline = 0;
   readFailures = 0;
+  restorePromise = null;
+  restoredGroups = [];
   owner = getDataOwnerGeneration();
   snapshot = EMPTY_SNAPSHOT;
   personalList.clear();

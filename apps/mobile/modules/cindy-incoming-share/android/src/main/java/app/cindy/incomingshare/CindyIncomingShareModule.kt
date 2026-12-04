@@ -29,11 +29,11 @@ class CindyIncomingShareModule : Module() {
     }
 
     Function("clearSnapshot") { expected: String ->
-      slot().clear(expected, wait = false)
+      slot().clear(expected, wait = false, retryTimeoutMs = 150L)
     }
 
     Function("discardSnapshot") { expected: String ->
-      slot().discard(expected)
+      slot().discard(expected, retryTimeoutMs = 150L)
     }
 
     Function("rejectUnreadableSnapshot") {

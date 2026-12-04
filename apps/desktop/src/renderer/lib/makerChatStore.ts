@@ -2860,6 +2860,7 @@ export interface SessionChatState {
    * 只在 error 仍在时有值;老被控端缺省 = null。
    */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /**
    * Main coordinator 中已经离开 pendingQueue、但仍占有 dispatch/turn 边界的
    * Continue clientId。用于让中断横幅在「离队 → running/session patch」窗口
@@ -3176,6 +3177,7 @@ export type SessionChatLightState = Pick<
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
+  | 'networkRecoveryWait'
   | 'continuationInFlightClientId'
   | 'continuationTurnClientId'
   | 'continuationInFlightProjectionCapability'
@@ -3257,6 +3259,7 @@ function createInitialState(): SessionChatState {
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
+    networkRecoveryWait: null,
     continuationInFlightClientId: null,
     continuationTurnClientId: null,
     continuationInFlightProjectionCapability: 'unknown',
@@ -3347,6 +3350,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -5987,6 +5991,18 @@ function applyInputProjection(
           ? s.usageLimitWait?.resumeAt === projection.usageLimitWait.resumeAt
             ? s.usageLimitWait
             : { resumeAt: projection.usageLimitWait.resumeAt }
+          : null,
+      networkRecoveryWait:
+        projection.error && projection.networkRecoveryWait
+          ? s.networkRecoveryWait?.expiresAt === projection.networkRecoveryWait.expiresAt &&
+            s.networkRecoveryWait?.reason === projection.networkRecoveryWait.reason
+            ? s.networkRecoveryWait
+            : {
+                expiresAt: projection.networkRecoveryWait.expiresAt,
+                ...(projection.networkRecoveryWait.reason
+                  ? { reason: projection.networkRecoveryWait.reason }
+                  : {}),
+              }
           : null,
       continuationInFlightClientId: projection.continuationInFlightClientId ?? null,
       continuationTurnClientId: projectedContinuationTurnClientId,
@@ -11264,9 +11280,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
-      const p = raw as { instanceId?: unknown; sessionId?: unknown; focus?: unknown } | null;
+      const p = raw as {
+        instanceId?: unknown; sessionId?: unknown; focus?: unknown;
+        usageActivation?: import('../../shared/pluginUsage').PluginViewUsageActivation;
+      } | null;
       if (!p || typeof p.instanceId !== 'string' || typeof p.sessionId !== 'string') return;
-      void openPluginTaskTab(p.sessionId, p.instanceId, { userInitiated: p.focus === true }).catch(() => {
+      void openPluginTaskTab(p.sessionId, p.instanceId, {
+        userInitiated: p.focus === true,
+        ...(p.usageActivation ? { usageActivation: p.usageActivation } : {}),
+      }).catch(() => {
         /* 标签落地失败(任务桶异常等)不致命,静默 */
       });
     },
@@ -11533,6 +11555,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
+    networkRecoveryWait: state.networkRecoveryWait,
     continuationInFlightClientId: state.continuationInFlightClientId,
     continuationTurnClientId: state.continuationTurnClientId,
     continuationInFlightProjectionCapability: state.continuationInFlightProjectionCapability,
@@ -11595,6 +11618,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
+    a.networkRecoveryWait === b.networkRecoveryWait &&
     a.continuationInFlightClientId === b.continuationInFlightClientId &&
     a.continuationTurnClientId === b.continuationTurnClientId &&
     a.continuationInFlightProjectionCapability === b.continuationInFlightProjectionCapability &&

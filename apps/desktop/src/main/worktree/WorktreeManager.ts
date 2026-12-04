@@ -40,6 +40,7 @@ import { gitPathOutput } from './gitPathOutput';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
   buildMultiboxAddArgs,
+  buildMultiboxGitEnv,
   buildMultiboxRemoveArgs,
   logMultiboxAddResult,
   parseMultiboxAddResult,
@@ -869,7 +870,11 @@ async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
           return;
         }
         // Both forms refuse dirty worktrees without force.
-        await gitExec(multibox ? buildMultiboxRemoveArgs(wp) : ['worktree', 'remove', wp], baseRepo);
+        if (multibox) {
+          await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
+        } else {
+          await gitExec(['worktree', 'remove', wp], baseRepo);
+        }
       });
     } catch (err) {
       log.warn(
@@ -1424,17 +1429,20 @@ async function createWorktreeInner(
       let multiboxEnv: Record<string, string> | undefined;
       if (useMultibox) {
         try {
-          const multiboxGitOpts = options?.onProgress
-            ? {
-                ...(createGitOpts ?? {}),
-                onStderrLine: (line: string) => {
-                  const update = parseMultiboxProgressLine(line);
-                  if (update) {
-                    options.onProgress?.(update);
-                  }
-                },
-              }
-            : createGitOpts;
+          const multiboxGitOpts = {
+            ...(createGitOpts ?? {}),
+            extraEnv: buildMultiboxGitEnv(),
+            ...(options?.onProgress
+              ? {
+                  onStderrLine: (line: string) => {
+                    const update = parseMultiboxProgressLine(line);
+                    if (update) {
+                      options.onProgress?.(update);
+                    }
+                  },
+                }
+              : {}),
+          };
           const added = await timed('git multibox add', () =>
             withMultiboxHeavyOpQueue(
               () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, multiboxGitOpts),
@@ -2234,7 +2242,11 @@ async function removeWorktreeForSessionInner(
         : useIncompleteCheckoutForce
           ? ['worktree', 'remove', '--force', removalPath]
           : ['worktree', 'remove', removalPath];
-      await gitExec(removeArgs, meta.baseRepo);
+      if (useMultibox) {
+        await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
+      } else {
+        await gitExec(removeArgs, meta.baseRepo);
+      }
     } catch (error) {
       // A precreated compensation may never bypass Git's final dirty check.
       log.warn('[worktree] pre-created removal failed; preserving', error instanceof Error ? error.message : String(error));
