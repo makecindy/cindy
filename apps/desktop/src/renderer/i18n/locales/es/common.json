@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Abrir el panel de uso de Bailian",
+      "title": "Cuota de la cuenta de Bailian",
+      "connect": "Conectar Bailian",
+      "disconnect": "Desconectar Bailian",
+      "cliMissing": "Instala la CLI oficial de Bailian (bl) para conectarte.",
+      "note": "Muestra la cuota de la cuenta de Bailian con sesión iniciada. No se comprueba la correspondencia con la clave del modelo. La autorización solo se aplica a esta sesión.",
+      "error": {
+        "no-credentials": "Conecta una cuenta de Bailian para ver su cuota.",
+        "auth": "Bailian no pudo autorizar la sesión de la CLI oficial. Vuelve a conectar la cuenta.",
+        "rate-limited": "Bailian está limitando las consultas de cuota. Inténtalo más tarde.",
+        "network": "Cindy no pudo acceder al servicio de cuota de Bailian. Comprueba la conexión de red.",
+        "server": "Bailian no puede devolver la cuota ahora. Inténtalo más tarde.",
+        "invalid-response": "La CLI de Bailian devolvió datos de cuota que Cindy no pudo leer.",
+        "throttled": "La cuota se actualizó hace poco. Inténtalo más tarde.",
+        "unknown": "Cindy no pudo cargar la cuota de la cuenta de Bailian. Inténtalo de nuevo.",
+        "updating": "La conexión con Bailian ha cambiado. Actualiza para cargar la cuota."
+      }
+    },
     "kimi": {
       "refresh": "Actualizar cuota",
       "usage": "Ver el uso de Kimi Code",
