@@ -11198,7 +11198,14 @@
     "confirm": "繼續",
     "migrating": "正在遷移資料，請稍候…",
     "failedTitle": "遷移未完成",
-    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}，下次登入時會自動重試。"
+    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}，下次登入時會自動重試。",
+    "continueUsing": "繼續使用",
+    "stage": {
+      "db": "正在遷移資料庫…",
+      "media": "正在遷移媒體檔案…",
+      "dialogues": "正在遷移歷史對話…",
+      "browser": "正在遷移瀏覽器登入狀態…"
+    }
   },
   "splash": {
     "tips": {
@@ -24323,7 +24330,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
       "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
       "partialSections": "那台電腦上有部分內容這次沒能讀取（{{sections}}），下面只列出讀到的內容。",
-      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）"
+      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）",
+      "expandDetails": "展開詳情",
+      "collapseDetails": "收起詳情"
     },
     "permissions": {
       "title": "確認插件權限",
@@ -24331,13 +24340,15 @@
       "description_other": "下面 {{count}} 個插件安裝後會取得這些權限。確認後會一起安裝。",
       "pluginTitle": "{{name}} · 版本 {{version}}",
       "confirm_one": "允許並安裝 {{count}} 個插件",
-      "confirm_other": "允許並安裝 {{count}} 個插件"
+      "confirm_other": "允許並安裝 {{count}} 個插件",
+      "skipAll": "略過插件並繼續"
     },
     "running": {
       "progress": "正在遷移：已完成 {{completed}} / {{total}}",
       "label": "正在遷移…",
       "confirm": "請在「{{name}}」上點「允許」。",
-      "confirmCode": "兩台電腦顯示的驗證碼應一致："
+      "confirmCode": "兩台電腦顯示的驗證碼應一致：",
+      "confirmRemaining": "剩餘 {{time}}"
     },
     "done": {
       "summary_one": "已從「{{name}}」遷移 {{count}} 項",
@@ -24350,7 +24361,9 @@
       "checklistDescription": "這份清單之後也可以在「設定 → 通用」中查看。",
       "restartHint": "部分設定在重新開啟 Cindy 後生效。",
       "finish": "完成",
-      "finishReload": "完成並重新整理介面"
+      "finishReload": "完成並重新整理介面",
+      "retryFailed_one": "重試失敗項目（{{count}} 項）",
+      "retryFailed_other": "重試失敗項目（{{count}} 項）"
     },
     "failure": {
       "generic": "未能遷移（{{code}}）",
@@ -24469,6 +24482,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "已完成 {{count}} 項",
+      "completedGroup_other": "已完成 {{count}} 項",
+      "android-automation": {
+        "title": "開啟 Android 裝置自動化",
+        "detail": "需要在這台電腦上設定 ADB 並授權 Android 裝置",
+        "action": "前往開啟"
       }
     },
     "settingsGroups": {
@@ -24608,7 +24628,8 @@
     "legacy": {
       "title": "舊版本的資料已經帶過來了",
       "body": "歷史任務、媒體檔案和 Agent 瀏覽器的登入狀態已遷到新版本，可以接著用。",
-      "note": "已授權的第三方金鑰與憑證不隨資料遷移，需要在設定中重新授權或填寫。"
+      "note": "已授權的第三方金鑰與憑證不隨資料遷移，需要在設定中重新授權或填寫。",
+      "openSettings": "前往設定檢查憑證"
     },
     "intro": {
       "lead": "Cindy 是助你心想事成的 AI 助手。",
@@ -24633,7 +24654,28 @@
       "manualBody": "在另一台電腦上用過 Cindy 的話，遷移助理可以把它的插件、技能、設定和連線複製到這台電腦。",
       "done": "已從「{{name}}」遷移",
       "from": "舊電腦",
-      "to": "這台電腦"
+      "to": "這台電腦",
+      "readyBody": "偵測到你帳號下的「{{name}}」已經設定好了。遷移助理可以把它的設定複製到這台電腦；金鑰只在你在那台電腦上點「允許」後複製。",
+      "unavailableBody": "你帳號下還有其他電腦，但目前離線或未開啟遠端連線。在舊電腦上開啟 Cindy 後可重新偵測，或直接開啟遷移助理。",
+      "startFrom": "從「{{name}}」遷移",
+      "chooseOther": "選擇其他電腦",
+      "recheck": "重新偵測",
+      "finishChecklist_one": "依次完成剩餘 {{count}} 項",
+      "finishChecklist_other": "依次完成剩餘 {{count}} 項",
+      "summary": {
+        "plugins_one": "{{count}} 個插件",
+        "plugins_other": "{{count}} 個插件",
+        "skills_one": "{{count}} 個技能",
+        "skills_other": "{{count}} 個技能",
+        "providers_one": "{{count}} 個供應商",
+        "providers_other": "{{count}} 個供應商",
+        "mcpServers_one": "{{count}} 個 MCP",
+        "mcpServers_other": "{{count}} 個 MCP",
+        "sshHosts_one": "{{count}} 台 SSH 伺服器",
+        "sshHosts_other": "{{count}} 台 SSH 伺服器",
+        "settings_one": "{{count}} 組設定",
+        "settings_other": "{{count}} 組設定"
+      }
     },
     "models": {
       "title": "給 Cindy 接上模型",
@@ -24693,6 +24735,12 @@
     "settings": {
       "title": "開始引導",
       "description": "重新查看認識 Cindy、從舊電腦遷移、連線模型和匯入已有內容的引導。",
+      "open": "開啟引導"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」已就緒，可將設定遷移到這台電腦。",
+      "generic": "完成這台電腦的入門設定。",
+      "migrate": "開始遷移",
       "open": "開啟引導"
     }
   },

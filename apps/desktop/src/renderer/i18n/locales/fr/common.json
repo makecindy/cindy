@@ -11322,7 +11322,14 @@
     "confirm": "Continuer",
     "migrating": "Migration des données, veuillez patienter…",
     "failedTitle": "Migration incomplète",
-    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}} ; la migration sera relancée automatiquement à votre prochaine connexion."
+    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}} ; la migration sera relancée automatiquement à votre prochaine connexion.",
+    "continueUsing": "Continuer à utiliser",
+    "stage": {
+      "db": "Migration de la base de données…",
+      "media": "Migration des fichiers multimédias…",
+      "dialogues": "Migration de l’historique des discussions…",
+      "browser": "Migration du profil du navigateur…"
+    }
   },
   "splash": {
     "tips": {
@@ -24665,7 +24672,9 @@
       "mcpTokenCopy": "MCP · {{url}} · Les identifiants peuvent être copiés avec Clés",
       "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste.",
       "partialSections": "Une partie du contenu de cet ordinateur-là n'a pas pu être lue cette fois ({{sections}}). Seul ce qui a été lu est listé ci-dessous.",
-      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)"
+      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)",
+      "expandDetails": "Afficher les détails",
+      "collapseDetails": "Masquer les détails"
     },
     "permissions": {
       "title": "Confirmer les autorisations des plugins",
@@ -24675,13 +24684,15 @@
       "pluginTitle": "{{name}} · Version {{version}}",
       "confirm_one": "Autoriser et installer {{count}} plugin",
       "confirm_other": "Autoriser et installer {{count}} plugins",
-      "confirm_many": "Autoriser et installer {{count}} plugins"
+      "confirm_many": "Autoriser et installer {{count}} plugins",
+      "skipAll": "Ignorer les plugins et continuer"
     },
     "running": {
       "progress": "Transfert : {{completed}} sur {{total}} terminés",
       "label": "Transfert en cours…",
       "confirm": "Choisissez Autoriser sur « {{name}} ».",
-      "confirmCode": "Les deux ordinateurs doivent afficher le même code :"
+      "confirmCode": "Les deux ordinateurs doivent afficher le même code :",
+      "confirmRemaining": "Expire dans {{time}}"
     },
     "done": {
       "summary_one": "{{count}} élément transféré depuis « {{name}} »",
@@ -24696,7 +24707,10 @@
       "checklistDescription": "Vous retrouverez aussi cette liste plus tard dans Paramètres → Général.",
       "restartHint": "Certains réglages prennent effet après la réouverture de Cindy.",
       "finish": "Terminé",
-      "finishReload": "Terminer et recharger"
+      "finishReload": "Terminer et recharger",
+      "retryFailed_one": "Réessayer {{count}} élément en échec",
+      "retryFailed_other": "Réessayer {{count}} éléments en échec",
+      "retryFailed_many": "Réessayer {{count}} éléments en échec"
     },
     "failure": {
       "generic": "Transfert impossible ({{code}})",
@@ -24817,6 +24831,14 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} élément terminé",
+      "completedGroup_other": "{{count}} éléments terminés",
+      "completedGroup_many": "{{count}} éléments terminés",
+      "android-automation": {
+        "title": "Activer l’automatisation Android",
+        "detail": "Configurez ADB et autorisez votre appareil Android sur cet ordinateur",
+        "action": "Activer"
       }
     },
     "settingsGroups": {
@@ -24957,7 +24979,8 @@
     "legacy": {
       "title": "Vos données de la version précédente sont là",
       "body": "Les sessions passées, les fichiers multimédias et les connexions du navigateur de l’Agent ont été transférés vers cette version et sont prêts à l’emploi.",
-      "note": "Les clés et identifiants tiers que vous aviez autorisés ne sont pas transférés avec les données. Autorisez-les ou saisissez-les à nouveau dans les Réglages."
+      "note": "Les clés et identifiants tiers que vous aviez autorisés ne sont pas transférés avec les données. Autorisez-les ou saisissez-les à nouveau dans les Réglages.",
+      "openSettings": "Vérifier les identifiants dans Réglages"
     },
     "intro": {
       "lead": "Cindy est l’assistant IA qui vous aide à concrétiser ce que vous avez en tête.",
@@ -24982,7 +25005,35 @@
       "manualBody": "Si vous avez utilisé Cindy sur un autre ordinateur, l’Assistant de migration peut copier ses plugins, skills, réglages et connexions sur cet ordinateur.",
       "done": "Migré depuis « {{name}} »",
       "from": "Ancien ordinateur",
-      "to": "Cet ordinateur"
+      "to": "Cet ordinateur",
+      "readyBody": "« {{name}} » est déjà configuré sur votre compte. L’assistant de migration peut copier sa configuration vers cet ordinateur ; les clés ne sont copiées qu’après avoir choisi Autoriser sur cet autre ordinateur.",
+      "unavailableBody": "Les autres ordinateurs de votre compte sont hors ligne ou leur connexion à distance est désactivée. Ouvrez Cindy sur l’autre ordinateur et vérifiez à nouveau, ou ouvrez l’assistant de migration.",
+      "startFrom": "Migrer depuis « {{name}} »",
+      "chooseOther": "Choisir un autre ordinateur",
+      "recheck": "Vérifier à nouveau",
+      "finishChecklist_one": "Terminer {{count}} élément restant",
+      "finishChecklist_other": "Terminer {{count}} éléments restants",
+      "finishChecklist_many": "Terminer {{count}} éléments restants",
+      "summary": {
+        "plugins_one": "{{count}} plugin",
+        "plugins_other": "{{count}} plugins",
+        "plugins_many": "{{count}} plugins",
+        "skills_one": "{{count}} skill",
+        "skills_other": "{{count}} skills",
+        "skills_many": "{{count}} skills",
+        "providers_one": "{{count}} fournisseur",
+        "providers_other": "{{count}} fournisseurs",
+        "providers_many": "{{count}} fournisseurs",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "mcpServers_many": "{{count}} MCP",
+        "sshHosts_one": "{{count}} serveur SSH",
+        "sshHosts_other": "{{count}} serveurs SSH",
+        "sshHosts_many": "{{count}} serveurs SSH",
+        "settings_one": "{{count}} groupe de réglages",
+        "settings_other": "{{count}} groupes de réglages",
+        "settings_many": "{{count}} groupes de réglages"
+      }
     },
     "models": {
       "title": "Donner un modèle à Cindy",
@@ -25050,6 +25101,12 @@
     "settings": {
       "title": "Guide de démarrage",
       "description": "Revoir comment découvrir Cindy, migrer depuis un autre ordinateur, connecter un modèle et importer l’existant.",
+      "open": "Ouvrir le guide"
+    },
+    "offerBanner": {
+      "ready": "« {{name}} » est prêt à être migré vers cet ordinateur.",
+      "generic": "Terminez la configuration de Cindy sur cet ordinateur.",
+      "migrate": "Migrer maintenant",
       "open": "Ouvrir le guide"
     }
   },
