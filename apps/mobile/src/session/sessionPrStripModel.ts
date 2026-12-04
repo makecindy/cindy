@@ -6,7 +6,7 @@ import {
   type PrStatusResult,
   type SessionPrRef,
 } from '@cindy/maker-shared';
-import { latestPrRef, type HomeSessionPrInfo } from './homeSessionPrStore';
+import { expireHomeSessionPr, homeSessionPrCacheKey, latestPrRef, type HomeSessionPrInfo } from './homeSessionPrStore';
 
 /**
  * 任务页输入框上方「关联 PR」横条的数据模型。
@@ -24,8 +24,27 @@ export type PrChecksSegmentKind = 'passed' | 'skipped' | 'failed' | 'pending';
 
 type Invoke = <T>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
-/** 校验、去重并按用户的固定 / 手动顺序与最近出现排序,最多取 MAX_PR_STRIP_CARDS 条。 */
-export function selectPrStripRefs(value: unknown): SessionPrRef[] {
+const editListeners = new Map<string, () => void>();
+
+export function sessionPrStripCacheKey(scope: string, deviceId: string, sessionId: string): string {
+  return homeSessionPrCacheKey(scope, deviceId, sessionId) + ':strip';
+}
+
+export function subscribeSessionPrStripEdits(key: string, listener: () => void): () => void {
+  editListeners.set(key, listener);
+  return () => {
+    if (editListeners.get(key) === listener) editListeners.delete(key);
+  };
+}
+
+export function notifySessionPrStripEdit(scope: string, deviceId: string, sessionId: string): void {
+  const key = sessionPrStripCacheKey(scope, deviceId, sessionId);
+  const listener = editListeners.get(key);
+  if (listener) listener();
+  else expireHomeSessionPr(key);
+}
+
+function selectPrStripRefs(value: unknown): SessionPrRef[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const refs: SessionPrRef[] = [];
@@ -37,15 +56,7 @@ export function selectPrStripRefs(value: unknown): SessionPrRef[] {
     seen.add(key);
     refs.push(ref);
   }
-  return refs
-    .sort(compareExplicitOrder)
-    .slice(0, MAX_PR_STRIP_CARDS);
-}
-
-function compareExplicitOrder(a: SessionPrRef, b: SessionPrRef): number {
-  return Number(!!b.pinned) - Number(!!a.pinned)
-    || (b.priority ?? 0) - (a.priority ?? 0)
-    || (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0);
+  return refs;
 }
 
 /**
@@ -121,11 +132,13 @@ async function loadSessionPrStripData(
   if (refs.length === 0) return null;
   const known = new Map(prStripRows(previous).map((row) => [prStatusKey(row.ref), row.status] as const));
   // 已合并沿用;任务刚更新、60 秒内问过的状态也沿用(电脑端会从同一缓存原样返回)。
-  const query = refs.filter((ref) => {
-    const status = okStatus(known.get(prStatusKey(ref)));
-    if (status?.status === 'merged') return false;
-    return !(reuseStatuses && status);
-  });
+  const candidates = orderPrStripCards(refs.map((ref) => ({ ref, status: known.get(prStatusKey(ref)) ?? null })));
+  const query = candidates
+    .filter(({ status }) => okStatus(status)?.status !== 'merged')
+    .slice(0, MAX_PR_STRIP_CARDS)
+    .filter(({ status }) => !(reuseStatuses && okStatus(status)))
+    .map(({ ref }) => ref);
+  const queried = new Set(query.map(prStatusKey));
   let fresh: PrStatusResult[] = [];
   if (query.length > 0) {
     try {
@@ -138,13 +151,14 @@ async function loadSessionPrStripData(
       fresh = [];
     }
   }
-  const rows = refs.map((ref): HomeSessionPrInfo => {
-    const key = prStatusKey(ref);
-    const next = fresh.find((status) => status && prStatusKey(status) === key) ?? null;
-    const carried = known.get(key) ?? null;
-    // 查询失败只是这一轮没拿到:同一 PR 沿用上次已知状态,不退回中性图标。
-    return { ref, status: next?.ok ? next : carried ?? next };
-  });
+  if (signal.aborted) return previous;
+  const rows = candidates
+    .filter(({ ref }) => known.has(prStatusKey(ref)) || queried.has(prStatusKey(ref)))
+    .map(({ ref, status }) => {
+      const key = prStatusKey(ref);
+      const next = fresh.find((result) => result && prStatusKey(result) === key) ?? null;
+      return { ref, status: next?.ok ? next : status ?? next };
+    });
   const [first, ...additional] = orderPrStripCards(rows);
-  return { ...first, additional };
+  return first ? { ...first, additional } : null;
 }

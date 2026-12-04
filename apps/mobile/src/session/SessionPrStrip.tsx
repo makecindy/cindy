@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Check, CircleX, Clock } from 'lucide-react-native';
@@ -14,7 +14,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import {
-  homeSessionPrCacheKey,
+  expireHomeSessionPr,
   readHomeSessionPr,
   refreshHomeSessionPr,
   subscribeHomeSessionPr,
@@ -27,6 +27,8 @@ import {
   okStatus,
   prChecksSegments,
   prStripRows,
+  sessionPrStripCacheKey,
+  subscribeSessionPrStripEdits,
   type PrChecksSegmentKind,
 } from './sessionPrStripModel';
 
@@ -37,11 +39,6 @@ const CARD_MIN_WIDTH = 160;
 const CARD_MAX_WIDTH = 240;
 /** 分段 CI 细条的高度,只做一眼可读的进度提示,不当控件。 */
 const CI_TRACK_HEIGHT = 3;
-
-/** 横条与首页 / 菜单共用同一个按任务缓存,键另带后缀,互不覆盖(菜单只取前 3 条)。 */
-export function sessionPrStripCacheKey(scope: string, deviceId: string, sessionId: string): string {
-  return `${homeSessionPrCacheKey(scope, deviceId, sessionId)}:strip`;
-}
 
 /**
  * 任务页可见时读取该任务的关联 PR:挂载即查,之后按 PR_STATUS_REFRESH_INTERVAL_MS 轮询,
@@ -65,15 +62,26 @@ export function useSessionPrStrip(
   const online = !!deviceId
     && link.status === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
+  const getRefreshKey = useEffectEvent(() => refreshKey);
+  const refreshCurrent = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let pending: ReturnType<typeof loadSessionPrStrip> | undefined;
+    let editPending = false;
     const refresh = (eventful = false) => {
       if (AppState.currentState !== 'active') return;
       const retryIn = refreshHomeSessionPr(
         key,
-        (previous, load) => loadSessionPrStrip(link.invoke, deviceId, sessionId, previous, load?.reuseStatuses),
-        { eventful, now: Date.now(), refreshKey },
+        (previous, load) => {
+          editPending = false;
+          const next = loadSessionPrStrip(link.invoke, deviceId, sessionId, previous, load?.reuseStatuses);
+          pending = next;
+          const clearPending = () => { if (pending === next) pending = undefined; };
+          void next.then(clearPending, clearPending);
+          return next;
+        },
+        { eventful: eventful || editPending, now: Date.now(), refreshKey: getRefreshKey() },
       );
       // 任务更新撞上在途请求或 10 秒防抖:到点补查一次,不等下一轮轮询。
       if (retryIn > 0 && retry === undefined) {
@@ -83,18 +91,34 @@ export function useSessionPrStrip(
         }, retryIn);
       }
     };
+    const stopInFlight = () => {
+      if (retry !== undefined) clearTimeout(retry);
+      retry = undefined;
+      if (pending || editPending) expireHomeSessionPr(key);
+      pending = undefined;
+    };
+    refreshCurrent.current = refresh;
+    const unsubscribe = subscribeSessionPrStripEdits(key, () => {
+      editPending = true;
+      if (AppState.currentState === 'active') refresh();
+      else expireHomeSessionPr(key);
+    });
     refresh();
     const timer = setInterval(() => refresh(), PR_STATUS_REFRESH_INTERVAL_MS);
     // 回到前台:期间没有轮询,PR 可能已合并或关闭,不沿用 90 秒缓存。
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') refresh(true);
+      else stopInFlight();
     });
     return () => {
       clearInterval(timer);
-      if (retry !== undefined) clearTimeout(retry);
+      stopInFlight();
+      refreshCurrent.current = null;
+      unsubscribe();
       appState.remove();
     };
-  }, [deviceId, key, link.connectionEpoch, link.invoke, online, refreshKey, sessionId]);
+  }, [deviceId, key, link.connectionEpoch, link.invoke, online, sessionId]);
+  useEffect(() => { refreshCurrent.current?.(); }, [refreshKey]);
   return useMemo(() => prStripRows(value), [value]);
 }
 

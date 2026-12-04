@@ -357,7 +357,7 @@ iOS 新增与改造界面遵循 [iOS 原生界面规范](../../../docs/design-ru
 - **顺序**：用户固定 / 手动排过的在前；其余进行中（开放、草稿、状态未知）排在已合并 / 已关闭之前，同组按最近出现。
 - **卡片内容**：左侧状态图标复用 `prStatusVisual`（形状 + 颜色双编码）；第一行标题 13/18 500 `textPrimary` 单行截断（取不到状态时显示 `owner/repo`）；第二行编号 12/18 400 `textTertiary`，后接 3pt 高的分段 CI 细条（通过 `statusDone`、跳过 `borderStrong`、失败 `statusError`、进行中 `statusAccent`，宽度按数量占比，底色 `surfaceChip`），末尾一个形状提示：有失败 `CircleX` + 数量，否则有进行中 `Clock` + 数量，全部完成 `Check`。没有检查时不画空条，改为「编号 · 状态词」。
 - **点按**：打开由关联身份推导的 PR / MR 页面（与菜单入口同一 `sessionPrUrl`），打不开时系统提示；无障碍标签读出仓库、编号、标题、状态、冲突与各类检查数量。
-- **数据**：复用 `git-context:pr-refs:list` 与 `git-context:pr-status` / `mr-status`，不新增协议；任务页可见且 App 在前台时按 90 秒轮询，任务更新最快 10 秒补查引用，已合并的 PR 不再重查状态。实现见 `src/session/SessionPrStrip.tsx`、`src/session/sessionPrStripModel.ts`。
+- **数据**：复用 `git-context:pr-refs:list` 与 `git-context:pr-status` / `mr-status`，不新增协议。可见且在线时按 90 秒轮询，任务更新或手机上编辑关联最快 10 秒补查引用。已合并的 PR 不再重查状态；每轮最多查 10 条，已结束的卡片让出后续轮次的查询名额，不会一直挡住更早的进行中 PR。离页、退到后台或设备断线时停止后续查询。实现见 `src/session/SessionPrStrip.tsx`、`src/session/sessionPrStripModel.ts`。
 
 ## 5. 间距 / 圆角 / 触控 / 安全区
 

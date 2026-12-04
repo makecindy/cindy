@@ -8,10 +8,11 @@
  *   docs/dev-rules/server-channel-review.md(已合并 PR 不随轮询重查)。
  * - 现有覆盖缺口:新组件;菜单 PR 入口(SessionMenuPrLinks)只取 3 条、无 CI 条,相邻测试不覆盖。
  * - 最小失败输入:任务没有关联 PR;12 条关联引用(含固定、已合并、已关闭、草稿无检查);第二轮轮询。
+ *   最近 10 条已结束、更早 1 条仍开放;移除关联;列表或 GitHub 状态请求在失焦时尚未返回。
  * - tier:unit(jsdom,内存 fake invoke,fake timers)。
  * - 实测耗时:见 PR 描述。
  */
-import { act, createElement as el } from 'react';
+import { act, createElement as el, Fragment } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrIdentity, PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
@@ -22,6 +23,9 @@ const h = vi.hoisted(() => ({
   invoke: null as null | ((deviceId: string, channel: string, args: unknown[]) => Promise<unknown>),
   openURL: null as null | ((url: string) => Promise<void>),
   alert: null as null | ((message: string) => void),
+  online: true,
+  appState: { currentState: 'active' },
+  onAppStateChange: null as null | ((state: string) => void),
 }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -41,7 +45,12 @@ vi.mock('react-native', () => {
   };
   return {
     Alert: { alert: (message: string) => h.alert?.(message) },
-    AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
+    AppState: Object.assign(h.appState, {
+      addEventListener: (_event: string, listener: (state: string) => void) => {
+        h.onAppStateChange = listener;
+        return { remove: () => { h.onAppStateChange = null; } };
+      },
+    }),
     Linking: { openURL: (url: string) => h.openURL!(url) },
     StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1, flatten },
     ScrollView: ({ children, testID, horizontal, accessibilityLabel }: any) =>
@@ -69,11 +78,18 @@ vi.mock('lucide-react-native', () => ({
   GitPullRequestDraft: () => el('i', { 'data-icon': 'draft' }),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', {}, children) }));
+vi.mock('@/components/MobilePrimitives', () => ({
+  ActionPill: ({ disabled, label, onPress }: { disabled?: boolean; label: string; onPress: () => void }) =>
+    el('button', { disabled, onClick: onPress }, label),
+}));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children }: { children: React.ReactNode }) => el('span', {}, children),
+  TextInput: () => el('input'),
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1, user: { id: 'u1' } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => {
   const link = {
-    status: 'online',
+    get status() { return h.online ? 'online' : 'offline'; },
     connectionEpoch: 1,
     getPresenceAvailability: () => true,
     invoke: (deviceId: string, channel: string, args: unknown[]) => h.invoke!(deviceId, channel, args),
@@ -93,6 +109,7 @@ vi.mock('@/theme', async () => {
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { __testing } from '@/session/homeSessionPrStore';
 import { SessionPrStrip } from '@/session/SessionPrStrip';
+import { SessionPrLinks } from '@/session/SessionPrLinks';
 import { lightColors } from '@/theme/tokens';
 
 function ref(prNumber: number, extra: Partial<SessionPrRef> = {}): SessionPrRef {
@@ -119,6 +136,8 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.parse('2026-12-05T00:00:00Z') });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   __testing.reset();
+  h.online = true;
+  h.appState.currentState = 'active';
   statusQueries = [];
   h.refs = [];
   h.statuses = new Map();
@@ -151,9 +170,12 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function renderStrip() {
+async function renderStrip({ enabled = true, manage = false } = {}) {
   await act(async () => {
-    root.render(el(SessionPrStrip, { deviceId: 'dev-1', sessionId: 's-1', enabled: true, horizontalInset: 16 }));
+    root.render(el(Fragment, null,
+      el(SessionPrStrip, { deviceId: 'dev-1', sessionId: 's-1', enabled, horizontalInset: 16 }),
+      manage && el(SessionPrLinks, { deviceId: 'dev-1', sessionId: 's-1' }),
+    ));
   });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
@@ -246,5 +268,81 @@ describe('SessionPrStrip', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
     expect(statusQueries.map((queries) => queries.map((query) => query.prNumber))).toEqual([[3, 2, 1], [3, 1]]);
     expect(card('pr-2').querySelector('[data-icon]')!.getAttribute('data-icon')).toBe('merged');
+  });
+
+  it('discovers an older open PR after the first batch settles without growing the status budget', async () => {
+    h.refs = Array.from({ length: 11 }, (_, index) => ref(index + 1));
+    for (let number = 2; number <= 11; number++) {
+      h.statuses.set(number, { status: number % 2 === 0 ? 'merged' : 'closed' });
+    }
+    await renderStrip();
+    expect(cardIds()).not.toContain('pr-1');
+    await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
+    expect(cardIds()).toHaveLength(10);
+    expect(cardIds()[0]).toBe('pr-1');
+    expect(card('pr-1').querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('open');
+    expect(statusQueries.map((queries) => queries.length)).toEqual([10, 6]);
+  });
+
+  it('refreshes after a successful association edit but not after opening the manager', async () => {
+    h.refs = [ref(1)];
+    const invoke = h.invoke!;
+    h.invoke = vi.fn(async (deviceId, channel, args) => {
+      if (channel !== 'git-context:pr-refs:manage') return invoke(deviceId, channel, args);
+      if ((args[0] as { action: string }).action === 'remove') h.refs = [];
+      return h.refs;
+    });
+    const listReads = () => vi.mocked(invoke).mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list').length;
+    const press = async (label: string) => {
+      const button = [...node.querySelectorAll('button')].find((item) => item.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => { button!.click(); });
+    };
+    await renderStrip({ manage: true });
+    await press('session.githubPrs.title');
+    expect(listReads()).toBe(1);
+    await press('session.githubPrs.remove');
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(cardIds()).toEqual([]);
+    expect(listReads()).toBe(2);
+    expect(statusQueries).toHaveLength(1);
+  });
+
+  it.each([
+    ['blur', 'git-context:pr-refs:list'],
+    ['offline', 'git-context:pr-status'],
+    ['background', 'git-context:pr-status'],
+  ])('does not start another provider read after %s during %s', async (stop, heldChannel) => {
+    h.refs = [ref(1), ref(2, { provider: 'gitlab', host: 'gitlab.example.com' })];
+    const invoke = h.invoke!;
+    const pending = Promise.withResolvers<unknown>();
+    const gate = vi.fn((deviceId: string, channel: string, args: unknown[]) =>
+      channel === heldChannel ? pending.promise : invoke(deviceId, channel, args));
+    h.invoke = gate;
+    await renderStrip();
+    const expectedChannels = heldChannel === 'git-context:pr-refs:list'
+      ? ['git-context:pr-refs:list']
+      : ['git-context:pr-refs:list', 'git-context:pr-status'];
+    if (stop === 'background') {
+      await act(async () => {
+        h.appState.currentState = 'background';
+        h.onAppStateChange?.('background');
+      });
+    } else {
+      h.online = stop !== 'offline';
+      await renderStrip({ enabled: stop !== 'blur' });
+    }
+    await act(async () => {
+      pending.resolve(heldChannel === 'git-context:pr-refs:list' ? h.refs : []);
+    });
+    expect(gate.mock.calls.map(([, channel]) => channel)).toEqual(expectedChannels);
+    h.online = true;
+    if (stop === 'background') {
+      await act(async () => {
+        h.appState.currentState = 'active';
+        h.onAppStateChange?.('active');
+      });
+    } else await renderStrip();
+    expect(gate.mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list')).toHaveLength(2);
   });
 });
