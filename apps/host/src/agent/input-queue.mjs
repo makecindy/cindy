@@ -34,6 +34,8 @@ import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
+import { createTurnNotificationRegistry, setTurnSilenceProbe } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { isProjectKeyMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 
 const settlementLog = createLogger('host-turn-settlement');
 const attachmentLog = createLogger('host-attachments');
@@ -126,6 +128,10 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
+    if (handoff.silent === true) result.silent = true;
+    if (handoff.quietArchiveOnSilentComplete) {
+      result.quietArchiveOnSilentComplete = handoff.quietArchiveOnSilentComplete;
+    }
     result.createOpts = {
       ...storedSessionOptions(stored),
       planMode: handoff.inheritTargetPlanMode === true && Boolean(stored.planModeEnabled),
@@ -455,7 +461,12 @@ export function createInputQueue(deps) {
         });
       });
     }
+    const turnNotificationRegistry = createTurnNotificationRegistry({
+      isProjectKeyMuted: isProjectKeyMutedSync,
+    });
+    setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
     const executor = createTurnExecutor({ ...deps, storedSessionOptions,
+      turnNotificationRegistry,
       // The owner this runtime's turns started under (assertCurrent): usage is written to that account only.
       runtimeOwner: () => owner ?? null,
       getAutoResume: () => autoResume,
@@ -569,6 +580,7 @@ export function createInputQueue(deps) {
       },
       workerInputs,
       remoteStartupRecovery,
+      turnNotificationRegistry,
     }));
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -683,6 +695,7 @@ export function createInputQueue(deps) {
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
       assertAuthority?.();
+      if (lifecycle !== 'service-shutdown') turnNotificationRegistry.onUserAction(id);
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
       state.admission += 1;
@@ -1647,6 +1660,7 @@ export function createInputQueue(deps) {
        */
       beginStop() {
         closing = true;
+        turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed'));
       },
@@ -1659,6 +1673,7 @@ export function createInputQueue(deps) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;
+        turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         // No runtime is released while this owner's runtime drains and stops.
         idleRelease?.stop();
@@ -1692,6 +1707,39 @@ export function createInputQueue(deps) {
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
       },
       flushQueueSnapshots: id => flushed(id).catch(() => undefined),
+      setCurrentTurnNotification(sessionId, mode) {
+        const scheduler = deps.getScheduler?.();
+        const inflightRunId = scheduler?.resolveInflightRunForSession?.(sessionId);
+        let liveRunning = false;
+        try {
+          liveRunning = deps.getMaker?.()?.getSession(sessionId)?.isTurnRunning?.() === true;
+        } catch {
+          liveRunning = false;
+        }
+        const hasActiveTurn =
+          Boolean(inflightRunId) ||
+          executor.isRunning(sessionId) ||
+          liveRunning ||
+          Boolean(coordinator.getActiveInputClientId(sessionId));
+        if (!hasActiveTurn) {
+          return {
+            ok: false,
+            errorCode: 'NOT_FOUND',
+            message: 'No active turn is running in the current session.',
+          };
+        }
+        if (scheduler && inflightRunId) {
+          if (mode === 'silent') scheduler.silenceRun(inflightRunId);
+          else scheduler.notifyRun(inflightRunId, { overrideProjectMute: true });
+        }
+        turnNotificationRegistry.setMode(sessionId, mode);
+        return { ok: true, sessionId, mode };
+      },
+      wakePresetSilentTurnForInteraction(sessionId) {
+        if (turnNotificationRegistry.noteUserInteraction(sessionId)) {
+          void deps.touchUserSend?.(sessionId)?.catch(() => undefined);
+        }
+      },
     };
     api.sendAppMessage = createAppMessageSender({
       queueOnly: true, owner: deps.getOwner,
