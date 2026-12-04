@@ -552,10 +552,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   }
   private postFrame(frame: string, wireGuard?: WsWireGuard): void {
     this.options.assertCurrent?.();
+    let handoffOnClose = false;
     if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
       if (wireGuard.replacement === null) return;
       frame = wireGuard.replacement;
       wireGuard = undefined;
+      handoffOnClose = true;
     }
     const bytes = Buffer.byteLength(frame);
     if (this.closed) throw new Error('AGENT_NET_SOCKET_CLOSED');
@@ -569,6 +571,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       frame,
       bytes,
       ...(transferGuard ? { wireGuard: transferGuard } : {}),
+      ...(handoffOnClose ? { handoffOnClose: true } : {}),
     });
     if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true;
   }

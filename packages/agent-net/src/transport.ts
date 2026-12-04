@@ -384,7 +384,7 @@ export class CoreChannel implements PeerChannel {
           } else {
             // Old stream is closing/closed and cannot deliver new writes: hand off the sanitized
             // unguarded replacement to the live/recovery route instead of stranding it in SendStream.
-            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}) });
+            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}), handoffOnClose: true });
           }
         }
         continue;
@@ -555,10 +555,9 @@ export class CoreChannel implements PeerChannel {
     return stream;
   }
 
-  send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard, resend?: boolean): void {
+  send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard, resend?: boolean, handoffOnClose = false): void {
     if (this.events.closed) return;
     if (this.pendingGuarded.length > 0) this.scrubPendingGuarded();
-    let handoffOnClose = false;
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
       bytes = guard.replacement;

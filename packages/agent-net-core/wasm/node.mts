@@ -356,6 +356,7 @@ export interface SendStreamResetItem {
   bytes: Uint8Array;
   guard?: SendStreamGuard;
   resend?: boolean;
+  handoffOnClose?: boolean;
 }
 
 interface QueuedSendChunk {
@@ -443,11 +444,11 @@ export class SendStream {
     for (const item of this.queue) {
       if (item.offset >= item.bytes.length) continue;
       if (item.handoffOnClose) {
-        handoff.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}) });
+        handoff.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
       } else if (item.guard && !item.guard.isAuthorized()) {
         const replacement = item.guard.replacement;
         if (replacement && replacement.length > 0) {
-          handoff.push({ bytes: replacement, ...(item.resend ? { resend: true } : {}) });
+          handoff.push({ bytes: replacement, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
         }
       }
     }
@@ -511,16 +512,21 @@ export class SendStream {
         // Abandon this stream and hand surviving/replacement frames back so the channel can reset cleanly.
         const surviving: SendStreamResetItem[] = [];
         if (head.guard.replacement && head.guard.replacement.length > 0) {
-          surviving.push({ bytes: head.guard.replacement, ...(head.resend ? { resend: true } : {}) });
+          surviving.push({ bytes: head.guard.replacement, ...(head.resend ? { resend: true } : {}), handoffOnClose: true });
         }
         for (let i = 1; i < this.queue.length; i++) {
           const item = this.queue[i]!;
           if (item.guard && !item.guard.isAuthorized()) {
             if (item.guard.replacement && item.guard.replacement.length > 0) {
-              surviving.push({ bytes: item.guard.replacement, ...(item.resend ? { resend: true } : {}) });
+              surviving.push({ bytes: item.guard.replacement, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
             }
           } else {
-            surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}), ...(item.resend ? { resend: true } : {}) });
+            surviving.push({
+              bytes: item.bytes,
+              ...(item.guard ? { guard: item.guard } : {}),
+              ...(item.resend ? { resend: true } : {}),
+              ...(item.handoffOnClose ? { handoffOnClose: true } : {}),
+            });
           }
         }
         this.abandoned = true;

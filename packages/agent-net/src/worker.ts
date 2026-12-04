@@ -165,7 +165,7 @@ port.on('message', (message) => {
   if (message.type === 'frame') {
     try {
       if (message.wireGuard) socket.sendGuarded(message.frame, message.wireGuard);
-      else socket.send(message.frame);
+      else socket.send(message.frame, message.handoffOnClose === true);
     } catch (error) { send({ type: 'failed', code: code(error) }); }
     finally { send({ type: 'ack', bytes: message.bytes }); snapshot(); }
   }

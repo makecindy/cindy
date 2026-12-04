@@ -1315,7 +1315,7 @@ class NativeChannel implements PeerChannel {
           } else {
             // Old native channel is disposing and can no longer write: hand off the sanitized
             // unguarded replacement to the live/recovery route instead of skipping it.
-            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}) });
+            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}), handoffOnClose: true });
           }
         }
         continue;
@@ -1372,9 +1372,8 @@ class NativeChannel implements PeerChannel {
     }
     this.guardedData.push(bytes, guard, resend);
   }
-  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean, handoffOnDispose = false): void {
     if (this.events.closed) throw new Error('NATIVE_CONNECTION_CLOSED');
-    let handoffOnDispose = false;
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
       bytes = guard.replacement;
@@ -1569,16 +1568,21 @@ class NativeChannel implements PeerChannel {
       const head = outgoing.items[0]!;
       const surviving: PeerChannelResetItem[] = [];
       if (head.guard!.replacement && head.guard!.replacement.length > 0) {
-        surviving.push({ bytes: head.guard!.replacement, ...(head.resend ? { resend: true } : {}) });
+        surviving.push({ bytes: head.guard!.replacement, ...(head.resend ? { resend: true } : {}), handoffOnClose: true });
       }
       for (let i = 1; i < outgoing.items.length; i++) {
         const item = outgoing.items[i]!;
         if (item.guard && !item.guard.isAuthorized()) {
           if (item.guard.replacement && item.guard.replacement.length > 0) {
-            surviving.push({ bytes: item.guard.replacement, ...(item.resend ? { resend: true } : {}) });
+            surviving.push({ bytes: item.guard.replacement, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
           }
         } else {
-          surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}), ...(item.resend ? { resend: true } : {}) });
+          surviving.push({
+            bytes: item.bytes,
+            ...(item.guard ? { guard: item.guard } : {}),
+            ...(item.resend ? { resend: true } : {}),
+            ...(item.handoffOnDispose ? { handoffOnClose: true } : {}),
+          });
         }
       }
       if (outgoing.reserved && outgoing.queued > 0) this.owner.release(outgoing.queued);
@@ -1995,11 +1999,11 @@ class NativeChannel implements PeerChannel {
         for (const item of outgoing.items) {
           if (item.offset >= item.bytes.length) continue;
           if (item.handoffOnDispose) {
-            incompleteReplacements.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}) });
+            incompleteReplacements.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
           } else if (item.guard && !item.guard.isAuthorized()) {
             const replacement = item.guard.replacement;
             if (replacement && replacement.length > 0) {
-              incompleteReplacements.push({ bytes: replacement, ...(item.resend ? { resend: true } : {}) });
+              incompleteReplacements.push({ bytes: replacement, ...(item.resend ? { resend: true } : {}), handoffOnClose: true });
             }
           }
         }

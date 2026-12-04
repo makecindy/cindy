@@ -34,6 +34,7 @@ export interface PeerChannelResetItem {
   bytes: Uint8Array;
   guard?: PeerChannelSendGuard;
   resend?: boolean;
+  handoffOnClose?: boolean;
 }
 
 export interface RosterEntry { id: string; dial: unknown; }
@@ -41,7 +42,7 @@ export interface PeerChannel {
   readonly remoteId: string;
   /** Bytes waiting for admission to the bounded core send buffer. */
   readonly bufferedAmount?: number;
-  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void;
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean, handoffOnClose?: boolean): void;
   onData(handler: (bytes: Uint8Array, streamId?: number) => void): void;
   onClose(handler: () => void): void;
   /** Fires before closing a channel whose data stream was reset mid-frame due to guard revocation. */

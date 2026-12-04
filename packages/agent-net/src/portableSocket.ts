@@ -167,7 +167,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private readonly pendingRedialAttempts = new Map<string, number>();
   private readonly pendingRecoveryPeers = new Set<string>();
   /** Frames waiting for a connection; `resend`: a link-open Device Link wrote again (see write). */
-  private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard }[]>();
+  private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard; handoffOnClose?: boolean }[]>();
   private pendingBytes = 0;
   private sentRequests = new Map<string, { peer: string; at: number; frame: Envelope }>();
   /** Per peer, the newest unscoped link-open and the connection it was last written to (reportLostLinkOpen). */
@@ -1035,8 +1035,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }, Math.max(this.retryMs, this.replacedReconnectUntil - Date.now()));
     unrefTimer(this.reconnect); this.retryMs = Math.min(15_000, this.retryMs * 2);
   }
-  send(text: string): void {
-    this.sendFrame(text);
+  send(text: string, handoffOnClose = false): void {
+    this.sendFrame(text, undefined, handoffOnClose);
   }
   sendGuarded(text: string, wireGuard: WsWireGuard): void {
     this.sendFrame(text, wireGuard);
@@ -1052,7 +1052,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             try {
               const replacement = JSON.parse(item.wireGuard.replacement) as Envelope;
               const nextBytes = utf8(item.wireGuard.replacement).length;
-              queue[i] = { frame: replacement, bytes: nextBytes, ...(item.resend ? { resend: true } : {}) };
+              queue[i] = { frame: replacement, bytes: nextBytes, ...(item.resend ? { resend: true } : {}), handoffOnClose: true };
               this.pendingBytes += nextBytes;
               i += 1;
               continue;
@@ -1073,12 +1073,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if ((channel.bufferedAmount ?? 0) === 0) this.drainingChannels.delete(channel);
     }
   }
-  private sendFrame(text: string, wireGuard?: WsWireGuard): void {
+  private sendFrame(text: string, wireGuard?: WsWireGuard, handoffOnClose = false): void {
     if (this.closed) throw new Error('AGENT_NET_SOCKET_CLOSED');
     if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
       if (wireGuard.replacement === null) return;
       text = wireGuard.replacement;
       wireGuard = undefined;
+      handoffOnClose = true;
     }
     if (utf8(text).length > MAX_FRAME_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
     const frame = JSON.parse(text) as Envelope;
@@ -1118,7 +1119,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       return;
     }
     if (!ROUTED_KINDS.has(frame.kind)) return;
-    this.route(frame, wireGuard);
+    this.route(frame, wireGuard, handoffOnClose);
   }
   /** Delivers queued pushes in order, one at a time (the relay's push pool is shared by every account). */
   private async drainNotifications(): Promise<void> {
@@ -1149,11 +1150,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (!this.closed) this.reject(frame, 'NOTIFICATION_DELIVERY_FAILED');
     }
   }
-  private route(frame: Envelope, wireGuard?: WsWireGuard): void {
+  private route(frame: Envelope, wireGuard?: WsWireGuard, handoffOnClose = false): void {
     if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
       if (wireGuard.replacement === null) return;
       frame = JSON.parse(wireGuard.replacement) as Envelope;
       wireGuard = undefined;
+      handoffOnClose = true;
     }
     const unscoped = !this.options.client.delegation && frame.sharedTask === undefined && frame.providerShare === undefined;
     let id = frame.dst;
@@ -1181,11 +1183,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (frame.kind === 'link-open' && unscoped) this.lastLinkOpens.set(id, { id: frame.id });
     }
     const peer = this.peers.get(id);
-    if (peer) { this.noteLinkOpenWrite(frame, peer); this.write(peer, frame, resend, wireGuard); return; }
+    if (peer) { this.noteLinkOpenWrite(frame, peer); this.write(peer, frame, resend, wireGuard, handoffOnClose); return; }
     const bytes = utf8(JSON.stringify(frame)).length;
     const queue = this.pending.get(id) ?? [];
     if (queue.length >= 64 || this.bufferedAmount + bytes > MAX_CHANNEL_PENDING_BYTES) { if (!resend) this.reject(frame, 'BACKPRESSURE'); return; }
-    queue.push({ frame, bytes, resend, ...(wireGuard ? { wireGuard } : {}) }); this.pending.set(id, queue); this.pendingBytes += bytes;
+    queue.push({ frame, bytes, resend, ...(wireGuard ? { wireGuard } : {}), ...(handoffOnClose ? { handoffOnClose: true } : {}) }); this.pending.set(id, queue); this.pendingBytes += bytes;
     // A running dial already owns failure settlement for this peer's pending queue; during recovery
     // backoff only enqueue and let the scheduled retry drive the next dial.
     if (this.dialing.has(id) || (this.pendingRecoveryPeers.has(id) && this.redials.has(id))) return;
@@ -1217,7 +1219,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     let closed = false;
     channel.onStreamReset?.((surviving) => {
       if (this.closed) return;
-      const recovered: { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard }[] = [];
+      const recovered: { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard; handoffOnClose?: boolean }[] = [];
       for (const item of surviving) {
         if (item.bytes.length <= 4) continue;
         try {
@@ -1228,6 +1230,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             bytes: item.bytes.length - 4,
             ...(item.resend ? { resend: true } : {}),
             ...(item.guard?.wireGuard ? { wireGuard: item.guard.wireGuard } : {}),
+            ...(item.handoffOnClose ? { handoffOnClose: true } : {}),
           });
         } catch {
           // Malformed framed item cannot be recovered; drop fail-closed.
@@ -1278,7 +1281,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         const live = this.peers.get(deviceId);
         if (live) {
           for (const entry of recovered) {
-            this.write(live, entry.frame, entry.resend, entry.wireGuard);
+            this.write(live, entry.frame, entry.resend, entry.wireGuard, entry.handoffOnClose);
           }
         } else if (recovered.length > 0) {
           if (this.authorized(deviceId) && (this.roster.get(deviceId)?.online || this.dialing.has(deviceId))) {
@@ -1381,7 +1384,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     for (const item of this.pending.get(deviceId) ?? []) {
       this.pendingBytes -= item.bytes;
       this.noteLinkOpenWrite(item.frame, peer);
-      this.write(peer, item.frame, item.resend, item.wireGuard);
+      this.write(peer, item.frame, item.resend, item.wireGuard, item.handoffOnClose);
     }
     this.pending.delete(deviceId);
     // The peer dialed again, after the simultaneous-dial window or to replace its own earlier dial: it no longer holds the
@@ -1444,12 +1447,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: peer.info });
   }
   /** `resend`: a copy of a request already written; failing to write it leaves the request to its caller. */
-  private write(peer: Peer, frame: Envelope, resend = false, wireGuard?: WsWireGuard): void {
+  private write(peer: Peer, frame: Envelope, resend = false, wireGuard?: WsWireGuard, handoffOnClose = false): void {
     if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
       if (wireGuard.replacement === null) return;
       try { frame = JSON.parse(wireGuard.replacement) as Envelope; }
       catch { return; }
       wireGuard = undefined;
+      handoffOnClose = true;
     }
     const d = this.options.client.delegation ? this.ownDelegation : this.delegations.get(peer.deviceId);
     if (this.options.client.delegation && !d) return;
@@ -1491,7 +1495,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       channelGuard = createChannelSendGuard(wireGuard, replacementBytes);
     }
     try {
-      if (channelGuard || resend) peer.channel.send(concatBytes([prefix, body]), channelGuard, resend);
+      if (channelGuard || resend || handoffOnClose) peer.channel.send(concatBytes([prefix, body]), channelGuard, resend, handoffOnClose);
       else peer.channel.send(concatBytes([prefix, body]));
       if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true;
     }
