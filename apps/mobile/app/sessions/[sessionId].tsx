@@ -752,6 +752,7 @@ import { deferScheduleIndexHydration } from '@/session/scheduleIndexDefer';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
+import { taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
 import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
@@ -7560,6 +7561,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       pendingSkillSelectionRef.current = null;
       dismissPromptRecommendation();
     }
+    // 跟桌面一样在真人发送入口取消，不等历史同步或 outbox 回执。
+    if (outboxEligible && !earlyLocalCommand && !earlyDesktopCommand) taskAutoArchive.cancelPending(sessionId);
     // 乐观第一拍:点发送立刻清空输入框并跟到底部,不等任何网络往返(enqueue 是
     // device-link 远程调用,弱网下数秒;文字已捕获进 text)。失败时若输入框仍为空
     // 则恢复原文——用户可能在 await 期间又打了字,不能覆盖。

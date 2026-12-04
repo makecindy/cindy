@@ -1896,6 +1896,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<{
       card: { callId: string; ghostId: string; html: string; height: number; v: number } | null;
     }> => ipcRenderer.invoke('ghosts:card:get', callId),
+    taskArchiveStatus: (id: string) => ipcRenderer.invoke('ghosts:task-archive-status', id),
     listCardsBySession: (
       sessionId: string,
     ): Promise<{
