@@ -1,3 +1,4 @@
+import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -9563,6 +9564,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throwIpcError(unavailableCode, 'the saved model is no longer offered by its execution computer');
     }
     log.warn('remote agent selection rejected', { agent, model, providerId, rejection });
+    if (rejection === 'provider-disconnected') {
+      throwIpcError(isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'REMOTE_AGENT_MODEL_UNAVAILABLE',
+        providerId ? `The selected provider (${providerId}) is disconnected on the execution computer.`
+          : 'The providers offering this model are disconnected on the execution computer.');
+    }
     if (rejection.startsWith('REMOTE_AGENT_SHARE_')) {
       // 分享来的供应商：给出分享专属原因(device-link 控制端同样降级为 PRECONDITION_FAILED)。
       throwIpcError(
@@ -22896,9 +22902,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
         return result.outcome;
       } catch (err) {
-        await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(
-          sessionId,
-          sendOpts.persistUserMessage?.clientId,
+        const ids = queuedSendClientIds(sendOpts);
+        for (const id of ids.reverse()) await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(
+          sessionId, id, retainQueuedBatchCallbacks(sendOpts, err),
         );
         throw err;
       }
