@@ -10062,14 +10062,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           // bridge/routing failure would reject before the scan and blank the roster that
           // palette reads serve — including for an already-running session.
           const prepareGlobalAssets = (): Promise<boolean> =>
-            measureTraceOperation('maker:list-agent-skills:global-assets', async () =>
-              kind === 'codex' && !skillParams.remoteHostId
-                ? await desktopCodexAuthAdapter.ensureGlobalCodexSkillsForListing()
-                : // Pi scans ~/.agents/skills directly. Refresh the managed projection here so a
-                  // Codex-only skill added after Cindy startup is visible without using another agent
-                  // or restarting the app first. Claude keeps the same shared-root refresh semantics.
-                  await desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
-            );
+            measureTraceOperation('maker:list-agent-skills:global-assets', async () => {
+              if (kind === 'codex' && !skillParams.remoteHostId) {
+                return await desktopCodexAuthAdapter.ensureGlobalCodexSkillsForListing();
+              }
+              // Pi scans ~/.agents/skills directly. Refresh the managed projection here so a
+              // Codex-only skill added after Cindy startup is visible without using another agent
+              // or restarting the app first. Claude keeps the same shared-root refresh semantics.
+              return await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+            });
           let projectLinks: ProjectSkillLinkPreparation;
           let globalAssetsClean: boolean;
           if (isHomeWorkingDir) {
