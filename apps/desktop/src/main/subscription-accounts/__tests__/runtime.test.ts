@@ -6951,14 +6951,19 @@ describe('native account assignment on the executing computer', () => {
   });
   // #9833, unit: the actual account pool and group router must agree after an
   // old task cools the member. Existing tests exercised these layers separately.
-  it.each(['persisted', 'terminal', 'startup'] as const)('assigns a new same-model task to the healthy account after a %s cooldown', async (failure) => {
+  // #15470 also exercises a current Fable window when the general week is absent or expired.
+  it.each(['persisted', 'terminal', 'startup', 'current-week', 'missing-week', 'expired-week'] as const)('assigns a new same-model task to the healthy account: %s', async (failure) => {
     const now = Date.now();
-    const model = 'claude-sonnet-5-5';
+    const fable = failure.endsWith('-week');
+    const model = fable ? 'claude-fable-5-2' : 'claude-sonnet-5-5';
     h.usage.mockImplementation(async (_provider: string, dir: string) => ({ claudeUsage: {
       updatedAt: now,
       fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
-      sevenDay: { utilization: dir.endsWith('default') ? 100 : 20, resetsAt: now / 1000 + 86400 },
-      scoped: [],
+      sevenDay: failure === 'missing-week' ? null : {
+        utilization: dir.endsWith('default') ? 100 : 20, resetsAt: now / 1000 + (failure === 'expired-week' ? -1 : 86400),
+      },
+      scoped: fable ? [{ modelDisplayName: 'Fable', modelId: model,
+        utilization: dir.endsWith('default') ? 100 : 6, resetsAt: now / 1000 + 4 * 86400 }] : [],
     } }));
     h.bindings.set('native:old', { providerId: 'anthropic', accountId: 'default' });
     const config = normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'anthropic')!;
@@ -6977,7 +6982,9 @@ describe('native account assignment on the executing computer', () => {
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
       listBindings: () => Object.fromEntries(bindings), isTurnRunning: () => false, now: () => now,
       readPoolModelAvailability: async () => readSubscriptionPoolModelAvailability('anthropic', model),
-      coolingStore: { read: (): ProviderGroupPersistedCooling => failure === 'persisted'
+      readPoolScheduling: (member, requested, options) => readSubscriptionPoolScheduling(member.providerId, requested, options),
+      coolingStore: { read: (): ProviderGroupPersistedCooling => fable
+        ? { anthropic: { local: { 'claude:fable': now + 4 * 86400_000 } } } : failure === 'persisted'
         ? { anthropic: { local: { 'claude:sonnet': now + 1_800_000 } } } : {}, write: vi.fn() },
     });
     const row: ProviderGroupSessionRow = { agentKind: 'claude-code', model, providerId: 'anthropic',
@@ -6996,7 +7003,7 @@ describe('native account assignment on the executing computer', () => {
       continueSession: async () => 'resumed', fallback: vi.fn(), readResetAt: () => null,
       now: () => now, sleep: async () => {}, log: { info: vi.fn(), warn: vi.fn() },
     });
-    if (failure !== 'persisted') {
+    if (failure === 'startup' || failure === 'terminal') {
       bindings.set('old', { providerId: 'anthropic', memberKey: 'local', at: now });
       if (failure === 'terminal') await service.onTurnError('old', { sdkError: 'rate_limit' }, 1);
       else {
@@ -7238,12 +7245,16 @@ describe('native account assignment on the executing computer', () => {
 
   // #9833, unit: only an eligible account with known capacity may remove a
   // member cooldown. Pool aggregate tests did not cover this positive proof.
-  it.each(['paused', 'removed', 'auth', 'unknown', 'exhausted', 'disconnected', 'single'] as const)(
+  it.each(['paused', 'removed', 'auth', 'unknown', 'exhausted', 'disconnected', 'single',
+    'expired-model', 'other-model', 'overage'] as const)(
     'does not recover a member when the alternate account is %s', async (reason) => {
       const now = Date.now();
       h.usage.mockImplementation(async (_provider: string, dir: string) => reason === 'unknown' && dir.endsWith('second') ? {} : ({ claudeUsage: {
         updatedAt: now, fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
-        sevenDay: { utilization: dir.endsWith('default') || reason === 'exhausted' ? 100 : 20, resetsAt: now / 1000 + 86400 },
+        sevenDay: dir.endsWith('second') ? null : { utilization: 100, resetsAt: now / 1000 + 86400 },
+        scoped: [{ modelDisplayName: reason === 'other-model' ? 'Opus' : 'Sonnet',
+          utilization: reason === 'exhausted' ? 100 : 6, resetsAt: now / 1000 + (reason === 'expired-model' ? -1 : 86400) }],
+        usingOverage: reason === 'overage',
       } }));
       h.read.mockImplementation(async (_provider: string, dir: string) => {
         // Mutations happen while the CLI read is in flight, after the pool was captured.
