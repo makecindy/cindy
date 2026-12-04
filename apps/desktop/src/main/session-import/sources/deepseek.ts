@@ -181,4 +181,10 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   }
 }
 
-export const deepseekAdapter: SourceAdapter = { id: 'deepseek', label: 'DeepSeek Harness', list, read };
+export const deepseekAdapter: SourceAdapter = {
+  id: 'deepseek',
+  label: 'DeepSeek Harness',
+  preferredPluginEngine: 'deepseek',
+  list,
+  read,
+};

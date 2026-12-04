@@ -7,6 +7,7 @@ import { useAutoUnlockSettings } from "../useAutoUnlockSettings";
 const fixture = vi.hoisted(() => ({
   hostPlatform: "darwin" as string | undefined,
   platform: "ios",
+  androidAutoUnlock: false,
   owner: {
     accountId: "test-account",
     accountKey: "test-account",
@@ -14,6 +15,8 @@ const fixture = vi.hoisted(() => ({
   },
   settings: { autoUnlock: false, biometricVerification: false },
   read: vi.fn(),
+  getAccessToken: vi.fn(async (): Promise<string | null> => "test-token"),
+  localIdentity: false,
   forget: vi.fn(),
   biometric: vi.fn(),
   configure: vi.fn(),
@@ -32,7 +35,7 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("@/auth/AuthContext", () => ({
-  useAuth: () => ({ getAccessToken: async () => "test-token" }),
+  useAuth: () => ({ getAccessToken: fixture.getAccessToken }),
 }));
 vi.mock("@/auth/deviceId", () => ({
   ensureDeviceId: async () => "test-phone",
@@ -54,8 +57,20 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 vi.mock("../credentialIdentity", () => ({
   configureCredentialIdentity: fixture.configure,
 }));
+vi.mock("../autoUnlockSupport", async (original) => {
+  const actual = await original<typeof import("../autoUnlockSupport")>();
+  return {
+    ...actual,
+    supportsAutoUnlock: (hostPlatform: string | undefined) =>
+      (fixture.platform === "android" &&
+        fixture.androidAutoUnlock &&
+        hostPlatform === "darwin") ||
+      actual.supportsAutoUnlock(hostPlatform),
+  };
+});
 vi.mock("../../../modules/cindy-remote-credentials/src", () => ({
   remoteCredentials: {
+    get localUnlockIdentity() { return fixture.localIdentity; },
     savedUnlockSettings: fixture.read,
     forgetSavedUnlock: fixture.forget,
     setSavedUnlockBiometric: fixture.biometric,
@@ -79,7 +94,10 @@ function Probe({ active = true }: { active?: boolean }) {
 beforeEach(async () => {
   vi.clearAllMocks();
   fixture.hostPlatform = "darwin";
+  fixture.localIdentity = false;
+  fixture.getAccessToken.mockResolvedValue("test-token");
   fixture.platform = "ios";
+  fixture.androidAutoUnlock = false;
   fixture.settings = { autoUnlock: false, biometricVerification: false };
   fixture.read.mockImplementation(async () => ({ ...fixture.settings }));
   fixture.invoke.mockResolvedValue({
@@ -101,6 +119,31 @@ it("does not perform any network or password operation when automatic unlock is 
   await act(async () => value.maybeUnlock());
   expect(fixture.invoke).not.toHaveBeenCalled();
   expect(fixture.ensure).not.toHaveBeenCalled();
+});
+it("loads saved settings when host capabilities arrive after mounting", async () => {
+  await act(async () => root.render(createElement(Probe, { active: false })));
+  fixture.hostPlatform = undefined;
+  fixture.settings.autoUnlock = true;
+  fixture.read.mockClear();
+  await act(async () => root.render(createElement(Probe)));
+  expect(fixture.read).not.toHaveBeenCalled();
+  fixture.hostPlatform = "darwin";
+  await act(async () => root.render(createElement(Probe)));
+  expect(value.autoUnlock).toBe(true);
+  expect(fixture.invoke).not.toHaveBeenCalled();
+});
+it.each([true, false])("honors native local identity capability %s when the account token is unavailable", async (local) => {
+  fixture.localIdentity = local;
+  fixture.getAccessToken.mockResolvedValue(null);
+  await act(async () => value.onAutoUnlock(true));
+  if (local) {
+    expect(fixture.getAccessToken).not.toHaveBeenCalled();
+    expect(fixture.configure).toHaveBeenCalledWith("");
+    expect(fixture.ensure).toHaveBeenCalledOnce();
+  } else {
+    expect(fixture.ensure).not.toHaveBeenCalled();
+    expect(value.notice).toBe("remoteDesktop.credentialIdentityChanged");
+  }
 });
 it("shows an actionable signing error immediately when enabling automatic unlock fails", async () => {
   fixture.invoke.mockRejectedValueOnce(
@@ -128,16 +171,33 @@ it("does not turn automatic retries into modal alerts", async () => {
   expect(value.notice).toBe("remoteDesktop.credentialSigningRequired");
   expect(fixture.alert).not.toHaveBeenCalled();
 });
-it("shows Face ID setting failures without exposing native error details", async () => {
-  fixture.biometric.mockRejectedValueOnce(
-    new Error("native private-test-detail"),
-  );
-  await act(async () => value.onBiometricVerification(true));
-  expect(fixture.alert).toHaveBeenCalledWith(
-    "remoteDesktop.faceIdVerification",
-    "remoteDesktop.autoUnlockUnavailable",
-  );
-});
+it.each([
+  ["ios", "remoteDesktop.faceIdVerification"],
+  ["android", "remoteDesktop.biometricVerification"],
+])(
+  "labels biometric setting failures for %s without exposing native error details",
+  async (platform, title) => {
+    fixture.platform = platform;
+    fixture.androidAutoUnlock = platform === "android";
+    await act(async () => root.render(createElement(Probe)));
+    fixture.biometric.mockRejectedValueOnce(
+      new Error("native private-test-detail"),
+    );
+
+    await act(async () => value.onBiometricVerification(true));
+
+    expect(fixture.biometric).toHaveBeenCalledExactlyOnceWith(
+      "global", "test-account", "test-phone", "test-mac", true, "en",
+    );
+    expect(fixture.alert).toHaveBeenCalledExactlyOnceWith(
+      title,
+      "remoteDesktop.autoUnlockUnavailable",
+    );
+    expect(value.notice).toBe("remoteDesktop.autoUnlockUnavailable");
+    expect(value.biometricVerification).toBe(false);
+    expect(fixture.invoke).not.toHaveBeenCalled();
+  },
+);
 it.each(["win32", undefined])(
   "does not access credentials for unsupported host %s",
   async (platform) => {

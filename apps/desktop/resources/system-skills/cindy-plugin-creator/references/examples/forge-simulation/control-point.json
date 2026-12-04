@@ -1,0 +1,6 @@
+{
+  "kind": "control-point",
+  "name": "will-schedule-run",
+  "data": { "prompt": "Check the example inventory." },
+  "reply": { "action": "skip", "reason": "The example inventory is current." }
+}

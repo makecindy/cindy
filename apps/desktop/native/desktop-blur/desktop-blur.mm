@@ -323,12 +323,57 @@ static napi_value InspectFullscreen(napi_env env, napi_callback_info info) {
   }
 }
 
+// Privacy masks must stay stationary during Mission Control / Exposé gestures
+// (without NSWindowCollectionBehaviorStationary, AppKit defaults elevated
+// windows to Transient and hides them on Exposé) and sit at
+// CGShieldingWindowLevel() above notification banners and Live Activities while
+// remaining below cursorWindow and loginwindow's lock screen. Lowered mode
+// drops to popUpMenu + 1 so the system Touch ID / password sheet shows above
+// the cover while the Dock and menu bar stay covered.
+static napi_value ConfigurePrivacyMask(napi_env env, napi_callback_info info) {
+  size_t argc = 2, length = 0;
+  napi_value args[2], result;
+  void *bytes = nullptr;
+  bool isBuffer = false, lowered = false;
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc != 2 || napi_is_buffer(env, args[0], &isBuffer) != napi_ok || !isBuffer ||
+      napi_get_buffer_info(env, args[0], &bytes, &length) != napi_ok || length != sizeof(void *) ||
+      napi_get_value_bool(env, args[1], &lowered) != napi_ok) {
+    napi_throw_type_error(env, nullptr, "Invalid privacy mask handle or lowered flag");
+    return nullptr;
+  }
+  bool applied = false;
+  if ([NSThread isMainThread]) {
+    NSWindow *window = OwnedWindow(bytes);
+    if (window) {
+      NSWindowCollectionBehavior behavior =
+        NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorStationary |
+        NSWindowCollectionBehaviorIgnoresCycle |
+        NSWindowCollectionBehaviorFullScreenAuxiliary;
+      if (@available(macOS 13.0, *)) {
+        behavior |= NSWindowCollectionBehaviorCanJoinAllApplications;
+      }
+      window.collectionBehavior = behavior;
+      window.hidesOnDeactivate = NO;
+      window.canHide = NO;
+      window.level = lowered
+        ? (NSInteger)CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey) + 1
+        : (NSInteger)CGShieldingWindowLevel();
+      applied = true;
+    }
+  }
+  napi_get_boolean(env, applied, &result);
+  return result;
+}
+
 NAPI_MODULE_INIT() {
   napi_property_descriptor properties[] = {
     {"apply", nullptr, Apply, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setSidebar", nullptr, SetSidebar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"inspectFullscreen", nullptr, InspectFullscreen, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"configurePrivacyMask", nullptr, ConfigurePrivacyMask, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
-  napi_define_properties(env, exports, 3, properties);
+  napi_define_properties(env, exports, 4, properties);
   return exports;
 }

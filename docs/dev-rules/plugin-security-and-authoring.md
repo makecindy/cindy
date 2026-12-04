@@ -216,7 +216,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   提供对应的设置开关；能力表如实报告 `pdf: false`、`rawProtocol: false`，需要时告知用户可
   改用专用浏览器，由用户决定。大文件上传走分块，不依赖调试接口。新增权限不得改变 Chrome 的
   安装提示（`<all_urls>` 可加，`tabGroups` 只能做可选权限）。Agent 操作的页面显示红光边框与「Cindy 正在自动操作此页面」
-  标签，保持到最后一次动作后约 20 秒。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
+  标签，保持到最后一次动作后约 20 秒；带任务归属时标签提供「查看任务」链接，点击可跳回 Cindy 中正在操作该页的任务。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
 - 无配置的布尔能力只接受字面量 `true`：`notify`、`badge`、`confirm`、`form`、`fs`、`library`、
   `sessionContext`、`pick`、`workspace`。不用就省略，写 `false` 是无效清单。
 - `card: {}` 与 `agent: {}` 分别表示基础卡片能力和由真实用户点击触发 Agent 回合；
@@ -1541,6 +1541,7 @@ topic 路由；产品层多端语义见
    同步 `FORGE_GUIDE` 并在 PR 说明；漏同步 = P1。
 8. 第 7 节的已知缺口是否被触及？触及是否一并修复或留了正式跟踪？
 9. 新增 IPC／推送是否需要远程／手机版？需要就登记 device-link 白名单与 topic 路由。
+10. **宿主能力五问准入闸（见[`host-capabilities-plan.md`](../host-capabilities-plan.md)）**：大方向是宿主能力逐步放开（最终目标为所有界面都可通过插件修改、所有信息都可通过插件获取），但所有新增／扩展宿主能力必须过五问——① 通用不变量是否收回宿主、业务特化是否留在插件；② 是否归位到 Tier 0（零权事实）／Tier 1（绑定在途 `callId` 或 `card-action` 的当前任务窄作用域）／Tier 2（全账号自主）而非往 `session_context` 临时塞补丁或超范围索权；③ 是否复用主干通道与 `@cindy/plugin-protocol` 正本、未新增平行 `*Slot.ts` 或领域专属 `data-ghost-*`；④ Desktop、Node Host（`apps/host`）、Mobile／远程行为是否明确并接入 `cindy.host.capabilities()`；⑤ 是否满足存量无感升级并同步协议与作者手册。
 
 最小验证入口：
 

@@ -3,10 +3,12 @@ import { app } from 'electron';
 
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { readRelaunchBlockingActivity } from '../relaunchBusyActivityIpc.js';
+import { readRelaunchActivityStatus, readRelaunchBlockingActivity } from '../relaunchBusyActivityIpc.js';
 import {
   applyConfirmedAppUpdateForAgent,
   checkAppUpdateForAgent,
+  readAutoUpdatePolicyForPeer,
+  writeAutoUpdatePolicyForPeer,
 } from '../updateService.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -21,10 +23,14 @@ let instance: PeerAppUpdateHandler | null = null;
 export function getDesktopPeerAppUpdateHandler(): PeerAppUpdateHandler {
   instance ??= createPeerAppUpdateHandler({
     platform: process.platform,
+    runtimeKind: 'desktop',
     appVersion: () => app.getVersion(),
     check: checkAppUpdateForAgent,
     apply: applyConfirmedAppUpdateForAgent,
     isBusy: async () => (await readRelaunchBlockingActivity()).busy,
+    readActivity: readRelaunchActivityStatus,
+    readPolicy: readAutoUpdatePolicyForPeer,
+    writePolicy: writeAutoUpdatePolicyForPeer,
     captureScope: () => {
       if (isAppSessionBoundaryPending()) return () => false;
       const scope = captureDataOwnerBroadcastScope();
