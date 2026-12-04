@@ -11705,6 +11705,7 @@
     "modelWeeklyLabel": "{{model}} semanal",
     "usedPercent": "Utilizado: {{percent}}%",
     "remainingPercent": "Restante: {{percent}}%",
+    "exhausted": "Esgotado",
     "resetIn": "Reposição dentro de {{duration}}",
     "resetPending": "A aguardar atualização da reposição",
     "resetAt": "Repõe em {{at}}",

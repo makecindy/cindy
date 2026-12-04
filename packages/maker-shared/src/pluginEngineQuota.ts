@@ -7,7 +7,7 @@
  *
  * Zero React/Electron/Expo runtime dependencies.
  */
-import { buildPluginEngineUsagePresentation } from './pluginEngineUsage';
+import { buildPluginEngineUsagePresentation, matchPluginEngineQuotaGroup } from './pluginEngineUsage';
 import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from './quotaLevel';
 
 export interface PluginQuotaWindow {
@@ -64,6 +64,8 @@ export interface PluginEngineQuotaOverview {
   shortWindow: PluginQuotaWindow | null;
   /** True when any live window is exhausted (remainingPercent <= 0). */
   limited: boolean;
+  /** Exhausted live window with the latest reset time when `limited` is true. */
+  exhaustedWindow: PluginQuotaWindow | null;
   /** Recovery timestamp (epoch ms) when all exhausted windows carry a future resetsAt. */
   recoveryResetsAt: number | null;
   /** True when a short window is critically low (<= 10% left) without exhaustion. */
@@ -539,6 +541,12 @@ export function pickPluginEngineWeeklyQuota(
   const shortWindow = pickTightestWindow(liveWindows.filter(isShortWindow));
   const exhausted = liveWindows.filter((row) => row.remainingPercent <= 0);
   const limited = exhausted.length > 0;
+  const validResetMs = (value: number | undefined): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY;
+  const exhaustedWindow = exhausted.reduce<PluginQuotaWindow | null>((latest, row) => {
+    if (!latest) return row;
+    return validResetMs(row.resetsAt) >= validResetMs(latest.resetsAt) ? row : latest;
+  }, null);
   const recoveryResetsAt =
     limited && exhausted.every((row) => typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0)
       ? Math.max(...exhausted.map((row) => row.resetsAt!))
@@ -550,6 +558,7 @@ export function pickPluginEngineWeeklyQuota(
     primaryWindowMinutes: primary ? effectivePluginWindowMinutes(primary) : null,
     shortWindow,
     limited,
+    exhaustedWindow,
     recoveryResetsAt,
     shortLow,
     liveWindows,
@@ -608,7 +617,11 @@ export interface PluginEngineQuotaPool {
   overview: PluginEngineQuotaOverview;
   /** Rounded remaining percent of `overview.primary`. */
   remaining: number;
-  /** Severity: exhausted → crit, 5h critically low → at least warn, else from `remaining`. */
+  /**
+   * Severity for remaining quota display: exhausted pools stay `'normal'` (waiting on an
+   * automatic reset is not actionable and must not turn a healthy weekly percentage red);
+   * low short-window remaining raises the pool to at least `'warn'`.
+   */
   level: QuotaLevel;
 }
 
@@ -631,8 +644,8 @@ export function pickPluginEngineQuotaPools(
     const overview = pickPluginEngineWeeklyQuota({ ...usage, windows: group.windows }, nowMs);
     if (!overview.primary) continue;
     const remaining = Math.round(clampPluginQuotaPercent(overview.primary.remainingPercent));
-    const level: QuotaLevel = overview.limited
-      ? 'crit'
+    const level: QuotaLevel = overview.limited || remaining <= 0
+      ? 'normal'
       : strongerQuotaLevel(quotaLevelFromRemaining(remaining), overview.shortLow ? 'warn' : 'normal');
     pools.push({
       id: group.id,
@@ -644,4 +657,70 @@ export function pickPluginEngineQuotaPools(
     });
   }
   return pools.length > 0 ? pools : null;
+}
+
+/**
+ * Maps a single model row to its governing `PluginEngineQuotaPool`, using the same strict
+ * model-scope and family-token rules as `matchPluginEngineQuotaGroup`.
+ */
+export function matchPluginEngineQuotaPool(
+  usage: PluginQuotaSnapshot | null | undefined,
+  pools: readonly PluginEngineQuotaPool[] | null | undefined,
+  model: PluginQuotaModelRef | null | undefined,
+  nowMs: number,
+): PluginEngineQuotaPool | null {
+  if (!usage || !pools?.length || !model?.id) return null;
+  const presentation = buildPluginEngineUsagePresentation(usage, nowMs);
+  const group = matchPluginEngineQuotaGroup(presentation, {
+    id: model.id,
+    name: model.displayName ?? null,
+  });
+  if (!group) return null;
+  return pools.find((pool) => pool.id === group.id) ?? null;
+}
+
+/**
+ * Picks the single focused pool for a multi-pool engine header so viewing Gemini models never
+ * surfaces unrelated Claude & GPT balances or exhaustion. Prefers the active model's pool,
+ * then the first visible model row that maps to a pool. Returns null when visible non-default
+ * models (or the active visible model) map to no live pool (e.g. its pool just expired), so an
+ * unrelated pool is never borrowed; falls back to `pools[0]` only when no concrete models exist.
+ */
+export function pickActivePluginEngineQuotaPool(
+  usage: PluginQuotaSnapshot | null | undefined,
+  pools: readonly PluginEngineQuotaPool[] | null | undefined,
+  models: readonly PluginQuotaModelRef[] | null | undefined,
+  activeModelId: string | null | undefined,
+  nowMs: number,
+): PluginEngineQuotaPool | null {
+  if (!pools?.length) return null;
+  if (!usage) return pools[0] ?? null;
+  const presentation = buildPluginEngineUsagePresentation(usage, nowMs);
+  const resolvePool = (model: PluginQuotaModelRef | null | undefined): PluginEngineQuotaPool | null => {
+    if (!model?.id) return null;
+    const group = matchPluginEngineQuotaGroup(presentation, {
+      id: model.id,
+      name: model.displayName ?? null,
+    });
+    return group ? pools.find((pool) => pool.id === group.id) ?? null : null;
+  };
+  const isConcreteModel = (model: PluginQuotaModelRef | null | undefined): boolean =>
+    Boolean(model?.id && model.id.trim() && model.id.trim() !== 'default');
+  if (activeModelId && activeModelId.trim() !== 'default') {
+    if (models?.length) {
+      const activeRow = models.find((candidate) => candidate.id === activeModelId);
+      if (activeRow) return resolvePool(activeRow);
+    } else {
+      return resolvePool({ id: activeModelId });
+    }
+  }
+  const concreteModels = (models ?? []).filter(isConcreteModel);
+  if (concreteModels.length > 0) {
+    for (const row of concreteModels) {
+      const matched = resolvePool(row);
+      if (matched) return matched;
+    }
+    return null;
+  }
+  return pools[0] ?? null;
 }

@@ -11574,6 +11574,7 @@
     "modelWeeklyLabel": "{{model}} 周限",
     "usedPercent": "已耗 {{percent}}%",
     "remainingPercent": "余 {{percent}}%",
+    "exhausted": "已尽",
     "resetIn": "{{duration}}后复初",
     "resetPending": "候重置数据更新",
     "resetAt": "{{at}} 复初",
