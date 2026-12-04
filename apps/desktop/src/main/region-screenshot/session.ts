@@ -594,7 +594,12 @@ export class RegionScreenshotSession {
             ...(excluded.length > 0 ? [excluded] : []),
           );
           if (this.closed || this.live !== live || live.editing) return null;
-          if (target) {
+          // X11 has no per-element scroll targets: the input owner must still be the
+          // client selected when scroll capture started. A different owner means the
+          // selected window closed, minimized or was covered, so stop instead of
+          // rebinding wheel input to an app the user did not choose.
+          const selected = live.target;
+          if (target && (process.platform !== 'linux' || (target.handle === selected.handle && target.pid === selected.pid))) {
             live.target = target;
             live.targetResolved = true;
           } else {

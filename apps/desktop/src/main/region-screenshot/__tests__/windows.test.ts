@@ -1293,6 +1293,64 @@ describe('screenshot window lifecycle', () => {
     }
   });
 
+  // Codex P1 on #14401: if the selected X11 client disappears before the first
+  // automatic frame, the first-frame input-owner lookup returns another snapshotted
+  // client; it must not rebind the session and inject wheel events there.
+  // Gap: the Linux test above only covers the owner staying the same.
+  // Minimal failing input: scrollTarget returns handle 600 while handle 500 was selected.
+  // Tier: unit.
+  it('stops Linux X11 auto scroll instead of rebinding to a different input owner', async () => {
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+    const display = {
+      id: 13,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      workArea: { x: 0, y: 0, width: 800, height: 600 },
+      scaleFactor: 1,
+    } as unknown as Electron.Display;
+    mocks.screen.getAllDisplays.mockReturnValue([display]);
+    const selectedWindow = { handle: 500, pid: 1234, rect: [100, 50, 300, 250] as [number, number, number, number] };
+    const otherWindow = { handle: 600, pid: 4321, rect: [0, 0, 800, 600] as [number, number, number, number] };
+    const helper = {
+      scrollTarget: vi.fn(async () => otherWindow),
+      scroll: vi.fn(async () => true),
+      dispose: vi.fn(),
+    } as unknown as SnapshotHelper;
+    try {
+      const overlay = pool.ensure(display)!;
+      const contents = overlay.window.webContents;
+      pool.markShellReady(contents, contents.mainFrame);
+      const bigImage = {
+        getSize: () => ({ width: 800, height: 600 }),
+        toBitmap: () => Buffer.alloc(800 * 600 * 4),
+        crop: () => ({
+          resize: () => ({
+            getSize: () => ({ width: 200, height: 200 }),
+            toBitmap: () => Buffer.alloc(200 * 200 * 4),
+          }),
+        }),
+      } as unknown as NativeImage;
+      const session = new RegionScreenshotSession({
+        pool,
+        captures: [{ display, image: bigImage }],
+        helper,
+        windows: [selectedWindow, otherWindow],
+        lastRegions: new Map(),
+        onClosed: vi.fn(),
+        onResult: vi.fn(),
+      });
+      await session.open();
+      expect(session.startLive(contents, contents.mainFrame, session.token, 'scroll', { x: 100, y: 50, width: 200, height: 200 })).not.toBeNull();
+      expect(session.autoScroll(contents, contents.mainFrame, session.token, true)).toBe(true);
+      const frame = await session.liveFrame(contents, contents.mainFrame, session.token, false);
+      expect(helper.scrollTarget).toHaveBeenCalledTimes(1);
+      expect(helper.scroll).not.toHaveBeenCalled();
+      expect(frame?.autoScrolling).toBe(false);
+      session.close();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Ambiguous mixed X11 scaling cannot be mapped; snapping must fall back to manual
   // selection rather than framing the wrong area. Minimal failing input: displays
   // with scale 1 and 2. Tier: unit.
