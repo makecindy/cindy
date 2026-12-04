@@ -55,6 +55,8 @@ interface World {
   peerName: string;
   /** Aliases remote sessions still use: the SSH host list refuses to move them. */
   sessionAliases: Set<string>;
+  /** Presence has said what the target is (it may arrive after this computer starts). */
+  peerKnown: boolean;
 }
 
 let w: World;
@@ -135,7 +137,7 @@ function makeController(): SshAccessController {
     keyDir: () => (w.owner ? keyDir(w.owner) : null),
     selfDeviceId: () => w.self,
     homeDir: controllerHome,
-    peer: (deviceId) => (deviceId === TARGET ? { desktop: true, name: w.peerName } : null),
+    peer: (deviceId) => (deviceId === TARGET && w.peerKnown ? { desktop: true, name: w.peerName } : null),
     controlDisabled: () => w.controlDisabled,
     invoke,
     probeAddress: async (host) => w.reachableHosts?.includes(host) ?? true,
@@ -224,7 +226,7 @@ beforeEach(async () => {
   w = {
     root, owner: 'owner-a', self: 'laptop-fedcba9876543210', targetSettings: { remoteControlEnabled: true, revokedControllers: [] },
     targetOnline: true, targetOld: false, publicIp: '203.0.113.7', reachableHosts: null,
-    controlDisabled: false, busy: 0, hold: null, invokes: [], hosts: new Map(), peerName: 'Studio Cloud', sessionAliases: new Set(),
+    controlDisabled: false, busy: 0, hold: null, invokes: [], hosts: new Map(), peerName: 'Studio Cloud', sessionAliases: new Set(), peerKnown: true,
   };
   await fs.mkdir(path.join(controllerHome(), '.ssh'), { recursive: true });
   await fs.writeFile(path.join(controllerHome(), '.ssh', 'known_hosts'), OWN_KNOWN_HOSTS);
@@ -334,9 +336,15 @@ describe('SSH access controller: setting up a device host', () => {
     await restart();
     expect(w.invokes).toHaveLength(calls);
     expect(hostSpec()?.identityFile).toBe(otherKey);
-    // The profile is removed: on the next start one status call puts this profile's key back.
+    // The profile is removed. The next start comes before presence says what the device is: the repair waits for it
+    // instead of being dropped, then one status call puts this profile's key back.
     await fs.rm(path.join(w.root, 'development-profile'), { recursive: true });
+    w.peerKnown = false;
     await restart();
+    expect(w.invokes).toHaveLength(calls);
+    expect(hostSpec()?.identityFile).toBe(otherKey);
+    w.peerKnown = true;
+    controller.notePeerVersion(TARGET, '0.1.159');
     await flushUntil(() => hostSpec()?.identityFile === ownKey);
     expect(hostSpec()?.identityFile).toBe(ownKey);
     expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);

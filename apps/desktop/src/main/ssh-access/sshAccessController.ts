@@ -197,6 +197,11 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   const retries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
   const lastAnnounce = new Map<string, SshAccessAnnounce>();
   const controlOff = new Set<string>();
+  /**
+   * Hosts found on start naming a key that is gone: repaired by the next run for the device once it is known to be a
+   * desktop (presence may arrive after start), and that run does not skip as "nothing changed".
+   */
+  const keyRepairs = new Set<string>();
   const versions = new Map<string, string>();
   const backgroundTasks = new Set<Promise<unknown>>();
 
@@ -223,6 +228,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     clearRetries();
     lastAnnounce.clear();
     controlOff.clear();
+    keyRepairs.clear();
     versions.clear();
     return scope;
   }
@@ -559,6 +565,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       assertCurrent(captured);
       if (file && file !== key.privateKeyPath && !(await ports.keyFileExists(file))) {
         ports.log.info(`ssh-access controller: the host for ${deviceId.slice(0, 8)} names a key that is gone; writing this computer's key`);
+        keyRepairs.add(deviceId);
         schedule(deviceId, { kind: 'refresh' });
       }
     }
@@ -567,6 +574,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   async function processTarget(deviceId: string, trigger: Trigger, captured: Captured): Promise<void> {
     const loaded = await loadRecord(captured);
     if (!loaded || !ports.peer(deviceId)?.desktop) return;
+    const repairing = keyRepairs.delete(deviceId);
     const announce = trigger.kind === 'announce' ? trigger.announce : null;
     let target: SshDeviceTargetRecord | undefined = loaded.targets[deviceId];
     if (trigger.kind === 'rename') {
@@ -600,7 +608,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     if (!target) return;
     const key = await ensureKey(captured, deviceId);
     const stale = target.enrolledFingerprint !== key.fingerprint;
-    if (announce && announce.authorized && !stale && announce.revision === target.revision
+    if (announce && announce.authorized && !stale && !repairing && announce.revision === target.revision
       && target.status === 'ready' && target.hostAdded) {
       if (nameStale(deviceId, target)) await followRename(captured, deviceId, target, key);
       return;
@@ -717,6 +725,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       pending.clear();
       clearRetries();
       controlOff.clear();
+      keyRepairs.clear();
       lastAnnounce.clear();
       keyReady = null;
     },
@@ -732,6 +741,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
      * version changes, and not before.
      */
     notePeerVersion(deviceId: string, version: string | undefined): void {
+      // Presence tells this computer the device is a desktop: a key repair found on start can run now.
+      if (active && keyRepairs.has(deviceId) && ports.peer(deviceId)?.desktop) schedule(deviceId, { kind: 'refresh' });
       if (!active || !version || versions.get(deviceId) === version) return;
       versions.set(deviceId, version);
       const marked = record?.targets[deviceId]?.needsUpdateVersion;
