@@ -182,7 +182,7 @@ const LIST_TOOLS_INPUT = {
   category: z.string().optional().describe('要查看的类目；不传则取当前任务的可用类目概览。'),
 };
 const CALL_TOOL_INPUT = {
-  name: z.string().describe('工具名,从 list_tools 获取(如 get_capabilities)'),
+  name: z.string().trim().min(1).describe('工具名,从 list_tools 获取(如 get_capabilities)'),
   args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
 };
 
@@ -419,7 +419,8 @@ function registerCallToolEntry(
           ...(telemetry.getHostCaller() ? { caller: telemetry.getHostCaller() } : {}) },
         () => registry.call(name, args, signal),
       )
-      : errorPayload('UNKNOWN_TOOL', 'Unknown helper tool.', {
+      : errorPayload('UNKNOWN_TOOL', '当前执行宿主未注册此名称的工具。请使用当前任务 available 清单中的准确名称。', {
+          requested: name,
           available: registry.list().filter((tool) => toolAllowed(allowed, tool)).map((tool) => tool.name),
         });
     // errorCode 遥测:UNKNOWN_TOOL / INVALID_ARGS / 业务 errorCode 返回给模型自纠

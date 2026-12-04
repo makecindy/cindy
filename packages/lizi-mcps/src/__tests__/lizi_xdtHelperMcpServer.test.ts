@@ -1265,17 +1265,18 @@ describe("cindy_helper MCP server", () => {
     }
   });
 
-  it("discovers and calls the arbitrary session queue tool through the entry tools", async () => {
+  it.each([true, false])("matches queue discovery, calls and handoff hints to host support (%s)", async (supported) => {
     const listSessionQueue = vi.fn(async () => ({
       ok: true as const,
       messages: [],
     }));
     const server = createXdtHelperMcpServer(
       {
-        sessionQueue: {
+        sendToSession: async () => ({ ok: true, targetSessionId: TARGET_SESSION_ID, agentKind: "codex", wakeKind: "queued", targetTitle: null, targetLastUserSendAt: null }),
+        ...(supported ? { sessionQueue: {
           listSessionQueue,
           listSessionQueuedCounts: vi.fn(async () => ({ ok: true as const, counts: {} })),
-        },
+        } } : {}),
       },
       {
         agentKind: "codex",
@@ -1297,19 +1298,28 @@ describe("cindy_helper MCP server", () => {
           arguments: { category: "history" },
         }),
       );
-      expect((discovered.tools as Array<{ name: string }>).map((tool) => tool.name)).toContain(
-        "list_session_queue",
-      );
-
-      const result = await client.callTool({
-        name: "call_tool",
-        arguments: {
-          name: "list_session_queue",
-          args: { session_id: "session-1" },
-        },
-      });
-
-      expect(parsePayload(result)).toMatchObject({
+      const names = (discovered.tools as Array<{ name: string }>).map(tool => tool.name);
+      expect(names.includes("list_session_queue")).toBe(supported);
+      const call = async (name: string, args: Record<string, unknown>) =>
+        parsePayload(await client.callTool({ name: "call_tool", arguments: { name, args } }));
+      // #14820, unit: an isolated send-only host must not recommend a queue tool.
+      const receipt = await call("send_to_session", { target_session_id: TARGET_SESSION_ID, message: "hello" });
+      expect(receipt.wake_kind).toBe("queued");
+      expect(String(receipt.note).includes("list_session_queue")).toBe(supported);
+      const args = { session_id: "session-1" };
+      const result = await call("list_session_queue", args);
+      if (!supported) {
+        expect(result).toMatchObject({ errorCode: "UNKNOWN_TOOL", data: {
+          requested: "list_session_queue", hint: expect.stringContaining("宿主"),
+          available: expect.arrayContaining(["send_to_session"]),
+        } });
+        const { available } = result.data as { available: string[] };
+        expect(available).not.toContain("list_session_queue");
+        expect(listSessionQueue).not.toHaveBeenCalled();
+        return;
+      }
+      expect(await call(" list_session_queue ", args)).toEqual(result);
+      expect(result).toMatchObject({
         ok: true,
         session_id: "session-1",
         queued_count: 0,

@@ -275,8 +275,19 @@ export function projectMembershipNote(input: {
 }
 
 const queuedNote = "消息已入队，尚未确认目标已消费或处理。请勿重复投递。";
-const localQueueCheck = "用 list_session_queue 查询 target_session_id，可按返回的 queued_message_id 核对。consuming=true 表示正在投递，条目消失也不能证明处理完成。用 get_chat_history 核对对应输入和回复。";
-const remoteQueueCheck = "在支持跨机历史读取时，用 get_chat_history 查询完整的 target_session_id 并核对对应输入和回复。需要查看队列时，在目标电脑上查询本机队列。";
+function queuedReceiptNote(registry: XdtHelperToolRegistry, remote: boolean): string {
+  const hints = [queuedNote];
+  if (registry.has("list_session_queue")) {
+    hints.push("用 list_session_queue 查询完整的 target_session_id。consuming=true 表示正在投递，条目消失也不能证明处理完成。");
+  }
+  if (registry.has("get_chat_history")) {
+    hints.push(remote
+      ? "目标电脑支持跨机历史读取时，用 get_chat_history 查询完整的 target_session_id 并核对对应输入和回复。"
+      : "用 get_chat_history 核对对应输入和回复。");
+  }
+  if (hints.length === 1) hints.push("当前宿主未提供队列或历史查询工具，请在目标任务中核对。");
+  return hints.join("");
+}
 
 /**
  * 新建任务回执里的供应电脑。调用方省略 provider_device_id 时位置由宿主决定(本机继承来源任务、
@@ -528,7 +539,7 @@ export function registerSendToSessionTool(
           ...buildTargetSessionUrl(deps.sessionUrl, qualifiedId, qualified.deviceId),
           agent_kind: remote.agentKind,
           wake_kind: remote.wakeKind,
-          ...(remote.wakeKind === "queued" ? { note: queuedNote + remoteQueueCheck } : {}),
+          ...(remote.wakeKind === "queued" ? { note: queuedReceiptNote(registry, true) } : {}),
           target_title: remote.targetTitle,
           target_last_user_send_at: remote.targetLastUserSendAt,
         });
@@ -575,7 +586,7 @@ export function registerSendToSessionTool(
         ...buildTargetSessionUrl(deps.sessionUrl, result.targetSessionId, result.targetDeviceId),
         agent_kind: result.agentKind,
         wake_kind: result.wakeKind,
-        ...(result.wakeKind === "queued" ? { note: queuedNote + localQueueCheck } : {}),
+        ...(result.wakeKind === "queued" ? { note: queuedReceiptNote(registry, false) } : {}),
         ...(result.worktreeStatus ? { worktree_status: result.worktreeStatus } : {}),
         ...(result.responsibilityRecorded === false ? { responsibility_recorded: false, responsibility_note: "Task creation succeeded, but the responsibility record could not be saved. Do not recreate or resend this task; reconcile the responsibility with the host." } : {}),
         ...(result.wakeKind === "created"
