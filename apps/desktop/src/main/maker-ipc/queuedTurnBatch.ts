@@ -41,8 +41,8 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
   const receipt = item.autoReviewUserText;
   if (typeof receipt === 'object' && (receipt.kind !== 'delegated-continuation' || receipt.request)) return null;
   if (!isOrcaCollaborationMessage(item) || item.origin.autoBridgeBatchCount !== undefined && item.origin.autoBridgeBatchCount !== 1) return null;
-  // Host-stamped worker reports share a route to the same Lead, despite their
-  // distinct senderSessionIds. All other collaboration messages need the same sender.
+  // Host-stamped worker reports share a route to the receiving Lead. Keep
+  // system fallback reports separate from explicit send_to_lead reports.
   if (item.origin.autoBridge) {
     if (item.files?.length || item.mentions?.length) return null;
     try {
@@ -51,7 +51,14 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
     } catch { return null; }
     return 'orca-auto-bridge';
   }
-  return item.origin.senderSessionId ? `orca:${item.origin.senderSessionId}` : null;
+  if (!item.origin.senderSessionId) return null;
+  // The dispatcher stamps the direction in persistedContent (not the user-editable
+  // body or sender label). Legacy/unrecognized rows retain same-sender batching.
+  try {
+    const record = JSON.parse(item.persistedContent);
+    if (record?.orcaSource === 'worker' && typeof record.content === 'string') return 'orca-worker-report';
+  } catch { /* Legacy rows need not have a structured body. */ }
+  return `orca:${item.origin.senderSessionId}`;
 }
 
 export function sameQueueBatchDispatchOptions(a: AgentInputQueuedMessage, b: AgentInputQueuedMessage): boolean {

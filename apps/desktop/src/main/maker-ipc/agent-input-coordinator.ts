@@ -7225,9 +7225,17 @@ export class AgentInputCoordinator {
       }
       const combinedMessage = combineQueuedTurnMessages([...makerMessages.values()],
         screenedSource);
+      // A mixed-sender batch has no single sender for the Queue note to refer to.
+      // Use a note-only copy so pending reports name their actual sender instead
+      // of saying "same sender"; never change the stored or replayed origins.
+      const headOrigin = head.origin;
+      const noteHead = screenedSource === 'orca-worker-report' && headOrigin?.kind === 'orca'
+        && items.some(item => item.origin?.kind !== 'orca' || item.origin.senderSessionId !== headOrigin.senderSessionId)
+        ? { ...head, origin: { ...headOrigin, senderSessionId: undefined } }
+        : head;
       const wireUserMessage = appendNoteToMakerUserMessage(
         appendNoteToMakerUserMessage(combinedMessage, this.reconnectRecoveryNotes.get(head)),
-        this.describeQueueBehindDispatch(sessionId, head),
+        this.describeQueueBehindDispatch(sessionId, noteHead),
       );
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';

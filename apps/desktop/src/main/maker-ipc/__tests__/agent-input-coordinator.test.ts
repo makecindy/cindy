@@ -2354,6 +2354,16 @@ function makeOrcaBatchItem(clientId: string, text: string, patch: Partial<AgentI
   });
 }
 
+// Mirrors the host-stamped wire, stored body and per-row sender of send_to_lead.
+function makeWorkerReportBatchItem(clientId: string, text: string, sender: string, patch: Partial<AgentInputQueuedMessage> = {}) {
+  const persistedContent = JSON.stringify({ orcaSource: 'worker', content: text });
+  return makeOrcaBatchItem(clientId, `[From Orca Worker ${sender} (worker_id: ${sender}-id)]\n${text}`, {
+    persistedContent,
+    origin: { kind: 'orca', senderSessionId: `${sender}-session`, senderLabel: sender, displayText: text },
+    ...patch,
+  });
+}
+
 async function persistQueuedUserMessage(
   sessionId: string,
   sendOpts: Parameters<AgentInputCoordinatorDeps['sendToAgent']>[3],
@@ -2395,6 +2405,7 @@ async function stopBatchBeforeDispatch(
     pauseQueue?: boolean;
     members?: Array<[string, string]>;
     stopAt?: string;
+    memberFactory?: (clientId: string, text: string) => AgentInputQueuedMessage;
     send?: (sessionId: string, sendOpts: Parameters<AgentInputCoordinatorDeps['sendToAgent']>[3]) => Promise<AgentInputSendResult>;
   },
 ): Promise<void> {
@@ -2433,7 +2444,7 @@ async function stopBatchBeforeDispatch(
     }
   });
   h.setRunning(true);
-  for (const [id, text] of members) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, text));
+  for (const [id, text] of members) h.coordinator.enqueue(sid, (opts.memberFactory ?? makeOrcaBatchItem)(id, text));
   h.setRunning(false);
   h.coordinator.onTurnEvent(sid, 'done');
   await pending.promise;
@@ -8588,6 +8599,55 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onDispatchedUserTurn.mock.calls.map(([, row]) => row.clientId)).toEqual(['first', 'last']);
   });
 
+  // 测试价值：真实 drain 入口；原实现按 Worker senderSessionId 拆轮，
+  // A/B/A/C 交错时无法一次发送，且后续 Queue note 不能把 A 代称同一发件人。tier: unit。
+  it('dispatches interleaved Worker reports in one turn with distinct attribution', async () => {
+    const h = createHarness();
+    const sid = 'mixed-worker-reports';
+    await h.coordinator.ensureQueueRestored(sid);
+    const dispatched = trackDispatches(h);
+    const rows = ['A', 'B', 'A', 'C'].map((sender, i) => makeWorkerReportBatchItem(`row-${i}`, `report-${i}`, sender));
+    h.setRunning(true);
+    for (const row of rows) h.coordinator.enqueue(sid, row);
+    h.coordinator.enqueue(sid, makeItem('human', 'human'));
+    h.coordinator.enqueue(sid, makeWorkerReportBatchItem('later', 'later message', 'A'));
+    finishTurn(h, sid);
+    await dispatched.next('row-3');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    const [, message, , opts] = h.sendToAgent.mock.calls[0]!;
+    expect(queuedSendClientIds(opts)).toEqual(rows.map(row => row.clientId));
+    expect(message).toEqual({ type: 'user', content: rows.map(row => row.text).join('\n\n---\n\n') +
+      '\n\n---\n(Queue note: 1 more collaboration message is queued behind this one:\n- queued_message_id: later | from: "A" | starts: later message)' });
+    const persisted = [opts.persistUserMessage!, ...opts[QUEUED_TURN_BATCH]!];
+    expect(persisted.map(row => row.origin)).toEqual(rows.map(row => row.origin));
+    expect(persisted.map(row => row.content)).toEqual(rows.map(row => row.persistedContent));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['human', 'later']);
+  });
+
+  // 测试价值：同一发件人也不能跨主动/兜底/派活边界，保留设置、暂停和其它来源的分界。
+  // 四条队列中的第三条改变边界，即使第四条又是 Worker 回报也不能越过。tier: unit。
+  it.each(['auto-bridge', 'lead', 'session', 'effort', 'hold'] as const)('stops a mixed Worker report batch at %s', async boundary => {
+    const h = createHarness();
+    const sid = `mixed-worker-boundary-${boundary}`;
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    const a = makeWorkerReportBatchItem('a', 'one', 'A');
+    const b = makeWorkerReportBatchItem('b', 'two', 'B');
+    const c = makeWorkerReportBatchItem('c', 'three', 'A');
+    if (boundary === 'auto-bridge') c.origin = { ...c.origin as Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'orca' }>, autoBridge: true };
+    if (boundary === 'lead') c.persistedContent = JSON.stringify({ orcaSource: 'lead', content: 'three' });
+    if (boundary === 'session') c.origin = { kind: 'session', senderSessionId: 'A-session', displayText: 'three' };
+    if (boundary === 'effort') c.effort = 'high';
+    if (boundary === 'hold') c.held = true;
+    for (const row of [a, b, c, makeWorkerReportBatchItem('d', 'four', 'C')]) h.coordinator.enqueue(sid, row);
+    if (boundary === 'hold') h.coordinator.hold(sid, 'c');
+    finishTurn(h, sid);
+    await dispatched.next('b');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['c', 'd']);
+  });
+
   // Phase-one sender / authority boundary: the third row cannot join the first
   // two, even when all three arrive before one drain (unit).
   it.each([
@@ -8697,10 +8757,15 @@ describe('AgentInputCoordinator send transaction', () => {
   it('restores requeued retry copies from the snapshot with their attachment replay mark', async () => {
     const h = createHarness();
     const sid = 'batch-stop-restart';
-    await stopBatchBeforeDispatch(h, sid, { during: 'accepted', pauseQueue: true });
+    await stopBatchBeforeDispatch(h, sid, { during: 'accepted', pauseQueue: true,
+      memberFactory: (id, text) => makeWorkerReportBatchItem(id, text, id.toUpperCase()) });
     const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
     expect(saved.map(item => item.supersedesUserClientId ?? item.clientId)).toEqual(['b', 'c']);
     expect(saved[0]!.acceptedReplay).toBe(true);
+    expect(saved.map(item => item.origin)).toEqual([
+      makeWorkerReportBatchItem('b', 'two', 'B').origin,
+      makeWorkerReportBatchItem('c', 'three', 'C').origin,
+    ]);
 
     const restarted = createHarness();
     const dispatched = trackDispatches(restarted);
@@ -8717,6 +8782,11 @@ describe('AgentInputCoordinator send transaction', () => {
     finishTurn(restarted, sid);
     await dispatched.next('c');
     expect(dispatched.keys).toEqual(['copy:b', 'c']);
+    expect(restarted.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.origin)).toEqual(saved.map(item => item.origin));
+    expect(restarted.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+      { type: 'user', content: makeWorkerReportBatchItem('b', 'two', 'B').text },
+      { type: 'user', content: makeWorkerReportBatchItem('c', 'three', 'C').text },
+    ]);
   });
 
   // 测试价值：经真实 drain / stop / retryLastError 与真实 Orca dispatcher 回调，按 register 的发送包装结算或回滚
@@ -8801,8 +8871,8 @@ describe('AgentInputCoordinator send transaction', () => {
       if (supersededUserClientId === 'b') replaced.resolve();
     });
     h.setRunning(true);
-    h.coordinator.enqueue(sid, makeOrcaBatchItem('a', 'one'));
-    h.coordinator.enqueue(sid, makeOrcaBatchItem('b', 'two'));
+    h.coordinator.enqueue(sid, makeWorkerReportBatchItem('a', 'one', 'A'));
+    h.coordinator.enqueue(sid, makeWorkerReportBatchItem('b', 'two', 'B'));
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await dispatched.promise;
@@ -8814,7 +8884,11 @@ describe('AgentInputCoordinator send transaction', () => {
     await h.coordinator.retryLastError(sid);
     await replaced.promise;
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'one\n\n---\n\ntwo' });
+    const original = [makeWorkerReportBatchItem('a', 'one', 'A'), makeWorkerReportBatchItem('b', 'two', 'B')];
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: original.map(row => row.text).join('\n\n---\n\n') });
+    const replayOpts = h.sendToAgent.mock.calls[1]![3];
+    expect([replayOpts.persistUserMessage!, ...replayOpts[QUEUED_TURN_BATCH]!].map(row => row.origin))
+      .toEqual(original.map(row => row.origin));
     const replayIds = queuedSendClientIds(h.sendToAgent.mock.calls[1]![3]);
     expect(replayIds).toHaveLength(2);
     expect(h.supersedeRetriedUserTurn.mock.calls).toEqual([
