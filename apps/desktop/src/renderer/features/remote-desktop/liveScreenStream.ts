@@ -76,14 +76,20 @@ export async function liveScreenStream(
   let paintedAtPrivacyEpoch = -1;
   /** Still pictures: one decode at a time, newest waiting, so a slow decode never queues up. */
   let imageBusy = false;
-  let imageNext: { type: number; payload: Uint8Array<ArrayBuffer> } | null = null;
+  let imageNext: { type: number; payload: Uint8Array<ArrayBuffer>; privacyEpoch: number } | null =
+    null;
   let resolveFirst: (() => void) | null = null;
   const first = new Promise<void>((resolve) => {
     resolveFirst = resolve;
   });
 
-  const paint = (picture: VideoFrame | ImageBitmap, width: number, height: number) => {
-    if (stopped) return;
+  const paint = (
+    picture: VideoFrame | ImageBitmap,
+    width: number,
+    height: number,
+    framePrivacyEpoch: number,
+  ) => {
+    if (stopped || framePrivacyEpoch !== currentPrivacyEpoch) return;
     const turned = rotation % 2 === 1;
     const w = turned ? height : width;
     const h = turned ? width : height;
@@ -97,7 +103,7 @@ export async function liveScreenStream(
     context.drawImage(picture, -width / 2, -height / 2, width, height);
     track.requestFrame();
     frameEpoch += 1;
-    paintedAtPrivacyEpoch = currentPrivacyEpoch;
+    paintedAtPrivacyEpoch = framePrivacyEpoch;
     if (!painted) {
       painted = true;
       resolveFirst?.();
@@ -106,11 +112,13 @@ export async function liveScreenStream(
   const invalidate = (nextPrivacyEpoch: number) => {
     if (!Number.isFinite(nextPrivacyEpoch) || nextPrivacyEpoch <= currentPrivacyEpoch) return;
     currentPrivacyEpoch = nextPrivacyEpoch;
+    imageNext = null;
     painted = false;
     paintedAtPrivacyEpoch = -1;
     wantKey = true;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, canvas.width, canvas.height);
+    if (decoder) resetDecoder();
   };
   const resetDecoder = () => {
     try {
@@ -144,10 +152,13 @@ export async function liveScreenStream(
     } catch {
       /* already closed */
     }
+    const decoderPrivacyEpoch = currentPrivacyEpoch;
     const current = new VideoDecoder({
       output: (frame) => {
         try {
-          if (decoder === current) paint(frame, frame.displayWidth, frame.displayHeight);
+          if (decoder === current) {
+            paint(frame, frame.displayWidth, frame.displayHeight, decoderPrivacyEpoch);
+          }
         } finally {
           frame.close();
         }
@@ -189,7 +200,7 @@ export async function liveScreenStream(
         resetDecoder();
       }
     } else if (type === JPEG || type === PNG) {
-      imageNext = { type, payload: payload.slice() };
+      imageNext = { type, payload: payload.slice(), privacyEpoch: currentPrivacyEpoch };
       if (!imageBusy) void drawImages();
     }
   };
@@ -197,14 +208,15 @@ export async function liveScreenStream(
     imageBusy = true;
     try {
       while (imageNext && !stopped) {
-        const { type, payload } = imageNext;
+        const { type, payload, privacyEpoch: framePrivacyEpoch } = imageNext;
         imageNext = null;
+        if (framePrivacyEpoch !== currentPrivacyEpoch) continue;
         try {
           const bitmap = await createImageBitmap(
             new Blob([payload], { type: type === JPEG ? 'image/jpeg' : 'image/png' }),
           );
           try {
-            paint(bitmap, bitmap.width, bitmap.height);
+            paint(bitmap, bitmap.width, bitmap.height, framePrivacyEpoch);
           } finally {
             bitmap.close();
           }
@@ -219,6 +231,7 @@ export async function liveScreenStream(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    imageNext = null;
     clearInterval(refresh);
     try {
       decoder?.close();
@@ -227,6 +240,7 @@ export async function liveScreenStream(
     }
     decoder = null;
     painted = false;
+    paintedAtPrivacyEpoch = -1;
     frameEpoch = 0;
     track.stop();
     context.setTransform(1, 0, 0, 1, 0, 0);

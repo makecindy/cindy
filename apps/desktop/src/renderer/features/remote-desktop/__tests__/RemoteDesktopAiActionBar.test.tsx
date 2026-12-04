@@ -258,4 +258,110 @@ describe('RemoteDesktopAiActionBar', () => {
       vi.useRealTimers();
     }
   });
+
+  // 测试价值：经真实 liveScreenStream 入口，验证在隐私代次推进前已进入异步 createImageBitmap 解码的旧帧，
+  // 若在 privacyEpoch 推进并清空画布之后才完成解码，paint() 必须按入队时绑定的帧隐私代次直接丢弃并 close bitmap，
+  // 绝不重新绘制到画布或被 frame(newEpoch) 导出。
+  it('drops an in-flight async image decode that finishes after privacyEpoch advances and never exports the stale frame', async () => {
+    const clearRect = vi.fn();
+    const drawnTags: string[] = [];
+    let lastDrawn = '';
+    const fakeContext = {
+      setTransform: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      drawImage: (...args: unknown[]) => {
+        if (args[0] && typeof args[0] === 'object' && 'tag' in (args[0] as Record<string, unknown>)) {
+          const tag = String((args[0] as { tag: string }).tag);
+          drawnTags.push(tag);
+          lastDrawn = tag;
+        }
+      },
+      clearRect: (...args: unknown[]) => {
+        clearRect(...args);
+        lastDrawn = '';
+      },
+      save: vi.fn(),
+      restore: vi.fn(),
+      globalCompositeOperation: 'source-over',
+    };
+    const fakeTrack = { requestFrame: vi.fn(), stop: vi.fn() };
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      if (tagName.toLowerCase() === 'canvas') {
+        return {
+          width: 2,
+          height: 2,
+          getContext: () => fakeContext,
+          captureStream: () => ({ getVideoTracks: () => [fakeTrack] }),
+          toDataURL: () => `data:image/jpeg;base64,${Buffer.from(lastDrawn).toString('base64')}`,
+        } as unknown as HTMLCanvasElement;
+      }
+      return origCreateElement(tagName);
+    }) as typeof document.createElement);
+
+    let decodeCall = 0;
+    let resolveStaleDecode!: (bitmap: unknown) => void;
+    const staleClose = vi.fn();
+    const freshClose = vi.fn();
+    const origCreateImageBitmap = globalThis.createImageBitmap;
+    (globalThis as unknown as { createImageBitmap: unknown }).createImageBitmap = vi.fn(() => {
+      decodeCall += 1;
+      if (decodeCall === 1) {
+        return Promise.resolve({ tag: 'initial-frame', width: 320, height: 180, close: vi.fn() });
+      }
+      if (decodeCall === 2) {
+        return new Promise((resolve) => {
+          resolveStaleDecode = resolve;
+        });
+      }
+      return Promise.resolve({ tag: 'post-recovery-frame', width: 320, height: 180, close: freshClose });
+    });
+
+    const pendingReads: Array<(value: Uint8Array[] | null) => void> = [];
+    const read = vi.fn(
+      () =>
+        new Promise<Uint8Array[] | null>((resolve) => {
+          pendingReads.push(resolve);
+        }),
+    );
+
+    try {
+      const startPromise = liveScreenStream(read, () => true, vi.fn());
+      // 1. Initial frame paints at privacyEpoch 0.
+      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0x01])]);
+      const live = await startPromise;
+      expect(live.frame(0)).toBe(Buffer.from('initial-frame').toString('base64'));
+
+      // 2. A second pre-privacy frame arrives at privacyEpoch 0 and enters async createImageBitmap.
+      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0x02])]);
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      expect(decodeCall).toBe(2);
+
+      // 3. Privacy epoch advances to 1 BEFORE the second frame finishes decoding; canvas is cleared.
+      expect(live.frame(1)).toBeNull();
+      expect(clearRect).toHaveBeenCalled();
+
+      // 4. Now the pre-privacy async decode finishes without any new frame arriving.
+      resolveStaleDecode({ tag: 'stale-pre-privacy-frame', width: 320, height: 180, close: staleClose });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      // Must close the stale bitmap, never draw it onto the canvas, and keep frame(1) returning null.
+      expect(staleClose).toHaveBeenCalledTimes(1);
+      expect(drawnTags).not.toContain('stale-pre-privacy-frame');
+      expect(live.frame(1)).toBeNull();
+
+      // 5. Only a new frame arriving AFTER privacyEpoch 1 paints and exports cleanly.
+      pendingReads.shift()!([new Uint8Array([0x04, 0xff, 0xd8, 0x03])]);
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(freshClose).toHaveBeenCalledTimes(1);
+      expect(drawnTags).toContain('post-recovery-frame');
+      expect(live.frame(1)).toBe(Buffer.from('post-recovery-frame').toString('base64'));
+
+      live.stop();
+    } finally {
+      pendingReads.forEach((resolve) => resolve(null));
+      (globalThis as unknown as { createImageBitmap: unknown }).createImageBitmap = origCreateImageBitmap;
+    }
+  });
 });
