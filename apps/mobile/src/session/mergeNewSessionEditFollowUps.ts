@@ -2,7 +2,8 @@ import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { i18n } from '@/i18n';
 import { categorizeMobileAttachment, extractRemoteFileExt, MOBILE_MAX_ATTACHMENTS, mimeTypeForMobileAttachment } from './attachments';
-import { isDurableCreationDraft, isDurableOutboxUnsent, type DurableOutboxRecord } from './durableOutbox';
+import { isDurableCreationDraft, isDurableOutboxUnsent, isUnclaimedFailedCreation, type DurableOutboxRecord } from './durableOutbox';
+import { hasLiveNewSessionCreation } from './newSessionCreation';
 import { discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 import type { RemoteSerializedAttachment } from './types';
 
@@ -25,8 +26,9 @@ export async function mergeNewSessionEditFollowUps(sessionId: string, deviceId: 
   // presentation, claims and subsequent edits use the same store predicate.
   if (!isDurableCreationDraft(first)) {
     creation = { ...creation, editReady: true };
-    if (!isDurableCreationDraft({ ...first, creation })) return;
-    first = await mobileDurableOutbox.update(first, { creation });
+    const suspended = first.suspended || (isUnclaimedFailedCreation(first) && !hasLiveNewSessionCreation(sessionId));
+    if (!isDurableCreationDraft({ ...first, creation, suspended })) return;
+    first = await mobileDurableOutbox.update(first, { creation, suspended });
     guard();
   }
   const followUps = group.filter(r => r !== first && !r.creation);

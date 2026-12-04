@@ -542,6 +542,103 @@ it('takes over a peer redial once the existing connection is past the simultaneo
 });
 
 /** 测试价值
+ * - 生产入口与可观察结果：手机与 Desktop 的 `DeviceLinkClient`（带手机的 `backoffOfflineLinkOpen`、`isolate-peer` 选项）经真实
+ *   PortableSocket 建链；写着 link-open 的连接先断（socket 按生产顺序先报 presence 离线、再报路径为空），对端随后重拨进来：
+ *   调用方仍在等的这次 `openLink` 以原请求号在新连接上重发一次并拿到应答；断线前已应答的不报；断线期间新发的 link-open
+ *   排队后作为首次写出写到新连接，不当作丢失重报。
+ * - Bug／规则依据：Nara 2026-12-02 iOS 回前台日志（Nara #100）：Agent-Net 对端连接瞬断时 `presence(false)` 先于
+ *   `onPathChanged(null)`，对端目录里仍在线、随即重拨；写在断掉连接上的 link-open 随它丢失，而 #14692 只在「旧连接还在、被重拨换掉」
+ *   时报 `LINK_OPEN_LOST`，「先断后连」不报，调用方等满请求超时（手机 15 秒，`SYNC_TIMEOUT`）。
+ * - 现有覆盖缺口：上一条只覆盖原地换连接（adopt 时旧连接仍在 peers 里）；没有连接先关闭、peers 已删、再拨进来的时序。
+ * - 最小失败输入：出站连接上写一个未回答的 link-open，连接关闭，对端拨入新连接。修复前新连接上没有任何 link-open，`openLink` 挂到超时。
+ * - tier：unit，真实路由、证书与 DeviceLinkClient，内存传输，约 100 毫秒。 */
+it('resends a waiting link-open after its connection closes and the peer dials again', async () => {
+  const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+  const { root, bootstrap } = createPrivateNetwork('Close then redial', local);
+  const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+  const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+    send() {}, presence() {}, onDatagram() {}, close() {} });
+  const remoteId = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const makeChannel = () => {
+    let receive: (bytes: Uint8Array) => void = () => undefined;
+    let closed: () => void = () => undefined;
+    const send = vi.fn();
+    const channel: PeerChannel = { remoteId, send, onData(handler) { receive = handler; }, onClose(handler) { closed = handler; },
+      close: vi.fn(), path: () => 'relay' };
+    const frames = () => send.mock.calls.map(([bytes]) => JSON.parse(Buffer.from(bytes).subarray(4).toString()) as { kind: string; id?: string });
+    const reply = (frame: object) => {
+      const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, dst: 'a-local', ...frame })), header = Buffer.alloc(4);
+      header.writeUInt32BE(body.length); receive(Buffer.concat([header, body]));
+    };
+    return { channel, frames, reply, drop: () => closed() };
+  };
+  const first = makeChannel();
+  let incoming: (channel: PeerChannel) => void = () => undefined;
+  // The first dial succeeds; redials while the peer is away stay pending, so only the peer's own dial brings it back.
+  const connect = vi.fn().mockResolvedValueOnce(first.channel).mockImplementation(() => new Promise<never>(() => undefined));
+  const events: string[] = [], lostNotices: string[] = [];
+  let socket!: AgentNetSocket;
+  const client = new DeviceLinkClient({ getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'unit-marker',
+    getHello: () => ({ deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    createWebSocket: async () => {
+      socket = await AgentNetSocket.openWithBindings({
+        client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+          connect: async () => uplink },
+        userId: bootstrap.ownerCertificate.subject,
+        onPathChanged: (_id, path) => { events.push(`path=${path}`); },
+        bindings: {
+          verifyCertificate,
+          createTransport: async (request) => { incoming = request.onIncoming; return { id: 'local', dial: {}, connect, close: async () => undefined }; },
+        },
+      });
+      socket.on('message', (raw) => {
+        const frame = JSON.parse(raw.toString()) as { kind: string; id?: string; payload?: { online?: boolean; deviceId?: string; code?: string } };
+        if (frame.kind === 'presence-changed' && frame.payload?.deviceId === 'b-remote') events.push(`online=${frame.payload.online}`);
+        if (frame.kind === 'relay-error' && frame.payload?.code === LINK_OPEN_LOST) lostNotices.push(frame.id!);
+      });
+      return socket as never;
+    },
+    backoffOfflineLinkOpen: true, peerFailurePolicy: 'isolate-peer',
+    logger: { debug() {}, info() {}, warn() {}, error() {} } });
+  const linkOpens = (channel: ReturnType<typeof makeChannel>) => channel.frames().filter(frame => frame.kind === 'link-open').map(frame => frame.id);
+  const accept = { appVersion: '1', allowlistHash: 'unit' };
+  try {
+    client.start(); await client.waitUntilOnline(1000);
+    await vi.waitFor(() => expect(events).toContain('path=relay'));
+    // Answered before the connection drops: never reported, never resent.
+    const answered = client.openLink('b-remote', {}, 10_000);
+    await vi.waitFor(() => expect(linkOpens(first)).toHaveLength(1));
+    first.reply({ kind: 'link-accept', id: linkOpens(first)[0], payload: accept });
+    await expect(answered).resolves.toMatchObject(accept);
+    let settled: unknown;
+    void client.openLink('b-remote', {}, 10_000).then(value => { settled = value; }, error => { settled = error; });
+    await vi.waitFor(() => expect(linkOpens(first)).toHaveLength(2));
+    const lostId = linkOpens(first)[1];
+    // Production order: offline presence, then the path ends; the directory still has the peer online.
+    events.length = 0;
+    first.drop();
+    expect(events).toEqual(['online=false', 'path=null']);
+    const second = makeChannel();
+    incoming(second.channel);
+    await vi.waitFor(() => expect(linkOpens(second)).toEqual([lostId]));
+    second.reply({ kind: 'link-accept', id: lostId, payload: accept });
+    await vi.waitFor(() => expect(settled).toMatchObject(accept));
+    expect(linkOpens(first)).toHaveLength(2);
+    expect(lostNotices).toEqual([lostId]);
+    // A link-open written while the peer is away (here by a client without the phone's offline gate, as the Desktop) waits
+    // for the next connection and goes out there as its first write, not as a lost one.
+    second.drop();
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'queued-open', dst: 'b-remote', payload: {} }));
+    const third = makeChannel();
+    incoming(third.channel);
+    expect(linkOpens(third)).toEqual(['queued-open']);
+    expect(lostNotices).toEqual([lostId]);
+    expect(linkOpens(second)).toEqual([lostId]);
+  } finally { client.stop(); }
+});
+
+/** 测试价值
  * - 生产入口与可观察结果：PortableSocket（Desktop worker 与手机共用）的 `onDrain`；连接积压越过 128 KB 后再回落到它以下时
  *   通知一次，上层（Agent-Net 会话层的流量控制）据此续写，不用轮询。
  * - Bug／规则依据：docs/benchmarks/agent-net-session-2026-11-13 大块传输复测，靠定时器重看积压时上传断流；
@@ -1464,6 +1561,77 @@ it('disposes a superseded peer session with SESSION_REPLACED on channel takeover
     expect(sessionB.closedReason).toBe('DEVICE_OFFLINE');
     expect(seenSessions).toHaveLength(2);
   } finally {
+    socket.close();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`AgentNetSocket` 收到目录/委托更新后，`scopedPeerTarget` 热路径重复查询不再重复触发
+ *   `verifyDelegation` 验签；委托过期或系统时钟回拨超出 `issuedAt - 30s` 窗口时立即重新校验并返回 `null`。
+ * - Bug／规则依据：热路径 `scopedPeerTarget` 避免重复 Ed25519 验签，同时严格遵守过期时间与时钟回拨窗口。
+ * - 现有覆盖缺口：原用例未验证 `updateDirectory` 预热缓存后热路径 0 次重复验签以及时钟回拨失效边界。
+ * - 最小失败输入：连续调用 50 次 `scopedPeerTarget` 验证 `verifyDelegation` 仅被调用 1 次，再将 `Date.now()` 推进至过期或回拨至签发前。
+ * - tier：unit（内存传输替身）。
+ */
+it('avoids redundant verifyDelegation calls on hot scopedPeerTarget lookups and enforces expiry and clock-rollback windows', async () => {
+  const local = generateIdentity('host-cache-p'), guest = generateIdentity('guest-cache-p');
+  const { root, bootstrap } = createPrivateNetwork('Delegation cache window', local);
+  const now = Date.now();
+  const delegation = createDelegation(local, bootstrap.ownerCertificate, {
+    kind: 'provider-share', resourceId: 'share-cache', guest,
+    scope: { memberId: 'member-cache', guestSubject: 'guest-sub', memberVersion: 1 },
+    now, lifetimeMs: 120_000,
+  });
+  const { providerShareGuestPeer } = await import('@cindy/device-link');
+  const guestPeer = providerShareGuestPeer('share-cache', 'member-cache', guest.deviceId);
+  const verifyDelegationSpy = vi.fn((r: string, d: unknown, n?: number) => verifyDelegation(r, d, n ?? Date.now()));
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [{ certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: true, capabilities: [] } as DeviceView],
+    delegations: [delegation],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    scoped: true,
+    bindings: {
+      verifyCertificate,
+      verifyDelegation: (r, d, n): d is Delegation => verifyDelegationSpy(r, d, n),
+      createTransport: async () => ({
+        id: 'local', dial: {}, close: async () => undefined,
+        connect: async () => { throw new Error('unused'); },
+      }),
+    },
+  });
+  const dateNowSpy = vi.spyOn(Date, 'now');
+  try {
+    dateNowSpy.mockReturnValue(now + 1_000);
+    // Already verified once during initial updateDirectory; 50 hot lookups do 0 additional verifies.
+    expect(verifyDelegationSpy).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 50; i++) {
+      expect(socket.scopedPeerTarget(guestPeer)?.delegation.signature).toBe(delegation.signature);
+    }
+    expect(verifyDelegationSpy).toHaveBeenCalledTimes(1);
+
+    // Clock rollback before issuedAt - 30s immediately fails and re-checks.
+    dateNowSpy.mockReturnValue(delegation.issuedAt - 30_001);
+    expect(socket.scopedPeerTarget(guestPeer)).toBeNull();
+    expect(verifyDelegationSpy).toHaveBeenCalledTimes(2);
+
+    // Valid again once clock returns; then expiry immediately returns null.
+    dateNowSpy.mockReturnValue(now + 10_000);
+    expect(socket.scopedPeerTarget(guestPeer)?.delegation.signature).toBe(delegation.signature);
+    dateNowSpy.mockReturnValue(delegation.expiresAt);
+    expect(socket.scopedPeerTarget(guestPeer)).toBeNull();
+  } finally {
+    dateNowSpy.mockRestore();
     socket.close();
   }
 });

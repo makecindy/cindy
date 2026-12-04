@@ -4,6 +4,9 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
 import { hasVoiceConversationLease } from '../lease.js';
 import type { CompanionCallDialogue } from '../dialogue.js';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
+import { CINDY_REALTIME_MODEL_ID } from '../../../shared/realtimeVoice.js';
+import { resolveRealtimeConnection, type RealtimeConnection } from '../realtimeModels.js';
 
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
   createOutboundHttpAgent: async () => undefined,
@@ -13,8 +16,18 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function fixture(protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'glm-realtime' = 'qwen-audio-realtime') {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+async function fixture(
+  protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'glm-realtime' = 'qwen-audio-realtime',
+  rejectStatus?: number,
+) {
+  const server = new WebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    verifyClient: (_info, done) => {
+      if (rejectStatus === undefined) done(true);
+      else done(false, rejectStatus, 'fixture-response', { 'X-Fixture': 'fixture-header' });
+    },
+  });
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('listener');
@@ -44,7 +57,7 @@ async function fixture(protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'gl
     models: () => [],
     createDialogue: () => dialogue as unknown as CompanionCallDialogue,
     // The resolved route must override a forged/stale renderer protocol.
-    realtimeConnection: () => ({
+    realtimeConnection: (): RealtimeConnection => ({
       protocol,
       url: `ws://127.0.0.1:${address.port}`,
       headers: {},
@@ -57,6 +70,7 @@ async function fixture(protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'gl
     }),
     fetch: vi.fn(),
     emit: vi.fn(),
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   };
   const service = new VoiceConversationService(deps);
   cleanups.push(async () => {
@@ -109,6 +123,62 @@ it('uses the native production call entrance with exact ownership, mute generati
   await vi.waitFor(() => expect(hasVoiceConversationLease()).toBe(false));
   expect(f.dialogue.end).toHaveBeenCalledOnce();
   await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+});
+
+it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket refusal', async (status) => {
+  const f = await fixture('openai-realtime', status);
+  const baseUrl = f.deps.realtimeConnection().url.replace('ws:', 'http:') + '/fixture-path';
+  const privateId = 'fixture-private-provider';
+  const privateModel = 'fixture-private-model';
+  const gateway = status === 401;
+  const selection = {
+    ...f.selection,
+    callId: 'a98d722a-c455-497e-b480-81ad5f514235',
+    providerId: gateway ? 'xd' : privateId,
+    modelId: gateway ? CINDY_REALTIME_MODEL_ID : privateModel,
+    agent: gateway ? undefined : f.selection.agent,
+  };
+  const privateProvider = buildUserProvider({
+    id: privateId,
+    name: privateId,
+    runtimes: {
+      codex: {
+        baseUrl,
+        wireProtocol: 'openai-chat',
+        models: [{ id: privateModel, name: privateModel, mode: 'realtime', modalities: { input: ['audio'], output: ['audio'] } }],
+      },
+    },
+  });
+  f.deps.realtimeConnection = () => resolveRealtimeConnection({
+    catalog: {
+      ...BUNDLED_CATALOG,
+      providers: gateway ? BUNDLED_CATALOG.providers : [privateProvider],
+    },
+    gatewayAllowed: gateway,
+    disabled: () => false,
+    readKey: () => 'fixture-byok-key',
+    gatewayConnection: () => ({ baseUrl, apiKey: 'fixture-gateway-key' }),
+  }, selection);
+
+  await expect(f.service.start(1, selection)).rejects.toThrow('realtime_unavailable');
+  expect(f.deps.log.warn).toHaveBeenCalledExactlyOnceWith('realtime session disconnected', {
+    callId: selection.callId,
+    provider: gateway ? 'xd' : 'custom',
+    requestedModel: gateway ? CINDY_REALTIME_MODEL_ID : 'custom',
+    credentialSource: gateway ? 'gateway' : 'byok',
+    protocol: 'openai-realtime',
+    stage: 'websocket_handshake',
+    httpStatus: status,
+    reason: 'socket_error',
+    recoverable: true,
+    wasReady: false,
+    uptimeMs: expect.any(Number),
+  });
+  expect(f.deps.emit).toHaveBeenCalledWith(1, expect.objectContaining({
+    callId: selection.callId,
+    event: { type: 'error', text: '' },
+  }));
+  expect(hasVoiceConversationLease()).toBe(false);
 });
 
 it('rejects a noncanonical companion before opening a socket or retaining the lease', async () => {

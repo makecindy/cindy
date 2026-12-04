@@ -23,6 +23,8 @@ const h = vi.hoisted(() => ({
   toastError: vi.fn(),
   saveCalls: 0,
   useRealSaveQueue: false,
+  nextMergedPick: null as string | null,
+  nextUnifiedPick: null as { engine: 'cc' | 'codex' | 'pi'; providerId: string; modelId: string } | null,
 }));
 
 const i18nValue = { t: (key: string) => key, i18n: { language: 'zh-CN' } };
@@ -35,8 +37,45 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ProviderMark: () => null,
-  ModelSelector: () => null,
-  // Route-type tests exercise the surrounding form with the candidate picker closed.
+  ModelSelector: (props: {
+    ariaContext?: string;
+    modelId?: string;
+    pluginEngines?: { active?: { providerId: string; modelId: string } | null };
+    modelGroups?: {
+      active?: { id: string } | null;
+      listMembers?: boolean;
+      onPickMerged?: (selection: { type: 'route'; id: string }, context: Record<string, never>) => unknown;
+    };
+    onUnifiedSelect?: (selection: {
+      engine: 'cc' | 'codex' | 'pi';
+      providerId: string;
+      modelId: string;
+      fast: false;
+      favoriteUid: null;
+    }) => unknown;
+  }) => {
+    if (!props.ariaContext) return null;
+    const identity = props.modelGroups?.active?.id
+      ?? props.pluginEngines?.active?.modelId
+      ?? props.modelId
+      ?? 'add';
+    return (
+      <button
+        type="button"
+        data-source-editor={identity}
+        data-has-merged-picker={props.modelGroups?.onPickMerged && props.modelGroups?.listMembers ? 'true' : 'false'}
+        onClick={() => {
+          if (h.nextMergedPick) {
+            void props.modelGroups?.onPickMerged?.({ type: 'route', id: h.nextMergedPick }, {});
+          } else if (h.nextUnifiedPick) {
+            void props.onUnifiedSelect?.({ ...h.nextUnifiedPick, fast: false, favoriteUid: null });
+          }
+        }}
+      >
+        {identity}
+      </button>
+    );
+  },
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: [] }) }));
 vi.mock('@/hooks/useDevicesProviders', () => ({ useDevicesProviders: () => new Map() }));
@@ -99,6 +138,8 @@ beforeEach(() => {
   h.toastError.mockReset();
   h.saveCalls = 0;
   h.useRealSaveQueue = false;
+  h.nextMergedPick = null;
+  h.nextUnifiedPick = null;
   Object.assign(window, {
     electronAPI: {
       modelGroups: {
@@ -240,27 +281,125 @@ describe('ModelGroupsSection route type selector', () => {
     }]);
   });
 
-  // 2026-11-29 用户裁决：智能路由每个来源可单独配推理强度，默认跟随路由。真实设置页入口：来源行的下拉选一档
-  // 存到这个来源上，再选「跟随路由」去掉。旧版来源行没有这项。tier: unit(jsdom 真组件，内存保存)。
-  it('saves a per-source effort and returns it to following the route', async () => {
+  // 2026-12-04 用户裁决：路由默认保持合法 5 档（无「不指定」），同时恢复每个来源行的独立推理强度下拉（「跟随路由」+ 5 档）；
+  // 所有来源行（内置模型、插件引擎、已选合并供应商行）统一支持原地选择与切换合并供应商，并保留行级 effort / off / weight。
+  it('supports concrete route default, per-source effort overrides, and in-place merged provider switching on every source row', async () => {
     Element.prototype.scrollIntoView ??= () => undefined;
     h.config = {
-      routes: [{
-        id: 'r-src', name: 'Sources', strategy: 'order', effort: 'high',
-        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5' }],
-      }],
+      routes: [
+        {
+          id: 'r-src',
+          name: 'Sources',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', weight: 3 },
+            { agentKind: 'acp', providerId: 'plugin-engine:antigravity', model: 'gemini-4-neon', effort: 'low' },
+          ],
+        },
+        {
+          id: 'src:auto:anthropic|opus',
+          name: 'Opus 5.5',
+          strategy: 'expiring',
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'opus' },
+          candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' }],
+        },
+        {
+          id: 'src:auto:antigravity|gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Antigravity', model: 'gemini-4-neon' },
+          candidates: [{ agentKind: 'acp', providerId: 'plugin-engine:antigravity', model: 'gemini-4-neon' }],
+        },
+      ],
+      sourceRoutes: [
+        { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] },
+        { id: 'auto:antigravity', name: 'Antigravity', strategy: 'expiring', auto: true, sources: [{ providerId: 'plugin-engine:antigravity' }] },
+      ],
     };
-    render(<ModelGroupsSection />);
-    openUserRoute('r-src');
+    render(<ModelGroupsSection focusRoute={{ routeId: 'r-src', at: 1 }} />);
     const detail = await screen.findByTestId('model-group-route-detail');
-    const pick = async (label: string) => {
-      fireEvent.click(within(detail).getByRole('combobox', { name: /^modelGroups\.settings\.sourceEffort · / }));
-      fireEvent.click((await screen.findAllByRole('option')).find((option) => option.textContent === label)!);
-    };
-    await pick('effortLevels.low');
-    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).toMatchObject({ effort: 'low' }));
-    expect(h.config.routes[0]!.effort).toBe('high');
-    await pick('modelGroups.settings.sourceEffortFollow');
+
+    // 1) 路由级只提供 5 个具体档位，切换写回 route.effort。
+    const effortSelect = within(detail).getByRole('combobox', { name: 'modelGroups.settings.effort' });
+    fireEvent.click(effortSelect);
+    const routeOptions = await screen.findAllByRole('option');
+    expect(routeOptions.map((option) => option.textContent)).toEqual([
+      'effortLevels.low',
+      'effortLevels.medium',
+      'effortLevels.high',
+      'effortLevels.xhigh',
+      'effortLevels.max',
+    ]);
+    fireEvent.click(routeOptions.find((option) => option.textContent === 'effortLevels.medium')!);
+    await waitFor(() => expect(h.config.routes[0]!.effort).toBe('medium'));
+
+    // 2) 每个来源行都有独立推理强度下拉（含「跟随路由」+ 5 档），设置后写回 candidate.effort，选回「跟随路由」清除。
+    const sourceEffortSelects = within(detail).getAllByRole('combobox', { name: /^modelGroups\.settings\.sourceEffort/ });
+    expect(sourceEffortSelects).toHaveLength(2);
+    expect(sourceEffortSelects[0]!.textContent).toContain('modelGroups.settings.sourceEffortFollow');
+    expect(sourceEffortSelects[1]!.textContent).toContain('effortLevels.low');
+
+    fireEvent.click(sourceEffortSelects[0]!);
+    const sourceOptions = await screen.findAllByRole('option');
+    expect(sourceOptions.map((option) => option.textContent)).toEqual([
+      'modelGroups.settings.sourceEffortFollow',
+      'effortLevels.low',
+      'effortLevels.medium',
+      'effortLevels.high',
+      'effortLevels.xhigh',
+      'effortLevels.max',
+    ]);
+    fireEvent.click(sourceOptions.find((option) => option.textContent === 'effortLevels.xhigh')!);
+    await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.effort).toBe('xhigh'));
+
+    // 3) 内置行、插件引擎行都能原地切换为合并供应商，并保留原行 effort 与 weight。
+    const builtInRow = detail.querySelector('[data-model-group-candidate="0"]') as HTMLElement;
+    const acpRow = detail.querySelector('[data-model-group-candidate="1"]') as HTMLElement;
+    const builtInEditor = builtInRow.querySelector('[data-source-editor="gpt-5"]') as HTMLElement;
+    const acpEditor = acpRow.querySelector('[data-source-editor="gemini-4-neon"]') as HTMLElement;
+    expect(builtInEditor.getAttribute('data-has-merged-picker')).toBe('true');
+    expect(acpEditor.getAttribute('data-has-merged-picker')).toBe('true');
+
+    h.nextMergedPick = 'src:auto:anthropic|opus';
+    fireEvent.click(builtInEditor);
+    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      merged: { id: 'auto:anthropic', model: 'opus' },
+      effort: 'xhigh',
+      weight: 3,
+    }));
+
+    // 插件引擎行也原地切换为合并插件供应商，并保留 effort:'low'。
+    h.nextMergedPick = 'src:auto:antigravity|gemini-4-neon';
+    fireEvent.click(acpEditor);
+    await waitFor(() => expect(h.config.routes[0]!.candidates[1]).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'plugin-engine:antigravity',
+      model: 'gemini-4-neon',
+      merged: { id: 'auto:antigravity', model: 'gemini-4-neon' },
+      effort: 'low',
+    }));
+
+    // 已切换为合并供应商的行仍然保持可编辑，可直接改回具体内置模型，并可清除来源强度恢复跟随路由。
+    h.nextMergedPick = null;
+    h.nextUnifiedPick = { engine: 'codex', providerId: 'openai', modelId: 'gpt-5' };
+    const mergedEditor = detail.querySelector('[data-source-editor="src:auto:anthropic|opus"]') as HTMLElement;
+    expect(mergedEditor.getAttribute('data-has-merged-picker')).toBe('true');
+    fireEvent.click(mergedEditor);
+    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).toEqual({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-5',
+      effort: 'xhigh',
+      weight: 3,
+    }));
+
+    const updatedSelect = within(detail).getAllByRole('combobox', { name: /^modelGroups\.settings\.sourceEffort/ })[0]!;
+    fireEvent.click(updatedSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'modelGroups.settings.sourceEffortFollow' }));
     await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.effort).toBeUndefined());
   });
 
@@ -291,6 +430,7 @@ describe('ModelGroupsSection route type selector', () => {
       id: 'sr-1',
       name: 'Providers',
       strategy: 'rotate',
+      effort: 'medium',
       candidates: [],
     }]);
   });
@@ -381,6 +521,42 @@ describe('ModelGroupsSection route type selector', () => {
     const sourceDetail = await screen.findByTestId('model-groups-source-route');
     expect(within(sourceDetail).queryByRole('radiogroup')).toBeNull();
     expect(within(sourceDetail).getByText('modelGroups.sources.note')).toBeTruthy();
+  });
+
+  it('persists any fixed tier for a merged source, including its highest member tier, until follow is selected', async () => {
+    h.useRealSaveQueue = true;
+    h.config = {
+      routes: [{
+        id: 'custom', name: 'Custom', strategy: 'expiring',
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5', merged: { id: 'auto:openai', model: 'gpt-5' } }],
+      }],
+      sourceRoutes: [{
+        id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
+        sources: [{ providerId: 'openai', tier: 'primary' }, { providerId: 'byok-openai', tier: 'secondary' }],
+      }],
+    };
+    await refreshModelGroups();
+    render(<ModelGroupsSection />);
+    openUserRoute('custom');
+
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const select = within(detail).getByRole('combobox', { name: 'modelGroups.settings.tierAria' });
+    const follow = 'modelGroups.settings.tierFollowSource';
+    const pick = async (label: string) => {
+      fireEvent.click(select);
+      fireEvent.click(await screen.findByRole('option', { name: label }));
+    };
+
+    expect(select.textContent).toContain(follow);
+    for (const tier of ['fallback', 'primary', 'secondary'] as const) {
+      const label = 'modelGroups.settings.tierOptions.' + tier;
+      await pick(label);
+      await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.tier).toBe(tier));
+      expect(select.textContent).toContain(label);
+    }
+    await pick(follow);
+    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).not.toHaveProperty('tier'));
+    expect(select.textContent).toContain(follow);
   });
 
   it('keeps the converted route when automatic routes fill the visible provider list', async () => {

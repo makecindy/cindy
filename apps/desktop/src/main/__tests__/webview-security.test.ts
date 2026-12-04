@@ -51,6 +51,10 @@ import { AppShortcutStore } from '../app-shortcuts/AppShortcutStore';
 import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore';
 import { resolveGhostMediaHandoverTarget } from '../cindy-brain/ghostMediaHandoverTargetTracker';
 import {
+  appendGhostPanelSlotToken,
+  GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM,
+} from '../../shared/pluginIdentity';
+import {
   BLANK_POPUP_WINDOW_WEB_PREFERENCES,
   DEFERRED_POPUP_ROUTE_TIMEOUT_MS,
   POPUP_OPENER_EVENT_WAIT_TIMEOUT_MS,
@@ -63,6 +67,7 @@ import {
   applyLoginCaptchaWebviewHardening,
   applyWebviewHardening,
   authorizeGhostWebviewAttach,
+  extractGhostPanelSlotAttachMeta,
   hardenLoginCaptchaSession,
   installGhostGuestNavigationHandlers,
   installGhostMediaHandoverSource,
@@ -565,6 +570,45 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
       }) as never),
     ).toBeNull();
     expect(params.partition).toBe('cindy-ghost-same-ghost');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:extractGhostPanelSlotAttachMeta(will-attach-webview 阶段入口);
+  //   可观察的是带单活许可 token 的 cindy-ghost:// URL 被提取 token 并就地剥离出 params.src
+  //   (guest 不可见),未申请许可的豁免视图返回 slotToken: undefined 且原样保留 src。
+  // - Bug / 规则依据:makecindy/cindy#14942(PR #14958 review P2:同文件 mainView.multiple 豁免
+  //   guest 不得冒充面板许可的 guest)。
+  // - 现有覆盖缺口:此前 will-attach-webview 只按 URL 推导 scope,不剥离也不校验 lease token。
+  // - 最小失败输入:带/不带 __cindy_panel_slot_token 的 cindy-ghost:// params.src 与空/超长 token。
+  // - tier:unit(纯函数直接验证 params 变更与返回值)。
+  it('extracts and strips the internal lease token from ghost params.src while leaving exempt views untokened', () => {
+    const leasedParams: Record<string, string> = {
+      src: appendGhostPanelSlotToken('cindy-ghost://mivo/panel.html?session=s-1', 'gp-42'),
+    };
+    expect(extractGhostPanelSlotAttachMeta(leasedParams)).toEqual({
+      scope: 'task:s-1',
+      slotToken: 'gp-42',
+    });
+    expect(leasedParams.src).toBe('cindy-ghost://mivo/panel.html?session=s-1');
+    expect(leasedParams.src).not.toContain(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM);
+
+    const exemptParams: Record<string, string> = {
+      src: 'cindy-ghost://mivo/panel.html',
+    };
+    expect(extractGhostPanelSlotAttachMeta(exemptParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(exemptParams.src).toBe('cindy-ghost://mivo/panel.html');
+
+    const emptyTokenParams: Record<string, string> = {
+      src: `cindy-ghost://mivo/panel.html?${GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM}=`,
+    };
+    expect(extractGhostPanelSlotAttachMeta(emptyTokenParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(emptyTokenParams.src).toBe('cindy-ghost://mivo/panel.html');
   });
 });
 

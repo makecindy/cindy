@@ -34,6 +34,8 @@ function makeExecutor(
     confirm?: RemoteExecutorOptions['confirm'];
     beforeWorktreeAccess?: RemoteExecutorOptions['beforeWorktreeAccess'];
     onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
+    allowVideoRead?: boolean;
+    videoMaxBytes?: number;
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
@@ -48,6 +50,8 @@ function makeExecutor(
     ...(extra.confirm ? { confirm: extra.confirm } : {}),
     ...(extra.beforeWorktreeAccess ? { beforeWorktreeAccess: extra.beforeWorktreeAccess } : {}),
     ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
+    ...(extra.allowVideoRead !== undefined ? { allowVideoRead: extra.allowVideoRead } : {}),
+    ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -266,6 +270,64 @@ describe('Claude Code style file tools', () => {
     fs.writeFileSync(path.join(project, 'dot.png'), png);
     const result = await executor.callTool('Read', { file_path: path.join(project, 'dot.png') });
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+  });
+
+  // 测试价值（#14745）：
+  // - 生产入口与可观察结果：RemoteExecutor.callTool('Read') 在视频扩展名上的分支行为（allowVideoRead
+  //   开启/关闭、空文件、超限、虚拟工作区 URI 不泄露真实宿主机路径）。
+  // - 覆盖缺口：既有 Read 用例只覆盖文本、图片、PDF 和 notebook，未覆盖 .mp4/.webm/.mov 视频分支。
+  // - 最小失败输入：16 字节合成 MP4 + 128 字节超限上限；unit tier，无真实 ffmpeg 或编码。
+  it('returns short videos as MCP resource blobs only when allowVideoRead is enabled, with size/empty guards and virtualized URI', async () => {
+    const bytes = Buffer.from('00000018667479706d70343200000000', 'hex');
+    const clip = path.join(project, 'preview clip.mp4');
+    const webm = path.join(project, 'clip.webm');
+    const empty = path.join(project, 'empty.mp4');
+    const big = path.join(project, 'big.mp4');
+    fs.writeFileSync(clip, bytes);
+    fs.writeFileSync(webm, bytes);
+    fs.writeFileSync(empty, Buffer.alloc(0));
+    fs.writeFileSync(big, Buffer.alloc(200, 1));
+
+    // 默认（Claude Code 等不支持原生视频的引擎）拒绝并提示抽帧，不再落入 256KB 纯文本报错。
+    const disabled = makeExecutor();
+    const denied = await disabled.executor.callTool('Read', { file_path: clip });
+    expect(denied.isError).toBe(true);
+    expect(text(denied)).toContain('cannot be sent directly');
+    expect(text(denied)).toContain('ffmpeg');
+
+    // 支持视频的引擎（Antigravity）返回标准 MCP resource blob，URI 仅用投影后的虚拟路径。
+    const { executor, workspace } = makeExecutor('normal', {
+      aliases: [{ from: '/virtual/proj', to: project }],
+      allowVideoRead: true,
+      videoMaxBytes: 128,
+    });
+    workspace.setVirtualRoot('/virtual/proj');
+
+    const mp4Result = await executor.callTool('Read', { file_path: '/virtual/proj/preview clip.mp4' });
+    expect(mp4Result.isError).toBeUndefined();
+    expect(mp4Result.content).toEqual([{
+      type: 'resource',
+      resource: {
+        uri: 'file:///virtual/proj/preview%20clip.mp4',
+        mimeType: 'video/mp4',
+        blob: bytes.toString('base64'),
+      },
+    }]);
+
+    const webmResult = await executor.callTool('Read', { file_path: '/virtual/proj/clip.webm' });
+    expect(webmResult.content[0]).toMatchObject({
+      type: 'resource',
+      resource: { mimeType: 'video/webm', blob: bytes.toString('base64') },
+    });
+
+    const emptyResult = await executor.callTool('Read', { file_path: '/virtual/proj/empty.mp4' });
+    expect(emptyResult.isError).toBe(true);
+    expect(text(emptyResult)).toContain('empty');
+
+    const bigResult = await executor.callTool('Read', { file_path: '/virtual/proj/big.mp4' });
+    expect(bigResult.isError).toBe(true);
+    expect(text(bigResult)).toContain('too large');
+    expect(text(bigResult)).toContain('ffmpeg');
   });
 
   it('returns PDF pages as text, 20 pages at a time, because tool results cannot carry documents', async () => {

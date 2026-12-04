@@ -16,7 +16,11 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { isAntigravityPluginId } from '@cindy/maker-shared/branding';
+import {
+  isAntigravityPluginId,
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
 
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { useUninstallPlugin } from '@/features/plugin/lib/useUninstallPlugin';
@@ -483,6 +487,25 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
   );
 }
 
+/** 执行 Harness 标识徽章：当供应商名与底层执行 Harness 不同（如 Google Gemini / Antigravity）时展示。 */
+export function PluginHarnessTag({ engine }: {
+  engine: { ghostId?: string | null; providerId: string; name: string; iconDataUrl?: string };
+}) {
+  const harnessName = pluginEngineHarnessName(engine);
+  if (harnessName === engine.name) return null;
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  return (
+    <span
+      data-testid="plugin-engine-harness-tag"
+      className="inline-flex h-[18px] shrink-0 select-none items-center gap-1 rounded-full border px-2 text-11 font-medium"
+      style={{ borderColor: 'var(--settings-integration-avatar-border)', color: 'var(--text-secondary)' }}
+    >
+      <PluginEngineIcon size={11} iconDataUrl={harnessIconDataUrl} className="text-current" />
+      {harnessName}
+    </span>
+  );
+}
+
 /** 右栏：一个由插件提供的供应商。 */
 export function PluginEngineProviderDetail({
   engine,
@@ -541,6 +564,7 @@ export function PluginEngineProviderDetail({
                   {engine.name}
                 </span>
                 <PluginTag size="detail" />
+                <PluginHarnessTag engine={engine} />
               </div>
               <span className="truncate text-13 leading-tight" style={{ color: 'var(--settings-integration-subtitle)' }}>
                 {engine.declaredName

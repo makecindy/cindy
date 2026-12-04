@@ -249,7 +249,7 @@ describe('passive shared-userData instance auth isolation', () => {
 
     // The body moved unchanged into the shared core (release table row 25, 25b); the adapter delegates.
     expect(authAdapterSource).toContain('await this.sharedGlobalSkills.ensureSharedGlobalSkills();');
-    const start = sharedSkillsCoreSource.indexOf('async function runEnsureSharedGlobalSkills(ownerId:');
+    const start = sharedSkillsCoreSource.indexOf('async function runEnsureSharedGlobalSkills(');
     const end = sharedSkillsCoreSource.indexOf('\n  return { ensureSharedGlobalSkills };', start);
     expect(start).toBeGreaterThan(-1);
     const body = sharedSkillsCoreSource.slice(start, end);

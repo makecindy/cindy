@@ -877,6 +877,14 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.catalog).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'updated', cursor: opaqueCursor }));
   });
 
+  // Unit: a stale picker item can disappear before its fresh detail request.
+  it('reports a removed plugin as NOT_FOUND even without a directory summary', async () => {
+    const h = harness([]);
+    h.api.detail.mockRejectedValueOnce(Object.assign(new Error('HTTP request failed'), { statusCode: 404 }));
+    await expect(h.service.detail(summary().id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(h.api.detail).toHaveBeenCalledTimes(1);
+  });
+
   // Unit regression: even with custom sources configured, official engine discovery must not
   // open a local source or enumerate installations for each candidate on the cold or warm path.
   it('classifies public official engines by release without opening custom sources or scanning installations', async () => {
@@ -906,6 +914,24 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.resolve).not.toHaveBeenCalled();
     expect(bindSources).not.toHaveBeenCalled();
     expect(runtime.listScans).toBe(0);
+  });
+
+  // Unit: acknowledged filtering avoids per-row detail reads; old-response coverage above remains the fallback.
+  it('uses an acknowledged model catalog and restarts rejected deployment cursors', async () => {
+    const engine = summary({ publisherKind: 'official' });
+    const h = harness([engine]);
+    h.api.catalog.mockResolvedValue({ schemaVersion: 2, currentOrganization: null, plugins: [engine], nextCursor: 'filtered-next', counts: null,
+      filterApplied: 'official-model-engines' });
+    const result = await h.service.officialModelPlugins();
+    expect(result.items.map(item => item.pluginId)).toEqual([engine.id]);
+    expect(result.nextCursor).toBe('filtered-next');
+    expect(result.totalOfficial).toBeNull();
+    expect(h.api.catalog).toHaveBeenCalledWith(expect.objectContaining({ filter: 'official-model-engines' }));
+    expect(h.api.detail).not.toHaveBeenCalled();
+    h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('changed'), { statusCode: 400, code: 'INVALID_PARAMS' }));
+    await expect(h.service.officialModelPlugins('filtered-next')).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('access denied'), { statusCode: 403 }));
+    await expect(h.service.officialModelPlugins()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
 
   // A closed picker must not start the next manifest read while an already-sent one completes.
@@ -4036,7 +4062,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       });
     } else {
       expect(runtime.install).not.toHaveBeenCalled();
-      expect(items[0]?.installState).toBe(seed === null ? 'update-available' : 'conflict');
+      expect(items[0]?.installState).toBe(seed === null ? 'installed' : 'conflict');
       expect(runtime.ghosts[0]?.manifest.version).toBe(installed);
     }
   });
@@ -4233,10 +4259,14 @@ describe('PluginMarketService migration and defaultInstall', () => {
     },
   );
 
-  // Regression (unit): snapshot must preserve a newer installed package/ledger when
-  // client compatibility filtering returns an older release (1.5.11 -> 1.3.0).
-  // Existing upgrade tests only covered increasing versions, not this data-loss path.
-  it.each([false, true])('does not automatically downgrade a tracked release (defaultInstall=%s)', async (defaultInstall) => {
+  // Regression (unit): snapshot/detail must project a newer installed package as
+  // `installed` (no update badge / Update All row) and reject same-route downgrade
+  // installs when the catalog returns an older release (1.5.11 -> 1.3.0).
+  it.each([
+    { defaultInstall: false, allowSourceReplacement: false },
+    { defaultInstall: true, allowSourceReplacement: false },
+    { defaultInstall: false, allowSourceReplacement: true },
+  ])('hides and blocks same-route downgrade (defaultInstall=$defaultInstall, allowSourceReplacement=$allowSourceReplacement)', async ({ defaultInstall, allowSourceReplacement }) => {
     const item = summary({
       scope: defaultInstall ? 'organization' : 'public',
       organizationId: defaultInstall ? 'org-1' : null,
@@ -4252,14 +4282,60 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }));
     const before = h.ledger.read();
 
-    await h.service.snapshot();
+    const snapshot = await h.service.snapshot();
+    const detail = await h.service.detail(item.id);
 
+    expect(snapshot.items[0]?.installState).toBe('installed');
+    expect(detail.installState).toBe('installed');
+    await expect(
+      h.service.install(item.id, {
+        ...reviewedInstallOptions(item, allowSourceReplacement),
+        expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, TEST_INSTALL_CONTEXT),
+    ).rejects.toThrow('Plugin downgrade is not allowed');
     expect(runtime.install).not.toHaveBeenCalled();
     expect(h.api.download).not.toHaveBeenCalled();
     expect(runtime.ghosts[0]?.manifest.version).toBe('1.5.11');
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'ghost.json'), 'utf8')).version).toBe('1.5.11');
     expect(h.ledger.read().installations[item.ghostId]?.releaseId).toBe(before.installations[item.ghostId]?.releaseId);
   });
+
+  // Regression (unit): downgrade suppression only guards approved same-route updates;
+  // explicit cross-source replacement (`conflict`) and unapproved receipt recovery must remain allowed.
+  it.each(['source-replacement', 'unapproved-recovery'] as const)(
+    'still permits explicit older-release install for %s',
+    async (mode) => {
+      const item = summary({
+        currentRelease: { ...summary().currentRelease, id: 'market-old', version: '1.5.24' },
+      });
+      const installedManifest = manifest(item.ghostId, '1.6.2');
+      const dir = installRuntimeGhost(installedManifest);
+      const h = harness([item]);
+      if (mode === 'unapproved-recovery') {
+        runtime.ghosts[0]!.approval = { state: 'legacy-unapproved' };
+        h.ledger.upsertInstallation(recordForTest(item, {
+          releaseId: 'installed-new', version: '1.6.2',
+          manifestDigest: ghostManifestDigest(installedManifest),
+        }));
+      }
+      const installedOlder = manifest(item.ghostId, '1.5.24');
+      runtime.install.mockImplementation(async () => {
+        runtime.ghosts = [{ manifest: installedOlder, dir, enabled: true, approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' } }];
+        return runtime.ghosts[0];
+      });
+
+      const snapshot = await h.service.snapshot();
+      expect(snapshot.items[0]?.installState).toBe(mode === 'source-replacement' ? 'conflict' : 'installed');
+
+      await h.service.install(item.id, {
+        ...reviewedInstallOptions(item, mode === 'source-replacement'),
+        expectedInstalledApproval: mode === 'source-replacement' ? APPROVED_INSTALL_TOKEN : 'legacy-unapproved',
+      }, TEST_INSTALL_CONTEXT);
+
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(runtime.ghosts[0]?.manifest.version).toBe('1.5.24');
+    },
+  );
 
   it('silently updates an organization defaultInstall package and preserves disabled state', async () => {
     const item = summary({

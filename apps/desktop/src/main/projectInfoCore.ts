@@ -1,4 +1,4 @@
-import { prepareNewProject, projectCreationRoot } from './projectCreation.js';
+import { inspectProjectFolder, prepareNewProject, projectCreationRoot } from './projectCreation.js';
 import {
   validateLocalProjectDirectory,
   validateExistingLocalProjectDirectory,
@@ -35,6 +35,7 @@ import { readProjectIcons, setProjectIcon } from './projectIconStore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
 import { normalizeProjectKey } from '../shared/projectKeys.js';
 import {
+  HOST_PROJECT_SETTINGS_VERSION,
   validProjectIcon,
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -47,12 +48,13 @@ import {
   type ProjectInfoAuthorization,
 } from './projectInfoAuthorization.js';
 
-export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
+export async function readProjectInfo(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const ownerStamp = getActiveDataOwnerPushStamp();
   if (!ownerStamp.dataOwnerId || isAppSessionBoundaryPending())
     throwIpcError('PRECONDITION_FAILED', 'No active account');
   const aliases = await core.listProjectAliases();
   const creationRoot = await projectCreationRoot();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   const current = getActiveDataOwnerPushStamp();
   if (
     isAppSessionBoundaryPending() ||
@@ -68,8 +70,9 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
       Object.entries(readProjectIcons()).filter(([key]) => !key.startsWith('device:')),
     ),
     settingsSupported: true,
-    settingsVersion: 7,
+    settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
     platform: process.platform,
     ownerStamp,

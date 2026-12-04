@@ -1,7 +1,11 @@
 import fs from 'node:fs';
+import { access as fsAccess } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 import {
   CHROMIUM_KINDS,
@@ -357,5 +361,116 @@ export function resolveSourceBrowserFromOs(options?: {
     exists: options?.exists,
   });
   const defaultKind = detectDefaultHandlerFromOs({ platform, run: options?.run });
+  return resolveSourceBrowser({ defaultKind, installed });
+}
+
+async function fileExistsAsync(filePath: string): Promise<boolean> {
+  try {
+    await fsAccess(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function listInstalledChromiumAsync(options: {
+  platform: NodeJS.Platform;
+  home: string;
+  env?: NodeJS.ProcessEnv;
+  exists?: (filePath: string) => Promise<boolean>;
+}): Promise<InstalledChromium[]> {
+  const exists = options.exists ?? fileExistsAsync;
+  const env = options.env ?? process.env;
+  const found: InstalledChromium[] = [];
+  for (const kind of CHROMIUM_KINDS) {
+    let executablePath: string | undefined;
+    for (const candidate of executableCandidates(kind, options.platform, env, options.home)) {
+      if (await exists(candidate)) {
+        executablePath = candidate;
+        break;
+      }
+    }
+    if (!executablePath) continue;
+    found.push({
+      kind,
+      executablePath,
+      userDataDir: userDataDirFor(kind, options.platform, options.home, env, executablePath),
+    });
+  }
+  return found;
+}
+
+export async function detectDefaultHandlerFromOsAsync(options?: {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  run?: (command: string, args: string[]) => Promise<string | null>;
+}): Promise<DefaultBrowserKind> {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const run =
+    options?.run ??
+    (async (command, args) => {
+      try {
+        const { stdout } = await execFileAsync(command, args, {
+          encoding: 'utf8',
+          timeout: 4000,
+          maxBuffer: 16_384,
+          windowsHide: true,
+        });
+        return stdout;
+      } catch {
+        return null;
+      }
+    });
+
+  if (platform === 'darwin') {
+    return parseDefaultHandler(
+      platform,
+      await run('/usr/bin/defaults', [
+        'read',
+        'com.apple.LaunchServices/com.apple.launchservices.secure',
+        'LSHandlers',
+      ]),
+    );
+  }
+  if (platform === 'win32') {
+    const regExe = path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
+    return parseDefaultHandler(
+      platform,
+      await run(regExe, [
+        'query',
+        'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice',
+        '/v',
+        'ProgId',
+      ]),
+    );
+  }
+  return parseDefaultHandler(platform, await run('/usr/bin/xdg-settings', ['get', 'default-web-browser']));
+}
+
+/**
+ * Async equivalent of `resolveSourceBrowserFromOs` for IPC handlers so main
+ * never blocks on sync I/O while computing the browser real-profile mode will
+ * actually launch. Follows the exact same `CHROMIUM_KINDS` and default-handler
+ * precedence as `launch.ts`.
+ */
+export async function resolveSourceBrowserFromOsAsync(options?: {
+  platform?: NodeJS.Platform;
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  exists?: (filePath: string) => Promise<boolean>;
+  run?: (command: string, args: string[]) => Promise<string | null>;
+}): Promise<InstalledChromium> {
+  const platform = options?.platform ?? process.platform;
+  const home = options?.home ?? os.homedir();
+  const [installed, defaultKind] = await Promise.all([
+    listInstalledChromiumAsync({
+      platform,
+      home,
+      env: options?.env,
+      exists: options?.exists,
+    }),
+    detectDefaultHandlerFromOsAsync({ platform, env: options?.env, run: options?.run }),
+  ]);
   return resolveSourceBrowser({ defaultKind, installed });
 }

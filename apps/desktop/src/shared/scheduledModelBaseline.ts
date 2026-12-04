@@ -20,6 +20,7 @@ export interface ScheduledModelBaseline {
   providerId: string | null;
   effort: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null;
   fastMode: boolean | 'ultrafast';
+  thinking?: boolean;
   permissionMode?: ScheduledBaselinePermissionMode;
 }
 
@@ -39,6 +40,7 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
       (parsed.agentKind === 'acp' && (!parsed.providerId || !parsed.providerId.startsWith('acp-plugin:') || parsed.providerId.length <= 'acp-plugin:'.length)) ||
       (effort !== null && !['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort)) ||
       (typeof parsed.fastMode !== 'boolean' && parsed.fastMode !== 'ultrafast') ||
+      (parsed.thinking !== undefined && typeof parsed.thinking !== 'boolean') ||
       (parsed.permissionMode !== undefined && !isScheduledBaselinePermissionMode(parsed.permissionMode))) return null;
     return { ...parsed, effort, fastMode: parsed.agentKind === 'acp' ? false : parsed.fastMode };
   } catch {
