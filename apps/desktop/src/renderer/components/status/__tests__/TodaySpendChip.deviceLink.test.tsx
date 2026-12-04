@@ -238,6 +238,8 @@ function renderRemoteChip(providerId: string | null) {
 }
 
 beforeEach(() => {
+  // Existing remote-label cases assert the expanded view.
+  localStorage.setItem('usageChip.collapsed', 'false');
   vi.useFakeTimers();
   mocks.codexAuthInjection = null;
   mocks.localProviders = [];
@@ -279,6 +281,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -480,7 +483,7 @@ describe('TodaySpendChip device-link remote sessions', () => {
     expect(mocks.localCodexReadKinds).not.toContain('codex');
     expect(mocks.localCodexLimitsEnabled.length).toBeGreaterThan(0);
     expect(mocks.localCodexLimitsEnabled.every(enabled => !enabled)).toBe(true);
-    fireEvent.mouseEnter(screen.getByRole('button'));
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
     act(() => vi.advanceTimersByTime(300));
     expect(mocks.remoteCodexLive).toContain(true);
     expect(mocks.remoteCodexPoll.every(value => value === false)).toBe(true);
@@ -1137,6 +1140,21 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
     // SSH 远程不读本机 Codex 账号快照（额度事实在远端）。
     expect(mocks.localCodexReadKinds.length).toBeGreaterThan(0);
     expect(mocks.localCodexReadKinds.every((kind) => kind !== 'codex')).toBe(true);
+  });
+
+  // Unit regression for #14774: default collapse must not hide the only usage
+  // fallback after labelNode gains token/empty-state content.
+  it.each([500, null])('收起时保留最终回退内容（sessionTokens=%s）', (tokens) => {
+    mocks.sessionTokens = tokens;
+    localStorage.setItem('usageChip.collapsed', 'true');
+    try {
+      renderSshCodexChip();
+      expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
+        tokens === null ? '暂无用量' : '本任务已用 500 token',
+      );
+    } finally {
+      localStorage.setItem('usageChip.collapsed', 'false');
+    }
   });
 
   it('既无会话 token 也无已完成轮次时显示「暂无用量」', () => {
