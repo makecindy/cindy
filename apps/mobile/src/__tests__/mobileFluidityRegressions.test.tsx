@@ -4,7 +4,7 @@
  * - 生产入口与可观察结果：
  *   1. `DeviceLinkActionsContext` / `useDeviceLinkActions()`：高频 presence / status 更新不触发纯操作消费者重渲染；
  *   2. `toMobileAskQuestionContextMessages()`：流式刷新期间已不变的历史消息（含 tool_result JSON）复用同一 WeakMap 描述符对象；
- *   3. `HighlightedCodeText`（`React.memo`）：父组件重渲染但代码内容与样式不变时不重复执行词法着色；
+ *   3. `HighlightedCodeText`：父组件重渲染但代码属性不变时不重渲染可选中文字；
  *   4. `mobileDrawerSpring`：抽屉物理弹簧保持临界阻尼、零过冲（符合 DESIGN.md §14.4）。
  * - Bug／规则依据：移动端流畅度专项（消除 32ms 流式与 11 设备在线态抖动导致的重渲染风暴；DESIGN.md §14.4）。
  * - 现有覆盖缺口：相邻单测仅验证功能结果，不检验流式与多设备抖动下的引用稳定性与重渲染隔离。
@@ -29,13 +29,9 @@ vi.mock('@/components/AppText', () => ({
   TextInput: () => null,
 }));
 
+const selectableTextSpy = vi.fn(({ children }: { children?: React.ReactNode }) => createElement('pre', null, children));
 vi.mock('@/session/MarkdownSelectableText', () => ({
-  MarkdownSelectableText: ({ children }: { children?: React.ReactNode }) => createElement('pre', null, children),
-}));
-
-const tokenizeSpy = vi.fn((text: string) => [{ kind: 'plain' as const, text }]);
-vi.mock('@/session/codeHighlight', () => ({
-  tokenizeCode: (text: string, language?: string) => tokenizeSpy(text),
+  MarkdownSelectableText: (props: { children?: React.ReactNode }) => selectableTextSpy(props),
 }));
 
 vi.mock('lucide-react-native', () => ({ ArrowUpRight: () => null, Check: () => null }));
@@ -66,7 +62,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
-  tokenizeSpy.mockClear();
+  selectableTextSpy.mockClear();
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -137,7 +133,7 @@ describe('mobile fluidity regressions', () => {
     expect(second[0]?.hasImage).toBe(true);
   });
 
-  it('memoizes HighlightedCodeText so unchanged code blocks skip re-tokenizing on parent re-renders', async () => {
+  it('skips re-rendering unchanged code blocks when their parent re-renders', async () => {
     const Span = ({ children }: { children?: React.ReactNode }) => createElement('span', null, children);
     const styles = {
       markdownCodeText: {},
@@ -168,13 +164,15 @@ describe('mobile fluidity regressions', () => {
     }
 
     await act(async () => root.render(createElement(Harness)));
-    expect(tokenizeSpy).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('pre')?.textContent).toBe('const x = 1;');
+    expect(selectableTextSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       bumpParent();
       bumpParent();
     });
-    expect(tokenizeSpy).toHaveBeenCalledTimes(1);
+    expect(container.firstElementChild?.getAttribute('data-tick')).toBe('2');
+    expect(selectableTextSpy).toHaveBeenCalledTimes(1);
   });
 
   it('keeps mobileDrawerSpring critically damped with overshootClamping enabled', () => {

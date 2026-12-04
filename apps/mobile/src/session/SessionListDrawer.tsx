@@ -27,6 +27,7 @@ import { useWallpaper } from '@/theme/wallpaper';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
+const DRAWER_EXIT_SPRING_WATCHDOG_MS = 1000;
 const DRAWER_OPEN_DISTANCE_RATIO = 1 / 3;
 const DRAWER_OPEN_VELOCITY = 800;
 /** How far an elastic stretch can ever reach past a width limit. */
@@ -197,7 +198,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   // Elastic overflow past a width limit; springs back on the UI thread without
   // re-rendering MobileHome on every 1px drag tick.
   const stretch = useSharedValue(0);
-  const closeVelocity = useSharedValue(0);
+  const closeVelocity = useSharedValue<number | null>(null);
   // Full width once the list becomes Home.
   const [homeWidth, setHomeWidth] = useState<number | null>(null);
   const shownWidth = homeWidth ?? Math.max(1, width);
@@ -233,7 +234,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     settling.value = false;
     cancelAnimation(stretch);
     stretch.value = 0;
-    closeVelocity.value = 0;
+    closeVelocity.value = null;
     setHomeWidth(null);
     setMounted(false);
   }, [closeVelocity, settling, stretch]);
@@ -278,7 +279,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       tracking.value = false;
       settling.value = false;
       stretch.value = 0;
-      closeVelocity.value = 0;
+      closeVelocity.value = null;
       setHomeWidth(null);
     }
     if (previousPersistent.current && !persistent && !open) {
@@ -290,7 +291,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       setMounted(false);
     }
     previousPersistent.current = persistent;
-  }, [persistent, open, progress, dragX, stretch, tracking, settling]);
+  }, [persistent, open, progress, dragX, stretch, tracking, settling, closeVelocity]);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
   const wasMountedRef = useRef(mounted);
@@ -321,6 +322,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     // reduce-motion 约定:只有 === false 才播动画,null(首帧未知)按不播降级。
     const animate = reduceMotion === false && !persistent && !dismissingRef.current;
     if (open) {
+      closeVelocity.value = null;
       // Keep the gesture's ownership through release, not just finger-down.
       // A busy JS thread may only commit open after the native settle started;
       // replaying admission here would rewind/restart that in-flight animation.
@@ -341,26 +343,40 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     dragX.value = 0;
     if (!animate || effective === 0) {
       progress.value = 0;
-      closeVelocity.value = 0;
       finishClose();
       return;
     }
     const releaseVel = closeVelocity.value;
-    closeVelocity.value = 0;
-    // The finger already covered part of the travel. Keep the bounded fallback
-    // timer while driving the visual exit on a critically damped spring that
-    // preserves the flick's release velocity.
+    if (releaseVel !== null) {
+      closeVelocity.value = 0;
+      let exitActive = true;
+      const completeExit = () => {
+        if (!exitActive || openRef.current) return;
+        exitActive = false;
+        clearTimeout(watchdog);
+        finishClose();
+      };
+      const watchdog = setTimeout(() => {
+        if (!exitActive || openRef.current) return;
+        progress.value = 0;
+        completeExit();
+      }, DRAWER_EXIT_SPRING_WATCHDOG_MS);
+      progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
+        'worklet';
+        if (finished) runOnJS(completeExit)();
+      });
+      return () => {
+        exitActive = false;
+        clearTimeout(watchdog);
+      };
+    }
     const remainingDuration = motionDuration.exit * effective;
-    progress.value = releaseVel !== 0
-      ? withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel })
-      : withTiming(
-        0,
-        // 重浮层退场档(motionDuration.exit + in 曲线)。
-        { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
-      );
-    // A cancelled/lost UI-thread completion must not leave an invisible modal eating taps.
-    // Cleanup on reopen or layout change; navigation still waits for the unmount commit above.
-    const closeTimer = setTimeout(finishClose, releaseVel !== 0 ? Math.max(remainingDuration, motionDuration.base) : remainingDuration);
+    progress.value = withTiming(
+      0,
+      // 重浮层退场档(motionDuration.exit + in 曲线)。
+      { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
+    );
+    const closeTimer = setTimeout(finishClose, remainingDuration);
     return () => clearTimeout(closeTimer);
   }, [closeVelocity, dragX, finishClose, open, panelWidth, progress, reduceMotion, persistent, tracking, settling]);
 

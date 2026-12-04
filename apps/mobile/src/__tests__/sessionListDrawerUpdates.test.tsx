@@ -836,6 +836,61 @@ describe('shared Home drawer host', () => {
     await act(async () => vi.runAllTimers());
     expect(onClosed).toHaveBeenCalledOnce();
   });
+  it.each([
+    { surface: 'panel', velocityX: -10, finishes: true },
+    { surface: 'scrim', velocityX: 0, finishes: false },
+  ])('keeps a slow $surface swipe visible until the exit spring finishes or loses its completion', async ({ surface, velocityX, finishes }) => {
+    native.reduceMotion = false;
+    const overlay = () => container.querySelector('[data-testid="sessionDrawer.overlay"]');
+    const onClosed = vi.fn(() => expect(overlay()).toBeNull());
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} onClosed={onClosed} />);
+    await act(async () => render(true));
+    const gesture = surface === 'panel' ? native.gesture : native.pans.scrim!;
+    gesture.start!({ absoluteX: 400, translationX: 0 });
+    gesture.update!({ translationX: -128 });
+    gesture.end!({ translationX: -128, velocityX });
+    expect(props.onClose).toHaveBeenCalledOnce();
+    await act(async () => render(false));
+
+    await act(async () => vi.advanceTimersByTime(motionDuration.base + 1));
+    expect(overlay()).not.toBeNull();
+    expect(onClosed).not.toHaveBeenCalled();
+    const exit = native.timings.find(timing => timing.to === 0 && timing.done);
+    expect(exit?.config).toMatchObject({ velocity: velocityX / props.width });
+    await act(async () => exit!.done!(finishes));
+    if (!finishes) {
+      expect(overlay()).not.toBeNull();
+      await act(async () => vi.runAllTimers());
+    }
+    expect(overlay()).toBeNull();
+    expect(onClosed).toHaveBeenCalledOnce();
+    await act(async () => vi.runAllTimers());
+    expect(onClosed).toHaveBeenCalledOnce();
+  });
+  it('ignores a previous exit spring completion during a newer close', async () => {
+    native.reduceMotion = false;
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} />);
+    const swipe = () => {
+      native.gesture.start!();
+      native.gesture.update!({ translationX: -128 });
+      native.gesture.end!({ translationX: -128, velocityX: -10 });
+    };
+    await act(async () => render(true));
+    swipe();
+    await act(async () => render(false));
+    const firstExit = native.timings.at(-1)?.done;
+    await act(async () => render(true));
+    swipe();
+    await act(async () => render(false));
+    const secondExit = native.timings.at(-1)?.done;
+
+    await act(async () => firstExit!(true));
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
+    expect(props.onClosed).not.toHaveBeenCalled();
+    await act(async () => secondExit!(true));
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
+    expect(props.onClosed).toHaveBeenCalledOnce();
+  });
   it('releases a quarter-open cancelled pull before a full exit would finish', async () => {
     native.reduceMotion = false;
     let motion: ReturnType<typeof useSessionListDrawerMotion>;
