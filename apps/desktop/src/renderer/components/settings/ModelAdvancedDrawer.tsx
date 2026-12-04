@@ -358,6 +358,13 @@ export function ModelAdvancedDrawer({
       : undefined;
   const [reasoningDraft, setReasoningDraft] = useState<PiReasoningEffort[]>([]);
   const [reasoningDefault, setReasoningDefault] = useState<PiReasoningEffort | null>(null);
+  /**
+   * Whether the user has touched the declaration in this open session. A model with no
+   * projected tiers and no stored override starts with an empty draft, which looks the
+   * same as "explicitly declared none"; without this flag the empty declaration could
+   * never be saved, and a later refresh would repopulate the tiers.
+   */
+  const [reasoningTouched, setReasoningTouched] = useState(false);
   const [reasoningSaving, setReasoningSaving] = useState(false);
   const declaredReasoningKey = declaredReasoningEfforts.join(',');
   useEffect(() => {
@@ -368,12 +375,14 @@ export function ModelAdvancedDrawer({
         ? declaredReasoningDefault
         : declaredReasoningEfforts[0] ?? null,
     );
+    setReasoningTouched(false);
   }, [open, primaryModel?.id, declaredReasoningKey, declaredReasoningDefault]);
   const toggleReasoningEffort = (effort: PiReasoningEffort, enabled: boolean) => {
     const next = DECLARABLE_EFFORTS.filter((value) =>
       value === effort ? enabled : reasoningDraft.includes(value));
     setReasoningDraft([...next]);
     setReasoningDefault((previous) => previous && next.includes(previous) ? previous : next[0] ?? null);
+    setReasoningTouched(true);
   };
   const savedReasoningDefault =
     declaredReasoningDefault && declaredReasoningEfforts.includes(declaredReasoningDefault)
@@ -382,7 +391,10 @@ export function ModelAdvancedDrawer({
   const reasoningDirty =
     reasoningDraft.join(',') !== declaredReasoningEfforts.join(',') ||
     reasoningDefault !== savedReasoningDefault ||
-    (!explicitReasoning && reasoningDraft.length > 0);
+    (!explicitReasoning && reasoningDraft.length > 0) ||
+    // No tiers projected and none stored: only an explicit user action makes the empty
+    // declaration ("do not send an effort") dirty enough to save.
+    (reasoningTouched && !explicitReasoning && declaredReasoningEfforts.length === 0 && reasoningDraft.length === 0);
   const saveReasoningEfforts = async () => {
     if (!row || !canEditProtocol || reasoningSaving || configSaveInFlightRef.current) return;
     const efforts = [...reasoningDraft];
