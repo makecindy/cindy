@@ -179,6 +179,8 @@ Cindy Host 没有这些 handler，按建链前定好的注册表答 `not allowed
 中转被拒一次（2026-12-04 Mac Studio 单日 108 次 PR 引用读取）。PR 调用方遇到这类回执只降为 debug，失败标记照旧保留，
 归档判定仍 fail-closed；后台模式本就按空状态降级。`local-db:sessions:get-many` 不记：Host 按请求形态放行（projection 可读、
 数组拒绝），数组被拒是控制端改走逐条读取的兼容信号，按通道记忆会误挡其它形态。
+能力缺失只在 preload 这一处按链路代次记忆，调用方不再另设组件级退避或 TTL：任务数据失效（PR 操作、协作卡刷新）
+不改变对端能力，不应重探；两套记忆并存会让失效边界互相打架。
 回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx`、`remoteModelGroups.test.tsx`
 与 `PrRefsContext.localOwner.test.tsx`。
 
