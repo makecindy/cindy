@@ -41,6 +41,7 @@ import {
   buildWolRelayDirectoryScope,
   createWolRegistryStore,
   hashWolAccountScope,
+  isWolRecordWakeable,
   WOL_OFFICIAL_DIRECTORY_SCOPE,
   type WolRegistryStore,
 } from './wolRegistryStore.js';
@@ -709,6 +710,7 @@ export function createWolService(ports: WolServicePorts) {
     const wakeable: WolWakeableTargetSummary[] = [];
     for (const record of stored) {
       if (!computerIds.has(record.deviceId)) continue;
+      if (!isWolRecordWakeable(record)) continue;
       const matched = matchWolInterfacesBySubnet(localInterfaces, record.interfaces);
       if (matched.length === 0) continue;
       const subnetCidrs = [...new Set(matched.map((item) => item.subnetCidr))];
@@ -768,7 +770,7 @@ export function createWolService(ports: WolServicePorts) {
         : getAnyScopePruneGeneration(normalizedTarget) !== capturedAnyScopePruneGenBeforeRead;
       if (
         scopeInvalidated
-        || (requireCachedProfile && !registry.getDevice(accountScope, normalizedTarget))
+        || (requireCachedProfile && !isWolRecordWakeable(registry.getDevice(accountScope, normalizedTarget)))
       ) {
         throw new Error('[WOL_TARGET_UNKNOWN] Target Wake-on-LAN profile was revoked or removed');
       }
@@ -821,7 +823,7 @@ export function createWolService(ports: WolServicePorts) {
       }
 
       const stored = registry.getDevice(accountScope, normalizedTarget);
-      if (!stored || stored.interfaces.length === 0) {
+      if (!stored || !isWolRecordWakeable(stored)) {
         throw new Error('[WOL_TARGET_UNKNOWN] No Wake-on-LAN profile is cached for this device on this proxy');
       }
 

@@ -23,7 +23,12 @@ import {
   type WolPowerAction,
   type WolRequest,
 } from '@cindy/device-link';
-import { createWolRegistryStore, type WolRegistryFsOps } from '../wolRegistryStore.js';
+import {
+  createWolRegistryStore,
+  getVerifiedWolDirectoryScopes,
+  isWolRecordWakeable,
+  type WolRegistryFsOps,
+} from '../wolRegistryStore.js';
 import {
   createWolService,
   isWolProfileProxyAuthorizedForAccount,
@@ -4336,8 +4341,8 @@ describe('WolService & WolRegistryStore', () => {
       devices: [selfRow, makeOfflineTarget('target-cold-stat')],
     }, { force: true });
 
-    // Disk recovers -> sync flushes & quarantines unverified `'official'` grant in handle A;
-    // handle A MUST NOT read or wake the stale MAC (zero UDP packets delivered).
+    // Disk recovers -> sync flushes & marks unverified `'official'` grant on disk so neither
+    // handle A nor any restarted handle may wake the stale MAC (zero UDP packets delivered).
     failStatA = false;
     await hA.service.syncOnlinePeers({
       authoritative: true,
@@ -4345,7 +4350,9 @@ describe('WolService & WolRegistryStore', () => {
       devices: [selfRow, makeOfflineTarget('target-cold-stat')],
     }, { force: true });
 
-    expect(hA.registryStore.getDevice('global:user-1', 'target-cold-stat')).toBeNull();
+    const recA = hA.registryStore.getDevice('global:user-1', 'target-cold-stat');
+    expect(recA?.unverifiedDirectoryScopes).toEqual(['official']);
+    expect(isWolRecordWakeable(recA)).toBe(false);
     await expect(
       hA.service.handleRemoteRequest(
         { op: 'wake', targetDeviceId: 'target-cold-stat' },
@@ -4425,7 +4432,7 @@ describe('WolService & WolRegistryStore', () => {
       devices: [selfRow, makeOfflineTarget('target-cold-read')],
     }, { force: true });
 
-    // Disk recovers -> sync flushes & quarantines unverified `'official'` grant in handle B;
+    // Disk recovers -> sync flushes & marks unverified `'official'` grant on disk;
     // unrelated relay device survives, and handle B wake delivers zero UDP packets.
     failReadB = false;
     await serviceB.syncOnlinePeers({
@@ -4434,7 +4441,9 @@ describe('WolService & WolRegistryStore', () => {
       devices: [selfRow, makeOfflineTarget('target-cold-read')],
     }, { force: true });
 
-    expect(registryB.getDevice('global:user-1', 'target-cold-read')).toBeNull();
+    const recB = registryB.getDevice('global:user-1', 'target-cold-read');
+    expect(recB?.unverifiedDirectoryScopes).toEqual(['official']);
+    expect(isWolRecordWakeable(recB)).toBe(false);
     const freshReaderB = createWolRegistryStore({ getUserDataDir: () => dirB });
     expect(freshReaderB.getDevice('global:user-1', 'other-relay-device')).toMatchObject({
       directoryScopes: ['relay:other'],
@@ -4683,8 +4692,11 @@ describe('WolService & WolRegistryStore', () => {
         directoryScopes: ['relay:other', 'official'],
         interfaces: [{ mac: 'A4:83:E7:AA:99:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
       });
-      // And Handle A still keeps independent valid `'relay:other'` usable on `peer-cold-reacquired`.
-      expect(registryA.getDevice('global:user-1', 'peer-cold-reacquired')?.directoryScopes).toEqual(['relay:other']);
+      // And Handle A (and any sibling/restarted handle) keeps independent valid `'relay:other'`
+      // verified on `peer-cold-reacquired` while suspending unverified `'official'`.
+      const reacquiredOnA = registryA.getDevice('global:user-1', 'peer-cold-reacquired');
+      expect(getVerifiedWolDirectoryScopes(reacquiredOnA!)).toEqual(['relay:other']);
+      expect(isWolRecordWakeable(reacquiredOnA)).toBe(true);
     }
   });
 
@@ -4808,9 +4820,15 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:77:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
     });
 
-    // Unverified `'official'` on Y is quarantined in Handle A -> wake rejects with WOL_TARGET_UNKNOWN
-    // and delivers ZERO UDP packets with stale MAC.
-    expect(hA.registryStore.getDevice('global:user-1', 'peer-warm-y')).toBeNull();
+    // Unverified `'official'` on Y is persisted on disk -> wake rejects with WOL_TARGET_UNKNOWN
+    // and delivers ZERO UDP packets with stale MAC (both in Handle A and across a proxy restart!).
+    const warmYRec = hA.registryStore.getDevice('global:user-1', 'peer-warm-y');
+    expect(warmYRec).toMatchObject({
+      directoryScopes: ['official'],
+      unverifiedDirectoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:77:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+    expect(isWolRecordWakeable(warmYRec)).toBe(false);
     await expect(
       hA.service.handleRemoteRequest(
         { op: 'wake', targetDeviceId: 'peer-warm-y' },
@@ -4820,25 +4838,268 @@ describe('WolService & WolRegistryStore', () => {
     ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
     expect(hA.sentPackets).toHaveLength(0);
 
-    // Independent valid `'relay:other'` on Y-multi remains usable in Handle A (only `'official'` is quarantined).
-    expect(hA.registryStore.getDevice('global:user-1', 'peer-warm-y-multi')).toMatchObject({
-      directoryScopes: ['relay:other'],
+    // Independent valid `'relay:other'` on Y-multi remains verified and wakeable while `'official'` is unverified.
+    const warmYMultiRec = hA.registryStore.getDevice('global:user-1', 'peer-warm-y-multi');
+    expect(warmYMultiRec).toMatchObject({
+      directoryScopes: ['official', 'relay:other'],
+      unverifiedDirectoryScopes: ['official'],
       interfaces: [{ mac: 'A4:83:E7:77:00:03', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
     });
+    expect(getVerifiedWolDirectoryScopes(warmYMultiRec!)).toEqual(['relay:other']);
+    expect(isWolRecordWakeable(warmYMultiRec)).toBe(true);
 
-    // Once fresh profile data arrives for Y, quarantine lifts immediately.
+    // Rebuild a brand-new proxy (simulating proxy restart after offline re-listing):
+    // authoritative directory still lists offline Y, yet restarted proxy MUST still refuse to
+    // wake Y (0 UDP packets) and exclude Y from `probe`, while Y-multi remains wakeable via
+    // independent `'relay:other'`.
+    const restartedSentPackets: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const restartedRegistry = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    const restartedService = createWolService({
+      getUserDataDir: () => tempDir,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makeOffline('peer-warm-y'), makeOffline('peer-warm-y-multi')],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => {
+        throw Object.assign(new Error('not mocked'), { code: 'WOL_UNAVAILABLE' });
+      },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        restartedSentPackets.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: restartedRegistry,
+    });
+    await restartedService.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makeOffline('peer-warm-y'), makeOffline('peer-warm-y-multi')],
+    }, { force: true });
+
+    const restartedProbe = await restartedService.handleRemoteRequest(
+      { op: 'probe' },
+      'phone-1',
+      { controllerPlatform: 'ios', isMobileController: true },
+    ) as { wakeableTargets: Array<{ deviceId: string }> };
+    expect(restartedProbe.wakeableTargets.map((t) => t.deviceId)).toEqual(['peer-warm-y-multi']);
+    await expect(
+      restartedService.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'peer-warm-y' },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(restartedSentPackets).toHaveLength(0);
+
+    // Y-multi CAN still be woken via its independent valid `'relay:other'` scope after restart.
+    const multiWakeReply = await restartedService.handleRemoteRequest(
+      { op: 'wake', targetDeviceId: 'peer-warm-y-multi' },
+      'phone-1',
+      { controllerPlatform: 'ios', isMobileController: true },
+    ) as { packetsSent: number };
+    expect(multiWakeReply.packetsSent).toBe(1);
+    expect(restartedSentPackets).toHaveLength(1);
+
+    // Once fresh `'official'` profile data arrives for Y (even with the same MAC within <5 min),
+    // `unverifiedDirectoryScopes` clears on disk and a subsequent restart can wake Y cleanly.
     expect(
-      hA.registryStore.upsertDevice(
+      restartedRegistry.upsertDevice(
         'global:user-1',
         'peer-warm-y',
-        [{ mac: 'A4:83:E7:77:99:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        [{ mac: 'A4:83:E7:77:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
         undefined,
         { directoryScope: 'official' },
       ),
     ).toBe(true);
-    expect(hA.registryStore.getDevice('global:user-1', 'peer-warm-y')).toMatchObject({
+    const afterFreshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    const recoveredY = afterFreshReader.getDevice('global:user-1', 'peer-warm-y');
+    expect(recoveredY).toMatchObject({
       directoryScopes: ['official'],
-      interfaces: [{ mac: 'A4:83:E7:77:99:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      interfaces: [{ mac: 'A4:83:E7:77:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
     });
+    expect(recoveredY?.unverifiedDirectoryScopes).toBeUndefined();
+    expect(isWolRecordWakeable(recoveredY)).toBe(true);
+    const yWakeReply = await restartedService.handleRemoteRequest(
+      { op: 'wake', targetDeviceId: 'peer-warm-y' },
+      'phone-1',
+      { controllerPlatform: 'ios', isMobileController: true },
+    ) as { packetsSent: number };
+    expect(yWakeReply.packetsSent).toBe(1);
+  });
+
+  // Regression (PR #15380): a changed `registrationId` relative to Handle A's stale cache proves
+  // only that Handle B re-registered AFTER Handle A's cache read—NOT whether Handle B re-registered
+  // BEFORE or AFTER Handle A's `read_failed` directory omission. In BOTH orderings, recovery MUST
+  // preserve the on-disk record while persisting `unverifiedDirectoryScopes: ['official']` (zero
+  // wake UDP packets even after proxy restart) until same-scope `'official'` profile confirmation
+  // arrives.
+  // Coverage gap: prior warm-cache `statSync EIO` test left a changed `registrationId` completely
+  // unquarantined, allowing a re-registration that occurred BEFORE the omission to be woken with
+  // its stale MAC after offline re-listing.
+  // Minimal failing input: Handle A caches `peer-rereg-before` and `peer-rereg-after` (`reg1`,
+  // `'official'`); Handle B re-registers `peer-rereg-before` BEFORE A's `statSync EIO` omission
+  // and re-registers `peer-rereg-after` AFTER A's `statSync EIO` omission; both re-enter offline;
+  // A recovers and restarts.
+  // Tier: unit.
+  it('suspends official wakeability on disk for warm-cache changed registrations regardless of whether re-registration happened before or after read-failed omission', async () => {
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makeOffline = (deviceId: string): WolAccountDevice => ({
+      deviceId,
+      online: false,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    const handleB = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    for (const [id, mac] of [
+      ['peer-rereg-before', 'A4:83:E7:66:00:01'],
+      ['peer-rereg-after', 'A4:83:E7:66:00:02'],
+    ] as const) {
+      expect(
+        handleB.upsertDevice(
+          'global:user-1',
+          id,
+          [{ mac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+          undefined,
+          { directoryScope: 'official' },
+        ),
+      ).toBe(true);
+    }
+
+    let failStatOnA = false;
+    const hA = makeHarness({
+      devices: [selfRow, makeOffline('peer-rereg-before'), makeOffline('peer-rereg-after')],
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (failStatOnA) {
+            throw Object.assign(new Error('injected statSync EIO'), { code: 'EIO' });
+          }
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+    });
+
+    // 1. Handle A caches both initial registrations (`reg1`).
+    expect(hA.registryStore.getDevice('global:user-1', 'peer-rereg-before')?.directoryScopes).toEqual(['official']);
+    expect(hA.registryStore.getDevice('global:user-1', 'peer-rereg-after')?.directoryScopes).toEqual(['official']);
+
+    // 2. BEFORE Handle A's omission: Handle B deletes and re-registers `peer-rereg-before` (`reg2`).
+    expect(handleB.removeDevice('global:user-1', 'peer-rereg-before')).toEqual({ removed: true, persisted: true });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-rereg-before',
+        [{ mac: 'A4:83:E7:66:11:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    // 3. Handle A hits `statSync EIO` while receiving authoritative `'official'` omitting both.
+    failStatOnA = true;
+    await hA.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    }, { force: true });
+
+    // 4. AFTER Handle A's omission: Handle B deletes and re-registers `peer-rereg-after` (`reg3`).
+    expect(handleB.removeDevice('global:user-1', 'peer-rereg-after')).toEqual({ removed: true, persisted: true });
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-rereg-after',
+        [{ mac: 'A4:83:E7:66:22:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    // Both re-enter `'official'` offline while `statSync EIO` still persists.
+    await hA.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makeOffline('peer-rereg-before'), makeOffline('peer-rereg-after')],
+    }, { force: true });
+
+    // 5. Handle A recovers and syncs offline directory.
+    failStatOnA = false;
+    await hA.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makeOffline('peer-rereg-before'), makeOffline('peer-rereg-after')],
+    }, { force: true });
+
+    // Both disk records MUST be preserved (never deleted) AND persisted with
+    // `unverifiedDirectoryScopes: ['official']` so neither A nor a restarted proxy sends any UDP
+    // packet until fresh same-scope `'official'` profile data confirms them.
+    const restartedPackets: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const restartedRegistry = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    const restartedService = createWolService({
+      getUserDataDir: () => tempDir,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makeOffline('peer-rereg-before'), makeOffline('peer-rereg-after')],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => {
+        throw Object.assign(new Error('not mocked'), { code: 'WOL_UNAVAILABLE' });
+      },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        restartedPackets.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: restartedRegistry,
+    });
+
+    for (const [id, expectedMac] of [
+      ['peer-rereg-before', 'A4:83:E7:66:11:01'],
+      ['peer-rereg-after', 'A4:83:E7:66:22:02'],
+    ] as const) {
+      const rec = restartedRegistry.getDevice('global:user-1', id);
+      expect(rec).toMatchObject({
+        directoryScopes: ['official'],
+        unverifiedDirectoryScopes: ['official'],
+        interfaces: [{ mac: expectedMac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      });
+      expect(isWolRecordWakeable(rec)).toBe(false);
+      await expect(
+        restartedService.handleRemoteRequest(
+          { op: 'wake', targetDeviceId: id },
+          'phone-1',
+          { controllerPlatform: 'ios', isMobileController: true },
+        ),
+      ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    }
+    expect(restartedPackets).toHaveLength(0);
+
+    // Fresh same-scope `'official'` profile confirmation clears `unverifiedDirectoryScopes` and restores wake.
+    expect(
+      restartedRegistry.upsertDevice(
+        'global:user-1',
+        'peer-rereg-after',
+        [{ mac: 'A4:83:E7:66:22:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    const wakeAfter = await restartedService.handleRemoteRequest(
+      { op: 'wake', targetDeviceId: 'peer-rereg-after' },
+      'phone-1',
+      { controllerPlatform: 'ios', isMobileController: true },
+    ) as { packetsSent: number };
+    expect(wakeAfter.packetsSent).toBe(1);
+    expect(restartedPackets).toHaveLength(1);
   });
 });
