@@ -2305,6 +2305,47 @@ describe('Bot default model write-through', () => {
     expect(reloaded.getDraft()).toMatchObject({ agentDeviceId: 'share:source', modelGroup: { type: 'route', id: 'expert' } });
     expect(reloaded.appDefaultModelRouteForDraft(reloaded.getDraft())).toEqual(route);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：通过 applyAppDefaultModelSelection 选择预览落在远程电脑的自定义路由后，
+  //   重载草稿并调用 clearUnavailableRemoteAgentDevice 清理已解除配对的电脑，验证激活期远程自定义路由的
+  //   isDraftSourcePinned 为 false，而清理远程回到本机 Codex 供应商后原本机根级 sourcePinned: true 完整保留。
+  // - 规则/Bug 依据：PR #14634 复审（6195019428 P2）：此前合并远程分支时在 nextModelGroup 存在时覆盖了根级
+  //   sourcePinned: false，导致清理远程后本机固定供应商回退为未固定，触发普通首发隐式改派。
+  // - 现有覆盖缺口：此前远程回退回归未覆盖携带 modelGroup 的远程自定义路由分支。
+  // - 最小失败输入（unit）：本机 Codex sourcePinned: true → applyAppDefaultModelSelection 写入带 agentDeviceId +
+  //   modelGroup 的远程自定义路由 → 重载并 clearUnavailableRemoteAgentDevice；旧代码清理后 isDraftSourcePinned 变为 false。
+  // - tier：unit（纯内存 localStorage，无真实等待）。
+  it('preserves root local sourcePinned after selecting a remote custom route, reloading, and clearing the unpaired remote device', async () => {
+    const { store, selection } = await setup();
+    store.patchDraft({ sourcePinned: true });
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+
+    const remoteCustomRoute = {
+      ...selection.route,
+      providerId: 'remote-provider',
+      agentDeviceId: 'computer-a',
+      modelGroup: 'expert',
+    };
+    expect(store.applyAppDefaultModelSelection({
+      ...selection,
+      route: remoteCustomRoute,
+      deviceName: 'Computer A',
+    })).toBe(true);
+    // While the remote custom route is active, its nested remoteModelChoice.sourcePinned stays false.
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(false);
+    expect(store.getDraft().remoteModelChoice?.sourcePinned).toBe(false);
+    expect(store.getDraft().sourcePinned).toBe(true);
+
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.isDraftSourcePinned(reloaded.getDraft())).toBe(false);
+    expect(reloaded.clearUnavailableRemoteAgentDevice('computer-a')).toBe(true);
+    expect(reloaded.getDraft().vendor).toBe('codex');
+    expect(reloaded.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai' });
+    expect(reloaded.getDraft().sourcePinned).toBe(true);
+    expect(reloaded.isDraftSourcePinned(reloaded.getDraft())).toBe(true);
+  });
   it.each(['owner', 'expiry', 'selection', 'disk'] as const)('refuses %s changes without reporting success', async reason => {
     const { store, selection } = await setup();
     if (reason === 'owner') selection.ownerStamp.ownerGeneration = 7;

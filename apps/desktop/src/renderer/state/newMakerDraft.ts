@@ -1914,7 +1914,6 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       pluginEngineSourcePinned: false,
       pluginModel: null,
       modelGroup: nextModelGroup,
-      ...(nextModelGroup ? { sourcePinned: false } : {}),
       agentDeviceId: base.remoteHostId ? null : deviceId,
       agentDeviceName: base.remoteHostId ? null : (deviceName ?? null),
       remoteModelChoice: {
