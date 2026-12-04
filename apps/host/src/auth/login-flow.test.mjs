@@ -903,3 +903,87 @@ test('commitOutcome re-checks flowEpoch after async isProfileHeld and revokes su
   assert.deepEqual(revokedTokens, ['acc-superseded-during-hold'], 'newly issued token must be revoked');
   flow.dispose();
 });
+
+test('superseded getState() loadProviders error does not overwrite a newer login flow state', async () => {
+  let firstProvidersStartedResolve;
+  const firstProvidersStarted = new Promise((r) => { firstProvidersStartedResolve = r; });
+  let releaseFirstProviders;
+  const firstProvidersGate = new Promise((r) => { releaseFirstProviders = r; });
+  let providerCalls = 0;
+
+  const flow = createHostLoginFlow({
+    buildRegion: 'global',
+    isProfileHeld: () => false,
+    createAuthClient: () => ({
+      async getProviders() {
+        providerCalls += 1;
+        if (providerCalls === 1) {
+          firstProvidersStartedResolve();
+          await firstProvidersGate;
+        }
+        return PROVIDERS;
+      },
+      async discover() { return []; },
+      async discoverSsoOrg() { throw new Error('unused'); },
+      async requestCode() {},
+      async verifyCode() {
+        return {
+          status: 'select_account',
+          loginTicket: 'ticket-active-flow',
+          accounts: [{
+            membershipId: 'u-active',
+            passportId: 'p-active',
+            kind: 'personal',
+            role: 'owner',
+            displayName: 'Active Flow User',
+            email: 'active@example.invalid',
+            avatarUrl: null,
+            orgId: null,
+            orgName: null,
+            orgLogoUrl: null,
+          }],
+        };
+      },
+      buildAuthorizeUrl() { return 'https://auth.example.invalid'; },
+      async exchangeAuthorizationCode() { throw new Error('unused'); },
+      async signup() { throw new Error('unused'); },
+      async exchangeAccountMembership() { throw new Error('unused'); },
+      async selectAccount() { throw new Error('unused'); },
+      async requestSsoVerificationCode() {},
+      async verifySsoVerification() { throw new Error('unused'); },
+      async requestBindingCode() {},
+      async verifyBinding() { throw new Error('unused'); },
+    }),
+    getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+    openBrowser: async () => {},
+    completeLogin: async () => {},
+  });
+
+  // Window A starts an initial getState() that awaits slow getProviders().
+  const staleGetState = flow.getState();
+  await firstProvidersStarted;
+
+  // Window B begins a newer transaction and advances to account-selection.
+  const begun = await flow.begin();
+  assert.equal(begun.success, true);
+  const selected = await flow.dispatchAction({
+    type: 'verify-code',
+    kind: 'email',
+    identifier: 'active@example.invalid',
+    code: '123456',
+  });
+  assert.equal(selected.state?.step, 'account-selection');
+
+  // Window A's stale getProviders() now resolves -> loadProviders throws AUTH_FLOW_SUPERSEDED.
+  releaseFirstProviders();
+  const staleRes = await staleGetState;
+  assert.equal(staleRes.success, false);
+  assert.equal(staleRes.code, 'AUTH_FLOW_SUPERSEDED');
+  assert.equal(staleRes.state?.step, 'account-selection', 'stale getState must preserve newer flow state');
+
+  // Verify the live global loginFlowState was NOT overwritten with an error state.
+  const current = await flow.getState();
+  assert.equal(current.success, true);
+  assert.equal(current.state?.step, 'account-selection');
+  flow.dispose();
+});

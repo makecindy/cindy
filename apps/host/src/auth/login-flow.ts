@@ -621,6 +621,9 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       const state = await loadProviders(expectedEpoch);
       return { success: true, state: sanitizeLoginState(state)! };
     } catch (error) {
+      if (flowEpoch !== expectedEpoch) {
+        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: sanitizeLoginState(loginFlowState) };
+      }
       const { code, status, retryAt } = sanitizeCode(error);
       deps.log?.('warn', 'host login state load failed', { stage: 'state', code, status });
       const errState = loginPreparingErrorState(code, retryAt, code === 'INVALID_RESPONSE' ? status : undefined);

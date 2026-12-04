@@ -713,7 +713,11 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
  * refresh token is written back through the shared safeStorage record both
  * clients read (same path, same rotation semantics as the Desktop).
  */
-async function resolveAccountUser(expectedOwner: string | null = runtime.owner): Promise<AccountUser | null> {
+async function resolveAccountUser(
+  expectedOwner: string | null = runtime.owner,
+  expectedRefreshEpoch?: number,
+): Promise<AccountUser | null> {
+  const isStaleEpoch = () => expectedRefreshEpoch !== undefined && (authClosed || expectedRefreshEpoch !== authRefreshEpoch);
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const endpoints = readAuthEndpoints(realm);
   const store = await createCredentialStore({
@@ -735,7 +739,9 @@ async function resolveAccountUser(expectedOwner: string | null = runtime.owner):
     withVaultLock: hostAccountVaultLock(resolveHostDataDir()),
     buildRegion: hostPackageRegion(),
   });
+  if (isStaleEpoch()) return null;
   const me = await client.getMe(sessionToken);
+  if (isStaleEpoch()) return null;
   const membership = me?.membership;
   if (!membership || typeof membership.id !== 'string' || !membership.id) return null;
   // H-2, as the Desktop's cold start and runtime refresh: a rotated token stays in the record of its
@@ -744,10 +750,12 @@ async function resolveAccountUser(expectedOwner: string | null = runtime.owner):
     assertHostSessionRegion({ packageRegion: hostPackageRegion(), sessionRealm: realm, membershipKind: membership.kind });
   } catch (error) {
     // As the Desktop's resetActiveAuthRealmToBuild: the refused realm is not kept as the account's.
+    if (isStaleEpoch()) return null;
     account = { authenticated: false, realm: null };
     throw error;
   }
   if (expectedOwner && expectedOwner !== membership.id) throw new HostAccountMismatchError();
+  if (isStaleEpoch()) return null;
   currentSessionToken = sessionToken;
   if (process.platform==='linux' && endpoints.modelAccessApiBaseUrl) {
     const base=endpoints.modelAccessApiBaseUrl;
@@ -955,7 +963,8 @@ function armAuthRefreshTimer(epoch: number, delay: number): void {
 async function performAuthRefresh(): Promise<boolean> {
   const epoch = authRefreshEpoch;
   try {
-    const user = await resolveAccountUser();
+    const user = await resolveAccountUser(runtime.owner, epoch);
+    if (authClosed || epoch !== authRefreshEpoch) return false;
     if (user) {
       accountUser = user;
       account = { authenticated: true, realm: account.realm ?? resolveHostRegion() };
@@ -967,6 +976,7 @@ async function performAuthRefresh(): Promise<boolean> {
     deferAuthRefresh(epoch, null);
     return false;
   } catch (error) {
+    if (authClosed || epoch !== authRefreshEpoch) return false;
     // Only a definitive rejection of the token still stored, or a stored session that is gone, ends
     // the session (in this process; no stored credential is deleted). Anything else renews again later.
     if (isDefinitiveRefreshError(error) || error instanceof HostSessionMissingError || error instanceof HostCrossRegionPersonalAccountError) {
@@ -3425,6 +3435,9 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   resumeOwnerRequests: () => server.resumeOwnerRequests(),
   beforeDispose: async () => {
+    // Close new refresh entry points synchronously BEFORE draining in-flight refresh or tearing down
+    // account A, so a concurrent /api/auth/refresh cannot start mid-switch and overwrite account B.
+    authClosed = true;
     endAuthRefreshes();
     // Revoke and dispose the outgoing account's Remote Daemon bridge so A's remote
     // edge authorization and active remote-desktop sessions terminate before B opens.
@@ -3448,6 +3461,10 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   disposeRuntime: disposeOwnerRuntime,
   activateRuntime: async ({ ownerId, realm, pair }) => {
+    // Close & drain any prior refresh flight even on the no-active-runtime adoption path.
+    authClosed = true;
+    endAuthRefreshes();
+    await authRefreshFlight;
     if (invalidation) await invalidation.catch(() => undefined);
     authClosed = false;
     currentSessionToken = pair.accessToken;
@@ -3474,6 +3491,8 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId),
   enterErrorState: (reason) => {
+    authClosed = true;
+    endAuthRefreshes();
     commitVolatileAppSession('signed-out', null, true);
     runtime.state = 'error';
     runtime.detail = reason;
