@@ -3581,4 +3581,91 @@ describe('WolService & WolRegistryStore', () => {
     expect(freshReader2.getDevice('global:user-1', 'peer-reborn-2')).toBeNull();
     expect(freshReader2.getDevice('global:user-1', 'peer-reborn-official')?.directoryScopes).toEqual(['official']);
   });
+
+  // Regression (PR #15380): when an untagged profile on disk is tagged under `'official'` (either
+  // via complete-directory adoption OR direct `attachDirectoryScope`) and then omitted TWICE in a
+  // row by `'official'` while `renameSync EIO` persists, the 2nd omission MUST NOT cancel the
+  // prerequisite queued adoption/attachment while the untagged record still sits on disk. After
+  // recovery and flush, an independent reader MUST observe `null` for both paths.
+  // Tier: unit.
+  it('does not resurrect an untagged profile on recovery after repeated omissions by the same directory during continuous renameSync EIO (both adoption and direct attach)', () => {
+    let failRenameWithEio = false;
+    const store = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameWithEio) {
+            throw Object.assign(new Error('injected continuous renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+
+    // Seed two untagged profiles (one for complete-directory adoption, one for direct attach)
+    // plus an independent `'relay:other'` profile that must survive.
+    expect(
+      store.upsertDevice('global:user-1', 'peer-adopted-double-omit', [
+        { mac: 'A4:83:E7:BB:00:01', broadcastAddress: '10.0.11.255', subnetCidr: '10.0.11.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      store.upsertDevice('global:user-1', 'peer-attached-double-omit', [
+        { mac: 'A4:83:E7:BB:00:02', broadcastAddress: '10.0.11.255', subnetCidr: '10.0.11.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      store.upsertDevice(
+        'global:user-1',
+        'peer-other-keep',
+        [{ mac: 'A4:83:E7:BB:00:99', broadcastAddress: '10.0.11.255', subnetCidr: '10.0.11.0/24' }],
+        undefined,
+        { directoryScope: 'relay:other' },
+      ),
+    ).toBe(true);
+
+    failRenameWithEio = true;
+
+    // Path 1: complete-directory adoption (`tagRegisteredMembers: true`), then TWO consecutive omissions.
+    expect(
+      store.pruneUnregisteredDevices(
+        'global:user-1',
+        new Set(['proxy-mac', 'peer-adopted-double-omit']),
+        'official',
+        { tagRegisteredMembers: true },
+      ).persisted,
+    ).toBe(false);
+
+    // Path 2: direct `attachDirectoryScope`, then TWO consecutive omissions.
+    expect(store.attachDirectoryScope('global:user-1', 'peer-attached-double-omit', 'official')).toBe(false);
+
+    // 1st omission of both devices by `'official'` -> in-process reads immediately return `null`.
+    const firstOmit = store.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+      tagRegisteredMembers: true,
+    });
+    expect(firstOmit.persisted).toBe(false);
+    expect(firstOmit.removedIds.sort()).toEqual(['peer-adopted-double-omit', 'peer-attached-double-omit']);
+    expect(store.getDevice('global:user-1', 'peer-adopted-double-omit')).toBeNull();
+    expect(store.getDevice('global:user-1', 'peer-attached-double-omit')).toBeNull();
+
+    // 2nd consecutive omission of both devices by `'official'` (still `renameSync EIO`).
+    const secondOmit = store.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+      tagRegisteredMembers: true,
+    });
+    expect(secondOmit.persisted).toBe(false);
+    expect(store.getDevice('global:user-1', 'peer-adopted-double-omit')).toBeNull();
+    expect(store.getDevice('global:user-1', 'peer-attached-double-omit')).toBeNull();
+
+    // Disk recovers & flushes -> independent reader MUST observe `null` for BOTH devices while keeping `'relay:other'`.
+    failRenameWithEio = false;
+    expect(store.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-adopted-double-omit')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-attached-double-omit')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-other-keep')).toMatchObject({
+      directoryScopes: ['relay:other'],
+      interfaces: [{ mac: 'A4:83:E7:BB:00:99', broadcastAddress: '10.0.11.255', subnetCidr: '10.0.11.0/24' }],
+    });
+  });
 });

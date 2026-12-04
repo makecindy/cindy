@@ -779,11 +779,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     }
 
     // Cancel stale queued `attach_scope` / `adopt_untagged_targets` ops for THIS account &
-    // `directoryScope` on devices omitted from this complete directory when the device is no longer
-    // on disk (e.g. deleted by another handle before being re-registered later) or when the pending
-    // attachment was the sole source of `directoryScope` on a multi-scope record. Cancelling only
-    // the stale pending op avoids ever attaching a revoked scope to a future re-registered record
-    // AND avoids pruning an independent scope later acquired by another handle.
+    // `directoryScope` on devices omitted from this complete directory ONLY when the underlying
+    // on-disk record (`loaded.data`) is already gone (e.g. deleted by another handle before later
+    // re-registration) or already carries other scopes without `directoryScope`. Keep queued
+    // `attach_scope` / `adopt_untagged_targets` when an untagged record STILL exists on disk so
+    // repeated omissions by the same directory during continuous `renameSync EIO` never drop the
+    // prerequisite tag needed for pending `prune_scope_targets` to delete the untagged disk record.
     let cancelledAnyPendingOp = false;
     if (pendingOps.length > 0) {
       const diskBucket = loaded.data.accounts[scopeKey];
@@ -795,13 +796,11 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           && op.directoryScope === directoryScope
           && !registeredDeviceIds.has(op.deviceId)
         ) {
-          const uncappedRec = bucket?.[op.deviceId];
-          const diskHasScope = diskBucket?.[op.deviceId]?.directoryScopes?.includes(directoryScope) === true;
-          const isSoleScopeOnDiskRecord =
-            Boolean(uncappedRec)
-            && uncappedRec!.directoryScopes?.length === 1
-            && uncappedRec!.directoryScopes[0] === directoryScope;
-          if (!uncappedRec || (!diskHasScope && !isSoleScopeOnDiskRecord)) {
+          const diskRec = diskBucket?.[op.deviceId];
+          const diskIsUntagged =
+            Boolean(diskRec) && (!diskRec!.directoryScopes || diskRec!.directoryScopes.length === 0);
+          const diskHasScope = diskRec?.directoryScopes?.includes(directoryScope) === true;
+          if (!diskIsUntagged && !diskHasScope) {
             cancelledAnyPendingOp = true;
             continue;
           }
@@ -811,9 +810,11 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           && op.scopeKey === scopeKey
           && op.directoryScope === directoryScope
         ) {
-          const filteredIds = op.deviceIds.filter(
-            (id) => registeredDeviceIds.has(id) || Boolean(bucket?.[id]),
-          );
+          const filteredIds = op.deviceIds.filter((id) => {
+            if (registeredDeviceIds.has(id)) return true;
+            const diskRec = diskBucket?.[id];
+            return Boolean(diskRec) && (!diskRec!.directoryScopes || diskRec!.directoryScopes.length === 0);
+          });
           if (filteredIds.length !== op.deviceIds.length) {
             cancelledAnyPendingOp = true;
             if (filteredIds.length === 0) continue;
