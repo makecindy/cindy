@@ -16,6 +16,7 @@ import {
   type PluginUsageEventInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
+  PluginProtocolError,
   pluginCatalogPublisherGroup,
   parsePluginReadPage,
   parsePluginRecommendations,
@@ -36,6 +37,7 @@ import {
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
 import {
   extractPluginMarketRateLimitInfo,
@@ -248,7 +250,7 @@ export class PluginMarketApi {
   }
 
   async catalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean; sort?: string } = {}): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] } = {}): Promise<PluginCatalogRead> {
     if (options.cursor?.startsWith(LEGACY_CURSOR_PREFIX) || this.isKnownLegacyServer()) return this.legacyCatalog(options);
     try {
       return await this.readCatalogPage(options);
@@ -259,19 +261,22 @@ export class PluginMarketApi {
   }
 
   private async readCatalogPage(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean; sort?: string }): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const search = new URLSearchParams({ scope: options.scope ?? 'all', limit: String(options.limit ?? 12),
       counts: String(options.counts !== false), usage: 'none' });
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
     if (options.sort) search.set('sort', options.sort);
+    if (options.filter) search.set('filter', options.filter);
     const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/catalog?${search}`, {
       ...this.requestOptions(),
-      ...(options.sort && options.cursor ? {
+      ...((options.sort || options.filter) && options.cursor ? {
         allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'INVALID_PARAMS'],
       } : {}),
     });
     const page = parsePluginCatalogPage(response, pluginObjectUrlOptions());
+    if (page.filterApplied !== undefined && page.filterApplied !== options.filter)
+      throw new PluginProtocolError('Catalog filter acknowledgement does not match the request');
     if (!options.sort) return page;
     const sortFields = parsePluginMarketSortFields(response);
     const metric = sortFields.sorts?.find(option => option.key === sortFields.sort)?.metric;
@@ -287,11 +292,14 @@ export class PluginMarketApi {
 
   /** 旧服务端：读整份目录后在本地分页，游标是本地偏移量。 */
   private async legacyCatalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean }): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const scope = options.scope ?? 'all';
     const limit = options.limit ?? 12;
     let offset = 0;
     if (options.cursor) {
+      if (options.filter && !options.cursor.startsWith(LEGACY_CURSOR_PREFIX)) {
+        throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin catalog cursor changed');
+      }
       const raw = options.cursor.startsWith(LEGACY_CURSOR_PREFIX) ? options.cursor.slice(LEGACY_CURSOR_PREFIX.length) : '';
       offset = Number(raw);
       if (!/^\d+$/.test(raw) || !Number.isSafeInteger(offset)) throw new Error('Plugin 市场分页游标不合法');

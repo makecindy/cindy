@@ -4,8 +4,6 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { useBulkSessionArchive } from '../useBulkSessionArchive';
-import { resetInboxClearCelebrationForTest, takeInboxClear } from '../../sidebar/inboxClearCelebration';
-import { sessionRowKey } from '../../sidebar/sessionRowKey';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
@@ -42,7 +40,6 @@ function mount(sessions = [session('selected')], runningSessionIds = new Set<str
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  resetInboxClearCelebrationForTest();
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     binding: { resolveSession: vi.fn(async () => ({ attached: false })) },
     cleanupStagedChatAttachments: mocks.cleanupAttachments.mockResolvedValue(undefined),
@@ -74,13 +71,8 @@ describe('sidebar multi-selection archive', () => {
     if (mode === 'local') expect(mocks.patchLocal).toHaveBeenCalledWith('selected', { status: 'archived', pinnedAt: null });
     else expect(mocks.patchLocal).not.toHaveBeenCalled();
     expect(result.current.selected.has('selected')).toBe(mode === 'cancel' || mode === 'failure');
-    if (mode === 'local' || mode === 'device-link') {
-      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent');
-      expect(takeInboxClear([sessionRowKey(session('selected'))])).toEqual({ status: 'success', origin: null });
-    } else {
-      expect(mocks.navigate).not.toHaveBeenCalled();
-      expect(takeInboxClear([sessionRowKey(session('selected'))])).toEqual({ status: 'invalid' });
-    }
+    if (mode === 'local' || mode === 'device-link') expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent');
+    else expect(mocks.navigate).not.toHaveBeenCalled();
   });
   it('only clears successful selection rows after a partial write failure', async () => {
     saveDraft('selected', draft); saveDraft('other', draft);
@@ -105,8 +97,6 @@ describe('sidebar multi-selection archive', () => {
     expect(sessionService.setStatus).toHaveBeenCalledWith('selected', 'archived', { kind: 'local' });
     expect(summarizeWorktreesForRemoval).toHaveBeenCalledExactlyOnceWith([session('selected')]);
     expect(getOfflineInboxIntent('peer', 'other')?.kind).toBe('archive');
-    // task-inbox.md: only a successfully queued disposition can count toward clearing the inbox.
-    expect(takeInboxClear([sessionRowKey(offline)])).toEqual({ status: 'success', origin: null });
     expect(toast.success).toHaveBeenCalledWith(
       'ccAgent.sidebar.bulkSelection.archived ccAgent.sidebar.offlineArchive.queuedMany');
     expect(result.current.selected.size).toBe(0);

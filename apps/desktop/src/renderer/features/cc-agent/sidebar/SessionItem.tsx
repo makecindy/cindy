@@ -1,3 +1,4 @@
+import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -282,6 +283,8 @@ export interface SessionItemProps {
   sharedTaskRole?: 'owned' | 'joined';
   session: Session;
   isActive: boolean;
+  /** Actual chat destination; rail highlighting can also represent a file view. */
+  isNavigationActive?: boolean;
   /** F-SB-7: Whether this session's agent is currently running. */
   isRunning: boolean;
   /** /ctr 接管中: 左侧 vendor icon 切换为 RadioTower 表"被远程接管"。 */
@@ -356,6 +359,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   hideInboxActions = false,
   session,
   isActive,
+  isNavigationActive = isActive,
   isRunning,
   isAttached = false,
   hasAttentionNotification,
@@ -638,6 +642,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   //      也不会触发。这种"用户明确想再看一眼"的语义由调用方通过
   //      imperative 路径(querySelector + scrollIntoNearestView)补一刀
   const rowRef = useRef<HTMLDivElement>(null);
+  const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
+    usePointerNavigationFocus(rowRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
 
   // ── Double-click rename ──
@@ -668,6 +674,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const handleClick = useCallback(
     (e: ReactMouseEvent<HTMLDivElement>) => {
       if (isEditing) return;
+      trackPointerNavigation(e);
       onClick(session.id, {
         shiftKey: e.shiftKey,
         metaKey: e.metaKey,
@@ -676,7 +683,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         button: e.button,
       });
     },
-    [isEditing, onClick, session.id],
+    [isEditing, onClick, session.id, trackPointerNavigation],
   );
 
   const handleAuxClick = useCallback(
@@ -1057,6 +1064,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         }
       }}
       onClick={handleClick}
+      onBlur={cancelPointerNavigation}
       onAuxClick={handleAuxClick}
       onDoubleClick={handleDoubleClick}
       onKeyDown={(e) => {
@@ -1067,6 +1075,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         // PR #658 给 automation 会话行加 Edit/Run 后 P2 review 显性化。
         if (e.target !== e.currentTarget) return;
         if (!isEditing && (e.key === 'Enter' || e.key === ' ')) {
+          cancelPointerNavigation();
           e.preventDefault();
           onClick(session.id, {
             shiftKey: e.shiftKey,
