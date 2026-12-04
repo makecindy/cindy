@@ -38,6 +38,7 @@ import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMon
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import {
   recordProviderAccountActivity,
+  recordSubscriptionCapacityTurn,
   triggerClaudeSubscriptionUsageRefresh,
   triggerCodexAccountUsageRefresh,
   triggerXaiSubscriptionUsageRefresh,
@@ -313,6 +314,23 @@ export function recordSessionPiTurnUsage(
             if (money?.amount) {
               perModelCost.push({ model, money });
               (money.kind === 'actual-cost' ? actualMonies : estimatedMonies).push(money);
+            }
+            if (
+              !session.remoteHostId &&
+              !session.agentDeviceId &&
+              (billingRoute === 'subscription' || (billingRoute === 'provider-api' && effectiveProvider && effectiveProvider !== 'xd'))
+            ) {
+              const directBridge = !isCustomProviderRoute && isSubscriptionDirectRoute(model);
+              recordSubscriptionCapacityTurn({
+                sessionId: session.id,
+                agentKind: 'pi',
+                providerId: directBridge ? null : effectiveProvider,
+                model,
+                billingRoute: billingRoute === 'subscription' ? 'subscription' : 'provider-api',
+                money,
+                tokens: group.tokens,
+                atMs: recordedAt,
+              });
             }
             const modelUsageKey = isSubscriptionValue ? piSubscriptionUsageModelKey(model) : model;
             const modelRowMoney =

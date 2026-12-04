@@ -13,6 +13,8 @@ import { ResidentHomeListProvider } from '@/session/ResidentHomeList';
 import { HomeRosterStoreProvider } from '@/session/HomeRosterContext';
 import { PluginPromptReadsProvider } from '@/plugins/PluginPromptReadsContext';
 import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
+import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
+import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
@@ -246,6 +248,14 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.initialized) markStartupOtaLaunchSuccess();
   }, [auth.initialized]);
+
+  // 同步启动图退场态，并在已登录且无登录/深链意图阻塞时检查冷热更后的移动端专属更新公告。
+  useMobileReleaseNotice({
+    splashActive,
+    authenticated: auth.isAuthenticated,
+    inAuthGroup: isLoginStageSegment(segments[0]),
+    blockedByIntent: Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin),
+  });
 
   useEffect(() => {
     if (!auth.initialized) return;
@@ -692,6 +702,7 @@ function RootLayout() {
                 <StartupSplashStatusBarBridge />
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
+                <MobileUpdateNoticeSheet />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>

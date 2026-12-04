@@ -215,7 +215,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const pluginPage = session.source === 'plugin-page';
-  const hoverText = pluginPage ? session.pluginPageHoverText : undefined;
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
   const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
   const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
@@ -299,6 +298,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   // Explicit archive of an offline computer's task is queued and replayed on reconnect.
   const canQueueOfflineArchive = !navigationOnly && canQueueOfflineSessionArchive(session);
   const pendingOfflineArchive = isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
+  const hoverText = pluginPage
+    ? session.pluginPageHoverText
+    : pendingOfflineArchive && !inboxMode
+      ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
+      : undefined;
   const canQuickArchive =
     !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =

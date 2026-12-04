@@ -1131,6 +1131,10 @@ const actions = {
       actions.setDeviceSessions(deviceId, deviceName, rawSessions, status, false);
       return;
     }
+    // 合并保留窗口外的行，所以「缺席即删除」的判定仍成立：沿用该状态桶原有的完整度，
+    // 不在这里降级。周期对账会先 merge 再落完整快照；若这里一律记成不完整，
+    // 每轮都会完整→不完整→完整翻转一次，白白通知订阅者并触发本机缓存回写。
+    const complete = existing.completeStatuses.has(status);
     const incomingIds = new Set(rawSessions.map((session) => session.id));
     actions.setDeviceSessions(
       deviceId,
@@ -1145,7 +1149,7 @@ const actions = {
         ),
       ],
       status,
-      false,
+      complete,
     );
   },
 
