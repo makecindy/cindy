@@ -51,6 +51,7 @@ export {
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,
   AcpSession,
+  AcpSessionSetupError,
   openAcpSession,
   type AcpClientInfo,
   type AcpContextWatermarkState,
