@@ -13,6 +13,7 @@ import {
   isSamePluginEngineChoice,
   matchingHostRoutedPluginHarnesses,
   PLUGIN_ENGINE_DEFAULT_MODEL,
+  resolveHostRoutedPluginHarnessModelId,
   visiblePluginEngineChoices,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
@@ -3072,6 +3073,12 @@ function UnifiedModelPanelContent({
                   providers.find((item) => item.id === target.entry.providerId),
                 ).map((engine) => {
                   const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, target.entry.providerId);
+                  const routedModelId = resolveHostRoutedPluginHarnessModelId(
+                    engine,
+                    target.entry,
+                    config.agent,
+                    config.wireModelId ?? target.entry.modelId,
+                  );
                   return {
                     engine,
                     active: pluginEngines.active?.providerId === routedProviderId
@@ -3080,7 +3087,7 @@ function UnifiedModelPanelContent({
                       void runExternal(async () => {
                         const result = pluginEngines.onSelect({
                           providerId: routedProviderId,
-                          modelId: config.wireModelId ?? target.entry.modelId,
+                          modelId: routedModelId,
                           permissionMode: engine.defaultPermissionMode,
                           ...(config.effort && isPluginEngineEffort(config.effort) ? { effort: config.effort } : {}),
                           ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),

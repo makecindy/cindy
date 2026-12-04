@@ -9,6 +9,8 @@ import {
   matchingHostRoutedPluginHarnesses,
   pluginEngineSessionCreateFields,
   resolveActivePluginEngine,
+  resolveHostRoutedPluginHarnessModelId,
+  type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
 import { ModelHarnessPicker } from '../ModelHarnessPicker';
 import { ModelConfigFlyout } from '../ModelConfigFlyout';
@@ -413,5 +415,25 @@ describe('model harness choices', () => {
         { source: 'user', auth: { native: 'codex' } },
       ),
     ).toEqual([]);
+
+    // When a model row maps different runtimes to different wire IDs and protocols,
+    // pick the wire model id from a capability compatible with the chosen plugin harness.
+    const multiRuntimeEntry = {
+      modelId: 'gpt-x',
+      capabilities: {
+        codex: { outboundApi: 'openai-responses', wireModelId: 'gpt-x' },
+        'claude-code': { outboundApi: 'anthropic-messages', wireModelId: 'chatgpt/gpt-x' },
+      },
+    };
+    const messagesOnlyHarness: PluginEngineChoice = {
+      ...grokEngine,
+      hostModelRouting: { protocols: ['anthropic-messages'] },
+    };
+    expect(
+      resolveHostRoutedPluginHarnessModelId(messagesOnlyHarness, multiRuntimeEntry, 'codex', 'gpt-x'),
+    ).toBe('chatgpt/gpt-x');
+    expect(
+      resolveHostRoutedPluginHarnessModelId(grokEngine, multiRuntimeEntry, 'codex', 'gpt-x'),
+    ).toBe('gpt-x');
   });
 });

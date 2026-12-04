@@ -108,6 +108,11 @@ export function isSupportedHostModelProxyProvider(
   return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
 }
 
+function outboundApiProtocols(api: string | null | undefined): readonly string[] {
+  if (!api) return [];
+  return api === 'openai-completions' ? ['openai-completions', 'openai-chat'] : [api];
+}
+
 /**
  * Returns host-routed plugin harnesses that can execute a Cindy model row (`entry`) on `deviceId`.
  * Matches by host proxy support, device scope, optional provider allowlist, and advertised wire protocol.
@@ -125,15 +130,12 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
   if (deviceId != null) return [];
   if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
   const entryProtocols = new Set<string>();
-  const addProtocol = (api: string | null | undefined) => {
-    if (!api) return;
-    entryProtocols.add(api);
-    if (api === 'openai-completions') entryProtocols.add('openai-chat');
-  };
   // Only match against protocols the provider endpoint actually serves (`outboundApi`), never the
   // model vendor's `nativeApi` (which may differ when a custom provider serves a model via compat).
   for (const cap of Object.values(entry.capabilities)) {
-    addProtocol(cap?.outboundApi);
+    for (const protocol of outboundApiProtocols(cap?.outboundApi)) {
+      entryProtocols.add(protocol);
+    }
   }
   if (entryProtocols.size === 0) return [];
   const isXaiSubscription = provider
@@ -154,6 +156,45 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
     }
     return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
   });
+}
+
+/**
+ * Resolves the wire model id for a matched host-routed plugin harness from the row's
+ * protocol-compatible capabilities (preferring `preferredAgent` when its `outboundApi` is
+ * already compatible, then following `codex → pi → claude-code` runtime order).
+ */
+export function resolveHostRoutedPluginHarnessModelId(
+  engine: Pick<PluginEngineChoice, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+  preferredAgent?: string | null,
+  fallbackModelId?: string | null,
+): string {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return fallbackModelId ?? entry.modelId;
+  const supportedSet = new Set<string>(supported);
+  const matches = (cap: { outboundApi?: string | null } | undefined): boolean =>
+    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+  if (preferredAgent) {
+    const preferred = entry.capabilities[preferredAgent];
+    if (matches(preferred)) {
+      return preferred?.wireModelId ?? fallbackModelId ?? entry.modelId;
+    }
+  }
+  for (const agent of ['codex', 'pi', 'claude-code']) {
+    const cap = entry.capabilities[agent];
+    if (matches(cap)) {
+      return cap?.wireModelId ?? entry.modelId;
+    }
+  }
+  for (const cap of Object.values(entry.capabilities)) {
+    if (matches(cap)) {
+      return cap?.wireModelId ?? entry.modelId;
+    }
+  }
+  return fallbackModelId ?? entry.modelId;
 }
 
 /**
