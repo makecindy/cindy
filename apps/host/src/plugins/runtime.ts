@@ -231,8 +231,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       && sameAppSession(scope as ActiveAppSession, getActiveAppSession()),
   };
   // The desktop managed Skill catalog (managedSkillsCore.ts) over this owner's plugins.
+  const listAvailableGhosts = () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope, () => options.manager));
   const managedSkills = createManagedSkills({
-    listAvailableGhosts: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope, () => options.manager)),
+    listAvailableGhosts,
     getGhostManager: () => options.manager,
     loadGhostFirstPartyFactsForGhost: (id, purpose) => identity.loadFirstPartyFacts(id, purpose),
   });
@@ -965,7 +966,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (errors.length) throw new AggregateError(errors, 'Plugin runtime cleanup failed');
   }
   return {
-    list: () => options.manager.listAsync(), reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
     browserExtensions, taskPlugins,
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
     manager: options.manager, getGhost, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,

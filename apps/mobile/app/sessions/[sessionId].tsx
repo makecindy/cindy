@@ -540,6 +540,7 @@ import {
 import {
   mergePendingSendItems,
   buildPendingSendItems,
+  pendingSendPreparationKey,
   pendingSendItemKey,
   type MobilePendingSendActions,
   type MobilePendingSendWaitingFor,
@@ -575,6 +576,8 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
+import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
 import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
@@ -749,6 +752,7 @@ import { deferScheduleIndexHydration } from '@/session/scheduleIndexDefer';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
+import { taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
 import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
@@ -4724,7 +4728,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null;
     const sending = new Set(sendingQueueClientIds);
     for (const record of durableOutboxRecords) {
-      if (record.item.sessionId === sessionId && record.deviceId === deviceId && record.state !== 'host-owned') sending.add(record.item.clientId);
+      if (record.item.sessionId === sessionId && record.deviceId === deviceId
+        && !(record.state === 'host-owned' && isDurableOutboxHandedOff(record))) sending.add(record.item.clientId);
     }
     if (!creationPendingClientId || sending.has(creationPendingClientId)) {
       return sending;
@@ -5398,17 +5403,61 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : routeFocusedItemKey && routeFocusKey
         ? `route:${routeFocusKey}`
         : null;
-  const askUserFollowUpIndex = useMemo(
-    () => buildAskUserFollowUpIndex(
+  const prevAskUserFollowUpIndexRef = useRef<ReturnType<typeof buildAskUserFollowUpIndex>>(new Map());
+  const askUserFollowUpIndex = useMemo(() => {
+    const next = buildAskUserFollowUpIndex(
       projectedMessages,
       inputProjection.pendingQueue.map((entry) => entry.clientId),
-    ),
-    [projectedMessages, inputProjection.pendingQueue],
+    );
+    const prev = prevAskUserFollowUpIndexRef.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const [key, entry] of next) {
+        const existing = prev.get(key);
+        if (!existing || existing.status !== entry.status || existing.clientId !== entry.clientId) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    prevAskUserFollowUpIndexRef.current = next;
+    return next;
+  }, [projectedMessages, inputProjection.pendingQueue]);
+  const hasPendingAskUserQuestion = useMemo(
+    () => pending.some((item) => item.request.kind === 'ask_user_question'),
+    [pending],
   );
-  const askUserContextMessages = useMemo(
-    () => toMobileAskQuestionContextMessages(projectedMessages),
-    [projectedMessages],
-  );
+  const prevAskUserContextMessagesRef = useRef<ReturnType<typeof toMobileAskQuestionContextMessages>>([]);
+  const askUserContextMessages = useMemo(() => {
+    // Only project context descriptors when the session actually contains an ask_user
+    // card or a pending ask_user_question. Ignore trailing streaming-only assistant
+    // deltas when no pending question is active so streaming flushes do not break
+    // MessageRenderer's `actions` memo and force all visible history rows to re-render.
+    let lastAskUserIndex = -1;
+    for (let i = projectedMessages.length - 1; i >= 0; i -= 1) {
+      if (projectedMessages[i]?.role === 'ask_user') {
+        lastAskUserIndex = i;
+        break;
+      }
+    }
+    const prev = prevAskUserContextMessagesRef.current;
+    if (lastAskUserIndex === -1 && !hasPendingAskUserQuestion) {
+      if (prev.length === 0) return prev;
+      const empty: ReturnType<typeof toMobileAskQuestionContextMessages> = [];
+      prevAskUserContextMessagesRef.current = empty;
+      return empty;
+    }
+    const relevantMessages = hasPendingAskUserQuestion
+      ? projectedMessages
+      : projectedMessages.slice(0, lastAskUserIndex + 1);
+    const next = toMobileAskQuestionContextMessages(relevantMessages);
+    if (prev.length === next.length && prev.every((entry, idx) => entry === next[idx])) {
+      return prev;
+    }
+    prevAskUserContextMessagesRef.current = next;
+    return next;
+  }, [projectedMessages, hasPendingAskUserQuestion]);
   const getPendingAskSourceTarget = useCallback(
     (item: PendingInteraction) => {
       if (item.request.kind !== 'ask_user_question') return null;
@@ -6698,6 +6747,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return { ...outboxDisplayItem(first ? { ...item,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
         sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
+        deliveryAccepted: record.state === 'host-owned' && isDurableOutboxHandedOff(record),
         historyConfirmation: record.historyConfirmation,
         waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
         canCancel: !record.historyConfirmation && !hasUncreatedHostSession(record) };
@@ -6705,7 +6755,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (entry?.attachmentPreview && !items.some(item => item.clientId === entry.firstMessageClientId)) {
       items.unshift({ ...outboxDisplayItem({ ...entry.attachmentPreview,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error }),
-        sentAt: entry.startedAt, pendingDelivery: false, historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
+        sentAt: entry.startedAt, pendingDelivery: false, deliveryAccepted: false,
+        historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
     }
     return items;
   }, [taskOutboxRecords, outboxItems, outboxLeftVersion, creationTask, deviceId]);
@@ -6813,6 +6864,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds),
     [timelineItems, pendingSendItems, optimisticClientIds],
   );
+  // Receipt and execution are separate facts. Keep the host's interaction,
+  // recovery and reconnect presentation ahead of this local hint; do not let
+  // a previous turn's unread terminal activity hide preparation for a new send.
+  const preparingActivityPhase = useSyncExternalStore(
+    remoteSessionStore.subscribe,
+    () => remoteSessionStore.getSessionLiveActivity(sessionId)?.phase ?? null,
+  );
+  const preparationKey = pendingSendPreparationKey(pendingSendItems, {
+    turnRunning: makerTurnRunning,
+    runStatus: remoteSessionRunStatus,
+    activityPhase: preparingActivityPhase,
+    replyStreaming: currentTurnStreaming,
+    blocked: !showComposerActivity || outboxWaitingFor !== null
+      || !!remoteSessionRunStatus.reconnectAttempt || !!pendingRecoveryStatus,
+  });
+  const preparationLabel = preparationKey ? t(preparationKey) : null;
   const canLoadEarlierHistory = (historyView.snapshot.ready ? historyView.snapshot.hasMore : hasOlderMessages && messages.length > 0)
     && !isScheduleDetail;
   // A window of only hidden rows (a teammate's scheduled prompts) renders nothing and cannot scroll back:
@@ -7494,6 +7561,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       pendingSkillSelectionRef.current = null;
       dismissPromptRecommendation();
     }
+    // 跟桌面一样在真人发送入口取消，不等历史同步或 outbox 回执。
+    if (outboxEligible && !earlyLocalCommand && !earlyDesktopCommand) taskAutoArchive.cancelPending(sessionId);
     // 乐观第一拍:点发送立刻清空输入框并跟到底部,不等任何网络往返(enqueue 是
     // device-link 远程调用,弱网下数秒;文字已捕获进 text)。失败时若输入框仍为空
     // 则恢复原文——用户可能在 await 期间又打了字,不能覆盖。
@@ -8274,6 +8343,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
+    playHaptic('commit');
     setStopPending(true);
     void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
@@ -9372,6 +9442,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (queueAvailabilityReason) return;
     void runQueueAction(() => maker.input.cancelUsageLimitWait(sessionId));
   };
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const quickSendText = useCallback(
+    async (text: string) => (await sendRef.current({ independentText: text })) === true,
+    [],
+  );
 
   const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission): Promise<boolean> => {
     if (!sessionId || !canUseComposer) return false;
@@ -12550,7 +12627,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
                 <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
                 <SessionGestureLockProvider value={setAnswerGestureLock}>
-                <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
+                <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
@@ -12647,6 +12724,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           onError={setError}
                         />
                               ) : null}
+                        {/* 托管 worktree 被回收或残留未应用快照时的恢复入口(对齐桌面 WorktreeRestoreBanner)。 */}
+                        {deviceId && sessionId && !isSharedTaskPeer(deviceId) ? (
+                          <WorktreeRestoreBanner
+                            deviceId={deviceId}
+                            sessionId={sessionId}
+                            online={canUseRemoteSessionControls}
+                            hasWorktree={Boolean(currentSession?.worktreePath || (currentSession ? sessionWorktreeInfo(currentSession) : null))}
+                          />
+                        ) : null}
                         {/* error-tail / interrupted 收尾提示:live 错误与队列区互斥
                             (resolveSessionTailBanner 内部已按 projection.error 抑制)。 */}
                         {tailBannerState ? (
@@ -13040,13 +13126,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     },
                   ]}
                 >
-                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
+                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                     <ComposerActivityStatus
                       availableRegion={composerRegion}
                       key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                       sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                       reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
                       pendingRecovery={pendingRecoveryStatus}
+                      preparationLabel={preparationLabel}
                       sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
                       startedAt={composerActivityStartedAtMs}
                       rateStartedAt={remoteSessionRunStatus.startedAt}
@@ -13067,9 +13154,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               ) : null}
               {/* Desktop BotWorkingStatus: a teammate's paced public status stays above the composer,
                   also while the user reads older messages. Interactions carry their own panel. */}
-              {companionChat && companionWorkingLabel && !messageListItems.some(
+              {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
                           (item) => item.type === 'work_group' && item.teammateJournal && item.isStreaming) && !companionInlineInteraction
-                && !(syncingWhileEmpty && !hasRenderedMessages) ? (
+                && (preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                 <View
                   style={[
                     styles.composerActivityFrame,
@@ -13078,7 +13165,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 >
                   <CompanionWorkingStatus
                     key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                    label={companionWorkingLabel}
+                    label={preparationLabel ?? companionWorkingLabel}
                     avatar={companionPortrait(COMPANION_STATUS_AVATAR_SIZE)}
                   />
                 </View>
@@ -15215,6 +15302,7 @@ function ComposerActivityStatus({
   sessionKey,
   reconnectAttempt,
   pendingRecovery = null,
+  preparationLabel = null,
   sideTaskRunning,
   startedAt,
   rateStartedAt = startedAt,
@@ -15235,6 +15323,8 @@ function ComposerActivityStatus({
   /** 自愈 / 供应商组换电脑进行中：只显示这一行状态(与消息流里的进行中行同一个说法)。 */
   pendingRecovery?: { label: string; attempt?: number; maxAttempts?: number;
   } | null;
+  /** A durable input was accepted but no execution signal has arrived yet. */
+  preparationLabel?: string | null;
   sideTaskRunning: boolean;
   startedAt: number | null;
   rateStartedAt?: number | null;
@@ -15285,7 +15375,7 @@ function ComposerActivityStatus({
     // The host's own speed measurement stands on its own, and outlives the pill's visibility:
     // the legacy usage-paired flag only covers the counters (it clears when a Claude turn has
     // subagent output), and the card keeps the finished turn's reading.
-    generationReliable: (tokenSpeed ? true : generationReliable && visible) && !reconnectAttempt && !sideTaskRunning,
+    generationReliable: (tokenSpeed ? true : generationReliable && visible) && !reconnectAttempt && !sideTaskRunning && !preparationLabel,
     tokenSpeed,
     streaming,
   });
@@ -15314,7 +15404,7 @@ function ComposerActivityStatus({
   const tokenCount = formatComposerActivityTokenCount(tokenUsage);
   const tokenText = t('session.screen.tokenCount', { tokens: tokenCount });
   const tokenA11yText = t('session.screen.tokenCountFull', { tokens: tokenCount });
-  const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt);
+  const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt) || Boolean(preparationLabel);
   const showLiveRate = !showElapsedOnly && (tokenSpeed?.measurement || !tokenSpeed || (tokenSpeed.streaming && tokenSpeed.rate > 0));
   // The pill shows only a live reading; the card keeps the last one.
   const rateValue = formatComposerActivityRateValue(
@@ -15369,6 +15459,8 @@ function ComposerActivityStatus({
             ? 'session.screen.rateLimitRetrying'
             : 'session.screen.networkReconnecting',
       )
+    : preparationLabel
+      ? preparationLabel
     : // 发送等待超过阈值时,同一行先说明卡在哪一步;创建完成后回到「思考中」。
       slowSendPhase ? t(`session.new.slowSend.${slowSendPhase}`)
     : replyStreaming && !sideTaskRunning ? t('session.screen.replyStreaming')
@@ -15380,7 +15472,7 @@ function ComposerActivityStatus({
       style={pillStyles.composerActivityStatus}
       testID="session.composerActivityStatus"
     >
-      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt}>
+      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt && !preparationLabel}>
         {reconnectAttempt ? (
           <Text style={[pillStyles.composerActivityStatusText, pillStyles.composerActivityProgressText]}>
             {reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}

@@ -108,8 +108,8 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
       '<div hidden={searchActive} className="flex flex-col gap-2">',
     );
     expect(sidebarUpperSource).toContain('freezeListScrollOnOpenRef.current = true');
-    expect(sidebarUpperSource).toContain('const restoreListScroll = useCallback');
-    expect(sidebarUpperSource).toContain('const restoreListScrollAfterPointer = useCallback');
+    expect(sidebarUpperSource).toContain('const restoreListScroll = useStableCallback');
+    expect(sidebarUpperSource).toContain('const restoreListScrollAfterPointer = useStableCallback');
     expect(sidebarUpperSource).toContain('restoreListScrollAfterPointer()');
     expect(sidebarUpperSource).toContain(
       "window.addEventListener('pointerup', onPointerEnd, true)",

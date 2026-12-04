@@ -204,7 +204,10 @@
     "checkFailedDetail": "Échec de la recherche de mises à jour : {{detail}}",
     "checkFailed": "Échec de la recherche de mises à jour. Réessayez plus tard.",
     "currentLabel": "Version actuelle",
-    "pairedDesktopLabel": "Version du bureau associé"
+    "pairedDesktopLabel": "Version du bureau associé",
+    "tryBetaHint": "Envie d’essayer les versions préliminaires ? Voir sur le site ›",
+    "tryBetaHintAccessibility": "Ouvrir la page de téléchargement dans le navigateur pour les versions préliminaires",
+    "releaseNotesAction": "Notes de version"
   },
   "betaChannel": {
     "title": "Canal bêta",

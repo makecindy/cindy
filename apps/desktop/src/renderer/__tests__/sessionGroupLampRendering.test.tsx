@@ -359,10 +359,10 @@ describe('Sidebar group context menus', () => {
     p.allKnownProjects = p.projects;
     p.allProjectKeysForOrder = p.projects.map((project) => project.projectKey);
     const onSidebarContextMenu = vi.fn();
-    render(<div onContextMenu={onSidebarContextMenu}>
+    render(<ConfirmDialogProvider><div onContextMenu={onSidebarContextMenu}>
       <ProjectsSection {...p} />
       <span>Sidebar blank area</span>
-    </div>);
+    </div></ConfirmDialogProvider>);
     const header = screen.getByText('settings.cindyMake.title').closest<HTMLElement>('[role="button"]')!;
     const event = createEvent.contextMenu(header);
     fireEvent(header, event);

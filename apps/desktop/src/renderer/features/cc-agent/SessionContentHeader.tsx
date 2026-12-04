@@ -518,13 +518,17 @@ export function SessionContentHeader({
     await runSessionAction(session.id, 'archive', {
       activeSessionId: session.id,
       prepareArchive: async (isCurrent) => {
-        if (await blockedByAttachment()) return false;
-        // 绑定了 active 自动化:后续运行会恢复原任务,需要确认。读本地缓存,排在 worktree 预检之前。
-        const boundSchedules = action === 'complete'
-          ? []
-          : (await loadActiveBoundSchedules([
-            { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
-          ])).get(session.id) ?? [];
+        // 接管拦截与自动化绑定查询互不依赖，并行重叠等待，并保持 worktree 预检严格在最后。
+        const boundSchedulesPromise = action === 'complete'
+          ? Promise.resolve([])
+          : loadActiveBoundSchedules([
+              { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
+            ]).then((map) => map.get(session.id) ?? []);
+        const [isAttached, boundSchedules] = await Promise.all([
+          blockedByAttachment(),
+          boundSchedulesPromise,
+        ]);
+        if (isAttached) return false;
         // **worktree 预检必须是最后一个前置条件**(codex review):原来这里用 Promise.all
         // 一起等,dirty 先返回 clean、接管查询还在飞的那段时间就是 clean 结论的失效窗口。
         // 改成接管结算之后再 resolve —— clean 一律重查(见 worktreeRemovalWarning),

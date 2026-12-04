@@ -1,4 +1,6 @@
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
+import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { listPluginSessionStatuses } from '../../maker-ipc/pluginObserveTasks.js';
 import { isTaskBusyForArchive } from '../../task-management/service.js';
 import { reconcileDeletedTaskViewState } from '../../mcp-apps/viewStateStore.js';
 import { registerCompanionImport } from '../../bot-import/registration.js';
@@ -228,6 +230,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
   registerSessionIpc(getCurrentDbClientUserId, {
     isBusyForArchive: isTaskBusyForArchive,
     isBusyForProjectArchive: isTaskBusyForArchive,
+    readSessionStatuses: ids => listPluginSessionStatuses(ids, isDeviceLinkInvoke() ? 'device-link' : 'local'),
     resolveContextWindow: opts.resolveContextWindow,
     closeIdleSessionForMove: opts.closeIdleSessionForMove,
     applyContextWindowBudget: opts.applyContextWindowBudget,

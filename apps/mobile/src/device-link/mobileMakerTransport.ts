@@ -115,6 +115,8 @@ export interface SendOptions {
 }
 
 export interface CreateSessionOptions {
+  /** New hosts may persist ordinary dialogues without waiting for Agent startup. */
+  deferRuntimeStart?: boolean;
   /**
    * 'acp' = 插件引擎(Desktop docs/plans/acp-plugin-bridge.md)：必须同时带 `acp-plugin:` providerId，
    * 且不带远程字段；只用于从 listPluginEngines 读到的引擎(旧电脑没有该 channel，手机不会发出)。
@@ -145,6 +147,8 @@ export interface CreateSessionOptions {
 
 export interface CreateSessionResult {
   sessionId: string;
+  /** Authoritative task from deferred creation; older hosts omit it. */
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
@@ -454,12 +458,15 @@ export interface MobileWorktreeDetectCwdResult {
    * 字段却不把它写入元数据，因此省略必须在副作用前视为不支持。
    */
   supportsRecoveryKeyDiscard?: boolean;
+  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
+  supportsCheckout?: boolean;
 }
 
-/** 工作端 worktree:list-branches 回包(本地分支列表 + 当前 HEAD 分支)。 */
+/** 工作端 worktree:list-branches 回包(本地分支列表 + 当前 HEAD 分支 + 可选远端默认分支)。 */
 export interface MobileWorktreeListBranchesResult {
   branches: string[];
   current: string;
+  remoteDefaultBranch?: string;
 }
 
 /** 工作端 worktree:create 元信息(形状对齐被控端 WorktreeMeta)。 */
@@ -754,6 +761,11 @@ export interface MobileMakerTransport {
         | { sessionId: string; path: string; recoveryKey?: never }
         | { sessionId: string; recoveryKey: string; path?: never },
     ): Promise<{ discarded: true; branchDeleted?: boolean }>;
+    branchSyncStatus?(req: import('@/session/useMobileBranchSync').MobileBranchSyncRequest): Promise<import('@/session/useMobileBranchSync').MobileBranchSyncStatus>;
+    syncBranch?(req: import('@/session/useMobileBranchSync').MobileBranchSyncRequest): Promise<import('@/session/useMobileBranchSync').MobileBranchSyncReply>;
+    checkout?(req: import('@/session/useMobileCheckout').MobileCheckoutRequest): Promise<import('@/session/useMobileCheckout').MobileCheckoutReply>;
+    restoreStatus?(sessionId: string): Promise<import('@/session/worktreeRestoreBannerModel').MobileWorktreeRestoreStatus>;
+    restoreForSession?(sessionId: string): Promise<import('@/session/worktreeRestoreBannerModel').MobileWorktreeRestoreResult>;
   };
   listAgentCommands(
     agentKind: MobileAgentKind,
@@ -813,7 +825,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     clientId: string,
     /** requireLatestUser:编辑最后一条消息专用,被控端权威核对目标仍是最新用户消息。 */
-    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean },
+    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean; confirmedBatchClientIds?: readonly string[] },
   ): Promise<RemoteSession>;
   deleteMessage(
     sessionId: string,
@@ -1551,6 +1563,12 @@ export function createMobileMakerTransport({
         call("worktree:discard-precreated", [input]),
       cancelPrecreated: (input) =>
         call("worktree:cancel-precreated", [input]),
+      branchSyncStatus: (req) => call("worktree:branch-sync-status", [req]),
+      syncBranch: (req) => call("worktree:sync-branch", [req]),
+      checkout: (req) => call("worktree:checkout", [req]),
+      restoreStatus: (sessionId) => call("worktree:restore-status", [sessionId]),
+      restoreForSession: (sessionId) =>
+        call("worktree:restore-for-session", [sessionId]),
     },
     listAgentCommands: (agentKind, opts) =>
       call("maker:list-agent-commands", opts ? [agentKind, opts] : [agentKind]),

@@ -20,6 +20,7 @@ import {
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
 } from './maintenanceStore';
+import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from './sharedTaskClosureSql';
 
 const TEMP_SPACE_MARGIN_BYTES = 64 * 1024 * 1024;
@@ -698,6 +699,16 @@ function compactWorkingCopy(
                   FROM messages message
                   JOIN temp.db_slimming_targets target ON target.id = message.session_id
               )`,
+        );
+      }
+      // Only archived desktop and plugin tasks survive slimming with message-derived IM provenance.
+      if (sessionColumns.has('im_channel')) {
+        activeDb.exec(
+          `UPDATE sessions
+              SET im_channel = ${SESSION_LIST_IM_CHANNEL_SQL}
+            WHERE id IN (SELECT id FROM temp.db_slimming_targets WHERE status = 'archived')
+              AND source IN ('desktop', 'plugin')
+              AND (im_channel IS NULL OR im_channel = 'im')`,
         );
       }
       activeDb.exec(

@@ -17,7 +17,7 @@ import type { SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js'
  * assigned once in register.ts, at the top level of registerMakerIpc before the set-model handler is
  * registered, and never reassigned (a guard test keeps that so), so a call sees the same values.
  */
-import { acpHarnessKeyFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
+import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { sessions } from '../localDb/schema.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
@@ -510,16 +510,27 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               effort: atomicSelection?.effort,
             });
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
-        if (live && runtimeStatus.status === 'active') {
+        const hostRoutedAcpModelChanged =
+          Boolean(acpHostProviderIdFromProviderId(runtimeStatus.providerId))
+          && target.model !== runtimeStatus.model;
+        if (live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged) {
           await live.setModel(target.model, effort ? { effort } : undefined);
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
         }
         try {
-          await applyModelChoicePermission();
+          if (!hostRoutedAcpModelChanged) {
+            await applyModelChoicePermission();
+          }
           await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '' }, {
             allowEmptyEffort: true, modelChoiceCommit: internalOptions.modelChoiceCommit,
           });
+          if (hostRoutedAcpModelChanged && live) {
+            // Host-routed ACP sessions bind a single-session loopback proxy pinned to the
+            // startup model/endpoint; close the live session so the next turn rehydrates
+            // with a fresh proxy bound to the newly selected model and route.
+            await withRehydrateCloseSuppressed(sessionId, () => makerPort.closeSessionIfCurrent(live, 'runtime-refresh'));
+          }
         } catch (error) {
           if (internalOptions.modelChoiceCommit && live) {
             await withRehydrateCloseSuppressed(sessionId, () => makerPort.closeSessionIfCurrent(live, 'runtime-refresh'));
@@ -822,7 +833,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
         };
-        await agentSwitchPending.set(sessionId, intent);
+        await agentSwitchPending.set(sessionId, intent, {
+          beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
+        });
         agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
         wakeSessionInputAfterCredentialSwitch(sessionId);
         const response = { deferred: true, superseded: false, pendingUntilSend: true };
