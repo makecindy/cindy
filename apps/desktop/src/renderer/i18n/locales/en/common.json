@@ -17330,11 +17330,15 @@
       "label_other": "{{count}} new messages"
     },
     "messageNavRail": {
+      "onlyMine": "Show only my questions",
+      "showAll": "Show all questions",
       "you": "You",
       "aria": "Prompt navigation",
       "jumpAria": "Jump to prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} attachment",
       "attachmentOnly_other": "{{count}} attachments",
+      "hiddenEarlierOwn_one": "{{count}} earlier question of yours not shown",
+      "hiddenEarlierOwn_other": "{{count}} earlier questions of yours not shown",
       "hiddenEarlier_one": "{{count}} earlier prompt not shown",
       "hiddenEarlier_other": "{{count}} earlier prompts not shown"
     },
@@ -19478,7 +19482,7 @@
             "body": "Everything that needed you is handled. Step outside and catch some sun."
           },
           "moon": {
-            "title": "Time to rest easy",
+            "title": "Enjoy a quiet moment",
             "body": "Nothing is waiting on you. New results will show up here."
           },
           "sprout": {

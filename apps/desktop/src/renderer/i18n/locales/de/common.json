@@ -17295,11 +17295,15 @@
       "label_other": "{{count}} neue Nachrichten"
     },
     "messageNavRail": {
+      "onlyMine": "Nur meine Fragen anzeigen",
+      "showAll": "Alle Fragen anzeigen",
       "you": "Du",
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
       "attachmentOnly_other": "{{count}} Anhänge",
+      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
+      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
       "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
       "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
     },
@@ -19480,7 +19484,7 @@
             "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
           },
           "moon": {
-            "title": "Zeit zum Durchatmen",
+            "title": "Genieß einen ruhigen Moment",
             "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
           },
           "sprout": {

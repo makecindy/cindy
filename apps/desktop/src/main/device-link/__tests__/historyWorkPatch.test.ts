@@ -149,7 +149,6 @@ describe('running work lines', () => {
     expect(running.summary.lines!.map((line) => line.key))
       .toEqual(['c' + (n - 6), 'c' + (n - 4), 'c' + (n - 2)]);
   });
-
   it('resolves intent from the full command before cutting it, so a long command keeps its intent', async () => {
     const command = `cat src/a.ts && ${'echo filler; '.repeat(80)}`;
     const source = [user(0), toolUse(1, 'Bash', { command, description: '' })];

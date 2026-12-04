@@ -17443,11 +17443,16 @@
       "label_many": "{{count}} nouveaux messages"
     },
     "messageNavRail": {
+      "onlyMine": "Afficher uniquement mes questions",
+      "showAll": "Afficher toutes les questions",
       "you": "Vous",
       "aria": "Navigation entre les prompts",
       "jumpAria": "Aller au prompt {{index}} : {{preview}}",
       "attachmentOnly_one": "{{count}} pièce jointe",
       "attachmentOnly_other": "{{count}} pièces jointes",
+      "hiddenEarlierOwn_one": "{{count}} question précédente de votre part non affichée",
+      "hiddenEarlierOwn_other": "{{count}} questions précédentes de votre part non affichées",
+      "hiddenEarlierOwn_many": "{{count}} questions précédentes de votre part non affichées",
       "hiddenEarlier_one": "{{count}} prompt précédent non affiché",
       "hiddenEarlier_other": "{{count}} prompts précédents non affichés",
       "attachmentOnly_many": "{{count}} pièces jointes",
@@ -19672,7 +19677,7 @@
             "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
           },
           "moon": {
-            "title": "Reposez-vous l’esprit tranquille",
+            "title": "Profitez d’un moment de calme",
             "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
           },
           "sprout": {

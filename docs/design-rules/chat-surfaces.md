@@ -40,6 +40,12 @@ Chat prose and compact code use the existing `chatChrome.ts` presentation entry;
 
 提问导航条的悬停预览在首行标出发送者，有发送时间时一并显示。圆角底框只用来标出本人的提问：只有本人提问才放进与用户气泡同色（`--msg-user-bg`）的圆角框。本人身份与聊天来源一致，设备标签只说明发送设备。其他来源沿用聊天的署名和图标，正文使用次级文字色，不得加圆角底框；给所有消息加框就无法一眼认出自己的提问。
 
+本人提问合并引用外的各行和空白为 160 字以内的预览，气泡内部最多显示两行（截断层在内边距之内）；其他来源仍取一行。回答摘要沿用原规格。
+
+**只看我的提问**（2026-12-04 用户裁决）：仅在已加载的提问同时有本人和其他来源时显示入口。开关在刻度组最上方、较早提问的占位刻度之上，混合任务固定预留 26px 高度；鼠标进入整个刻度组（含开关与刻度之间空隙）或键盘聚焦开关才显示，滚动唤醒不显示。开、关或显隐均不得改变刻度位置。开关是本组件登记的无框图标按钮例外：22×22px 点击区、约 9×8px 图标、三条居中横线含圆头分别长 9／6／3px、1.25px 圆头描边，图标中心与静止 6px 刻度中心对齐（点击区左偏 8px，26px 槽位含 4px 间隙，为导航条的局部几何）。未选中使用三级文字色乘普通刻度透明度，选中为不透明二级文字色，悬停为不透明主文字色，键盘焦点环使用 `--focus-ring`。提示和无障碍状态分别为「只看我的提问」／「显示全部提问」与 `aria-pressed`。
+
+过滤保留所有刻度的槽位、数量和高度；更早提问的「⋯」占位也原位保留，提示只数窗外更早的本人提问（「更早还有 N 条你的提问」），为零时在原有颜色与透明度上再乘空闲档透明度，不弹提示。其他来源静止、变淡（普通刻度透明度乘空闲档透明度），不提亮、不显示其预览、不进入 Tab 顺序。本人刻度保持原交互，指针落在其他刻度上时按完整列表下标吸附到最近的本人提问，等距取较早者；预览保持连续，点击、拖动定位到吸附目标。阅读高亮仅按本人提问计算，读到其他来源时归入前一条本人提问。出场和历史补载依据仍为所有提问。过滤为当前任务临时状态，切换任务或不再混合时自动关闭；新消息不重置。
+
 ### Desktop chat threads
 
 Group and private threads share the same panel chrome, root message row and reply divider. The complete root message belongs to the replies’ scroll container; it has no independent height limit or scrollbar. Keep the header and reply composer visible outside that scrolling content. Private threads retain the ordinary task runtime for progress, approvals and stopping.
