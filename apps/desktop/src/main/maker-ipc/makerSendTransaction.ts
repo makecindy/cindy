@@ -1,7 +1,7 @@
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
-import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { acceptedAttachmentReplay, replayedCommandNames, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
@@ -1758,7 +1758,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // 落库/显示内容(persistUserMessage.content)不含交接段——display 与 sent 分离。
       // 行首命令(含只在命令清单里的自定义 Skill)必须仍由命令本体开头,说明一律不加;
       // 清单取自本会话引擎自己的命令来源,命令名之外的输入保持原行为。
-      const sessionCommandNames = await readSessionCommandNamesForInput(sess, normalized);
+      const sessionCommandNames = replayedCommandNames(requestedSendOpts)
+        ?? await readSessionCommandNamesForInput(sess, normalized);
       const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
         ? deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir) ?? null
         : null;

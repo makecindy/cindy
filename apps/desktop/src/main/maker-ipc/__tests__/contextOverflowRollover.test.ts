@@ -2596,6 +2596,11 @@ describe('createContextOverflowRollover', () => {
     // 交回去的是没有说明的原始 wire；带说明的 agentFacingWireContent 不能沿用。
     // 交回去的是原始输入，不是那份带着 [客户端说明] 的 wire。
     expect(deps.replayUserMessage.mock.calls[0]?.[2]).toBe('/subtask-fork ping');
+    // Review (Codex P1): 重建后的 Claude 新运行时可能还没初始化完，清单再读一次会拿到
+    // undefined —— 那就会重新前置交接段把命令顶开。旧会话已经确认过的清单必须传下去。
+    expect(deps.replayUserMessage.mock.calls[0]?.[3]).toEqual(
+      expect.objectContaining({ sessionCommandNames: ['subtask-fork'] }),
+    );
   });
 
   it('still notes a non-command replay and skips the roster read', async () => {

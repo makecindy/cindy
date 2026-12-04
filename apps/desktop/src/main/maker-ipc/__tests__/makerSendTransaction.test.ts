@@ -14,7 +14,7 @@ import { createBlobStore } from '../../cindy-media/blobStore.js';
 import { isRemoteAttachmentRef, parseRemoteAttachmentRef } from '../../device-link/remoteAttachment.js';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
-import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
+import { ACCEPTED_ATTACHMENT_REPLAY, REPLAYED_COMMAND_NAMES } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
@@ -573,6 +573,33 @@ describe('MCP App next-turn context', () => {
     expect(next).toContain('RECONCILE-NOTE');
     expect(readReplyQuoteNote).toHaveBeenCalledTimes(1);
     expect(next.endsWith('继续')).toBe(true);
+  });
+
+  // Review (Codex P1): 溢出重建后的重放带着旧会话确认过的清单进来；新运行时刚起、
+  // supportedCommands() 可能还没就绪，自己再读一次会得到 undefined 并把交接段前置。
+  it('trusts the replayed command classification instead of re-reading a cold roster', async () => {
+    const readSessionCommandNames = vi.fn(async () => undefined);
+    const session = createSession({
+      agentKind: 'claude-code',
+      readSessionCommandNames,
+    });
+    const { deps } = createDeps({
+      getSession: () => session,
+      peekPendingHandoff: async () => 'HANDOFF-TEXT',
+    });
+    deps.peekPendingHandoff = vi.fn(async () => 'HANDOFF-TEXT');
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1',
+      '/subtask-fork ping',
+      undefined,
+      {
+        [REPLAYED_COMMAND_NAMES]: ['subtask-fork'],
+        persistUserMessage: { clientId: 'replay', content: '/subtask-fork ping' },
+      },
+    );
+    // 命令仍在 byte 0，交接顺延到下一条普通消息。
+    expect(vi.mocked(session.send).mock.calls[0][0]).toBe('/subtask-fork ping');
+    expect(readSessionCommandNames).not.toHaveBeenCalled();
   });
 
   it('still notes a near-miss of a session command', async () => {
