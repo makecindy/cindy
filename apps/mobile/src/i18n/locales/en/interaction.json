@@ -45,6 +45,8 @@
     "exit": "Exit plan mode"
   },
   "panel": {
+    "recommended": "Recommended",
+    "recommendedOption": "{{label}} (Recommended)",
     "questionUnanswered": "Unanswered",
     "questionWithdrawn": "No longer needs an answer",
     "withdrawnDraft": "This question no longer needs an answer.\n{{reason}}\nYour draft is kept; you can send it as additional information.",
@@ -211,6 +213,17 @@
     "fromWorkerNamed": "Message from Worker “{{role}}”",
     "fromWorker": "Message from Worker",
     "fromWorkerBatch": "System report: {{count}} Worker results",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker reports",
+      "task": "Another task",
+      "autoDone": "Sent back automatically when the Worker finished",
+      "autoFailed": "Worker stopped with an error · sent back automatically",
+      "openTask": "Open task",
+      "expand": "Show full message",
+      "collapse": "Collapse"
+    },
     "emptyMessageBody": "(Empty message)"
   },
   "contextSheet": {
@@ -222,7 +235,8 @@
       "complete": "Completed",
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
-      "capacityLimited": "Model service busy"
+      "capacityLimited": "Model service busy",
+      "networkWaiting": "Waiting for network"
     },
     "goalLabel": "Goal",
     "goalObjectiveAccessibility": "Goal content",
@@ -247,7 +261,8 @@
     "enablePhotoPermission": "Turn on photo access",
     "enable": "Turn on",
     "icloudTimeout": "The photo is still downloading from iCloud and timed out. Check your network and retry.",
-    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later."
+    "photoNotReadable": "This photo can't be read right now (it may not have finished downloading from iCloud). Try again later.",
+    "goalNetworkHint": "Network or proxy is temporarily unavailable — the goal will resume automatically once connected"
   },
   "pluginSetup": {
     "remoteDesktop": "Open Desktop",

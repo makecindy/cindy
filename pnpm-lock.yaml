@@ -1406,6 +1406,9 @@ importers:
       '@cindy/maker-shared':
         specifier: workspace:*
         version: link:../maker-shared
+      '@cindy/remote-file-service':
+        specifier: workspace:*
+        version: link:../remote-file-service
       '@googleapis/calendar':
         specifier: ^15.0.0
         version: 15.0.0
@@ -1811,6 +1814,9 @@ importers:
       '@cindy/file-browser-core':
         specifier: workspace:*
         version: link:../file-browser-core
+      mime:
+        specifier: 4.1.0
+        version: 4.1.0
     devDependencies:
       '@eslint/js':
         specifier: ^9.0.0

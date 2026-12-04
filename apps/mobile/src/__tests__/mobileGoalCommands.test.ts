@@ -59,7 +59,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     deviceDisplayName, knownMobileDeviceName,
     parseGoalCommand, parseMobileDesktopCommand,
     firstMessageRef: { current: text }, slashCommands: [], pendingGoalSkillRef: { current: null as string | null },
-    creatingRef: { current: false }, voiceIsBusy: false, attachmentsRef: { current: [] as unknown[] }, pendingUploads: [] as unknown[],
+    creatingRef: { current: false }, mainCheckoutBusyRef: { current: false }, voiceIsBusy: false, attachmentsRef: { current: [] as unknown[] }, pendingUploads: [] as unknown[],
     createMessageSession: vi.fn(), createGoalSession: vi.fn(),
     setError: vi.fn(), setGoalError: vi.fn(), setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(), t: (key: string) => key,
     leaveForeignOutboxRecovery: () => false, goalBusy: false, runtimePendingRef: { current: false },
@@ -146,9 +146,6 @@ function existingHarness(args = 'target') {
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
     pendingReplyScope: 'test-reply-scope',
-    readSendButtonOrigin: () => null, sendButtonRef: { current: null },
-    inboxCelebrationRowKey: noop, markInboxDisposition: noop, trackMobileOutboxReplyDisposition: noop,
-    armReplyInboxClearWatch: noop, settleMobileOutboxReplyDisposition: noop,
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
   };
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });

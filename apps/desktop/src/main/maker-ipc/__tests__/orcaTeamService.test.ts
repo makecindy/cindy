@@ -1416,6 +1416,7 @@ describe('OrcaTeamService', () => {
     const message = result.ok ? '' : result.message;
     expect(message).toContain(`until ${new Date(1794878999000).toISOString()}`);
     expect(message).toContain('set_worker_runtime');
+    expect(message).toContain('Keep the selected model when changing accounts');
     expect(message.endsWith(original)).toBe(true);
   });
 
@@ -2603,6 +2604,34 @@ describe('OrcaTeamService', () => {
     expect(deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
   });
 
+  // Batch-next-turn 1d: multiple accepted callbacks are provisional until the
+  // shared vendor send. An old terminal must survive rollback of both members.
+  // The one-replacement race above cannot catch a lost predecessor; unit tier.
+  it('preserves the old terminal when two queued assignments roll back together', async () => {
+    const h = createDeps();
+    const input = { callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'old assignment' };
+    await h.service.sendToWorker(input);
+    const old = h.service.captureWorkerTerminalTurn(input.targetSessionId);
+    const queued: Array<Parameters<typeof h.deps.dispatchWorkerMessage>[0]> = [];
+    h.deps.dispatchWorkerMessage = vi.fn(async (params: Parameters<typeof h.deps.dispatchWorkerMessage>[0]): Promise<DispatchWorkerMessageResult> => {
+      queued.push(params);
+      return { ok: true, mode: 'queued', clientId: 'queued-' + queued.length,
+        dispatchOutcome: { kind: 'session-dispatch', source: params.dispatchMeta.source, dispatched: true, wakeKind: 'queued' },
+        targetTitle: 'Worker', targetLastUserSendAt: null };
+    });
+    await h.service.sendToWorker({ ...input, message: 'first' });
+    await h.service.sendToWorker({ ...input, message: 'second' });
+    for (const params of queued) await params.onAccepted?.();
+    // Start the old terminal with both replacements provisional.
+    const terminal = h.service.handleWorkerTerminalTurn({ sessionId: input.targetSessionId,
+      status: 'done', finalText: 'old completed', capture: old });
+    for (let i = 0; i < 16; ++i) await Promise.resolve();
+    for (const params of [...queued].reverse()) await params.onAcceptedRollback?.();
+    await terminal;
+    expect(h.getWorker().status).toBe('done');
+    expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledOnce();
+  });
+
   it('does not let a stale done snapshot clear a replacement accepted during worker lookup', async () => {
     let replacementAccepted: (() => void | Promise<void>) | undefined;
     let replacementCommitted: (() => void | Promise<void>) | undefined;
@@ -2850,6 +2879,7 @@ describe('OrcaTeamService', () => {
         // 出错的 Worker 原样保留：回报末尾告诉 Lead 如何原地继续，而不是归档重建
         // （2026-11-10 现场：五个撞上用量上限的 Worker 被全部归档重建）。
         expect(leadMessages[0]).toMatch(/^\[Auto-bridged: worker 异常终止\]\n\n完成了\n\n\(Host note: /);
+        expect(leadMessages[0]).toContain('let its provider group try another account');
         expect(leadMessages[0]).toContain('session_id: worker-session-1');
         expect(leadMessages[0]).toContain('send_to_worker');
         expect(leadMessages[0]).toContain('set_worker_runtime');

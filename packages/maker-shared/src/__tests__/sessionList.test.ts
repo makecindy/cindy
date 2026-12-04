@@ -8,7 +8,9 @@ import {
   buildSessionMessagePreviewIndex,
   buildSessionScheduleIndex,
   deviceSessionEmptyState,
+  getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
+  isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
   remoteSessionOverviewCopy,
@@ -1251,4 +1253,29 @@ it('derives an active follow-up from active current targets, independently of th
   const retargeted = buildSessionScheduleIndex([{ ...bound, targetSessionId: 'new-task' }, stopped], runs);
   expect(retargeted.get('s1')?.hasActiveFollowUp).toBe(false);
   expect(retargeted.get('new-task')).toMatchObject({ hasActiveFollowUp: true, running: false, latestRunAt: 0 });
+});
+
+// Unit: unified IM task classifier covers built-in personal/official channels (incl. X), companion IM lanes,
+// and host-projected plugin/Slack imChannel while excluding internal companion groups, ordinary plugins, and desktop tasks.
+describe('isImSidebarSession / getImSidebarSessionChannel', () => {
+  it.each([
+    ['personal wechat', { source: 'wechat' }, 'wechat'],
+    ['personal feishu', { source: 'feishu' }, 'feishu'],
+    ['official X', { source: 'x' }, 'x'],
+    ['official discord-hook', { source: 'discord-hook' }, 'discord'],
+    ['official slack projected via imChannel', { source: 'desktop', imChannel: 'slack' }, 'slack'],
+    ['IM plugin projected via imChannel', { source: 'plugin', imChannel: 'wechat' }, 'wechat'],
+    ['IM plugin via imProject fallback', { source: 'plugin', imChannel: 'im' }, 'im'],
+    ['companion IM channel with channel name', { source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' } }, 'telegram'],
+    ['companion IM channel from older host without channel field', { source: 'bot', companion: { id: 'b1', role: 'channel' } }, 'im'],
+    ['ordinary desktop task', { source: 'desktop' }, null],
+    ['ordinary plugin task without imChannel', { source: 'plugin' }, null],
+    ['plugin page', { source: 'plugin-page' }, null],
+    ['scheduler task', { source: 'scheduler' }, null],
+    ['internal companion group chat', { source: 'bot', companion: { id: 'b1', role: 'group' } }, null],
+    ['companion routine', { source: 'bot', companion: { id: 'b1', role: 'routine', routineId: 'r1' } }, null],
+  ] as const)('classifies %s', (_label, input, expectedChannel) => {
+    expect(getImSidebarSessionChannel(input)).toBe(expectedChannel);
+    expect(isImSidebarSession(input)).toBe(expectedChannel !== null);
+  });
 });

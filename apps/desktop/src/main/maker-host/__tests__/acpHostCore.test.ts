@@ -1,6 +1,8 @@
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
@@ -10,6 +12,10 @@ import {
   hasRunningPluginEngineTurn,
   resetPluginEngineSessionsForTests,
 } from '../../cindy-brain/pluginHarnesses.js';
+import {
+  _resetCodexProcessRegistryForTests,
+  resolveAgentProcessRegistration,
+} from '../../process-monitor/codex-process-registry.js';
 import { buildAcpAgentCore, installPluginEnginesCore } from '../acpHostCore.js';
 import {
   getDesktopMcpToolApprovalEvidence,
@@ -71,9 +77,28 @@ afterEach(() => {
   capturedDeps.length = 0;
   startGate.wait = null;
   resetPluginEngineSessionsForTests();
+  _resetCodexProcessRegistryForTests();
 });
 
 describe('plugin engine turn tracking', () => {
+  it('meters prompts written by the exact installed engine with only a normalized source', () => {
+    const onTurnStarted = vi.fn();
+    const observeEngineTurn = vi.fn(() => onTurnStarted);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      observeEngineTurn,
+    });
+    const onPromptSent = capturedDeps[0].observeTurnStart?.('_root__engine-plugin:agy', 'task');
+    expect(observeEngineTurn).toHaveBeenCalledExactlyOnceWith('_root__engine-plugin', 'task');
+    expect(onTurnStarted).not.toHaveBeenCalled();
+    onPromptSent?.(undefined, 'desktop');
+    onPromptSent?.('scheduler', 'desktop');
+    onPromptSent?.();
+    expect(onTurnStarted.mock.calls).toEqual([['user'], ['automatic'], ['unspecified']]);
+  });
   it('reports a running turn for the plugin instance until the task session closes', async () => {
     const agent = buildAcpAgentCore({
       logger: { child: () => ({}) } as never,
@@ -262,6 +287,58 @@ describe('plugin engine turn tracking', () => {
     } finally {
       resetPluginEngineContextWatermarkStoreForTests();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：installPluginEnginesCore 连接 ACP 端点时把活体 harness PID、引擎展示名
+  //   与本地 sessionId 登记到 process-monitor 注册表,并在进程 exit 时自动注销。
+  // - Bug／规则依据：补齐活动监视器对 ACP 插件引擎进程树的识别、任务标题关联与安全终止边界。
+  // - 现有覆盖缺口：此前 acpHostCore.test 只测回合跟踪与水印持久化,未覆盖进程登记生命周期。
+  // - 最小失败输入：connect 产出一个带 pid 的活体 NodeWorkerProcess,随后触发 exit。
+  // - tier：unit(内存假进程)。
+  it('registers spawned ACP harness PIDs with display name and sessionId and unregisters on exit', async () => {
+    const fakeProc = Object.assign(new EventEmitter(), {
+      pid: 7788,
+      killed: false,
+      stdin: { destroyed: false, write: vi.fn(() => true) },
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(() => true),
+    });
+    const registry = getPluginHarnessRegistry();
+    const listSpy = vi.spyOn(registry, 'list').mockReturnValue([
+      { key: '_root__engine-plugin:agy', name: 'Antigravity' } as never,
+    ]);
+    const onChangeSpy = vi.spyOn(registry, 'onChange').mockReturnValue(() => {});
+    const spawnSpy = vi.spyOn(registry, 'spawn').mockResolvedValue(fakeProc as never);
+    try {
+      const dispose = installPluginEnginesCore({
+        maker: { registerAgent: vi.fn(() => true) },
+        logger: { child: () => ({ warn: vi.fn() }), info: vi.fn() } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        wrapAgent: (agent) => agent,
+      });
+      try {
+        await capturedDeps[0].endpoints.connect('_root__engine-plugin:agy', {
+          sessionId: 'sess-acp-1',
+        });
+        expect(resolveAgentProcessRegistration(7788)).toMatchObject({
+          kind: 'acp',
+          role: 'task-host',
+          sessionId: 'sess-acp-1',
+          label: 'Antigravity',
+        });
+        fakeProc.emit('exit', 0, null);
+        expect(resolveAgentProcessRegistration(7788)).toBeNull();
+      } finally {
+        dispose();
+      }
+    } finally {
+      listSpy.mockRestore();
+      onChangeSpy.mockRestore();
+      spawnSpy.mockRestore();
     }
   });
 });

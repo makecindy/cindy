@@ -938,6 +938,79 @@ describe('device-link IPC handlers', () => {
       { deviceId: 'neighbour', online: false },
     ]);
   });
+  it.each([
+    [
+      'relay online + remote control enabled keeps self available even without a peer data path',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay online + remote control disabled strips remoteControlEnabled and remoteDesktopEnabled',
+      { linkStatus: 'online' as const, remoteControlEnabled: false, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'relay reconnecting with active direct peer keeps self available on stale directory',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay reconnecting without direct peers reports self offline',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'stopped link reports self offline even if directDataDeviceIds is non-empty',
+      { linkStatus: 'stopped' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'standby instance reports self offline even if cached row was online',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: true, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+  ])('listDevices: stale snapshot projects isSelf from local state (%s)', async (_label, localState, expected) => {
+    const selfRow = {
+      deviceId: 'self-studio', name: 'Mac Studio', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      remoteDesktopEnabled: true, controlEnabled: true, isSelf: true,
+    };
+    const peerRow = {
+      deviceId: 'member', name: 'Member', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      controlEnabled: true, isSelf: false,
+    };
+    const apiFetch = vi.fn()
+      .mockResolvedValueOnce({ devices: [selfRow, peerRow] })
+      .mockRejectedValueOnce(new ServerApiError('SERVICE_UNAVAILABLE', 503, 'temporarily unavailable'));
+    const deps = makeDeps({
+      apiFetch,
+      // Self never opens an outbound peer data path to itself; only peer has one.
+      isDeviceDataPathAvailable: deviceId => deviceId === 'member',
+      getState: () => ({
+        keepAwake: false,
+        connectionIssue: null,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+        ...localState,
+      }),
+    });
+    await handleListDevices(deps);
+    const listed = await handleListDevices(deps);
+    expect(listed.stale).toBe(true);
+    const self = listed.devices.find(d => d.deviceId === 'self-studio');
+    const peer = listed.devices.find(d => d.deviceId === 'member');
+    expect(self).toMatchObject({
+      deviceId: 'self-studio',
+      isSelf: true,
+      online: expected.online,
+      remoteControlEnabled: expected.remoteControlEnabled,
+    });
+    expect(self?.remoteDesktopEnabled).toBe(expected.remoteDesktopEnabled);
+    expect(peer).toMatchObject({ deviceId: 'member', online: true, remoteControlEnabled: true });
+  });
   it.each(['success', 'failure'])('listDevices:账号切换后旧请求的 %s 不得跟随新账号结果', async outcome => {
     let resolve!: (value: unknown) => void, reject!: (error: unknown) => void;
     const apiFetch = vi.fn().mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }))
@@ -1991,7 +2064,7 @@ describe('device-link controller handlers', () => {
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']);
   });
 
-  it('unsubscribe 失败恢复引用:relay 退订失败后引用仍在,后续 unsubscribe 重试转发(防推送泄漏)', async () => {
+  it('unsubscribe 失败不残留 phantom ref：仍允许后续重试转发，但不再被重连重放复活', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -1999,17 +2072,19 @@ describe('device-link controller handlers', () => {
         .mockResolvedValue({ ok: true, result: { ok: true } }),
     });
     await handleSubscribe(deps, 'dev-2', ['sessions'], 1);
-    // 第一次:relay 退订超时 → 抛错,但引用被恢复(不能默默丢掉退订意图)
+    // 第一次:relay 退订超时 → 抛错，同时本地引用降 0（避免重连时被 replayScheduler 反复复活）
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_TIMEOUT\]/,
     );
     expect(deps.unsubscribe).toHaveBeenCalledTimes(1);
-    // 第二次(重试):引用还在 → 再次向 relay 转发并成功
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(refcountTesting.snapshotSubscriptions('dev-2')).toEqual([]);
+    // 第二次(重试):recordUnsubscribe 对未登记 topic 幂等返回降零 → 仍向 relay 转发并成功
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
-  it('unsubscribe 本地背压时恢复引用，避免未发送的退订意图丢失', async () => {
+  it('unsubscribe 本地背压时不残留 phantom ref，且后续重试照常转发', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -2020,6 +2095,7 @@ describe('device-link controller handlers', () => {
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_BUSY\]/,
     );
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
@@ -2080,8 +2156,9 @@ describe('device-link controller handlers', () => {
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']); // 看得到 ref → 真转发退订
     resolveSub({ ok: true, result: { ok: true } });
     await subPromise;
-    // 关键:无残留 phantom ref(否则后续真实订阅者的 unsubscribe 不转发 → 推送泄漏)。
+    // 关键:无残留 phantom ref，且晚到的 subscribe 成功后再补发一次 best-effort 退订清理被控端残留。
     expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
   // #8979 r4523117284 / unit: renderer ACK reuse depends on Main retaining the

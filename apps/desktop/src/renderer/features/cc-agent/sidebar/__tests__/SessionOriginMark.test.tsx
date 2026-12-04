@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   openCrossDeviceTarget: vi.fn(async () => {}),
   pinSessionOrigin: vi.fn(),
-  delegatingBot: null as { id: string; name: string } | null,
+  delegatingBot: null as { id: string; name: string; sessions?: Array<{ id: string; role: string }> } | null,
   navigationMode: 'route-owner' as 'route-owner' | 'sidebar-embedded' | 'split-pane',
   liveTitle: null as string | null,
 }));
@@ -184,8 +184,8 @@ describe('SessionOriginChip', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/parent-1');
   });
 
-  it('uses deep-link navigation for cross-computer createdBySession and hides when a buddy owner chip owns the header', () => {
-    const session = makeSession({
+  it('uses deep-link navigation for cross-computer createdBySession and keeps the origin link unless BotTaskOwnerChip opens the same canonical chat', () => {
+    const remoteChild = makeSession({
       id: 'remote-child',
       createdBySession: {
         kind: 'session',
@@ -195,12 +195,46 @@ describe('SessionOriginChip', () => {
         deviceName: 'Office Mac',
       },
     });
-    const { rerender } = render(<SessionOriginChip session={session} />);
+    const { rerender } = render(<SessionOriginChip session={remoteChild} />);
     fireEvent.click(screen.getByTestId('session-header-origin-remote-child'));
     expect(mocks.openCrossDeviceTarget).toHaveBeenCalledWith(false);
 
-    mocks.delegatingBot = { id: 'bot-1', name: 'Alex' };
-    rerender(<SessionOriginChip session={session} />);
-    expect(screen.queryByTestId('session-header-origin-remote-child')).toBeNull();
+    // Cross-computer origin is distinct from a local buddy's canonical chat: keep direct navigation.
+    mocks.delegatingBot = {
+      id: 'bot-1',
+      name: 'Alex',
+      sessions: [{ id: 'bot-canonical', role: 'canonical' }],
+    };
+    rerender(<SessionOriginChip session={remoteChild} />);
+    expect(screen.getByTestId('session-header-origin-remote-child')).toBeTruthy();
+
+    // Local non-canonical origin (e.g. buddy topic / specific task) also keeps direct navigation.
+    const topicChild = makeSession({
+      id: 'topic-child',
+      createdBySession: {
+        kind: 'session',
+        sessionId: 'topic-session-1',
+        title: 'Topic #42',
+        botId: 'bot-1',
+        botName: 'Alex',
+      },
+    });
+    rerender(<SessionOriginChip session={topicChild} />);
+    fireEvent.click(screen.getByTestId('session-header-origin-topic-child'));
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/topic-session-1');
+
+    // Only when createdBySession points to the buddy's own local canonical chat does BotTaskOwnerChip cover it.
+    const canonicalChild = makeSession({
+      id: 'canonical-child',
+      createdBySession: {
+        kind: 'session',
+        sessionId: 'bot-canonical',
+        title: 'Alex',
+        botId: 'bot-1',
+        botName: 'Alex',
+      },
+    });
+    rerender(<SessionOriginChip session={canonicalChild} />);
+    expect(screen.queryByTestId('session-header-origin-canonical-child')).toBeNull();
   });
 });

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 /**
  * Claude Code SDKMessage → maker-core 语义 AgentEvent 翻译器。
@@ -33,12 +34,17 @@ import {
 } from '@cindy/maker-shared/internal-citation';
 import type { createAsyncQueue } from '../shared/async-queue.js';
 import { stripTerminalControlSequences } from '../shared/terminal-output.js';
+import {
+  detectLeakedToolCallMarkup,
+  type LeakedToolMarkupHit,
+} from '../shared/leaked-tool-markup.js';
 import { formatOverloadRetryMessage, parseOverloadError } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
 } from '../shared/context-overflow-error.js';
-import type { UsageTracker } from '../shared/usage-tracker.js';
+import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
+import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
 import {
@@ -64,6 +70,10 @@ import {
 //  - thinkingBuf: thinking_delta 跨多个 stream_event 累积; assistant.thinking final 时关闭
 
 export interface TurnState {
+  /** Agent tool calls issued in this turn, paired with their async launch receipt. */
+  subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
+  messageIdBySegment?: Map<string, string>;
+  assistantOnlyUsage?: Set<string>;
   text: string;
   toolUses: number;
   /** 本 turn 内真实 Claude API call 次数；message_start 触发时递增。 */
@@ -192,6 +202,10 @@ export interface RuntimeState {
    * translator 在 handleResult 里按上一条 result 做 delta, 再把 per-turn usage 交给 UsageTracker。
    */
   lastResultUsageAggregate: ResultUsageAggregate | null;
+  settledProxyUsage?: {
+    sessionId: string;
+    requests: Map<string, { model: string; baseline?: number[] }>;
+  };
   /**
    * 按 parent + content-block index 隔离的停止符清洗缓冲。text_delta 可能把
    * `<|eos|>` 拆开，必须先拼回该块的快照再清洗。`emitted` 只表示本块是否已
@@ -376,11 +390,215 @@ function ccLiveStatus(
   };
 }
 
+// A complete snapshot bounds the other observation of the same request.
+// Partial snapshots alone cannot rule each other out on missing counters.
+function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
+  return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const).every(key => {
+    const proxyCount = receipt[key] ?? 0;
+    const sdkCount = sdk[key] ?? 0;
+    return (!receipt.complete || proxyCount >= sdkCount) && (!sdk.complete || sdkCount >= proxyCount);
+  });
+}
+
+const MAX_SETTLED_PROXY_REQUESTS = 256;
+const modelCounters = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'] as const;
+
+function modelSnapshot(raw: Record<string, unknown> | undefined): number[] | undefined {
+  const values = modelCounters.map(key => raw?.[key]);
+  return values.every((n): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
+    ? values : undefined;
+}
+
+function requestFingerprint(parent: string, messageId: string, s: UsageSegment): string {
+  return JSON.stringify([parent, messageId, s.model, s.inputTokens, s.outputTokens, s.cacheReadTokens ?? 0,
+    s.cacheCreateTokens ?? 0, s.cacheCreate1hTokens ?? 0, s.priceVariant]);
+}
+
+// A late assistant envelope may repeat a request already settled exclusively
+// from the proxy. The same fingerprint can also describe a genuinely new call.
+function reconcileSettledProxyUsage(
+  ctx: TranslateContext, segments: UsageSegment[], complete: boolean,
+  origins: Map<string, { parent: string; messageId: string }>,
+  modelUsage: Record<string, Record<string, unknown>> | undefined,
+): { usageSegments: UsageSegment[]; usageSegmentsComplete: boolean } {
+  const sessionId = ctx.getSdkSessionId();
+  if (ctx.rt.settledProxyUsage?.sessionId !== sessionId) ctx.rt.settledProxyUsage = undefined;
+  if (!sessionId || (!origins.size && !ctx.rt.settledProxyUsage)) {
+    return { usageSegments: segments, usageSegmentsComplete: complete };
+  }
+  const ledger = ctx.rt.settledProxyUsage ??= { sessionId, requests: new Map() };
+  const uncertain = new Set<UsageSegment>();
+  const retained = segments.filter(segment => {
+    if (!segment.id || !segment.model || !ctx.turn.assistantOnlyUsage?.has(segment.id)) return true;
+    const parent = segment.id.slice(segment.id.indexOf(':', 'claude:'.length) + 1);
+    const messageId = ctx.turn.messageIdBySegment?.get(segment.id);
+    if (!messageId || ctx.turn.subagentTasks?.has(parent)) return true;
+    const record = ledger.requests.get(requestFingerprint(parent, messageId, segment));
+    if (!record) return true;
+    const current = modelSnapshot(modelUsage?.[segment.model]);
+    if (current && record.baseline) {
+      const previous = record.baseline;
+      const delta = current.map((value, index) => value - previous[index]!);
+      if (segment.complete && delta.every(value => value === 0)) return false;
+      // Require the model delta to cover all its visible requests; one
+      // unrelated increment cannot establish a second copy of this request.
+      const sameModel = segments.filter(s => s.model === segment.model);
+      const fields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const;
+      if (fields.every((key, index) => delta[index]! >= sameModel.reduce((n, s) => n + (s[key] ?? 0), 0))) return true;
+    }
+    uncertain.add(segment);
+    return true;
+  });
+  // Sparse modelUsage can omit an idle model for several turns. Only advance
+  // its baseline on a report; an unreported intervening request makes the
+  // next cumulative increase unsafe to attribute to the current turn alone.
+  const observedModels = new Set(segments.map(segment => segment.model));
+  for (const record of ledger.requests.values()) {
+    const report = modelUsage?.[record.model];
+    if (report !== undefined || observedModels.has(record.model)) record.baseline = modelSnapshot(report);
+  }
+  for (const segment of segments) {
+    const origin = segment.id && origins.get(segment.id);
+    if (!origin || !segment.model || (!complete && !segment.complete)) continue;
+    const key = requestFingerprint(origin.parent, origin.messageId, segment);
+    ledger.requests.delete(key);
+    ledger.requests.set(key, { model: segment.model, baseline: modelSnapshot(modelUsage?.[segment.model]) });
+    if (ledger.requests.size > MAX_SETTLED_PROXY_REQUESTS) ledger.requests.delete(ledger.requests.keys().next().value!);
+  }
+  // Keep unproven tokens visible without a supplier quote. Preserve the
+  // independent coverage proof for every unaffected segment.
+  return uncertain.size ? {
+    usageSegments: retained.map(s => uncertain.has(s) ? { ...s, complete: false, requestBoundaryUnknown: true }
+      : complete ? { ...s, complete: true } : s),
+    usageSegmentsComplete: false,
+  } : { usageSegments: retained, usageSegmentsComplete: complete };
+}
+
+/** A completed proxy response supplies a request boundary for background agents
+ * whose SDK events never reached the parent. Keep SDK identities and scope for
+ * any request already present, including a parent request matching a child prompt. */
+function mergeProxyUsage(
+  ctx: TranslateContext, sdk: UsageSegment[], origins: Map<string, { parent: string; messageId: string }>,
+): UsageSegment[] {
+  if (!ctx.turn.subagentTasks?.size) return sdk;
+  const merged = [...sdk];
+  // A provider can reuse an ID after a tool result or retry. Keep every SDK
+  // boundary until settlement so an older receipt cannot replace a later call.
+  const segmentsByMessageId = new Map<string, string[]>();
+  for (const [segmentId, messageId] of ctx.turn.messageIdBySegment ?? []) {
+    const ids = segmentsByMessageId.get(messageId);
+    if (ids) ids.push(segmentId);
+    else segmentsByMessageId.set(messageId, [segmentId]);
+  }
+  const indexBySegment = new Map(sdk.map((segment, index) => [segment.id, index]));
+  const soleParentByTask = new Map<string, string | undefined>();
+  for (const [parent, { taskId }] of ctx.turn.subagentTasks) {
+    if (!taskId) continue;
+    soleParentByTask.set(taskId, soleParentByTask.has(taskId) ? undefined : parent);
+  }
+  // SDK segment IDs are claude:<sequence>:<parent>. Parent IDs may themselves contain colons.
+  const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+  const anonymousParents = new Set(sdk.flatMap(s => s.id && !ctx.turn.messageIdBySegment?.has(s.id) ? [sdkParent(s.id)] : []));
+  // Anonymous SDK segments cannot be matched by provider ID. An earlier
+  // invocation may no longer be in the current turn's task registry.
+  const anonymousOwners = new Set([...anonymousParents]
+    .filter(parent => parent !== CLAUDE_MAIN_USAGE_PARENT)
+    .map(parent => ctx.turn.subagentTasks?.get(parent)?.taskId));
+  for (const [taskId, onlyParent] of soleParentByTask) {
+    // Reading transfers the whole owner batch, including receipts for resumed calls.
+    const billing = ctx.getSubagentTaskUsage?.(taskId, ctx.getSdkSessionId())?.billing;
+    if (!billing || billing.sdkSessionId !== ctx.getSdkSessionId()) continue;
+    // Without a provider ID, this SDK segment could already account for any
+    // receipt from the owner, including one matching another SDK segment.
+    if (anonymousOwners.has(taskId) || anonymousOwners.has(undefined)) continue;
+    // Compare only eligible receipts within this SDK session and task. Re-delivery
+    // can repeat the same usage, but conflicting evidence cannot identify a request.
+    const candidates = new Map<string, UsageSegment[]>();
+    for (const { reservedAt, parentToolUseId, ...request } of billing.segments) {
+      if (!request.id) continue;
+      const sameId = segmentsByMessageId.get(request.id) ?? [];
+      // Only a known different owner rules out a same-ID SDK segment. A
+      // previous invocation can still emit usage after its turn registry clears.
+      const possible = sameId.filter(id => {
+        const parent = sdkParent(id);
+        if (parent === CLAUDE_MAIN_USAGE_PARENT) return false;
+        const owner = ctx.turn.subagentTasks?.get(parent)?.taskId;
+        return !owner || owner === taskId;
+      });
+      if (possible.length > 1) continue;
+      const sdkId = possible[0];
+      if (sdkId && ctx.turn.subagentTasks.get(sdkParent(sdkId))?.taskId !== taskId) continue;
+      const parent = sdkId ? sdkParent(sdkId) : onlyParent;
+      if (!parent) continue;
+      const invocation = ctx.turn.subagentTasks.get(parent);
+      // HTTP reservations and tool-use observations share the local Host's monotonic clock.
+      // Finishing after a resume cannot move a request that started earlier into this invocation.
+      if (!invocation || invocation.taskId !== taskId || !(reservedAt > invocation.startedAt)) continue;
+      if (parentToolUseId && parentToolUseId !== parent) {
+        // The card registry names only the latest launch. A unique SDK match can
+        // identify an older concurrent call, but cannot move its receipt forward
+        // into a later invocation that happened to reuse the provider ID.
+        const latest = ctx.turn.subagentTasks.get(parentToolUseId);
+        if (!sdkId || latest?.taskId !== taskId || latest.startedAt <= invocation.startedAt) continue;
+      }
+      const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
+      if (!sdkId) origins.set(id, { parent, messageId: request.id });
+      const group = candidates.get(id);
+      if (group) group.push(request);
+      else candidates.set(id, [request]);
+    }
+    for (const [id, group] of candidates) {
+      const request = group[0]!;
+      const index = indexBySegment.get(id);
+      if (group.some(receipt => receipt !== request && !isDeepStrictEqual(receipt, request))) {
+        // The SDK can still establish the counts. Its default tariff cannot settle
+        // a request if an eligible receipt for this model contradicts that tariff.
+        if (index === undefined) continue;
+        const observed = sdk[index]!;
+        if (group.some(receipt => receipt.model === observed.model && receipt.priceVariant !== observed.priceVariant &&
+            compatibleReceiptCounts(receipt, observed))) {
+          merged[index] = { ...observed, ambiguousPriceVariant: true };
+        }
+        continue;
+      }
+      if (index === undefined) {
+        merged.push({ ...request, id });
+      } else if (!merged[index]?.complete) {
+        const previous = merged[index]!;
+        // Four aggregate counters cannot establish either the tariff or how many
+        // cache writes used each TTL. A receipt may extend both TTL buckets, but
+        // must never reclassify cache writes already accounted for by the SDK.
+        const sdk1h = previous.cacheCreate1hTokens ?? 0;
+        const proxy1h = request.cacheCreate1hTokens ?? 0;
+        const sdk5m = (previous.cacheCreateTokens ?? 0) - sdk1h;
+        const proxy5m = (request.cacheCreateTokens ?? 0) - proxy1h;
+        if (request.model !== previous.model || request.priceVariant !== previous.priceVariant ||
+            proxy1h < sdk1h || proxy5m < sdk5m) continue;
+        // A complete receipt can fill missing counters, but a lower counter can
+        // belong to an earlier HTTP request that reused this provider message ID.
+        if (!compatibleReceiptCounts(request, previous)) continue;
+        merged[index] = request.complete ? { ...request, id } : {
+          ...request, id,
+          inputTokens: Math.max(previous.inputTokens, request.inputTokens),
+          outputTokens: Math.max(previous.outputTokens, request.outputTokens),
+          cacheReadTokens: Math.max(previous.cacheReadTokens ?? 0, request.cacheReadTokens ?? 0),
+          cacheCreateTokens: Math.max(previous.cacheCreateTokens ?? 0, request.cacheCreateTokens ?? 0),
+          cacheCreate1hTokens: Math.max(previous.cacheCreate1hTokens ?? 0, request.cacheCreate1hTokens ?? 0),
+        };
+      }
+    }
+  }
+  return merged;
+}
+
 /**
  * 清掉一个 turn 的非 usage 累积状态(usage 由 UsageTracker.endTurn 内部 reset)。
  * turn 收尾共用:正常 Done/done 路径与 empty-response 终态 error 提前 return 路径。
  */
 function resetTurnState(turn: TurnState): void {
+  turn.subagentTasks?.clear();
+  turn.messageIdBySegment?.clear();
+  turn.assistantOnlyUsage?.clear();
   turn.text = '';
   turn.toolUses = 0;
   turn.apiCalls = 0;
@@ -581,6 +799,7 @@ function readToolResultFullText(blockRaw: unknown): ToolResultPair | null {
  * 或流式子消息时序推断可靠，应直接投影成 AgentTaskUpdate。
  */
 interface SubagentToolResult {
+  agentId?: string;
   taskId: string;
   parentToolUseId: string;
   prompt?: string;
@@ -644,7 +863,7 @@ function extractSubagentToolResult(
   if (toolUses !== undefined) usage.toolUses = toolUses;
   if (durationMs !== undefined) usage.durationMs = durationMs;
   return {
-    taskId,
+    taskId, agentId,
     parentToolUseId: toolResult.toolUseId,
     model,
     prompt,
@@ -770,7 +989,7 @@ interface TranslateContext {
     prompt: string;
     model?: string;
   }) => void;
-  getSubagentTaskUsage?: (taskId: string) => AgentTaskUsage | undefined;
+  getSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => (AgentTaskUsage & Pick<ClaudeSubagentTaskUsage, 'billing'>) | undefined;
   /**
    * Maker Memory flush 观察器 — 翻译 status / message_delta event 时, push 完
    * eventQueue 后调一下 (传当前 contextTokens / contextWindow 让 controller 算 ratio)。
@@ -884,6 +1103,8 @@ export function translateSdkMessage(
         if (actualModel) {
           ctx.rt.publishedSubagentModelByParentToolUseId.set(parentToolUseId, actualModel);
         }
+        const invocation = ctx.turn.subagentTasks?.get(parentToolUseId);
+        if (invocation && subagentResult.agentId) invocation.taskId = subagentResult.agentId;
         if (status === 'running' && prompt && !isTerminal) {
           ctx.onSubagentTaskLaunched?.({ taskId, parentToolUseId, prompt, model: actualModel });
         }
@@ -1612,6 +1833,12 @@ function handleAssistant(
           generation: ctx.turn.generation,
         });
       }
+      if (assistantRequestId) {
+        if (parentToolUseId && !reusedSegmentId && ctx.rt.settledProxyUsage?.requests.size) {
+          (ctx.turn.assistantOnlyUsage ??= new Set()).add(segmentId);
+        }
+        (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
+      }
       const streamModel = ctx.rt.streamModelByParentToolUseId.get(parentStreamKey);
       const priceVariant =
         ctx.rt.activeUsagePriceVariantByParent.get(parentStreamKey) ??
@@ -1757,6 +1984,9 @@ function rememberClaudeToolUseId(
   toolName: unknown,
 ): string | null {
   if (typeof toolUseId !== 'string' || toolUseId.length === 0) return null;
+  if ((toolName === 'Agent' || toolName === 'Task') && !ctx.turn.subagentTasks?.has(toolUseId)) {
+    (ctx.turn.subagentTasks ??= new Map()).set(toolUseId, { startedAt: performance.now() });
+  }
   const existingName = ctx.rt.toolUseIdToName.get(toolUseId);
   ctx.rt.toolUseIdToName.set(
     toolUseId,
@@ -2068,6 +2298,10 @@ function handleStreamEvent(
         generation: ctx.turn.generation,
       });
     }
+    ctx.turn.assistantOnlyUsage?.delete(segmentId);
+    if (typeof eventRequestId === 'string' && eventRequestId) {
+      (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, eventRequestId);
+    }
     ctx.rt.activeUsageSegmentByParent.set(parentStreamKey, segmentId);
     if (!parentToolUseId) {
       ctx.rt.mainOpenRequest = {
@@ -2350,34 +2584,48 @@ function handleResult(
 
   // turn 桶快照 — endTurn 会清掉 turn 桶, 必须在调用之前先取出来给后面日志用
   const preTurnEndCacheStats = ctx.tracker.getCacheStats();
-  const turnUsageSegments = ctx.tracker.getTurnUsageSegments();
-  const segmentTotals = turnUsageSegments.reduce<{
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens: number;
-    cacheCreateTokens: number;
-  }>(
-    (sum, segment) => ({
-      inputTokens: sum.inputTokens + segment.inputTokens,
-      outputTokens: sum.outputTokens + segment.outputTokens,
-      cacheReadTokens: sum.cacheReadTokens + (segment.cacheReadTokens ?? 0),
-      cacheCreateTokens: sum.cacheCreateTokens + (segment.cacheCreateTokens ?? 0),
-    }),
-    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
-  );
-  const segmentsMatchResult = resultUsage
-    ? segmentTotals.inputTokens === resultUsage.inputTokens &&
-      segmentTotals.outputTokens === resultUsage.outputTokens &&
-      segmentTotals.cacheReadTokens === (resultUsage.cacheReadTokens ?? 0) &&
-      segmentTotals.cacheCreateTokens === (resultUsage.cacheCreateTokens ?? 0)
-    : false;
+  const sdkSegments = ctx.tracker.getTurnUsageSegments();
+  const origins = new Map<string, { parent: string; messageId: string }>();
+  const proposedSegments = mergeProxyUsage(ctx, sdkSegments, origins);
+  const counters = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const;
+  const sumCounter = (segments: UsageSegment[], key: typeof counters[number]) =>
+    segments.reduce((sum, segment) => sum + (segment[key] ?? 0), 0);
+  const matchesResult = (segments: UsageSegment[]) => !!resultUsage && counters.every(key =>
+    sumCounter(segments, key) === (resultUsage[key] ?? 0));
+  // A provider message ID is not an HTTP request identity. Replacing observed
+  // SDK counts needs independent corroboration, even for a finished receipt.
+  // mergeProxyUsage preserves SDK order and appends any proxy-only requests.
+  const proposalMatches = matchesResult(proposedSegments);
+  const overBudget = counters.filter(key => resultUsage?.[key] !== undefined &&
+    sumCounter(proposedSegments, key) > resultUsage[key]!);
+  // Some result aggregates cover SDK-visible requests only. Keep that proof
+  // on the original SDK segments; it says nothing about appended proxy usage.
+  const sdkOnlyTotal = !proposalMatches && proposedSegments.length > sdkSegments.length && matchesResult(sdkSegments);
+  const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
+    const observed = sdkSegments[index];
+    if (sdkOnlyTotal && observed) {
+      return { ...observed, complete: true, ambiguousPriceVariant: proposal.ambiguousPriceVariant ?? observed.ambiguousPriceVariant };
+    }
+    if (!observed || observed === proposal || !counters.some(key =>
+      (proposal[key] ?? 0) !== (observed[key] ?? 0) && ((observed[key] ?? 0) > 0 || overBudget.includes(key)))) {
+      return proposal;
+    }
+    return proposal.priceVariant === observed.priceVariant ? observed : { ...observed, ambiguousPriceVariant: true };
+  });
+  const segmentsMatchResult = proposalMatches || matchesResult(turnUsageSegments);
   // Only declare request segments complete when an independent turn delta
   // proves that they cover every token bucket. A matching request count is not
   // enough: some providers report cache usage only in the terminal aggregate.
   // On the first result after resume that aggregate may still include history,
   // so a mismatch must fail closed to token-only accounting rather than price
   // an incomplete set of requests.
-  const usageSegmentsComplete = segmentsMatchResult;
+  const partialProxyUsage = turnUsageSegments.some(segment => segment.modelConfirmed && !segment.complete);
+  // The general usage display can subtract a missing historical counter as zero;
+  // that fallback is not an independent measurement for pricing a partial request.
+  const knownCacheBaseline = !aggregateBeforeThisResult ||
+    (aggregateBeforeThisResult.cacheReadTokens !== undefined && aggregateBeforeThisResult.cacheCreateTokens !== undefined);
+  const usageSegmentsComplete = segmentsMatchResult && (!partialProxyUsage ||
+    (knownCacheBaseline && resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined));
   const finalTextForLogs = msg.is_error ? redactSensitiveText(finalText) : finalText;
 
   // turn end usage 锁定: Claude Code result.usage 是 session aggregate,
@@ -2387,7 +2635,7 @@ function handleResult(
   const liveTurnOutput = liveParentOutputTokens(
     ctx,
     resultUsage?.outputTokens,
-    resultUsage != null && segmentTotals.outputTokens === resultUsage.outputTokens,
+    resultUsage != null && sdkSegments.reduce((sum, s) => sum + s.outputTokens, 0) === resultUsage.outputTokens,
   );
   const liveGeneration = ctx.rt.generation;
   // Snap to this turn's streamed main-thread usage: the result aggregate can be
@@ -2573,6 +2821,62 @@ function handleResult(
     ctx.onTurnEnd?.();
     return;
   }
+  // 泄漏工具调用标记(#2518 类 B,临时兜底,按维护者 2026-08-13 review 收窄):
+  // 模型把写坏的工具调用块(缺失前导 < 的 invoke 开标签)当**普通正文**输出,
+  // SDK 解析器从未进入工具调用状态 —— 不能按成功收口:工具没执行,用户无从
+  // 分辨「做完了」和「压根没跑」。**仅在没有任何结构化 tool_use 的回合触发**
+  // (已观测协议特征;有 tool_use 的回合一律不判),命中推一条带稳定 reason
+  // 的 terminal error(main 的有界自动续跑按 reason 放行,不执行泄漏文本、不
+  // 重发原请求),然后**继续**走下方 status Done + done —— 本轮有真实用量,
+  // 砍 done 会丢整轮账(与 is_error 失败序列同构;empty-response 只发 error
+  // 是因为零用量无账可丢)。移除条件见 shared/leaked-tool-markup.ts 文件头。
+  // 正文取「用户实际看到的全文」= emitted + fallbackTail —— 泄漏标记可能只
+  // 存在于 result.result 兜出的未流式尾段;mismatch 分支由下方补扫兜底。
+  const leakedMarkupGuard =
+    !msg.is_error &&
+    !ctx.turn.interruptRequested &&
+    !ctx.turn.sawCompactBoundary &&
+    ctx.turn.toolUses === 0;
+  let leakedMarkupBody = emitted + fallbackTail;
+  let leakedToolMarkup = leakedMarkupGuard ? detectLeakedToolCallMarkup(leakedMarkupBody) : null;
+  // mismatch 分支补扫(Greptile review):full 与 emitted 前缀对不上时 fallbackTail
+  // 为空、full 未展示,但泄漏若只在 full 里,「工具没执行却按成功收口」的实质
+  // 伤害不变 —— 检测依据是本轮模型输出,不限于已展示部分。complete/tail 分支的
+  // full 已被 emitted + fallbackTail 全量覆盖,不会走到这里。
+  if (
+    leakedMarkupGuard &&
+    !leakedToolMarkup &&
+    full.length > 0 &&
+    fallbackTail.length === 0 &&
+    full !== emitted
+  ) {
+    leakedToolMarkup = detectLeakedToolCallMarkup(full);
+    if (leakedToolMarkup) leakedMarkupBody = full;
+  }
+  if (leakedToolMarkup) {
+    // 匿名命中统计(评估移除时机用):只记类别与长度,不记正文 —— 泄漏内容
+    // 可能含命令参数等敏感信息。
+    ctx.log.warn('SDK ◀ turn leaked malformed tool-call markup as plain text', {
+      category: leakedToolMarkup.category,
+      textLength: leakedMarkupBody.length,
+      toolUses: ctx.turn.toolUses,
+      apiCalls: ctx.turn.apiCalls,
+      model: currentModel,
+    });
+    queue.push({
+      type: 'error',
+      data: {
+        // 不承诺自动重试:是否自动续跑由下游 guard(开关/额度/补发结果)决定,
+        // 这里看不到结论 —— 只陈述事实与始终存在的人工重试入口(第三十轮
+        // Codex review)。
+        message:
+          '模型输出了格式错误的工具调用块,未能解析为结构化调用,本轮工具未执行,可重新发送重试。',
+        isTerminal: true,
+        reason: 'malformed-tool-markup',
+      },
+      source: 'claude-code',
+    });
+  }
   // is_error result 才是 API-error envelope 的权威终态。此前 envelope 会立即推
   // terminal error,即使 SDK 随后自动重试成功也会让下游提前收口；现在成功 result
   // 会在 resetTurnState 中丢弃 pendingApiError，失败 result 则在这里一次性报错。
@@ -2733,8 +3037,7 @@ function handleResult(
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
-    usageSegments: turnUsageSegments,
-    usageSegmentsComplete,
+    ...reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };

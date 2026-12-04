@@ -14,12 +14,6 @@ import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import {
-  inboxCelebrationRowKey,
-  recordInboxOrigin,
-  resetInboxClearCelebrationForTest,
-  takeInboxClear,
-} from '@/session/inboxClearCelebration';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -78,7 +72,6 @@ beforeEach(() => {
   mocks.online = true;
   mocks.presenceEpochs.clear();
   resetScheduleIndexThrottleForTesting();
-  resetInboxClearCelebrationForTest();
   remoteSessionStore.clear();
   mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === 'maker:schedule:list') return [];
@@ -470,7 +463,7 @@ describe('task list mark-read', () => {
     mount();
     await markRead();
     expect(Alert.alert).not.toHaveBeenCalled();
-    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:list', []);
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:list', [null, { summaryOnly: true }]);
   });
 
   it('reports a missing Host before sending any request', async () => {
@@ -723,77 +716,6 @@ it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', '
   }
 });
 
-describe('inbox clear celebration disposition settling', () => {
-  it('waits for Done RPC before settling success and keeps the touch origin', async () => {
-    const original = { ...task, id: 'inbox-done', status: 'active' } as RemoteSession;
-    const key = inboxCelebrationRowKey(original);
-    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
-    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
-    let resolvePatch!: (value: RemoteSession) => void;
-    mocks.invoke.mockImplementation((_host, channel) => {
-      if (channel === 'local-db:sessions:patch-meta') {
-        return new Promise<RemoteSession>((resolve) => { resolvePatch = resolve; });
-      }
-      return Promise.resolve([]);
-    });
-    function InboxProbe() {
-      actions = useSessionListActions({ inboxMode: true });
-      return null;
-    }
-    act(() => root.render(createElement(InboxProbe)));
-    recordInboxOrigin({ x: 310, y: 260 });
-    await act(async () => {
-      actions.sessionSwipeControls.onComplete?.(original);
-    });
-    await vi.waitFor(() => expect(resolvePatch).toBeDefined());
-    expect(takeInboxClear([key])).toEqual({ status: 'waiting' });
-
-    await act(async () => {
-      resolvePatch({ ...original, status: 'archived' });
-    });
-    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 }, skipCelebrationHaptic: true });
-  });
-
-  it('invalidates disposition when Done RPC fails and settles null origin after Snooze sheet closes', async () => {
-    const failedTask = { ...task, id: 'inbox-fail', status: 'active' } as RemoteSession;
-    const snoozeTask = { ...task, id: 'inbox-snooze', status: 'active' } as RemoteSession;
-    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', failedTask);
-    remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', snoozeTask);
-    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
-    const until = '2026-12-05T09:00:00.000Z';
-    mocks.invoke.mockImplementation(async (_host, channel, args) => {
-      if (channel === 'local-db:sessions:patch-meta') {
-        if (args[0] === 'inbox-fail') throw new Error('WRITE_FAILED');
-        return { ...snoozeTask, snoozedUntil: until };
-      }
-      return [];
-    });
-    function InboxProbe() {
-      actions = useSessionListActions({ inboxMode: true });
-      return null;
-    }
-    act(() => root.render(createElement(InboxProbe)));
-    recordInboxOrigin({ x: 200, y: 200 });
-    await act(async () => {
-      actions.sessionSwipeControls.onComplete?.(failedTask);
-    });
-    expect(takeInboxClear([inboxCelebrationRowKey(failedTask)])).toEqual({ status: 'invalid' });
-
-    // Snooze via sheet settles with null origin so HomeSurface uses the Pending header center.
-    recordInboxOrigin({ x: 99, y: 99 });
-    await act(async () => {
-      actions.sessionSwipeControls.onSnooze?.(snoozeTask);
-    });
-    await act(async () => {
-      actions.confirmSnooze(until);
-    });
-    await act(async () => {
-      actions.handleSnoozeClosed();
-    });
-    expect(takeInboxClear([inboxCelebrationRowKey(snoozeTask)])).toEqual({ status: 'success', origin: null });
-  });
-});
-
 // Unit regression: dual-pane sidebar archive and inbox complete (online archive,
 // pinned/automation mark-read, offline queue) must prepare the advance snapshot
 // up front and commit it only once the action actually applies/succeeds.
@@ -995,7 +917,7 @@ describe('swipe action dispatch haptics', () => {
     expect(mocks.playHaptic).not.toHaveBeenCalled();
   });
 
-  it('plays archive haptic on onRequestWritten once, never on cancelled alert, pre-send failure, or sheet archive', async () => {
+  it('plays commit haptic on swipe-archive onRequestWritten once, never on cancelled alert, pre-send failure, or sheet archive', async () => {
     const active = { ...task, id: 'archive-haptic', status: 'active' } as RemoteSession;
     remoteSessionStore.upsertDeviceSession('old-shard', 'Host', active);
     vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
@@ -1023,11 +945,11 @@ describe('swipe action dispatch haptics', () => {
     await vi.waitFor(() => expect(triggerWritten).toBeDefined());
     expect(mocks.playHaptic).not.toHaveBeenCalled();
     act(() => triggerWritten!());
-    expect(mocks.playHaptic.mock.calls).toEqual([['archive']]);
+    expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
     await act(async () => { resolvePatch!({ ...active, status: 'archived' }); });
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
 
-    // Cancelled automation confirmation prompt stays silent; confirming plays archive haptic on dispatch.
+    // Cancelled automation confirmation prompt stays silent; confirming plays commit haptic on dispatch.
     mocks.playHaptic.mockClear();
     const scheduled = { ...task, id: 'sched-archive', status: 'active' } as RemoteSession;
     remoteSessionStore.upsertDeviceSession('old-shard', 'Host', scheduled);
@@ -1058,7 +980,7 @@ describe('swipe action dispatch haptics', () => {
       // Reading the confirmation dialog for 10s must not expire the haptic freshness window.
       vi.advanceTimersByTime(10_000);
       await act(async () => { confirmBtn?.onPress?.(); });
-      expect(mocks.playHaptic.mock.calls).toEqual([['archive']]);
+      expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
     } finally {
       vi.useRealTimers();
     }
@@ -1090,7 +1012,7 @@ describe('swipe action dispatch haptics', () => {
     expect(mocks.playHaptic).not.toHaveBeenCalled();
   });
 
-  it('plays success haptic once on inbox swipe-complete dispatch across online, offline, pinned/automation, and failure paths', async () => {
+  it('plays commit haptic once on inbox swipe-complete dispatch across online, offline, pinned/automation, and failure paths', async () => {
     const onlineTask = { ...task, id: 'inbox-ok', status: 'active' } as RemoteSession;
     const pinnedTask = { ...task, id: 'inbox-pin', status: 'active', pinnedAt: '2026-12-01T00:00:00Z' } as RemoteSession;
     const failedTask = { ...task, id: 'inbox-err', status: 'active' } as RemoteSession;
@@ -1110,7 +1032,7 @@ describe('swipe action dispatch haptics', () => {
     }
     act(() => root.render(createElement(InboxHapticProbe)));
 
-    // Online archive completion plays 'success' immediately on onRequestWritten and marks clear celebration deduplicated.
+    // Online archive completion plays 'commit' immediately on onRequestWritten.
     let resolvePatch!: (value: RemoteSession) => void;
     let triggerPatchWritten!: () => void;
     let resolvePinnedRead!: () => void;
@@ -1147,21 +1069,16 @@ describe('swipe action dispatch haptics', () => {
     await vi.waitFor(() => expect(triggerPatchWritten).toBeDefined());
     expect(mocks.playHaptic).not.toHaveBeenCalled();
     act(() => triggerPatchWritten());
-    expect(mocks.playHaptic.mock.calls).toEqual([['success']]);
+    expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
     await act(async () => { resolvePatch({ ...onlineTask, status: 'archived' }); });
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
-    expect(takeInboxClear([inboxCelebrationRowKey(onlineTask)])).toEqual({
-      status: 'success',
-      origin: null,
-      skipCelebrationHaptic: true,
-    });
 
-    // Pinned inbox Done plays 'success' once immediately when attention-clear writes out (never 'read').
+    // Pinned inbox Done plays 'commit' once immediately when attention-clear writes out (never 'read').
     mocks.playHaptic.mockClear();
     await act(async () => { actions.sessionSwipeControls.onComplete?.(pinnedTask); });
     await vi.waitFor(() => expect(triggerPinnedWritten).toBeDefined());
     act(() => triggerPinnedWritten());
-    expect(mocks.playHaptic.mock.calls).toEqual([['success']]);
+    expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
     await act(async () => resolvePinnedRead());
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
 
@@ -1170,16 +1087,16 @@ describe('swipe action dispatch haptics', () => {
     await act(async () => { actions.sessionSwipeControls.onComplete?.(failedTask); });
     expect(mocks.playHaptic).not.toHaveBeenCalled();
 
-    // Offline inbox Done queues locally and plays 'success'; offline undo-complete plays 'archive'.
+    // Offline inbox Done queues locally and plays 'commit'; offline undo-complete also plays 'commit'.
     deviceOffline = true;
     await act(async () => { actions.sessionSwipeControls.onComplete?.(offlineTask); });
-    expect(mocks.playHaptic.mock.calls).toEqual([['success']]);
+    expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
 
     mocks.playHaptic.mockClear();
     await act(async () => {
       actions.sessionSwipeControls.onArchive({ ...offlineTask, status: 'archived' });
     });
-    expect(mocks.playHaptic.mock.calls).toEqual([['archive']]);
+    expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
   });
 
   it.each(['archive', 'pinned'] as const)('keeps inbox clear silent after a late %s Done receipt', async (mode) => {
@@ -1205,15 +1122,12 @@ describe('swipe action dispatch haptics', () => {
       });
       mount();
       await act(async () => { actions.sessionSwipeControls.onComplete?.(activeTask); });
-      const rowKey = inboxCelebrationRowKey(activeTask);
-      expect(takeInboxClear([rowKey])).toEqual({ status: 'waiting' });
 
       vi.advanceTimersByTime(5_000);
       act(() => write());
       vi.advanceTimersByTime(1_000);
       await act(async () => { finish(); });
       expect(mocks.playHaptic).not.toHaveBeenCalled();
-      expect(takeInboxClear([rowKey])).toEqual({ status: 'success', origin: null, skipCelebrationHaptic: true });
     } finally {
       vi.useRealTimers();
     }

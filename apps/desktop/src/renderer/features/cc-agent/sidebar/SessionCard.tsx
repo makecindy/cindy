@@ -1,3 +1,4 @@
+import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -47,6 +48,7 @@ import { useTranslation } from 'react-i18next';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 
 import { cn } from '@/lib/utils';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { ScheduleBindingBadge } from './ScheduleBindingBadge';
 import { AutomationSessionButton } from './AutomationSessionButton';
@@ -173,6 +175,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   hideInboxActions = false,
   session,
   isActive,
+  isNavigationActive = isActive,
   isRunning,
   isAttached = false,
   hasAttentionNotification,
@@ -212,7 +215,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const pluginPage = session.source === 'plugin-page';
-  const hoverText = pluginPage ? session.pluginPageHoverText : undefined;
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
   const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
   const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
@@ -296,6 +298,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   // Explicit archive of an offline computer's task is queued and replayed on reconnect.
   const canQueueOfflineArchive = !navigationOnly && canQueueOfflineSessionArchive(session);
   const pendingOfflineArchive = isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
+  const hoverText = pluginPage
+    ? session.pluginPageHoverText
+    : pendingOfflineArchive && !inboxMode
+      ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
+      : undefined;
   const canQuickArchive =
     !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
@@ -378,6 +385,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const [shareExportOpen, setShareExportOpen] = useState(false);
   const confirmPillRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
+    usePointerNavigationFocus(cardRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
 
   // 归档/删除前那次 dirty-worktree 预检要在 main 侧跑 git status,是"点了归档、
@@ -479,8 +488,9 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   );
 
   const handleClick = useCallback(
-    (e: React.MouseEvent) => {
+    (e: ReactMouseEvent<HTMLDivElement>) => {
       if (isEditing) return;
+      trackPointerNavigation(e);
       // 透传修饰键与按钮：常态主修饰键/中键新窗打开，Shift 或多选态下走多选，普通左键导航。
       onClick(session.id, {
         shiftKey: e.shiftKey,
@@ -490,7 +500,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         button: e.button,
       });
     },
-    [isEditing, onClick, session.id],
+    [isEditing, onClick, session.id, trackPointerNavigation],
   );
 
   const handleAuxClick = useCallback(
@@ -784,11 +794,13 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         }
       }}
       onClick={handleClick}
+      onBlur={cancelPointerNavigation}
       onAuxClick={handleAuxClick}
       onDoubleClick={handleDoubleClick}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (!isEditing && (e.key === 'Enter' || e.key === ' ')) {
+          cancelPointerNavigation();
           e.preventDefault();
           onClick(session.id, {
             shiftKey: e.shiftKey,
@@ -847,6 +859,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       )}
       aria-current={isActive ? 'page' : undefined}
       aria-selected={isSelected || undefined}
+      {...themeDecorRowProps(isActive)}
     >
       {variant === 'list' ? (
         // ── list 变体:扁平 Telegram 风行 ── 第 1 行标题 + 右上角时间(hover 让位

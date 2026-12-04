@@ -69,7 +69,9 @@ import type { Logger } from '../logger.js';
 import type { createColdPiRehydrationForWindowVerification } from './coldPiRehydration.js';
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
-import type { ScheduledModelSelection } from './scheduledModelSelection.js';
+import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
+import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
+import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
 
 /** Moved from register.ts (registerMakerIpc). */
 export type InternalRuntimeSelectionOptions = {
@@ -83,6 +85,8 @@ export type InternalRuntimeSelectionOptions = {
   beforeMutation?: () => Promise<void>;
   /** Internal calls from the send / switch transaction already own the route lock. */
   sessionLockHeld?: boolean;
+  /** Stage against the stored route instead of editing the projected scheduled baseline. */
+  useStoredRoute?: boolean;
   applyingUserSelectionOnSend?: boolean;
   modelChoiceCommit?: SessionModelChoiceCommit;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
@@ -154,10 +158,11 @@ export interface SessionRuntimeSelectionPorts {
   canApplyAutomaticRuntimeSelection: (sessionId: string, expectedGeneration?: number) => boolean;
   applyAgentDeviceRuntimeSelection: (input: AgentDeviceRuntimeSelectionInput) => ReturnType<ApplySessionRuntimeSelection>;
   assertModelRouteUsable: (agent: AgentKind, model: string, providerId: string | null, remoteHostId?: string | null, unavailableCode?: 'MODEL_SELECTION_UNAVAILABLE') => Promise<string | undefined>;
+  readUsableAgentDeviceProviders?: ReadUsableAgentDeviceProviders;
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   resolvePendingRuntimeAxisPatch: (sessionId: string, patch: SessionRuntimeAxisPatch) => Promise<SessionRuntimeAxisPatch>;
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
-  updateScheduledPreference: (sessionId: string, patch: { effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null, expectedBaseline?: string | null) => Promise<unknown>;
+  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null) => Promise<unknown>;
   reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
   log: Logger;
   localModelWindowSwitchErrorCode: (code: IpcErrorCode) => IpcErrorCode;
@@ -187,7 +192,7 @@ export interface AgentDeviceRuntimeSelectionInput {
   sessionId: string;
   model: string;
   providerId: unknown;
-  atomicSelection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast' } | undefined;
+  atomicSelection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean } | undefined;
   /** 渲染端按那台的目录确认过的目标上下文窗口(换到更小窗口的模型时)。 */
   confirmedContextWindow?: number;
   internalOptions: InternalRuntimeSelectionOptions;
@@ -232,6 +237,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       canApplyAutomaticRuntimeSelection,
       applyAgentDeviceRuntimeSelection,
       assertModelRouteUsable,
+      readUsableAgentDeviceProviders,
       agentSwitchDeps,
       resolvePendingRuntimeAxisPatch,
       rehydrateColdPiRuntimeForWindowVerification,
@@ -420,6 +426,48 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         return { deferred: false, superseded: true };
       }
       const live = makerPort.getSession(sessionId);
+      const parsedScheduledBaseline = parseScheduledModelBaseline(runtimeStatus.scheduledModelBaseline);
+      const activeScheduledBaseline =
+        internalOptions.source === 'user'
+        && !internalOptions.applyingUserSelectionOnSend
+        && !internalOptions.configStaged
+        && !internalOptions.useStoredRoute
+        && !internalOptions.modelChoiceCommit
+        && parsedScheduledBaseline
+        && !parsedScheduledBaseline.pendingBotProfileVersion
+          ? parsedScheduledBaseline
+          : null;
+      if (activeScheduledBaseline) {
+        return applyScheduledBaselineSelection({
+          sessionId,
+          model,
+          providerId,
+          atomicSelection,
+          routeExplicit,
+          remoteHostId: runtimeStatus.remoteHostId,
+          currentAgentDeviceId: runtimeStatus.agentDeviceId,
+          rawScheduledModelBaseline: runtimeStatus.scheduledModelBaseline,
+          baseline: activeScheduledBaseline,
+          internalOptions,
+          ports: {
+            agentSwitchPending,
+            agentSwitchDeps,
+            assertModelRouteUsable,
+            readUsableAgentDeviceProviders,
+            updateScheduledPreference,
+            reconcileBotModelRoute,
+            broadcastSessionPatched,
+            broadcastSessionRuntimeProjection,
+            markRemoteSettingPersistedInsideHandler,
+            getDesktopProviderService,
+            listSshCodexProviders,
+            log,
+          },
+          assertRuntimeOwnerCurrent,
+          assertSharedTaskCurrent,
+          supersededByOwnerBoundary,
+        });
+      }
       const applyModelChoicePermission = async () => {
         const permissionMode = internalOptions.modelChoiceCommit?.permissionMode;
         const currentLive = permissionMode ? makerPort.getSession(sessionId) : undefined;
@@ -751,16 +799,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           previousIntent.targetAgentKind === dbToMakerAgentKind(runtimeStatus.agentKind) &&
           previousIntent.providerId === selectedProviderId ? previousIntent.confirmedContextWindow : undefined);
         const deviceLinkModelSelectionOrigin = readDeviceLinkModelSelectionOrigin();
-        const scheduledBaseline = parseScheduledModelBaseline(runtimeStatus.scheduledModelBaseline);
         const currentAgentDeviceId = runtimeStatus.agentDeviceId ?? null;
         const projectedAgentDeviceId =
-          scheduledBaseline?.agentDeviceId !== undefined
-            ? scheduledBaseline.agentDeviceId
+          parsedScheduledBaseline?.agentDeviceId !== undefined
+            ? parsedScheduledBaseline.agentDeviceId
             : currentAgentDeviceId;
         const intent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
           ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
           ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
+          ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
           ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
           ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
           sameAgentSelection: true,
@@ -774,7 +822,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
         };
-        await agentSwitchPending.set(sessionId, intent);
+        await agentSwitchPending.set(sessionId, intent, {
+          beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
+        });
         agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
         wakeSessionInputAfterCredentialSwitch(sessionId);
         const response = { deferred: true, superseded: false, pendingUntilSend: true };
@@ -1110,10 +1160,18 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         agentKind: AgentKind,
         routeModelId: string,
         pid: string | null,
-      ): number | null => resolveConfiguredContextWindow(
-        getActiveCatalog(), agentKind, pid, routeModelId, sessionContextWindowBudget,
-        ownerWindowRebuild ? 'required' : undefined,
-      );
+        verification = ownerWindowRebuild ? 'required' as const : undefined,
+      ): number | null => {
+        // Created Claude subscriptions can publish account-specific model metadata.
+        // Use the route's projected models, which the picker and admission just read.
+        const subscription = agentKind === 'claude-code' && pid
+          ? runtimeProviders.find(provider => provider.id === pid && provider.subscriptionPool === 'anthropic')
+          : undefined;
+        return resolveConfiguredContextWindow(
+          subscription ? { providers: [subscription] } : getActiveCatalog(),
+          agentKind, pid, routeModelId, sessionContextWindowBudget, verification,
+        );
+      };
       if (runtimeAgentKind && (runtimeRouteChanged || piConfigurationRefresh || confirmedContextWindow !== undefined)) {
         const resolveRouteWindow = (_agentKind: string, modelId: string, pid: string | null) =>
           // SSH Codex 路由用上游新增的 SSH provider 快照解析（那边保持上游语义、不跟任务预算走）；
@@ -1173,6 +1231,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokensKnown,
           contextTokens,
         );
+        // Rebuilding Pi can retire the live source. A preview marked as a rebuild
+        // cannot prove its target capacity using a task budget or a display fallback.
+        if (localWindowRebuild && runtimeAgentKind === 'pi' && runtimeRouteChanged && piPreview?.action === 'rebuild' &&
+            runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
+            resolveConfiguredContextWindow(getActiveCatalog(), 'pi', targetRouteProviderId,
+              model, sessionContextWindowBudget, 'required') === null) {
+          if (rehydratedColdPiRuntime) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));
+          throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
+            'Pi cannot rebuild this task with an unverified target context window');
+        }
         ownerPiFinalWindow = ownerWindowRebuild && runtimeAgentKind === 'pi' &&
           !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection;
         const windowGateFailure = ownerWindowRebuild && runtimeAgentKind !== 'codex' &&
@@ -1253,8 +1321,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           try {
             preparation = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
               contextWindow: targetContextWindow!,
-              verifiedHandoffWindow: runtimeAgentKind ? resolveConfiguredContextWindow(
-                getActiveCatalog(), runtimeAgentKind, targetRouteProviderId, model, sessionContextWindowBudget, 'required',
+              verifiedHandoffWindow: runtimeAgentKind ? resolveWindowForRoute(
+                runtimeAgentKind, model, targetRouteProviderId, 'required',
               ) : null,
               nextInputChars: internalOptions.nextInputChars,
               recheckTargetPressure: true,
