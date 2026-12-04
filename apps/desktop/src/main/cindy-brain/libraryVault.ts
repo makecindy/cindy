@@ -1722,7 +1722,16 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('STREAM_INVALID', `字节数不完整(已收 ${stream.written} / 声明 ${stream.totalBytes})`);
       }
-      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
+      // 与 write 一致：检查点落盘前先解析目标并作为边界传入，检查点会在等待前锚定目标目录链、
+      // 等待后复验；否则等待期间目标父目录被同路径重建时，下面的 resolveTarget 会把新目录当成可信。
+      const preResolved = await this.resolveTarget(stream.relPath);
+      if (!('target' in preResolved)) {
+        await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+        return preResolved;
+      }
+      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent, [
+        { relPath: stream.relPath, target: preResolved.target, usageTarget: preResolved.usageTarget },
+      ]);
       if (checkpoint) {
         if (checkpoint.retryable === true) {
           stream.lastAt = this.now();
