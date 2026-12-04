@@ -916,6 +916,14 @@ export function buildHandoff(
   const entries: ReplayEntry[] = [];
   for (const message of messages) {
     const record = replayRecord(message, opts.includeToolResults !== false);
+    // Claude expands image @mentions in replay text as new attachments. Keep
+    // the historical path readable while leaving current-turn mentions active.
+    if (record && opts.reason === 'model-window-switch' && opts.toLabel === 'Claude Code') {
+      record.text = record.text.replace(
+        /(^|\s)@(?="[^"\r\n]+\.(?:png|jpe?g|gif|webp)"|[^\s"]+\.(?:png|jpe?g|gif|webp)(?=\s|$))/gi,
+        '$1',
+      );
+    }
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
       entries.push({ role: message.role, record });
     }
