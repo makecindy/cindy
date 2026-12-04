@@ -1636,6 +1636,19 @@ export function buildAskUserQuestionDecision(
   };
 }
 
+/**
+ * Whether an ask_user_question decision closes the card rather than answering it: an
+ * explicit dismissal, or a submission with no answer keys, skipped questions or attachments
+ * (the Close button sends `{}`). The Host persists this verdict, so optimistic client copies
+ * must use the same rule or a closed card first shows as answered and then jumps back.
+ */
+export function isAskUserDecisionCancelled(decision: Record<string, unknown>): boolean {
+  if (decision.dismissed === true) return true;
+  const hasAnswerKeys = Object.keys((decision.answers ?? {}) as object).length > 0;
+  const hasAttachments = Array.isArray(decision.attachments) && decision.attachments.length > 0;
+  return !hasAnswerKeys && !normalizeAskSkippedKeys(decision.skippedKeys)?.length && !hasAttachments;
+}
+
 export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];

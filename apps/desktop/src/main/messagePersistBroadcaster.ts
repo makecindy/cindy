@@ -36,6 +36,7 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  */
 
 import {
+  isAskUserDecisionCancelled,
   normalizeAskQuestionResponder,
   normalizeAskSkippedKeys,
   parseOutputLimitDetails,
@@ -2521,10 +2522,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
       const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
       const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
-      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
-      const cancelled =
-        decision.dismissed === true ||
-        (!hasExplicitAnswerKeys && !skippedKeys?.length && rawImages.length === 0);
+      // Shared with the Mobile optimistic copy so both sides agree on "closed".
+      const cancelled = isAskUserDecisionCancelled(decision);
       const images = cancelled
         ? []
         : rawImages.flatMap((entry) => {

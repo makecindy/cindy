@@ -3,7 +3,12 @@ import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { historyTurnEnded, nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
-import { answeredAsyncQuestionRequestId, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import {
+  answeredAsyncQuestionRequestId,
+  isAnsweredAsyncQuestionClientId,
+  isAskUserDecisionCancelled,
+  normalizeAskSkippedKeys,
+} from '@cindy/maker-shared/interaction';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import {
   createContext,
@@ -457,8 +462,10 @@ function buildResolvedInteractionContent(
 ): Record<string, unknown> {
   const existing = isRecord(existingContent) ? existingContent : {};
   if (kind === 'ask_user_question') {
-    const cancelled = decision.dismissed === true;
+    // Same verdict the Host persists: Close sends `{}`, which is a cancel, not an answer.
+    const cancelled = isAskUserDecisionCancelled(decision);
     const answers = isRecord(decision.answers) ? decision.answers : {};
+    const skippedKeys = cancelled ? undefined : normalizeAskSkippedKeys(decision.skippedKeys);
     const questions = Array.isArray(request?.questions)
       ? request.questions
       : Array.isArray(existing.questions)
@@ -474,6 +481,7 @@ function buildResolvedInteractionContent(
       status: cancelled ? 'cancelled' : 'answered',
       answers,
       ...(withdrawalReason ? { withdrawalReason } : {}),
+      ...(skippedKeys ? { skippedKeys } : {}),
     };
   }
   const behavior = decision.behavior === 'allow' ? 'allow' : 'deny';
@@ -572,7 +580,7 @@ function applyInteractionResolutionToMessages(
   );
   const acceptedAt = Date.now();
   const shouldAnchorAsyncTail = kind === 'ask_user_question'
-    && decision.dismissed !== true
+    && !isAskUserDecisionCancelled(decision)
     && !hasAnsweredAsyncQuestionReply(existingList, requestId)
     && (
       params.item?.request.delivery === 'async'
