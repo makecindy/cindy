@@ -268,6 +268,50 @@ test('a queue write while paused keeps the user pause', async t => {
   assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.text), ['next job, edited']);
 });
 
+// #15052: scheduler 的写入不走每任务 command() 队列，所以 control_session(pause) 能在
+// 写盘守卫仍持有的时候落地。守卫的持有权必须独立于用户暂停：写完只释放自己那份。
+// 这里直接在队列协调器上复现这个交错（真实写盘窗口在单测里不可控），断言暂停仍在、
+// 且回合结束后队首不会被提前派发。
+//
+// 测试价值
+// - 生产入口与可观察结果：`sessionControlCommand`（Host 的 control_session(pause)）与
+//   队列守卫共用的 `execution-pause` 交互锁；观察写盘结束后 `isExecutionPaused` 与
+//   队列是否被自动派发。
+// - Bug／规则依据：#15052（#14970 的同一类残留竞态）；用户显式暂停不能被写盘释放解除。
+// - 现有覆盖缺口：相邻用例只覆盖「写盘前就已经暂停」，没有覆盖「写盘期间用户才按暂停」。
+// - 最小失败输入：写盘守卫持有时执行 control_session(pause)，随后释放守卫。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+test('a control pause landing during a queue write survives the write', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'pause-during-write';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const coordinator = h.queue.orcaCoordinator();
+  const session = h.maker.getSession(id);
+  // A durable queue write is in flight: the guard the queue takes around its snapshot.
+  coordinator.setInputWritePause(id, true);
+  // control_session(pause) lands while that write is still pending.
+  await h.queue.sessionControlCommand(id, () => {
+    coordinator.setExecutionPaused(id, true);
+    return { ok: true };
+  }, { resumeInteractions: true });
+  // The write finishes and gives back only its own holder.
+  coordinator.setInputWritePause(id, false);
+  assert.equal(coordinator.isExecutionPaused(id), true,
+    'the finished write must not lift the pause the user asked for');
+  assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  session.emit({ type: 'done', data: {} });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
+  assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  // An explicit Resume releases the owner's holder and delivers exactly once.
+  await h.queue.enqueue(id, { clientId: 'after-resume', text: 'stays queued' });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'a later write still keeps the owner pause');
+  await h.queue.resume(id);
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['long job', 'stays queued']);
+});
+
 // v1 control must invoke the engine's actual compaction capability. The relay
 // test covers the wire; this test covers the Host runtime boundary it delegates to.
 test('session control compaction uses native Pi capability and rejects unsupported engines', async () => {

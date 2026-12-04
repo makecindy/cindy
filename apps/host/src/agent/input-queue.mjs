@@ -294,18 +294,31 @@ export function createInputQueue(deps) {
       deps.interactions?.resume?.(id);
     }
     /**
-     * A queue write pauses dispatch so a send cannot overtake the durable write. That
-     * guard shares the lock with control_session(pause), so remember what it found and
-     * put it back (#14970): writing an input must not resume a task the user paused.
+     * A queue write pauses dispatch so a send cannot overtake the durable write. The guard
+     * registers its own holder instead of toggling control_session(pause)'s lock (#14970,
+     * #15052): a pause the user asks for while the write is pending stays owned by them, and
+     * a write that finishes cannot resume the task they paused.
+     *
+     * Returns the guard token to hand back to `releaseWritePause`; it is never undefined so
+     * callers can keep using it as "the guard was taken".
      */
     function pauseForWrite(id) {
-      const paused = coordinator.isExecutionPaused(id);
-      coordinator.setExecutionPaused(id, true);
-      return paused;
+      coordinator.setInputWritePause(id, true);
+      return true;
     }
-    function releaseWritePause(id, pausedBeforeWrite) {
-      if (pausedBeforeWrite) return;
-      unpause(id);
+    /**
+     * Gives the guard's holder back, always — a failed write keeps its own pause through
+     * `persistenceFailed`, so this must not leave the holder behind or the queue would
+     * never dispatch again after the owner resumes.
+     */
+    function releaseWritePause(id, guard) {
+      if (!guard) return;
+      coordinator.setInputWritePause(id, false);
+      // The write used to lift the shared lock, and that also resumed deferred interaction
+      // cards. Keep that when the guard was the last holder; a pause the owner still holds
+      // must not deliver them.
+      if (profileHold || coordinator.isExecutionPaused(id)) return;
+      deps.interactions?.resume?.(id);
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
@@ -600,7 +613,7 @@ export function createInputQueue(deps) {
           acceptedCallbacks.discard(req.clientId);
           throw error;
         } finally {
-          if (!stateFor(id).persistenceError) releaseWritePause(id, pausedBeforeWrite);
+          releaseWritePause(id, pausedBeforeWrite);
         }
       },
     });
@@ -657,7 +670,7 @@ export function createInputQueue(deps) {
         } finally {
           // Release only the pause this mutation took. A persistence failure keeps its own
           // pause: resuming there would send a queue the disk does not have.
-          if (!state.persistenceError) releaseWritePause(id, pausedBeforeWrite);
+          releaseWritePause(id, pausedBeforeWrite);
         }
       });
     }
@@ -1085,8 +1098,15 @@ export function createInputQueue(deps) {
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
         const expectedClearBoundary = readExpectedClearBoundary(userInputOptions);
         let wakeAfterRouteLock = false;
-        // The pause this input's write guard found, restored after the write (#14970).
+        // The write guard this input holds; `releaseWriteGuard` gives it back exactly once
+        // (the guard owns its pause, so a failed write no longer keeps the holder, #14970/#15052).
         let pausedBeforeWrite = false;
+        let writeGuardReleased = false;
+        const releaseWriteGuard = () => {
+          if (writeGuardReleased) return;
+          writeGuardReleased = true;
+          releaseWritePause(id, pausedBeforeWrite);
+        };
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
@@ -1228,11 +1248,9 @@ export function createInputQueue(deps) {
             if ((remoteAssignment || handoff?.companion || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
-            if (!state.persistenceError) {
-              if (routeSignal) wakeAfterRouteLock = true;
-              else if (remoteAssignment) runOutsideDeviceLinkInvokeContext(() => releaseWritePause(id, pausedBeforeWrite));
-              else releaseWritePause(id, pausedBeforeWrite);
-            }
+            if (routeSignal) wakeAfterRouteLock = true;
+            else if (remoteAssignment) runOutsideDeviceLinkInvokeContext(releaseWriteGuard);
+            else releaseWriteGuard();
             const projection = await finishEnqueue();
             remoteAssignment?.assertAccess();
             return projection;
@@ -1246,44 +1264,50 @@ export function createInputQueue(deps) {
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
         };
-        if (!handoff) {
-          const result = await command(id, state => enqueue(state), { restoreQueue: !claimsRemoteAssignment });
-          if (result !== NEEDS_ARCHIVE_RESTORE_LOCK) return result;
-        }
-        // Handoff, runtime starts, and direct sends take command -> route lock.
-        // Deletion takes the route lock first; its Stop cancels lock admission
-        // before draining the commands. A write that already holds the lock
-        // must finish its own admission checks and release it normally.
-        const result = await command(id, async state => {
-          assertAdmitted(state);
-          const signal = inputRouteSignal(id, generation);
-          let acquired = false;
-          try {
-            return await withSessionRouteLock(id, async () => {
-              acquired = true;
-              if (!handoff) return enqueue(state, signal);
-              const target = await handoff.validateTarget();
-              if (!target.ok) return target;
-              assertAdmitted(state);
-              // A refused target must not load or reconcile its durable queue.
-              await coordinator.ensureQueueRestored(id);
-              assertAdmitted(state);
-              const queued = await enqueue(state, signal);
-              return queued?.ok === false ? queued : target;
-            }, signal);
-          } catch (error) {
-            if (!acquired && signal.aborted) assertAdmitted(state);
-            throw error;
+        // The guard is given back outside the route lock: releasing it schedules a drain, and
+        // a drain must take that lock as an independent operation. A persistence failure must
+        // not strand the guard either — the queue's own failure pause keeps the lock instead.
+        try {
+          if (!handoff) {
+            const result = await command(id, state => enqueue(state), { restoreQueue: !claimsRemoteAssignment });
+            if (result !== NEEDS_ARCHIVE_RESTORE_LOCK) return result;
           }
-        }, { restoreQueue: !handoff });
-        const state = states.get(id);
-        // A drain scheduled inside the route lock inherits its async context.
-        // Start it after release so its send takes the lock as an independent operation.
-        if (!wakeAfterRouteLock || !state || !isCurrent() || closing || state.closed
-            || state.persistenceError || state.admission !== admission
-            || !coordinator.isGenerationCurrent(id, generation)) return result;
-        releaseWritePause(id, pausedBeforeWrite);
-        return handoff ? result : api.projection(id);
+          // Handoff, runtime starts, and direct sends take command -> route lock.
+          // Deletion takes the route lock first; its Stop cancels lock admission
+          // before draining the commands. A write that already holds the lock
+          // must finish its own admission checks and release it normally.
+          const result = await command(id, async state => {
+            assertAdmitted(state);
+            const signal = inputRouteSignal(id, generation);
+            let acquired = false;
+            try {
+              return await withSessionRouteLock(id, async () => {
+                acquired = true;
+                if (!handoff) return enqueue(state, signal);
+                const target = await handoff.validateTarget();
+                if (!target.ok) return target;
+                assertAdmitted(state);
+                // A refused target must not load or reconcile its durable queue.
+                await coordinator.ensureQueueRestored(id);
+                assertAdmitted(state);
+                const queued = await enqueue(state, signal);
+                return queued?.ok === false ? queued : target;
+              }, signal);
+            } catch (error) {
+              if (!acquired && signal.aborted) assertAdmitted(state);
+              throw error;
+            }
+          }, { restoreQueue: !handoff });
+          const state = states.get(id);
+          // A drain scheduled inside the route lock inherits its async context.
+          // Start it after release so its send takes the lock as an independent operation.
+          if (!wakeAfterRouteLock || !state || !isCurrent() || closing || state.closed
+              || state.persistenceError || state.admission !== admission
+              || !coordinator.isGenerationCurrent(id, generation)) return result;
+          return handoff ? result : api.projection(id);
+        } finally {
+          releaseWriteGuard();
+        }
       },
       /**
        * Capture the input epoch before any asynchronous preparation. The stamp is
@@ -1430,7 +1454,7 @@ export function createInputQueue(deps) {
           removeInput();
           const cancelled = await cancellation;
           await flushed(id);
-          if (!state.persistenceError) releaseWritePause(id, pausedForCancellation);
+          releaseWritePause(id, pausedForCancellation);
           caller?.assertInputDeliveryAccess?.();
           return { ...api.projection(id), inputDeliveryCancelled: cancelled };
         }, { restoreQueue: false });
@@ -1469,7 +1493,7 @@ export function createInputQueue(deps) {
             }
             await flushed(id);
             await attachmentOwnership.markDurable(id, clientId);
-            if (!state.persistenceError) releaseWritePause(id, pausedBeforeWrite);
+            releaseWritePause(id, pausedBeforeWrite);
             return api.projection(id);
           } finally {
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
