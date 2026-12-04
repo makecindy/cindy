@@ -229,6 +229,7 @@ import {
   composerDocPlainText,
   discardProvisionalDraftTask,
   ensureProvisionalDraftTask,
+  prepareProvisionalDraftForSend,
   previewProvisionalDraftTitle,
   provisionalDraftArgsKey,
   provisionalDraftTaskGeneration,
@@ -5416,7 +5417,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const engineDataOwnerAtSend = getDataOwnerGeneration();
       const submittingPage = activeDraftPage.current;
-      if (baseRepo) flushDraft(NEW_MAKER_DRAFT_KEY);
+      if (baseRepo || (!isDeviceLinkDraft && effectiveWritableDirs.length === 0)) {
+        flushDraft(NEW_MAKER_DRAFT_KEY);
+      }
       const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
       const targetDraft = getDraft();
       const isCurrentDataOwner = () =>
@@ -5533,7 +5536,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } else {
               // No working directory is available for execution until Main confirms the checkout.
               sessionsStore.setCreationPreview(buildTaskCreationPreview(
-                presetSessionId, undefined, createArgs, nowIso, title, previewMessage, files,
+                presetSessionId, undefined, createArgs, nowIso, title, previewMessage, files, 'worktree',
               ));
               markSessionStarting(presetSessionId);
             }
@@ -5832,7 +5835,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (pendingPreview) remoteProjectsStore.setCreationPreview({ ...pendingPreview, handedOff: true });
             return;
           }
-          const sessionId = localDraftSessionIdRef.current;
+          const sessionId = prepareProvisionalDraftForSend(
+            {
+              id: localDraftSessionIdRef.current,
+              agentKind: 'acp',
+              model: createFields.model,
+              effort: createFields.effort,
+              permissionMode: enginePermissionMode,
+              fastMode: false,
+              planModeEnabled: false,
+              workingDir: selectedWorkingDir,
+              workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+              agentDeviceId: createFields.agentDeviceId,
+              providerId: createFields.providerId,
+            },
+            makeDraftSessionId,
+          );
           const optimisticTitle = optimisticFirstMessageTitle(message, files, mentions, opts, {
             image: t('ccAgent.autoTitle.image'),
             file: t('ccAgent.autoTitle.file'),
@@ -5840,6 +5860,199 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (optimisticTitle) {
             emitAutoTitlePreview(sessionId, optimisticTitle);
             optimisticTitleSessionId = sessionId;
+          }
+          if (effectiveWritableDirs.length === 0) {
+            const nowIso = new Date().toISOString();
+            const firstMessageIdentity = { clientId: makeDraftSessionId(), createdAt: nowIso };
+            const submittedDraft = {
+              text: opts?.recoveryDraftDoc ?? sourceDraft?.text ?? plainTextToTiptapDoc(message),
+              attachments: excludeCommentScreenshots(files, sourceDraft?.browserComments ?? []),
+              browserComments: sourceDraft?.browserComments ?? [],
+            };
+            const previewArgs = {
+              agentKind: 'acp' as const,
+              id: sessionId,
+              ...(selectedWorkingDir ? { workingDir: selectedWorkingDir } : {}),
+              workspaceKind: (selectedWorkingDir ? 'project' : 'dialogue') as 'project' | 'dialogue',
+              model: createFields.model,
+              effort: (createFields.effort || '') as Effort | '',
+              permissionMode: enginePermissionMode,
+              fastMode: false as const,
+              ...(effectiveExtraDirs.length > 0 ? { extraDirs: effectiveExtraDirs } : {}),
+              ...(createFields.providerId ? { providerId: createFields.providerId } : {}),
+              ...(createFields.agentDeviceId ? { agentDeviceId: createFields.agentDeviceId } : {}),
+            };
+            const previewMessage = {
+              ...firstMessageIdentity,
+              role: 'user' as const,
+              content: message,
+              quotesEncoded: opts?.quotesEncoded,
+              agentReferences: opts?.agentReferences,
+              pastedTextRanges: opts?.pastedTextRanges,
+              slashCommandRanges: opts?.slashCommandRanges,
+            };
+            sessionsStore.setCreationPreview(
+              buildTaskCreationPreview(
+                sessionId,
+                selectedWorkingDir,
+                previewArgs,
+                nowIso,
+                optimisticTitle,
+                previewMessage,
+                files,
+                'task',
+              ),
+            );
+            markSessionStarting(sessionId);
+            markedStartingSessionId = sessionId;
+            let recoveredFiles = files;
+            const attachmentCopy = rehomeDraftAttachments(files, sessionId, {
+              draftKey: NEW_MAKER_DRAFT_KEY,
+              onCopied: (copied) => {
+                recoveredFiles = copied;
+                if (isCurrentDataOwner()) {
+                  updateRemoteCreationAttachments(sessionId, copied, sessionsStore);
+                }
+              },
+            }).catch(() => files);
+            const recoveryFragment = () => {
+              const browserComments = rewriteBrowserCommentsFromRehomedFiles(
+                submittedDraft.browserComments,
+                recoveredFiles,
+              );
+              return {
+                ...submittedDraft,
+                clientId: firstMessageIdentity.clientId,
+                attachments: excludeCommentScreenshots(recoveredFiles, browserComments),
+                browserComments,
+              };
+            };
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              const preview = sessionsStore.getCreationPreview(sessionId);
+              if (!preview) return;
+              clearSessionStarting(sessionId);
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              const editAfterFailure = async () => {
+                const editingRoute = getCurrentRoutePath();
+                await attachmentCopy;
+                if (
+                  getCurrentRoutePath() !== editingRoute ||
+                  !isCurrentDataOwner() ||
+                  !sessionsStore.getCreationPreview(sessionId)
+                ) {
+                  return;
+                }
+                const recoveredKey = `remote-create-draft-${sessionId}`;
+                flushDraft(sessionId);
+                const followup = getComposerDraft(sessionId);
+                if (followup) saveComposerDraft(recoveredKey, followup);
+                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                setDraftPermissionOverride(recoveredKey, enginePermissionMode);
+                clearComposerDraftAndNotify(sessionId);
+                patchDraft({
+                  workingDir: targetDraft.workingDir,
+                  explicitNoProject: targetDraft.explicitNoProject,
+                  deviceLinkDeviceId: targetDraft.deviceLinkDeviceId,
+                  deviceLinkDeviceName: targetDraft.deviceLinkDeviceName,
+                  remoteHostId: targetDraft.remoteHostId,
+                  agentDeviceId: targetDraft.agentDeviceId,
+                  agentDeviceName: targetDraft.agentDeviceName,
+                  pluginEngine: engineSelectionAtSend,
+                  sourcePinned: targetDraft.sourcePinned,
+                  extraDirs: targetDraft.extraDirs,
+                  writableDirs: targetDraft.writableDirs,
+                  vendor: targetDraft.vendor,
+                  collab: targetDraft.collab,
+                });
+                sessionsStore.clearCreationPreview(sessionId);
+                navigate('/cc-agent/new', {
+                  replace: true,
+                  state: { remoteCreationRecoveryId: sessionId },
+                });
+              };
+              sessionsStore.setCreationPreview({ ...preview, editAfterFailure });
+            };
+            const sessionCreationPromise = createSession({
+              id: sessionId,
+              ...createFields,
+              permissionMode: enginePermissionMode,
+              fastMode: false,
+              planModeEnabled: false,
+              workingDir: selectedWorkingDir,
+              workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+            });
+            const stillOnSubmittingPage =
+              submittingPage !== null && activeDraftPage.current === submittingPage;
+            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+            }
+            if (stillOnSubmittingPage) {
+              attachmentState.clearFiles();
+              setAlternateModel(null);
+              resetDraftWorkspaceAfterSend();
+              navigate(`/cc-agent/${sessionId}`, { replace: true });
+            }
+            const newSession = await sessionCreationPromise;
+            if (!isCurrentDataOwner()) return;
+            if (!newSession) {
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              failedPreview();
+              toastCreateSessionFailed();
+              return;
+            }
+            rememberCreatedWorkspace();
+            sessionsStore.patchLocal(newSession.id, { userSendAt: nowIso, updatedAt: nowIso });
+            makerChatStore.setSessionRuntime(newSession.id, {
+              fastMode: false,
+              planModeEnabled: false,
+              remoteHostId: null,
+              sessionProviderId: createFields.providerId,
+            });
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              flushDraft(newSession.id);
+              restoreRemoteOptimisticDraft(newSession.id, recoveryFragment());
+              sessionsStore.clearCreationPreview(sessionId);
+              emitAutoTitlePreviewCleared(newSession.id);
+              clearSessionStarting(newSession.id);
+            };
+            const rehydratedFiles = await attachmentCopy;
+            if (!isCurrentDataOwner()) return;
+            const sendWorkingDir = selectedWorkingDir ?? newSession.workingDir;
+            if (!sendWorkingDir) {
+              log.error('[draft send] plugin engine task missing workingDir');
+              failedPreview();
+              return;
+            }
+            // 原样发出：插件引擎自己解释 `/` 命令，不经内置 Harness 的斜杠命令分派。
+            const accepted = await makerChatStore.sendMessage(
+              newSession.id,
+              message,
+              createFields.model,
+              '',
+              enginePermissionMode,
+              sendWorkingDir,
+              rehydratedFiles,
+              mentions,
+              {
+                firstMessageIdentity,
+                ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+                ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
+                ...(opts?.slashCommandRanges !== undefined ? { slashCommandRanges: opts.slashCommandRanges } : {}),
+              },
+            );
+            if (!isCurrentDataOwner()) return;
+            if (accepted) {
+              sessionsStore.clearCreationPreview(sessionId);
+              opts?.onAccepted?.();
+            } else {
+              failedPreview();
+            }
+            return;
           }
           const newSession = await createSession({
             id: sessionId,
@@ -6176,6 +6389,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const dataOwnerAtSend = getDataOwnerGeneration();
       const submittingPage = activeDraftPage.current;
+      if (!isDeviceLinkDraft && effectiveWritableDirs.length === 0) {
+        flushDraft(NEW_MAKER_DRAFT_KEY);
+      }
       const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
       const targetDraft = getDraft();
       const builtInSkillIntent = sourceDraft?.builtInSkillIntent;
@@ -6805,7 +7021,32 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // Send 流程会先 createSession (本段下方) 创建 Lead,然后立刻调 enableOrca
           // 拉起 Worker (见下方 "F-COLLAB: draft 阶段开了协同模式" 段)。
 
-          const sessionId = localDraftSessionIdRef.current;
+          const workingDir = selectedWorkingDir;
+          const wt = selectedWorktree;
+          const isLocalWorktreeSend = !isRemoteProjectDraft && wt.enabled && !!wt.baseRepo;
+          const localWorkingDir = isLocalWorktreeSend ? wt.baseRepo! : workingDir;
+          const sessionId = prepareProvisionalDraftForSend(
+            {
+              id: localDraftSessionIdRef.current,
+              agentKind: persistedAgentKind,
+              model,
+              effort: submittedEffort,
+              permissionMode,
+              fastMode: effectiveFastMode,
+              planModeEnabled: effectivePlanMode,
+              workingDir: localWorkingDir ?? undefined,
+              workspaceKind: localWorkingDir ? 'project' : 'dialogue',
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+              remoteHostId: localWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+              agentDeviceId: routeAgentDeviceId ?? undefined,
+              providerId,
+            },
+            makeDraftSessionId,
+            // Worktree sends never reuse a non-worktree provisional task (and run
+            // async worktreeSuggestName before createSession, so must not claim it).
+            isLocalWorktreeSend ? { disallowReuse: true } : undefined,
+          );
           const optimisticTitle = optimisticFirstMessageTitle(
             message,
             files,
@@ -6817,8 +7058,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             emitAutoTitlePreview(sessionId, optimisticTitle);
             optimisticTitleSessionId = sessionId;
           }
-          const workingDir = selectedWorkingDir;
-          const wt = selectedWorktree;
           // 生效条件 = 勾选 && baseRepo 已就绪。上面的发送门已阻止不完整状态；
           // 这里保留完整条件作创建副作用前的防御，且始终不改写勾选记忆。
           if (!isRemoteProjectDraft && wt.enabled && wt.baseRepo) {
@@ -7152,6 +7391,280 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             return;
           }
 
+          const carryLocalFavoriteAnchor = (targetSessionId: string) => {
+            if (!isRoutedPluginEngine) {
+              carryDraftFavoriteAnchorToSession(targetSessionId, persistedAgentKind, model, providerId);
+            }
+          };
+          // 本机普通任务（无 writableDirs 恢复需求、未开协同）：先以 creationPreview 乐观切到
+          // 会话页并展示首条消息与可编辑输入框，建任务、附件迁移、模型组绑定与首条入队在后台并发推进；
+          // 建库前失败经 editAfterFailure 无损退回编辑页，建库后首条入队失败回填当前会话输入框。
+          if (effectiveWritableDirs.length === 0 && !shouldEnableCollab) {
+            const nowIso = new Date().toISOString();
+            const firstMessageIdentity = { clientId: makeDraftSessionId(), createdAt: nowIso };
+            const submittedDraft = {
+              text:
+                opts?.recoveryDraftDoc ??
+                sourceDraft?.text ??
+                plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : message),
+              attachments: excludeCommentScreenshots(files, sourceDraft?.browserComments ?? []),
+              browserComments: sourceDraft?.browserComments ?? [],
+              ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
+            };
+            const previewArgs = {
+              agentKind: isRoutedPluginEngine ? ('acp' as const) : capabilityAgentKind,
+              id: sessionId,
+              ...(workingDir ? { workingDir } : {}),
+              workspaceKind: (workingDir ? 'project' : 'dialogue') as 'project' | 'dialogue',
+              model,
+              effort: submittedEffort as Effort | '',
+              permissionMode,
+              fastMode: effectiveFastMode,
+              ...(effectivePlanMode ? { planMode: true } : {}),
+              ...(effectiveExtraDirs.length > 0 ? { extraDirs: effectiveExtraDirs } : {}),
+              ...(providerId ? { providerId } : {}),
+              ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
+            };
+            const previewMessage = {
+              ...firstMessageIdentity,
+              role: 'user' as const,
+              content: message,
+              quotesEncoded: opts?.quotesEncoded,
+              agentReferences: opts?.agentReferences,
+              pastedTextRanges: opts?.pastedTextRanges,
+              slashCommandRanges: opts?.slashCommandRanges,
+            };
+            const initialPreview = buildTaskCreationPreview(
+              sessionId,
+              workingDir,
+              previewArgs,
+              nowIso,
+              optimisticTitle,
+              previewMessage,
+              files,
+              'task',
+            );
+            sessionsStore.setCreationPreview(
+              workingDir && effectiveRemoteHostId
+                ? {
+                    ...initialPreview,
+                    row: { ...initialPreview.row, remoteHostId: effectiveRemoteHostId },
+                  }
+                : initialPreview,
+            );
+            markSessionStarting(sessionId);
+            markedStartingSessionId = sessionId;
+            let recoveredFiles = files;
+            const attachmentCopy = rehomeDraftAttachments(files, sessionId, {
+              draftKey: NEW_MAKER_DRAFT_KEY,
+              onCopied: (copied) => {
+                recoveredFiles = copied;
+                if (isCurrentDataOwner()) {
+                  updateRemoteCreationAttachments(sessionId, copied, sessionsStore);
+                }
+              },
+            }).catch(() => files);
+            const recoveryFragment = () => {
+              const browserComments = rewriteBrowserCommentsFromRehomedFiles(
+                submittedDraft.browserComments,
+                recoveredFiles,
+              );
+              return {
+                ...submittedDraft,
+                clientId: firstMessageIdentity.clientId,
+                attachments: excludeCommentScreenshots(recoveredFiles, browserComments),
+                browserComments,
+              };
+            };
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              const preview = sessionsStore.getCreationPreview(sessionId);
+              if (!preview) return;
+              clearSessionStarting(sessionId);
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              const editAfterFailure = async () => {
+                const editingRoute = getCurrentRoutePath();
+                await attachmentCopy;
+                if (
+                  getCurrentRoutePath() !== editingRoute ||
+                  !isCurrentDataOwner() ||
+                  !sessionsStore.getCreationPreview(sessionId)
+                ) {
+                  return;
+                }
+                const recoveredKey = `remote-create-draft-${sessionId}`;
+                flushDraft(sessionId);
+                const followup = getComposerDraft(sessionId);
+                if (followup) saveComposerDraft(recoveredKey, followup);
+                restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                clearComposerDraftAndNotify(sessionId);
+                patchDraft({
+                  workingDir: targetDraft.workingDir,
+                  explicitNoProject: targetDraft.explicitNoProject,
+                  deviceLinkDeviceId: targetDraft.deviceLinkDeviceId,
+                  deviceLinkDeviceName: targetDraft.deviceLinkDeviceName,
+                  remoteHostId: targetDraft.remoteHostId,
+                  agentDeviceId: targetDraft.agentDeviceId,
+                  agentDeviceName: targetDraft.agentDeviceName,
+                  extraDirs: targetDraft.extraDirs,
+                  writableDirs: targetDraft.writableDirs,
+                  vendor: targetDraft.vendor,
+                  collab: targetDraft.collab,
+                });
+                sessionsStore.clearCreationPreview(sessionId);
+                navigate('/cc-agent/new', {
+                  replace: true,
+                  state: { remoteCreationRecoveryId: sessionId },
+                });
+              };
+              sessionsStore.setCreationPreview({ ...preview, editAfterFailure });
+            };
+            const sessionCreationPromise = createSession({
+              id: sessionId,
+              agentKind: persistedAgentKind,
+              model,
+              effort: submittedEffort,
+              permissionMode,
+              fastMode: effectiveFastMode,
+              planModeEnabled: effectivePlanMode,
+              workingDir: workingDir ?? undefined,
+              workspaceKind: workingDir ? 'project' : 'dialogue',
+              remoteHostId: workingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+              ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
+              extraDirs: effectiveExtraDirs,
+              writableDirs: effectiveWritableDirs,
+              providerId,
+            });
+            const stillOnSubmittingPage =
+              submittingPage !== null && activeDraftPage.current === submittingPage;
+            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+            }
+            if (stillOnSubmittingPage) {
+              attachmentState.clearFiles();
+              setAlternateModel(null);
+              resetDraftWorkspaceAfterSend();
+              navigate(`/cc-agent/${sessionId}`, { replace: true });
+            }
+            const newSession = await sessionCreationPromise;
+            if (!isCurrentDataOwner()) return;
+            if (!newSession) {
+              if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
+              failedPreview();
+              toastCreateSessionFailed();
+              return;
+            }
+            rememberCreatedWorkspace();
+            carryLocalFavoriteAnchor(newSession.id);
+            if (effectivePlanMode) patchActivePrefs({ planMode: false });
+            makerChatStore.setSessionRuntime(newSession.id, {
+              ...(isRoutedPluginEngine
+                ? { sessionProviderId: providerId ?? null }
+                : { agentKind: capabilityAgentKind }),
+              fastMode: effectiveFastMode,
+              planModeEnabled: effectivePlanMode,
+              remoteHostId: workingDir ? (effectiveRemoteHostId ?? null) : null,
+            });
+            sessionsStore.patchLocal(newSession.id, { userSendAt: nowIso, updatedAt: nowIso });
+            // The task row now exists: any downstream send failure restores directly into its composer.
+            failedPreview = () => {
+              if (!isCurrentDataOwner()) return;
+              flushDraft(newSession.id);
+              restoreRemoteOptimisticDraft(newSession.id, recoveryFragment());
+              sessionsStore.clearCreationPreview(sessionId);
+              emitAutoTitlePreviewCleared(newSession.id);
+              clearSessionStarting(newSession.id);
+            };
+            const rehydratedFiles = await attachmentCopy;
+            if (!isCurrentDataOwner()) return;
+            const sendWorkingDir = workingDir ?? newSession.workingDir;
+            if (!sendWorkingDir) {
+              log.error('[draft send] created session missing workingDir');
+              failedPreview();
+              return;
+            }
+            if (bindLocalGroupBeforeSend) {
+              await prepareModelGroup(newSession.id);
+              if (!isCurrentDataOwner()) return;
+            }
+            const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
+            const leading =
+              !slashMatch && !isRoutedPluginEngine && capabilityAgentKind === 'pi'
+                ? leadingSlashInvocation(message)
+                : undefined;
+            if (!isRoutedPluginEngine && (slashMatch || leading)) {
+              setPending(newSession.id, {
+                text: message,
+                builtInSkillIntent: currentBuiltInSkillIntent(),
+                files: rehydratedFiles,
+                mentions,
+                ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
+                ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
+                ...(opts?.slashCommandRanges !== undefined
+                  ? { slashCommandRanges: opts.slashCommandRanges }
+                  : {}),
+              });
+              writePluginRouteNote(newSession.id);
+              if (newSession.id === sessionId) {
+                const pendingPreview = sessionsStore.getCreationPreview(sessionId);
+                if (pendingPreview) {
+                  sessionsStore.setCreationPreview({ ...pendingPreview, handedOff: true });
+                }
+              } else {
+                sessionsStore.clearCreationPreview(sessionId);
+              }
+              return;
+            }
+            const dispatchedMessage = isRoutedPluginEngine
+              ? message
+              : await rewritePiSkillMessageForSend({
+                  agentKind: capabilityAgentKind,
+                  message,
+                  workingDir: sendWorkingDir,
+                  sessionId: newSession.id,
+                });
+            if (!isCurrentDataOwner()) return;
+            const rebaseRanges = <T extends { start: number; end: number }>(
+              ranges: readonly T[] | undefined,
+            ): T[] | undefined => {
+              if (!ranges) return undefined;
+              return rebaseInlineRangesAfterSlashCommandRewrite(ranges, message, dispatchedMessage);
+            };
+            const accepted = await makerChatStore.sendMessage(
+              newSession.id,
+              dispatchedMessage,
+              model,
+              submittedEffort,
+              permissionMode,
+              sendWorkingDir,
+              rehydratedFiles,
+              mentions,
+              {
+                firstMessageIdentity,
+                ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                ...(opts?.agentReferences?.length
+                  ? { agentReferences: rebaseRanges(opts.agentReferences) }
+                  : {}),
+                ...(opts?.pastedTextRanges?.length
+                  ? { pastedTextRanges: rebaseRanges(opts.pastedTextRanges) }
+                  : {}),
+                ...(opts?.slashCommandRanges !== undefined
+                  ? { slashCommandRanges: rebaseRanges(opts.slashCommandRanges) }
+                  : {}),
+              },
+            );
+            if (!isCurrentDataOwner()) return;
+            if (accepted) {
+              sessionsStore.clearCreationPreview(sessionId);
+              opts?.onAccepted?.();
+              writePluginRouteNote(newSession.id);
+            } else {
+              failedPreview();
+            }
+            return;
+          }
+
           const newSession = await createSession({
             id: sessionId,
             agentKind: persistedAgentKind,
@@ -7179,9 +7692,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           // 草稿里选中的那条收藏跟着会话走(见 carryDraftFavoriteAnchorToSession)。
           rememberCreatedWorkspace();
-          if (!isRoutedPluginEngine) {
-            carryDraftFavoriteAnchorToSession(newSession.id, persistedAgentKind, model, providerId);
-          }
+          carryLocalFavoriteAnchor(newSession.id);
           // 计划模式是一次性选择:随本次发送被消耗,草稿勾选同步熄灭。
           if (effectivePlanMode) patchActivePrefs({ planMode: false });
           // 本机/SSH 首条在下面直接 sendMessage,createOpts 读 chat store 的

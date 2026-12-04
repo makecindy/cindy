@@ -252,6 +252,8 @@ async function submit(options: {
   deviceName?: string;
   navigate?: (path: string, options: unknown) => void;
   onPreview?: (params: { remoteSessionId: string }, title: unknown, message: { clientId: string; createdAt: string; content: string }) => void;
+  createLocal?: (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  sendAccepted?: boolean;
   createRemote?: (id: string) => Promise<{ sessionId: string; workDir: string }>;
   probeRemote?: (id: string) => unknown;
   copyAttachments?: () => Promise<never[]>;
@@ -320,6 +322,7 @@ async function submit(options: {
       providerRouting: routing, hasCindyAiApiKey: false });
   const ipcCreate = vi.fn(async (body) => {
     if (options.createFailure) throw new Error('fixture create failed');
+    if (options.createLocal) return options.createLocal(body);
     if (options.activePluginEngine) {
       if (body.localPluginWorktree) await options.finishPluginCheckout?.(body.localPluginWorktree);
       return { ...body, workingDir: body.localPluginWorktree ? worktreePath : body.workingDir ?? '/isolated/dialogue',
@@ -395,7 +398,7 @@ async function submit(options: {
       admit({ model, effort, agentKind, providerId: createSession.mock.calls.at(-1)?.[0]?.providerId ?? selectedProviderId });
     }
     options.onFirstSend?.();
-    return true;
+    return options.sendAccepted ?? true;
   });
   let done!: () => void;
   const finished = new Promise<void>(resolve => { done = resolve; });
@@ -523,6 +526,7 @@ async function submit(options: {
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
     sessionsStore: { patchLocal: noop, setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
+    prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
     markSessionStarting: noop, clearSessionStarting: noop,
     rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: () => options.builtInSkillIntent
       ? { builtInSkillIntent: options.builtInSkillIntent } : null,
@@ -564,7 +568,7 @@ async function submit(options: {
     precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
     getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
-    emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
+    emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
     plainTextToTiptapDoc, excludeCommentScreenshots: (files: AttachedFile[] = []) => files,
@@ -2229,5 +2233,131 @@ describe('local plugin engine merged source route submission', () => {
       expect.anything(),
     );
     expect(mergedResult.environment.resolveDraftModelGroup).not.toHaveBeenCalledWith(poisoned, expect.anything());
+  });
+});
+
+// Unit regressions for local optimistic task navigation: verify real handleSend
+// and sendWithPluginEngine callbacks navigate immediately while createSession
+// and attachment rehoming are pending, carry kind='task' (distinct from local
+// plugin worktree kind='worktree'), clear preview after acceptance, and restore
+// drafts cleanly when creation or first-message enqueue fails.
+describe('local ordinary task optimistic navigation and recovery', () => {
+  it('navigates immediately with kind=task while local create and attachment copy are pending', async () => {
+    let finishCreate!: (row: Record<string, unknown>) => void;
+    let finishCopy!: (files: AttachedFile[]) => void;
+    let createStarted!: () => void;
+    const entered = new Promise<void>((resolve) => { createStarted = resolve; });
+    const navigate = vi.fn();
+    const submission = submit({
+      navigate,
+      copyAttachments: () => new Promise<never[]>((resolve) => { finishCopy = resolve as unknown as (files: AttachedFile[]) => void; }),
+      createLocal: (body) => new Promise((resolve) => {
+        finishCreate = resolve;
+        createStarted();
+        void body;
+      }),
+    });
+    await entered;
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/draft-id', { replace: true });
+    finishCreate({ id: 'draft-id', workingDir: '/isolated/dialogue', model: modelId, effort: '', agentKind: 'pi', providerId });
+    finishCopy([]);
+    const result = await submission;
+    expect(result.errors).toEqual([]);
+    const [initialPreview] = result.environment.sessionsStore.setCreationPreview.mock.calls[0];
+    expect(initialPreview.kind).toBe('task');
+    expect(initialPreview.message.content).toBe('hello');
+    expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      'draft-id', 'hello', modelId, '', 'default', '/isolated/dialogue', [], [],
+      expect.objectContaining({
+        firstMessageIdentity: {
+          clientId: initialPreview.message.clientId,
+          createdAt: initialPreview.message.createdAt,
+        },
+      }),
+    );
+    expect(result.environment.sessionsStore.clearCreationPreview).toHaveBeenCalledWith('draft-id');
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it('returns a failed local task creation to editing with attachments preserved', async () => {
+    const navigate = vi.fn();
+    const file: AttachedFile = {
+      id: 'spec', name: 'spec.txt', path: '/spec.txt', ext: 'txt', size: 4, category: 'text', mimeType: 'text/plain',
+    };
+    const result = await submit({
+      navigate,
+      files: [file],
+      createFailure: true,
+    });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.environment.rememberCreatedWorkspace).not.toHaveBeenCalled();
+    const [failure] = result.environment.sessionsStore.setCreationPreview.mock.calls.at(-1)!;
+    expect(typeof failure.editAfterFailure).toBe('function');
+    await failure.editAfterFailure();
+    expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+      'remote-create-draft-draft-id',
+      expect.objectContaining({ text: plainTextToTiptapDoc('hello'), attachments: [file] }),
+    );
+    expect(result.environment.sessionsStore.clearCreationPreview).toHaveBeenCalledWith('draft-id');
+    expect(navigate).toHaveBeenLastCalledWith('/cc-agent/new', {
+      replace: true,
+      state: { remoteCreationRecoveryId: 'draft-id' },
+    });
+  });
+
+  it('restores a rejected first send directly onto the created local task and clears preview', async () => {
+    const file: AttachedFile = {
+      id: 'spec', name: 'spec.txt', path: '/spec.txt', ext: 'txt', size: 4, category: 'text', mimeType: 'text/plain',
+    };
+    const result = await submit({
+      files: [file],
+      sendAccepted: false,
+    });
+    expect(result.sendMessage).toHaveBeenCalledTimes(1);
+    expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+      'created',
+      expect.objectContaining({ text: plainTextToTiptapDoc('hello'), attachments: [file] }),
+    );
+    expect(result.environment.sessionsStore.clearCreationPreview).toHaveBeenCalledWith('draft-id');
+  });
+
+  it('distinguishes local plugin non-worktree (kind=task) from worktree (kind=worktree) and navigates before create settles', async () => {
+    const wtResult = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      worktree: { enabled: true, sourceBranch: 'feature/marker' },
+    });
+    expect(wtResult.environment.sessionsStore.setCreationPreview.mock.calls[0]?.[0]?.kind).toBe('worktree');
+
+    let finishCreate!: (row: Record<string, unknown>) => void;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+    const navigate = vi.fn();
+    const pending = submit({
+      activePluginEngine: syntheticPluginEngine,
+      workingDir: '/fixture/repo',
+      navigate,
+      createLocal: (body) => new Promise((resolve) => {
+        finishCreate = resolve;
+        enteredResolve();
+        void body;
+      }),
+    });
+    await entered;
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/draft-id', { replace: true });
+    finishCreate({
+      id: 'draft-id',
+      agentKind: 'acp',
+      providerId: syntheticPluginEngine.engine.providerId,
+      model: syntheticPluginEngine.modelId,
+      workingDir: '/fixture/repo',
+      worktreePath: null,
+    });
+    const plainResult = await pending;
+    expect(plainResult.errors).toEqual([]);
+    expect(plainResult.environment.sessionsStore.setCreationPreview.mock.calls[0]?.[0]?.kind).toBe('task');
+    expect(plainResult.environment.sessionsStore.clearCreationPreview).toHaveBeenCalledWith('draft-id');
+    expect(plainResult.sendMessage).toHaveBeenCalledTimes(1);
   });
 });

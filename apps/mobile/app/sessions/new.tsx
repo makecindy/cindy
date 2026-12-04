@@ -444,7 +444,6 @@ import {
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
-  type HostModelGroupResult,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import {
@@ -4844,31 +4843,49 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const isSourceRouteAtSend = !activeHostModelGroup && Boolean(explicitOrImplicitRouteId);
         const customRouteTaskEffortAtSend = activeHostModelGroup && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
         const keptModelNameAtSend = basePillModelSummary;
-        let modelGroupResult: HostModelGroupResult | null = null;
-        if (explicitOrImplicitRouteId) {
-          const draftEffortAtSend = effectiveDraft.pluginEngine?.effort || effectiveDraft.effort;
-          modelGroupResult = await resolveHostModelGroup(submissionMaker, explicitOrImplicitRouteId, {
-            hasImages: sendAttachments.some((attachment) => attachment.category === 'image'),
-            ...(customRouteTaskEffortAtSend
-              ? { effort: customRouteTaskEffortAtSend, taskEffort: true as const }
-              : isSourceRouteAtSend && draftEffortAtSend ? { effort: draftEffortAtSend } : {}),
-            ...(isSourceRouteAtSend && !effectiveDraft.pluginEngine && effectiveDraft.fastMode ? { fastMode: effectiveDraft.fastMode } : {}),
-          });
-          if (!isCurrentOwner() || !ensureDeviceAlive()) return;
-          effectiveDraft = applyHostModelGroupRoute(effectiveDraft, modelGroupResult);
-        }
-        const onModelGroupSessionCreated = explicitOrImplicitRouteId
-          ? (createdSessionId: string) => applyHostModelGroupResult(
-              submissionMaker, createdSessionId, explicitOrImplicitRouteId, modelGroupResult,
-              buildHostModelGroupRouteNote(
-                modelGroupResult, keptModelNameAtSend, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
-                (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
-                  ?? t('models.modelGroups.anotherDevice'),
-              ),
-              customRouteTaskEffortAtSend
-                ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
-                : undefined,
-            )
+        const resolveModelRoute: NewSessionCreationParams['resolveModelRoute'] = explicitOrImplicitRouteId
+          ? async (baseDraft) => {
+              const draftEffortAtSend = baseDraft.pluginEngine?.effort || baseDraft.effort;
+              const modelGroupResult = await resolveHostModelGroup(submissionMaker, explicitOrImplicitRouteId, {
+                hasImages: sendAttachments.some((attachment) => attachment.category === 'image'),
+                ...(customRouteTaskEffortAtSend
+                  ? { effort: customRouteTaskEffortAtSend, taskEffort: true as const }
+                  : isSourceRouteAtSend && draftEffortAtSend ? { effort: draftEffortAtSend } : {}),
+                ...(isSourceRouteAtSend && !baseDraft.pluginEngine && baseDraft.fastMode ? { fastMode: baseDraft.fastMode } : {}),
+              });
+              if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
+              // Transport/transient failures return null from resolveHostModelGroup;
+              // return null here so the pipeline does not latch modelRouteResolved=true
+              // and retry can still resolve and bind the model group once the link recovers.
+              if (!modelGroupResult) return null;
+              const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
+              return {
+                draft: routedDraft,
+                confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine
+                  ? async () => ({ unauthenticated: false, fresh: null })
+                  : () => confirmAgentUnauthenticated(routedDraft.agentKind, deviceAtCreate),
+                revalidateDraftAfterAuth: routedDraft.pluginEngine
+                  ? async () => null
+                  : async (fresh) => revalidateNewSessionDraftAfterAuth(
+                      routedDraft,
+                      fresh,
+                      () => targetAgentHasFast(deviceAtCreate, routedDraft.agentKind),
+                      t,
+                    ),
+                authGateHint: agentAuthGateHint(routedDraft.agentKind),
+                onSessionCreated: (createdSessionId: string) => applyHostModelGroupResult(
+                  submissionMaker, createdSessionId, explicitOrImplicitRouteId, modelGroupResult,
+                  buildHostModelGroupRouteNote(
+                    modelGroupResult, keptModelNameAtSend, t, i18nInstance.resolvedLanguage ?? i18nInstance.language,
+                    (agentDeviceId) => remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+                      ?? t('models.modelGroups.anotherDevice'),
+                  ),
+                  customRouteTaskEffortAtSend
+                    ? { taskEffort: true, taskEffortLevel: customRouteTaskEffortAtSend }
+                    : undefined,
+                ),
+              };
+            }
           : undefined;
         if (!preparedWorkspace && (creatingWorktree || editingRecovery)) {
           // 两步创建必须先有可归属的账号账本。不能先在工作端落盘，再发现本地
@@ -4926,7 +4943,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           throw new Error(t('session.new.worktreeCleanupPending'));
         }
         const prepared = preparedWorkspace ?? await prepareNewSessionCreation({
-          ...input, effectiveDraft, allowDialogueRecovery: !collabDraft && !onModelGroupSessionCreated,
+          ...input, effectiveDraft, allowDialogueRecovery: !collabDraft && !resolveModelRoute,
         }, undefined, reservation);
         if (!prepared) return;
         if (reservation) preparedWorkspace = prepared;
@@ -4948,8 +4965,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           // handoff(同一 turn)——杜绝「核对后让出微任务期间换代,再按旧目录应用」。
           if (await abortIfDeviceSwitched()) return;
           const guardDeviceId = deviceAtCreate;
-          // Agent 在另一台电脑运行:模型属于那台的目录,不按被控电脑的目录校准(由那台在运行时核对)。
-          const runGuard = () => (effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine) ? Promise.resolve({
+          // Agent 在另一台电脑运行 / 插件引擎 / 延迟到建链后选路的模型组:
+          // 跳过导航前目录校准,由后台管线在 resolveModelRoute + 鉴权终检后对最终路由统一校准。
+          const runGuard = () => (effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine || resolveModelRoute) ? Promise.resolve({
             rows: [] as readonly ProviderModelRow[], providers: [], catalogKnown: false, genAt: getDeviceProvidersGen(guardDeviceId),
           }) : resolveSubmitGuardCatalog({
             deferRefreshToCreation: true,
@@ -5024,7 +5042,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         }
         if (useDurableCreation && effectiveDraft.workspaceKind === 'dialogue'
           && !effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine
-          && !collabDraft && sendAttachments.length === 0) {
+          && !collabDraft && !resolveModelRoute && sendAttachments.length === 0) {
           endBackgroundDelivery = beginNewSessionBackgroundDelivery(
             authOwnerAtCreate, deviceIdSnapshot, sessionId, firstMessageClientId, holdBackgroundConnection,
           );
@@ -5076,7 +5094,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           isCurrentOwner: () => isCurrentOwner() && selectedDeviceRef.current === deviceAtCreate
               && getSelfHostedRelayRouteGeneration() === relayGeneration,
           endBackgroundDelivery,
-          ...(onModelGroupSessionCreated ? { onSessionCreated: onModelGroupSessionCreated } : {}),
+          ...(resolveModelRoute ? { resolveModelRoute } : {}),
           transport: {
             maker: submissionMaker,
             getConnectionEpoch,
@@ -5222,13 +5240,24 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               }
               const current = (r: DurableOutboxRecord) => active() && isCurrentOwner() && ensureDeviceAlive()
                 && !r.cancelRequested && !r.creation?.cancelled && getCurrentMobileOutboxRecords().includes(r);
+              const isUploadCurrent = () => {
+                if (!active() || !isCurrentOwner() || !ensureDeviceAlive()) return false;
+                const live = getCurrentMobileOutboxRecords().find(
+                  (r) => r.deviceId === deviceAtCreate
+                    && r.item.sessionId === sessionId
+                    && r.item.clientId === firstMessageClientId
+                    && r.creation,
+                );
+                return Boolean(live && !live.cancelRequested && !live.creation?.cancelled);
+              };
               const first = getCurrentMobileOutboxRecords().find(r => r.deviceId === deviceAtCreate
                 && r.item.sessionId === sessionId && r.item.clientId === firstMessageClientId && r.creation);
               if (!first || !current(first)) throw new Error('OUTBOX_STALE_WRITE');
               const ready = await completeCreationAttachments(first, {
                 current,
+                isUploadCurrent,
                 discard: (r, files) => discardOutboxUploads(r, authOwnerAtCreate, auth.getAccessToken, files),
-                upload: (r, source) => uploadRetainedAttachment(r, source, auth.getAccessToken, () => current(r), signal),
+                upload: (r, source, isCurrent) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal),
                 update: async (r, patch) => {
                   const updated = await mobileDurableOutbox.update(r, patch);
                   outboxRecoveryRef.current = updated;
