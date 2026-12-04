@@ -1394,7 +1394,8 @@ body.resizing-pane [data-ghost-webview] {
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-  mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  color: var(--text-primary);
+  mask-image: linear-gradient(90deg, transparent, currentColor 35%, currentColor 65%, transparent);
   animation: work-step-sheen 2.4s linear infinite;
 }
 .work-step-sheen-text {
