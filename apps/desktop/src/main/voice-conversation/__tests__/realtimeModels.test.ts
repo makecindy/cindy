@@ -261,6 +261,11 @@ it('keeps Flash on a runtime whose own key was confirmed when another chat route
   expect(resolveRealtimeConnection(deps, { ...selected, modelId: id }).headers.authorization).toBe('Bearer fixture-codex');
 });
 
+const audioModalities = { input: ['text', 'audio'], output: ['text', 'audio'] };
+function gatewayRow(id: string, name = id) {
+  return { id, name, mode: 'realtime', availability: 'available' as const, modalities: audioModalities };
+}
+
 function gatewayRealtimeFixture(
   audioModels: ProviderMediaModel[],
   baseUrl = 'https://gateway.test',
@@ -282,8 +287,15 @@ function gatewayRealtimeFixture(
   return { deps, credentials };
 }
 
-it('exposes the dedicated cindy/realtime and cindy/realtime-pro aliases without catalog entries and enforces gateway/disable gates', () => {
+it('requires catalog entries before listing or dialing gateway routes', () => {
   const { deps } = gatewayRealtimeFixture([]);
+  expect(realtimeModels(deps)).toEqual([]);
+  deps.gatewayModels = [];
+  expect(realtimeModels(deps)).toEqual([]);
+  deps.gatewayModels = [
+    gatewayRow(CINDY_REALTIME_MODEL_ID, 'Cindy Realtime'),
+    gatewayRow(CINDY_REALTIME_PRO_MODEL_ID, 'Cindy Realtime Pro'),
+  ];
   expect(realtimeModels(deps)).toEqual([
     {
       id: CINDY_REALTIME_MODEL_ID,
@@ -314,7 +326,7 @@ it('exposes the dedicated cindy/realtime and cindy/realtime-pro aliases without 
     protocol: 'openai-realtime',
     url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime',
     headers: { authorization: 'Bearer gateway-realtime-key' },
-    diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
+    diagnostics: { provider: 'xd', requestedModel: 'custom', credentialSource: 'gateway' },
   });
   expect(
     resolveRealtimeConnection(deps, {
@@ -326,7 +338,7 @@ it('exposes the dedicated cindy/realtime and cindy/realtime-pro aliases without 
     protocol: 'openai-realtime',
     url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime-pro',
     headers: { authorization: 'Bearer gateway-realtime-key' },
-    diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_PRO_MODEL_ID, credentialSource: 'gateway' },
+    diagnostics: { provider: 'xd', requestedModel: 'custom', credentialSource: 'gateway' },
   });
   expect(
     realtimeModels({ ...deps, disabled: (p, id) => p === 'xd' && id === CINDY_REALTIME_MODEL_ID }).map(m => m.id),
@@ -375,75 +387,29 @@ it('provides official BYOK realtime reference models and excludes non-conversati
   expect(isRealtimeModel({ id: 'custom-rt', mode: 'realtime', modalities: { input: ['audio', 'text'], output: ['audio', 'text'] } })).toBe(true);
 });
 
-it('admits Cindy AI Gateway conversational realtime models alongside cindy/realtime and cindy/realtime-pro and filters non-conversational/ineligible entries', () => {
-  const media = (id: string, extra: Partial<ProviderMediaModel> = {}): ProviderMediaModel => ({
-    id,
-    name: id,
-    mode: 'realtime',
-    availability: 'available',
-    ...extra,
-  });
-  const { deps } = gatewayRealtimeFixture([
-    media(CINDY_REALTIME_MODEL_ID, { nativeApi: 'openai-realtime' }),
-    media(CINDY_REALTIME_PRO_MODEL_ID, { nativeApi: 'openai-realtime' }),
-    media('gpt-realtime-mini'),
-    media('gpt-realtime-2', { modalities: { input: ['text', 'audio'], output: ['text', 'audio'] } }),
-    media('openai/gpt-realtime-2'),
-    media('future/custom-voice-rt', { nativeApi: 'openai-realtime', modalities: { input: ['audio'], output: ['audio'] } }),
-    media('future/unverified-rt'),
-    media('gpt-realtime-2.1', { availability: 'requires_payment' }),
-    media('gpt-realtime-1.5', { availability: undefined }),
-    media('gpt-realtime', { disabled: true }),
-    media('gpt-realtime-2.1-mini'),
-    media('gpt-realtime-2025-08-28', { nativeApi: null }),
-    media('gpt-realtime-mini-2025-12-15', { nativeApi: 'openai-responses' }),
-    media('qwen3-asr-flash-realtime'),
-    media('fun-asr-realtime-2026-02-28'),
-    media('volc.seedasr.sauc.duration'),
-    media('gpt-realtime-whisper'),
-    media('gpt-realtime-translate', { modalities: { input: ['audio'], output: ['audio'] } }),
-    media('qwen3-tts-flash-realtime', { modalities: { input: ['text'], output: ['audio'] } }),
-    media('future/text-only-rt', { nativeApi: 'openai-realtime', modalities: { input: ['audio'], output: ['text'] } }),
-    { id: 'qwen/qwen-audio-3.1-tts-plus', name: 'TTS', mode: 'audio_speech', availability: 'available' },
+// Unit: both picker and dialer trust the same explicit V5 rows, not registry names.
+it('admits a new Gateway model ID without a client update and excludes ineligible directory rows', () => {
+  const { deps } = gatewayRealtimeFixture([gatewayRow('provider-only')]);
+  deps.gatewayModels = [
+    gatewayRow('cindy/new-voice', 'New voice'),
+    { ...gatewayRow('paid-only'), availability: 'requires_payment' },
+    gatewayRow('disabled'),
+    { ...gatewayRow('tts'), mode: 'audio_speech' },
+    { ...gatewayRow('one-way'), modalities: { input: ['audio'], output: ['text'] } },
+    { ...gatewayRow('missing-modalities'), modalities: undefined },
+  ];
+  deps.disabled = (provider, id) => provider === 'xd' && id === 'disabled';
+  expect(realtimeModels(deps)).toMatchObject([
+    { id: 'cindy/new-voice', name: 'New voice', providerId: 'xd', protocol: 'openai-realtime' },
   ]);
-  deps.disabled = (provider, id) => provider === 'xd' && id === 'gpt-realtime-2.1-mini';
-  const list = realtimeModels(deps);
-  expect(list.map(m => m.id)).toEqual([
-    CINDY_REALTIME_MODEL_ID,
-    CINDY_REALTIME_PRO_MODEL_ID,
-    'gpt-realtime-mini',
-    'gpt-realtime-2',
-    'openai/gpt-realtime-2',
-    'future/custom-voice-rt',
-  ]);
-  expect(list[2]).toEqual({
-    id: 'gpt-realtime-mini',
-    name: 'gpt-realtime-mini',
-    providerId: 'xd',
-    providerName: 'Cindy AI',
-    protocol: 'openai-realtime',
-    protocolLocked: true,
-    pickerVisible: true,
-  });
-  expect(JSON.stringify(list)).not.toContain('gateway-realtime-key');
-  expect(realtimeModels({ ...deps, gatewayAllowed: false })).toEqual([]);
-  expect(realtimeModels(gatewayRealtimeFixture([media('gpt-realtime-mini')], 'https://gateway.test', '').deps)).toEqual([]);
-  expect(deps.readKey).not.toHaveBeenCalled();
-  expect(() =>
-    realtimeCustomVoiceConnection(deps, {
-      providerId: 'xd',
-      modelId: 'gpt-realtime-mini',
-      protocol: 'openai-realtime',
-    }),
-  ).toThrow('voice_catalog_unavailable');
-  expect(() =>
-    resolveRealtimeConnection(deps, {
-      providerId: 'xd',
-      agent: 'codex',
-      modelId: 'gpt-realtime-mini',
-      protocol: 'openai-realtime',
-    }),
-  ).toThrow('realtime_model_unavailable');
+  expect(resolveRealtimeConnection(deps, {
+    providerId: 'xd', modelId: 'cindy/new-voice', protocol: 'openai-realtime',
+  }).url).toBe('wss://gateway.test/v1/realtime?model=cindy%2Fnew-voice');
+  for (const modelId of ['paid-only', 'disabled', 'one-way', 'provider-only']) {
+    expect(() => resolveRealtimeConnection(deps, {
+      providerId: 'xd', modelId, protocol: 'openai-realtime',
+    })).toThrow('realtime_model_unavailable');
+  }
 });
 
 it.each([
@@ -456,9 +422,10 @@ it.each([
   ['http://127.0.0.1:8080', 'ws://127.0.0.1:8080/v1/realtime?model=gpt-realtime-mini'],
 ])('normalizes the Gateway realtime WebSocket path for %s without mutating credentials', (baseUrl, expectedUrl) => {
   const { deps, credentials } = gatewayRealtimeFixture(
-    [{ id: 'gpt-realtime-mini', name: 'GPT Realtime Mini', mode: 'realtime', availability: 'available' }],
+    [],
     baseUrl,
   );
+  deps.gatewayModels = [gatewayRow('gpt-realtime-mini')];
   const resolved = resolveRealtimeConnection(deps, {
     providerId: 'xd',
     modelId: 'gpt-realtime-mini',
@@ -502,8 +469,7 @@ it('attaches live per-minute cost estimates from Gateway pricing snapshots onto 
     ...deps,
     gatewayModels: [
       {
-        id: CINDY_REALTIME_MODEL_ID,
-        mode: 'realtime',
+        ...gatewayRow(CINDY_REALTIME_MODEL_ID),
         currency: 'CNY',
         inputCostPerAudioToken: 0.00007,
         outputCostPerAudioToken: 0.00014,
@@ -512,8 +478,7 @@ it('attaches live per-minute cost estimates from Gateway pricing snapshots onto 
         cacheReadInputTokenCost: 0.00000042,
       },
       {
-        id: CINDY_REALTIME_PRO_MODEL_ID,
-        mode: 'realtime',
+        ...gatewayRow(CINDY_REALTIME_PRO_MODEL_ID),
         currency: 'CNY',
         costDiscount: 0.5,
         inputCostPerAudioToken: 0.000224,
@@ -525,7 +490,6 @@ it('attaches live per-minute cost estimates from Gateway pricing snapshots onto 
     ],
   });
   expect(withLivePricing.find((m) => m.id === CINDY_REALTIME_MODEL_ID)?.estimatedPerMinute).toEqual({
-    tier: 'standard',
     currency: 'CNY',
     min: 0.13,
     max: 0.31,
@@ -533,7 +497,6 @@ it('attaches live per-minute cost estimates from Gateway pricing snapshots onto 
     source: 'live',
   });
   expect(withLivePricing.find((m) => m.id === CINDY_REALTIME_PRO_MODEL_ID)?.estimatedPerMinute).toEqual({
-    tier: 'pro',
     currency: 'CNY',
     min: 0.23,
     max: 0.54,

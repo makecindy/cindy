@@ -21,7 +21,6 @@ import {
 } from '@cindy/device-link';
 import type { VoiceCallRecord } from '@cindy/maker-core';
 import {
-  CINDY_REALTIME_MODEL_ID,
   normalizeRealtimeVoiceSelection,
   realtimeSystemVoices,
   type RealtimeVoiceModel,
@@ -268,7 +267,7 @@ export function resolveRemoteRealtimeSelection(
     return null;
   }
   const gatewayDefault = models.find(
-    (m) => m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID,
+    (m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined,
   );
   const candidate =
     gatewayDefault ??
@@ -495,23 +494,28 @@ export class RemoteVoiceCallBridge {
       speechModels: spModels,
     });
 
+    const savedRealtime = companionPref?.realtimeSelection ?? globalPref.realtimeSelection;
+    const listed = (selection: RealtimeVoiceSelection | null | undefined) =>
+      selection?.providerId !== 'xd' || rtModels.some(model => voiceModelKey(model) === voiceModelKey(selection))
+        ? selection : null;
+    const globalEffective = botId ? resolveEffectiveVoiceCallConfig({
+      settings, realtimeModels: rtModels, speechModels: spModels,
+    }) : effective;
     return {
       models: rtModels.map(toRemoteModelOption),
-      selection: toRemoteSelection(
-        botId
-          ? (companionPref?.realtimeSelection ?? globalPref.realtimeSelection)
-          : globalPref.realtimeSelection,
-      ),
+      selection: toRemoteSelection(listed(savedRealtime)),
       previousSelection: toRemoteSelection(
         botId
           ? (companionPref?.previousRealtimeSelection ?? globalPref.previousRealtimeSelection)
           : globalPref.previousRealtimeSelection,
       ),
-      resolvedDefault: toRemoteSelection(defaultConfig.realtimeSelection),
+      resolvedDefault: toRemoteSelection(savedRealtime && !listed(savedRealtime) ? null : defaultConfig.realtimeSelection),
       speechModels: spModels.map(toRemoteSpeechModelOption),
-      globalMode: globalPref.mode,
+      globalMode: globalEffective.mode,
       globalModeCustomized: globalPref.modeCustomized,
-      globalRealtimeSelection: toRemoteSelection(globalPref.realtimeSelection),
+      globalRealtimeSelection: toRemoteSelection(listed(
+        globalPref.realtimeSelection ?? (botId ? defaultConfig.realtimeSelection : null),
+      )),
       globalSpeechSelection: toRemoteSpeechSelection(globalPref.speechSelection),
       resolvedSpeechDefault: toRemoteSpeechSelection(defaultConfig.speechSelection),
       sentencePlayback: globalPref.sentencePlayback,

@@ -30,7 +30,7 @@ import type { XdGatewayModelInfo } from '../maker-host/active-catalog.js';
 
 export type SpeechCatalogDeps = {
   catalog: Catalog;
-  /** Optional raw Gateway `/models` snapshot for live per-minute realtime pricing. */
+  /** The current account’s V5 catalog is the source of Cindy AI voice routes. */
   gatewayModels?: readonly XdGatewayModelInfo[];
   gatewayAllowed: boolean;
   disabled(providerId: string, modelId: string): boolean;

@@ -155,6 +155,10 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
       providers: gateway ? BUNDLED_CATALOG.providers : [privateProvider],
     },
     gatewayAllowed: gateway,
+    gatewayModels: gateway ? [{
+      id: selection.modelId, mode: 'realtime', availability: 'available',
+      modalities: { input: ['audio'], output: ['audio'] },
+    }] : [],
     disabled: () => false,
     readKey: () => 'fixture-byok-key',
     gatewayConnection: () => ({ baseUrl, apiKey: 'fixture-gateway-key' }),
@@ -164,7 +168,7 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
   expect(f.deps.log.warn).toHaveBeenCalledExactlyOnceWith('realtime session disconnected', {
     callId: selection.callId,
     provider: gateway ? 'xd' : 'custom',
-    requestedModel: gateway ? CINDY_REALTIME_MODEL_ID : 'custom',
+    requestedModel: 'custom',
     credentialSource: gateway ? 'gateway' : 'byok',
     protocol: 'openai-realtime',
     stage: 'websocket_handshake',

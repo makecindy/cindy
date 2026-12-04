@@ -320,10 +320,10 @@ export default function VoiceSettingsScreen() {
     [activeDevice, invoke, openLink],
   );
 
-  const globalMode: RemoteVoiceCallMode = data?.globalMode ?? 'realtime';
-  const secondaryMode: RemoteVoiceCallMode = globalMode === 'realtime' ? 'speech' : 'realtime';
-
   const realtimeModels = data?.models ?? [];
+  const hasRealtime = realtimeModels.length > 0;
+  const globalMode: RemoteVoiceCallMode = hasRealtime ? data?.globalMode ?? 'realtime' : 'speech';
+  const secondaryMode: RemoteVoiceCallMode = globalMode === 'realtime' ? 'speech' : 'realtime';
   const globalRealtimeSelection = data?.globalRealtimeSelection ?? null;
   const resolvedRealtimeDefault = data?.resolvedDefault ?? null;
   const activeRealtimeSelection = globalRealtimeSelection ?? resolvedRealtimeDefault;
@@ -1153,7 +1153,7 @@ export default function VoiceSettingsScreen() {
                       subtitle: t('message.voiceCall.settings.modeSpeechShort'),
                     },
                   ] as const
-                ).map((option) => {
+                ).filter(option => hasRealtime || option.id === 'speech').map((option) => {
                   const selected = globalMode === option.id;
                   return (
                     <Pressable
@@ -1185,7 +1185,7 @@ export default function VoiceSettingsScreen() {
 
               {globalMode === 'realtime' ? renderRealtimeConfig() : renderSpeechConfig()}
 
-              <SettingsGroup footer={t('settings.voice.secondaryModeHint')}>
+              {hasRealtime ? <SettingsGroup footer={t('settings.voice.secondaryModeHint')}>
                 <Pressable
                   key="secondary-toggle"
                   accessibilityRole="button"
@@ -1213,9 +1213,9 @@ export default function VoiceSettingsScreen() {
                     />
                   )}
                 </Pressable>
-              </SettingsGroup>
+              </SettingsGroup> : null}
 
-              {secondaryExpanded
+              {hasRealtime && secondaryExpanded
                 ? secondaryMode === 'speech'
                   ? renderSpeechConfig()
                   : renderRealtimeConfig()

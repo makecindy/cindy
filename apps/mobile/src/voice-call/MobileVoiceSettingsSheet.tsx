@@ -258,7 +258,7 @@ function MobileVoiceSettingsSheetContent({
       ? 'speech'
       : preferredGlobalMode;
   // Saving a voice clears any legacy mode, so edit against the inherited mode.
-  const effectiveV2Mode = companionOverride?.mode ?? globalMode;
+  const effectiveV2Mode = models.length === 0 ? 'speech' : companionOverride?.mode ?? globalMode;
   const speechCatalogKey = globalSpeechSelection && activeSpeechProtocol
     ? JSON.stringify([deviceId, remoteSpeechSelectionKey(globalSpeechSelection), activeSpeechProtocol])
     : null;
@@ -734,8 +734,9 @@ function MobileVoiceSettingsSheetContent({
                         subtitle: t('message.voiceCall.settings.modeSpeechShort'),
                       },
                     ] as const
-                  ).map((option, index) => {
-                    const checked = companionOverride?.mode === option.value;
+                  ).filter(option => models.length > 0 || option.value !== 'realtime').map((option, index) => {
+                    const checked = (models.length === 0 && companionOverride?.mode === 'realtime'
+                      ? undefined : companionOverride?.mode) === option.value;
                     return (
                       <Pressable
                         key={option.key}

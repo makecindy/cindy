@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth, type Catalog } from '@cindy/model-providers';
 
+import type { XdGatewayModelInfo } from '../../maker-host/active-catalog.js';
+
 type Handler = (...args: unknown[]) => unknown;
 const h = vi.hoisted(() => ({
   handlers: new Map<string, Handler>(),
@@ -10,6 +12,7 @@ const h = vi.hoisted(() => ({
   append: vi.fn(),
   boundary: false,
   catalog: undefined as Catalog | undefined,
+  gatewayModels: [] as XdGatewayModelInfo[],
   oauthToken: vi.fn<() => string | null>(),
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
@@ -26,7 +29,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
-  getXdGatewayModels: () => [],
+  getXdGatewayModels: () => h.gatewayModels,
   getActiveCatalog: () => h.catalog ?? ({
     providers: [
       {
@@ -87,6 +90,7 @@ beforeEach(() => {
   h.append.mockReset();
   h.boundary = false;
   h.catalog = undefined;
+  h.gatewayModels = [];
   h.oauthToken.mockReset().mockReturnValue(null);
   h.oauthRequestToken.mockReset().mockImplementation(async () => h.oauthToken());
   h.readKey.mockReset().mockReturnValue(null);
@@ -333,6 +337,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
       } as unknown as Catalog['providers'][number],
     ],
   };
+  expect(await call('realtime-models')).toEqual([]);
+  const row = (id: string): XdGatewayModelInfo => ({
+    id, mode: 'realtime', availability: 'available',
+    modalities: { input: ['audio'], output: ['audio'] },
+  });
+  h.gatewayModels = ['cindy/realtime', 'cindy/realtime-pro'].map(row);
   const aliasOnly = await call('realtime-models');
   expect(aliasOnly).toEqual([
     expect.objectContaining({
@@ -373,33 +383,9 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
     realtimeSelection: proSelection,
   });
 
-  h.catalog = {
-    ...BUNDLED_CATALOG,
-    providers: [
-      {
-        id: 'xd',
-        name: 'Cindy AI',
-        audioModels: [
-          { id: 'gpt-realtime-mini', name: 'GPT Realtime Mini', mode: 'realtime', availability: 'available' },
-          { id: 'qwen3-asr-flash-realtime', name: 'ASR', mode: 'realtime', availability: 'available' },
-        ],
-      } as unknown as Catalog['providers'][number],
-    ],
-  };
+  h.gatewayModels = [row('gpt-realtime-mini')];
   const listed = await call('realtime-models');
   expect(listed).toEqual([
-    expect.objectContaining({
-      id: 'cindy/realtime',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
-    expect.objectContaining({
-      id: 'cindy/realtime-pro',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
     expect.objectContaining({
       id: 'gpt-realtime-mini',
       providerId: 'xd',

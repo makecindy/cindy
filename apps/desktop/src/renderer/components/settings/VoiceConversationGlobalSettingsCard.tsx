@@ -74,7 +74,7 @@ function resolveDefaultRealtimeModel(
   models: readonly RealtimeVoiceModel[],
 ): RealtimeVoiceModel | undefined {
   return (
-    models.find((m) => m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID) ??
+    models.find((m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined) ??
     models.find((m) => m.pickerVisible !== false && m.protocol !== undefined)
   );
 }
@@ -216,8 +216,11 @@ export function VoiceConversationGlobalSettingsCard() {
     [realtimeModels],
   );
   const activeRealtimeSelection = useMemo<RealtimeVoiceSelection | null>(() => {
-    if (rtDraft) return rtDraft;
-    if (pref.realtimeSelection) return pref.realtimeSelection;
+    const saved = rtDraft ?? pref.realtimeSelection;
+    if (saved) {
+      return saved.providerId !== 'xd' || realtimeModels.some(model => voiceModelKey(model) === voiceModelKey(saved))
+        ? saved : null;
+    }
     if (!defaultRealtimeModel) return null;
     const protocol = defaultRealtimeModel.protocol ?? 'openai-realtime';
     const voice =
@@ -232,7 +235,11 @@ export function VoiceConversationGlobalSettingsCard() {
       protocol,
       voice,
     };
-  }, [rtDraft, pref.realtimeSelection, defaultRealtimeModel]);
+  }, [rtDraft, pref.realtimeSelection, defaultRealtimeModel, realtimeModels]);
+
+  const hasRealtime = realtimeModels.length > 0;
+  const mode = !hasRealtime || (pref.realtimeSelection?.providerId === 'xd' && !activeRealtimeSelection)
+    ? 'speech' : pref.mode;
 
   const selectedRealtimeModel = useMemo(
     () =>
@@ -558,7 +565,7 @@ export function VoiceConversationGlobalSettingsCard() {
       ) : null}
 
       {activeRealtimeSelection ? (
-        pref.mode === 'realtime' ? (
+        mode === 'realtime' ? (
           <SettingsBlock id={voiceInputSettings.conversationVoice.targetId}>
             <RealtimeVoicePicker
               key={JSON.stringify([voiceModelKey(activeRealtimeSelection), activeRealtimeSelection.protocol])}
@@ -712,7 +719,7 @@ export function VoiceConversationGlobalSettingsCard() {
       ) : null}
 
       {speechResolved.selectedModel && speechResolved.protocol ? (
-        <SettingsBlock id={pref.mode === 'speech' ? voiceInputSettings.conversationVoice.targetId : undefined}>
+        <SettingsBlock id={mode === 'speech' ? voiceInputSettings.conversationVoice.targetId : undefined}>
           <SpeechVoicePicker
             label={t(voiceInputSettings.conversationVoice.titleKey)}
             botId="__global__"
@@ -827,14 +834,14 @@ export function VoiceConversationGlobalSettingsCard() {
             <SegmentedControl
               data-setting-id={voiceInputSettings.conversationMode.id}
               aria-label={t(voiceInputSettings.conversationMode.titleKey)}
-              value={pref.mode}
+              value={mode}
               disabled={loading || saving}
               onValueChange={(value) => handleModeChange(value as VoiceCallMode)}
               options={[
-                {
+                ...(hasRealtime ? [{
                   value: 'realtime',
                   label: t('settings.voiceInput.conversation.mode.realtime'),
-                },
+                }] : []),
                 {
                   value: 'speech',
                   label: t('settings.voiceInput.conversation.mode.speech'),
@@ -844,46 +851,50 @@ export function VoiceConversationGlobalSettingsCard() {
           }
         />
 
-        {pref.mode === 'realtime' ? renderRealtimeConfig() : renderSpeechConfig()}
+        {mode === 'realtime' ? renderRealtimeConfig() : renderSpeechConfig()}
 
-        <SettingsBlock>
-          <button
-            data-settings-search-action="Toggle secondary voice mode settings"
-            type="button"
-            aria-expanded={secondaryOpen}
-            aria-controls={secondaryPanelId}
-            onClick={() => setSecondaryOpen((open) => !open)}
-            className="flex w-full items-center justify-between gap-3 rounded-lg py-1 text-left text-13 font-medium text-[var(--settings-section-title)] transition-colors hover:opacity-85"
-          >
-            <span>
-              {t(
-                pref.mode === 'realtime'
-                  ? 'settings.voiceInput.conversation.secondarySpeechTitle'
-                  : 'settings.voiceInput.conversation.secondaryRealtimeTitle',
-              )}
-            </span>
-            <ChevronDown
-              size={15}
-              aria-hidden="true"
-              className={cn(
-                'shrink-0 text-[var(--settings-section-sublabel)] transition-transform',
-                secondaryOpen && 'rotate-180',
-              )}
-            />
-          </button>
-          <p className={cn('mt-1', SETTINGS_HINT)}>
-            {t(
-              pref.mode === 'realtime'
-                ? 'settings.voiceInput.conversation.secondarySpeechHint'
-                : 'settings.voiceInput.conversation.secondaryRealtimeHint',
-            )}
-          </p>
-        </SettingsBlock>
+        {hasRealtime ? (
+          <>
+            <SettingsBlock>
+              <button
+                data-settings-search-action="Toggle secondary voice mode settings"
+                type="button"
+                aria-expanded={secondaryOpen}
+                aria-controls={secondaryPanelId}
+                onClick={() => setSecondaryOpen((open) => !open)}
+                className="flex w-full items-center justify-between gap-3 rounded-lg py-1 text-left text-13 font-medium text-[var(--settings-section-title)] transition-colors hover:opacity-85"
+              >
+                <span>
+                  {t(
+                    mode === 'realtime'
+                      ? 'settings.voiceInput.conversation.secondarySpeechTitle'
+                      : 'settings.voiceInput.conversation.secondaryRealtimeTitle',
+                  )}
+                </span>
+                <ChevronDown
+                  size={15}
+                  aria-hidden="true"
+                  className={cn(
+                    'shrink-0 text-[var(--settings-section-sublabel)] transition-transform',
+                    secondaryOpen && 'rotate-180',
+                  )}
+                />
+              </button>
+              <p className={cn('mt-1', SETTINGS_HINT)}>
+                {t(
+                  mode === 'realtime'
+                    ? 'settings.voiceInput.conversation.secondarySpeechHint'
+                    : 'settings.voiceInput.conversation.secondaryRealtimeHint',
+                )}
+              </p>
+            </SettingsBlock>
 
-        {secondaryOpen ? (
-          <div id={secondaryPanelId}>
-            {pref.mode === 'realtime' ? renderSpeechConfig() : renderRealtimeConfig()}
-          </div>
+            {secondaryOpen ? (
+              <div id={secondaryPanelId}>
+                {mode === 'realtime' ? renderSpeechConfig() : renderRealtimeConfig()}
+              </div>
+            ) : null}
+          </>
         ) : null}
 
         {api.setGlobalOpeningGreeting ? (

@@ -221,7 +221,7 @@ it.each(['qwen-tts', 'dashscope-tts'] as const)(
   },
 );
 
-it('defaults global mode to realtime, auto-falls back to speech only when unpinned, and enforces companion voice compatibility', () => {
+it('defaults global mode to realtime, falls back to speech without realtime routes, and enforces companion voice compatibility', () => {
   const rtOpenAi: RealtimeVoiceModel = {
     id: 'cindy/realtime',
     name: 'Cindy Realtime',
@@ -269,7 +269,7 @@ it('defaults global mode to realtime, auto-falls back to speech only when unpinn
   expect(fallbackSpeech.mode).toBe('speech');
   expect(fallbackSpeech.selection).toMatchObject({ modelId: 'gpt-4o-mini-tts', voice: 'alloy' });
 
-  // Explicitly pinned realtime stays realtime even when realtime catalog is empty.
+  // An empty directory temporarily falls back without rewriting the explicit preference.
   const pinnedRt = normalizeVoiceInputSettings({
     ...fresh,
     ...updateGlobalVoiceMode('realtime'),
@@ -279,8 +279,8 @@ it('defaults global mode to realtime, auto-falls back to speech only when unpinn
     realtimeModels: [],
     speechModels: [speechModel],
   });
-  expect(pinnedResult.mode).toBe('realtime');
-  expect(pinnedResult.selection).toBeNull();
+  expect(pinnedResult).toMatchObject({ mode: 'speech', modeAutoFallback: true });
+  expect(pinnedRt.voiceCallMode).toBe('realtime');
 
   const legacySpeech = normalizeVoiceInputSettings({
     ...pinnedRt,
@@ -412,4 +412,17 @@ it('defaults openingGreeting on, stores explicit overrides only, and restores de
     openingGreetingCustomized: false,
     customized: false,
   });
+});
+
+// Unit: an old cloud route must not keep an unavailable realtime mode selected.
+it('falls back to speech when the directory withdraws a saved Gateway model', () => {
+  const settings = normalizeVoiceInputSettings({
+    voiceCallMode: 'realtime',
+    defaultRealtimeSelection: {
+      mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', protocol: 'openai-realtime', voice: 'marin',
+    },
+  });
+  expect(resolveEffectiveVoiceCallConfig({ settings, realtimeModels: [], speechModels: [] }))
+    .toMatchObject({ mode: 'speech', realtimeSelection: null, modeAutoFallback: true });
+  expect(settings.defaultRealtimeSelection?.modelId).toBe('cindy/realtime');
 });

@@ -701,7 +701,7 @@ export function registerVoiceConversationIpc(deps: {
       const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       const models = Array.isArray(value.models)
         ? value.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
-        : ['cindy/realtime', 'cindy/realtime-pro'];
+        : realtimeModels(catalogDeps()).filter(model => model.providerId === 'xd').map(model => model.id);
       const voice = typeof value.voice === 'string' && value.voice.trim() ? value.voice.trim() : 'cedar';
       const targetKind = value.targetKind === 'session' ? 'session' : 'companion';
       const scenarioIds = Array.isArray(value.scenarioIds)

@@ -21,7 +21,6 @@ import {
 } from '../../shared/voiceConversation.js';
 import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
 import {
-  CINDY_REALTIME_MODEL_ID,
   normalizeRealtimeVoicePreferences,
   normalizeRealtimeVoiceSelection,
   realtimeSystemVoices,
@@ -345,7 +344,7 @@ function resolveCatalogRealtime(
     };
   }
   const gatewayDefault = models.find(
-    (m) => m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID,
+    (m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined,
   );
   const candidate =
     gatewayDefault ?? models.find((m) => m.pickerVisible !== false && m.protocol !== undefined);
@@ -426,10 +425,8 @@ export function resolveEffectiveVoiceCallConfig(input: {
       ? legacySpeechMap[botId]
       : null;
 
-  const baseRealtime = resolveCatalogRealtime(
-    legacyBotRealtime ?? globalPref.realtimeSelection,
-    realtimeModels,
-  );
+  const savedRealtime = legacyBotRealtime ?? globalPref.realtimeSelection;
+  const baseRealtime = resolveCatalogRealtime(savedRealtime, realtimeModels);
   const baseSpeech = resolveCatalogSpeech(
     legacyBotSpeech ?? globalPref.speechSelection,
     speechModels,
@@ -440,7 +437,9 @@ export function resolveEffectiveVoiceCallConfig(input: {
   const modeExplicit = explicitMode !== undefined;
   let mode: VoiceCallMode = explicitMode ?? DEFAULT_VOICE_CALL_MODE;
   let modeAutoFallback = false;
-  if (mode === 'realtime' && !baseRealtime && !modeExplicit && baseSpeech) {
+  const retiredGatewaySelection = savedRealtime?.providerId === 'xd' && !baseRealtime;
+  if (mode === 'realtime' && !baseRealtime &&
+    (realtimeModels.length === 0 || retiredGatewaySelection || (!modeExplicit && baseSpeech))) {
     mode = 'speech';
     modeAutoFallback = true;
   }

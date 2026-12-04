@@ -146,9 +146,10 @@ export function CompanionVoiceOverrideSettings({
   );
   const hasAnyOverride = Boolean(override || hasLegacyOverride);
 
-  const modeChoice: ModeChoice = override?.mode ?? 'inherit';
+  const hasRealtime = realtimeModels.length > 0;
+  const modeChoice: ModeChoice = !hasRealtime && override?.mode === 'realtime' ? 'inherit' : override?.mode ?? 'inherit';
   const effectiveMode: VoiceCallMode =
-    override?.mode ?? globalEffective?.mode ?? globalPref.mode;
+    !hasRealtime ? 'speech' : effective?.mode ?? override?.mode ?? globalEffective?.mode ?? globalPref.mode;
 
   const persistOverride = useCallback(
     (next: CompanionVoiceOverride | null) => {
@@ -298,10 +299,10 @@ export function CompanionVoiceOverrideSettings({
                 value: 'inherit',
                 label: t('bots.voiceMode.companionOverride.followGlobalMode', { mode: globalModeLabel }),
               },
-              {
+              ...(hasRealtime ? [{
                 value: 'realtime',
                 label: t('settings.voiceInput.conversation.mode.realtime'),
-              },
+              }] : []),
               {
                 value: 'speech',
                 label: t('settings.voiceInput.conversation.mode.speech'),
