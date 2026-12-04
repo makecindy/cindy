@@ -16783,4 +16783,176 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：共享 `DeviceLinkClient.sendInvokeResult` 在「同步直连 + 异步排队中继 socket」组合下，
+  //   断言可靠队列满（队首已重试触发 `trySendResultPastStalledWindow` 拥塞旁路）时异步中继队列零像素且控制端收到无像素 `unavailable`。
+  // - Bug／规则依据：PR #15383 复审指出，可靠队列满时 `trySendResultPastStalledWindow` 写中继裸帧未校验实际中继 `asyncQueuedSend`，
+  //   可能将瞬态像素排入异步 socket。
+  // - 现有覆盖缺口：此前单测未组合「同步直连 + 异步中继 + 队列满拥塞旁路」。
+  // - 最小失败输入：占满 `MAX_TRANSPORT_PENDING_MESSAGES` 并让队首重试一次，随后在异步中继 + 同步直连下发送合成 JPEG 瞬态缩略图。
+  // - tier：unit（fake WebSocket + 内存直连通道 + fake timers）。
+  it('never bypasses an async-queued relay socket when the reliable queue is full under a synchronous direct path', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 6,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-stalled-sync-direct', 1, 'ctrl-stalled');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+
+      const directSent: string[] = [];
+      const syncDirect: DeviceLinkDirectChannel = {
+        send: (text) => { directSent.push(text); },
+        bufferedAmount: 0,
+        close: () => undefined,
+      };
+      h.client.attachDirectPath('ctrl-stalled', syncDirect);
+
+      // Fill the reliable queue with non-discardable replies and trigger an immediate retry pass
+      // so head.attempts >= 2 (stalled full window eligible for trySendResultPastStalledWindow)
+      // while the synchronous direct path remains live alongside the async relay socket.
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        h.client.sendInvokeResult('ctrl-stalled', `fill-${i}`, { ok: true, result: i });
+      }
+      (h.client as unknown as {
+        retryPending(dst: string, opts: { ignoreInterval: boolean }): void;
+      }).retryPending('ctrl-stalled', { ignoreInterval: true });
+      const stalledHead = (h.client as unknown as {
+        peerTransport: Map<string, { pending: Map<number, { sent: boolean; attempts: number }> }>;
+      }).peerTransport.get('ctrl-stalled')!.pending.values().next().value!;
+      expect(stalledHead.sent).toBe(true);
+      expect(stalledHead.attempts).toBeGreaterThanOrEqual(2);
+      expect(h.client.getPeerLinkSnapshots().find((s) => s.deviceId === 'ctrl-stalled')?.path).toBe('direct');
+      ws.sent.length = 0;
+      directSent.length = 0;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_STALLED_WINDOW_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-stalled',
+        'req-stalled-thumb',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixel bytes ever enter the async relay queue or direct channel.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(directSent.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+      // Controller immediately receives the pixel-free unavailable fallback via stalled-window bypass.
+      const reply = ws.sent.find((env) => env.kind === 'invoke-result' && env.id === 'req-stalled-thumb');
+      expect(reply?.payload).toEqual(fallbackPayload);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：共享 `DeviceLinkClient.sendInvokeResult` 在「同步直连 + 异步排队中继 socket」组合下，
+  //   断言同步直连首帧写出失败回退中继时，异步中继零像素、不留 `transport-skip` 占位导致超时，且控制端立即收到无像素 `unavailable`。
+  // - Bug／规则依据：PR #15383 复审指出，直连首写失败落回异步中继时原路径调用 `dropReliablePendingForRequest` 清掉 `ephemeral`，
+  //   导致 `sendPeerEnvelope` 跳过 `fallbackPayload`，控制端可能等到超时。
+  // - 现有覆盖缺口：此前单测未覆盖「同步直连首写抛错 → 异步中继回退」分支。
+  // - 最小失败输入：同步直连 `send()` 首写抛错 + 异步中继 `ws.asyncQueuedSend = true`，发送合成 JPEG 瞬态缩略图。
+  // - tier：unit（fake WebSocket + 内存直连通道 + fake timers）。
+  it('returns pixel-free unavailable without queueing pixels on an async relay socket when synchronous direct first write fails', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 1_000,
+        transportMaxRetryAttempts: 4,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-direct-fail', 1, 'ctrl-fail');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+
+      const failingDirect: DeviceLinkDirectChannel = {
+        send: () => { throw new Error('SYNTHETIC_DIRECT_FIRST_WRITE_FAILURE'); },
+        bufferedAmount: 0,
+        close: () => undefined,
+      };
+      h.client.attachDirectPath('ctrl-fail', failingDirect);
+      ws.sent.length = 0;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_DIRECT_FIRST_WRITE_FAIL_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-fail',
+        'req-direct-first-fail',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixel bytes ever enter the async relay queue or remain in peer.pending.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, { pending: Map<number, { envelope: Envelope }> }>;
+      }).peerTransport.get('ctrl-fail')!;
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+
+      // Controller immediately receives the pixel-free unavailable fallback (not a silent transport-skip timeout).
+      const replyFrames = ws.sent.filter((env) => env.kind === 'invoke-result' && env.id === 'req-direct-first-fail');
+      expect(replyFrames.length).toBeGreaterThanOrEqual(1);
+      const decodedReplies = replyFrames.map((env) => {
+        const wrapped = parseTransportPayload(env.payload);
+        return wrapped ? JSON.parse(wrapped.data) : env.payload;
+      });
+      expect(decodedReplies).toContainEqual(fallbackPayload);
+      expect(decodedReplies.some((payload) => isTransportSkipPayload(payload))).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });

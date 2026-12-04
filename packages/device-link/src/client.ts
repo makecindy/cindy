@@ -2564,11 +2564,15 @@ export class DeviceLinkClient {
     )).catch(logAdmissionError);
   }
 
+  private hasSynchronousRelaySocket(): boolean {
+    return this.status === 'online' && this.ws !== null && this.ws.asyncQueuedSend !== true;
+  }
+
   private supportsSynchronousEphemeralSend(dst?: string): boolean {
     const peer = dst ? this.peerTransport.get(dst) : undefined;
     const direct = dst && peer ? this.directChannelForSend(dst, peer, true) : null;
     if (direct) return true;
-    return this.status === 'online' && this.ws !== null && this.ws.asyncQueuedSend !== true;
+    return this.hasSynchronousRelaySocket();
   }
 
   /** 被控端:回 invoke-result(对应入站 invoke 的 id) */
@@ -5108,11 +5112,29 @@ export class DeviceLinkClient {
     if (!hasPendingCapacity()) {
       this.warnSendBacklog(env.dst, peer, 'full');
       if (routedEnv.kind === 'invoke-result') {
-        if (!isInvokeResultSendAuthorized(resultOptions?.authorizeSend)) return false;
-        if (this.trySendResultPastStalledWindow(routedEnv, peer)) {
+        const sendFallback = (): void => {
+          if (resultOptions?.fallbackPayload && env.dst && env.id) {
+            try {
+              this.sendInvokeResult(env.dst, env.id, resultOptions.fallbackPayload);
+            } catch {
+              // Keep silent when the stalled backlog cannot admit the fallback frame either.
+            }
+          }
+        };
+        if (!isInvokeResultSendAuthorized(resultOptions?.authorizeSend)) {
+          sendFallback();
           return false;
         }
-        if (resultOptions?.ephemeral) return false;
+        // 拥塞旁路（trySendResultPastStalledWindow）直接写中继裸帧，瞬态像素回复必须校验
+        // 实际中继具备同步提交边界；仅剩异步中继时禁止旁路像素，改走无像素 fallbackPayload。
+        const canBypassViaRelay = !(resultOptions?.ephemeral && !this.hasSynchronousRelaySocket());
+        if (canBypassViaRelay && this.trySendResultPastStalledWindow(routedEnv, peer)) {
+          return false;
+        }
+        if (resultOptions?.ephemeral) {
+          sendFallback();
+          return false;
+        }
       }
       throw new DeviceLinkError(
         'BACKPRESSURE',
@@ -5314,6 +5336,13 @@ export class DeviceLinkClient {
       pending.lastBlockedBy = 'socket';
       return 0;
     }
+    // 直连首写失败回退中继时，若中继为异步排队型 socket，绝不向其写出瞬态像素，
+    // 且不把尚未发出的 ephemeral 占位改写为 transport-skip（保留 pending.ephemeral 让
+    // sendPeerEnvelope 回滚 seq 并立即发送无像素 fallbackPayload）。
+    if (pending.ephemeral === true && !this.hasSynchronousRelaySocket()) {
+      pending.lastBlockedBy = 'socket';
+      return 0;
+    }
     if (frameAuth?.peerChallenge && frameAuth.peerChallenge.state(pending.envelope.dst!) !== 'ready') {
       // 逻辑消息保留在已有可靠 pending；分片不能挤进认证队列或被误记为物理已发送。
       const dst = pending.envelope.dst!;
@@ -5370,10 +5399,12 @@ export class DeviceLinkClient {
           && !isTransportSkipPayload(pending.envelope.payload)
           && (
             !isInvokeResultSendAuthorized(pending.authorizeSend)
-            || (pending.ephemeral === true && (!this.ws || this.ws.asyncQueuedSend === true))
+            || (pending.ephemeral === true && !this.hasSynchronousRelaySocket())
           )
         ) {
-          if (sent === 0) this.dropReliablePendingForRequest(pending.envelope.dst!, pending.envelope.id!);
+          if (sent === 0 && (!pending.ephemeral || pending.sent)) {
+            this.dropReliablePendingForRequest(pending.envelope.dst!, pending.envelope.id!);
+          }
           break;
         }
         // pending 可在 link down 时入队，并在后续 link generation 才首次上网；
@@ -5488,7 +5519,9 @@ export class DeviceLinkClient {
         && !isInvokeResultSendAuthorized(pending.authorizeSend)
       ) {
         if (sent === 0) {
-          this.dropReliablePendingForRequest(dst, pending.envelope.id!);
+          if (!pending.ephemeral || pending.sent) {
+            this.dropReliablePendingForRequest(dst, pending.envelope.id!);
+          }
           return 0;
         }
         break;
