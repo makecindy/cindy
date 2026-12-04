@@ -157,6 +157,22 @@ it.each([null, 'different-resource'])('still abandons an unclaimed share when th
   expect(enqueueUploads).not.toHaveBeenCalled();
 });
 
+// 入口/结果：真实 composer 和 mailbox，未聚焦的匹配页卸载不清掉目标分享。
+// #15369：旧测试只覆盖目标编辑器卸载；最小反例是未聚焦的旁观页先卸载、目标随后就绪。tier: unit。
+it('does not let an unfocused matching composer abandon a share for the destination', () => {
+  const destination = incomingShareDestination('host', 'main', { collectionId: 'teammates', kind: 'bot', id: 'alice' });
+  const batch = stageIncomingShareBatch([link, file], vi.fn())!;
+  selectIncomingShareDestination(batch.id, destination);
+  h.focused = false;
+  act(() => root.render(<Composer key="background" destination={destination} />));
+  act(() => root.render(null));
+  expect(batch.acknowledge).not.toHaveBeenCalled();
+  h.focused = true;
+  act(() => root.render(<Composer key="target" destination={destination} />));
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
 it('also accepts a task-row selection when the mounted route retains companion identity', () => {
   const ack = share();
   act(() => root.render(<Composer destination={['chosen', 'resource-alias']} />));

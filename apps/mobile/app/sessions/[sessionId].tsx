@@ -3625,14 +3625,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  const incomingShareDestinations = useMemo(() => [
-    incomingShareDestination(deviceId, sessionId),
-    incomingShareDestination(deviceId, sessionId, {
+  const isCompanionSubpage = companionEntry.readOnly
+    || Boolean(companionEntry.threadRootSessionId || companionEntry.threadRootClientId);
+  const incomingShareDestinations = useMemo(() => {
+    const task = incomingShareDestination(deviceId, sessionId);
+    // A topic can receive a task-specific share, but not the companion's main-chat share.
+    if (isCompanionSubpage) return [task];
+    const resource = incomingShareDestination(deviceId, sessionId, {
       collectionId: readRouteParam(params.resourceCollectionId) ?? '',
       kind: readRouteParam(params.resourceKind) ?? '',
       id: readRouteParam(params.resourceId) ?? '',
-    }),
-  ], [deviceId, sessionId, params.resourceCollectionId, params.resourceKind, params.resourceId]);
+    });
+    return resource === task ? [task] : [task, resource];
+  }, [deviceId, sessionId, isCompanionSubpage, params.resourceCollectionId, params.resourceKind, params.resourceId]);
 
   useIncomingShareComposer({
     destination: incomingShareDestinations,

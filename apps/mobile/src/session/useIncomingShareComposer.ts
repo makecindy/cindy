@@ -45,14 +45,16 @@ export function useIncomingShareComposer(options: {
 
   useEffect(() => {
     const previous = pendingBatch.current;
-    pendingBatch.current = batch;
     const currentDestinations = typeof latest.current.destination === 'string'
       ? [latest.current.destination]
       : latest.current.destination;
     if (previous?.destination && !currentDestinations.includes(previous.destination)) {
+      pendingBatch.current = null;
       abandonIncomingShareBatch(previous.id, previous.payloads);
     }
-  }, [batch, destinationKey]);
+    // A background route can observe the same batch, but did not receive the handoff.
+    if (focused) pendingBatch.current = batch;
+  }, [batch, destinationKey, focused]);
 
   useEffect(() => () => {
     const abandoned = pendingBatch.current;
