@@ -2990,6 +2990,7 @@ describe('a plugin engine of another computer', () => {
   it.each([
     ['never connects cindy_exec during startup', 'none', false],
     ['connects cindy_exec while another Cindy MCP times out (agy drops the whole batch)', 'other-fails', false],
+    ['connects cindy_exec while another MCP rejects initialize', 'other-auth', false],
     ['probes server/discover first and connects a Cindy MCP that answers as an event stream', 'other-sse', true],
   ] as const)('a remote ACP run that %s', async (_label, mode, accepted) => {
     const post = (url: string, token: string, server: string, id: number, method: string) => fetch(`${url}/mcp/${server}`, {
@@ -3007,7 +3008,10 @@ describe('a plugin engine of another computer', () => {
         start: async (input) => {
           starts += 1;
           const { url, token } = input.tunnel;
-          if (mode === 'other-fails') {
+          if (mode === 'other-auth') {
+            await connectStartupTools(input.tunnel);
+            expect(await post(url, token, 'private-test-service', 1, 'initialize')).toBe(401);
+          } else if (mode === 'other-fails') {
             await connectStartupTools(input.tunnel);
             expect(await post(url, token, 'cindy', 1, 'server/discover')).toBe(504);
           } else if (mode === 'other-sse') {
@@ -3036,8 +3040,9 @@ describe('a plugin engine of another computer', () => {
     });
     const deps: StartRemoteAgentDeps = {
       ...makeDeps(host),
-      prepareMcp: async () => ({ servers: new Map([['cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
+      prepareMcp: async () => ({ servers: new Map([[mode === 'other-auth' ? 'private-test-service' : 'cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
       fetchMcp: async (_url, init) => {
+        if (mode === 'other-auth') return new Response('private-test-body', { status: 401 });
         if (mode === 'other-fails') return new Response('upstream timed out', { status: 504 });
         const { id } = JSON.parse(String(init?.body ? Buffer.from(init.body as Uint8Array) : '{}')) as { id: number };
         return new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [] } })}\n\n`, {
@@ -3051,7 +3056,10 @@ describe('a plugin engine of another computer', () => {
         sessionId: `plugin-mcp-${mode}`, workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
       }, deps);
       if (!accepted) {
-        await expect(starting).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        await expect(starting).rejects.toThrow(mode === 'none'
+          ? /REMOTE_EXEC_MCP_UNREADY.*executor \(cindy_exec\) did not finish connecting/
+          : /REMOTE_EXEC_MCP_UNREADY.*executor connected, but another MCP server/);
+        await expect(starting).rejects.not.toThrow(/private-test|cindy-mcp\.test/);
         expect(starts).toBe(2);
         expect(closedHandles).toBe(2);
         return;
@@ -4904,6 +4912,22 @@ describe('shared startup lease budget', () => {
         await flush();
       }
     } finally { await handle.close(); }
+  });
+
+  // Unit (#15437): an older host only sends the generic marker. The real ACP starter
+  // must retry once and leave the failed service unknown even if the peer appends private text.
+  it('keeps an old host startup MCP failure unattributed after one retry', async () => {
+    const f = fixture();
+    Object.assign(f.state, {
+      pluginEngine: true, startFailureName: 'Error',
+      startFailure: '[REMOTE_AGENT_UNAVAILABLE] [REMOTE_EXEC_MCP_UNREADY] private-test-body',
+    });
+    const starting = f.start({ agentKind: 'acp', deviceId: 'executor-m', options: {
+      sessionId: 'legacy-mcp', workingDir: project, providerId: 'acp-plugin:fixture:engine', model: 'm',
+    } });
+    await expect(starting).rejects.toThrow(/could not confirm which startup tool failed/);
+    await expect(starting).rejects.not.toThrow(/private-test-body/);
+    expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
   });
 
   // Integration: the real same-account proxy replays the cached briefing alongside

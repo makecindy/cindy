@@ -19,8 +19,27 @@
  */
 
 export const REMOTE_EXEC_MCP_UNREADY_MARKER = '[REMOTE_EXEC_MCP_UNREADY]';
-export const REMOTE_EXEC_MCP_UNREADY_MESSAGE =
-  `[REMOTE_AGENT_UNAVAILABLE] ${REMOTE_EXEC_MCP_UNREADY_MARKER} The remote plugin engine could not connect to the task computer's tools during startup.`;
+const startupErrorPrefix = `[REMOTE_AGENT_UNAVAILABLE] ${REMOTE_EXEC_MCP_UNREADY_MARKER}`;
+const executorDetail = 'The file and command executor (cindy_exec) did not finish connecting. Check the connection between the two computers and retry.';
+const otherMcpDetail = 'The file and command executor connected, but another MCP server did not finish connecting. Check MCP server availability and authentication on the task computer, then retry.';
+const unknownDetail = 'The remote engine could not confirm which startup tool failed. Check the connection between the computers and the MCP settings on the task computer, then retry.';
+
+export function startupMcpErrorMessage(unready: readonly string[]): string {
+  return `${startupErrorPrefix} ${unready.includes(REQUIRED_STARTUP_SERVER) ? executorDetail : otherMcpDetail}`;
+}
+
+/** Older peers only send the marker. Never copy a peer's free-form details into diagnostics. */
+export function describeStartupMcpError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  for (const detail of [executorDetail, otherMcpDetail]) {
+    if (message.includes(`${startupErrorPrefix} ${detail}`)) return detail;
+  }
+  return unknownDetail;
+}
+
+export function normalizedStartupMcpError(error: unknown): Error {
+  return new Error(`${startupErrorPrefix} ${describeStartupMcpError(error)}`);
+}
 
 /** 文件与命令工具所在的服务：插件引擎经远程供应商运行时必须连上。 */
 const REQUIRED_STARTUP_SERVER = 'cindy_exec';

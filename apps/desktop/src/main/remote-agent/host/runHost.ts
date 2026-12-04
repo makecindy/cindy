@@ -129,7 +129,7 @@ import {
 } from './guestIsolation';
 import {
   isRemoteExecMcpUnreadyError,
-  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  startupMcpErrorMessage,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
@@ -2455,7 +2455,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             attemptedServers: Object.keys(handshakes).length,
           });
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
-          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+          throw new Error(startupMcpErrorMessage(unready));
         }
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
