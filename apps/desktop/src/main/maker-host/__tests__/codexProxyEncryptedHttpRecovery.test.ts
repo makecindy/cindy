@@ -18,6 +18,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const proxyUpstream = vi.hoisted(() => ({ url: '' }));
+const agnesBase = 'https://apihub.agnes-ai.com/v1';
+// Keep the real selected URL through routing and normalization. Substitute only
+// the last HTTPS socket so the fixture cannot contact the external provider.
+vi.mock('node:https', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:https')>(),
+  request(options: import('node:http').RequestOptions, callback: (res: IncomingMessage) => void) {
+    if (options.hostname !== 'apihub.agnes-ai.com') throw new Error('Unexpected HTTPS destination in loopback test');
+    return httpRequest({ ...options, protocol: 'http:', hostname: '127.0.0.1',
+      port: new URL(proxyUpstream.url).port, agent: false }, callback);
+  },
+}));
 const silentEncryptedRetry = vi.hoisted(() => ({ enabled: true }));
 
 vi.mock('../silent-encrypted-retry-store.js', async (importOriginal) => ({
@@ -62,10 +73,10 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
         upstream: proxyUpstream.url,
         resolveOutboundProxy: () => null,
         resolveWebSocketUpstream: (ctx) => (opts.resolveWebSocketUpstream?.(ctx) ? proxyUpstream.url : null),
-        routingTransform: async (body, ctx) => ({
-          ...(await opts.routingTransform?.(body, ctx)),
-          upstreamOverride: proxyUpstream.url,
-        }),
+        routingTransform: async (body, ctx) => {
+          const decision = await opts.routingTransform?.(body, ctx);
+          return decision?.upstreamOverride === agnesBase ? decision : { ...decision, upstreamOverride: proxyUpstream.url };
+        },
       }),
   };
 });
@@ -344,6 +355,58 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
     tool_choice: { type: 'web_search' },
   };
   const rejected = "Invalid JSON data: tools[1].type: unknown variant `web_search`, expected one of `function`, `web_search_preview`, `mcp`";
+
+  // #15403, loopback integration: an actual custom Responses route must send an
+  // acceptable first request. The legacy retry cases below cannot detect this.
+  it.each([false, true])('completes Agnes search on the first outbound request (frozen=%s)', async frozen => {
+    const host = await import('../codex-proxy-host.desktop');
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { getActiveCatalog, setCustomProviders } = await import('../active-catalog.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { clearSessionProvider, setSessionProvider } = await import('../session-provider-store.js');
+    const model = 'agnes-3.0-flash';
+    const provider = buildUserProvider({ id: 'cprov-agnes-fixture', name: 'Fixture', runtimes: { codex: {
+      baseUrl: agnesBase, wireProtocol: 'openai-responses', supportsImageGeneration: frozen, models: [{ id: model, name: model }],
+    } } });
+    const history = [{ role: 'user', content: 'look up the fixture' }];
+    const sent: Record<string, unknown>[] = [];
+    const upstream = createServer(async (req, res) => {
+      const body = JSON.parse(await readBody(req));
+      sent.push(body);
+      const accepted = req.url === '/v1/responses' && body.tools[1]?.type === 'web_search_preview';
+      res.writeHead(accepted ? 200 : 400, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(accepted ? { id: 'resp_ok', output: [] } : { error: { message: rejected } }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    try {
+      setCustomProviders([provider]);
+      setCustomProviderKeyReader(() => 'synthetic-key');
+      const routes = deriveCodexCustomProviderRoutes(getActiveCatalog()).filter(r => r.providerId === provider.id);
+      if (frozen) expect(routes).toHaveLength(1);
+      registerComposed('session-search', 'thread-search', '');
+      setSessionProvider('session-search', provider.id);
+      if (frozen) await host.ensureCodexCustomContextProxyReady('agnes-frozen', 'fixture', routes);
+      else await ensureCodexProxyReady();
+      const url = frozen ? host.getCodexCustomContextProxyEndpoint('agnes-frozen') + '/_cindy/custom-provider/' + routes[0]!.routeId + '/responses'
+        : getCodexProxyEndpoint() + '/v1/responses';
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ ...payload, input: history, model }) });
+      expect(await response.text()).toContain('resp_ok');
+      expect(response.status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ model, input: history, tools: [ordinaryTool, { ...search, type: 'web_search_preview' }],
+        tool_choice: { type: 'web_search_preview' } });
+    } finally {
+      clearSessionProvider('session-search');
+      if (frozen) await host.releaseCodexCustomContextProxy('agnes-frozen');
+      setCustomProviderKeyReader(() => null);
+      setCustomProviders([]);
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
 
   it.each([
     ['legacy', 200, 2],
