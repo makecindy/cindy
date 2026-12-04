@@ -143,7 +143,10 @@ async function setupBatch2Harness(t, opts = {}) {
     bindings,
     readOwnerStamp: ownerStamp,
     isOwnerBoundaryPending: () => false,
-    assertWritable,
+    assertWritable: () => {
+      opts.onRouteAssertWritable?.();
+      assertWritable();
+    },
     log: event => events.push(event),
   });
 
@@ -524,10 +527,18 @@ test('queued context-window mutations refuse writes when profileHold activates b
   let firstRefreshEnteredResolve;
   const firstRefreshEntered = new Promise(resolve => { firstRefreshEnteredResolve = resolve; });
   const firstRefreshGate = new Promise(resolve => { releaseFirstRefresh = resolve; });
+  let queuedAdmittedResolve;
+  const queuedAdmitted = new Promise(resolve => { queuedAdmittedResolve = resolve; });
+  let assertWritableCalls = 0;
   let refreshCalls = 0;
 
   const h = await setupBatch2Harness(t, {
     ownerId: 'owner-batch2-queued-hold',
+    onRouteAssertWritable: () => {
+      assertWritableCalls += 1;
+      // Call #1: first mutation; Call #2: queuedReset; Call #3: queuedCompaction.
+      if (assertWritableCalls === 3) queuedAdmittedResolve();
+    },
     onRefreshContextSettings: async () => {
       refreshCalls += 1;
       if (refreshCalls === 1) {
@@ -551,8 +562,10 @@ test('queued context-window mutations refuse writes when profileHold activates b
   const queuedReset = h.invoke('maker:model-context-limit:reset', target, owner);
   const queuedCompaction = h.invoke('maker:model-compaction:set', target, 72, owner);
 
-  // Give both HTTP requests a moment to reach enqueueMutation behind #1, then engage profileHold.
-  await new Promise(resolve => setTimeout(resolve, 40));
+  // Wait deterministically until both queued HTTP requests pass route ingress assertWritable()
+  // and enter enqueueMutation behind #1, then engage profileHold.
+  await queuedAdmitted;
+  await Promise.resolve();
   h.setHeld(true);
   releaseFirstRefresh();
 
