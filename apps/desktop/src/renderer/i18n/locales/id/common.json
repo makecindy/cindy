@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "Buka dasbor kuota Bailian",
+      "title": "Kuota akun Bailian",
+      "connect": "Hubungkan Bailian",
+      "disconnect": "Putuskan Bailian",
+      "cliMissing": "Instal CLI Bailian resmi (bl) untuk menghubungkan akun.",
+      "note": "Menampilkan kuota akun Bailian yang masuk. Kecocokan dengan kunci model tidak diperiksa. Otorisasi hanya berlaku untuk sesi aplikasi ini.",
+      "error": {
+        "no-credentials": "Hubungkan akun Bailian untuk melihat kuotanya.",
+        "auth": "Bailian tidak dapat mengotorisasi sesi CLI resmi. Hubungkan kembali akun.",
+        "rate-limited": "Bailian membatasi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat menjangkau layanan kuota Bailian. Periksa jaringan Anda.",
+        "server": "Bailian belum dapat memberikan kuota. Coba lagi nanti.",
+        "invalid-response": "CLI Bailian mengembalikan data kuota yang tidak dapat dibaca Cindy.",
+        "throttled": "Kuota baru saja diperbarui. Coba lagi nanti.",
+        "unknown": "Cindy tidak dapat memuat kuota akun Bailian. Coba lagi.",
+        "updating": "Koneksi Bailian berubah. Segarkan untuk memuat kuota."
+      }
+    },
     "kimi": {
       "refresh": "Segarkan kuota",
       "usage": "Lihat penggunaan Kimi Code",
@@ -973,6 +992,11 @@
       "deleted": "Grup penyedia {{provider}} dihapus"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Instal Node.js dan tambahkan direktori berkas yang dapat dieksekusi ke PATH yang digunakan untuk memulai Cindy. Mulai ulang Cindy dan buat kembali pemeriksaan awal.",
+    "title": "Otomatisasi berikut memerlukan Node.js",
+    "repair": "Cindy tidak menemukan node di PATH. Instal Node.js jika diperlukan. Jalankan node -p process.execPath di terminal. Di setiap otomatisasi, ganti hanya xdt-node dengan jalur absolut tersebut di dalam tanda kutip. Pertahankan argumennya, uji pemeriksaan awal, lalu simpan."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Sesuaikan lebar",
@@ -1143,6 +1167,19 @@
   },
   "appBadge": {
     "attentionCount": "Tugas yang perlu ditangani: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Tidak dapat membuka terminal",
+    "ended": "Koneksi SSH ditutup",
+    "disconnected": "Terputus (kode keluar {{code}})",
+    "reconnect": "Sambungkan ulang",
+    "retry": "Coba lagi",
+    "errors": {
+      "SSH_NOT_READY": "SSH untuk perangkat ini belum siap",
+      "SSH_NOT_FOUND": "Perintah ssh tidak ditemukan di komputer ini",
+      "SPAWN_FAILED": "Terminal tidak dapat dimulai"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
@@ -5944,10 +5981,16 @@
     "composer": {
       "title": "Input pesan",
       "sendShortcut": {
-        "label": "Gunakan {{shortcut}} untuk mengirim",
+        "label": "Pintasan kirim",
         "hint": "Enter mengirim. Shift+Enter menyisipkan baris baru.",
-        "ariaLabel": "Gunakan {{shortcut}} untuk mengirim pesan",
-        "hintModifierEnter": "Kirim dengan {{shortcut}}, Enter untuk baris baru."
+        "hintSmart": "Enter mengirim satu baris. {{shortcut}} mengirim pesan multibaris; Enter menyisipkan baris baru.",
+        "ariaLabel": "Pintasan kirim pesan",
+        "hintModifierEnter": "Kirim dengan {{shortcut}}, Enter untuk baris baru.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Cerdas",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Metode kirim saat berjalan",
@@ -7887,7 +7930,9 @@
         "updateAria": "Periksa dan kelola pembaruan untuk {{name}}",
         "offlineReason": "Perangkat sedang offline",
         "controlOffReason": "Kontrol jarak jauh untuk perangkat ini dimatikan",
-        "notReadyReason": "Tidak tersedia pada status saat ini"
+        "notReadyReason": "Tidak tersedia pada status saat ini",
+        "menuAria": "Tindakan lainnya untuk {{name}}",
+        "deleteOnlineReason": "Tersedia setelah perangkat offline"
       },
       "updateDialog": {
         "title": "Pembaruan · {{name}}",
@@ -10345,6 +10390,41 @@
         "noProjects": "Belum ada proyek yang tersedia di komputer ini.",
         "projectLoading": "Membaca pengaturan proyek…",
         "projectReadFailed": "Gagal membaca pengaturan proyek. Coba lagi."
+      },
+      "reviews": {
+        "tab": "Ulasan",
+        "edit": "Edit ulasan",
+        "noText": "Belum ada ulasan tertulis",
+        "moderationPending": "Sedang ditinjau · Hanya Anda yang dapat melihatnya",
+        "moderationRejected": "Tidak disetujui · Hanya Anda yang dapat melihatnya",
+        "noPublicReviews": "Belum ada ulasan publik",
+        "title": "Penilaian dan ulasan",
+        "view": "Lihat ulasan",
+        "mine": "Ulasan saya",
+        "all": "Semua ulasan",
+        "reviewPlugin": "Ulas {{name}}",
+        "rating": "Penilaian",
+        "stars_other": "{{count}} bintang",
+        "textOptional": "Teks ulasan (opsional)",
+        "submit": "Kirim ulasan",
+        "update": "Perbarui ulasan",
+        "cancel": "Batal",
+        "action": "Beri ulasan",
+        "distribution": "Distribusi penilaian",
+        "open": "Ulas Plugin",
+        "collapse": "Sembunyikan ulasan",
+        "choosePlugin": "Pilih Plugin",
+        "loading": "Memuat ulasan…",
+        "loadFailed": "Ulasan gagal dimuat atau disimpan.",
+        "notInstalled": "Pasang Plugin ini untuk memberi ulasan.",
+        "more": "Muat lebih banyak",
+        "count": "Penilaian: {{count}}",
+        "score": "{{value}} · Penilaian: {{count}}",
+        "anonymousToggle": "Anonim",
+        "anonymousAuthor": "Pengguna anonim",
+        "noReviews": "Belum ada ulasan",
+        "publicName": "Akan ditampilkan secara publik atas nama {{name}}",
+        "signIn": "Masuk untuk mengulas Plugin ini."
       },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
@@ -17328,11 +17408,15 @@
       "label_other": "{{count}} pesan baru"
     },
     "messageNavRail": {
+      "onlyMine": "Tampilkan hanya pertanyaan saya",
+      "showAll": "Tampilkan semua pertanyaan",
       "you": "Kamu",
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
       "attachmentOnly_other": "{{count}} lampiran",
+      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
+      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
       "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
       "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
     },
@@ -17423,6 +17507,9 @@
       "usageLimitAutoContinueTitle": "Jika belum ditangani saat batas penggunaan direset, tugas ini dilanjutkan otomatis",
       "usageLimitAutoContinueCancel": "Batal",
       "usageLimitAutoContinueCancelTitle": "Batalkan kelanjutan otomatis. Error dan Coba lagi tetap tersedia.",
+      "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
+      "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
+      "networkRecoveryAutoContinueTitle": "Tugas ini akan dilanjutkan otomatis setelah koneksi pulih, kecuali kamu menanganinya lebih dulu",
       "usageLimitReached": "Akun model ini sudah mencapai batas pemakaian",
       "usageLimitReachedWithReset": "Akun model ini sudah mencapai batas pemakaian. Pemakaian diperkirakan direset pada {{resetAt}}.",
       "usageLimitReachedNoReset": "Akun model ini sudah mencapai batas pemakaian. Tunggu batasnya direset, atau ganti ke model lain sebelum mencoba lagi.",
@@ -17546,6 +17633,10 @@
       "later": "Nanti saja",
       "continueFailed_one": "{{count}} tugas gagal dilanjutkan. Buka tugasnya untuk mencoba lagi.",
       "continueFailed_other": "{{count}} tugas gagal dilanjutkan. Buka tugasnya untuk mencoba lagi."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "Otomatis melanjutkan {{count}} tugas yang terputus",
+      "waitingNetworkToast": "Ditemukan {{count}} tugas yang terputus; akan dilanjutkan otomatis saat jaringan pulih"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
@@ -17978,6 +18069,7 @@
         "labelFailed": "Gagal menyambung kembali",
         "labelNeutral": "Sambungkan lagi",
         "labelUsageReset": "Penggunaan direset, dilanjutkan otomatis",
+        "labelNetworkRecovered": "Jaringan pulih — dilanjutkan otomatis",
         "detail": {
           "reason": "Alasan terputus",
           "attempt": "Percobaan {{attempt}}/{{total}}",
@@ -19476,7 +19568,7 @@
             "body": "Semua yang membutuhkanmu sudah ditangani. Keluar sebentar dan berjemur."
           },
           "moon": {
-            "title": "Waktunya beristirahat",
+            "title": "Nikmati sejenak ketenangan",
             "body": "Tidak ada yang menunggumu. Hasil baru akan muncul di sini."
           },
           "sprout": {
@@ -22584,7 +22676,8 @@
       "complete": "Selesai",
       "budgetLimited": "Mencapai batas",
       "usageLimited": "Penggunaan dibatasi",
-      "capacityLimited": "Layanan model sibuk"
+      "capacityLimited": "Layanan model sibuk",
+      "networkWaiting": "Menunggu jaringan"
     },
     "turns": "{{used}} giliran",
     "turnsWithMax": "{{used}} / {{max}} giliran",
@@ -22611,6 +22704,7 @@
     "capacityRetryAt": "{{time}} mencoba lagi",
     "usageResumeNotice": "Batas penggunaan direset, tujuan dilanjutkan",
     "capacityRetryNotice": "Layanan model sibuk, mencoba ulang tujuan",
+    "networkResumeNotice": "Jaringan pulih — melanjutkan target",
     "complete": {
       "record": "Tujuan tercapai · {{turns}} giliran · {{duration}}"
     },

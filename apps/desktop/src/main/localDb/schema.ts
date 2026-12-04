@@ -1698,6 +1698,10 @@ export const sessionGoals = sqliteTable(
     noProgressStreak: integer('no_progress_streak').notNull().default(0),
     /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
     usageResetAt: integer('usage_reset_at'),
+    /** 断网恢复预算的首次失败时刻(unix ms)；仅在断网等待期间非 null，跨重启保留。 */
+    networkFirstFailedAt: integer('network_first_failed_at'),
+    /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零，跨重启保留。 */
+    networkOnlineAttempts: integer('network_online_attempts').notNull().default(0),
     lastReason: text('last_reason'),
     /** 'acp' = 插件引擎任务的目标(2026-11-25；列无 CHECK 约束，只放宽 TS 枚举，无需迁移)。 */
     agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),

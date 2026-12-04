@@ -76,6 +76,7 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
 3. **多账号隔离与存储边界**：
    - `--cindy-account-dir <dir>` 只能由宿主生成在 `owners/<账号>/plugin-engine-accounts/<插件实例>/<引擎 id>/<账号 id>/` 下的一级子目录；注册表启动前复核目录归属与 `accounts.methods` 声明。
    - 插件引擎账号冷却单独存于 `owners/<账号>/plugin-engine-account-cooling.json`（不得混入内置 `subscription-account-cooling.json`，避免旧版写回丢键）。
+   - 原始账号指纹不出 Main。用于本机及同账号电脑展示去重的 `accountKey` 只携带规范化插件引擎作用域与指纹的摘要；企业命名空间各自隔离，不对分享访客开放。
    - `kind: 'secret'` 凭证仅由本机受信窗口交 Main 透传给插件 worker 一次，不落盘、不写日志、不进模型，device-link 一律 `PERMISSION_DENIED`。
 
 ## 4. 进程、传输与 MCP 工具桥不变量

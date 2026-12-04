@@ -311,6 +311,8 @@ export interface SchedulerOptions {
   canTick?: () => boolean;
   /** Launcher-specific capabilities; omitted where all schedule paths are assembled. */
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  /** Inspect loaded schedules once before automatic dispatch begins. */
+  beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
   /** Skip definitions this launcher cannot own before changing their automatic timing. */
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   clock?: Clock;
@@ -747,6 +749,7 @@ export class Scheduler extends EventEmitter {
   private readonly captureFireContext?: () => () => void;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
+  private readonly beforeAutomaticTimers?: SchedulerOptions['beforeAutomaticTimers'];
   private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
   private readonly clock: Clock;
   private readonly logger?: Logger;
@@ -1036,6 +1039,7 @@ export class Scheduler extends EventEmitter {
     this.captureFireContext = opts.captureFireContext;
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
+    this.beforeAutomaticTimers = opts.beforeAutomaticTimers;
     this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.logger = opts.logger;
@@ -1174,6 +1178,11 @@ export class Scheduler extends EventEmitter {
         else current = { ...current, nextFireAt: next };
       }
       this.activeSchedules.set(current.id, current);
+    }
+    try {
+      await this.beforeAutomaticTimers?.(this.activeSchedules.values());
+    } catch (error) {
+      this.logger?.warn?.('scheduler: startup notice failed', error);
     }
     // 刚做完全量加载,视作一次已完成的 DB 同步。
     this.lastDbSyncAt = now;

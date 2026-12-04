@@ -271,7 +271,6 @@ import { useProviders } from '@/hooks/useProviders';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { chatEligibleSourcesForModel, getModel } from '@cindy/model-providers';
 import { useAuth } from '@/contexts/AuthContext';
-import { notifySharedTaskEnded } from '@/features/device-link/SharedTaskEndedNotice';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -315,7 +314,7 @@ import { REMOTE_LOADING_DELAY_MS, useRemoteSessionLoading } from '@/features/cc-
 import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
-import { decideRemoteSessionExit } from './remoteSessionExit';
+import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
@@ -493,7 +492,7 @@ import {
   shouldRevealOrcaWorkersAfterPaint,
   shouldRevealOrcaWorkersBeforeFirstPaint,
 } from './lib/orcaPassiveReveal';
-import { didOpenOrcaWorkersTab, revealOrcaWorkersWithRetry } from './lib/orcaWorkersRevealRetry';
+import { didOpenOrcaWorkersTab, revealOrcaWorkersWithRetry, withOrcaTabLifecycle } from './lib/orcaWorkersRevealRetry';
 import { nextCollabEnabledEdge, type CollabEnabledBaseline } from './lib/collabEnabledEdge';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -1352,17 +1351,10 @@ function CCAgentSessionContent({
   // 横幅)。listing tier 只订阅 'sessions'(列表,不开横幅),故只有真正打开会话才让对方看到被控。
   // 解析当前会话所属远程设备 id。store 有 origin 时取 store 值(随 store 变化更新,useMemo 让同设备
   // 返回同一字符串,避免下游 effect 无谓重跑)。
-  const wasRemoteSessionRef = useRef(false);
-  const lastRemoteSessionIdRef = useRef<string | undefined>(undefined);
   const storeRemoteDeviceId = useMemo(
     () => (sessionId ? getSessionDeviceId(sessionId) : undefined),
     [sessionId, remoteProjectSessions],
   );
-  // 切会话:在 render 阶段同步重置"曾是远程会话"标记(不靠 effect,避免新会话首帧误判)。
-  if (lastRemoteSessionIdRef.current !== sessionId) {
-    lastRemoteSessionIdRef.current = sessionId;
-    wasRemoteSessionRef.current = false;
-  }
   // 粘滞:本机 relay 瞬时重连会 clear() 掉镜像(含当前会话 origin)。此时回退到最后已知 deviceId,
   // 让当前远程会话在重连窗口内不被判成"已结束"——视图保留、RemoteSessionBanner 显示「重连中」、
   // 同步引擎仍绑定该设备(relay 回 online 自动重订阅 + 对账),子组件继续按远程处理。
@@ -1572,38 +1564,25 @@ function CCAgentSessionContent({
     });
   }, [remoteDeviceId, remoteModelMemoryScopeKey]);
 
-  // device-link 边界:正在查看的远程会话 origin 从 remoteProjectsStore 消失 → 优雅退回 /cc-agent,
-  // 避免停留在 session=null 的失效视图。但必须区分"消失"的来因(以 store 真相 + 本机链路状态判定):
-  //   - 本机 relay 瞬时重连(remoteConn==='reconnecting'):origin 是被本机断链 clear() 清掉的,
-  //     不是被控端没了 → **不退回**,保留视图让 banner 显示「重连中」,等 relay 回 online 再判定。
-  //   - relay 在线但 origin 仍没了:会话/设备真没了 →「被控端设备分片是否仍在」区分后退回:
-  //       · 会话被删/归档(分片仍在)→ 静默退回(删除流程自身已导航)。
-  //       · 设备掉线/关被控(整片移除)→ 提示「远程设备已离线」并退回。
-  useEffect(() => {
-    if (!sessionId) return;
-    if (storeRemoteDeviceId !== undefined) {
-      wasRemoteSessionRef.current = true;
-      return;
-    }
-    const dev0 = getStickySessionDeviceId(sessionId);
-    const decision = decideRemoteSessionExit({
-      hasOrigin: false,
-      wasRemote: wasRemoteSessionRef.current,
-      reconnecting: remoteConn === 'reconnecting',
-      deviceStillOnline: dev0 ? remoteProjectsStore.getDeviceIds().includes(dev0) : false,
-    });
-    if (!decision.exit) return;
-    wasRemoteSessionRef.current = false;
-    const sharedTaskEnded = ownsWindowRoute && notifySharedTaskEnded(dev0);
-    if (decision.toastOffline && !sharedTaskEnded) {
+  // device-link 边界:正在查看的远程会话 origin 从 remoteProjectsStore 消失时按真实来因决定去留
+  // (整库 clear/HMR/重连不退回也不误报;设备明确 removeDevice 且 ownsWindowRoute 时提示并退回)。
+  useRemoteSessionExit({
+    sessionId,
+    storeRemoteDeviceId,
+    remoteDeviceId,
+    mirroredSession: sessionFromList,
+    remoteConn,
+    ownsWindowRoute,
+    onToastEnded: () => {
       toast.warning(t('settings.devices.toast.remoteSessionEnded'));
-    }
-    if (!ownsWindowRoute) {
-      log.info('remote session exit ignored by embedded sidebar view', { sessionId });
-      return;
-    }
-    navigate('/cc-agent', { replace: true });
-  }, [sessionId, storeRemoteDeviceId, remoteConn, navigate, ownsWindowRoute, t]);
+    },
+    onExit: () => {
+      navigate('/cc-agent', { replace: true });
+    },
+    onIgnoredByEmbeddedView: (ignoredSessionId) => {
+      log.info('remote session exit ignored by embedded sidebar view', { sessionId: ignoredSessionId });
+    },
+  });
 
   // F-COLLAB / 通用 stale 修复: serverSession 只在 sessionId 变化时拉一次, 之后
   // 永不更新; 而 `session = serverSession ?? sessionFromList`, serverSession 一旦
@@ -2119,6 +2098,7 @@ function CCAgentSessionContent({
     error,
     usageLimitRecovery,
     usageLimitWait,
+    networkRecoveryWait,
     cancelUsageLimitWait,
     errorIsRecoverable,
     errorRetryText,
@@ -3114,7 +3094,7 @@ function CCAgentSessionContent({
     agentKind: session?.agentKind,
     active: viewVisible && ownsHardwareTaskActions && !readOnly && !botChatIdentity
       && !isStreaming && !agentStatus.isRunning && !errorIsRecoverable
-      && !syntheticContinuationPending && !usageLimitWait && !activeReconnect,
+      && !syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect,
   });
   // 模型组(model-groups.md §6.1)：经路线建的本机任务撞了配额，横幅多给一个「换到下一个来源继续」。
   // 只在撞配额的横幅挂着时问一次；点了走输入框里选择器同一条换模型路径，换成了再走横幅原有的重试。
@@ -6830,6 +6810,8 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
+  const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
+    && storedAgentSwitchIntent?.preparation === 'failed' ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
@@ -6870,6 +6852,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <ErrorTailErrorBanner
+                  onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6949,6 +6932,7 @@ function CCAgentSessionContent({
             {/* 只隐藏已有同一错误活动行的过载重试；认证、额度等操作入口照常保留。 */}
             {showLiveErrorBanner && (
               <ErrorBanner
+                onReselectFailedModel={reselectFailedModel}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
@@ -6964,6 +6948,7 @@ function CCAgentSessionContent({
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
                 usageLimitWait={usageLimitWait}
+                networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
                 modelGroupSwitch={modelGroupSwitch}
@@ -8182,7 +8167,13 @@ function CCAgentSessionContent({
         leadSessionId={collabSessionId ?? undefined}
         open={createWorkerOpen}
         onClose={() => setCreateWorkerOpen(false)}
-        onCreate={requestEnableCollab}
+        onCreate={form => {
+          if (!collabSessionId) return;
+          const owner = getDataOwnerGeneration();
+          return withOrcaTabLifecycle(collabSessionId, 'enable', async () => {
+            if (isDataOwnerGenerationCurrent(owner)) await requestEnableCollab(form);
+          });
+        }}
         title={t('orca.createWorker.enableCollabTitle')}
         description={t('orca.createWorker.enableCollabDescription')}
         submitLabel={t('orca.createWorker.enableCollabSubmit')}

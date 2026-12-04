@@ -75,6 +75,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;
+  beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   projectAutomations?: boolean | 'explicit';
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
@@ -216,6 +217,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       captureFireContext: runtime.captureFireContext,
       canTick: runtime.canTick,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
+      beforeAutomaticTimers: runtime.beforeAutomaticTimers && (active => runtime.beforeAutomaticTimers!(active, deps)),
       canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,
       passive,

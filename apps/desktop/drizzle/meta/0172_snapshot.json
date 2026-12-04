@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5cb7bfd9-3d4c-4beb-81c5-e4dbb6850d88",
+  "id": "64a89a09-ace4-4716-8a7c-3f340070b245",
   "prevId": "71880613-2645-4d87-8967-0b74a3dfcc22",
   "tables": {
     "account_usage_snapshots": {
@@ -5455,13 +5455,6 @@
           "autoincrement": false,
           "default": false
         },
-        "notify_cindy": {
-          "name": "notify_cindy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "status": {
           "name": "status",
           "type": "text",
@@ -5646,6 +5639,21 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "network_first_failed_at": {
+          "name": "network_first_failed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "network_online_attempts": {
+          "name": "network_online_attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         },
         "last_reason": {
           "name": "last_reason",
