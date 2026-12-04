@@ -86,13 +86,20 @@ async function watchOwner(
   let stopped = false;
   /** We had to kill the helper instead of letting it run `context.invalidate()`. */
   let killIssued = false;
+  /** The helper reported the check's own answer, so it has already invalidated the context. */
+  let answered = false;
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   const panelGone = closed.then(() => {
-    // Killing the helper never runs `context.invalidate()`: the system draws the request
-    // for about ten more seconds, and a capture taken now would still show it. Whether Main
-    // parsed the greeting must not matter: a start cancelled after the helper reached
-    // `evaluatePolicy` but before `ready owner-prompt` was read still leaves the request up.
-    if (!killIssued || stopped) return;
+    // The helper took its own panel down: a protocol teardown acknowledgement, or the
+    // answer that ends the check (`context.invalidate()` runs before it exits).
+    if (stopped || answered) return;
+    // Everyone else skips `context.invalidate()`: a kill, but also a crash or an external
+    // terminate, which reach `close` with no answer and no `stopped`. The system draws the
+    // request for about ten more seconds either way, and a capture taken now would still
+    // show it. Whether Main parsed the greeting must not matter: a start cancelled after
+    // the helper reached `evaluatePolicy` but before `ready owner-prompt` was read still
+    // leaves the request up. A helper that never got that far has nothing on screen.
+    if (!killIssued && !started) return;
     return new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, KILLED_PROMPT_RESIDUAL_MS);
       (timer as { unref?: () => void }).unref?.();
@@ -187,7 +194,10 @@ async function watchOwner(
         clearTimeout(timer);
         settle?.();
         settle = undefined;
-      } else if (line === 'verified' || line === 'denied' || line === 'fallback') emit(line);
+      } else if (line === 'verified' || line === 'denied' || line === 'fallback') {
+        answered = true;
+        emit(line);
+      }
       // The helper names its own panel so Main can keep it out of remote frames: modern
       // ScreenCaptureKit ignores `sharingType` and filters only ids it is handed.
       else if (line.startsWith('panel ')) {

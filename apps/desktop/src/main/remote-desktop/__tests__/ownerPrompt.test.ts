@@ -275,3 +275,57 @@ it('refuses a bare ready from a helper that predates this mode', async () => {
   // That helper keeps reading stdin in its own mode, so it is taken down, not just ignored.
   expect(f.child.stdin.write).toHaveBeenCalledWith('stop\n');
 });
+
+// Codex P1: 助手崩溃或被外部终止同样没跑 `context.invalidate()`，系统仍会把验证请求画
+// 约十秒。之前只有「我们先杀过」才等残留，崩溃走 `close` 时立即被当成「可以拍屏幕」。
+// 残留判据改为「助手已经挂上验证框、却没有给出答案或干净的 stop」。
+it('keeps the panel blocked when a started helper exits without explaining itself', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const panels: Promise<void>[] = [];
+  const starting = watchOwnerPrompt(
+    (answer) => { f.answers.push(answer); },
+    'remove the privacy screen',
+    { resolveBinary: async () => '/helper', spawn: () => f.child as unknown as ChildProcessWithoutNullStreams },
+    undefined,
+    undefined,
+    (gone) => panels.push(gone),
+  );
+  await Promise.resolve();
+  f.line('ready owner-prompt\n');
+  await starting;
+  let released = false;
+  void panels[0].then(() => { released = true; });
+  // The helper dies on its own: no stop, no answer, and we never killed it.
+  f.child.emit('close');
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(released).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(released).toBe(true);
+  expect(f.answers).toEqual(['unavailable']);
+});
+
+it('releases the panel at once when the helper answered and exited', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const panels: Promise<void>[] = [];
+  const starting = watchOwnerPrompt(
+    (answer) => { f.answers.push(answer); },
+    'remove the privacy screen',
+    { resolveBinary: async () => '/helper', spawn: () => f.child as unknown as ChildProcessWithoutNullStreams },
+    undefined,
+    undefined,
+    (gone) => panels.push(gone),
+  );
+  await Promise.resolve();
+  f.line('ready owner-prompt\n');
+  await starting;
+  let released = false;
+  void panels[0].then(() => { released = true; });
+  // The check ended with its own answer: `context.invalidate()` already ran.
+  f.line('denied\n');
+  f.child.emit('close');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(released).toBe(true);
+  expect(f.answers).toEqual(['denied']);
+});
