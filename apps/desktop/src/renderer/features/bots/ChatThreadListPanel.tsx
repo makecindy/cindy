@@ -301,6 +301,8 @@ export function ChatThreadListPanel({
   onRefresh,
   onClose,
   resize,
+  embedded = false,
+  visible = true,
 }: {
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
@@ -313,6 +315,8 @@ export function ChatThreadListPanel({
   onRefresh?: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  visible?: boolean;
 }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
@@ -323,6 +327,8 @@ export function ChatThreadListPanel({
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -382,7 +388,7 @@ export function ChatThreadListPanel({
   useEffect(() => {
     const getPrStatuses = window.electronAPI?.gitContext?.getPrStatuses;
     const currentPrs = visiblePrsRef.current;
-    if (!getPrStatuses || currentPrs.size === 0) return;
+    if (!visible || !getPrStatuses || currentPrs.size === 0) return;
     const pending: Array<{ key: string; identity: PrIdentity }> = [];
     for (const [statusKey, identity] of currentPrs) {
       if (fetchedPrKeysRef.current.has(statusKey) || inFlightPrKeysRef.current.has(statusKey)) continue;
@@ -393,6 +399,10 @@ export function ChatThreadListPanel({
     void (async () => {
       for (let i = 0; i < pending.length; i += MAX_STATUS_BATCH) {
         if (!mountedRef.current) return;
+        if (!visibleRef.current) {
+          for (const item of pending.slice(i)) inFlightPrKeysRef.current.delete(item.key);
+          return;
+        }
         const batch = pending.slice(i, i + MAX_STATUS_BATCH);
         try {
           const raw = await getPrStatuses(batch.map(item => prStatusQuery(item.identity)));
@@ -416,7 +426,7 @@ export function ChatThreadListPanel({
         }
       }
     })();
-  }, [visiblePrKey]);
+  }, [visible, visiblePrKey]);
 
   const toggleFollow = async (thread: BotGroupThreadSummary) => {
     if (thread.following === undefined || togglingIds.has(thread.rootId)) return;
@@ -454,6 +464,7 @@ export function ChatThreadListPanel({
   return (
     <ThreadPanel
       inlineActions={false}
+      embedded={embedded}
       title={t(key('indexTitle'))}
       resize={resize}
       onClose={onClose}

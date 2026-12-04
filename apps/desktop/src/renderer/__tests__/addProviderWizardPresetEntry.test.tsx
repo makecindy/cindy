@@ -13,7 +13,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog, parseModelRegistry, parseModelsListResponse, modelProtocolComparison, unifiedModelEntries, type AgentKind, type CustomProviderConfig, type ProviderView } from '@cindy/model-providers';
+import { modelsAfterProviderEndpointEdit } from '../lib/customProviderEndpointEdit';
+import { isAgentSelectableModel, mergeDiscoveredRuntimeModels, buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog, parseModelRegistry, parseModelsListResponse, modelProtocolComparison, unifiedModelEntries, type AgentKind, type CustomProviderConfig, type ProviderView } from '@cindy/model-providers';
 
 
 const testI18n = vi.hoisted(() => ({ language: 'zh-CN' }));
@@ -2386,6 +2387,45 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
   }
+  // Renderer unit, #15359: selecting a bare transcription ID must save a media row for both engines.
+  it('groups and saves OpenAI file transcription separately from dedicated realtime and search', async () => {
+    const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api'];
+    const data = [...ids.map(id => ({ id })), { id: 'declared-model', mode: 'audio_speech', nativeApi: 'openai-audio-speech' }];
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: parseModelsListResponse({ data }, 'https://API.OpenAI.com:443/v1/models')!,
+    });
+    await enter('openai-api');
+    const group = await screen.findByText('newChat.modelSelector.category.stt');
+    const choices = within(group.nextElementSibling as HTMLElement);
+    fireEvent.click(choices.getByRole('checkbox', { name: 'gpt-transcribe' }));
+    expect(choices.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.getByText('settings.providers.models.advanced.searchModelUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    const config: CustomProviderConfig = JSON.parse(JSON.stringify(saved));
+    const pi = config.runtimes.pi!;
+    const relay = 'https://relay.example/v1';
+    pi.models = modelsAfterProviderEndpointEdit(pi.models, pi.baseUrl, relay);
+    pi.baseUrl = relay;
+    pi.models = mergeDiscoveredRuntimeModels(pi.models, parseModelsListResponse({
+      data: data.map(({ id }) => ({ id })),
+    }, relay + '/models')!);
+    const view = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    for (const agent of ['codex', 'pi'] as const) {
+      const entry = config.runtimes[agent]!.models.find(m => m.id === 'gpt-transcribe')!;
+      expect(entry.discoveredMetadata?.mode).toBeUndefined();
+      expect(entry.discoveredMetadata?.nativeApi).toBeUndefined();
+      expect(entry.defaultEnabled).not.toBe(false);
+      const rows = view.models[agent]!;
+      expect(rows.find(m => m.id === 'declared-model')).toMatchObject({ mode: 'audio_speech', nativeApi: 'openai-audio-speech' });
+      for (const id of ids) {
+        const row = rows.find(m => m.id === id)!;
+        expect(isAgentSelectableModel(row, { userProvider: true })).toBe(agent === 'pi');
+        if (agent === 'pi') expect(row.nativeApi).not.toBe('openai-audio-transcriptions');
+      }
+    }
+  });
   it('defaults to one recommended speech model, allows speech-only and does not save unchecked references', async () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });

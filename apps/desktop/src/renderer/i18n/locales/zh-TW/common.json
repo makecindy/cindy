@@ -970,6 +970,7 @@
     "hint": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · C 複製顏色 · Esc 結束",
     "hintWithLast": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · R 上次區域 · C 複製顏色 · Esc 結束",
     "copy": "複製",
+    "composerEntry": "截圖…",
     "cancel": "結束截圖",
     "captureFailed": "無法擷取螢幕",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "問 {{appName}}",
+      "attach": "加入輸入框",
       "translate": "翻譯",
       "explain": "解釋",
       "extract": "擷取文字"
@@ -4482,6 +4484,7 @@
           "engines": "引擎支援",
           "enginesHint": "相容模式由 Cindy 在本機轉換請求，預設關閉，可依需要開啟。",
           "engineUnsupported": "不支援",
+          "searchModelUnavailable": "此模型需要在 Chat Completions 請求中使用 web_search_options。Cindy 的對話引擎目前無法傳送此參數。",
           "engineNotConfigured": "尚未設定",
           "engineNoFast": "無 Fast",
           "vision": {
@@ -10098,6 +10101,7 @@
         "deleteDone": "作品資料已移入回收站",
         "deleteFailed": "刪除失敗",
         "pickFailed": "所選位置不可用",
+        "noFileIdentity": "此磁碟不提供檔案身分資訊，作品庫無法在這裡可靠讀寫；請選擇本機硬碟上的目錄（NTFS / APFS）",
         "installLocationLabel": "作品庫儲存位置",
         "installLocationDefault": "預設（Cindy 管理的位置）",
         "installLocationPickedPrefix": "已選擇：",
@@ -10293,7 +10297,27 @@
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
         "downloadsValue": "{{value}} 次下載",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。"
+        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。",
+        "author": {
+          "title": "活躍裝置",
+          "average": "近 7 天日平均",
+          "caption": "按 UTC 日曆日統計。同一裝置可出現在多個分項。總數每日只計每台裝置一次。",
+          "kind": "分項",
+          "below_minimum": "少於 5",
+          "suppressed": "已隱藏",
+          "unavailable": "暫無資料",
+          "kinds": {
+            "total": "總數",
+            "tool": "工具呼叫",
+            "execution": "執行",
+            "main-view": "插件頁面",
+            "panel": "側欄面板",
+            "task-view": "任務頁面",
+            "card-action": "卡片操作",
+            "control-point": "控制點",
+            "engine-turn": "引擎回合"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新的處理結果",
@@ -17860,7 +17884,7 @@
         }
       },
       "compact": {
-        "savedTokens": "節省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手動壓縮",
         "auto": "自動壓縮",
         "aria": "對話已壓縮"
@@ -24140,6 +24164,12 @@
     "presetReference": "資料"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "允許傳送檔案到 Slack",
+    "slackAccess": "允許在 {{team}} 工作區傳送檔案。",
+    "slackDm": "指定私訊",
+    "slackChannel": "指定頻道",
+    "slackSendThread": "授權後，會在 {{team}} 工作區的{{target}}討論串中回覆並附上 {{file}}。",
+    "slackSend": "授權後會將 {{file}} 傳送到 {{team}} 工作區的 {{target}}。",
     "title": "授權插件登入",
     "description": "在這台裝置開啟 {{host}}，為執行此任務的插件授權。憑證保存在發起授權的裝置上。"
   },
@@ -25283,6 +25313,10 @@
       "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
+      "invalidKey": "金鑰失效",
+      "temporarilyUnavailable": "暫時無法使用",
+      "billingRecovery": "餘額不足，測試連線成功後恢復",
+      "quotaResetTime": "配額用完，{{time}} 重設",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",

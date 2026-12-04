@@ -164,6 +164,7 @@ interface BotGroupProgressStripProps {
   step: (BotGroupRunningStep & { member: BotGroupMemberView | undefined; displayName: string }) | null;
   speakers: readonly BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
+  onViewSession?: (sessionId: string, deviceId?: string) => void;
   canStop?: boolean;
   stopping: boolean;
 }
@@ -172,6 +173,7 @@ function BotGroupSingleProgressStrip({
   step,
   speakers,
   onStop,
+  onViewSession,
   canStop = true,
   stopping,
   showStop = !!onStop,
@@ -239,7 +241,12 @@ function BotGroupSingleProgressStrip({
         </> }]} />
           <span className="flex shrink-0 items-center gap-1">
             {canView ? (
-              <Button type="button" variant="secondary" tone="quiet" size="sm" compact onClick={() => sessionId && navigate(standardSessionRoute(sessionId, lead?.target?.deviceId))}>
+              <Button type="button" variant="secondary" tone="quiet" size="sm" compact onClick={() => {
+                if (!sessionId) return;
+                const deviceId = lead?.target?.deviceId ?? undefined;
+                if (onViewSession) onViewSession(sessionId, deviceId);
+                else navigate(standardSessionRoute(sessionId, deviceId));
+              }}>
                 {t('bots.groupChat.progress.viewProcess')}
               </Button>
             ) : null}

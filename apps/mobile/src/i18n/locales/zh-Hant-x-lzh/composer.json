@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "未能收畢所分享之卷。請察儲存空間，然後重開此頁再試。",
+    "shareReceiveFailed": "未能收畢所分享之物，請重開此頁再試。",
     "emptyFile": "此卷為空，不可作附件遣之。",
     "fileTooLarge": "卷逾 {{limit}}，唯與電腦直連時可遣，今未能直連。請確認電腦端 Cindy 已更至最新版本，並令 App 留於前景後再試。",
     "cancelled": "附件上傳已罷。",
