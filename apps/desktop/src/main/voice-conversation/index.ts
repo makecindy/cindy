@@ -222,6 +222,19 @@ export function registerVoiceConversationIpc(deps: {
     owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
     assertCompanion,
     assertSession,
+    readCompletedReply: async (sessionId, messageId) => {
+      const row = await getDbClient().queryOne<{ content: string; agentMeta: string | null }>(
+        `SELECT content, agent_meta AS agentMeta FROM messages
+         WHERE session_id = ? AND client_id = ? AND role = 'assistant' AND rewind_at IS NULL LIMIT 1`,
+        [sessionId, messageId],
+      );
+      if (!row?.agentMeta) return '';
+      const meta = JSON.parse(row.agentMeta);
+      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || meta.parentUuid ||
+          meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
+      const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
+      return richAnswerText(stripGoalVerdictBlock(body));
+    },
     models: () => speechModels(catalogDeps()),
     connection: (selection) => resolveSpeechConnection(catalogDeps(), selection),
     prepareConnection: (selection) => resolveSpeechConnectionForRequest(catalogDeps(), selection),
@@ -241,20 +254,7 @@ export function registerVoiceConversationIpc(deps: {
     service,
     assertCompanion,
     assertSession,
-    owner: activeOwnerScopeKey,
-    readCompletedReply: async (sessionId, messageId) => {
-      const row = await getDbClient().queryOne<{ content: string; agentMeta: string | null }>(
-        `SELECT content, agent_meta AS agentMeta FROM messages
-         WHERE session_id = ? AND client_id = ? AND role = 'assistant' AND rewind_at IS NULL LIMIT 1`,
-        [sessionId, messageId],
-      );
-      if (!row?.agentMeta) return '';
-      const meta = JSON.parse(row.agentMeta);
-      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || meta.parentUuid ||
-          meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
-      const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
-      return richAnswerText(stripGoalVerdictBlock(body));
-    },
+    supportsReplyPlayback: true,
     assertCompanionBot: async (botId) => {
       const bot = await getBotRemoteResourceSource(botId);
       if (bot.hiddenAt !== null) throw new Error('invalid_companion');
@@ -597,7 +597,8 @@ export function registerVoiceConversationIpc(deps: {
       };
       return operation === 'start'
         ? service.start(event.sender.id, input)
-        : service.startPlayback(event.sender.id, input);
+        : service.startPlayback(event.sender.id, input, value.messageId === undefined
+          ? undefined : boundedString(value.messageId, 'messageId', 256));
     });
   }
   ipcMain.on('voice-conversation:audio', (event, raw: unknown) => {

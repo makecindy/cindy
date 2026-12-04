@@ -53,7 +53,6 @@ import {
   globalVoicePreference,
   resolveEffectiveVoiceCallConfig,
 } from './preferences.js';
-import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import type { Logger } from '../logger.js';
 import type { VoiceCallSender, VoiceConversationService } from './service.js';
 
@@ -106,7 +105,7 @@ type ActiveRemoteCall = {
   sendPush: RemoteVoiceCallPushSender;
   watchdog: ReturnType<typeof setTimeout>;
   pumps: Set<ActivePump>;
-  reply?: { segments: string[]; next: number; busy: boolean; observation: ReturnType<typeof observeAssistantReply> };
+  reply?: { segments: string[]; next: number; busy: boolean };
   speech?: ActiveSpeechState;
 };
 
@@ -121,8 +120,7 @@ export type RemoteVoiceCallGlobalSettingsPatch = {
 
 export type RemoteVoiceCallBridgeDeps = {
   service: VoiceConversationService;
-  owner?(): string;
-  readCompletedReply?(sessionId: string, messageId: string): Promise<string>;
+  supportsReplyPlayback?: boolean;
   assertCompanion(botId: string, sessionId: string): Promise<void>;
   /** Validates an active local ordinary task session when `botId` is omitted. */
   assertSession?(sessionId: string): Promise<void>;
@@ -337,7 +335,6 @@ export class RemoteVoiceCallBridge {
     if (this.active !== call) return;
     clearTimeout(call.watchdog);
     this.cancelPumps(call);
-    call.reply?.observation.release();
     if (call.speech) {
       call.speech.epoch += 1;
       call.speech.queue.length = 0;
@@ -842,40 +839,28 @@ export class RemoteVoiceCallBridge {
 
     switch (req.op) {
       case 'open-reply': {
-        const reader = this.deps.readCompletedReply;
-        const owner = this.deps.owner?.();
-        if (!reader || !owner || this.deps.isChangingAccount()) throw new Error('invalid_session');
+        if (!this.deps.supportsReplyPlayback || this.deps.isChangingAccount()) throw new Error('invalid_session');
         if (this.active || this.deps.service.isBusy()) throw new Error('busy');
-        const observation = observeAssistantReply(owner, req.sessionId, req.messageId);
+        const selection = this.resolveCallConfig(req.botId).speechSelection;
+        if (!selection) throw new Error('model_unavailable');
         const call: ActiveRemoteCall = {
           sender, controllerDeviceId, callId: req.callId, mode: 'speech', sentencePlayback: false,
           sendPush, pumps: new Set(), watchdog: setTimeout(() => undefined, this.idleTimeoutMs),
-          reply: { segments: [], next: 0, busy: false, observation },
+          reply: { segments: [], next: 0, busy: false },
         };
         this.active = call;
         this.armWatchdog(call);
-        const verify = () => {
-          if (this.active !== call || this.deps.owner?.() !== owner || this.deps.isChangingAccount()) {
-            throw new Error('call_ended');
-          }
-          if (!observation.isSettled()) throw new Error('busy');
-        };
         try {
-          const invalid = await this.assertTarget(req.botId, req.sessionId);
-          if (invalid) throw new Error(invalid);
-          verify();
-          const text = await reader(req.sessionId, req.messageId);
-          verify();
-          const segments = speechChunks(streamingSpeechText(text, true), 160);
-          const selection = this.resolveCallConfig(req.botId).speechSelection;
-          if (!segments.length || !selection) throw new Error('model_unavailable');
-          await this.deps.service.startPlayback(sender, { ...selection, callId: req.callId, sessionId: req.sessionId, botId: req.botId });
-          verify();
+          const { replyText } = await this.deps.service.startPlayback(sender, {
+            ...selection, callId: req.callId, sessionId: req.sessionId, botId: req.botId,
+          }, req.messageId);
+          if (this.active !== call || this.deps.isChangingAccount()) throw new Error('call_ended');
+          const segments = speechChunks(streamingSpeechText(replyText ?? '', true), 160);
+          if (!segments.length) throw new Error('invalid_reply');
           call.reply!.segments = segments;
           return { count: segments.length };
         } catch (error) {
-          this.clearActive(call);
-          await this.deps.service.end(sender, req.callId);
+          if (this.active === call) await this.endActive(call);
           throw error;
         }
       }
@@ -883,10 +868,6 @@ export class RemoteVoiceCallBridge {
         const call = this.requireActive(controllerDeviceId, req.callId);
         const reply = call.reply;
         if (!reply || reply.busy || reply.next !== req.index || !reply.segments[req.index]) throw new Error('invalid_request');
-        if (!reply.observation.isSettled()) {
-          await this.endActive(call);
-          throw new Error('busy');
-        }
         reply.next++;
         reply.busy = true;
         this.armWatchdog(call);
@@ -896,6 +877,9 @@ export class RemoteVoiceCallBridge {
           if (this.active !== call || !('sampleRate' in started)) throw new Error('call_ended');
           await this.pumpAudioStream(call, req.callId, itemId, started.sampleRate);
           return { ok: true };
+        } catch (error) {
+          if (this.active === call) await this.endActive(call);
+          throw error;
         } finally {
           reply.busy = false;
         }
@@ -1008,7 +992,7 @@ export class RemoteVoiceCallBridge {
           return { available: false, reason: targetError } satisfies RemoteVoiceCallProbeResult;
         }
         const resolved = this.resolveCallConfig(req.botId);
-        const playback = this.deps.readCompletedReply && resolved.speechSelection ? { readAloud: true } : {};
+        const playback = this.deps.supportsReplyPlayback && resolved.speechSelection ? { readAloud: true } : {};
         if (this.deps.service.isBusy()) {
           return { available: false, reason: 'busy', ...playback } satisfies RemoteVoiceCallProbeResult;
         }

@@ -1,3 +1,4 @@
+import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
@@ -62,6 +63,7 @@ type Call = {
   inputTeardown: Promise<unknown>;
   inputReady: Promise<void>;
   speech: SpeechSynthesisQueue | null;
+  replyObservation?: ReturnType<typeof observeAssistantReply>;
   speechMuted?: boolean;
   realtime?: RealtimeVoiceSession;
   pendingRealtime?: RealtimeVoiceSession;
@@ -108,6 +110,7 @@ export class VoiceConversationService {
     private readonly deps: {
       owner(): string;
       hasDictation(): boolean;
+      readCompletedReply?(sessionId: string, messageId: string): Promise<string>;
       assertCompanion(botId: string, sessionId: string): Promise<void>;
       /** Validates an active local ordinary task session when `botId` is absent. */
       assertSession?(sessionId: string): Promise<void>;
@@ -949,8 +952,9 @@ export class VoiceConversationService {
   async startPlayback(
     sender: VoiceCallSender,
     selection: VoiceConversationStart,
-  ): Promise<{ callId: string }> {
-    return this.open(sender, selection, 'playback');
+    messageId?: string,
+  ): Promise<{ callId: string; replyText?: string }> {
+    return this.open(sender, selection, 'playback', undefined, messageId);
   }
 
   private async open(
@@ -958,7 +962,8 @@ export class VoiceConversationService {
     selection: VoiceConversationStart,
     kind: Call['kind'],
     options?: VoiceCallStartOptions,
-  ): Promise<{ callId: string }> {
+    messageId?: string,
+  ): Promise<{ callId: string; replyText?: string }> {
     if (selection.mode === 'realtime') throw new Error('speech_model_required');
     if (this.call || this.preview || this.deps.hasDictation()) throw new Error('busy');
     if (!this.models().some((model) => voiceModelKey(model) === voiceModelKey(selection)))
@@ -968,8 +973,10 @@ export class VoiceConversationService {
     const id = selection.callId;
     const owner = this.deps.owner();
     if (!acquireVoiceConversationLease(id)) throw new Error('busy');
+    const observation = messageId ? observeAssistantReply(owner, selection.sessionId, messageId) : undefined;
     const assertCurrent = (): void => {
-      if (this.call?.id !== id || this.deps.owner() !== owner) throw new Error('call_ended');
+      if (this.call !== call || this.deps.owner() !== owner) throw new Error('call_ended');
+      if (observation && !observation.isSettled()) throw new Error('busy');
     };
     const speech = new SpeechSynthesisQueue(
       () =>
@@ -1002,6 +1009,7 @@ export class VoiceConversationService {
       exitUtterance: null,
       exitJudgment: null,
       speech,
+      replyObservation: observation,
       input: null,
       inputGeneration: 0,
       inputTeardown: Promise.resolve(),
@@ -1016,6 +1024,12 @@ export class VoiceConversationService {
     try {
       await this.assertTarget(selection.botId, selection.sessionId);
       assertCurrent();
+      if (messageId) {
+        const replyText = await this.deps.readCompletedReply?.(selection.sessionId, messageId);
+        assertCurrent();
+        if (!replyText) throw new Error('invalid_reply');
+        return { callId: id, replyText };
+      }
       if (kind === 'conversation') {
         stage = 'call_record';
         call.dialogue = this.deps.createDialogue?.(
@@ -1041,7 +1055,7 @@ export class VoiceConversationService {
       return { callId: id };
     } catch (error) {
       this.deps.log?.warn('call start failed', { callId: id, stage, elapsedMs: Date.now() - startedAt });
-      await this.end(sender, id);
+      if (this.call === call) await this.end(sender, id);
       throw error;
     }
   }
@@ -1484,6 +1498,7 @@ export class VoiceConversationService {
     const call = this.call;
     if (!call || call.sender !== sender || (id && call.id !== id)) return;
     this.call = null;
+    call.replyObservation?.release();
     call.cancelRealtimeReconnect?.();
     this.clearSubtitleRestartTimer(call);
     call.realtimeReconnecting = false;

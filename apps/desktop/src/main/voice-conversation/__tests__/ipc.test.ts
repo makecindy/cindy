@@ -183,6 +183,10 @@ it('discards a reply read overlapping hook eligibility or rewrite persistence', 
     const checking = runHook();
     await expect(open()).rejects.toThrow('busy');
     expect(speak).not.toHaveBeenCalled();
+    // #15509, unit: a reloaded desktop window has no renderer-side pending flag.
+    const desktop = () => call('start-playback', { ...startInput(), messageId: 'history' });
+    await expect(desktop()).rejects.toThrow();
+    expect(outboundFetch).not.toHaveBeenCalled();
     h.queryOne.mockResolvedValueOnce({ ...row, content: 'Earlier answer' });
     await invoke({ op: 'open-reply', botId: 'bot', sessionId: 'canonical', messageId: 'earlier' });
     await expect(read()).rejects.toThrow('mock synthesis');
@@ -210,6 +214,13 @@ it('discards a reply read overlapping hook eligibility or rewrite persistence', 
     await expect(open()).resolves.toEqual({ count: 1 });
     await expect(read()).rejects.toThrow('mock synthesis');
     expect(speak).toHaveBeenCalledExactlyOnceWith('remote:phone', 'read', '0', 'Final answer');
+    await invoke({ op: 'end' });
+    h.queryOne.mockResolvedValueOnce(row);
+    await expect(desktop()).resolves.toMatchObject({ replyText: 'Final answer' });
+    await runHook();
+    speak.mockRestore();
+    await expect(call('speak', { callId: 'call', requestId: 'next', text: 'Final answer' })).rejects.toThrow();
+    expect(outboundFetch).not.toHaveBeenCalled();
   } finally {
     eligible.resolve(false);
     releaseRead.resolve();
