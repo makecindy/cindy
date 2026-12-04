@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "바이롄 사용량 페이지 열기",
+      "title": "바이롄 계정 잔여 한도",
+      "connect": "바이롄 연결",
+      "disconnect": "바이롄 연결 해제",
+      "cliMissing": "연결하려면 공식 바이롄 CLI(bl)를 설치하세요.",
+      "note": "로그인한 바이롄 계정의 한도를 표시합니다. 모델 키 소유자는 확인하지 않으며, 인증은 현재 앱 세션에만 적용됩니다.",
+      "error": {
+        "no-credentials": "사용량을 보려면 바이롄 계정을 연결하세요.",
+        "auth": "공식 CLI 세션을 인증하지 못했습니다. 바이롄 계정을 다시 연결하세요.",
+        "rate-limited": "바이롄 사용량 조회가 제한되고 있습니다. 나중에 다시 시도하세요.",
+        "network": "바이롄 사용량 서비스에 연결할 수 없습니다. 네트워크를 확인하세요.",
+        "server": "바이롄에서 지금 사용량을 반환할 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "바이롄 CLI가 Cindy에서 읽을 수 없는 사용량 데이터를 반환했습니다.",
+        "throttled": "사용량이 최근에 새로 고쳐졌습니다. 나중에 다시 시도하세요.",
+        "unknown": "바이롄 계정 사용량을 불러오지 못했습니다. 다시 시도하세요.",
+        "updating": "바이롄 연결이 변경되었습니다. 새로 고쳐 사용량을 불러오세요."
+      }
+    },
     "kimi": {
       "refresh": "할당량 새로고침",
       "usage": "Kimi Code 사용량 보기",
@@ -1136,6 +1155,19 @@
   },
   "appBadge": {
     "attentionCount": "확인이 필요한 세션: {{count}}"
+  },
+  "deviceTerminal": {
+    "title": "터미널",
+    "openFailed": "터미널을 열 수 없습니다",
+    "ended": "SSH 연결이 종료되었습니다",
+    "disconnected": "연결이 끊어졌습니다 (종료 코드 {{code}})",
+    "reconnect": "다시 연결",
+    "retry": "다시 시도",
+    "errors": {
+      "SSH_NOT_READY": "이 기기의 SSH가 아직 준비되지 않았습니다",
+      "SSH_NOT_FOUND": "이 컴퓨터에서 ssh 명령을 찾을 수 없습니다",
+      "SPAWN_FAILED": "터미널을 시작할 수 없습니다"
+    }
   },
   "remoteDesktop": {
     "windowsTitle": "잠금 화면 제어",
