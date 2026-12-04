@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="cindy_shortcut_create_label">Comando rapido Cindy</string>
+  <string name="cindy_shortcut_create_title">Scegli un comando rapido Cindy</string>
+  <string name="cindy_shortcut_pick_computer">Scegli il computer</string>
+  <string name="cindy_shortcut_pick_buddy">Scegli l\'amico</string>
+  <string name="cindy_shortcut_computer_auto">Automatico (online)</string>
+  <string name="cindy_shortcut_buddy_default">Cindy (predefinito)</string>
+  <string name="cindy_shortcut_voice_new_task_short">Attività vocale</string>
+  <string name="cindy_shortcut_voice_new_task_long">Nuova attività vocale</string>
+  <string name="cindy_shortcut_voice_new_task_named">Voce · %1$s</string>
+  <string name="cindy_shortcut_voice_call_short">Chiamata vocale</string>
+  <string name="cindy_shortcut_voice_call_long">Chiamata vocale con Cindy</string>
+  <string name="cindy_shortcut_call_named">Chiama %1$s</string>
+  <string name="cindy_shortcut_new_task_short">Nuova attività</string>
+  <string name="cindy_shortcut_new_task_long">Nuova attività</string>
+  <string name="cindy_shortcut_new_task_named">Attività · %1$s</string>
+  <string name="cindy_shortcut_pending_tasks_short">In sospeso</string>
+  <string name="cindy_shortcut_pending_tasks_long">Apri le attività in sospeso</string>
+  <string name="cindy_shortcut_remote_desktop_short">Desktop remoto</string>
+  <string name="cindy_shortcut_remote_desktop_long">Apri il desktop remoto</string>
+  <string name="cindy_shortcut_remote_desktop_named">Desktop · %1$s</string>
+  <string name="cindy_shortcut_usage_short">Utilizzo</string>
+  <string name="cindy_shortcut_usage_long">Utilizzo e quota</string>
+  <string name="cindy_shortcut_automations_short">Automazioni</string>
+  <string name="cindy_shortcut_automations_long">Apri le automazioni</string>
+  <string name="cindy_tile_voice_new_task_label">Voce Cindy</string>
+  <string name="cindy_tile_voice_new_task_subtitle">Nuova attività</string>
+  <string name="cindy_tile_voice_call_label">Chiamata Cindy</string>
+  <string name="cindy_tile_voice_call_subtitle">Chiamata vocale</string>
+  <string name="cindy_tile_pending_tasks_label">Attività Cindy</string>
+  <string name="cindy_tile_pending_tasks_subtitle">In sospeso</string>
+  <string name="cindy_tile_status_waiting">%1$d in attesa</string>
+  <string name="cindy_tile_status_unread">%1$d non letti</string>
+  <string name="cindy_tile_status_running">%1$d in corso</string>
+  <string name="cindy_tile_status_all_clear">Tutto a posto</string>
+</resources>

@@ -206,6 +206,20 @@ function main() {
     return code ? !androidRes.includes(`values-${code}`) : false;
   });
   if (androidMissing.length) gaps.push({ surface: 'android values-*', missing: androidMissing });
+  // iOS 快捷指令（App Intents / Siri 短语）与 Android 快捷方式的语种资源
+  const shortcutsPlugin = read('apps/mobile/plugins/with-shortcuts.js');
+  const shortcutsMissing = all.filter((l) => !new RegExp(`['\"]${esc(apple(l))}['\"]`).test(
+    shortcutsPlugin.match(/const LOCALIZATIONS = \[([\s\S]*?)\]/)?.[1] ?? ''));
+  if (shortcutsMissing.length) gaps.push({ surface: 'with-shortcuts LOCALIZATIONS', missing: shortcutsMissing });
+  const shortcutLproj = readdirSync(join(ROOT, 'apps/mobile/plugins/shortcuts'));
+  const lprojMissing = all.filter((l) => !shortcutLproj.includes(`${apple(l)}.lproj`));
+  if (lprojMissing.length) gaps.push({ surface: 'shortcuts/*.lproj', missing: lprojMissing });
+  const shortcutRes = readdirSync(join(ROOT, 'apps/mobile/modules/cindy-shortcuts/android/src/main/res'));
+  const shortcutAndroidMissing = all.filter((l) => {
+    const code = NATIVE[l]?.android;
+    return code ? !shortcutRes.includes(`values-${code}`) : false;
+  });
+  if (shortcutAndroidMissing.length) gaps.push({ surface: 'cindy-shortcuts android values-*', missing: shortcutAndroidMissing });
   const appJsonLocales = readJson('apps/mobile/app.json')?.expo?.locales ?? {};
   const appMissing = all.filter((l) => !(apple(l) in appJsonLocales));
   if (appMissing.length) gaps.push({ surface: 'app.json locales', missing: appMissing });

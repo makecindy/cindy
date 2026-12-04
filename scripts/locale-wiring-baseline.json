@@ -82,6 +82,22 @@
         "zh-Hans-x-lzh"
       ],
       "reason": "更新器只有现代语种；文言版复用其现代底本。"
+    },
+    {
+      "surface": "with-shortcuts LOCALIZATIONS",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "iOS 快捷指令与 Android 快捷方式只出八种现代语种；文言版跟随其现代底本，不单独出资源。"
+    },
+    {
+      "surface": "shortcuts/*.lproj",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "iOS 快捷指令与 Android 快捷方式只出八种现代语种；文言版跟随其现代底本，不单独出资源。"
     }
   ]
 }
