@@ -17,6 +17,7 @@ const SOURCES = [
   'CindyShortcutEntities.swift',
   'CindyAppIntents.swift',
   'CindyAppShortcuts.swift',
+  'CindyControlLaunchIntent.swift',
 ];
 
 const LOCALIZATIONS = [

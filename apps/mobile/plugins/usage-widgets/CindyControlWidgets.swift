@@ -118,59 +118,10 @@ enum ControlDestinationOption: String, AppEnum {
   }
 }
 
-// MARK: - Control Launch Intent (Non-Discoverable; Opens Cindy via Regional URL Scheme)
-
 @available(iOS 18.0, *)
-struct CindyControlLaunchIntent: AppIntent {
-  static var title: LocalizedStringResource = "Launch Cindy Control"
-  static var isDiscoverable: Bool = false
-
-  @Parameter(title: "Action")
-  var action: String
-
-  @Parameter(title: "Computer ID")
-  var deviceId: String?
-
-  @Parameter(title: "Buddy ID")
-  var companionId: String?
-
-  @Parameter(title: "Destination")
-  var destination: String?
-
-  init() {
-    self.action = "voice-new-task"
-  }
-
-  init(action: String, deviceId: String? = nil, companionId: String? = nil, destination: String? = nil) {
-    self.action = action
-    self.deviceId = deviceId
-    self.companionId = companionId
-    self.destination = destination
-  }
-
-  func perform() async throws -> some IntentResult & OpensIntent {
-    let scheme = (Bundle.main.object(forInfoDictionaryKey: "CindyURLScheme") as? String)
-      .flatMap { $0.isEmpty ? nil : $0 } ?? "cindy"
-    var components = URLComponents()
-    components.scheme = scheme
-    components.host = "shortcut"
-    components.path = "/\(action)"
-    var queryItems: [URLQueryItem] = [
-      URLQueryItem(name: "source", value: "control"),
-      URLQueryItem(name: "nonce", value: UUID().uuidString),
-    ]
-    if let deviceId, !deviceId.isEmpty, deviceId != ComputerEntity.autoID {
-      queryItems.append(URLQueryItem(name: "deviceId", value: deviceId))
-    }
-    if let companionId, !companionId.isEmpty, companionId != ControlCompanionEntity.defaultID {
-      queryItems.append(URLQueryItem(name: "companionId", value: companionId))
-    }
-    if let destination, !destination.isEmpty {
-      queryItems.append(URLQueryItem(name: "destination", value: destination))
-    }
-    components.queryItems = queryItems
-    let targetURL = components.url ?? URL(string: "\(scheme)://")!
-    return .result(opensIntent: OpenURLIntent(targetURL))
+private extension ComputerEntity {
+  var shortcutDeviceID: String? {
+    id == Self.autoID ? nil : id
   }
 }
 
@@ -227,8 +178,8 @@ struct CindyVoiceTaskControl: ControlWidget {
     ) { config in
       ControlWidgetButton(
         action: CindyControlLaunchIntent(
-          action: "voice-new-task",
-          deviceId: config.computer?.id
+          target: .voiceNewTask,
+          deviceId: config.computer?.shortcutDeviceID
         )
       ) {
         if let computer = config.computer, computer.id != ComputerEntity.autoID, !computer.name.isEmpty {
@@ -254,8 +205,8 @@ struct CindyVoiceCallControl: ControlWidget {
     ) { config in
       ControlWidgetButton(
         action: CindyControlLaunchIntent(
-          action: "voice-call",
-          companionId: config.companion?.id
+          target: .voiceCall,
+          companionId: config.companion.flatMap { $0.id == ControlCompanionEntity.defaultID ? nil : $0.id }
         )
       ) {
         if let buddy = config.companion, buddy.id != ControlCompanionEntity.defaultID, !buddy.name.isEmpty {
@@ -281,8 +232,8 @@ struct CindyNewTaskControl: ControlWidget {
     ) { config in
       ControlWidgetButton(
         action: CindyControlLaunchIntent(
-          action: "new-task",
-          deviceId: config.computer?.id
+          target: .newTask,
+          deviceId: config.computer?.shortcutDeviceID
         )
       ) {
         if let computer = config.computer, computer.id != ComputerEntity.autoID, !computer.name.isEmpty {
@@ -308,8 +259,8 @@ struct CindyQuickOpenControl: ControlWidget {
     ) { config in
       ControlWidgetButton(
         action: CindyControlLaunchIntent(
-          action: "open",
-          deviceId: config.computer?.id,
+          target: .openDestination,
+          deviceId: config.computer?.shortcutDeviceID,
           destination: config.destination.rawValue
         )
       ) {
