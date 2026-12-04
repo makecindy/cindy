@@ -206,6 +206,7 @@ export interface MenubarTask {
 }
 
 export interface MenubarModelUsage {
+  engineName?: string;
   name: string;
   harness: MenubarTask['harness'];
   money: number;

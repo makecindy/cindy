@@ -1797,7 +1797,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Mecanismo de plugin"
     },
     "usage": {
       "recordedSpend": "Gasto registrado {{amount}}",
@@ -1874,7 +1875,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Mecanismo de plugin"
       },
       "dailyAverage": "Média diária",
       "paid": "Pago",
@@ -4594,6 +4596,7 @@
           "engines": "Suporte do mecanismo",
           "enginesHint": "O modo de compatibilidade converte solicitações localmente na Cindy. Ele fica desativado por padrão e pode ser ativado quando necessário.",
           "engineUnsupported": "Não compatível",
+          "searchModelUnavailable": "Este modelo exige web_search_options na solicitação de Chat Completions. Os mecanismos de conversa da Cindy não enviam esse parâmetro.",
           "engineNotConfigured": "Não configurado",
           "engineNoFast": "Sem Fast",
           "vision": {
@@ -24529,6 +24532,12 @@
     "presetReference": "Referência"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Permitir envio de arquivos no Slack",
+    "slackAccess": "Permitir o envio de arquivos em {{team}}.",
+    "slackDm": "a conversa direta selecionada",
+    "slackChannel": "o canal selecionado",
+    "slackSendThread": "Após a autorização em {{team}}, {{file}} será enviado como resposta na conversa em {{target}}.",
+    "slackSend": "Após a autorização, {{file}} será enviado para {{target}} em {{team}}.",
     "title": "Autorizar login do plugin",
     "description": "Abra {{host}} neste dispositivo para autorizar o plugin que está executando esta tarefa. As credenciais dele permanecem no dispositivo de origem."
   },
@@ -25709,6 +25718,10 @@
       "effortHint": "Padrão para fontes que seguem a rota; se o modelo não oferecer suporte ao nível, usa o nível compatível mais próximo.",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
+      "invalidKey": "Chave de API inválida",
+      "temporarilyUnavailable": "Temporariamente indisponível",
+      "billingRecovery": "Saldo insuficiente. A distribuição será retomada após um teste de conexão bem-sucedido.",
+      "quotaResetTime": "Cota esgotada, será redefinida às {{time}}",
       "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que ela pode usar",
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",

@@ -2255,7 +2255,7 @@ export function ScheduleFormDialog({
                                 type="button"
                                 onClick={goConfigFeishuBot}
                                 className={cn(
-                                  'inline-flex h-[34px] items-center rounded-full px-2',
+                                  'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
                                   'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
                                   'transition-colors hover:bg-[var(--surface-hover)]',
                                   'focus:outline-none underline-offset-2 hover:underline',
@@ -2285,7 +2285,7 @@ export function ScheduleFormDialog({
                                 type="button"
                                 onClick={goConfigWecomGroup}
                                 className={cn(
-                                  'inline-flex h-[34px] items-center rounded-full px-2',
+                                  'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
                                   'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
                                   'transition-colors hover:bg-[var(--surface-hover)]',
                                   'focus:outline-none underline-offset-2 hover:underline',

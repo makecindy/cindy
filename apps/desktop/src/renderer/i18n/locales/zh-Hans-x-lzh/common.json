@@ -1741,7 +1741,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "法器引擎"
     },
     "usage": {
       "recordedSpend": "所记支出 {{amount}}",
@@ -1813,7 +1814,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "法器引擎"
       },
       "dailyAverage": "日均",
       "paid": "实付",
@@ -4492,6 +4494,7 @@
           "engines": "引擎所支",
           "enginesHint": "兼容模式由 Cindy 于此机转换请求，预设为阖，可依需启之。",
           "engineUnsupported": "不可",
+          "searchModelUnavailable": "此模型须以 Chat Completions 携 web_search_options。Cindy 对话引擎今未能传此参数。",
           "engineNotConfigured": "尚未设",
           "engineNoFast": "无 Fast",
           "vision": {
@@ -24189,6 +24192,12 @@
     "presetReference": "备考"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "准传文件至 Slack",
+    "slackAccess": "准于 {{team}} 传文件。",
+    "slackDm": "所选私信",
+    "slackChannel": "所选频道",
+    "slackSendThread": "既允，将于 {{team}} 之{{target}}原帖下附 {{file}} 作答。",
+    "slackSend": "既允，将传 {{file}} 至 {{team}} 之 {{target}}。",
     "title": "授法器登门",
     "description": "于此设备启 {{host}}，为行此差事之法器授权。凭证存于发起授权之设备。"
   },
@@ -25333,6 +25342,10 @@
       "effortHint": "未别设之源皆从此档；所择模型不支此档时，自动就近配档而行。",
       "weight": "权",
       "weightAria": "「{{name}}」之权",
+      "invalidKey": "密钥已失效",
+      "temporarilyUnavailable": "暂不可用",
+      "billingRecovery": "余资不足，验连通乃复",
+      "quotaResetTime": "额尽，{{time}} 复",
       "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",

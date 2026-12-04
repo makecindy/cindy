@@ -1741,7 +1741,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "プラグインエンジン"
     },
     "usage": {
       "recordedSpend": "記録済みの支出 {{amount}}",
@@ -1813,7 +1814,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "プラグインエンジン"
       },
       "dailyAverage": "1 日平均",
       "paid": "支払額",
@@ -4492,6 +4494,7 @@
           "engines": "エンジン対応",
           "enginesHint": "互換モードでは Cindy がローカルでリクエストを変換します。初期状態ではオフですが、必要に応じて有効にできます。",
           "engineUnsupported": "非対応",
+          "searchModelUnavailable": "このモデルには Chat Completions の web_search_options が必要です。Cindy のチャットエンジンはこのパラメーターを送信できません。",
           "engineNotConfigured": "未設定",
           "engineNoFast": "Fast なし",
           "vision": {
@@ -24189,6 +24192,12 @@
     "presetReference": "資料"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Slack へのファイル送信を許可",
+    "slackAccess": "{{team}} でのファイル送信を許可します。",
+    "slackDm": "指定したダイレクトメッセージ",
+    "slackChannel": "指定したチャンネル",
+    "slackSendThread": "許可すると、{{team}} の{{target}}のスレッドに {{file}} を添付して返信します。",
+    "slackSend": "許可すると、{{file}} を {{team}} の {{target}} に送信します。",
     "title": "プラグインのログインを認証",
     "description": "このデバイスで {{host}} を開き、このタスクを実行するプラグインを認証します。認証情報は認証を開始したデバイスに保存されます。"
   },
@@ -25333,6 +25342,10 @@
       "effortHint": "個別設定のないソースの既定値です。モデルが非対応の場合は最も近い対応レベルを使用します。",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
+      "invalidKey": "API キーが無効です",
+      "temporarilyUnavailable": "一時的に利用できません",
+      "billingRecovery": "残高不足です。接続テストに成功すると再開します",
+      "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",

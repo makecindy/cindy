@@ -119,6 +119,9 @@ import { createFeishuTransportResolver } from './feishuTransportRouting';
 import { readChannelToolScope } from '../im/shared/channelToolScope';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
+import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
+import { slackShareJournal } from '../hook-control/slackShareReceipt.js';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
@@ -138,6 +141,7 @@ import {
   captureRemotePluginTaskOpener,
   isSessionInTurn,
   getTaskActionInputState,
+  getSessionInputProvenance,
   isActiveInputAccountScoped,
   getTaskActionSession,
   resolveSessionRuntimeRoute,
@@ -708,6 +712,28 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     // 注册表取用(静态 import ipc.ts 会与 maker-host 闭环, 见 slackToolBridge
     // 模块头); 未注册 = null, provider isEnabled fail-closed。
     slackHook: {
+      // Byte uploads must follow the user's system/HTTP proxy like the Slack hook itself.
+      outboundFetch,
+      remoteFile: {
+        inspect: (host, workdir, file, beforeSend) => getRemoteFileBrowser().request(host, 'inspectSlackFile', { workdir, file }, { beforeSend }),
+        post: async (host, workdir, file, snapshot, url, beforeSend) => {
+          await getRemoteFileBrowser().request(host, 'postSlackFile', { workdir, file, snapshot, url }, { beforeSend });
+        },
+      },
+      captureFileAction: context => {
+        const caller = sharedTaskCallerAccess.caller(context);
+        const sessionId = context.sessionId ?? '';
+        const accepted = getSessionInputProvenance(sessionId).input;
+        const lane = readChannelToolScope({ sessionId, sessionInstanceId: context.sessionInstanceId });
+        const original = accepted?.retrySourceClientId ?? accepted?.delegatedRequest?.clientId ??
+          (accepted?.autoResume ? undefined : accepted?.clientId) ?? (lane?.requesterIsOwner ? lane.inputClientId : undefined);
+        const journal = original && caller.current && caller.accountScoped
+          ? slackShareJournal(ownerScopedUserDataPath('slack-file-receipts'), sessionId, original) : undefined;
+        return { key: caller.key, journal, current: () => {
+          const live = sharedTaskCallerAccess.caller(context);
+          return live.key === caller.key && live.current && live.accountScoped && !live.planMode;
+        } };
+      },
       compressInlineImage,
       withAccountDataAccess,
       getBridge: () => getSlackToolBridge(),

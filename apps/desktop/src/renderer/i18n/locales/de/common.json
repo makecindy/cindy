@@ -1765,7 +1765,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Plugin-Engine"
     },
     "usage": {
       "recordedSpend": "Erfasste Ausgaben {{amount}}",
@@ -1842,7 +1843,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Plugin-Engine"
       },
       "dailyAverage": "Tagesdurchschnitt",
       "paid": "Bezahlt",
@@ -4537,6 +4539,7 @@
           "engines": "Engine-Unterstützung",
           "enginesHint": "Im Kompatibilitätsmodus wandelt Cindy Anfragen lokal um. Er ist standardmäßig ausgeschaltet und kann bei Bedarf aktiviert werden.",
           "engineUnsupported": "Nicht unterstützt",
+          "searchModelUnavailable": "Dieses Modell benötigt web_search_options in Chat Completions. Die Chat-Engines von Cindy senden diesen Parameter nicht.",
           "engineNotConfigured": "Nicht konfiguriert",
           "engineNoFast": "Kein Fast",
           "vision": {
@@ -24295,6 +24298,12 @@
     "presetReference": "Referenz"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Dateiuploads in Slack erlauben",
+    "slackAccess": "Dateiuploads in {{team}} erlauben.",
+    "slackDm": "die ausgewählte Direktnachricht",
+    "slackChannel": "den ausgewählten Channel",
+    "slackSendThread": "Nach der Freigabe in {{team}} wird {{file}} als Thread-Antwort gesendet. Ziel: {{target}}.",
+    "slackSend": "Nach der Freigabe wird {{file}} an {{target}} in {{team}} gesendet.",
     "title": "Plugin-Anmeldung autorisieren",
     "description": "Öffne {{host}} auf diesem Gerät, um das Plugin zu autorisieren, das diese Aufgabe ausführt. Seine Zugangsdaten bleiben auf dem ursprünglichen Gerät."
   },
@@ -25445,6 +25454,10 @@
       "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
+      "invalidKey": "Ungültiger API-Schlüssel",
+      "temporarilyUnavailable": "Vorübergehend nicht verfügbar",
+      "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
+      "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",

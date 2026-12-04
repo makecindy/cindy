@@ -148,7 +148,7 @@ it('unmounts SidebarTabWindowLayout shell before replying teardown-done', async 
       rendererReady: async () => {},
       presentationReady: async () => {},
       mergeBack: async () => {},
-      adoptTab: async () => {},
+      adoptTab: async () => true,
       onCloseRequested: subscribe,
       onTeardown: (cb: () => void) => {
         triggerTeardown = cb;
