@@ -16,6 +16,7 @@ import {
   emptyFeatureCounts,
   featureCountsOfRequestBody,
   featureCountsOfRequestBodyAsync,
+  serializeUnknownValueAsync,
   TOKEN_METER_RENDER_VERSION,
   type FeatureCounts,
 } from '../tokenMeter/features.js';
@@ -413,6 +414,39 @@ describe('token meter features', () => {
     expect(macrotasks).toBeGreaterThanOrEqual(3);
   });
 
+  it('escapes an oversized string leaf slice by slice instead of in one pass', async () => {
+    // 单个多 MB 字符串叶子：JSON.stringify(整串) 本身就是一次同步全串扫描，
+    // 转义后再切片等于没有让步（Codex 第 17 轮）。这里不套对象，单独钉叶子路径。
+    // 代理对落在切点附近：切片必须避开，否则逐片转义产出孤立代理、与整串转义不等价。
+    const leaf = `${'a"\\'.repeat(1_100_000)}😀${'中"'.repeat(1_100_000)}`;
+    // 叶子要落在未知块里：序列化器只服务未知块，已知消息走查不经过它。
+    const value = { output: leaf, n: null, ok: true };
+    expect(await serializeUnknownValueAsync(value)).toBe(JSON.stringify(value));
+  });
+
+  it('yields between string leaf slices while serializing', async () => {
+    // 直接探序列化器（不含计数阶段）。序列化器每片之间 await 一次 setImmediate；
+    // 调用它之后同步排入的一次性宏任务，必然在首次让步的同一轮 check 阶段得到运行。
+    // 因此确定性的判别是：该宏任务运行时序列化仍未结束（settled 仍为 false）。
+    // 输入用字符串本身作根值：路径上只有叶子切片这一处让步，对象/数组层的让步不会掩盖判别。
+    // 叶子循环退化成微任务让步时，函数返回前不让出 check 阶段，宏任务只会在序列化完成之后跑到 → 红。
+    const leaf = 'a'.repeat(4_400_000);
+    let settled = false;
+    const done = serializeUnknownValueAsync(leaf).then((text) => {
+      settled = true;
+      return text;
+    });
+    let ranMidSerialization: boolean | undefined;
+    await new Promise<void>((resolve) => {
+      setImmediate(() => {
+        ranMidSerialization = !settled;
+        resolve();
+      });
+    });
+    expect(ranMidSerialization).toBe(true);
+    expect(await done).toBe(JSON.stringify(leaf));
+  });
+
   it('counts the extra fields a text block carries alongside its text', () => {
     // 文本块常带 pid/element_token 等周边字段：只计 text 会漏计（Greptile 第 10 轮）。
     const body = {
@@ -651,6 +685,25 @@ describe('token meter ledger', () => {
     }
     expect(ledger.inspectInterceptPool('session-1', coldRoute)).toHaveLength(5);
     expect(ledger.inspectInterceptPool('session-1', fittedRoute).length).toBeGreaterThan(3);
+  });
+
+  it('bounds the per-session intercept route pools', () => {
+    // 路由键取自插件改写后的发送侧 model：长期会话里反复改写会让每会话的
+    // 截距池图无界增长（Codex 第 17 轮）。封顶后最老的路由池被逐出。
+    const ledger = new TokenMeterLedger();
+    const routeOf = (index: number): TokenMeterRouteKey => ({
+      ...ROUTE,
+      model: `rewritten-${index}`,
+    });
+    for (let index = 0; index < 20; index += 1) {
+      const route = routeOf(index);
+      // 用量桶在请求登记之后到达（会话已存在）；否则被当作孤立用量丢弃。
+      record(ledger, 3_000, false, route);
+      ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000 + index) });
+      ledger.takeSettlements('session-1');
+    }
+    expect(ledger.inspectInterceptPool('session-1', routeOf(0))).toHaveLength(0);
+    expect(ledger.inspectInterceptPool('session-1', routeOf(19))).toHaveLength(1);
   });
 
   it('pairs each request with the usage segment of the same turn', () => {

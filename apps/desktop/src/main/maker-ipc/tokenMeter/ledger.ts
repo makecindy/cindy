@@ -31,6 +31,12 @@ const MAX_ROUTES = 64;
 /** 每会话最多留存的用量桶；超出视为流态异常，弃样防积累。 */
 const MAX_BUCKETS = 64;
 /**
+ * 每会话截距池按路由分池，而路由键取自插件改写后的发送侧 model：长期会话里插件
+ * 反复改写 model 会让这张图无界增长。封顶后最老的路由池被逐出，只会让该路由
+ * 重新攒截距样本，不影响估计的正确性（估计在样本不足时回落到无截距）。
+ */
+const MAX_SESSION_INTERCEPT_ROUTES = 16;
+/**
  * 窗口语义下的并发派发判定：同一桶内相邻请求派发间隔小于该值时，
  * 认为是并发子代理流，响应序可能与派发序不一致，弃样不校准。
  * 顺序回回的间隔至少是上一次请求的时延（远大于该值）。
@@ -284,7 +290,16 @@ export class TokenMeterLedger {
         // 残差按路由分池：会话内切换 provider/模型时，切换前路由的截距不得
         // 泄漏进切换后路由的结算（两者基线量级可以差一个数量级）。
         const pool = session.interceptByRoute.get(key) ?? [];
-        session.interceptByRoute.set(key, pool);
+        if (pool.length === 0 && !session.interceptByRoute.has(key)) {
+          session.interceptByRoute.set(key, pool);
+          session.interceptBasisByRoute.set(key, basis);
+          while (session.interceptByRoute.size > MAX_SESSION_INTERCEPT_ROUTES) {
+            const oldest = session.interceptByRoute.keys().next();
+            if (oldest.done) break;
+            session.interceptByRoute.delete(oldest.value);
+            session.interceptBasisByRoute.delete(oldest.value);
+          }
+        }
         pool.push(actual - estimate);
         if (pool.length > INTERCEPT_WINDOW) pool.shift();
       }

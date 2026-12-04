@@ -170,7 +170,7 @@ function serializeUnknownValue(value: unknown): string {
  * 只有普通对象/数组走装配路径；叶子（标量、带 toJSON 的对象、非普通对象）
  * 交给原生 stringify，replacer 照常递归生效。BigInt 等不可序列化值照原生一样抛错。
  */
-async function serializeUnknownValueAsync(value: unknown): Promise<string> {
+export async function serializeUnknownValueAsync(value: unknown): Promise<string> {
   let out = '';
   let sinceYield = 0;
   const push = (chunk: string): void => {
@@ -192,14 +192,12 @@ async function serializeUnknownValueAsync(value: unknown): Promise<string> {
     }
     const rawType = typeof replaced;
     if (rawType === 'string' || rawType === 'number' || rawType === 'boolean') {
-      const leaf = JSON.stringify(replaced, SKIP_REPLACER);
-      if (leaf !== undefined) {
-        // 超大字符串叶子（如接近请求上限的工具结果）也分片推送，避免整叶同步阻塞：
-        // 切片按序拼接还原原串，代理对不会被切断。
-        for (let i = 0; i < leaf.length; i += TOKEN_METER_SLICE_CHARS) {
-          push(leaf.slice(i, i + TOKEN_METER_SLICE_CHARS));
-          await breathe();
-        }
+      // 直接对 replaced 做 typeof 判断：经变量中转的别名判断不参与 TS 的类型窄化。
+      if (typeof replaced === 'string') {
+        await pushStringLeaf(replaced);
+      } else {
+        const leaf = JSON.stringify(replaced, SKIP_REPLACER);
+        if (leaf !== undefined) push(leaf);
       }
       return;
     }
@@ -240,6 +238,7 @@ async function serializeUnknownValueAsync(value: unknown): Promise<string> {
       push('}');
       return;
     }
+    // 非普通对象、带 toJSON 的对象等叶子交给原生 stringify；超大输出再分片推送。
     const leaf = JSON.stringify(replaced, SKIP_REPLACER);
     if (leaf !== undefined) {
       for (let i = 0; i < leaf.length; i += TOKEN_METER_SLICE_CHARS) {
@@ -247,6 +246,26 @@ async function serializeUnknownValueAsync(value: unknown): Promise<string> {
         await breathe();
       }
     }
+  };
+  // 字符串叶子必须先按原文切片、再逐片转义：JSON.stringify(多 MB 字符串) 本身就是
+  // 一次同步的全串扫描，转义后再切片等于没有让步。逐片转义后剥掉中间片的首尾引号再拼接，
+  // 与整串转义逐字节等价（整串只保留一对引号）。切点避开代理对。
+  const pushStringLeaf = async (text: string): Promise<void> => {
+    let from = 0;
+    let first = true;
+    while (from < text.length) {
+      let to = Math.min(from + TOKEN_METER_SLICE_CHARS, text.length);
+      const code = text.charCodeAt(to - 1);
+      if (to < text.length && code >= 0xd800 && code <= 0xdbff) to -= 1;
+      const escaped = JSON.stringify(text.slice(from, to), SKIP_REPLACER) ?? '""';
+      const inner = escaped.slice(1, -1);
+      push(first ? `"${inner}` : inner);
+      first = false;
+      await breathe();
+      from = to;
+    }
+    if (text.length === 0) push('""');
+    else push('"');
   };
   const root = SKIP_REPLACER('', value);
   if (root === undefined || typeof root === 'function') return '';
