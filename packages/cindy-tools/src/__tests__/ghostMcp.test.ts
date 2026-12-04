@@ -2026,8 +2026,10 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     expect(prompt).toBe(formatGhostRoster(items));
     expect(prompt).toContain("直接调用 ghost_info({ghost_id})");
     expect(prompt).toContain(
-      "读取私有云文档/表格（Google Docs/Sheets/Drive、飞书等）时，若花名册命中对应插件，先用 ghost_info 查实时状态与账号连接，再决定通道；不要先用 curl 或借浏览器登录态直读。",
+      "访问需鉴权的私有云文档、表格或其它外部服务前，若花名册命中对应插件，先用 ghost_info 查实时状态与账号连接，再决定通道",
     );
+    expect(prompt).toContain("用户明确指定的通道除外");
+    expect(prompt).not.toMatch(/Google Docs|飞书/);
     expect(prompt).toContain("ghost_manual");
     expect(prompt.indexOf('"id":"a"')).toBeLessThan(prompt.indexOf('"id":"z"'));
     expect(buildGhostRosterPrompt([])).toBe("");
