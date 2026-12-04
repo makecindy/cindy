@@ -314,7 +314,15 @@ describe('provider-share recovery bootstrap', () => {
 });
 const dispatchSource = ts.createSourceFile('dispatch.ts',
   readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+function findModernTopicCapabilities(node: ts.Node): ts.VariableStatement | undefined {
+  if (ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) =>
+    ts.isIdentifier(declaration.name) && declaration.name.text === 'MODERN_TOPIC_CONTROLLER_CAPABILITIES')) return node;
+  return ts.forEachChild(node, findModernTopicCapabilities);
+}
+const modernTopicCapabilities = findModernTopicCapabilities(dispatchSource);
+if (!modernTopicCapabilities) throw new Error('Missing production constant: MODERN_TOPIC_CONTROLLER_CAPABILITIES');
 const inboundDispatch = new Script(ts.transpileModule([
+  modernTopicCapabilities.getText(dispatchSource),
   productionFunction(dispatchSource, 'sanitizeControllerCapabilities'),
   productionFunction(dispatchSource, 'handleLinkOpen'),
   'handleLinkOpen;',
@@ -423,6 +431,10 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+    CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+    CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
+    CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
     markControllerLinkActive: noOp, syncForwarding: noOp, flushRemoteInvokeResultOutbox: noOp,
     flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp,
