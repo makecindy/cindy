@@ -56,6 +56,7 @@ function formatDate(iso: string, locale: string): string {
 interface TaxInvoiceDialogProps {
   order: BillingPaymentHistoryRecord | null;
   defaultEmail: string;
+  onCloseAutoFocus?: (event: Event) => void;
   onViewExistingInvoice?: () => void;
   onClose: () => void;
   onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
@@ -66,6 +67,7 @@ interface TaxInvoiceDialogProps {
 export function TaxInvoiceDialog({
   order,
   defaultEmail,
+  onCloseAutoFocus,
   onViewExistingInvoice,
   onClose,
   onInvoiceChange,
@@ -79,6 +81,7 @@ export function TaxInvoiceDialog({
           key={`${order.recordId}:${order.taxInvoice?.id ?? 'new'}:${order.taxInvoice?.status ?? 'none'}`}
           order={order}
           defaultEmail={defaultEmail}
+          onCloseAutoFocus={onCloseAutoFocus}
           onViewExistingInvoice={onViewExistingInvoice}
           onClose={onClose}
           onInvoiceChange={onInvoiceChange}
@@ -93,6 +96,7 @@ export function TaxInvoiceDialog({
 function TaxInvoiceDialogContent({
   order,
   defaultEmail,
+  onCloseAutoFocus,
   onViewExistingInvoice,
   onClose,
   onInvoiceChange,
@@ -101,6 +105,7 @@ function TaxInvoiceDialogContent({
 }: {
   order: BillingPaymentHistoryRecord;
   defaultEmail: string;
+  onCloseAutoFocus?: (event: Event) => void;
   onViewExistingInvoice?: () => void;
   onClose: () => void;
   onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
@@ -113,6 +118,7 @@ function TaxInvoiceDialogContent({
       <TaxInvoiceDetailView
         order={order}
         invoice={activeInvoice}
+        onCloseAutoFocus={onCloseAutoFocus}
         onClose={onClose}
         onInvoiceChange={onInvoiceChange}
         onRefresh={onRefresh}
@@ -123,6 +129,7 @@ function TaxInvoiceDialogContent({
     <TaxInvoiceRequestForm
       order={order}
       defaultEmail={defaultEmail}
+      onCloseAutoFocus={onCloseAutoFocus}
       onViewExistingInvoice={onViewExistingInvoice}
       onClose={onClose}
       onInvoiceChange={onInvoiceChange}
@@ -144,6 +151,7 @@ function TaxInvoiceDialogHeader({ title, description }: { title: string; descrip
 function TaxInvoiceRequestForm({
   order,
   defaultEmail,
+  onCloseAutoFocus,
   onViewExistingInvoice,
   onClose,
   onInvoiceChange,
@@ -152,6 +160,7 @@ function TaxInvoiceRequestForm({
 }: {
   order: BillingPaymentHistoryRecord;
   defaultEmail: string;
+  onCloseAutoFocus?: (event: Event) => void;
   onViewExistingInvoice?: () => void;
   onClose: () => void;
   onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
@@ -305,6 +314,7 @@ function TaxInvoiceRequestForm({
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
       <Dialog.Content
+        onCloseAutoFocus={onCloseAutoFocus}
         onPointerDownOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
           if (busy) event.preventDefault();
@@ -550,12 +560,14 @@ function TaxInvoiceRequestForm({
 function TaxInvoiceDetailView({
   order,
   invoice,
+  onCloseAutoFocus,
   onClose,
   onInvoiceChange,
   onRefresh,
 }: {
   order: BillingPaymentHistoryRecord;
   invoice: BillingTaxInvoice;
+  onCloseAutoFocus?: (event: Event) => void;
   onClose: () => void;
   onInvoiceChange: (recordId: string, invoice: BillingTaxInvoice) => void;
   onRefresh: () => void;
@@ -625,6 +637,7 @@ function TaxInvoiceDetailView({
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
       <Dialog.Content
+        onCloseAutoFocus={onCloseAutoFocus}
         onPointerDownOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
           if (canceling) event.preventDefault();

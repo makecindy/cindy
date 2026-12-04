@@ -4419,10 +4419,44 @@ describe('BillingPage order history', () => {
       const details = within(screen.getByRole('dialog'));
       expect(details.getByRole('heading', { name: detailsLabel })).toBeTruthy();
       expect(details.getByRole('button', { name: 'billing.orders.invoice.selfService.cancelAction' })).toBeTruthy();
+      const close = details.getByRole('button', { name: 'billing.actions.close' });
+      await waitFor(() => expect(document.activeElement).toBe(close));
+      fireEvent.click(close);
+      const updatedOrderAction = screen.getByRole('button', { name: 'billing.orders.invoice.selfService.statuses.REQUESTED' });
+      await waitFor(() => expect(document.activeElement).toBe(updatedOrderAction));
     } else {
       expect(dialog.queryByRole('button', { name: detailsLabel })).toBeNull();
       expect(dialog.getByRole('button', { name: submitLabel })).toBeTruthy();
     }
+  });
+
+  // Unit/jsdom: cover keyboard exit from each open order view. Previous
+  // close tests assert dismissal, which can pass while focus falls to body.
+  it.each([
+    ['request', 'billing.orders.invoice.action'],
+    ['detail', 'billing.orders.invoice.selfService.statuses.REQUESTED'],
+    ['mail', 'billing.orders.invoice.action'],
+  ])('returns focus to the order after closing the %s invoice view', async (view, action) => {
+    const history = install([order()]);
+    const [first] = (await history()).records;
+    if (view !== 'mail') {
+      history.mockResolvedValueOnce({
+        records: [{ ...first, taxInvoice: view === 'detail' ? requestedInvoice(first.sourceId) : null }],
+        nextCursor: null,
+        taxInvoiceSupported: true,
+      });
+    }
+    render(<BillingPage />);
+    const opener = await screen.findByRole('button', { name: action });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByRole(view === 'mail' ? 'alertdialog' : 'dialog');
+    if (view === 'detail') {
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+    } else {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'billing.actions.close' }));
+    }
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it('retains the visible page when the next page fails and retries that request', async () => {

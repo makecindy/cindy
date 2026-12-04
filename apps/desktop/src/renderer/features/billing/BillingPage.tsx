@@ -2232,6 +2232,25 @@ export function OrderHistoryCard({
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<BillingPaymentHistoryRecord | null>(null);
+  const orderHistoryRef = useRef<HTMLElement>(null);
+  const invoiceOpenerRef = useRef<string | null>(null);
+  const orderDialogOpen = selectedInvoiceOrder !== null || request !== null;
+  const orderDialogOpenRef = useRef(orderDialogOpen);
+  useLayoutEffect(() => {
+    orderDialogOpenRef.current = orderDialogOpen;
+  }, [orderDialogOpen]);
+
+  const invoiceReturnFocus = () => {
+    // Radix also calls this when a view is replaced inside the open flow.
+    if (orderDialogOpenRef.current || invoiceOpenerRef.current === null) return null;
+    const recordId = invoiceOpenerRef.current;
+    invoiceOpenerRef.current = null;
+    const history = orderHistoryRef.current;
+    if (!history) return null;
+    return Array.from(history.querySelectorAll<HTMLButtonElement>('[data-invoice-opener]'))
+      .find((button) => button.dataset.invoiceOpener === recordId) ?? history;
+  };
+
   const latestInvoiceOrder = selectedInvoiceOrder
     ? orders.find((order) => order.recordId === selectedInvoiceOrder.recordId)
     : undefined;
@@ -2242,6 +2261,7 @@ export function OrderHistoryCard({
     ? latestInvoiceOrder
     : undefined;
   const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
+    if (kind === 'refund') invoiceOpenerRef.current = null;
     setRequest({
       kind,
       order: {
@@ -2251,6 +2271,7 @@ export function OrderHistoryCard({
     });
   };
   const openInvoiceAction = (order: BillingPaymentHistoryRecord) => {
+    invoiceOpenerRef.current = order.recordId;
     if (taxInvoiceSupported || isActiveTaxInvoice(order.taxInvoice)) {
       setSelectedInvoiceOrder(order);
       return;
@@ -2267,7 +2288,11 @@ export function OrderHistoryCard({
   };
   const showPaymentMethod = orders.some((order) => isSupportedBillingProvider(order.provider ?? undefined));
   const history = (
-    <section className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+    <section
+      ref={orderHistoryRef}
+      tabIndex={-1}
+      className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+    >
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
           <p className="text-12 text-[var(--text-secondary)]">{t('billing.orders.history.loadFailed')}</p>
@@ -2354,6 +2379,7 @@ export function OrderHistoryCard({
               {isActiveTaxInvoice(order.taxInvoice) ? (
                 <Button
                   variant="secondary"
+                  data-invoice-opener={order.recordId}
                   onClick={() => openInvoiceAction(order)}
                   className="whitespace-nowrap px-3"
                 >
@@ -2362,6 +2388,7 @@ export function OrderHistoryCard({
               ) : order.amount !== null && (!taxInvoiceSupported || (order.amountPaidMinor !== 0 && order.refundSummary.status !== 'REFUNDED')) ? (
                 <Button
                   variant="secondary"
+                  data-invoice-opener={order.recordId}
                   onClick={() => openInvoiceAction(order)}
                   className="whitespace-nowrap px-3"
                 >
@@ -2408,6 +2435,10 @@ export function OrderHistoryCard({
       <TaxInvoiceDialog
         order={activeTaxInvoiceOrder}
         defaultEmail={defaultInvoiceEmail}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          invoiceReturnFocus()?.focus({ preventScroll: true });
+        }}
         onViewExistingInvoice={existingInvoiceOrder ? () => setSelectedInvoiceOrder(existingInvoiceOrder) : undefined}
         onClose={() => setSelectedInvoiceOrder(null)}
         onInvoiceChange={(recordId, invoice) => {
@@ -2419,7 +2450,7 @@ export function OrderHistoryCard({
           openRequest(fallbackOrder, 'invoice');
         }}
       />
-      <BillingRequestDialog request={request} onClose={() => setRequest(null)} />
+      <BillingRequestDialog request={request} onClose={() => setRequest(null)} restoreFocusTarget={invoiceReturnFocus} />
     </>
   );
 }
@@ -2427,9 +2458,11 @@ export function OrderHistoryCard({
 function BillingRequestDialog({
   request,
   onClose,
+  restoreFocusTarget,
 }: {
   request: BillingRequest | null;
   onClose: () => void;
+  restoreFocusTarget: () => HTMLElement | null;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -2567,6 +2600,7 @@ function BillingRequestDialog({
   return (
     <ConfirmDialog
       open={request !== null}
+      restoreFocusTarget={restoreFocusTarget}
       onOpenChange={(open) => {
         if (open || isSending()) return;
         onClose();
