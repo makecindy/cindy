@@ -1768,7 +1768,6 @@ function installHostClientMode(): boolean {
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
         MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED,
         MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
-        'maker:model-favorites:changed',
         'subscription-accounts:changed',
         'usage:model-pricing-changed', 'usage:reference-model-pricing-changed',
         'usage:today-spend-changed', 'usage:today-tokens-changed',
@@ -1778,7 +1777,7 @@ function installHostClientMode(): boolean {
         'usage:claude-subscription-changed', 'usage:xai-subscription-changed',
         'usage:xai-rate-limit-changed', 'usage:xai-provider-rate-limit-changed',
         'usage:session-spend-changed', 'usage:session-tokens-changed',
-        'usage:session-context-changed', 'usage:message-turn-cost',
+        'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!isTrustedAppRendererWindow(win)) continue;

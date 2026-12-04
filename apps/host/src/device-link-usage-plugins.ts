@@ -1078,7 +1078,9 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     refuseWhileHeld();
     assertCurrent();
     if (mutation === undefined) throwIpcError('INVALID_PARAMS', 'Favorite operation required');
-    const result = await (args.modelFavorites?.apply ?? applyHostModelFavorite)(mutation);
+    const result = args.modelFavorites?.apply
+      ? await args.modelFavorites.apply(mutation)
+      : await applyHostModelFavorite(mutation, refuseWhileHeld);
     assertCurrent();
     emitScoped(MODEL_FAVORITES_CHANGED, {});
     return result;

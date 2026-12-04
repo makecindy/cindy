@@ -28,7 +28,7 @@ const FAVORITE_ITEM_INPUT: HostIpcSchema = {
 const REMOTE_MODEL_FAVORITE: HostIpcSchema = {
   type: 'object',
   properties: {
-    uid: { type: 'string', nonBlank: true, maxLength: 128 },
+    uid: { type: 'string', nonBlank: true, maxLength: 512 },
     providerId: { type: 'string', nonBlank: true, maxLength: 512 },
     modelId: { type: 'string', nonBlank: true, maxLength: 512 },
     agent: { type: 'string', enum: ['cc', 'codex', 'pi'] },
@@ -40,7 +40,7 @@ const REMOTE_MODEL_FAVORITE: HostIpcSchema = {
 const REMOTE_MODEL_FAVORITE_PARAM: HostIpcSchema = {
   type: 'object',
   properties: {
-    uid: { type: 'string', nonBlank: true, maxLength: 128 },
+    uid: { type: 'string', nonBlank: true, maxLength: 512 },
     providerId: { type: 'string', nonBlank: true, maxLength: 2048 },
     modelId: { type: 'string', nonBlank: true, maxLength: 512 },
     agent: { type: 'string', enum: ['cc', 'codex', 'pi'] },

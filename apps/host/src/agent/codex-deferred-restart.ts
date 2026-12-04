@@ -42,6 +42,7 @@ export interface HostDeferredCodexRestartDeps {
  */
 export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDeps) {
   let activeGuard: LocalCodexChangeGuard | null = null;
+  let preparing = false;
 
   const listLocalCodexSessions = () =>
     deps.maker
@@ -49,17 +50,19 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       .filter((session) => session.agentKind === 'codex' && !session.remoteHostId);
 
   const prepare = async (options: { allLocalHosts?: boolean } = {}): Promise<void> => {
-    if (activeGuard) {
+    if (activeGuard || preparing) {
       throw new Error('Codex credential mode change is already in progress');
     }
-    const guard = deps.codex
-      ? await deps.codex.beginLocalHostCredentialChange('Codex spawn config changed', {
-          ...options,
-          busyError: () => new CodexCredentialModeSwitchBusyError([]),
-        })
-      : null;
+    preparing = true;
+    let guard: LocalCodexChangeGuard | null = null;
     let prepared = false;
     try {
+      guard = deps.codex
+        ? await deps.codex.beginLocalHostCredentialChange('Codex spawn config changed', {
+            ...options,
+            busyError: () => new CodexCredentialModeSwitchBusyError([]),
+          })
+        : null;
       await prepareLocalCodexCredentialModeSwitch({
         maker: deps.maker,
         isSessionInTurn: deps.isSessionInTurn,
@@ -71,6 +74,7 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       activeGuard = guard;
       prepared = true;
     } finally {
+      preparing = false;
       if (!prepared) {
         guard?.release();
       }
@@ -85,6 +89,11 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
 
   const finalize = async (options: { prepareMcpEnvironment?: boolean } = {}): Promise<void> => {
     const guard = activeGuard;
+    if (!deps.isCurrent()) {
+      if (activeGuard === guard) activeGuard = null;
+      guard?.release();
+      return;
+    }
     try {
       if (options.prepareMcpEnvironment && deps.prepareCodexMcp) {
         await deps.prepareCodexMcp();
@@ -94,7 +103,8 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       guard?.release();
       throw error;
     }
-    if (activeGuard !== guard) {
+    if (activeGuard !== guard || !deps.isCurrent()) {
+      if (activeGuard === guard) activeGuard = null;
       guard?.release();
       return;
     }
@@ -105,7 +115,9 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       } else {
         await deps.codex?.disposeLocalHostForCredentialChange();
       }
-      await deps.onAfterFinalize?.();
+      if (deps.isCurrent()) {
+        await deps.onAfterFinalize?.();
+      }
     }
   };
 
@@ -116,7 +128,7 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       if ((await applyRuntime()) === false) return;
       if (!deps.isCurrent()) return;
       await deps.shutdownCodexEnvironment?.();
-      if (activeGuard !== ownedGuard) return;
+      if (!deps.isCurrent() || activeGuard !== ownedGuard) return;
       await finalize({ prepareMcpEnvironment: true });
     } finally {
       if (activeGuard === ownedGuard) {

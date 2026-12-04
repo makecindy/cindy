@@ -40,7 +40,7 @@ export function makerModelFavoritesIpcBindings(
   return {
     'maker:model-favorites:apply': async ([mutation]) => {
       deps.assertWritable();
-      const result = await applyHostModelFavorite(mutation);
+      const result = await applyHostModelFavorite(mutation, deps.assertWritable);
       deps.broadcastModelFavoritesChanged();
       return result;
     },

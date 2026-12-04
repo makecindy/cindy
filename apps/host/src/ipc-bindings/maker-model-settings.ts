@@ -31,6 +31,7 @@ import type {
 } from '../../../desktop/src/shared/modelPriceOverride.js';
 import type { ModelPriceQuote } from '../../../desktop/src/shared/regionalMoney.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import {
   SUBAGENT_MODEL_SETTINGS_DEFAULTS,
@@ -439,6 +440,13 @@ export function makerModelSettingsIpcBindings(
     return result;
   };
 
+  let subagentMutationTail: Promise<unknown> = Promise.resolve();
+  const enqueueSubagentWrite = <T>(run: () => T | Promise<T>): Promise<T> => {
+    const result = subagentMutationTail.catch(() => undefined).then(run);
+    subagentMutationTail = result.then(() => undefined, () => undefined);
+    return result;
+  };
+
   const captureOwnerScope = () => activeOwnerScopeKey();
 
   const assertSameOwner = (ownerScope: string, message: string): void => {
@@ -558,6 +566,12 @@ export function makerModelSettingsIpcBindings(
       }
 
       const ownerAtIngress = captureOwnerScope();
+      if (typeof i.remoteDeviceId === 'string' && !deps.listRemoteProviders) {
+        throwIpcError(
+          'UNSUPPORTED_CAPABILITY',
+          'Remote device provider visibility controls are not available on this Host',
+        );
+      }
       const requireCatalogProvider = async (providerId: string): Promise<ProviderView> => {
         const catalog = typeof i.remoteDeviceId === 'string'
           ? (await deps.listRemoteProviders?.(i.remoteDeviceId)) ?? []
@@ -886,14 +900,26 @@ export function makerModelSettingsIpcBindings(
                 }
                 throw error;
               }
-              assertCanWrite(ownerScope, 'active account changed after updating custom provider');
-              assertRequestedOwner(requestedOwner.dataOwnerId, requestedOwner.ownerGeneration);
-              if (provider.auth?.method === 'oauth') {
+              const sameOwnerAfterCommit =
+                !isAppSessionBoundaryPending()
+                && activeOwnerScopeKey() === ownerScope
+                && getActiveDataOwnerPushStamp().dataOwnerId === requestedOwner.dataOwnerId
+                && getActiveDataOwnerPushStamp().ownerGeneration === requestedOwner.ownerGeneration;
+              if (sameOwnerAfterCommit && !deps.isProfileHeld() && provider.auth?.method === 'oauth') {
                 await setProviderPresentation(providerId, { name }).catch(() => {
                   log.warn('Failed to record OAuth provider presentation name', { providerId });
                 });
               }
-              await deps.refreshCustomProviders();
+              if (sameOwnerAfterCommit) {
+                try {
+                  await deps.refreshCustomProviders();
+                } catch (refreshError) {
+                  log.warn('Failed to refresh custom providers after rename', {
+                    providerId,
+                    error: refreshError instanceof Error ? refreshError.message : String(refreshError),
+                  });
+                }
+              }
             }
           }
         } else if (value.action === 'resetName' && provider.source === 'builtin') {
@@ -933,6 +959,7 @@ export function makerModelSettingsIpcBindings(
       try {
         await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);
       } catch (err) {
+        if (isIpcError(err)) throw err;
         log.warn('remote provider access persist failed', {
           providerId: value.providerId,
           error: err instanceof Error ? err.message : String(err),
@@ -971,30 +998,32 @@ export function makerModelSettingsIpcBindings(
 
     'maker:subagent-model-settings:reset': async () => {
       const ownerScope = captureOwnerScope();
-      assertCanWrite(ownerScope, 'active account changed before resetting subagent settings');
-      const needsCodexRestart =
-        codexSpawnConfigChanged(readSubagentModelSettings(), SUBAGENT_MODEL_SETTINGS_DEFAULTS)
-        && deps.hasCodexRuntime();
-      return applySubagentMutation(needsCodexRestart, ownerScope, () => {
-        resetSubagentModelSettings();
-        return subagentSettingsWire(false);
+      return enqueueSubagentWrite(async () => {
+        assertCanWrite(ownerScope, 'active account changed before resetting subagent settings');
+        const needsCodexRestart =
+          codexSpawnConfigChanged(readSubagentModelSettings(), SUBAGENT_MODEL_SETTINGS_DEFAULTS)
+          && deps.hasCodexRuntime();
+        return applySubagentMutation(needsCodexRestart, ownerScope, () => {
+          resetSubagentModelSettings();
+          return subagentSettingsWire(false);
+        });
       });
     },
 
     'maker:subagent-model-settings:set': async ([patch]) => {
       const ownerScope = captureOwnerScope();
-      assertCanWrite(ownerScope, 'active account changed before updating subagent settings');
-      const current = readSubagentModelSettings();
-      const parsed = reconcileSubagentModelSettingsPatch(
-        parseSubagentModelSettingsPatch(patch),
-        current,
-      );
-      const needsCodexRestart =
-        codexSpawnConfigChanged(current, { ...current, ...parsed })
-        && deps.hasCodexRuntime();
-      return applySubagentMutation(needsCodexRestart, ownerScope, () => {
-        writeSubagentModelSettingsPatch(parsed);
-        return subagentSettingsWire(false);
+      const parsedPatch = parseSubagentModelSettingsPatch(patch);
+      return enqueueSubagentWrite(async () => {
+        assertCanWrite(ownerScope, 'active account changed before updating subagent settings');
+        const current = readSubagentModelSettings();
+        const parsed = reconcileSubagentModelSettingsPatch(parsedPatch, current);
+        const needsCodexRestart =
+          codexSpawnConfigChanged(current, { ...current, ...parsed })
+          && deps.hasCodexRuntime();
+        return applySubagentMutation(needsCodexRestart, ownerScope, () => {
+          writeSubagentModelSettingsPatch(parsed);
+          return subagentSettingsWire(false);
+        });
       });
     },
   };

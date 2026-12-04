@@ -49,9 +49,15 @@ import { localDayKey } from '../../../desktop/src/main/localDb/dailySpend.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import {
+  clearClaudeSessionRoutes,
   forgetClaudeSessionRoute,
+  onClaudeSessionRouteChange,
   recordClaudeSessionRoute,
 } from '../../../desktop/src/main/maker-host/claude-session-route-registry.js';
+import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
+import { createCustomProvider, getCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
+import { applyHostModelFavorite } from '../agent/model-favorites.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import {
   clearModelVisibilityMirror,
@@ -137,7 +143,10 @@ async function setupBatch3Harness(t, opts = {}) {
     organizationId: 'org-1',
     source: 'organization',
   };
-  const extraProviders = opts.includeOrgProvider ? [orgProvider] : [];
+  const extraProviders = [
+    ...(opts.includeOrgProvider ? [orgProvider] : []),
+    ...(opts.extraProviders ?? []),
+  ];
   const allProviders = () => [...getActiveCatalog().providers, ...extraProviders];
 
   const assertWritable = () => {
@@ -287,11 +296,18 @@ async function setupBatch3Harness(t, opts = {}) {
       return await run();
     },
     setRemoteProviderInvocationEnabled: async (providerId, enabled) => {
+      if (opts.onSetRemoteProviderInvocationEnabled) {
+        return await opts.onSetRemoteProviderInvocationEnabled(providerId, enabled);
+      }
       remoteAccessMap.set(providerId, enabled);
     },
-    refreshCustomProviders: async () => { customProvidersRefreshedCount += 1; },
+    refreshCustomProviders: async () => {
+      customProvidersRefreshedCount += 1;
+      if (opts.onRefreshCustomProviders) await opts.onRefreshCustomProviders();
+    },
     hasCodexRuntime: () => true,
     applyCodexSpawnConfigChangeWithRestart: async (persist, stillValid) => {
+      if (opts.onBeforeCodexRestartPersist) await opts.onBeforeCodexRestartPersist();
       const result = await persist();
       codexRestartCalls.push({ stillValid: stillValid ? stillValid() : true, deferred: codexRestartDeferredNext });
       return { ...result, codexRestartDeferred: codexRestartDeferredNext };
@@ -428,11 +444,26 @@ test('maker-runtime-routes: api-key present and claude-session-route get', { tim
   assert.deepEqual(await h.invoke('maker:api-key:present'), { present: true });
 
   const sessionId = 'sess-route-batch3';
-  t.after(() => forgetClaudeSessionRoute(sessionId));
+  const routeEvents = [];
+  const offRoute = onClaudeSessionRouteChange((id, route) => routeEvents.push({ id, route }));
+  t.after(() => {
+    offRoute();
+    forgetClaudeSessionRoute(sessionId);
+  });
   assert.equal(await h.invoke('maker:claude-session-route:get', sessionId), null);
 
   recordClaudeSessionRoute(sessionId, 'gateway');
   assert.equal(await h.invoke('maker:claude-session-route:get', sessionId), 'gateway');
+
+  // clearClaudeSessionRoutes clears recorded routes while preserving listeners.
+  clearClaudeSessionRoutes();
+  assert.equal(await h.invoke('maker:claude-session-route:get', sessionId), null);
+  recordClaudeSessionRoute(sessionId, 'subscription');
+  assert.equal(await h.invoke('maker:claude-session-route:get', sessionId), 'subscription');
+  assert.deepEqual(routeEvents, [
+    { id: sessionId, route: 'gateway' },
+    { id: sessionId, route: 'subscription' },
+  ]);
 
   forgetClaudeSessionRoute(sessionId);
   assert.equal(await h.invoke('maker:claude-session-route:get', sessionId), null);
@@ -446,21 +477,27 @@ test('maker-runtime-routes: api-key present and claude-session-route get', { tim
 });
 
 test('maker-model-settings: model-disable, image-input, price-override, visibility, order, presentation, remote-access, run-location, and mid-queue profileHold abort', { timeout: TEST_TIMEOUT_MS }, async t => {
-  // Deterministic Promise gate to pause inside withAvailabilityPolicyMutation so a second
-  // queued write can observe profileHold turning on before it touches disk.
-  let holdGateFirst = false;
+  // Deterministic Promise gates to pause firstCall inside withAvailabilityPolicyMutation
+  // AND prove secondCall has passed HTTP ingress and entered the mutation path before
+  // profileHold turns on.
+  let holdGateCount = 0;
   let releaseFirst;
   let firstEntered;
+  let secondEntered;
   const firstEnteredPromise = new Promise(resolve => { firstEntered = resolve; });
+  const secondEnteredPromise = new Promise(resolve => { secondEntered = resolve; });
   const firstReleasePromise = new Promise(resolve => { releaseFirst = resolve; });
 
   const h = await setupBatch3Harness(t, {
     includeOrgProvider: true,
     onAvailabilityPolicyMutation: async (_providerId, run) => {
-      if (holdGateFirst) {
-        holdGateFirst = false;
+      if (holdGateCount === 1) {
+        holdGateCount = 2;
         firstEntered();
         await firstReleasePromise;
+      } else if (holdGateCount === 2) {
+        holdGateCount = 0;
+        secondEntered();
       }
       return await run();
     },
@@ -506,7 +543,7 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   assert.equal(readModelDisableOverrides().hiddenProviders?.[h.nonXdProvider.id], undefined);
 
   // Mid-queue profileHold abort test (deterministic, zero setTimeout)
-  holdGateFirst = true;
+  holdGateCount = 1;
   const firstCall = h.invoke('maker:model-disable:set', {
     kind: 'provider',
     providerId: h.nonXdProvider.id,
@@ -518,10 +555,15 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
     providerId: h.nonXdProvider.id,
     disabled: false,
   });
+  // Wait until secondCall has passed HTTP ingress and is genuinely queued behind firstCall.
+  await secondEnteredPromise;
   h.setHeld(true);
   releaseFirst();
-  await assert.rejects(firstCall, err => err.code === 'PRECONDITION_FAILED');
-  await assert.rejects(secondCall, err => err.code === 'PRECONDITION_FAILED');
+  const [r1, r2] = await Promise.allSettled([firstCall, secondCall]);
+  assert.equal(r1.status, 'rejected');
+  assert.equal(r1.reason?.code, 'PRECONDITION_FAILED');
+  assert.equal(r2.status, 'rejected');
+  assert.equal(r2.reason?.code, 'PRECONDITION_FAILED');
   assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
   h.setHeld(false);
 
@@ -792,11 +834,17 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   );
   h.setHeld(false);
 
-  // 7. maker:usage:device-rows
+  // 7. maker:usage:device-rows (including null and { sinceDay: null } valid requests)
   const deviceRows = await h.invoke('maker:usage:device-rows', { sinceDay: today });
   assert.equal(deviceRows.format, 'usage-device-rows-v1');
   assert.equal(deviceRows.todayKey, today);
   assert.equal(typeof deviceRows.rowsGz, 'string');
+  const deviceRowsNull = await h.invoke('maker:usage:device-rows', null);
+  assert.equal(deviceRowsNull.format, 'usage-device-rows-v1');
+  assert.equal(deviceRowsNull.sinceDay, null);
+  const deviceRowsNullSince = await h.invoke('maker:usage:device-rows', { sinceDay: null });
+  assert.equal(deviceRowsNullSince.format, 'usage-device-rows-v1');
+  assert.equal(deviceRowsNullSince.sinceDay, null);
 
   // 8. maker:usage:history
   const history = await h.invoke('maker:usage:history', { days: 7, includeTasks: true });
@@ -889,5 +937,263 @@ test('createProviderCatalog projects persisted order, visibility overrides, disa
   assert.deepEqual(snapshot.modelVisibilityOverrides, { 'openai::gpt-5': false });
   assert.deepEqual(snapshot.disabledProviders, { openai: true });
   assert.deepEqual(snapshot.hiddenProviders, { openai: true });
+});
+
+test('review regressions: real availabilityPolicy mid-lock profileHold, remote-access IpcError, remoteDeviceId UNSUPPORTED_CAPABILITY, and favorites mid-queue hold', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const revokedShares = [];
+  let realPolicy;
+  let realRemoteAccess;
+  let remoteAccessQueued;
+  const remoteAccessQueuedPromise = new Promise(resolve => { remoteAccessQueued = resolve; });
+  const h = await setupBatch3Harness(t, {
+    onAvailabilityPolicyMutation: (providerId, run) => realPolicy.withAvailabilityPolicyMutation(providerId, run),
+    onSetRemoteProviderInvocationEnabled: (providerId, enabled) => {
+      remoteAccessQueued?.();
+      remoteAccessQueued = null;
+      return realRemoteAccess.setRemoteProviderInvocationEnabled(providerId, enabled);
+    },
+  });
+  const assertWritable = () => {
+    if (h._held) {
+      throw Object.assign(new Error(`[PRECONDITION_FAILED] ${releaseFailure().message}`), {
+        code: 'PRECONDITION_FAILED',
+      });
+    }
+  };
+  const origSetHeld = h.setHeld;
+  h._held = false;
+  h.setHeld = next => {
+    h._held = next;
+    origSetHeld(next);
+  };
+  realPolicy = createAvailabilityPolicy(
+    async shareId => { revokedShares.push(shareId); },
+    { assertWritable },
+  );
+  realRemoteAccess = createRemoteProviderAccessStore({
+    withAvailabilityPolicyMutation: (providerId, work) =>
+      realPolicy.withAvailabilityPolicyMutation(providerId, work),
+  });
+  // Register a standby share so realPolicy has cloud revocation work to do.
+  await realPolicy.rememberAvailabilityShare('share-1', h.nonXdProvider.id);
+
+  // Hold the cross-process lock via a first lock holder; queue a remote-access write,
+  // then turn profileHold on BEFORE releasing the lock!
+  let lockAcquired;
+  let releaseLock;
+  const lockAcquiredPromise = new Promise(resolve => { lockAcquired = resolve; });
+  const releaseLockPromise = new Promise(resolve => { releaseLock = resolve; });
+  const lockHolder = realPolicy.withAvailabilityPolicyLock(async () => {
+    lockAcquired();
+    await releaseLockPromise;
+  });
+  await lockAcquiredPromise;
+
+  const pendingRemoteAccess = h.invoke('maker:provider:remote-access:set', {
+    providerId: h.nonXdProvider.id,
+    enabled: false,
+  });
+  // Deterministic gate: wait until remote-access has cleared HTTP ingress + listProviderViews
+  // and entered realPolicy.withAvailabilityPolicyMutation.
+  await remoteAccessQueuedPromise;
+  h.setHeld(true);
+  releaseLock();
+  await lockHolder;
+  await assert.rejects(pendingRemoteAccess, err => err.code === 'PRECONDITION_FAILED');
+  assert.deepEqual(revokedShares, [], 'mid-lock profileHold must abort BEFORE revoking cloud shares');
+  h.setHeld(false);
+
+  // remoteDeviceId on maker:model-disable:set must consistently return UNSUPPORTED_CAPABILITY
+  // for BOTH true and false when remote catalog lookup is not wired on Host.
+  for (const input of [
+    { kind: 'provider', providerId: h.nonXdProvider.id, disabled: true, remoteDeviceId: 'peer-mac' },
+    { kind: 'provider', providerId: h.nonXdProvider.id, disabled: false, remoteDeviceId: 'peer-mac' },
+    { kind: 'provider-hidden', providerId: h.nonXdProvider.id, hidden: true, remoteDeviceId: 'peer-mac' },
+    { kind: 'provider-hidden', providerId: h.nonXdProvider.id, hidden: false, remoteDeviceId: 'peer-mac' },
+  ]) {
+    await assert.rejects(
+      h.invoke('maker:model-disable:set', input),
+      err => err.code === 'UNSUPPORTED_CAPABILITY',
+    );
+  }
+
+  // applyHostModelFavorite mid-queue profileHold check: second queued mutation aborts before write.
+  const favAgent = h.sampleAgent === 'claude-code' ? 'cc' : h.sampleAgent;
+  let holdFav = false;
+  const favAssertWritable = () => {
+    if (holdFav) {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] Profile held'), { code: 'PRECONDITION_FAILED' });
+    }
+  };
+  const fav1 = applyHostModelFavorite(
+    { kind: 'add', item: { providerId: h.nonXdProvider.id, agent: favAgent, modelId: h.sampleModel.id } },
+    () => { holdFav = true; },
+  );
+  const fav2 = applyHostModelFavorite(
+    { kind: 'add', item: { providerId: h.nonXdProvider.id, agent: favAgent, modelId: `${h.sampleModel.id}-2` } },
+    favAssertWritable,
+  );
+  const res1 = await fav1;
+  assert.equal(res1.length, 1);
+  await assert.rejects(fav2, err => err.code === 'PRECONDITION_FAILED');
+  assert.equal((await h.invoke('maker:model-favorites:get')).length, 1);
+
+  h.assertNoResultMismatch();
+});
+
+test('review regressions: custom provider presentation rename survives post-commit refresh failure and preserves broadcasts', { timeout: TEST_TIMEOUT_MS }, async t => {
+  let failRefresh = true;
+  const customProviderId = 'batch3-custom';
+  const customProviderView = {
+    id: customProviderId,
+    name: 'Original Custom',
+    source: 'user',
+    connected: true,
+    models: {},
+    auth: { method: 'api-key' },
+  };
+  const h = await setupBatch3Harness(t, {
+    extraProviders: [customProviderView],
+    onRefreshCustomProviders: async () => {
+      if (failRefresh) throw new Error('transient catalog reload error');
+    },
+  });
+  await createCustomProvider({
+    id: 'batch3-custom',
+    name: 'Original Custom',
+    runtimes: {
+      'claude-code': {
+        enabled: true,
+        baseUrl: 'https://example.invalid/v1',
+        models: [],
+      },
+    },
+  });
+  const stamp = h.ownerStamp();
+  const beforeBroadcasts = h.getCounts().providerChangedCount;
+
+  // Even when post-commit refreshCustomProviders rejects, the committed rename must succeed
+  // and still emit PROVIDER_CHANGED.
+  assert.equal(await h.invoke('maker:provider:presentation:set', {
+    providerId: customProviderId,
+    action: 'rename',
+    name: '  Renamed Custom  ',
+    dataOwnerId: stamp.dataOwnerId,
+    ownerGeneration: stamp.ownerGeneration,
+  }), undefined);
+  const saved = await getCustomProvider('batch3-custom');
+  assert.equal(saved?.name, 'Renamed Custom');
+  assert.equal(h.getCounts().providerChangedCount, beforeBroadcasts + 1);
+  failRefresh = false;
+  h.assertNoResultMismatch();
+});
+
+test('review regressions: concurrent subagent-model-settings set + reset serialize cleanly and both trigger Codex restart', { timeout: TEST_TIMEOUT_MS }, async t => {
+  let pauseFirstPersist = true;
+  let firstPersistEntered;
+  let releaseFirstPersist;
+  const firstPersistEnteredPromise = new Promise(resolve => { firstPersistEntered = resolve; });
+  const releaseFirstPersistPromise = new Promise(resolve => { releaseFirstPersist = resolve; });
+
+  const h = await setupBatch3Harness(t, {
+    onBeforeCodexRestartPersist: async () => {
+      if (pauseFirstPersist) {
+        pauseFirstPersist = false;
+        firstPersistEntered();
+        await releaseFirstPersistPromise;
+      }
+    },
+  });
+
+  const setCall = h.invoke('maker:subagent-model-settings:set', { codexSmartSubagentRouting: true });
+  await firstPersistEnteredPromise;
+  const resetCall = h.invoke('maker:subagent-model-settings:reset');
+  releaseFirstPersist();
+
+  const setRes = await setCall;
+  const resetRes = await resetCall;
+  assert.equal(setRes.codexSmartSubagentRouting, true);
+  assert.equal(resetRes.codexSmartSubagentRouting, false);
+  // Because reset ran AFTER set persisted, BOTH saw a spawn-config change and ran Codex restart.
+  assert.equal(h.codexRestartCalls.length, 2);
+  h.assertNoResultMismatch();
+});
+
+test('review regressions: createHostDeferredCodexRestart aborts on stale owner (isCurrent=false) and releases guard on prepareCodexMcp error', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  let current = true;
+  let finalizedCount = 0;
+  let releasedCount = 0;
+  let afterFinalizeCount = 0;
+  let failMcp = false;
+  let onMcpStart;
+  let releaseMcp;
+
+  const makeDeferred = () => createHostDeferredCodexRestart({
+    maker: {
+      listActiveSessions: () => [],
+      closeSession: async () => {},
+    },
+    codex: {
+      beginLocalHostCredentialChange: async () => ({
+        assertIdle() {},
+        retireActiveHost: async () => {},
+        finalize: async () => { finalizedCount += 1; },
+        release: () => { releasedCount += 1; },
+      }),
+      disposeLocalHostForCredentialChange: async () => { finalizedCount += 1; },
+    },
+    isCurrent: () => current,
+    isSessionInTurn: () => false,
+    wakeSession: () => {},
+    prepareCodexMcp: async () => {
+      if (onMcpStart) {
+        const notify = onMcpStart;
+        onMcpStart = null;
+        notify();
+        await releaseMcp;
+      }
+      if (failMcp) throw new Error('mcp bridge failed');
+    },
+    onAfterFinalize: () => { afterFinalizeCount += 1; },
+  });
+
+  // 1. Owner becomes stale during prepareCodexMcp -> guard released, finalize & onAfterFinalize skipped.
+  const d1 = makeDeferred();
+  t.after(() => d1.service.clear());
+  let mcpEntered;
+  const mcpEnteredPromise = new Promise(resolve => { mcpEntered = resolve; });
+  let finishMcp;
+  releaseMcp = new Promise(resolve => { finishMcp = resolve; });
+  onMcpStart = mcpEntered;
+
+  const call1 = d1.applyCodexSpawnConfigChangeWithRestart(async () => ({ ok: 1 }));
+  await mcpEnteredPromise;
+  current = false;
+  finishMcp();
+  await call1;
+  assert.equal(finalizedCount, 0, 'stale owner must never call guard.finalize()');
+  assert.equal(afterFinalizeCount, 0, 'stale owner must never call onAfterFinalize()');
+  assert.equal(releasedCount, 1, 'stale owner must release held guard');
+
+  // 2. prepareCodexMcp throws inside finalize after persist -> guard is released (not leaked),
+  // persisted result returns cleanly (codexRestartDeferred: false), and a subsequent change
+  // succeeds once prepareCodexMcp recovers.
+  current = true;
+  failMcp = true;
+  const d2 = makeDeferred();
+  t.after(() => d2.service.clear());
+  const failedFinalize = await d2.applyCodexSpawnConfigChangeWithRestart(async () => ({ ok: 2 }));
+  assert.equal(failedFinalize.ok, 2);
+  assert.equal(failedFinalize.codexRestartDeferred, false);
+  assert.equal(releasedCount, 2);
+  assert.equal(finalizedCount, 0);
+
+  failMcp = false;
+  const recovered = await d2.applyCodexSpawnConfigChangeWithRestart(async () => ({ ok: 3 }));
+  assert.equal(recovered.ok, 3);
+  assert.equal(recovered.codexRestartDeferred, false);
+  assert.equal(finalizedCount, 1);
+  assert.equal(afterFinalizeCount, 1);
 });
 

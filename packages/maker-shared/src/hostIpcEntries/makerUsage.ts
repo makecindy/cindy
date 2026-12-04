@@ -555,8 +555,9 @@ export const MAKER_USAGE_IPC: readonly HostIpcEntry[] = [
     params: [{
       type: 'object',
       optional: true,
+      nullable: true,
       properties: {
-        sinceDay: { type: 'string', maxLength: 32, optional: true },
+        sinceDay: { type: 'string', maxLength: 32, optional: true, nullable: true },
         tasksBase: { type: 'string', maxLength: 128, optional: true, nullable: true },
       },
     }],

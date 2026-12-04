@@ -115,7 +115,7 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
-import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.js';
+import { createHostEnterpriseQuotaReader, HOST_USAGE_CLAUDE_ACCOUNT_CHANGED } from './agent/enterprise-quota.js';
 import {
   CODEX_POOL_RESET_PREFIX,
   createHostDefaultClaudeSubscriptionUsagePort,
@@ -125,10 +125,11 @@ import {
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
 import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
 import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/modelPricingCore.js';
+import { notifyUsagePricingChanged } from '../../desktop/src/main/usage/pricingChanges.js';
 import { getReferenceModelPricing, REFERENCE_MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/referenceModelPricingCore.js';
 import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
 import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
-import { onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
+import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -1301,10 +1302,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     url: process.env.XDT_MODELS_URL, localPath: process.env.XDT_MODELS_PATH,
     disableFetch: process.env.XDT_DISABLE_MODELS_FETCH === '1',
   });
-  availabilityPolicy = createAvailabilityPolicy(disableShareAvailability);
+  availabilityPolicy = createAvailabilityPolicy(disableShareAvailability, {
+    assertWritable: assertHostIpcWritable,
+  });
   remoteProviderAccessStore = createRemoteProviderAccessStore({
     withAvailabilityPolicyMutation: (providerId, work) =>
-      availabilityPolicy!.withAvailabilityPolicyMutation(providerId, work),
+      availabilityPolicy!.withAvailabilityPolicyMutation(providerId, async () => {
+        if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) {
+          throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+        }
+        assertHostIpcWritable();
+        return work();
+      }),
   });
   const providerSecrets = providerConfig.builtinStore;
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
@@ -2563,7 +2572,10 @@ const ipcRoute = createHostIpcRoute({
       targets,
       (model, agent) => agentGraph?.modelContext.resolveContextProviderId(getActiveCatalog(), agent, null, model) ?? null,
     ),
-    broadcastProviderChanged: () => eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} }),
+    broadcastProviderChanged: () => {
+      eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} });
+      tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, getActiveDataOwnerPushStamp());
+    },
     listProviderIds: () => getActiveCatalog().providers.map(provider => provider.id),
     withAvailabilityPolicyMutation: (providerId, run) =>
       availabilityPolicy ? availabilityPolicy.withAvailabilityPolicyMutation(providerId, run) : run(),
@@ -2583,18 +2595,20 @@ const ipcRoute = createHostIpcRoute({
       }
       return agentGraph.applyCodexSpawnConfigChangeWithRestart(persist, stillValid);
     },
-    broadcastModelFavoritesChanged: () => eventHub.publish({
-      type: 'plugin_push',
-      channel: MODEL_FAVORITES_CHANGED,
-      payload: {},
-    }),
-    broadcastReferenceModelPricingChanged: () => eventHub.publish({
-      type: 'plugin_push',
-      channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
-      payload: getReferenceModelPricing({
-        providers: agentGraph?.modelContext.getSelectableCatalog().providers,
-      }),
-    }),
+    broadcastModelFavoritesChanged: () => {
+      eventHub.publish({ type: 'plugin_push', channel: MODEL_FAVORITES_CHANGED, payload: {} });
+      tapWindowBroadcast(MODEL_FAVORITES_CHANGED, {}, getActiveDataOwnerPushStamp());
+    },
+    broadcastReferenceModelPricingChanged: () => {
+      notifyUsagePricingChanged();
+      eventHub.publish({
+        type: 'plugin_push',
+        channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
+        payload: getReferenceModelPricing({
+          providers: agentGraph?.modelContext.getSelectableCatalog().providers,
+        }),
+      });
+    },
     getUsageService: () => hostUsageService,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
   }),
@@ -3219,7 +3233,9 @@ const serverDeps = {
   // `maker:usage:model-pricing-v2`, which the renderer's getModelPricing asks (preload.ts): the native
   // XD quotes. The v1 channel shares this path; only device-link reaches it (device-link.ts).
   modelPricing: () => usagePricing.getGatewayModelPricing(),
-  referenceModelPricing: () => usagePricing.readReferenceModelPricing(),
+  referenceModelPricing: () => usagePricing.readReferenceModelPricing({
+    providers: agentGraph?.modelContext.getSelectableCatalog().providers,
+  }),
   modelGroups: hostModelGroups.handlers,
   agents: () => agentGraph?.maker.listAvailableAgents() ?? [],
   pluginEngines: {
@@ -3413,6 +3429,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     agentGraph?.gatewayRestart.clear();
     agentGraph?.deferredCodexRestart.clear();
     offClaudeSessionRouteChange?.(); offClaudeSessionRouteChange = null;
+    clearClaudeSessionRoutes();
     disposeHostUsageRuntime?.(); disposeHostUsageRuntime = null;
     hostUsageService = null;
     clearModelVisibilityMirror();
@@ -3820,11 +3837,16 @@ function initHostUsageRuntime(ownerScope: string): void {
       return { email: null, accountId: null };
     }
   }
+  const isOwnerCurrent = () => activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
   const enterpriseQuota = createHostEnterpriseQuotaReader({
     isOrgAccount: () => Boolean(account.authenticated && accountUser?.membershipKind === 'org' && runtime.owner),
     modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     fetchQuota: (baseUrl) => serverApi('/api/model-access/quota', { baseUrl, timeoutMs: 8000, redactErrorDetails: true }),
+    onChanged: payload => {
+      if (!isOwnerCurrent()) return;
+      eventHub.publish({ type: 'plugin_push', channel: HOST_USAGE_CLAUDE_ACCOUNT_CHANGED, payload });
+    },
   });
   const currentClaudeAccountFingerprint = (): string | null => {
     const email = peekClaudeCliLoginStatus()?.email;
@@ -4064,7 +4086,6 @@ function initHostUsageRuntime(ownerScope: string): void {
       });
     },
   });
-  const isOwnerCurrent = () => activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
   const assertOwnerCurrent = () => {
     if (!isOwnerCurrent()) {
       throwIpcError('PERMISSION_DENIED', 'Host account changed');

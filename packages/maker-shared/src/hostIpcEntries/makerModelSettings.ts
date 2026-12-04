@@ -343,7 +343,7 @@ export const MAKER_MODEL_SETTINGS_IPC: readonly HostIpcEntry[] = [
       properties: {
         providerId: { type: 'string', nonBlank: true, maxLength: 256, optional: true },
         action: { type: 'string', enum: ['rename', 'resetName', 'remove', 'restore', 'appearance'] },
-        name: { type: 'string', maxLength: 128, optional: true },
+        name: { type: 'string', maxLength: 256, optional: true },
         icon: { type: 'string', maxLength: 16_384, optional: true, nullable: true },
         dataOwnerId: { type: 'string', nullable: true },
         ownerGeneration: { type: 'number', integer: true },
