@@ -2,6 +2,7 @@
 
 import { fireEvent, isInaccessible, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
 
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../../shared/claudeSubscriptionUsage';
 
@@ -1082,4 +1083,56 @@ it('renders returned Kimi windows without a fabricated empty state or token tota
   expect(screen.getByText('剩余 100%')).toBeTruthy();
   expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
   expect(screen.getAllByRole('progressbar')).toHaveLength(2);
+});
+
+// Regression / unit: routing map and multi-member QuotaHoverCards receive `pool` so they render
+// dual-layer summary bars when all accounts are 5h-blocked, member capacity shares, pool-total
+// expiring percentage, and the recovery forecast.
+it('renders dual-layer pool summary, member shares, pool-total expiring %, and recovery forecast when pool is provided', () => {
+  const pool = computeWeightedQuotaPool(
+    [
+      {
+        id: 'max',
+        name: 'Claude Max',
+        family: 'anthropic',
+        plan: 'Max 20x',
+        windows: [
+          { label: '5h', remainingPercent: 0, windowMinutes: 300, resetsAtMs: NOW_MS + 2 * 3_600_000 },
+          { label: 'weekly', remainingPercent: 80, windowMinutes: 10_080, resetsAtMs: NOW_MS + 5 * 86_400_000 },
+        ],
+      },
+      {
+        id: 'pro',
+        name: 'Claude Pro',
+        family: 'anthropic',
+        plan: 'Pro',
+        windows: [
+          { label: '5h', remainingPercent: 0, windowMinutes: 300, resetsAtMs: NOW_MS + 3 * 3_600_000 },
+          { label: 'weekly', remainingPercent: 50, windowMinutes: 10_080, resetsAtMs: NOW_MS + 10 * 3_600_000 },
+        ],
+      },
+    ],
+    NOW_MS,
+  );
+  render(
+    <UsageCard
+      account={{
+        title: 'Anthropic Route',
+        identity: '剩余 0%',
+        windows: [
+          { key: 'max', title: 'Claude Max', showRemaining: true, window: { utilization: 100 } },
+          { key: 'pro', title: 'Claude Pro', showRemaining: true, window: { utilization: 100 } },
+        ],
+        expiring: [
+          { key: 'pro', name: 'Claude Pro', remaining: 50, resetsAt: Math.round((NOW_MS + 10 * 3_600_000) / 1000), level: 'warn' },
+        ],
+      }}
+      pool={pool}
+      nowMs={NOW_MS}
+    />,
+  );
+  expect(screen.getByTestId('quota-pool-summary')).toBeTruthy();
+  expect(screen.getByTestId('quota-recovery')).toBeTruthy();
+  expect(screen.getByTestId('quota-weighting-note')).toBeTruthy();
+  expect(screen.getByTestId('quota-expiring').textContent).toContain('modelGroups.balance.expiringTotal');
 });

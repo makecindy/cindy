@@ -259,10 +259,10 @@ function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, o
             className="w-max min-w-[300px] max-w-[min(460px,calc(100vw-24px))] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] pt-1.5"
             style={{ boxShadow: 'var(--shadow-menu)' }}
           >
-            <QuotaHoverCard variant="embedded" account={node.usageCard} nowMs={nowMs} />
+            <QuotaHoverCard variant="embedded" account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
           </div>
         ) : (
-          <QuotaHoverCard account={node.usageCard} nowMs={nowMs} />
+          <QuotaHoverCard account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
         )}
       </Tooltip.Content>
     </Tooltip.Root>

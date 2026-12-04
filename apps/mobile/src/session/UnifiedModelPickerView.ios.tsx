@@ -801,6 +801,11 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                         ? `${group.quota.remaining}%`
                         : group.quota.summary}
                   </Text>
+                  {group.quota.expiringLeft !== undefined && (
+                    <RNHostView matchContents>
+                      <QuotaLeftPie percent={group.quota.expiringLeft} testID={`${p.testID}.group.${group.key}.quota.expiring`} />
+                    </RNHostView>
+                  )}
                   {!group.quota.statusText && group.quota.reset ? (
                     <HStack spacing={4}>
                       <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textSecondary)]}>
@@ -908,7 +913,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               <RNHostView matchContents>
                 <ModelQuotaBar
                   remaining={item.quota.remaining}
-                  cycleRemaining={item.quota.mixed?.cycleRemaining}
+                  cycleRemaining={item.quota.cycleRemaining ?? item.quota.mixed?.cycleRemaining}
                   label={item.quota.label}
                   expiringLeft={item.quota.mixed?.expiringLeft}
                   testID={`${p.testID}.source.${item.id}.quota`}
@@ -917,7 +922,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             ) : null}
             {item.quota?.members?.map((member, index) => typeof member.remaining === 'number' ? (
               <RNHostView matchContents key={index}>
-                <ModelQuotaBar remaining={member.remaining} label={member.label}
+                <ModelQuotaBar remaining={member.remaining} cycleRemaining={member.cycleRemaining} label={member.label}
                   testID={`${p.testID}.source.${item.id}.quota.${index}`} />
               </RNHostView>
             ) : null)}

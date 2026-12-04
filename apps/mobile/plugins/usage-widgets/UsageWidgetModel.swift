@@ -33,6 +33,8 @@ struct WidgetSource: Decodable, Identifiable {
   let label: String?
   let level: String
   let fill: Double
+  /// Optional cycle remaining height 0...1 drawn behind `fill` when 5h throttles below cycle.
+  var cycleFill: Double? = nil
   let reserve: Bool
   let emphasized: Bool
   let when: String

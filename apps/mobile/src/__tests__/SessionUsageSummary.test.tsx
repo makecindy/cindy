@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionUsageSummary } from "@/session/SessionUsageSummary";
+import { computeWeightedQuotaPool } from "@cindy/maker-shared/quota-pool-math";
 import { i18n } from "@/i18n";
 import type { RemoteSession } from "@/session/types";
 import type { useSessionMenuUsage } from "@/session/useSessionMenuUsage";
@@ -22,14 +23,20 @@ vi.mock("react-native", async () => {
       children,
       onPress,
       accessibilityLabel,
+      testID,
     }: {
       children?: ReactNode;
       onPress?: () => void;
       accessibilityLabel?: string;
+      testID?: string;
     }) =>
       createElement(
         tag,
-        { onClick: onPress, "aria-label": accessibilityLabel },
+        {
+          onClick: onPress,
+          "aria-label": accessibilityLabel,
+          ...(testID ? { "data-testid": testID } : {}),
+        },
         children,
       );
   return {
@@ -319,5 +326,70 @@ describe("task menu usage summary", () => {
     expect(host.textContent).not.toContain("账号配额");
     expect(host.textContent).not.toContain("$0.00");
     expect(host.textContent).toContain("暂未获取");
+  });
+  it("renders outer recovery hint when collapsed and dual-layer quota bars in detail mode for 5h-blocked mixed pools", () => {
+    const nowMs = Date.now();
+    const pool = computeWeightedQuotaPool(
+      [
+        {
+          id: "a",
+          name: "Claude Max",
+          family: "anthropic",
+          plan: "Max 20x",
+          windows: [
+            { label: "5h", remainingPercent: 0, windowMinutes: 300, resetsAtMs: nowMs + 2 * 3_600_000 },
+            { label: "weekly", remainingPercent: 80, windowMinutes: 10_080, resetsAtMs: nowMs + 4 * 86_400_000 },
+          ],
+        },
+        {
+          id: "b",
+          name: "Claude Pro",
+          family: "anthropic",
+          plan: "Pro",
+          windows: [
+            { label: "5h", remainingPercent: 0, windowMinutes: 300, resetsAtMs: nowMs + 3 * 3_600_000 },
+            { label: "weekly", remainingPercent: 60, windowMinutes: 10_080, resetsAtMs: nowMs + 5 * 86_400_000 },
+          ],
+        },
+      ],
+      nowMs,
+    );
+    const mixed = {
+      name: "Anthropic Route",
+      left: pool.usableNowPercent,
+      pool,
+      expiring: [],
+      members: [
+        { key: "a", name: "Claude Max", left: 0, off: false },
+        { key: "b", name: "Claude Pro", left: 0, off: false },
+      ],
+    };
+    act(() =>
+      root.render(
+        <SessionUsageSummary
+          session={session}
+          usage={usage}
+          contextUsage={null}
+          mixed={mixed}
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-testid="session.usage.mixed.outerRecovery"]')).not.toBeNull();
+
+    act(() =>
+      root.render(
+        <SessionUsageSummary
+          session={session}
+          usage={usage}
+          contextUsage={null}
+          mixed={mixed}
+          detail
+        />,
+      ),
+    );
+    expect(host.querySelector('[data-testid="session.usage.mixed.outerRecovery"]')).toBeNull();
+    expect(host.querySelector('[data-testid="session.usage.mixed.bar"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="session.usage.mixed.source.a.bar"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="session.usage.mixed.recovery"]')).not.toBeNull();
   });
 });

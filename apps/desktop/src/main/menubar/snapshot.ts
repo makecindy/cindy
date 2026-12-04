@@ -403,20 +403,33 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
   const windows = source.windows.map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
   const focused = focusedPluginLimits(source, limits, nowMs);
-  const weekly = focused.filter((state) => state.window.kind === 'week');
   const tightestOf = (candidates: WindowState[]) =>
     candidates.reduce<WindowState | null>(
       (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
       null,
     );
   const tightest = tightestOf(limits);
-  const cycleLimit = tightestOf(weekly.length > 0 ? weekly : focused);
-  // Decision 1A: primary usable level is constrained by any tighter short window (e.g. 5h),
-  // while cycleLimit retains the full-cycle (weekly) window for the upper translucent layer.
-  const focusedTightest = tightestOf(focused);
-  const limit = focusedTightest && cycleLimit && focusedTightest.remaining < cycleLimit.remaining
-    ? focusedTightest
-    : cycleLimit;
+  const poolGroups = groupPoolWindows(source.family, focused);
+  let cycleLimit: WindowState | null = null;
+  let limit: WindowState | null = null;
+  if (poolGroups) {
+    // Multi-group plugin accounts: pair short & weekly windows strictly inside each model group.
+    for (const group of poolGroups) {
+      const states = group.entries.map((entry) => entry.state);
+      const groupWeekly = states.filter((state) => state.window.kind === 'week');
+      const gCycle = tightestOf(groupWeekly.length > 0 ? groupWeekly : states);
+      const gUsable = tightestOf(states);
+      if (gCycle && (!cycleLimit || gCycle.remaining < cycleLimit.remaining)) cycleLimit = gCycle;
+      if (gUsable && (!limit || gUsable.remaining < limit.remaining)) limit = gUsable;
+    }
+  } else {
+    const weekly = focused.filter((state) => state.window.kind === 'week');
+    cycleLimit = tightestOf(weekly.length > 0 ? weekly : focused);
+    const focusedTightest = tightestOf(focused);
+    limit = focusedTightest && cycleLimit && focusedTightest.remaining < cycleLimit.remaining
+      ? focusedTightest
+      : cycleLimit;
+  }
   return {
     windows,
     limit,
@@ -1288,10 +1301,12 @@ class Builder {
       when = this.shortDuration(cycleLimit.window.resetsAtMs - this.input.nowMs);
     }
     // The number keeps its ink (the liquid shows how much is left); the reset time colors only
-    // when a long window will reset with quota still unused at the current pace (2026-10-31).
-    const unusedAtReset = seenAtMs === null && limit === cycleLimit && cycleLimit.window.resetsAtMs !== null
+    // when the displayed window IS a long cycle window that will reset with quota still unused.
+    // Never emit `unusedAtReset` when `resetsAtMs` belongs to a short 5h window, or downstream
+    // widgets / mobile drawer will falsely color the 5h countdown red.
+    const unusedAtReset = limit === cycleLimit && seenAtMs === null && cycleLimit.window.resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - cycleLimit.remaining, windowMs: cycleLimit.window.windowMinutes * 60_000, leftMs: cycleLimit.leftMs });
-    const whenLevel = limit === cycleLimit ? panelLevel(resetTimeLevel(cycleLimit.leftMs, unusedAtReset)) : 'normal';
+    const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
     const cycleFill =
@@ -1884,7 +1899,7 @@ class Builder {
   }
 
   private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
-    if (source.device || source.shared || !source.capacity?.length) return [];
+    if (source.shared || !source.capacity?.length) return [];
     const primaryList = primaryCapacityEstimates(source.capacity);
     if (primaryList.length >= 2) {
       return primaryList.map((estimate) => this.capacityFact(estimate, estimate.poolLabel));
@@ -1945,7 +1960,7 @@ class Builder {
   }
 
   private groupCapacityEstimate(source: MenubarSubscriptionInput, groupName: string): SubscriptionCapacityEstimate | null {
-    if (source.device || source.shared || !source.capacity?.length) return null;
+    if (source.shared || !source.capacity?.length) return null;
     const expectedKey = capacityGroupPoolKey(groupName);
     const lowerName = groupName.trim().toLowerCase();
     return (

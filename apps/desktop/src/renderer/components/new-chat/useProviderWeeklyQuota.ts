@@ -34,6 +34,9 @@ export interface ProviderWeeklyQuota {
   usedPercent: number;
   planAllowance?: boolean;
   resetsAt?: number | null;
+  /** Upper-layer cycle remaining percent when throttled by a tighter short window. */
+  cycleRemaining?: number | null;
+  shortThrottled?: boolean;
 }
 
 /**
@@ -137,6 +140,30 @@ export function weeklyQuota(
   return { usedPercent: Math.max(0, Math.min(100, used)), resetsAt };
 }
 
+/** Pair a live weekly quota with a tighter live short window (e.g. 5h) for dual-layer display. */
+export function combineWeeklyWithShortWindow(
+  weekly: ProviderWeeklyQuota | null,
+  shortUsed: unknown,
+  shortResetsAtSec: number | null | undefined,
+  nowMs: number,
+): ProviderWeeklyQuota | null {
+  if (!weekly) return null;
+  const short = weeklyQuota(shortUsed, shortResetsAtSec, nowMs);
+  if (!short) return weekly;
+  const weeklyRemaining = Math.round(100 - weekly.usedPercent);
+  const shortRemaining = Math.round(100 - short.usedPercent);
+  if (shortRemaining < weeklyRemaining) {
+    return {
+      ...weekly,
+      usedPercent: short.usedPercent,
+      resetsAt: short.resetsAt ?? weekly.resetsAt,
+      cycleRemaining: weeklyRemaining,
+      shortThrottled: true,
+    };
+  }
+  return weekly;
+}
+
 export function codexWeeklyQuota(
   view: CodexQuotaView | null,
   nowMs: number,
@@ -144,12 +171,19 @@ export function codexWeeklyQuota(
   // Only the account's generic bucket belongs on the provider icon. Model-specific
   // promotions cannot stand in for the account's quota, even when they arrived last.
   const bucket = matchCodexBucketForModel(view?.buckets, undefined, nowMs);
+  let weekly: ProviderWeeklyQuota | null = null;
+  let shortWindow: { usedPercent: number; resetsAt?: number | null } | null = null;
   for (const window of [bucket?.primary, bucket?.secondary]) {
-    if (window?.windowMinutes !== 10_080) continue;
-    const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
-    if (quota) return quota;
+    if (!window) continue;
+    if (window.windowMinutes === 10_080) {
+      const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
+      if (quota && !weekly) weekly = quota;
+    } else if (typeof window.windowMinutes === 'number' && window.windowMinutes > 0 && window.windowMinutes <= 480) {
+      if (!shortWindow) shortWindow = window;
+    }
   }
-  return null;
+  if (!weekly) return null;
+  return combineWeeklyWithShortWindow(weekly, shortWindow?.usedPercent, shortWindow?.resetsAt, nowMs);
 }
 
 export { providerUsageReaderSource, providerWeeklyQuotaSource };
@@ -260,8 +294,15 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     return () => clearInterval(timer);
   }, [source]);
   if (source === 'kimi') {
-    const window = kimi?.windows.find(w => w.id === 'limit_7d');
-    return weeklyQuota(window?.usedPercent, window?.resetsAt ? window.resetsAt / 1000 : null, nowMs);
+    const weeklyWindow = kimi?.windows.find(w => w.id === 'limit_7d');
+    const shortWindow = kimi?.windows.find(w => w.id === 'limit_5h');
+    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
+    return combineWeeklyWithShortWindow(
+      weekly,
+      shortWindow?.usedPercent,
+      shortWindow?.resetsAt ? shortWindow.resetsAt / 1000 : null,
+      nowMs,
+    );
   }
   if (source === 'stepfun-plan') {
     const buckets = currentStepFunPlanBuckets(stepFunPlan, nowMs);
@@ -269,12 +310,21 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     return bucket ? { usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000, planAllowance: true } : null;
   }
   if (source === 'opencode-go') {
-    const window = opencodeGo?.windows.find(w => w.id === 'weekly');
-    return weeklyQuota(window?.usedPercent, window?.resetsAt ? window.resetsAt / 1000 : null, nowMs);
+    const weeklyWindow = opencodeGo?.windows.find(w => w.id === 'weekly');
+    const rollingWindow = opencodeGo?.windows.find(w => w.id === 'rolling');
+    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
+    return combineWeeklyWithShortWindow(
+      weekly,
+      rollingWindow?.usedPercent,
+      rollingWindow?.resetsAt ? rollingWindow.resetsAt / 1000 : null,
+      nowMs,
+    );
   }
   if (source === 'codex') return codexWeeklyQuota(codex, nowMs);
-  if (source === 'claude')
-    return weeklyQuota(claude?.sevenDay?.utilization, claude?.sevenDay?.resetsAt, nowMs);
+  if (source === 'claude') {
+    const weekly = weeklyQuota(claude?.sevenDay?.utilization, claude?.sevenDay?.resetsAt, nowMs);
+    return combineWeeklyWithShortWindow(weekly, claude?.fiveHour?.utilization, claude?.fiveHour?.resetsAt, nowMs);
+  }
   if (source === 'xai' && isXaiWeeklyUsageCurrent(xai, nowMs))
     return weeklyQuota(xai?.creditUsagePercent, xai?.resetsAt, nowMs);
   return null;

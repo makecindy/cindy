@@ -42,6 +42,9 @@ export interface MobileWeeklyQuota {
   resetsAt: number | null;
   /** Known window length for capping the countdown; null when resetsAt may not be weekly (xAI). */
   windowMinutes: number | null;
+  /** Present only when a live shorter window (e.g. 5h) throttles below the weekly remaining %. */
+  cycleRemaining?: number;
+  shortThrottled?: boolean;
 }
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -56,6 +59,9 @@ export function mobileWeeklyQuota(
   const data = object(raw);
   let used: unknown;
   let resets: unknown;
+  let shortUsed: unknown;
+  let shortResets: unknown;
+  let shortWindowMinutes: number | null = null;
   let windowMinutes: number | null = WEEKLY_WINDOW_MINUTES;
   if (source === "codex") {
     const snapshot = data as unknown as MobileCodexRateLimitsResult;
@@ -70,12 +76,22 @@ export function mobileWeeklyQuota(
     const window = [bucket?.primary, bucket?.secondary].find(
       (w) => w?.windowMinutes === 10080,
     );
+    const shortWin = [bucket?.primary, bucket?.secondary].find(
+      (w) => typeof w?.windowMinutes === "number" && w.windowMinutes > 0 && w.windowMinutes <= 480,
+    );
     used = window?.usedPercent;
     resets = window?.resetsAt;
+    shortUsed = shortWin?.usedPercent;
+    shortResets = shortWin?.resetsAt;
+    shortWindowMinutes = shortWin?.windowMinutes ?? null;
   } else if (source === "claude") {
     const window = object(data.sevenDay);
+    const shortWin = object(data.fiveHour);
     used = window.utilization;
     resets = window.resetsAt;
+    shortUsed = shortWin.utilization;
+    shortResets = shortWin.resetsAt;
+    shortWindowMinutes = 300;
   } else {
     if (
       typeof data.updatedAt !== "number" ||
@@ -95,8 +111,27 @@ export function mobileWeeklyQuota(
       ? resets
       : null;
   if (resetsAt !== null && resetsAt * 1000 <= now) return null;
+  const weeklyRemaining = Math.round(Math.max(0, Math.min(100, 100 - used)));
+  if (typeof shortUsed === "number" && Number.isFinite(shortUsed)) {
+    const shortResetsAt =
+      typeof shortResets === "number" && Number.isFinite(shortResets) && shortResets > 0
+        ? shortResets
+        : null;
+    if (shortResetsAt === null || shortResetsAt * 1000 > now) {
+      const shortRemaining = Math.round(Math.max(0, Math.min(100, 100 - shortUsed)));
+      if (shortRemaining < weeklyRemaining) {
+        return {
+          remaining: shortRemaining,
+          resetsAt: shortResetsAt ?? resetsAt,
+          windowMinutes: shortWindowMinutes ?? windowMinutes,
+          cycleRemaining: weeklyRemaining,
+          shortThrottled: true,
+        };
+      }
+    }
+  }
   return {
-    remaining: Math.round(Math.max(0, Math.min(100, 100 - used))),
+    remaining: weeklyRemaining,
     resetsAt,
     windowMinutes,
   };

@@ -2,9 +2,15 @@ import { modelAccountQuotaStatus, modelQuotaWarning } from './modelAccountQuotaS
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
-import { primaryCapacityEstimates, resolveMemberCapacityWeights } from '@cindy/maker-shared/subscription-capacity';
-import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
+import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
+import {
+  computeWeightedQuotaPool,
+  extractAccountQuotaState,
+  summarizePoolExpiring,
+  type WeightedQuotaPoolResult,
+} from '@cindy/maker-shared/quota-pool-math';
 import { Tip } from '@/components/ui/tooltip';
+import { QUOTA_PIE_SIZE, QuotaLeftPie, QuotaRecoveryBlock } from '@/components/status/MixedBalanceCard';
 import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { useModelPickerAccount } from './ModelPickerAccount';
 import { useModelSourceNow, useModelSourceUsage } from './ModelSourceDetails';
@@ -30,28 +36,37 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       } } : null;
   const accounts = account?.members ?? (account?.usage ? [account] : legacyUsage ? [{ usage: legacyUsage, identity: providerId }] : []);
   const quotaProviderId = account?.kind ?? (legacy?.source === 'codex' ? 'openai' : legacy?.source === 'claude' ? 'anthropic' : providerId);
-  const resolvedWeights = resolveMemberCapacityWeights(
-    accounts.map((member, index) => {
-      const capList = 'capacity' in member ? member.capacity : undefined;
-      const primaryCap = capList ? primaryCapacityEstimates(capList)[0] ?? null : null;
-      return {
-        id: String(index),
-        family: quotaProviderId,
-        plan: ('planDisplayName' in member ? member.planDisplayName : undefined)
-          ?? ('planTier' in member ? member.planTier : undefined)
-          ?? ('planType' in member ? member.planType : undefined)
-          ?? ('plan' in member ? member.plan : undefined)
-          ?? null,
-        primaryEstimate: primaryCap,
-      };
-    }),
-  );
+  const weightedPool: WeightedQuotaPoolResult | null = accounts.length > 0
+    ? computeWeightedQuotaPool(
+        accounts.map((member, index) => {
+          const id = 'id' in member && typeof member.id === 'string' ? member.id : String(index);
+          const identity = member.identity ?? t('providerGroup.member.accountFallback', { index: index + 1 });
+          const plan =
+            ('planDisplayName' in member ? member.planDisplayName : undefined)
+            ?? ('planTier' in member ? member.planTier : undefined)
+            ?? ('planType' in member ? member.planType : undefined)
+            ?? ('plan' in member ? member.plan : undefined)
+            ?? null;
+          const capacity = 'capacity' in member ? member.capacity : undefined;
+          return {
+            id,
+            name: identity,
+            family: quotaProviderId,
+            plan,
+            capacity,
+            usage: member.usage,
+          };
+        }),
+        now,
+      )
+    : null;
   const extractedList = accounts.map((member) => extractAccountQuotaState({ usage: member.usage }, now));
   const anyRunnable = accounts.length >= 2 && extractedList.some((ext) => ext !== null && ext.usableNowPercent > 0);
   const members = accounts.map((member, index) => {
     const quota = pickerAccountWeeklyQuota(quotaProviderId, member, now);
     const status = modelAccountQuotaStatus(quotaProviderId, member.usage, now);
     const extracted = extractedList[index] ?? null;
+    const weightedMember = weightedPool?.members[index] ?? null;
     const recovery = status.pending ? t('quotaCard.resetPending')
       : status.reset ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(status.reset, now, t) })
       : t('subscriptionAccounts.quotaExhausted');
@@ -59,6 +74,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       ? Math.round(anyRunnable ? extracted.cycleRemainingPercent : extracted.usableNowPercent)
       : quota ? Math.round(100 - quota.usedPercent) : null;
     return {
+      id: 'id' in member && typeof member.id === 'string' ? member.id : String(index),
       status,
       recovery: status.limited ? recovery : null,
       fiveHourLabel: status.fiveHourExhausted ? t('subscriptionAccounts.quotaFiveHourExhausted')
@@ -66,13 +82,17 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       identity: member.identity ?? t('providerGroup.member.accountFallback', { index: index + 1 }),
       remaining: preferredRemaining,
       cycleRemaining: extracted !== null ? Math.round(extracted.cycleRemainingPercent) : null,
-      weight: resolvedWeights[index]?.weight ?? 1,
+      sharePercent: weightedPool?.hasWeightedCapacity && weightedMember && weightedMember.sharePercent > 0
+        ? weightedMember.sharePercent
+        : null,
+      weight: weightedMember?.share ?? 1,
       resetsAt: quota?.resetsAt,
       reset: formatQuotaResetCountdown(quota?.resetsAt, now, t),
     };
   });
   if (!members?.length) return null;
   const overview = subscriptionQuotaOverview(members, now);
+  const average = overview.average === null ? null : (weightedPool?.usableNowPercent ?? overview.average);
   const warning = modelQuotaWarning(members.map(m => m.status));
   const warningLabel = !warning ? null : warning.kind === 'low'
     ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: warning.remaining })
@@ -80,8 +100,25 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
     : warning.reset ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(warning.reset, now, t) })
     : t('subscriptionAccounts.quotaExhausted');
   const nextReset = overview.nextResetIndex === null ? null : members[overview.nextResetIndex];
+  const mergedMembers = members.map((member, index) => ({ ...member, ...overview.members[index] }));
+  const expiringItems = mergedMembers
+    .filter((member) => member.resetSoon && member.remaining !== null && member.resetsAt != null)
+    .map((member) => ({
+      key: member.id,
+      remaining: member.cycleRemaining ?? member.remaining!,
+    }));
+  const poolExpiringPercent =
+    members.length > 1 && expiringItems.length > 0
+      ? summarizePoolExpiring(expiringItems, weightedPool)?.poolPercent ?? null
+      : null;
   return {
     ...overview,
+    average,
+    weightedPool,
+    now,
+    shortThrottled: weightedPool?.shortThrottled ?? false,
+    cycleRemaining: weightedPool?.cycleRemainingPercent ?? null,
+    poolExpiringPercent,
     isPool: members.length > 1,
     hasAccountDetails: !!account,
     warning,
@@ -91,10 +128,10 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       ? [nextReset.reset, t('quotaCard.remainingPercent', { percent: overview.members[overview.nextResetIndex!].remaining })].join(' · ')
       : null,
     label:
-      overview.average === null
+      average === null
         ? t('subscriptionAccounts.quotaUpdating')
-        : t(members.length > 1 ? 'subscriptionAccounts.quotaAverage' : 'quotaCard.remainingPercent', { percent: overview.average }),
-    members: members.map((member, index) => ({ ...member, ...overview.members[index] })),
+        : t(members.length > 1 ? 'subscriptionAccounts.quotaAverage' : 'quotaCard.remainingPercent', { percent: average }),
+    members: mergedMembers,
   };
 }
 export type ModelPoolQuota = NonNullable<ReturnType<typeof useModelPoolQuota>>;
@@ -102,18 +139,54 @@ export type ModelPoolQuota = NonNullable<ReturnType<typeof useModelPoolQuota>>;
 /** accountInTitle: the caller's title already names the only account, so its line would repeat it. */
 export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: ModelPoolQuota; accountInTitle?: boolean }) {
   const { t } = useTranslation();
+  const wp = pool.weightedPool;
+  const hasLockedCycle =
+    pool.shortThrottled
+    && pool.average !== null
+    && pool.cycleRemaining !== null
+    && pool.cycleRemaining > pool.average + 1;
+  const tokensText =
+    wp?.totalUsableTokens != null && wp.totalFullTokens != null
+      ? t('modelGroups.balance.tokensRemaining', {
+          remaining: formatCapacityTokens(wp.totalUsableTokens),
+          total: formatCapacityTokens(wp.totalFullTokens),
+        })
+      : wp?.totalRemainingTokens != null
+        ? t('modelGroups.balance.tokensRemainingPartial', {
+            remaining: formatCapacityTokens(wp.totalRemainingTokens),
+          })
+        : null;
   return (
     <div className="space-y-2">
       <div>
-        {pool.label} · {t('quotaCard.weeklyLabel')}
+        <div>
+          {hasLockedCycle
+            ? `${pool.label} · ${t('modelGroups.balance.cycleRemaining', { percent: pool.cycleRemaining })}`
+            : `${pool.label} · ${t('quotaCard.weeklyLabel')}`}
+        </div>
+        {tokensText && <div className="text-11 opacity-75 tabular-nums">{tokensText}</div>}
       </div>
+      {wp?.recovery && (
+        <QuotaRecoveryBlock recovery={wp.recovery} nowMs={pool.now} t={t} plain maxWaves={2} />
+      )}
       {pool.members.map((member, index) => (
         <div key={index}>
           {pool.hasAccountDetails && (pool.isPool || !accountInTitle) && <div>
-            {member.identity} ·{' '}
+            {member.identity}
+            {pool.isPool && member.sharePercent !== null && (
+              <span className="ml-1 text-11 opacity-70 tabular-nums">
+                {t('modelGroups.balance.memberShare', { percent: member.sharePercent })}
+              </span>
+            )}
+            {' · '}
             {member.remaining === null
               ? '—'
               : t('quotaCard.remainingPercent', { percent: member.remaining })}
+            {member.remaining !== null && member.cycleRemaining !== null && member.cycleRemaining > member.remaining + 1 && (
+              <span className="ml-1 text-11 opacity-70 tabular-nums">
+                ({t('modelGroups.balance.cycleRemaining', { percent: member.cycleRemaining })})
+              </span>
+            )}
           </div>}
           {member.fiveHourLabel && <div className={member.status.limited ? 'opacity-70' : member.status.low ? 'text-[var(--quota-bar-warn)]' : undefined}>{member.fiveHourLabel}</div>}
           {member.recovery && <div className="opacity-70">{member.recovery}</div>}
@@ -125,6 +198,9 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
           )}
         </div>
       ))}
+      {pool.isPool && wp?.hasWeightedCapacity && wp.calibrationCoverage !== 'full' && (
+        <div className="text-11 opacity-70">{t('modelGroups.balance.weightingEstimatedNote')}</div>
+      )}
       {pool.isPool && <div className="text-11">{t('subscriptionAccounts.quotaAverageHint')}</div>}
       {!!pool.resetSoonCount && (
         <div className="text-11">{t('subscriptionAccounts.quotaResetHint')}</div>
@@ -162,6 +238,11 @@ export function ModelPoolQuotaSummary({ providerId, sourceName }: { providerId: 
       >
         {sourceName && <span className="truncate" data-quota-source-name>{sourceName}</span>}
         <span className="tabular-nums">{pool.average === null ? pool.label : `${pool.average}%`}</span>
+        {pool.poolExpiringPercent !== null && (
+          <span data-pool-reset-soon className="inline-flex">
+            <QuotaLeftPie percent={pool.poolExpiringPercent} size={QUOTA_PIE_SIZE.inline} />
+          </span>
+        )}
         {pool.warningLabel && <span data-quota-warning className={pool.warning?.kind === 'limited' ? 'text-[var(--text-tertiary)]' : 'text-[var(--quota-bar-warn)]'}>· {pool.warningLabel}</span>}
         {!pool.warningLabel && pool.reset && (
           <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">

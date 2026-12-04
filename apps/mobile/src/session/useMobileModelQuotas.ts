@@ -32,7 +32,10 @@ import {
   subscribeRemoteSubscriptionAccountsChanged,
 } from "@/device-link/DeviceLinkContext";
 import type { BalanceAccountUsage } from "@cindy/maker-shared/mixed-balance";
-import { sanitizeSubscriptionCapacityEstimates } from "@cindy/maker-shared/subscription-capacity";
+import {
+  sanitizeSubscriptionCapacityEstimates,
+  type SubscriptionCapacityEstimate,
+} from "@cindy/maker-shared/subscription-capacity";
 import type { BalancePool } from "./mobileMixedBalance";
 import {
   mobileQuotaSource,
@@ -44,7 +47,11 @@ import {
 type QuotaValue = {
   source: QuotaSource;
   raw: unknown;
+  id?: string;
   accountIdentity?: string | null;
+  plan?: string | null;
+  capacity?: SubscriptionCapacityEstimate[];
+  usage?: BalanceAccountUsage;
   members?: QuotaValue[];
   /** The whole account pool of this provider as read (paused accounts included): mixed balances average over it. */
   pool?: BalancePool;
@@ -345,9 +352,20 @@ export function useMobileModelQuotas(
               if (pool && account !== undefined) {
                 const accountValue = (member: typeof account): QuotaValue => {
                   const buckets = member?.usage?.codex?.buckets;
+                  const plan =
+                    member?.planDisplayName
+                    ?? member?.planTier
+                    ?? member?.planType
+                    ?? member?.plan
+                    ?? null;
+                  const capacity = sanitizeSubscriptionCapacityEstimates(member?.capacity);
                   return {
                     source,
+                    ...(typeof member?.id === "string" ? { id: member.id } : {}),
                     accountIdentity: member?.identity?.trim() || null,
+                    ...(typeof plan === "string" && plan.trim() ? { plan: plan.trim() } : {}),
+                    ...(capacity ? { capacity } : {}),
+                    ...(member?.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
                     raw:
                       source === "claude"
                         ? (member?.usage?.claude ?? null)

@@ -16,6 +16,8 @@ struct TubeView: View {
     let wellHeight = height - inset * 2
     let fraction = max(0, min(1, source.fill))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
+    let cycleFraction = max(0, min(1, source.cycleFill ?? 0))
+    let cycleHeight = cycleFraction > fraction + 0.01 ? max(liquid + 2, cycleFraction * wellHeight) : 0
     let accented = renderingMode == .accented
     let tint = accented ? nil : WidgetPalette.level(source.level)
     ZStack {
@@ -27,6 +29,19 @@ struct TubeView: View {
           .stroke(WidgetPalette.ink4, lineWidth: 2)
           .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
           .padding(inset)
+      }
+      if cycleHeight > 0 {
+        VStack(spacing: 0) {
+          Spacer(minLength: 0)
+          ZStack {
+            Rectangle().fill(WidgetPalette.ink4.opacity(0.45))
+            HatchPattern().stroke(WidgetPalette.ink3.opacity(0.55), lineWidth: 1.2)
+          }
+          .frame(height: cycleHeight)
+          .clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4, style: .circular))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
+        .padding(inset)
       }
       VStack(spacing: 0) {
         Spacer(minLength: 0)

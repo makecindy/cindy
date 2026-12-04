@@ -252,18 +252,19 @@ describe('provider weekly quota identity and windows', () => {
     await act(async () => { resolve(pool); resolveRemote?.({ ...pool, configured: false }); });
   });
 
-  // Approved picker contract / unit (updated 2026-12-04): low 5h shows a warn dot on rail &
-  // summary; exhausted/recovery states keep neutral gray text in summary and no red dot on rail.
+  // Approved picker contract / unit (updated 2026-12-05): single accounts and all-blocked
+  // pools show usableNow (`min(cycle, 5h)`) with upper dual-layer cycleRemaining on the rail,
+  // while multi-account pools with any runnable account stay on cycle remaining (78%).
   it.each([
-    { name: 'single low', used: [92], warning: 'quotaFiveHourRemaining', railDot: true, limited: false },
-    { name: 'legacy single low', used: [92], warning: 'quotaFiveHourRemaining', legacy: true, railDot: true, limited: false },
-    { name: 'single exhausted', used: [100], warning: 'quotaRecoverIn', railDot: false, limited: true },
-    { name: 'partial pool', used: [100, 20], warning: null, railDot: false, limited: false },
-    { name: 'all exhausted', used: [100, 100], warning: 'quotaRecoverIn', railDot: false, limited: true },
-    { name: 'unknown member', used: [100, NaN], warning: null, railDot: false, limited: false },
-    { name: 'expired limit', used: [100], warning: 'resetPending', expired: true, railDot: false, limited: true },
-    { name: 'unknown reset', used: [100], warning: 'quotaExhausted', unknown: true, railDot: false, limited: true },
-  ])('$name', async ({ used, warning, expired, unknown, legacy, railDot, limited }) => {
+    { name: 'single low', used: [92], expected: '8%', cycle: '78', warning: 'quotaFiveHourRemaining', railDot: true, limited: false },
+    { name: 'legacy single low', used: [92], expected: '8%', cycle: '78', warning: 'quotaFiveHourRemaining', legacy: true, railDot: true, limited: false },
+    { name: 'single exhausted', used: [100], expected: '0%', cycle: '78', warning: 'quotaRecoverIn', railDot: false, limited: true },
+    { name: 'partial pool', used: [100, 20], expected: '78%', cycle: null, warning: null, railDot: false, limited: false },
+    { name: 'all exhausted', used: [100, 100], expected: '0%', cycle: '78', warning: 'quotaRecoverIn', railDot: false, limited: true },
+    { name: 'unknown member', used: [100, NaN], expected: '78%', cycle: null, warning: null, railDot: false, limited: false },
+    { name: 'expired limit', used: [100], expected: '78%', cycle: null, warning: 'resetPending', expired: true, railDot: false, limited: true },
+    { name: 'unknown reset', used: [100], expected: '0%', cycle: '78', warning: 'quotaExhausted', unknown: true, railDot: false, limited: true },
+  ])('$name', async ({ used, expected, cycle, warning, expired, unknown, legacy, railDot, limited }) => {
     const providerId = 'anthropic';
     const accounts = used.map((utilization, index) => ({
       id: String(index), identity: `account-${index}`, paused: false, status: 'ready', running: 0, limit: 4,
@@ -283,7 +284,9 @@ describe('provider weekly quota identity and windows', () => {
     </ModelSourceUsageProvider>);
     await act(async () => {});
     const summary = view.container.querySelector('[data-pool-quota-summary]')!;
-    expect(summary.textContent).toContain('78%');
+    expect(summary.textContent).toContain(expected);
+    const railBar = view.container.querySelector('[data-rail-item] [data-weekly-remaining]');
+    expect(railBar?.getAttribute('data-cycle-remaining') ?? null).toBe(cycle);
     const indicator = summary.querySelector('[data-quota-warning]');
     if (warning) {
       expect(indicator?.textContent).toContain(warning);
@@ -681,7 +684,10 @@ describe('provider rail weekly remaining bars', () => {
       [...container.querySelectorAll('[data-weekly-remaining]')].map((el) =>
         el.getAttribute('data-weekly-remaining'),
       ),
-    ).toEqual(['60', '4']);
+    ).toEqual(['5', '4']);
+    expect(
+      container.querySelector('[data-weekly-remaining="5"]')?.getAttribute('data-cycle-remaining'),
+    ).toBe('60');
     expired = true;
     rerender(<UnifiedModelRail {...props} />);
     expect(container.querySelectorAll('[data-weekly-remaining]')).toHaveLength(1);

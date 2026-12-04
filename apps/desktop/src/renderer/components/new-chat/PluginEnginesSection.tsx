@@ -412,6 +412,14 @@ function PluginEngineGroupQuota({
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
+  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
+  const shortThrottled =
+    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
+  const usableRemaining = shortThrottled ? shortRemaining : weeklyRemaining;
+  const cycleRemainingNote =
+    shortThrottled && weeklyRemaining !== null
+      ? t('modelGroups.balance.cycleRemaining', { percent: weeklyRemaining })
+      : null;
   const subOverview = weeklyRemaining !== null
     ? subscriptionQuotaOverview(
         [{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }],
@@ -431,7 +439,7 @@ function PluginEngineGroupQuota({
     : null;
   const firstBalance = (usage.balances ?? []).find((row) => Number.isFinite(Number(row.amount)));
   const balanceDepleted = firstBalance !== undefined && Number(firstBalance.amount) <= 0;
-  const primaryText = weeklyRemaining !== null ? `${weeklyRemaining}%` : balances[0]!;
+  const primaryText = usableRemaining !== null ? `${usableRemaining}%` : balances[0]!;
   const details = (
     <div className="space-y-1.5">
       {liveWindows.map((row, index) => {
@@ -458,11 +466,12 @@ function PluginEngineGroupQuota({
     </div>
   );
   const ariaLabel = exhaustedLine
-    ? exhaustedLine
-    : weeklyRemaining !== null
+    ? [exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
+    : usableRemaining !== null
       ? [
           overview.primary?.label,
-          `${weeklyRemaining}%`,
+          `${usableRemaining}%`,
+          cycleRemainingNote,
           shortLowLabel,
           subOverview?.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
           resetDescription,
@@ -493,9 +502,14 @@ function PluginEngineGroupQuota({
           </span>
         ) : (
           <>
-            <span className={cn('tabular-nums', weeklyRemaining === null && balanceDepleted && 'text-[var(--text-tertiary)]')}>
+            <span className={cn('tabular-nums', usableRemaining === null && balanceDepleted && 'text-[var(--text-tertiary)]')}>
               {primaryText}
             </span>
+            {cycleRemainingNote && (
+              <span className="text-[var(--text-tertiary)]">
+                · {cycleRemainingNote}
+              </span>
+            )}
             {shortLowLabel && (
               <span data-quota-warning className="text-[var(--quota-bar-warn)]">
                 · {shortLowLabel}
@@ -551,10 +565,16 @@ function PluginEngineFocusedPoolQuota({
 }) {
   const { t } = useTranslation();
   const exhaustedLine = formatPluginQuotaExhaustedLine(pool.overview, now, t);
+  const shortRemaining = pool.overview.shortWindow ? Math.round(pool.overview.shortWindow.remainingPercent) : null;
+  const shortThrottled = shortRemaining !== null && shortRemaining < pool.remaining;
+  const usableRemaining = shortThrottled ? shortRemaining : pool.remaining;
+  const cycleRemainingNote = shortThrottled
+    ? t('modelGroups.balance.cycleRemaining', { percent: pool.remaining })
+    : null;
   const shortLowLabel = !pool.overview.limited && pool.overview.shortLow && pool.overview.shortWindow
     ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(pool.overview.shortWindow.remainingPercent) })
     : null;
-  const value = `${pool.remaining}%`;
+  const value = `${usableRemaining}%`;
   const resetsAt = pool.overview.primary?.resetsAt;
   const primaryResetsAtSec =
     typeof resetsAt === 'number' && resetsAt > 0 ? resetsAt / 1000 : null;
@@ -570,10 +590,11 @@ function PluginEngineFocusedPoolQuota({
     ? [reset, t('quotaCard.remainingPercent', { percent: subOverview.reset.remaining })].join(' · ')
     : null;
   const aria = exhaustedLine
-    ? [pool.label, exhaustedLine].filter(Boolean).join(' · ')
+    ? [pool.label, exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
     : [
         pool.label,
         value,
+        cycleRemainingNote,
         shortLowLabel,
         subOverview.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
         resetDescription ?? reset,
@@ -640,6 +661,11 @@ function PluginEngineFocusedPoolQuota({
           ) : (
             <>
               <span className="text-[var(--text-secondary)]">{value}</span>
+              {cycleRemainingNote && (
+                <span className="text-[var(--text-tertiary)]">
+                  · {cycleRemainingNote}
+                </span>
+              )}
               {shortLowLabel && (
                 <span data-quota-warning className="text-[var(--quota-bar-warn)]">
                   · {shortLowLabel}

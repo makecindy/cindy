@@ -45,6 +45,8 @@ class WidgetSource(json: JSONObject) {
   val label: String? = json.nullableString("label")
   val level: String = json.optString("level", "normal")
   val fill: Double = json.optDouble("fill", 0.0)
+  /** Optional cycle remaining height 0...1 shown behind `fill` when 5h throttles below cycle. */
+  val cycleFill: Double? = if (json.has("cycleFill") && !json.isNull("cycleFill")) json.optDouble("cycleFill").takeIf { it.isFinite() } else null
   val reserve: Boolean = json.optBoolean("reserve", false)
   val emphasized: Boolean = json.optBoolean("emphasized", false)
   val whenText: String = json.optString("when")

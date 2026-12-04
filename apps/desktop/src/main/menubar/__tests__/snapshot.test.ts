@@ -966,6 +966,44 @@ describe('plugin engine menubar and widget projection', () => {
     expect(claudeDetail.footnote).toBeUndefined();
     expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
+
+  // Regression / unit: when a 5h window throttles below an expiring weekly window (resets within
+  // 24h), the widget source must carry `cycleFill` (weekly) and `fill` (5h) while NEVER attaching
+  // `unusedAtReset: true` to the 5h `resetsAtMs` (otherwise widgets paint the 5h countdown red).
+  it('forwards cycleFill to widgets and does not mark 5h reset as unusedAtReset when weekly is expiring', () => {
+    const throttledWithExpiringWeek: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'claude-throttled-expiring',
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: familyLogo('claude'),
+      brand: 'Claude',
+      account: 'alice@example.com',
+      plan: 'Max',
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 25, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const view = buildMenubarView(input([throttledWithExpiringWeek]));
+    const source = view.sources[0]!;
+    expect(source.fill).toBeCloseTo(0, 5);
+    expect(source.cycleFill).toBeCloseTo(0.75, 5);
+    expect(source.resetsAtMs).toBe(NOW + 2 * HOUR);
+    expect(source.unusedAtReset).toBeFalsy();
+
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({
+      fill: 0,
+      cycleFill: 0.75,
+      resetsAtMs: NOW + 2 * HOUR,
+    });
+    expect(widget?.sources[0].unusedAtReset).toBeFalsy();
+  });
 });
 
 // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).

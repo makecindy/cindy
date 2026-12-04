@@ -1,6 +1,7 @@
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
-import { radius, useTheme } from "@/theme";
+import { useTheme } from "@/theme";
+import { radius } from "@/theme/tokens";
 import { QUOTA_PIE_SIZE, QuotaLeftPie } from "./QuotaLeftPie";
 
 /**

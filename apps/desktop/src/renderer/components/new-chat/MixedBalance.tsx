@@ -126,16 +126,48 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
         <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} plain maxWaves={2} />
       )}
       {rows.length > 0 && (
-        <div>
-          {rows.map((row) => (
-            <div key={row.key} className="flex justify-between gap-4">
-              <span className="min-w-0 truncate">{row.title}</span>
-              <span className="shrink-0 tabular-nums">{Math.round(100 - row.window.utilization)}%</span>
-            </div>
-          ))}
+        <div className="space-y-0.5">
+          {rows.map((row) => {
+            const left = Math.round(Math.max(0, Math.min(100, 100 - row.window.utilization)));
+            const matchedMember =
+              pool?.members.find((member) => member.id === row.key || member.name === row.title) ?? null;
+            const sharePercent =
+              row.sharePercent
+              ?? (pool?.hasWeightedCapacity && pool.measuredMemberCount >= 2 && matchedMember && matchedMember.sharePercent > 0
+                ? matchedMember.sharePercent
+                : null);
+            const memberCycle =
+              row.cycleRemainingPercent
+              ?? (matchedMember?.cycleRemainingPercent != null && matchedMember.cycleRemainingPercent > left + 1
+                ? matchedMember.cycleRemainingPercent
+                : null);
+            return (
+              <div key={row.key} className="flex items-baseline justify-between gap-4">
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="min-w-0 truncate">{row.title}</span>
+                  {sharePercent !== null && (
+                    <span className="shrink-0 text-11 opacity-65 tabular-nums">
+                      {t('modelGroups.balance.memberShare', { percent: sharePercent })}
+                    </span>
+                  )}
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  {left}%
+                  {memberCycle !== null && (
+                    <span className="ml-1 text-11 opacity-70">
+                      ({t('modelGroups.balance.cycleRemaining', { percent: memberCycle })})
+                    </span>
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
       {(card?.details?.length ?? 0) > 0 && <div className="text-11 opacity-70">{card!.details!.join(' · ')}</div>}
+      {pool && pool.hasWeightedCapacity && pool.calibrationCoverage !== 'full' && pool.measuredMemberCount >= 2 && (
+        <div className="text-11 opacity-65">{t('modelGroups.balance.weightingEstimatedNote')}</div>
+      )}
     </div>
   );
 }

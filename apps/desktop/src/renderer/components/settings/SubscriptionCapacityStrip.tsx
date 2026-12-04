@@ -10,8 +10,17 @@ import {
   primaryCapacityEstimates,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
+import {
+  computeWeightedQuotaPool,
+  type WeightedQuotaPoolResult,
+} from '@cindy/maker-shared/quota-pool-math';
+import { remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
+import { QUOTA_TEXT_COLOR_CLASSES, QuotaBar } from '../status/QuotaBar';
+import { QuotaRecoveryBlock } from '../status/MixedBalanceCard';
 import { DEFAULT_USAGE_CURRENCY } from '../../../shared/regionalMoney';
+import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
 
 function estimateTooltip(
   estimate: SubscriptionCapacityEstimate,
@@ -161,6 +170,113 @@ export function SubscriptionCapacityStrip({
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/** Compute weighted pool summary across active (non-paused) accounts in a Settings section. */
+export function computeSettingsAccountsPool(
+  accounts: readonly SubscriptionAccountView[],
+  family: string,
+  nowMs: number,
+): WeightedQuotaPoolResult | null {
+  const active = accounts.filter((account) => !account.paused);
+  if (active.length < 2) return null;
+  const computed = computeWeightedQuotaPool(
+    active.map((account, index) => ({
+      id: account.id,
+      name: account.label || account.identity || `#${index + 1}`,
+      family,
+      plan: account.planDisplayName ?? account.plan ?? null,
+      capacity: account.capacity,
+      usage: account.usage,
+    })),
+    nowMs,
+  );
+  return computed.measuredMemberCount >= 2 && computed.usableNowPercent !== null ? computed : null;
+}
+
+/**
+ * Quiet pool summary banner rendered above multi-account lists in Settings
+ * (local SubscriptionAccountsSection, remote OwnRemoteProviders / OwnRemotePluginEngines,
+ * and ProviderGroup member lists).
+ */
+export function PoolQuotaSummaryBanner({
+  pool,
+  nowMs = Date.now(),
+  className,
+}: {
+  pool: WeightedQuotaPoolResult | null;
+  nowMs?: number;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  if (!pool || pool.measuredMemberCount < 2 || pool.usableNowPercent === null) return null;
+  const left = pool.usableNowPercent;
+  const level = remainingQuotaLevel(left);
+  const hasLockedCycle =
+    pool.shortThrottled
+    && pool.cycleRemainingPercent !== null
+    && pool.cycleRemainingPercent > left + 1;
+  const tokensText =
+    pool.totalUsableTokens != null && pool.totalFullTokens != null
+      ? t('modelGroups.balance.tokensRemaining', {
+          remaining: formatCapacityTokens(pool.totalUsableTokens),
+          total: formatCapacityTokens(pool.totalFullTokens),
+        })
+      : pool.totalRemainingTokens != null
+        ? t('modelGroups.balance.tokensRemainingPartial', {
+            remaining: formatCapacityTokens(pool.totalRemainingTokens),
+          })
+        : null;
+  const hasRecovery =
+    pool.recovery.waves.length > 0
+    || pool.recovery.cadence.averageWaveIntervalMs !== null
+    || pool.recovery.cadence.shortIntervalMinutes !== null;
+  const showEstimatedNote = pool.hasWeightedCapacity && pool.calibrationCoverage !== 'full';
+
+  return (
+    <div
+      data-testid="settings-pool-quota-summary"
+      className={cn(
+        'mt-3 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/50 px-3.5 py-2.5 text-12 tabular-nums',
+        className,
+      )}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="font-medium text-[var(--text-primary)]">
+            {t('quotaCard.remainingPercent', { percent: left })}
+          </span>
+          {tokensText && (
+            <span className="text-11 text-[var(--text-secondary)]">{tokensText}</span>
+          )}
+        </div>
+        {hasLockedCycle && pool.cycleRemainingPercent !== null && (
+          <span className={cn('text-11', QUOTA_TEXT_COLOR_CLASSES[level])}>
+            {t('modelGroups.balance.cycleRemaining', { percent: pool.cycleRemainingPercent })}
+          </span>
+        )}
+      </div>
+      <div className="mt-1.5">
+        <QuotaBar
+          usedPercent={100 - left}
+          showRemaining
+          cycleRemainingPercent={hasLockedCycle ? pool.cycleRemainingPercent : null}
+          ariaLabel={t('quotaCard.remainingPercent', { percent: left })}
+          className="h-[5px]"
+        />
+      </div>
+      {hasRecovery && (
+        <div className="mt-2 border-t border-[var(--border-default)]/70 pt-1.5">
+          <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} plain maxWaves={2} />
+        </div>
+      )}
+      {showEstimatedNote && (
+        <div className="mt-1 text-11 text-[var(--text-tertiary)]">
+          {t('modelGroups.balance.weightingEstimatedNote')}
+        </div>
+      )}
     </div>
   );
 }

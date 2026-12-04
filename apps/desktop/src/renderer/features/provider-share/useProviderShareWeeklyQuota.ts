@@ -6,6 +6,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import {
+  combineWeeklyWithShortWindow,
   weeklyQuota,
   type ProviderWeeklyQuota,
 } from '@/components/new-chat/useProviderWeeklyQuota';
@@ -38,16 +39,25 @@ function readWeeklyQuota(view: ProviderShareInsights): ProviderWeeklyQuota | nul
     return null;
   const account = view.quota.accounts[0];
   if (account.state !== 'ready' || account.balance) return null;
+  const nowMs = Date.now();
   const window = account.windows.find(
     (item) => item.kind === 'week',
   );
-  return window
-    ? weeklyQuota(
-        100 - window.remainingPercent,
-        window.resetsAt === null ? null : window.resetsAt / 1000,
-        Date.now(),
-      )
-    : null;
+  if (!window) return null;
+  const weekly = weeklyQuota(
+    100 - window.remainingPercent,
+    window.resetsAt === null ? null : window.resetsAt / 1000,
+    nowMs,
+  );
+  const shortWindow = account.windows.find(
+    (item) => item.kind === 'session' || (typeof item.windowMinutes === 'number' && item.windowMinutes > 0 && item.windowMinutes <= 480),
+  );
+  return combineWeeklyWithShortWindow(
+    weekly,
+    shortWindow ? 100 - shortWindow.remainingPercent : undefined,
+    shortWindow?.resetsAt != null ? shortWindow.resetsAt / 1000 : null,
+    nowMs,
+  );
 }
 
 const RECHECK_MS = 5_000;

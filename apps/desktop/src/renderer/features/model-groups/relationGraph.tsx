@@ -1358,10 +1358,24 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       node.scopedResetSoon = rows.flatMap((row) => (row.soon
         ? [{ key: nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), name: row.name, ...row.soon }]
         : []));
+      const scopedMemberById = new Map(scopedLocalPool.members.map((member) => [member.id, member]));
       node.usageCard = {
         title: node.name,
         ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
-        windows: rows.map((row) => ({ key: row.account.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+        windows: rows.map((row) => {
+          const memberId = nodeId('account', `${candidate.providerId}\u0000${row.account.id}`);
+          const poolMember = scopedMemberById.get(memberId);
+          return {
+            key: row.account.id,
+            title: row.name,
+            showRemaining: true,
+            window: { utilization: 100 - row.left! },
+            ...(poolMember?.cycleRemainingPercent != null ? { cycleRemainingPercent: poolMember.cycleRemainingPercent } : {}),
+            ...(scopedLocalPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
+              ? { sharePercent: poolMember.sharePercent }
+              : {}),
+          };
+        }),
       };
     }
     // 快重置还没用完的账号：账号格(和只有一个账号、不另画账号格的来源)是它自己，别的格子收它下面在用的各格里的那几个，
@@ -1476,13 +1490,42 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       });
       // 成员的数按算好的那一份(leftAt)，不看它格子上此刻的值：这一轮里排在后面的格子还没写回去。
       const readable = parts.filter((item) => !item.off && leftAt(item.node.id) != null);
+      const parentPool = node.poolSummary ?? settledPool.get(node.id) ?? null;
+      const parentMemberShareById = new Map(
+        (parentPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
+      );
+      const childSharePercent = (childId: string): number | null => {
+        if (!parentPool?.hasWeightedCapacity) return null;
+        const direct = parentMemberShareById.get(childId);
+        if (direct != null && direct > 0) return direct;
+        const leafIds = new Set(poolMembersAt(childId).map((m) => m.id));
+        if (leafIds.size === 0) return null;
+        let sum = 0;
+        for (const leafId of leafIds) sum += parentMemberShareById.get(leafId) ?? 0;
+        return sum > 0 ? Math.min(100, Math.round(sum)) : null;
+      };
+      const childCycleRemaining = (childId: string, childLeft: number): number | null => {
+        const childPool = all.get(childId)?.poolSummary ?? settledPool.get(childId) ?? null;
+        if (!childPool?.shortThrottled || childPool.cycleRemainingPercent == null) return null;
+        return childPool.cycleRemainingPercent > childLeft + 1 ? childPool.cycleRemainingPercent : null;
+      };
       node.usageCard = {
         title,
         // 一格下面只有一个成员时，这个数就是它自己，不再写一遍。写「剩余 N%」，不写「平均」(2026-11-30 用户裁决)。
         ...(readable.length >= 2 && node.left != null ? { identity: t('quotaCard.remainingPercent', { percent: node.left }) } : {}),
-        windows: readable.map((item) => ({
-          key: item.node.id, title: label(item.node), showRemaining: true, window: { utilization: 100 - leftAt(item.node.id)! },
-        })),
+        windows: readable.map((item) => {
+          const itemLeft = leftAt(item.node.id)!;
+          const sharePercent = childSharePercent(item.node.id);
+          const cycleRemainingPercent = childCycleRemaining(item.node.id, itemLeft);
+          return {
+            key: item.node.id,
+            title: label(item.node),
+            showRemaining: true,
+            window: { utilization: 100 - itemLeft },
+            ...(cycleRemainingPercent != null ? { cycleRemainingPercent } : {}),
+            ...(sharePercent != null ? { sharePercent } : {}),
+          };
+        }),
         details: parts.filter((item) => item.off || leftAt(item.node.id) == null).map(note),
         ...(soon.length > 0 ? { expiring: soon } : {}),
         ...(readable.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),

@@ -435,10 +435,23 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
     overview.primary && typeof overview.primary.resetsAt === 'number' && overview.primary.resetsAt > 0
       ? overview.primary.resetsAt / 1000
       : null;
-  const quota = overview.primary
-    ? { usedPercent: 100 - overview.primary.remainingPercent, resetsAt: primaryResetsAtSec }
-    : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
+  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
+  const pluginShortThrottled =
+    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
+  const quota = overview.primary
+    ? pluginShortThrottled
+      ? {
+          usedPercent: 100 - overview.shortWindow!.remainingPercent,
+          resetsAt:
+            typeof overview.shortWindow?.resetsAt === 'number' && overview.shortWindow.resetsAt > 0
+              ? overview.shortWindow.resetsAt / 1000
+              : primaryResetsAtSec,
+          cycleRemaining: weeklyRemaining,
+          shortThrottled: true,
+        }
+      : { usedPercent: 100 - overview.primary.remainingPercent, resetsAt: primaryResetsAtSec }
+    : null;
   const subOverview = weeklyRemaining !== null
     ? subscriptionQuotaOverview([{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }], now)
     : null;
@@ -524,6 +537,8 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
       : {
           usedPercent: 100 - pool.average,
           resetsAt: pool.isPool ? null : pool.members[0]?.resetsAt ?? null,
+          cycleRemaining: pool.shortThrottled ? pool.cycleRemaining : null,
+          shortThrottled: pool.shortThrottled,
         }
     : quota;
   return (
@@ -561,11 +576,22 @@ function RailButtonView({
   const mark = useSelectedSourceIconScheme(selectedUpload);
   const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
+  const cycleRemaining =
+    mixed?.left != null
+      ? (mixed.pool?.shortThrottled && mixed.pool.cycleRemainingPercent != null ? mixed.pool.cycleRemainingPercent : null)
+      : pool?.shortThrottled && pool.cycleRemaining != null
+        ? pool.cycleRemaining
+        : ownQuota?.shortThrottled && ownQuota.cycleRemaining != null
+          ? ownQuota.cycleRemaining
+          : null;
+  const showDualLayer = cycleRemaining !== null && remaining !== null && cycleRemaining > remaining + 1;
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
     : remaining === null
       ? null
-      : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+      : showDualLayer
+        ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
+        : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, Date.now(), t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
@@ -659,6 +685,7 @@ function RailButtonView({
           <span
             aria-hidden="true"
             data-weekly-remaining={remaining}
+            data-cycle-remaining={showDualLayer ? cycleRemaining : undefined}
             data-mixed-remaining={mixed ? remaining : undefined}
             className="absolute bottom-[3px] h-[3px] w-[22px] overflow-hidden rounded-full"
             style={{
@@ -670,13 +697,19 @@ function RailButtonView({
           >
             <span
               className={cn(
-                'block h-full rounded-full',
+                'relative z-[1] block h-full rounded-full',
                 quotaSeverity(quota.usedPercent) === 'normal'
                   ? 'bg-current'
                   : QUOTA_FILL_COLOR_CLASSES[quotaSeverity(quota.usedPercent)],
               )}
               style={{ width: `${100 - quota.usedPercent}%` }}
             />
+            {showDualLayer && (
+              <span
+                className="pointer-events-none absolute inset-y-0 left-0 z-0 block h-full rounded-full bg-current opacity-35"
+                style={{ width: `${cycleRemaining}%` }}
+              />
+            )}
           </span>
         )}
       </button>

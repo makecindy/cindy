@@ -41,6 +41,8 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   const corner = Math.min(13, width / 2);
   const fill = Math.min(1, Math.max(0, source.fill));
   const liquid = fill === 0 ? 0 : Math.max(3, innerHeight * fill);
+  const cycleFraction = typeof source.cycleFill === 'number' && Number.isFinite(source.cycleFill) ? Math.min(1, Math.max(0, source.cycleFill)) : 0;
+  const cycleLiquid = cycleFraction > fill + 0.01 ? Math.max(liquid + 2, innerHeight * cycleFraction) : 0;
   const alert = source.level === 'error' ? colors.quotaBarCrit : source.level === 'warn' ? colors.quotaBarWarn : null;
   // With plenty left the widget's liquid is teal. The menu bar panel's is its ink at an
   // opacity, so the well shows through and only a low level brings color.
@@ -52,6 +54,11 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
         <Stop offset="0" stopColor={colors.surfaceElevated} /><Stop offset="1" stopColor={colors.surfaceChip} />
       </LinearGradient>
       <ClipPath id={'clip' + id}><Rect x={inset} y={inset} width={innerWidth} height={innerHeight} rx={corner - inset} /></ClipPath>
+      {cycleLiquid > 0 && (
+        <ClipPath id={'cycle' + id}>
+          <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} rx={Math.min(4, cycleLiquid / 2)} />
+        </ClipPath>
+      )}
     </Defs>
     {/* Tube wall: a hairline like the widget's, slightly heavier when emphasized (registered geometry). */}
     <Rect x={0.5} y={0.5} width={width - 1} height={height - 1} rx={corner} fill={'url(#well' + id + ')'}
@@ -59,6 +66,13 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
     <G clipPath={'url(#clip' + id + ')'}>
       {source.reserve && <Path d={Array.from({ length: Math.ceil((height + width) / 7) }, (_, i) =>
         `M${i * 7 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.borderTranslucent} strokeWidth={iconStroke.regular} />}
+      {cycleLiquid > 0 && (
+        <G clipPath={'url(#cycle' + id + ')'}>
+          <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} fill={colors.textSecondary} fillOpacity={0.18} />
+          <Path d={Array.from({ length: Math.ceil((height + width) / 6) }, (_, i) =>
+            `M${i * 6 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.textSecondary} strokeOpacity={0.3} strokeWidth={1.1} />
+        </G>
+      )}
       {liquid > 0 && (opening == null
         ? <Rect x={inset} y={height - inset - liquid} width={innerWidth} height={liquid + 4} rx={Math.min(4, liquid / 2)} fill={tint} fillOpacity={tintOpacity} />
         : <OpeningLiquid x={inset} bottom={height - inset} width={innerWidth} level={liquid} fraction={fill} index={opening} fill={tint} fillOpacity={tintOpacity} />)}

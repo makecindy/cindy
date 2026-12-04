@@ -31,6 +31,7 @@ import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import type { MobileMixedBalance } from './mobileMixedBalance';
+import { ModelQuotaBar } from './ModelQuotaBar';
 import { QuotaLeftPie } from './QuotaLeftPie';
 import { formatQuotaResetCountdown } from './sessionUsagePresentation';
 
@@ -138,7 +139,9 @@ export function SessionUsageSummary({
   const mixedLevel = mixedLeft === null ? "normal" : quotaLevelFromRemaining(mixedLeft);
   const mixedPool = mixed?.pool ?? null;
   const mixedCycleLeft = mixedPool?.cycleRemainingPercent ?? null;
-  const hasLockedCycle = mixedLeft !== null && mixedCycleLeft !== null && mixedCycleLeft > mixedLeft + 1;
+  const hasLockedCycle = Boolean(
+    mixedPool?.shortThrottled && mixedLeft !== null && mixedCycleLeft !== null && mixedCycleLeft > mixedLeft + 1,
+  );
   const mixedTokensText =
     mixedPool?.totalUsableTokens != null && mixedPool.totalFullTokens != null
       ? t("models.unified.mixed.tokensRemaining", {
@@ -201,6 +204,24 @@ export function SessionUsageSummary({
     mixedPool !== null
     && mixedPool.hasWeightedCapacity
     && mixedPool.calibrationCoverage !== "full";
+  const outerNextWave = recovery?.nextWave ?? null;
+  const outerRecoveryText =
+    !detail
+    && mixedLeft !== null
+    && outerNextWave !== null
+    && outerNextWave.deltaPercent >= 5
+    && (mixedPool?.shortThrottled === true || mixedLeft <= 30)
+      ? (() => {
+          const duration = formatQuotaResetCountdown(Math.round(outerNextWave.atMs / 1000), nowMs, t);
+          if (!duration) return null;
+          return t(
+            outerNextWave.kind === "unlock"
+              ? "models.unified.mixed.recoveryUnlockShort"
+              : "models.unified.mixed.recoveryRefillShort",
+            { duration, percent: outerNextWave.deltaPercent },
+          );
+        })()
+      : null;
   const mixedRow = mixed && mixedLeft !== null ? (
     <View style={styles.quotaRow} testID="session.usage.mixed">
       <View style={styles.row}>
@@ -217,6 +238,11 @@ export function SessionUsageSummary({
           ) : null}
         </View>
       </View>
+      {outerRecoveryText ? (
+        <Text style={styles.note} testID="session.usage.mixed.outerRecovery">
+          {outerRecoveryText}
+        </Text>
+      ) : null}
       {detail && (mixedTokensText || hasLockedCycle) ? (
         <View style={styles.row}>
           <Text style={styles.note}>{mixedTokensText ?? ""}</Text>
@@ -224,6 +250,15 @@ export function SessionUsageSummary({
             <Text style={styles.note}>{t("models.unified.mixed.cycleRemaining", { percent: mixedCycleLeft })}</Text>
           ) : null}
         </View>
+      ) : null}
+      {detail && hasLockedCycle ? (
+        <ModelQuotaBar
+          remaining={mixedLeft}
+          cycleRemaining={mixedCycleLeft}
+          label={mixed.name}
+          style={styles.detailBar}
+          testID="session.usage.mixed.bar"
+        />
       ) : null}
     </View>
   ) : null;
@@ -320,10 +355,25 @@ export function SessionUsageSummary({
               mixedPool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
                 ? ` · ${t("models.unified.mixed.memberShare", { percent: poolMember.sharePercent })}`
                 : "";
+            const memberCycle =
+              poolMember?.cycleRemainingPercent != null && poolMember.cycleRemainingPercent > member.left! + 1
+                ? poolMember.cycleRemainingPercent
+                : null;
             return (
               <View key={member.key} style={styles.row}>
                 <Text style={styles.label} numberOfLines={1}>{member.name}{shareText}</Text>
-                <Text style={[styles.value, level === "warn" && styles.quotaWarn, level === "crit" && styles.quotaCrit]}>{member.left}%</Text>
+                <View style={styles.inline}>
+                  {memberCycle !== null ? (
+                    <ModelQuotaBar
+                      remaining={member.left!}
+                      cycleRemaining={memberCycle}
+                      label={member.name}
+                      style={styles.memberBar}
+                      testID={`session.usage.mixed.source.${member.key}.bar`}
+                    />
+                  ) : null}
+                  <Text style={[styles.value, level === "warn" && styles.quotaWarn, level === "crit" && styles.quotaCrit]}>{member.left}%</Text>
+                </View>
               </View>
             );
           })}
@@ -497,5 +547,7 @@ const makeStyles = (colors: ThemeColors) =>
     metric: { flexGrow: 1, flexBasis: 0, minWidth: 100, gap: spacing.xs },
     quotaWarn: { color: colors.quotaBarWarn },
     quotaCrit: { color: colors.quotaBarCrit },
+    detailBar: { width: "100%", height: 5 },
+    memberBar: { width: 40, height: 4 },
     pressed: { opacity: 0.72 },
   });

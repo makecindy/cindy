@@ -13,9 +13,15 @@ describe('model row cost tiers',()=>{
   });
 });
 describe('account weekly quota',()=>{
-  it('selects account quota instead of model promotion and converts used into remaining',()=>{
-    const generic={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
-    expect(mobileWeeklyQuota('codex',{rateLimits:generic,rateLimitsByLimitId:{codex:generic}},100000)).toEqual({remaining:80,resetsAt:1000,windowMinutes:10080});
+  it('selects account quota instead of model promotion, exposes dual-layer 5h throttle, and converts used into remaining',()=>{
+    const throttled={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)).toEqual({
+      remaining:5,resetsAt:200,windowMinutes:300,cycleRemaining:80,shortThrottled:true,
+    });
+    const normal={limitId:'codex',primary:{windowMinutes:300,usedPercent:10,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:normal,rateLimitsByLimitId:{codex:normal}},100000)).toEqual({
+      remaining:80,resetsAt:1000,windowMinutes:10080,
+    });
   });
   it('hides expired windows, missing percentages and stale xAI snapshots',()=>{
     expect(mobileWeeklyQuota('claude',{sevenDay:{utilization:20,resetsAt:10}},10000)).toBeNull();

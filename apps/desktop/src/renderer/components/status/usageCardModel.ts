@@ -44,6 +44,10 @@ export interface UsageCardWindow {
   capacityWindow?: { poolKey: string; windowMinutes: number } | null;
   /** Ready-only local API-equivalent capacity line rendered under the calibrated window in popovers. */
   capacityNote?: string;
+  /** Optional upper-layer cycle remaining percent when the row is currently throttled by a tighter 5h window. */
+  cycleRemainingPercent?: number | null;
+  /** Optional capacity share percentage (0–100) when displayed inside a weighted multi-account pool card. */
+  sharePercent?: number | null;
   detail?: string;
   /** Composition of this window, not independently enforceable quota windows. */
   breakdown?: ReadonlyArray<{ label: string; value: string }>;

@@ -140,6 +140,30 @@ object WidgetRenderer {
           }
         }
         val liquid = if (fraction > 0) max(3f, fraction * well.height()) else 0f
+        val cycleFraction = (s.cycleFill ?: 0.0).coerceIn(0.0, 1.0).toFloat()
+        val cycleHeight = if (cycleFraction > fraction + 0.01f) max(liquid + 2f, cycleFraction * well.height()) else 0f
+        if (cycleHeight > 0f) {
+          p.clipped(well, max(0f, radius - inset)) {
+            val cycleRect = RectF(well.left, well.bottom - cycleHeight, well.right, well.bottom)
+            val surface = min(4f, cycleHeight / 2)
+            val cycleShape = Path().apply {
+              addRoundRect(
+                cycleRect,
+                floatArrayOf(surface, surface, surface, surface, 0f, 0f, 0f, 0f),
+                Path.Direction.CW,
+              )
+            }
+            p.fillPath(cycleShape, withAlpha(pal.ink4, 0.55f))
+            val hatch = Path()
+            var hx = -cycleHeight
+            while (hx < well.width()) {
+              hatch.moveTo(well.left + hx, well.bottom)
+              hatch.lineTo(well.left + hx + cycleHeight, well.bottom - cycleHeight)
+              hx += 6f
+            }
+            p.clipped(cycleRect, 0f) { p.strokePath(hatch, 1.2f, withAlpha(pal.ink3, 0.55f)) }
+          }
+        }
         if (liquid > 0) {
           p.clipped(well, max(0f, radius - inset)) {
             // The surface's corners are softly rounded (4dp, less for a very low level) rather

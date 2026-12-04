@@ -1,6 +1,11 @@
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
-import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
+import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
+import {
+  computeWeightedQuotaPool,
+  extractAccountQuotaState,
+  summarizePoolExpiring,
+} from '@cindy/maker-shared/quota-pool-math';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { modelNeedsReselection } from './modelReselection';
 import { mobileProviderAccountTitle } from "./mobileModelRowPresentation";
@@ -329,6 +334,8 @@ export interface UnifiedMobileQuickOptions {
 }
 export interface UnifiedMobileQuota {
   remaining?: number;
+  /** Optional upper-layer cycle remaining % when 5h throttles below weekly (single account or all-blocked pool). */
+  cycleRemaining?: number;
   label: string;
   summary?: string;
   /** 非供应商分组标题(如「推荐」「收藏」)展示单一来源额度时标明来源名。 */
@@ -337,7 +344,7 @@ export interface UnifiedMobileQuota {
   reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
   resetParts?: string[];
   resetDescription?: string;
-  members?: { remaining?: number; label: string }[];
+  members?: { remaining?: number; cycleRemaining?: number; label: string }[];
   /**
    * 混合余额(一条路由，或被控电脑上一个有几个账号的供应商；mobileMixedBalance.ts)：`remaining` 是它一共剩多少，
    * 不写重置时间，成员与快过期的额度逐行写在 `label` 里。`expiringLeft`：有额度快过期还没用完时，外面那个小饼图画的百分比。
@@ -1502,10 +1509,21 @@ export function UnifiedModelPickerSheet(
               return { ...pluginRow, effort: override, effortLabel: pluginEngineLabels.effort(override) };
             })
           : group.rows;
-        const quota = pluginEngineQuotaOf(group.choiceKey, {
-          models: rowsWithOverrides.map((row) => ({ id: row.modelId, displayName: row.title })),
-          activeModelId: rowsWithOverrides.find((row) => row.selected)?.modelId ?? null,
-        });
+        const mixedPlugin = !group.deviceId ? mixedQuota(group.providerId) : undefined;
+        const quota = mixedPlugin
+          ? {
+              summary: mixedPlugin.summary ?? `${mixedPlugin.remaining}%`,
+              remaining: mixedPlugin.remaining,
+              level: quotaLevelFromRemaining(mixedPlugin.remaining ?? 100),
+              accessibilityLabel: mixedPlugin.label,
+              ...(mixedPlugin.mixed?.expiringLeft !== undefined
+                ? { expiringLeft: mixedPlugin.mixed.expiringLeft }
+                : {}),
+            }
+          : pluginEngineQuotaOf(group.choiceKey, {
+              models: rowsWithOverrides.map((row) => ({ id: row.modelId, displayName: row.title })),
+              activeModelId: rowsWithOverrides.find((row) => row.selected)?.modelId ?? null,
+            });
         return { ...group, rows: rowsWithOverrides, ...(quota ? { quota } : {}) };
       })
     : [];
@@ -2278,11 +2296,50 @@ export function UnifiedModelPickerSheet(
       ? `${expiringBaseTitle} · ${expiringTotalSuffix}`
       : expiringBaseTitle;
     const cycleRemaining =
-      balance.pool?.cycleRemainingPercent != null && balance.pool.cycleRemainingPercent > balance.left + 1
+      balance.pool?.shortThrottled && balance.pool.cycleRemainingPercent != null && balance.pool.cycleRemainingPercent > balance.left + 1
         ? balance.pool.cycleRemainingPercent
         : undefined;
+    const pool = balance.pool ?? null;
+    const tokensText =
+      pool?.totalUsableTokens != null && pool.totalFullTokens != null
+        ? t("models.unified.mixed.tokensRemaining", {
+            remaining: formatCapacityTokens(pool.totalUsableTokens),
+            total: formatCapacityTokens(pool.totalFullTokens),
+          })
+        : pool?.totalRemainingTokens != null
+          ? t("models.unified.mixed.tokensRemainingPartial", {
+              remaining: formatCapacityTokens(pool.totalRemainingTokens),
+            })
+          : null;
+    const poolMemberByKey = new Map((pool?.members ?? []).map((member) => [member.id, member]));
+    const poolMemberByName = new Map((pool?.members ?? []).map((member) => [member.name, member]));
+    const nextWave = pool?.recovery.nextWave ?? null;
+    const recoveryHint =
+      nextWave !== null && nextWave.deltaPercent >= 5 && (pool?.shortThrottled || balance.left <= 30)
+        ? (() => {
+            const duration = formatQuotaResetCountdown(Math.round(nextWave.atMs / 1000), now, t);
+            if (!duration) return null;
+            return t(
+              nextWave.kind === "unlock"
+                ? "models.unified.mixed.recoveryUnlockShort"
+                : "models.unified.mixed.recoveryRefillShort",
+              { duration, percent: nextWave.deltaPercent },
+            );
+          })()
+        : null;
+    const showEstimatedNote = Boolean(
+      pool && pool.hasWeightedCapacity && pool.calibrationCoverage !== "full" && pool.measuredMemberCount >= 2,
+    );
+    const headerSummaryParts = [
+      summary,
+      cycleRemaining !== undefined ? t("models.unified.mixed.cycleRemaining", { percent: cycleRemaining }) : null,
+      tokensText,
+      recoveryHint,
+      soon !== null ? t("models.unified.mixed.expiringShort") : null,
+    ].filter(Boolean);
     return {
       remaining: balance.left,
+      ...(cycleRemaining !== undefined ? { cycleRemaining } : {}),
       summary,
       ...(expiringTitle ? { resetDescription: expiringTitle } : {}),
       mixed: {
@@ -2291,8 +2348,21 @@ export function UnifiedModelPickerSheet(
       },
       // 一行一件事：一共剩多少 → 逐个成员(只有一个成员时那个数就是它自己，不再写一遍) → 快过期的额度(最急的几份) → 没在用或读不到的。
       label: [
-        soon === null ? summary : `${summary} · ${t("models.unified.mixed.expiringShort")}`,
-        ...(used.length >= 2 ? used.map((member) => `${member.name} · ${member.left}%`) : []),
+        headerSummaryParts.join(" · "),
+        ...(used.length >= 2
+          ? used.map((member) => {
+              const pm = poolMemberByKey.get(member.key) ?? poolMemberByName.get(member.name) ?? null;
+              const share =
+                pool?.hasWeightedCapacity && pm && pm.sharePercent > 0
+                  ? t("models.unified.mixed.memberShare", { percent: pm.sharePercent })
+                  : null;
+              const memberCycle =
+                pm?.cycleRemainingPercent != null && pm.cycleRemainingPercent > member.left! + 1
+                  ? t("models.unified.mixed.cycleRemaining", { percent: pm.cycleRemainingPercent })
+                  : null;
+              return [member.name, share, `${member.left}%`, memberCycle].filter(Boolean).join(" · ");
+            })
+          : []),
         ...(expiringTitle ? [
           expiringTitle,
           ...sorted.slice(0, EXPIRING_ROWS).map((item) => [
@@ -2303,6 +2373,7 @@ export function UnifiedModelPickerSheet(
           [more > 0 ? t("models.unified.mixed.expiringMore", { count: more }) : null, t("models.unified.mixed.expiringHint")]
             .filter(Boolean).join(" · "),
         ] : []),
+        ...(showEstimatedNote ? [t("models.unified.mixed.weightingEstimatedNote")] : []),
         ...(notes.length ? [notes.join(" · ")] : []),
       ].join("\n"),
     };
@@ -2312,39 +2383,140 @@ export function UnifiedModelPickerSheet(
     if (mixed) return mixed;
     const quota = accountQuotaOf(providerId, deviceId);
     if (!quota?.members?.length) return undefined;
-    const overview = subscriptionQuotaOverview(quota.members, now);
-    const summary = overview.average === null ? t('models.unified.quotaUpdating')
-      : t('models.unified.quotaAverage', { percent: overview.average });
-    const members = quota.members.map((member, index) => ({
-      remaining: overview.members[index].remaining ?? undefined,
-      label: [member.accountIdentity ?? t('models.unified.accountFallback', { index: index + 1 }),
-        overview.members[index].remaining === null ? '—' : t('session.menu.usage.remaining', { percent: overview.members[index].remaining }),
-        overview.members[index].resetSoon ? t('models.unified.quotaResetSoon') : null,
-        member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
-      ].filter(Boolean).join(' · '),
-    }));
+    const weightedPool = computeWeightedQuotaPool(
+      quota.members.map((member, index) => ({
+        id: member.id ?? String(index),
+        name: member.accountIdentity ?? t('models.unified.accountFallback', { index: index + 1 }),
+        family: member.source === 'codex' ? 'openai' : member.source === 'claude' ? 'anthropic' : member.source,
+        plan: member.plan ?? null,
+        capacity: member.capacity,
+        ...(member.usage ? { usage: member.usage } : { remainingPercent: member.remaining ?? null }),
+      })),
+      now,
+    );
+    const extractedMembers = quota.members.map((member) =>
+      member.usage ? extractAccountQuotaState({ usage: member.usage }, now) : null,
+    );
+    const anyRunnable =
+      quota.members.length >= 2 && extractedMembers.some((ext) => ext !== null && ext.usableNowPercent > 0);
+    const overviewInputs = quota.members.map((member, index) => {
+      const ext = extractedMembers[index];
+      const wm = weightedPool.members[index];
+      const remaining = ext !== null
+        ? Math.round(anyRunnable ? ext.cycleRemainingPercent : ext.usableNowPercent)
+        : member.remaining ?? null;
+      return {
+        remaining,
+        resetsAt: member.resetsAt ?? null,
+        weight: wm?.share ?? 1,
+      };
+    });
+    const overview = subscriptionQuotaOverview(overviewInputs, now);
+    const average = overview.average === null ? null : (weightedPool.usableNowPercent ?? overview.average);
+    const cycleRemaining =
+      weightedPool.shortThrottled && weightedPool.cycleRemainingPercent != null && average != null && weightedPool.cycleRemainingPercent > average + 1
+        ? weightedPool.cycleRemainingPercent
+        : undefined;
+    const summary = average === null ? t('models.unified.quotaUpdating')
+      : t('models.unified.quotaAverage', { percent: average });
+    const members = quota.members.map((member, index) => {
+      const ext = extractedMembers[index];
+      const wm = weightedPool.members[index];
+      const memberRemaining = overview.members[index].remaining;
+      const memberCycle =
+        ext !== null && memberRemaining !== null && Math.round(ext.cycleRemainingPercent) > memberRemaining + 1
+          ? Math.round(ext.cycleRemainingPercent)
+          : member.shortThrottled && member.cycleRemaining !== undefined
+            ? member.cycleRemaining
+            : undefined;
+      const share =
+        weightedPool.hasWeightedCapacity && wm && wm.sharePercent > 0
+          ? t('models.unified.mixed.memberShare', { percent: wm.sharePercent })
+          : null;
+      return {
+        remaining: memberRemaining ?? undefined,
+        ...(memberCycle !== undefined ? { cycleRemaining: memberCycle } : {}),
+        label: [
+          member.accountIdentity ?? t('models.unified.accountFallback', { index: index + 1 }),
+          share,
+          memberRemaining === null ? '—' : t('session.menu.usage.remaining', { percent: memberRemaining }),
+          memberCycle !== undefined ? t('models.unified.mixed.cycleRemaining', { percent: memberCycle }) : null,
+          overview.members[index].resetSoon ? t('models.unified.quotaResetSoon') : null,
+          member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
+        ].filter(Boolean).join(' · '),
+      };
+    });
     const nextReset = overview.nextResetIndex === null ? null : quota.members[overview.nextResetIndex];
     const resetDescription = nextReset ? [
       t('models.unified.quotaResetIn', { duration: formatQuotaResetCountdown(nextReset.resetsAt!, now, t, nextReset.windowMinutes ?? null) }),
       t('session.menu.usage.remaining', { percent: overview.members[overview.nextResetIndex!].remaining }),
     ].filter(Boolean).join(' · ') : undefined;
-    return { remaining: overview.average ?? undefined, summary, reset: overview.reset ?? undefined, resetParts: t('models.unified.quotaResetIn', { duration: '{time}' }).split('{time}'), resetDescription,
-      resetSoon: overview.resetSoonCount > 0, members,
-      label: [summary, ...members.map(member => member.label), t('models.unified.quotaAverageHint'),
-        overview.resetSoonCount ? t('models.unified.quotaResetHint') : null].filter(Boolean).join('\n'),
+    const expiringItems = quota.members.flatMap((member, index) => {
+      const mOverview = overview.members[index];
+      if (!mOverview.resetSoon || mOverview.remaining === null) return [];
+      const ext = extractedMembers[index];
+      return [{
+        key: member.id ?? String(index),
+        remaining: ext ? Math.round(ext.cycleRemainingPercent) : mOverview.remaining,
+      }];
+    });
+    const expiringPoolPercent = expiringItems.length > 0
+      ? summarizePoolExpiring(expiringItems, weightedPool)?.poolPercent
+      : undefined;
+    const tokensText =
+      weightedPool.totalUsableTokens != null && weightedPool.totalFullTokens != null
+        ? t("models.unified.mixed.tokensRemaining", {
+            remaining: formatCapacityTokens(weightedPool.totalUsableTokens),
+            total: formatCapacityTokens(weightedPool.totalFullTokens),
+          })
+        : weightedPool.totalRemainingTokens != null
+          ? t("models.unified.mixed.tokensRemainingPartial", {
+              remaining: formatCapacityTokens(weightedPool.totalRemainingTokens),
+            })
+          : null;
+    const headerSummary = [
+      summary,
+      cycleRemaining !== undefined ? t("models.unified.mixed.cycleRemaining", { percent: cycleRemaining }) : null,
+      tokensText,
+    ].filter(Boolean).join(' · ');
+    return {
+      remaining: average ?? undefined,
+      ...(cycleRemaining !== undefined ? { cycleRemaining } : {}),
+      summary,
+      reset: overview.reset ?? undefined,
+      resetParts: t('models.unified.quotaResetIn', { duration: '{time}' }).split('{time}'),
+      resetDescription,
+      resetSoon: overview.resetSoonCount > 0,
+      ...(expiringPoolPercent !== undefined || cycleRemaining !== undefined
+        ? { mixed: { ...(expiringPoolPercent !== undefined ? { expiringLeft: expiringPoolPercent } : {}), ...(cycleRemaining !== undefined ? { cycleRemaining } : {}) } }
+        : {}),
+      members,
+      label: [
+        headerSummary,
+        ...members.map(member => member.label),
+        weightedPool.hasWeightedCapacity && weightedPool.calibrationCoverage !== 'full' && weightedPool.measuredMemberCount >= 2
+          ? t('models.unified.mixed.weightingEstimatedNote')
+          : null,
+        t('models.unified.quotaAverageHint'),
+        overview.resetSoonCount ? t('models.unified.quotaResetHint') : null,
+      ].filter(Boolean).join('\n'),
     };
   }
-  const sourceQuota = (providerId: string, deviceId?: string) => {
+  const sourceQuota = (providerId: string, deviceId?: string): UnifiedMobileQuota | undefined => {
     const pool = poolQuota(providerId, deviceId);
     if (pool) return pool;
     const quota = accountQuotaOf(providerId, deviceId);
     return quota?.remaining === undefined ? undefined : {
       remaining: quota.remaining,
+      ...(quota.shortThrottled && quota.cycleRemaining !== undefined ? { cycleRemaining: quota.cycleRemaining } : {}),
       label: [
         (quota.resetsAt ? formatQuotaResetCountdown(quota.resetsAt, now, t, quota.windowMinutes ?? null) : null)
           ?? t("session.menu.usage.week"),
         t("session.menu.usage.remaining", { percent: quota.remaining }),
-      ].join(" · "),
+        quota.shortThrottled && quota.cycleRemaining !== undefined
+          ? t("models.unified.mixed.cycleRemaining", { percent: quota.cycleRemaining })
+          : null,
+      ].filter(Boolean).join(" · "),
     };
   };
   const remoteFilters = remoteDirectories.flatMap(({ catalog }) =>
@@ -2383,9 +2555,9 @@ export function UnifiedModelPickerSheet(
   for (const engine of visiblePluginEnginesForSources) {
     const choiceKey = pluginEngineChoiceKey(engine);
     const isMergedPlugin = !engine.deviceId && isMobileSourceRouteProviderId(engine.providerId);
-    const filterQuota: UnifiedMobileQuota | undefined = isMergedPlugin
-      ? mixedQuota(engine.providerId)
-      : (() => {
+    const localMixedPlugin = !engine.deviceId ? mixedQuota(engine.providerId) : undefined;
+    const filterQuota: UnifiedMobileQuota | undefined = localMixedPlugin
+      ?? (() => {
           const quota = pluginEngineQuotaOf(choiceKey);
           return quota
             ? {
