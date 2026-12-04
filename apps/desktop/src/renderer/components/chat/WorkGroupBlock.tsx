@@ -612,7 +612,7 @@ function WorkGroupElapsed({ startedAtMs }: { startedAtMs: number }) {
     const id = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(id);
   }, []);
-  return <span className="shrink-0 font-mono text-12 tabular-nums text-[var(--msg-tool-card-chevron)]">
+  return <span className="shrink-0 text-12 tabular-nums text-[var(--msg-tool-card-chevron)]">
     {formatDuration(Math.max(0, now - startedAtMs), t)}
   </span>;
 }

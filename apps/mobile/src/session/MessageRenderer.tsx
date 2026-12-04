@@ -10883,8 +10883,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   workGroupStack: { gap: 0 },
   workGroupElapsed: {
     color: colors.textTertiary,
-    fontFamily: monoFont,
     fontSize: typeScale.caption,
+    fontVariant: ['tabular-nums'],
     lineHeight: lineHeight.caption,
   },
   workThinkingRow: {
@@ -11043,8 +11043,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   payloadDiffStats: {
     color: colors.textSecondary,
-    fontFamily: monoFont,
     fontSize: typeScale.footnote,
+    fontVariant: ['tabular-nums'],
     lineHeight: lineHeight.bodySmall,
   },
   payloadDiffFilePreviewBlock: {
