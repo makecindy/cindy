@@ -30,8 +30,11 @@ import {
  * 外层按它判断能不能用、快满没、急不急、余量，与内层实际会用的一致；只看本机那一份快照会和内层判断对不上。
  */
 export interface ModelGroupInnerQuota {
+  providerGroupMemberAvailable?: true;
   /** 内层一个能接的都没有，且不是因为都满载(满载只是忙，不算额度用完)。 */
   limited: boolean;
+  /** 内层全员受限时最早的恢复时刻(Unix ms)，不知道为 null。 */
+  limitedUntilMs?: number | null;
   urgency: number | null;
   fiveHourTight: boolean;
   headroom: number | null;
@@ -41,6 +44,8 @@ export interface ModelGroupCandidateFactsOptions {
   remoteInvocableOnly?: boolean;
   sshHostId?: string;
   cachedQuota?: boolean;
+  /** 撞配额恢复/横幅提议时允许等待新额度并刷新陈旧的远端配额缓存。 */
+  freshQuota?: boolean;
   /** Only this exact source may retain a merged alias while resuming its existing native thread. */
   continuingSourceKey?: string;
 }
@@ -424,7 +429,7 @@ export function pickModelGroupCandidate(
       usable: !candidate.off && fact?.available === true && !(anyVision && fact?.acceptsImage !== true),
       // 内层(电脑组、几个账号)按它下一个会接任务的那一个判断；说明里写的额度窗口仍是读到的那一份。
       limited: fact?.inner ? fact.inner.limited : state?.limited ?? false,
-      limitedUntilMs: fact?.inner ? null : state?.resetAtMs ?? null,
+      limitedUntilMs: fact?.inner ? (fact.inner.limitedUntilMs ?? null) : state?.resetAtMs ?? null,
       tight: fact?.inner ? fact.inner.fiveHourTight : state?.fiveHourTight ?? false,
       urgency: fact?.inner ? fact.inner.urgency : state?.urgency ?? null,
       quota,

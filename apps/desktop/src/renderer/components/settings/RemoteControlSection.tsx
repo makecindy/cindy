@@ -177,8 +177,13 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const [hosts, setHosts] = useState<RemoteHostSnapshot[] | null>(null);
 
   useLayoutEffect(() => {
-    if (entry?.targetId === 'settings-search-target-remote-ssh') setSshOpen(true);
-  }, [entry, activation]);
+    if (
+      entry?.targetId === 'settings-search-target-remote-ssh' ||
+      new URLSearchParams(location.search).get('section') === 'remoteControl.ssh'
+    ) {
+      setSshOpen(true);
+    }
+  }, [entry, activation, location.search]);
 
   const refreshHosts = useCallback(async () => {
     try {

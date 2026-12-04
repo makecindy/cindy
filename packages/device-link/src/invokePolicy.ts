@@ -106,7 +106,8 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
     const op = (request as { op?: unknown }).op;
-    return op === 'start' || op === 'audio' || op === 'set-muted'
+    return op === 'start' || op === 'play-opening-greeting' || op === 'audio'
+      || op === 'finish-utterance' || op === 'set-muted'
       || op === 'interrupt' || op === 'set-question' || op === 'ping' || op === 'end';
   }
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) {

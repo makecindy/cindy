@@ -26,6 +26,11 @@ import {
   HANDOFF_CLEANUP_ENV, commandHasHandoffArgs, handoffElectronArgs, handoffLaunchId, handoffRestartProfile,
   handoffSourceBinary, isHandoffCheckout, readHandoffProcess, reserveHandoffCheckout, sameHandoffProcess,
 } from './shared/desktop-handoff-test.mjs';
+import {
+  posixUnsetInheritedCliProxyBridgeSnippet,
+  stripInheritedCliProxyBridgeEnv,
+  withoutInheritedCliProxyBridgeEnv,
+} from './shared/cli-proxy-bridge-env.mjs';
 import { PROCESS_TABLE_MAX_BYTES, collectDesktopWhoamiReport, identifyDesktopProcesses } from './desktop-whoami.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -745,10 +750,10 @@ export function shouldLaunchInSystemTerminal({
     && (platform === 'win32' || platform === 'darwin');
 }
 
-/** 清理不该透传给独立系统终端与 Electron 开发进程的 Agent 环境标记。 */
+/** 清理不该透传给独立系统终端与 Electron 开发进程的 Agent 环境标记及旧 cli-proxy-bridge 代理。 */
 export function stripNonInteractiveAgentEnv(env = process.env) {
   const cleaned = {};
-  for (const [key, value] of Object.entries(env ?? {})) {
+  for (const [key, value] of Object.entries(withoutInheritedCliProxyBridgeEnv(env))) {
     const upper = key.toUpperCase();
     if (NON_INTERACTIVE_AGENT_ENV_KEY_SET.has(upper)) continue;
     if (upper === 'TERM' && typeof value === 'string' && value.trim().toLowerCase() === 'dumb') continue;
@@ -784,7 +789,7 @@ export function launchDarwinDevInCurrentTerminal(command, logPath, { cwd = rootD
     // Only this layer creates a PTY. Its output goes directly to the existing
     // terminal; the bounded file drain remains alive for the entire dev process.
     return spawn('/bin/zsh', ['-c', darwinTerminalLoggedCommand(command, logPath)], {
-      cwd, env, stdio: ['inherit', output, output],
+      cwd, env: withoutInheritedCliProxyBridgeEnv(env), stdio: ['inherit', output, output],
     });
   } finally { fs.closeSync(output); }
 }
@@ -1315,6 +1320,8 @@ function devEnvEntries(env) {
       'desktop-pointer',
       'folder-picker',
     ].includes(env.CINDY_CUA_SMOKE) ? env.CINDY_CUA_SMOKE : '0'],
+    // Opt-in isolated Voice Conductor benchmark IPC (never enabled outside explicit dev benchmark runs).
+    ['CINDY_VOICE_BENCHMARK_IPC', env.CINDY_VOICE_BENCHMARK_IPC === '1' ? '1' : undefined],
     // 一次性 Grok wire 归因探针(dev-only;正常环境不设置,不产生额外日志)。
     ['XDT_WIRE_DIAGNOSTICS', env.XDT_WIRE_DIAGNOSTICS],
     // 一次性 Grok strict tool spike(dev-only;必须与 wire probe 一起显式开启)。
@@ -1364,6 +1371,11 @@ export function darwinStaleDevEnvUnset(env = process.env) {
   return keys.length > 0 ? `unset ${[...new Set(keys)].join(' ')}; ` : '';
 }
 
+/** macOS 常驻终端命令前缀:按来源标记清掉旧 Cindy 泄漏的临时 cli-proxy-bridge 代理，保留用户自配代理。 */
+export function darwinStaleCliProxyBridgeUnset() {
+  return posixUnsetInheritedCliProxyBridgeSnippet();
+}
+
 export function devEnvPrefix(env = process.env, platform = process.platform) {
   // Windows Start-Process already inherits NODE_OPTIONS. Its cmd quoting below
   // strips double quotes, so do not re-encode an inherited Node option there.
@@ -1406,7 +1418,7 @@ function launchInSystemTerminal(mode, startupArgs) {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     fs.rmSync(logPath, { force: true });
     fs.rmSync(`${logPath}.fifo`, { force: true });
-    const command = `${darwinEnvPrefix()}${darwinStaleDevEnvUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
+    const command = `${darwinEnvPrefix()}${darwinStaleDevEnvUnset()}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
     const { scriptPath, args } = prepareDarwinTerminalLaunch(command);
     // osascript 在 do script 之前失败（自动化权限被拒、脚本错误）时临时脚本不会被 source，
     // 首行自删不会发生；按失败退出尽力删除，避免留下含开发环境变量的文件。
@@ -1420,6 +1432,7 @@ function launchInSystemTerminal(mode, startupArgs) {
     const child = spawn('osascript', args, {
       detached: true,
       stdio: 'ignore',
+      env: stripNonInteractiveAgentEnv(process.env),
     });
     child.on('error', removeScript);
     child.on('exit', (code) => {
@@ -1454,7 +1467,7 @@ function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffL
     cwd: rootDir,
     stdio: 'inherit',
     windowsHide: false,
-    env: process.env,
+    env: withoutInheritedCliProxyBridgeEnv(process.env),
   });
 
   child.on('exit', (code, signal) => {
@@ -1594,6 +1607,8 @@ export function retainHostClientTargetForIsolated(env, isolated) {
 }
 
 async function main() {
+  // 剥离从旧 Cindy Agent 子进程继承的临时代理桥，防止重启/拉起终端时污染新实例。
+  stripInheritedCliProxyBridgeEnv(process.env);
   // These capabilities are granted below only for this invocation's accepted --isolated-auth.
   clearInheritedIsolatedAuthAuthorization();
   let argv = normalizeDesktopRestartArgv(process.argv.slice(2), process.env);

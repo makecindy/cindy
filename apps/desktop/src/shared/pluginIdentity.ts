@@ -1,5 +1,5 @@
 import { isValidPluginNamespace } from '@cindy/plugin-protocol';
-import { ghostInstallApprovalToken, ghostPartition, isValidGhostId, type GhostInstallApproval } from './ghost.js';
+import { GHOST_SCHEME, ghostInstallApprovalToken, ghostPartition, isValidGhostId, type GhostInstallApproval } from './ghost.js';
 
 /** Host-owned authoring domain; never an organization identity. */
 export const LOCAL_PLUGIN_NAMESPACE = 'local';
@@ -276,6 +276,70 @@ export function installedGhostStoragePart(ghost: InstalledGhostIdentitySource): 
 /** Renderer WebView attach claim. Main matches the physical instance key, not the logical one. */
 export function installedGhostWebviewPartitionClaim(ghost: InstalledGhostIdentitySource): string {
   return ghostPartition(installedGhostStoragePart(ghost));
+}
+
+/**
+ * 从插件面板 URL 推导单活许可作用域(renderer 申请与 main did-attach-webview 共用同一口径):
+ *   - 任务页(`?session=<id>`)按任务隔离,不同任务的任务页可并存,同一任务的拆/合窗严格单活;
+ *   - 面板/主视图按入口 HTML 隔离:panel.html 与 mainView.html 不同时可并存(对齐 pluginPlacement),
+ *     指向同一 HTML 时共享同一单活槽位。
+ * 返回值不得写入日志(可能包含 session id 或页面路径)。
+ */
+export function ghostPanelSlotScopeFromUrl(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl);
+    const session = parsed.searchParams.get('session');
+    if (session) return `task:${session}`.slice(0, 512);
+    const htmlPath = parsed.pathname.replace(/^\/+/, '');
+    return htmlPath ? `view:${htmlPath}`.slice(0, 512) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 内部单活许可关联查询参数:renderer 拿到 acquirePanelSlot 签发的 token 后附在 `<webview src>`
+ * 上,main 侧 `will-attach-webview` 立即提取并剥离,guest 页面不可见;未申请许可的豁免视图
+ * (`mainView.multiple: true` / 设置页)不带此参数,避免误绑到同文件面板的单活槽位。
+ */
+export const GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM = '__cindy_panel_slot_token';
+
+const MAX_GHOST_PANEL_SLOT_TOKEN_LENGTH = 128;
+
+export function appendGhostPanelSlotToken(rawUrl: string, token: string): string {
+  if (!token) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== `${GHOST_SCHEME}:`) return rawUrl;
+    parsed.searchParams.set(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM, token);
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function stripGhostPanelSlotTokenFromUrl(rawUrl: string): {
+  cleanUrl: string;
+  token: string | undefined;
+} {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== `${GHOST_SCHEME}:` ||
+      !parsed.searchParams.has(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM)
+    ) {
+      return { cleanUrl: rawUrl, token: undefined };
+    }
+    const rawToken = parsed.searchParams.get(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM)?.trim();
+    parsed.searchParams.delete(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM);
+    return {
+      cleanUrl: parsed.toString(),
+      token:
+        rawToken && rawToken.length <= MAX_GHOST_PANEL_SLOT_TOKEN_LENGTH ? rawToken : undefined,
+    };
+  } catch {
+    return { cleanUrl: rawUrl, token: undefined };
+  }
 }
 
 /**

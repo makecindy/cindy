@@ -866,6 +866,17 @@ export function waitAgentNetProviderExecutorProof(
   })();
 }
 
+/** True when an authenticated Agent-Net sharing origin's cached list already contains this provider share (including on non-host executor devices). */
+export function hasAgentNetProviderShareInLists(shareId: string): boolean {
+  if (!shareId || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
+  const state = owner();
+  for (const [key, items] of state.lists) {
+    if (!key.startsWith('/api/device-link/provider-shares[') && !key.startsWith('/api/device-link/provider-shares/received[')) continue;
+    if (items.some(item => (item as { shareId?: unknown })?.shareId === shareId)) return true;
+  }
+  return false;
+}
+
 /** The guest's authenticated relay directory can confirm an already joined share during a list outage. */
 export function hasAgentNetProviderGuestRoute(shareId: string, memberId: string, ownerDeviceId: string): boolean {
   if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
@@ -1455,7 +1466,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
         const pin = state.vault.routes.find(r => r.kind === route.kind && r.resourceId === route.resourceId);
         // A guest admission was joined explicitly over V2 and has no V1 path to fall back to, so
         // the 「新版连接」toggle (this device's own network) does not gate it; own routes still do.
-        if (binding !== target || !route.memberId && !readDeviceLinkSettings().agentNetEnabled
+        // In-process writes clear `settings-store` cache immediately; 5s maxAge avoids sync `statSync` on every hot route check.
+        if (binding !== target || !route.memberId && !readDeviceLinkSettings(false, 5_000).agentNetEnabled
           || route.memberId && (!pin || pin.retired || pin.seed !== route.seed || pin.memberId !== route.memberId))
           throw new Error('AGENT_NET_OWNER_CHANGED'); };
       let lease: AgentNetSharingTransport | null = null;

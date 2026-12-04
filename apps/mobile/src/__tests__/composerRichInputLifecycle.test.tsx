@@ -791,8 +791,6 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   });
   const currentSession = { id: 's1', workingDir: '/repo', permissionMode: 'ask', planModeEnabled: false };
   const sendFn = pageCallback('send', {
-    readSendButtonOrigin: () => null,
-    sendButtonRef: { current: null },
     messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
     voiceState: 'idle',

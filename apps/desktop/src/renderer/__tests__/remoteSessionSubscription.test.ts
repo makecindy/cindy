@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { createRemoteSessionSubscription, hasAcknowledgedRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
+import {
+  createRemoteSessionSubscription,
+  ensureActiveRemoteSessionSubscription,
+  hasAcknowledgedRemoteSessionSubscription,
+} from '@/lib/remoteSessionSubscription';
 
 const statusListeners = new Set<(p: { status: 'stopped' | 'connecting' | 'online' }) => void>();
 const controlListeners = new Set<(p: { deviceId: string; enabled: boolean }) => void>();
@@ -183,4 +187,57 @@ it.each(['relay', 'device'])('reacquires one shared ACK after Main resets the %s
   } finally { owners.forEach(owner => owner.release()); refs.resetAll(); }
   expect(statusListeners.size).toBe(0);
   expect(controlListeners.size).toBe(0);
+});
+
+// 回归覆盖：新建远程首条离开后不得制造无主 session 订阅；退订遇超时/背压自动有界重试并在重新订阅时取消。
+// tier: unit
+it('does not subscribe an orphaned session when no mounted view owns it, and cleans up if view leaves mid-ack', async () => {
+  expect(await ensureActiveRemoteSessionSubscription('mac', 'already-left')).toBe(false);
+  expect(subscribe).not.toHaveBeenCalled();
+
+  const view = createRemoteSessionSubscription('mac', 'leaving-mid-ack');
+  await view.subscribe();
+  // 模拟断线失效后，preflight 重取 ACK 期间视图卸载
+  for (const listener of statusListeners) listener({ status: 'stopped' });
+  let finish!: (value: { ok: true }) => void;
+  subscribe.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const preflight = ensureActiveRemoteSessionSubscription('mac', 'leaving-mid-ack');
+  view.release();
+  finish({ ok: true });
+  await expect(preflight).resolves.toBe(true);
+  await settle();
+  expect(unsubscribe).toHaveBeenCalledExactlyOnceWith('mac', ['session:leaving-mid-ack']);
+});
+
+it('retries transient unsubscribe failures with bounded backoff and cancels retry if re-subscribed', async () => {
+  vi.useFakeTimers();
+  try {
+    unsubscribe
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] slow'))
+      .mockResolvedValueOnce({ ok: true });
+    const lease = createRemoteSessionSubscription('mac', 'retry-unsub');
+    await lease.subscribe();
+    lease.release();
+    await Promise.resolve();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+
+    // 若重试排期期间重新订阅，旧退订重试必须取消。
+    unsubscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] busy'));
+    const second = createRemoteSessionSubscription('mac', 'cancel-retry');
+    await second.subscribe();
+    second.release();
+    await Promise.resolve();
+    expect(unsubscribe).toHaveBeenCalledTimes(3);
+
+    const third = createRemoteSessionSubscription('mac', 'cancel-retry');
+    await third.subscribe();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(unsubscribe).toHaveBeenCalledTimes(3);
+    third.release();
+  } finally {
+    vi.useRealTimers();
+  }
 });

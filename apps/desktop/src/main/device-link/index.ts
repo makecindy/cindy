@@ -38,7 +38,7 @@ import {
 import { throwIpcError } from '../utils/ipcValidate';
 import { desktopTransferCodec } from './transferCodec';
 import { desktopInvokeTransferMetrics } from './invokeTransferMetrics';
-import { watchNetworkChanges } from './networkChanges';
+import { nudgeNetworkWatch, watchNetworkChanges } from './networkChanges';
 import path from 'node:path';
 import { app, session } from 'electron';
 import type WebSocket from 'ws';
@@ -149,6 +149,7 @@ import {
   setControllerFallbackDisplayName,
   clearControllerDisplayNames,
   getControllerDisplayName,
+  setRemoteDesktopSessionActivity,
   setDispatchPresenceOfflineCheck,
 } from './dispatch.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
@@ -218,8 +219,12 @@ import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteCont
 import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
 import {
   isProviderShareRefusal,
+  findReceivedShare,
   findReceivedShareForExecution,
+  getConfirmedReceivedShareIds,
   getReceivedShares,
+  onProviderSharePeerRestart,
+  onProviderShareReceivedChanged,
   parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
   noteProviderShareAccessFailure,
@@ -227,6 +232,12 @@ import {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
+import {
+  applyPeerRestartObservation,
+  createPeerRestartClientObserver,
+  createPeerRestartNoticeTracker,
+  reconcileReceivedShareRestartState,
+} from './peerRestartNotice.js';
 import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
@@ -793,6 +804,36 @@ const CONTROLLER_CAPABILITIES = [
 ] as const;
 
 const presenceOnlineByDevice = new Map<string, boolean>();
+const peerRestartTracker = createPeerRestartNoticeTracker({
+  getScope: () => {
+    let endpointScope = '';
+    try {
+      endpointScope = agentNetSelectionKey();
+    } catch {
+      endpointScope = '';
+    }
+    return `${activeOwnerScopeKey()}\0${endpointScope}`;
+  },
+});
+const primaryPeerRestartObserver = createPeerRestartClientObserver(
+  (event) => applyPeerRestartObservation(peerRestartTracker, event),
+  () => !linkTornDown,
+);
+const lastObservedShareOnline = new Map<string, boolean>();
+
+onProviderShareReceivedChanged(() => {
+  reconcileReceivedShareRestartState(
+    peerRestartTracker,
+    lastObservedShareOnline,
+    getReceivedShares(),
+    getReceivedShares({ retainUnavailable: true }),
+    getConfirmedReceivedShareIds(),
+  );
+});
+
+onProviderSharePeerRestart((event) => {
+  applyPeerRestartObservation(peerRestartTracker, event);
+});
 
 /**
  * 发送门禁判据:**当代 presence 已明确宣告**该设备离线(供 dispatch 的
@@ -1684,6 +1725,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (snap.online === true && snap.remoteControlEnabled === false) {
       presenceControlDisabledByDevice.add(snap.deviceId);
       retireControlOffRetention(snap.deviceId);
+      peerRestartTracker.noteTerminallyClosed(snap.deviceId);
     } else if (snap.online === true && snap.remoteControlEnabled === true) {
       presenceControlDisabledByDevice.delete(snap.deviceId);
     }
@@ -1719,6 +1761,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // 在线时 ws-online 重放已先行,这里多发的一次 subscribe 幂等(重放代次翻代
     // 收敛)。
     if (available && wasAvailable !== true) {
+      peerRestartTracker.noteRecovered(snap.deviceId);
       replayActiveSubscriptions(`presence-online:${shortDeviceRef(snap.deviceId)}`, snap.deviceId);
     }
     // 词典同步不看「允许被控」开关(push 帧不是控制类帧,这是自己设备之间的数据
@@ -1787,6 +1830,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   startBusyReporting();
 
   client.onPeerStreamAccepted((peer, streamId) => {
+    primaryPeerRestartObserver.onPeerStreamAccepted(peer);
     // A fresh authorized provider-share handshake supersedes this route's old
     // offline verdict. Do not close the breaker: only its bounded live caps
     // probe can establish application health. Other peers and grants stay intact.
@@ -1829,6 +1873,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // shutdown/revoked/未知新值)都是永久关闭——必须终止已在进行的重开
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
+      primaryPeerRestartObserver.onLinkClose(env.src, reason);
       if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
@@ -2318,6 +2363,8 @@ function teardownActiveLink(): void {
   // 同步在降级过一次之后永久失效。清空 presence 就够了 —— 没有对端就不会发送,
   // client 为 null 时 sendPush 也是 no-op。
   presenceOnlineByDevice.clear();
+  peerRestartTracker.reset();
+  lastObservedShareOnline.clear();
   resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
   resetControllerPresenceFreshness(controllerPresenceFreshness);
   clearControllerPlatforms();
@@ -2468,6 +2515,7 @@ export function handleDeviceLinkSystemResume(): void {
   if (arbiter && !arbiter.isOwner()) return;
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system resume: rebuilding device-link connection immediately');
+  nudgeNetworkWatch();
   client.restartConnections('system-resume');
   wakeAgentNetSharing();
   wakeLinkedProviderShares('system-resume');
@@ -2594,6 +2642,13 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   taskActivityShareChanged?.();
   log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
   if (enabled) noteLocalNetworkControlEnabled();
+}
+
+/** 远程桌面观看/操控会话变化时同步被控活动级别（观看 = viewing，操控 = executing）。 */
+export function notifyRemoteDesktopSessionChanged(
+  session: { peer: string; controlling: boolean } | null,
+): void {
+  setRemoteDesktopSessionActivity(session);
 }
 
 /** 切换「允许远程桌面」开关后即时广播 presence-set，便于控制端直接短路探测。 */
@@ -2911,6 +2966,39 @@ export function onRemoteLinkClosed(deviceId: string, listener: () => void): () =
   };
 }
 
+/** True while `deviceId` (or any host peer under `share:<shareId>`) is still down after `link-close('shutdown')`. */
+export function isPeerRestarting(deviceId: string): boolean {
+  return peerRestartTracker.isRestarting(deviceId);
+}
+
+/**
+ * True while an unexpired restart notice exists for `deviceId`, including just
+ * after link reconnect before a valid authorized poll/caps confirms grants are back.
+ */
+export function wasPeerRecentlyRestarted(deviceId: string): boolean {
+  return peerRestartTracker.wasRecentlyRestarted(deviceId);
+}
+
+/** Clear remaining post-restart grant-recovery grace once an authorized poll/caps succeeds. */
+export function notePeerRestartAuthorized(deviceId: string): void {
+  peerRestartTracker.noteAuthorized(deviceId);
+}
+
+/** Subscribe to an immediate wakeup when a restarting peer comes back online or re-accepts a link. */
+export function onPeerRestartRecovered(deviceId: string, listener: () => void): () => void {
+  return peerRestartTracker.onRecovered(deviceId, listener);
+}
+
+/** Pure in-memory check: whether `deviceId` is currently known offline locally (zero network/RPC cost). */
+export function isPeerLocallyOffline(deviceId: string): boolean {
+  const shareId = parseProviderShareAgentDeviceId(deviceId);
+  if (shareId) {
+    const share = findReceivedShare(shareId);
+    return Boolean(share && share.status === 'active' && (share.hostDeviceOnline ?? share.hostOnline) === false);
+  }
+  return isPresenceExplicitlyOffline(deviceId);
+}
+
 /**
  * 控制端:向目标设备发起控制链路(link-open → link-accept)。
  *
@@ -2974,14 +3062,18 @@ export async function openRemoteLink(
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    const hasControlSubscription = snapshotSubscriptions(deviceId).some((ref) =>
+      ref.topics.some((topic) => topic.startsWith('session:')),
+    );
     const accepted = await client.openLink(deviceId, {
       controllerName: deviceName(),
       protocolVersion: 1,
       appVersion: app.getVersion(),
-      // 本机不在控制对端(无订阅)时声明后台链路,对端不进入受控状态(见 backgroundLink)。
+      // 仅当本机实际订阅了具体任务实时流(`session:<id>`)时才省略后台链路能力；
+      // 侧边栏 `sessions` 列表或无订阅建链均声明后台链路，避免旧被控端预装 legacy `'*'` 误亮受控态。
       capabilities: linkOpenCapabilities(
         CONTROLLER_CAPABILITIES,
-        snapshotSubscriptions(deviceId).length > 0,
+        hasControlSubscription,
       ),
     });
     revokedByRemote.delete(deviceId);

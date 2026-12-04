@@ -1,4 +1,9 @@
 import { closeFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
+import {
+  clearSetupMigrationOfferBanner,
+  closeSetupMigration,
+  stopSetupMigrationWalkthrough,
+} from '@/features/setup-migration/setupMigrationStore';
 import { resetTaskTagCatalogCache } from '@/features/task-tags/taskTagEvents';
 import {
   createContext,
@@ -16,7 +21,7 @@ import { soleLoginMethod } from '@cindy/auth-client';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { clearWorkersCache } from '@/features/cc-agent/hooks/useWorkers';
 import { setSelectedMachineOwner } from '@/features/device-link/selectedMachineStore';
-import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { setCurrentAuthDeviceId, useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createLogger } from '@/lib/logger';
 import { getLoginEmailCaptchaGate } from '@/lib/loginCaptchaGate';
 import { toast } from '@/lib/toast';
@@ -153,6 +158,9 @@ function publishDataOwnerGeneration(
   const ownerChanged = previousOwnerId !== dataOwnerId;
   if (ownerChanged) {
     closeFirstRunGuide();
+    closeSetupMigration();
+    stopSetupMigrationWalkthrough();
+    clearSetupMigrationOfferBanner();
     resetTaskTagCatalogCache();
     invalidateRemoteCatalogSnapshots();
   }
@@ -773,12 +781,12 @@ export function AuthProvider({
 }
 
 /**
- * 本机设备 id（与 device-link 的本机 deviceId 同源）；不在 AuthProvider 内（独立预览、
- * 单测）或尚未初始化时为 null。只读展示用途（如判断一条消息是不是本机发出的），
- * 不抛错，便于在任意聊天视图里调用。
+ * 本机设备 id（与 device-link 的本机 deviceId 同源）。复用 AuthProvider 写入的只读快照，
+ * 全局确认框等 Provider 外的视图也保持相同设备身份；尚无快照的独立预览／单测为 null。
+ * 仅供展示与本机读取归一化，不替代 Main 的授权判断。
  */
 export function useOptionalAuthDeviceId(): string | null {
-  return useContext(AuthContext)?.deviceId ?? null;
+  return useCurrentAuthDeviceId() ?? null;
 }
 
 /** Data owner generation; 0 outside AuthProvider. Lets account-scoped views reload on a switch. */

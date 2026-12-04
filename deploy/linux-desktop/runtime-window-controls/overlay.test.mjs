@@ -94,7 +94,7 @@ test('real integration transforms compile, preserve native files, and render the
       const html = renderToStaticMarkup(React.createElement(context.module.exports.WindowControls));
       assert.equal(html.includes('aria-label="titleBar.minimize"'), true);
       assert.equal(html.includes('aria-label="titleBar.close"'), hint !== true);
-      assert.equal(html.includes('aria-label="titleBar.maximizeOrRestore"'), true);
+      assert.equal(html.includes('aria-label="titleBar.maximize"'), true);
     }
   }
 });

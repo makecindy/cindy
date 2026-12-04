@@ -8,6 +8,8 @@ import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
 import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
   autoResumeReasonForSignals,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
@@ -66,6 +68,10 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken: number, error?: string): void;
   getStableSessionForTurnBoundary(sessionId: string): RuntimeSession | null | undefined;
   pendingContinuationOnlyAutoResumeRebuilds: { set(session: RuntimeSession, attemptToken: number): unknown };
+  /** Exact-instance lease so a runtime self-close (250ms terminal-error drain) preserves a waiting auto-resume. */
+  pendingRuntimeRebuildAutoResumes?: { set(session: RuntimeSession, attemptToken: number): unknown };
+  /** Explicitly closes a still-live broken ACP runtime before auto-resume dispatches, forcing fresh spawn + sdkSessionId resume. */
+  closeSessionForRebuild?: (sessionId: string) => Promise<void>;
   maybeApplySessionRuntimeFallback(
     sessionId: string,
     episodeAttempt: number,
@@ -75,7 +81,10 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     groupRecovery?: ModelGroupRecovery,
     fallbackReason?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
-  pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
+  pendingSessionRuntimeFallbackRebuilds: {
+    set?(session: RuntimeSession, attemptToken: number): unknown;
+    delete(session: RuntimeSession): unknown;
+  };
   providerGroupHeldErrors: { stash(sessionId: string, holdId: number, detail: unknown): void };
   providerGroupHeldTerminals: { stash(sessionId: string, holdId: number, terminal: unknown): void };
   pendingSchedulerAutoResumeRunBySession: {
@@ -100,12 +109,36 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
   canSwitchAccountNow,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
-  pendingContinuationOnlyAutoResumeRebuilds, maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
+  pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
+  maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
   providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
   notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,
 }: InterruptedTurnAutoResumeHookPorts<RuntimeSession>) {
-  const canRecoverTurn = (signals: InterruptedTurnErrorSignals, item?: AgentInputQueuedMessage | null) =>
-    item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
+  const enrichTurnErrorSignals = (
+    signals: InterruptedTurnErrorSignals,
+    item?: AgentInputQueuedMessage | null,
+  ): InterruptedTurnErrorSignals => {
+    const providerId = signals.providerId ?? item?.createOpts.providerId;
+    const hasRecoverableSessionContext =
+      signals.hasRecoverableSessionContext === true ||
+      (typeof item?.createOpts.resumeSessionId === 'string' && item.createOpts.resumeSessionId.length > 0)
+        ? true
+        : signals.hasRecoverableSessionContext;
+    if (
+      providerId === signals.providerId &&
+      hasRecoverableSessionContext === signals.hasRecoverableSessionContext
+    ) {
+      return signals;
+    }
+    return {
+      ...signals,
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(hasRecoverableSessionContext !== undefined ? { hasRecoverableSessionContext } : {}),
+    };
+  };
+  const canRecoverTurn = (rawSignals: InterruptedTurnErrorSignals, item?: AgentInputQueuedMessage | null) => {
+    const signals = enrichTurnErrorSignals(rawSignals, item);
+    return item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
       ? false // Same-provider quota waiting owns this run; never enter a cross-route candidate chain.
       : signals.reason === 'scheduler-snapshot-preparation'
       ? item?.origin?.kind === 'scheduler' && !!item.origin.runId
@@ -120,6 +153,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
           modelGroupInputs?.get(item.createOpts) !== 'disabled' &&
           botFallbackInputs.has(item.createOpts) &&
           isBotCandidateUnavailable(signals));
+  };
   // Every candidate can get two retries plus one attempt to move to the next candidate or surface exhaustion.
   // Keep a hard cap even if an upstream that keeps interrupting also produces output between failures.
   const modelGroupEpisodeLimit = MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
@@ -150,9 +184,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
     },
     onResumableTurnError: (
       sessionId: string,
-      signals: InterruptedTurnErrorSignals,
+      rawSignals: InterruptedTurnErrorSignals,
       item: AgentInputQueuedMessage,
     ) => {
+      const signals = enrichTurnErrorSignals(rawSignals, item);
       if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
       // model-groups.md §4.1: a source/connection failure switches now; transient and capacity overload
@@ -165,6 +200,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const startupAdmission = isStartupTakeoverReason(signals.reason);
       // The reason recorded on this takeover decides CONTINUE-only and the Session-rebuild handoff below.
       const resumeReason = autoResumeReasonForSignals(signals);
+      const acpTransientEntityNotFound = resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
       const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
         || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();
@@ -173,10 +209,15 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       // its consecutive counter on real output and keeps the overall episode cap.
       const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
         item.autoResumeInfo?.reason === signals.reason;
+      const maxConsecutiveAttempts = repeatReconnect
+        ? 1
+        : groupScope === null && acpTransientEntityNotFound
+          ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
+          : undefined;
       const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
         ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
           : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
-        ...(repeatReconnect ? { maxConsecutiveAttempts: 1 } : {}),
+        ...(maxConsecutiveAttempts !== undefined ? { maxConsecutiveAttempts } : {}),
       });
       if (decision.action !== 'resume') {
         // 不接管 → coordinator 走常规错误呈现(落 error 行 + 红横幅 + 「继续任务」)。
@@ -227,9 +268,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       if (schedulerRunId) {
         beginSchedulerAutoResume(sessionId, schedulerRunId, decision.attemptToken, signals.message);
       }
-      if (isContinuationOnlyAutoResumeReason(resumeReason)) {
-        const runtimeSession = getStableSessionForTurnBoundary(sessionId);
-        if (runtimeSession) {
+      const runtimeSession = getStableSessionForTurnBoundary(sessionId);
+      if (runtimeSession) {
+        pendingRuntimeRebuildAutoResumes?.set(runtimeSession, decision.attemptToken);
+        if (isContinuationOnlyAutoResumeReason(resumeReason)) {
           pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);
         }
       }
@@ -242,6 +284,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         (attempt) => {
           return (async () => {
             let fallbackRebuildSession: RuntimeSession | null = null;
+            let forcedRebuildSession: RuntimeSession | null = null;
             let fallbackSwitched = false;
             const isCurrent = () => attempt.isCurrent() && !inputCoordinator.isExecutionPaused(sessionId)
               && (!startupAdmission || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
@@ -307,6 +350,22 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               // model-groups.md §4.6: say which source the group moved to and why, on the continuation's activity line.
               const sourceSwitch = groupSwitch && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
+              // Antigravity transient 404 requires a fresh ACP process + sdkSessionId resume.
+              // Normally Session's 250ms terminal-error drain already closed the broken run; if
+              // that exact failing runtime is still alive when this retry fires, close it now
+              // under the exact-instance rebuild lease so lazy-create spawns a clean process.
+              if (
+                acpTransientEntityNotFound &&
+                !fallbackSwitched &&
+                runtimeSession &&
+                closeSessionForRebuild &&
+                getStableSessionForTurnBoundary(sessionId) === runtimeSession
+              ) {
+                pendingSessionRuntimeFallbackRebuilds.set?.(runtimeSession, decision.attemptToken);
+                forcedRebuildSession = runtimeSession;
+                await closeSessionForRebuild(sessionId);
+                if (!mayContinue()) return;
+              }
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,
@@ -358,6 +417,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             } finally {
               if (fallbackRebuildSession) {
                 pendingSessionRuntimeFallbackRebuilds.delete(fallbackRebuildSession);
+              }
+              if (forcedRebuildSession) {
+                pendingSessionRuntimeFallbackRebuilds.delete(forcedRebuildSession);
               }
             }
           })();

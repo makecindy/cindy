@@ -5299,10 +5299,9 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const writableDir = join(root, 'writable');
       mkdirSync(workDir);
       mkdirSync(writableDir);
-      const link = join(workDir, 'linked');
-      symlinkSync(writableDir, link);
-      const target = join(link, 'race.ts');
-      writeFileSync(join(writableDir, 'race.ts'), 'initial\n');
+      const target = join(workDir, 'race.ts');
+      const resolvedTarget = join(writableDir, 'race.ts');
+      writeFileSync(resolvedTarget, 'initial\n');
       const agent = createFakeAgent({ configOptions: modeConfigOptions });
       const reviewer = vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' }));
       const { session } = await open(agent, {
@@ -5318,7 +5317,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       const realRealpath = fsPromises.realpath.bind(fsPromises);
       let revoked = false;
       const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (path, ...rest) => {
-        const resolved = await realRealpath(path, ...rest);
+        const resolved = await realRealpath(String(path) === target ? resolvedTarget : path, ...rest);
         if (String(path) === target && !revoked) {
           revoked = true;
           await session.setWritableDirs([]);
