@@ -5,6 +5,18 @@ export {
   createBenchmarkFixture,
 } from './scenarios.js';
 export {
+  BENCHMARK_USD_TO_CNY,
+  estimateVoiceConductorCost,
+  resolveRealtimePricingProfile,
+  type RealtimePricingProfile,
+} from './pricing.js';
+export {
+  extractPcm16FromWavOrRaw,
+  probeRealtimeProtocolCapabilities,
+  runAudioVadProbe,
+  synthesizeSpeechBurstPcm16,
+} from './probe.js';
+export {
   DEFAULT_GEMINI_LIVE_VOICE,
   DEFAULT_GEMINI_LIVE_WS_URL,
   runVoiceConductorBenchmark,
