@@ -18,6 +18,7 @@ import {
   type DeviceLinkReplacedEvent,
   type DeviceLinkStatus,
   type InboundFrameHandler,
+  type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
 import {
@@ -570,11 +571,12 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     dst: string,
     requestId: string,
     payload: InvokeResultPayload,
-    options?: Parameters<DeviceLinkClient['sendInvokeResult']>[3],
+    sendControl?: Parameters<DeviceLinkClient['sendInvokeResult']>[3],
+    allowClosedLegacyResponse?: boolean,
   ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload, options);
-    else super.sendInvokeResult(dst, requestId, payload, options);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendControl, allowClosedLegacyResponse);
+    else super.sendInvokeResult(dst, requestId, payload, sendControl, allowClosedLegacyResponse);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
@@ -582,9 +584,22 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
   }
 
-  override sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  override sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     const connection = this.routed(dst);
-    if (connection) connection.sendPush(dst, channel, payload, ownerStamp);
-    else super.sendPush(dst, channel, payload, ownerStamp);
+    if (connection) connection.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+    else super.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+  }
+
+  override scrubUnauthorizedPending(): void {
+    super.scrubUnauthorizedPending();
+    this.crossAccount?.scrubUnauthorizedPending();
+    this.legacy?.scrubUnauthorizedPending();
   }
 }

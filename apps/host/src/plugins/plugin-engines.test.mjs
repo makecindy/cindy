@@ -36,6 +36,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import { obtainGhostInstallConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.ts';
 import { createGhostPageHandler } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.ts';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.ts';
 import {
@@ -715,16 +716,21 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
     });
   `);
 
-  let ghost = makeHarnessGhost(pluginDir);
+  let ghost = makeHarnessGhost(pluginDir, { namespace: 'local' });
   const ghostKey = installedGhostStoragePart(ghost);
   const harnessKey = `${ghostKey}:engine`;
   let desktopHeld = false;
+  const packageSha256 = 'a'.repeat(64);
+  const trust = { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false };
   const manager = {
     list: () => [ghost],
     listAsync: async () => [ghost],
     listNotificationCandidatesAsync: async () => [],
     findInstalledInstance: (id) => (id === ghostKey ? ghost : null),
     hasPendingMutationRecovery: () => false,
+    startupUninstallRejection: () => null,
+    readApprovedInstallReceipt: () => ({ id: ghost.manifest.id, namespace: 'local', packageSha256, trust }),
+    update: async () => ({ ghost }),
     setEnabled: async (_relId, next, _token, check) => {
       check?.();
       ghost = { ...ghost, enabled: next };
@@ -777,8 +783,40 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
   // Baseline spawn works.
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
 
+  // #14989 / PR #15197: the Host update transaction must reach the actual raw-stdio
+  // close payload. Existing spawn/recovery checks did not observe stop attribution.
+  // Minimal integration input: a confirmed local update with one live harness; disable
+  // is the negative control. Only package placement is replaced by the memory manager.
+  const observeStop = async (stop) => {
+    const proc = await getPluginHarnessRegistry().spawn(harnessKey);
+    const transport = createAcpProcessTransport(proc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+    try {
+      const ready = new Promise(resolve => transport.onLine(resolve));
+      transport.write(JSON.stringify({ id: 1, method: 'ping' }));
+      await ready;
+      const closed = new Promise(resolve => transport.onClose(resolve));
+      await stop();
+      return await closed;
+    } finally {
+      await transport.close();
+    }
+  };
+  const inspected = { manifest: ghost.manifest, canonicalManifest: ghost.manifest, packageSha256, trust };
+  const consent = await obtainGhostInstallConsent({
+    mode: 'prompt', initiator: 'user', origin: 'local-file', force: true,
+    prompt: async () => true,
+  }, ghost, inspected.manifest, packageSha256);
+  assert.equal(consent.mode, 'confirmed');
+  const updateClose = await observeStop(() => pluginRuntime.updateLocalPackage(
+    path.join(profile, 'synthetic.cindy'), ghost, inspected, consent, () => {},
+  ));
+  assert.equal(updateClose.hostStopReason, 'plugin-update');
+  assert.equal(updateClose.reason, 'peer-exited');
+  assert.deepEqual(await pingHarness(), { id: 1, ok: true });
+
   // 1. Disable -> blocked; re-enable -> harnessSpawnBlocked lifted and spawn succeeds again.
-  await pluginRuntime.setEnabled(ghostKey, false);
+  const disableClose = await observeStop(() => pluginRuntime.setEnabled(ghostKey, false));
+  assert.equal(disableClose.hostStopReason, undefined);
   assert.equal(getPluginHarnessRegistry().list().length, 0);
   await assert.rejects(getPluginHarnessRegistry().spawn(harnessKey), /not available|stopping/i);
 

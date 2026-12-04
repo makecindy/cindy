@@ -3958,6 +3958,51 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_one": "{{count}} running",
+          "running_other": "{{count}} running",
+          "awaiting_one": "{{count}} awaiting your input",
+          "awaiting_other": "{{count}} awaiting your input",
+          "error_one": "{{count}} failed",
+          "error_other": "{{count}} failed",
+          "idle_one": "{{count}} task in use",
+          "idle_other": "{{count}} tasks in use",
+          "awaitingAtLeast": "{{amount}}+ awaiting your input",
+          "errorAtLeast": "{{amount}}+ failed",
+          "idleAtLeast": "{{amount}}+ tasks in use"
+        },
+        "status": {
+          "running": "Running",
+          "awaiting": "Awaiting your input",
+          "error": "Failed",
+          "idle": "Idle"
+        },
+        "close": "Close",
+        "title": "Tasks using {{provider}}",
+        "total_one": "{{count}} total",
+        "total_other": "{{count}} total",
+        "menu": "Tasks in use",
+        "activeGroup_one": "Active (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Active (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Idle (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Idle (<qty>{{count}}</qty>)",
+        "tip_one": "{{count}} task uses this provider. Click to view",
+        "tip_other": "{{count}} tasks use this provider. Click to view",
+        "tipRunning_one": "{{count}} task uses this provider; {{running}} running. Click to view",
+        "tipRunning_other": "{{count}} tasks use this provider; {{running}} running. Click to view",
+        "allShown_one": "{{count}} task shown",
+        "allShown_other": "All {{count}} tasks shown",
+        "smartRouting": "Smart routing",
+        "hint": "To use this provider less, open a task and choose another model. For tasks marked “Smart routing”, adjust smart routing instead.",
+        "totalAtLeast": "{{amount}}+ total",
+        "activeGroupAtLeast": "Active (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Idle (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tasks use this provider. Click to view",
+        "tipRunningAtLeast": "{{amount}}+ tasks use this provider; {{running}} running. Click to view",
+        "recentShown_one": "Showing {{count}} recently active task",
+        "recentShown_other": "Showing {{count}} recently active tasks"
+      },
       "llamacpp": {
         "ownedElsewhere": "The model service is running in another Cindy instance. Download models or change context there, or stop its service first.",
         "primaryPick": "Primary pick · try this first",
@@ -14188,6 +14233,8 @@
       "title": "Create a buddy",
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
+      "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
       "duplicateName": "That name is taken. Choose a name you can easily tell apart.",
@@ -17584,6 +17631,7 @@
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
+      "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -26186,5 +26234,10 @@
         "restoreDetail": "Services resume automatically as soon as the device comes online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Allow remote terminal",
+    "allowHint": "Allow your signed-in devices to open an interactive shell on this computer with your local user permissions. Never available to shared-task guests. Turning this off ends active remote terminals.",
+    "saveError": "Could not update the remote terminal setting. Try again."
   }
 }

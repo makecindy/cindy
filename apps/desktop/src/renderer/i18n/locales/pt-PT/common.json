@@ -4011,6 +4011,62 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_many": "{{count}} em execução",
+          "running_one": "{{count}} em execução",
+          "running_other": "{{count}} em execução",
+          "awaiting_many": "{{count}} à espera da sua resposta",
+          "awaiting_one": "{{count}} à espera da sua resposta",
+          "awaiting_other": "{{count}} à espera da sua resposta",
+          "error_many": "{{count}} com erro",
+          "error_one": "{{count}} com erro",
+          "error_other": "{{count}} com erro",
+          "idle_many": "{{count}} tarefas em uso",
+          "idle_one": "{{count}} tarefa em uso",
+          "idle_other": "{{count}} tarefas em uso",
+          "awaitingAtLeast": "{{amount}}+ à espera da sua resposta",
+          "errorAtLeast": "{{amount}}+ com erro",
+          "idleAtLeast": "{{amount}}+ tarefas em uso"
+        },
+        "status": {
+          "running": "Em execução",
+          "awaiting": "À espera da sua resposta",
+          "error": "Erro",
+          "idle": "Inativa"
+        },
+        "close": "Fechar",
+        "title": "Tarefas que utilizam {{provider}}",
+        "total_many": "Total de {{count}}",
+        "total_one": "Total de {{count}}",
+        "total_other": "Total de {{count}}",
+        "menu": "Tarefas em uso",
+        "activeGroup_many": "Ativas (<qty>{{count}}</qty>)",
+        "activeGroup_one": "Ativa (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Ativas (<qty>{{count}}</qty>)",
+        "idleGroup_many": "Inativas (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Inativa (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Inativas (<qty>{{count}}</qty>)",
+        "tip_many": "{{count}} tarefas utilizam este fornecedor. Clique para ver",
+        "tip_one": "{{count}} tarefa utiliza este fornecedor. Clique para ver",
+        "tip_other": "{{count}} tarefas utilizam este fornecedor. Clique para ver",
+        "tipRunning_many": "{{count}} tarefas utilizam este fornecedor; {{running}} em execução. Clique para ver",
+        "tipRunning_one": "{{count}} tarefa utiliza este fornecedor; {{running}} em execução. Clique para ver",
+        "tipRunning_other": "{{count}} tarefas utilizam este fornecedor; {{running}} em execução. Clique para ver",
+        "allShown_many": "Todas as {{count}} tarefas apresentadas",
+        "allShown_one": "{{count}} tarefa apresentada",
+        "allShown_other": "Todas as {{count}} tarefas apresentadas",
+        "smartRouting": "Roteamento inteligente",
+        "hint": "Para utilizar menos este fornecedor, abra uma tarefa e mude de modelo. Para tarefas com «Roteamento inteligente», é mais eficaz ajustar o encaminhamento.",
+        "totalAtLeast": "Total de {{amount}}+",
+        "activeGroupAtLeast": "Ativas (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Inativas (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tarefas utilizam este fornecedor. Clique para ver",
+        "tipRunningAtLeast": "{{amount}}+ tarefas utilizam este fornecedor; {{running}} em execução. Clique para ver",
+        "recentShown_many": "{{count}} tarefas ativas recentemente apresentadas",
+        "recentShown_one": "{{count}} tarefa ativa recentemente apresentada",
+        "recentShown_other": "{{count}} tarefas ativas recentemente apresentadas"
+      },
       "llamacpp": {
         "ownedElsewhere": "O serviço de modelos está em execução noutra instância do Cindy. Descarregue modelos ou altere o contexto nessa instância, ou pare primeiro o respetivo serviço.",
         "primaryPick": "Escolha principal · experimente primeiro",
@@ -14306,6 +14362,8 @@
       "title": "Criar um amigo",
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
+      "remoteDefaultModelRequired": "Defina um modelo predefinido disponível para os amigos em {{device}} e tente novamente.",
+      "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo predefinido para amigos.",
       "modelForThisBot": "Esta seleção aplica-se apenas a este amigo.",
       "duplicateName": "Esse nome já está a ser utilizado. Escolha um nome que consiga distinguir facilmente.",
@@ -17706,6 +17764,7 @@
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para a enviar. Pode tentar novamente ou continuar numa nova tarefa.",
       "upstreamStatusError": "O serviço do fornecedor de modelos devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
       "messageNotSent": "A mensagem não foi enviada.",
+      "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "A tua mensagem não foi enviada. Seleciona «Tentar novamente» para a enviar sem alterações. Se enviares uma nova mensagem, esta substitui a anterior.",
       "retryTitle": "Reenviar a última mensagem",
@@ -26462,5 +26521,10 @@
         "restoreDetail": "Os serviços retomam automaticamente assim que o dispositivo ficar online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Permitir terminal remoto",
+    "allowHint": "Permitir que os seus dispositivos com a mesma conta abram uma shell interativa neste computador com as suas permissões de utilizador locais. Nunca disponível para convidados de tarefas partilhadas. Desativar esta opção termina de imediato os terminais remotos ativos.",
+    "saveError": "Não foi possível atualizar a definição de terminal remoto. Tente novamente."
   }
 }
