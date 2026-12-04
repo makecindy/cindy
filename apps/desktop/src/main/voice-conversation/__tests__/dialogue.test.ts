@@ -666,8 +666,8 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
     { taskId, elapsedSec: 20, summary: '正在跨电脑检索关于“心动小镇”的任务记录' },
   ]);
 
-  // Later tool phases stay capped at 1 progress update per handoff so long runs stay quiet.
-  clock = 65_000;
+  // Same phase or before 60s min-interval: must stay quiet and not spam.
+  clock = 65_000; // +35s after 1st update (<60s min interval)
   await messageStore.createMessage('main', {
     clientId: 'tu-2',
     role: 'tool_use',
@@ -679,6 +679,38 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   });
   await vi.advanceTimersByTimeAsync(650);
   expect(progressEvents).toHaveLength(1);
+
+  // After >=60s interval with a distinct milestone key, emits 2nd milestone cleanly!
+  clock = 95_000; // +65s after 1st update (>=60s)
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toHaveLength(2);
+  expect(progressEvents[1]).toEqual({
+    taskId,
+    elapsedSec: 85,
+    summary: '已定位到目标任务，正在拉取最新进度',
+  });
+
+  // Same milestone key even after another 65s is suppressed (no duplicate narration).
+  clock = 160_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toHaveLength(2);
+
+  // Two more distinct milestones spaced >=60s apart reach cap of 4; 5th is suppressed.
+  for (const [idx, nextClock, toolInput] of [
+    [3, 165_000, { toolName: 'Bash', input: { command: 'pnpm vitest run' } }],
+    [4, 230_000, { toolName: 'Bash', input: { command: 'pnpm build' } }],
+    [5, 295_000, { toolName: 'Read', input: { file_path: 'README.md' } }],
+  ] as const) {
+    clock = nextClock;
+    await messageStore.createMessage('main', {
+      clientId: `tu-phase-${idx}`,
+      role: 'tool_use',
+      content: JSON.stringify(toolInput),
+      agentMeta: { replyToClientId: taskId },
+    });
+    await vi.advanceTimersByTimeAsync(650);
+  }
+  expect(progressEvents).toHaveLength(4);
 
   // Final result delivers cleanly and ends progress tracking.
   await messageStore.createMessage('main', {

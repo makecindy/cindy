@@ -1561,6 +1561,34 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       errorRetryText: 'queued input',
     });
   });
+  // Unit / #13364: a cross-session pre-accept rejection leaves the original head
+  // in place. The workdir case doesn't cover this error or ordered recovery.
+  it('identifies the unavailable session queue head on resume and retries the original IDs in order', async () => {
+    const h = createHarness(), sid = 'unavailable-teammate';
+    const deps = { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} };
+    const control = (action: 'resume' | 'retry') =>
+      runSessionExecutionAction({ targetSessionId: sid, action, beforeMutation: async () => {} }, deps);
+    h.sendToAgent.mockRejectedValueOnce(new Error('[NOT_FOUND] Session does not exist'));
+    for (const clientId of ['first', 'second']) {
+      h.coordinator.enqueue(sid, makeItem(clientId, clientId, {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: clientId },
+      }));
+    }
+    await flush();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    expect(await control('resume')).toMatchObject({ ok: true, result: {
+      queuePaused: false, executionPaused: false,
+      queueBlock: { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' },
+    } });
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+    await control('retry');
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.clientId)).toEqual(['first', 'second']);
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([]);
+  });
   const orcaItem = (clientId: string, text: string) =>
     makeItem(clientId, text, {
       origin: { kind: 'orca', senderLabel: 'Lead', displayText: text },
@@ -8868,6 +8896,32 @@ describe('AgentInputCoordinator send transaction', () => {
   // 测试价值：经真实 onTurnEvent / autoRetryLastError / drain 入口。自动重试再次启动失败时，队首副本被丢弃，
   // 后续副本原先留在队列里单独派发（PR #15296 复核）。启动前拒绝覆盖不了落库后再次换副本的身份。
   // 最小输入：两行批次零产出失败、自动重试在落库前或落库后被拒绝。tier: unit。
+  // 测试价值：经真实 restoreNetworkRecovery / snapshotNetworkRecovery 入口。断网快照
+  // 原先只存首条 item，跨重启会丢掉批次后续报告（PR #15316 round 9）。
+  // 最小输入：一条 active-turn 快照带一个 follower。tier: unit。
+  it('restores network-recovery batch followers into the next snapshot', () => {
+    const h = createHarness();
+    const sid = 'batch-network-restore';
+    const head = makeOrcaBatchItem('a', 'one');
+    const follower = makeOrcaBatchItem('b', 'two');
+    const token = h.coordinator.restoreNetworkRecovery(
+      sid,
+      {
+        kind: 'active-turn',
+        item: head,
+        error: 'connect ECONNREFUSED',
+        batch: { source: 'orca-report-batch', followers: [follower] },
+      },
+      0,
+    );
+    expect(token).not.toBeNull();
+    expect(
+      h.coordinator
+        .snapshotNetworkRecovery(sid, token!)
+        ?.batch?.followers.map((item) => item.clientId),
+    ).toEqual(['b']);
+  });
+
   it.each(['before-persist', 'after-persist'] as const)('discards the whole automatic batch replay when its start fails (%s)', async stage => {
     const takeover = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
     const h = createHarness();
@@ -14988,6 +15042,98 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-1', 'q-2']);
   });
 
+  // Standard regression: explicit Stop queue pause persists across restart so neither
+  // startup auto-resume nor explicit new input unlocks it without an explicit resume().
+  it('persists explicit Stop queue pause across restart and blocks startup auto-resume', async () => {
+    const sid = 'persist-explicit-stop-pause';
+    const live = createHarness();
+    await live.coordinator.ensureQueueRestored(sid);
+    live.setRunning(true);
+    live.coordinator.enqueue(sid, makeItem('q-1', 'queued before stop'));
+    await flush();
+    live.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    const lastPersistCall = live.persistQueueSnapshot.mock.calls.at(-1)!;
+    expect(lastPersistCall[1].map((item: AgentInputQueuedMessage) => item.clientId)).toEqual(['q-1']);
+    expect(lastPersistCall[3]).toBe(true);
+
+    const restarted = createHarness();
+    restarted.setLoadQueueSnapshot(async () => ({
+      items: lastPersistCall[1],
+      orcaReportsStopped: Boolean(lastPersistCall[2]),
+      queuePausedByUser: Boolean(lastPersistCall[3]),
+    }));
+    await restarted.coordinator.ensureQueueRestored(sid);
+    await flush();
+
+    expect(restarted.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+    await flush();
+    expect(restarted.sendToAgent).not.toHaveBeenCalled();
+
+    // Even explicit user input must not release a pre-restart user Stop pause.
+    restarted.coordinator.enqueue(sid, makeItem('q-2', 'follow-up'), { resumeRestorePausedQueue: true });
+    await flush();
+    expect(restarted.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(restarted.sendToAgent).not.toHaveBeenCalled();
+
+    // Only explicit resume() releases the queue.
+    restarted.coordinator.resume(sid);
+    await flush();
+    expect(restarted.sendToAgent).toHaveBeenCalledOnce();
+    expect(restarted.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'queued before stop' });
+  });
+
+  // Standard regression: pre-restart unpaused queued messages auto-unlock on startup and
+  // still honor a persisted user stop point (held: true) without dispatching past it.
+  it.each([false, true])('resumeRestoredQueueForStartup unlocks unpaused restored queue (headHeld=%s)', async (headHeld) => {
+    const h = createHarness();
+    const sid = `startup-unlock-restored-${headHeld}`;
+    h.setLoadQueueSnapshot(async () => [{ ...makeItem('r-1', 'queued before restart'), ...(headHeld ? { held: true } : {}) }]);
+
+    await h.coordinator.ensureQueueRestored(sid);
+    await flush();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+    await flush();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+    if (headHeld) {
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map((q) => q.clientId)).toEqual(['r-1']);
+    } else {
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'queued before restart' });
+    }
+  });
+
+  // Standard regression: when a restored turn (e.g. authorized Orca report or startup continuation)
+  // completes cleanly, pre-restart unpaused queued user messages unlock automatically and drain.
+  it('unlocks pre-restart unpaused queued messages after a restored bypass turn finishes cleanly', async () => {
+    const h = createHarness({ canRestoreOrcaReport: async () => true });
+    const sid = 'unlock-after-restored-turn-done';
+    const report = {
+      ...makeItem('report-1', 'worker report'),
+      origin: { kind: 'orca' as const, senderLabel: 'worker-1' },
+      orcaReportDelivery: { workerId: 'worker-1' },
+    };
+    h.setLoadQueueSnapshot(async () => [report, makeItem('user-queued', 'queued before restart')]);
+
+    await h.coordinator.ensureQueueRestored(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toMatchObject({ content: 'worker report' });
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toMatchObject({ content: 'queued before restart' });
+  });
+
   it('keeps the persistence gate closed when loading fails, then retries on the next entry point', async () => {
     const h = createHarness();
     const sid = 'snapshot-load-retry';
@@ -20471,18 +20617,48 @@ describe('usage-limit wait (ordinary tasks)', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent.mock.calls[0][1]).toMatchObject({ content: 'original work' });
-    // A second quota failure must use the same permission to retry without opening the tail.
+    // A second quota failure must keep the tail blocked while the original turn is still recovering.
     h.setRunning(false); h.coordinator.onTurnEvent(sid, 'error', 'weekly limit', LIMIT_SIGNALS);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['tail-1', 'tail-2']);
     const nextToken = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
     expect(h.coordinator.armUsageLimitWait(sid, nextToken, 10_000_000)).toBe(true);
     expect(await h.coordinator.continueAfterUsageLimitReset(sid, nextToken, INFO)).toBe('resumed');
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    // Once the recovered turn completes cleanly, pre-restart unpaused queued messages unlock in FIFO order.
     h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done'); await flush();
-    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+    expect(h.sendToAgent.mock.calls[2][1]).toMatchObject({ content: 'next work' });
     const projection = h.coordinator.getProjection(sid);
-    expect(projection.queuePaused).toBe(true);
-    expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['tail-1', 'tail-2']);
+    expect(projection.queuePaused).toBe(false);
+    expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['tail-2']);
+  });
+
+  // Standard regression: an explicit pre-restart user Stop pause must never be unlocked
+  // automatically even when a restored quota recovery turn completes cleanly.
+  it('keeps an explicitly user-paused tail paused after a restored quota turn completes', async () => {
+    const h = createHarness(); const sid = 'restored-quota-user-paused-tail';
+    const snapshot = { kind: 'active-turn' as const, item: makeItem('quota-input', 'original work'), error: 'weekly limit' };
+    let token!: number;
+    h.setHasAssistantProgressAfter(async () => false);
+    h.setLoadQueueSnapshot(async () => {
+      token = h.coordinator.restoreUsageLimitRecovery(sid, snapshot, h.coordinator.getGeneration(sid))!;
+      return {
+        items: [makeItem('tail-1', 'do not auto-run')],
+        orcaReportsStopped: false,
+        queuePausedByUser: true,
+      };
+    });
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.coordinator.armUsageLimitWait(sid, token, 9_000_000)).toBe(true);
+    expect(await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO)).toBe('resumed');
+    await flush();
+    // User-paused queue blocks even the quota retry until explicit resume().
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
   });
 
   // Unit regression: missing supplier run after first dispatch has uncertain local tool

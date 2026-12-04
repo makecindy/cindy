@@ -124,6 +124,23 @@ describe('RunMarkerStore state machine', () => {
     expect(m.state).toBe('running');
   });
 
+  it('heartbeatAsync() writes heartbeatAt asynchronously and never overwrites a concurrent shutdown marker', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    const store = makeStore({ pid: 43, now: () => t });
+    store.begin();
+
+    t = new Date('2026-07-07T12:00:30.000Z');
+    await store.heartbeatAsync();
+    expect(readMarker(43).heartbeatAt).toBe('2026-07-07T12:00:30.000Z');
+
+    t = new Date('2026-07-07T12:01:00.000Z');
+    const inflight = store.heartbeatAsync();
+    store.markShutdownBegin('before-quit');
+    await inflight;
+    expect(readMarker(43).state).toBe('shutdown-begin');
+    expect(readMarker(43).shutdownReason).toBe('before-quit');
+  });
+
   it('markShutdownBegin records first reason only; markDisposed + markExited finalize', () => {
     const store = makeStore({ pid: 42 });
     store.begin();

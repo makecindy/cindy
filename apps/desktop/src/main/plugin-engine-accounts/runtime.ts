@@ -14,6 +14,11 @@ import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
+  clearPluginEngineAccountCapacity,
+  observePluginEngineCapacityQuota,
+  readPluginEngineCapacityEstimates,
+} from '../usage/subscriptionCapacityQuota.js';
+import {
   cancelPluginHarnessAccountLogin,
   getPluginHarnessRegistry,
   invalidatePluginHarnessUsage,
@@ -757,6 +762,7 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: readAt });
+    if (usage) observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt);
     if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
@@ -1750,6 +1756,12 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
         ? { authIssue: 'verification-required' as const, verificationUrl: snapshot.status.verification.url } : {}),
     running: state.running.get(key)?.size ?? 0,
     ...(usage ? { usage: { plugin: usage } } : {}),
+    ...(usage
+      ? (() => {
+          const capacity = readPluginEngineCapacityEstimates(ref.engineKey, account.id, usage);
+          return capacity.length > 0 ? { capacity } : {};
+        })()
+      : {}),
     ...(coolingScopes ? { coolingScopes } : {}),
   };
 }
@@ -2039,6 +2051,7 @@ export async function runPluginEngineAccountCommand(
         delete placement[command.accountId];
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
+      clearPluginEngineAccountCapacity(ref.engineKey, command.accountId);
       const key = accountKey(ref.engineKey, command.accountId);
       const login = state.status.get(key)?.quotaLogin;
       if (login) login.recent = undefined;

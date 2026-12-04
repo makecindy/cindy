@@ -266,6 +266,7 @@
    - **回调页**（`oauthResultPage`，系统浏览器打开，拿不到 renderer token，用内联常量）：页面底、卡片、描边与 CTA 同上取值，CTA 叠层改挂 `background-image`，不压文字。
 2. **`--login-bg-base` 前提变更**：画布底原为「跨主题恒定白 `#EDEDED`」，深色为 `#1F1F1E`（figma 532:585 帧实测）——即 `--login-*` 从「跨主题恒定」改为「随 light / dark 二态」（见 §16.2）。〔2026-10-01〕两态改为与 CINDY 皮肤页底同值 `#F2F2ED` / `#181818`，登录前后背景不再变色；仍为固定值，不随扩展主题。
 3. **`LoginBrandStage` 资产按模式切**：深色画布用**登录专用**白字版字标 / slogan 资产（`assets/login/wordmark-dark*.png` / `slogan-dark*.png`，源自 figma 532:585 `CINDY_Standard_White` 与 SLOGAN `#FBFBFB`，已随暗色实现 PR 新增；**不是** §15.7 的新页横版 `cindy-logo-dark.png`——落位与尺寸不同）；立绘两模式同资产。
+4. **主题包签名例外（2026-12-04，维护者要求主题可带启动签名）**：当前主题是带 `decorations.signature` 的 v2 主题包时，`LoginBrandStage` 只把**字标位**换成该签名的矢量（同一 `WORDMARK.inner` 框），启动画布上书写一次、进入登录页后静态。立绘、slogan、画布底与全部 `--login-*` 颜色不变，登录页其余部分仍不随扩展主题；签名颜色是主题包声明的素材色（未声明时跟随字标所在的文字色），与 §15.7 品牌图像同理。登记见 [exceptions/brand-surfaces.md](./exceptions/brand-surfaces.md) 与 [exceptions/motion.md](./exceptions/motion.md#other-sanctioned-motion-classes)「Theme decorations」。
 
 **disabled 态**：主按钮 disabled = 墨水填充（`--login-disabled-button-bg`，黑 5% / 白 6%）+ 占位档文字（`--login-disabled-button-text`，黑 32% / 白 30%），描边透明（`--login-control-border-disabled`）、不叠层；与可用态的反相实底拉开明显差距，一眼可辨不可点（2026-10-27 用户裁决；不沿用主界面 Button 的整体 60% 透明度，因为登录页首屏主按钮默认即为禁用态）。
 

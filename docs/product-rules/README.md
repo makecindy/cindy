@@ -25,6 +25,7 @@
 | 自动化被 Webhook、GitHub App 事件叫醒：接收地址、发送方、合并与可靠性 | [Webhook 触发](schedule-webhook-trigger.md) |
 | 插件提供的事件（消息、邮件等）叫醒自动化，不需要账号或地址 | [插件事件触发](plugin-event-triggers.md) |
 | 用量上限、重置时刻与自动继续 | [用量上限](usage-limit-auto-continue.md) |
+| 断网、代理失效与重启后的无人值守自动恢复 | [断网与重启自动恢复](network-outage-auto-recovery.md) |
 | 任务模型、来源、推理强度与 Fast | [运行时控制](session-runtime-control.md) |
 | 插件执行引擎（ACP）、插件路由模型与插件任务选模的边界与能力台账 | [插件引擎与插件模型](plugin-engines-and-models.md) |
 | 共享任务、跨账号访客与成员权限 | [共享任务](shared-task-mode.md) |

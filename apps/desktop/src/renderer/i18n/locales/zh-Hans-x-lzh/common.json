@@ -44,6 +44,25 @@
     }
   },
   "providerAccountUsage": {
+    "bailian": {
+      "dashboard": "启百炼用量页",
+      "title": "百炼账户余量",
+      "connect": "连百炼",
+      "disconnect": "断百炼之连",
+      "cliMissing": "请先装百炼官方命令行（bl），乃可连。",
+      "note": "示所登入百炼之余量，不验模型密钥之所归。闭应用则须再授权。",
+      "error": {
+        "no-credentials": "请先连百炼账户，乃可观其余量。",
+        "auth": "百炼官方命令列授权未成，请再连账户。",
+        "rate-limited": "百炼限余量之询频，请稍后再试。",
+        "network": "Cindy 不得连百炼余量之服务，请察网络。",
+        "server": "百炼暂不能回余量，请稍后再试。",
+        "invalid-response": "百炼命令列所回余量，Cindy 不得读。",
+        "throttled": "百炼余量方询，请稍后再试。",
+        "unknown": "Cindy 不得读百炼账户余量，请再试。",
+        "updating": "百炼之连已变，请刷新以读余量。"
+      }
+    },
     "kimi": {
       "refresh": "重察限额",
       "usage": "察 Kimi Code 耗用",
@@ -1137,6 +1156,19 @@
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
   },
+  "deviceTerminal": {
+    "title": "终端",
+    "openFailed": "终端未能开启",
+    "ended": "SSH 连接已终",
+    "disconnected": "连接已断（退出码 {{code}}）",
+    "reconnect": "重连",
+    "retry": "再试",
+    "errors": {
+      "SSH_NOT_READY": "此设备之 SSH 尚未就绪",
+      "SSH_NOT_FOUND": "本机未见 ssh 指令",
+      "SPAWN_FAILED": "终端未能启动"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
     "windowsready": "已为此番运行之 Cindy 启用。重启 Cindy 后，须再由管理员授权。",
@@ -1728,7 +1760,19 @@
       "deviceSub": "君之他机",
       "full": "满额",
       "notStarted": "尚未启计",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "周满额约估",
+      "monthlyCapacity": "月满额约估",
+      "windowCapacity": "期满额约估",
+      "capacitySub": "余 {{remaining}} · 约 {{tokens}} token",
+      "capacityTokensOnly": "约 {{tokens}} token",
+      "capacityLeftOnly": "余 {{remaining}}",
+      "capacityLocalOnly": "本机参估",
+      "capacityDetail": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%）推算，他机耗用不计入校准。",
+      "capacityDetailCache": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）推算，他机耗用不计入校准。",
+      "capacityWarmingProgress": "已采 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待续用以校准",
+      "capacityWarmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其约估，唯于本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新开差事",
@@ -1855,7 +1899,13 @@
       "needsInput_other": "{{n}} 件差事待君定夺",
       "unreadCount_other": "{{n}} 件未阅",
       "moreRunning": "+{{n}} 件方行",
-      "runningCount_other": "{{n}} 件方行"
+      "runningCount_other": "{{n}} 件方行",
+      "listPlans": "方案体量",
+      "plansNote": "依公开 API 参价与本机所观限额之变于本地推算，实得 token 数随模型与缓存比例而异。"
+    },
+    "plans": {
+      "meta": "余 {{remaining}} · 约 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "余 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -5864,10 +5914,16 @@
     "composer": {
       "title": "书讯",
       "sendShortcut": {
-        "label": "以 {{shortcut}} 遣之",
+        "label": "遣讯捷键",
         "hint": "Enter 则遣，Shift+Enter 则换行。",
-        "ariaLabel": "以 {{shortcut}} 遣讯",
-        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。"
+        "hintSmart": "单行 Enter 则遣；多行 {{shortcut}} 则遣，Enter 则换行。",
+        "ariaLabel": "遣讯捷键",
+        "hintModifierEnter": "{{shortcut}} 则遣，Enter 则换行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "灵变",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "行中遣讯之法",
@@ -10288,6 +10344,42 @@
         "projectLoading": "方读案之开关…",
         "projectReadFailed": "案之开关读取未成，请再试。"
       },
+      "reviews": {
+        "tab": "评",
+        "edit": "改评",
+        "noText": "暂无文评",
+        "moderationPending": "待审 · 惟己可见",
+        "moderationRejected": "审而未准 · 惟己可见",
+        "noPublicReviews": "尚无公开评语",
+        "title": "星评",
+        "view": "阅评",
+        "mine": "吾评",
+        "all": "众评",
+        "reviewPlugin": "评 {{name}}",
+        "rating": "星数",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "评语（可略）",
+        "submit": "呈评",
+        "update": "更评",
+        "cancel": "取消",
+        "action": "评",
+        "distribution": "评分分布",
+        "open": "评法器",
+        "collapse": "收评",
+        "choosePlugin": "择所评法器",
+        "loading": "正读评…",
+        "loadFailed": "未能读取或存评。",
+        "notInstalled": "装此法器即可评。",
+        "more": "再载",
+        "count": "{{count}} 人评",
+        "score": "{{value}} · {{count}} 人评",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名用户",
+        "noReviews": "暂无评价",
+        "publicName": "将署 {{name}} 公之",
+        "signIn": "登入即可评此法器。"
+      },
       "usage": {
         "downloadExplanation": "累计下载请求次数：每成功取得安装包下载地址，计一次，含更新、重新安装及重取地址之重试；非成功安装之数。",
         "downloadsValue": "取下 {{value}}",
@@ -11506,6 +11598,7 @@
     "modelWeeklyLabel": "{{model}} 周限",
     "usedPercent": "已耗 {{percent}}%",
     "remainingPercent": "余 {{percent}}%",
+    "exhausted": "已尽",
     "resetIn": "{{duration}}后复初",
     "resetPending": "候重置数据更新",
     "resetAt": "{{at}} 复初",
@@ -11528,7 +11621,9 @@
     "paceTrendFast": "依今均速，偏快（约略之势）",
     "paceTrendNormal": "依今均速，如常（约略之势）",
     "paceTrendSlow": "依今均速，偏慢（约略之势）",
-    "includedLabel": "内含 {{name}}"
+    "includedLabel": "内含 {{name}}",
+    "capacityLine": "尚余 {{remaining}} / 满额 {{full}}（约 {{tokens}} token）",
+    "capacityLineNoTokens": "尚余 {{remaining}} / 满额 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -17344,6 +17439,9 @@
       "usageLimitAutoContinueTitle": "耗用上限重置之时，若君尚未处置，此差事将自续",
       "usageLimitAutoContinueCancel": "罢",
       "usageLimitAutoContinueCancelTitle": "罢其自续；谬误与再试仍留",
+      "networkRecoveryAutoContinue": "待网络复通后自续",
+      "networkRecoveryRemoteDeviceAutoContinue": "待设备重连后自续",
+      "networkRecoveryAutoContinueTitle": "网络复通之时，若君尚未处置，此差事将自续",
       "usageLimitReached": "模型名籍，耗用已达上限",
       "usageLimitReachedWithReset": "模型名籍，耗用已达上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoReset": "模型名籍，耗用已达上限。请俟上限重置，或易他模型，再试。",
@@ -17467,6 +17565,10 @@
       "later": "暂不续",
       "continueFailed_one": "有 {{count}} 件差事未能续，可开差事再试。",
       "continueFailed_other": "有 {{count}} 件差事未能续，可开差事再试。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自续前番中断之差事 {{count}} 件",
+      "waitingNetworkToast": "查得前番中断之差事 {{count}} 件，将于网络复通后自续"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "模型清单暂未能核实。已保留所选模型，可刷新清单后重试。",
@@ -17899,6 +18001,7 @@
         "labelFailed": "重连未成",
         "labelNeutral": "重连",
         "labelUsageReset": "耗用已复，已自续",
+        "labelNetworkRecovered": "网络已复，已自续",
         "detail": {
           "reason": "中断之由",
           "attempt": "此番再试 {{attempt}}/{{total}}",
@@ -18069,6 +18172,18 @@
       "orcaFromWorker": "Worker 之讯",
       "orcaFromWorkerBatch": "系统所报 Worker 结果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之讯",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所报凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事毕，自动回报",
+        "autoFailed": "Worker 中辍 · 自动回报",
+        "openWorker": "于协同栏观之",
+        "openTask": "启此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 来",
       "deviceSentMobileNamed": "自手机「{{name}}」所遣",
       "deviceSentMobile": "自手机所遣",
@@ -18935,12 +19050,14 @@
         "flat": "平列",
         "device": "机",
         "dialogue": "言谈",
-        "automation": "自运"
+        "automation": "自运",
+        "im": "即时通讯"
       },
       "filterGroupByHint": {
         "device": "最外之层",
         "dialogue": "无案之差事",
-        "automation": "自运所行之差事"
+        "automation": "自运所行之差事",
+        "im": "即时通讯所来之差事"
       },
       "filterGroupByDeviceManualTip": "手动排序时，暂不能依设备分组",
       "deviceGroup": {
@@ -19000,7 +19117,8 @@
       "hideOptions": {
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
-        "teammates": "同伴之务"
+        "teammates": "同伴之务",
+        "im": "即时通讯之务"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已择 {{count}} 位",
@@ -19320,6 +19438,10 @@
         "rename": "案易名",
         "pin": "置顶此案",
         "unpin": "解置顶此案",
+        "hideProject": "隐项目",
+        "hideProjectTitle": "自项目录隐「{{name}}」乎？",
+        "hideProjectDescription": "{{path}} 中文件及历次任务皆存。于「搜索」可阅旧任务，已归档者亦可查。",
+        "hideProjectFailed": "项目未能隐。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
         "removeFromSidebarConfirmDescription": "未归档之差事凡 {{count}}，仍可于「对话」续办。",
@@ -19356,7 +19478,8 @@
         "project": "案",
         "dialogue": "言谈",
         "automation": "自运",
-        "device": "机"
+        "device": "机",
+        "im": "即时通讯"
       },
       "taskStatusHeading": "差事状态",
       "taskStatus": {
@@ -22479,7 +22602,8 @@
       "complete": "已毕",
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候网络复通"
     },
     "turns": "{{used}} 轮",
     "turnsWithMax": "{{used}} / {{max}} 轮",
@@ -22506,6 +22630,7 @@
     "capacityRetryAt": "{{time}} 再试",
     "usageResumeNotice": "耗用已复，续推目标",
     "capacityRetryNotice": "模型服务繁忙，方再试目标",
+    "networkResumeNotice": "网络已复，续推目标",
     "complete": {
       "record": "目标已达 · {{turns}} 轮 · 历时 {{duration}}"
     },
@@ -22888,6 +23013,64 @@
           "contact": "联系人",
           "phone": "联系电话",
           "email": "邮箱"
+        },
+        "selfService": {
+          "subtitle": "具填发票诸项，呈递后自入开票之序。",
+          "orderSummaryLabel": "单据大略",
+          "titleTypeLabel": "抬头之别",
+          "personalTab": "个人抬头",
+          "companyTab": "企业抬头",
+          "titlePlaceholder": "填姓名或“个人”",
+          "deliveryEmail": "收票邮址",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "联系人（可略）",
+          "contactPlaceholder": "联系人姓名",
+          "phoneOptional": "电话（可略）",
+          "phonePlaceholder": "电话号码",
+          "holdHint": "付款满七日，自呈司库开具，成则发至上列邮址。",
+          "companyMailHint": "请以钤盖公章之报销说明并单据寄至",
+          "submitAction": "呈递开票",
+          "submitting": "呈递中…",
+          "detailTitle": "开票进度",
+          "statusLabel": "状态",
+          "invoiceNumber": "发票编号",
+          "copyNumber": "誊录编号",
+          "issuedAt": "开票之日",
+          "cancelAction": "撤回所请",
+          "canceling": "撤回中…",
+          "statuses": {
+            "REQUESTED": "待开票",
+            "SENT": "开票中",
+            "ISSUED": "已开票",
+            "VOID_REQUESTED": "红冲中",
+            "VOIDED": "已作废",
+            "REJECTED": "已驳回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款满七日自呈司库，未呈之前皆可撤回更易。",
+            "SENT": "已呈司库开具，成则径发至收票邮址。",
+            "ISSUED": "发票既成，已发至收票邮址。",
+            "VOID_REQUESTED": "方候司库红冲作废。",
+            "VOIDED": "此票已作废。",
+            "REJECTED": "此请未准，可复呈之。",
+            "CANCELED": "此请已撤，可复呈之。"
+          },
+          "toasts": {
+            "submitted": "开票之请已呈递",
+            "canceled": "开票之请已撤回",
+            "numberCopied": "发票编号已誊录",
+            "numberCopyFailed": "誊录编号未成，请重试"
+          },
+          "errors": {
+            "titleRequired": "请填发票抬头",
+            "emailInvalid": "请填有效之收票邮址",
+            "invalidParams": "请核抬头与邮址后再试",
+            "notAvailable": "此单现不可开票，请刷新后再试",
+            "submitFailed": "呈递未成，请少顷再试",
+            "cancelNotAllowed": "此请已入司库之序，今不可撤回",
+            "cancelFailed": "撤回未成，请刷新后再试"
+          }
         }
       },
       "states": {
@@ -25152,7 +25335,19 @@
     "quotaUpdating": "余量待新",
     "quotaResetSoon": "将重置",
     "quotaAverageHint": "周限额 · 诸账号等权均值",
-    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。"
+    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。",
+    "capacity": {
+      "weeklyLabel": "周满额参估",
+      "monthlyLabel": "月满额参估",
+      "readyFull": "{{full}}（尚余 {{remaining}} · 约 {{tokens}} token）",
+      "readyTokens": "{{full}}（约 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚余 {{remaining}}）",
+      "warmingProgress": "采录中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "采录中，续用乃估",
+      "provenance": "据本机 {{samples}} 次限额之变（累 {{delta}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "provenanceCache": "据本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "warmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其参估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此轮已毕，终答如下：",
