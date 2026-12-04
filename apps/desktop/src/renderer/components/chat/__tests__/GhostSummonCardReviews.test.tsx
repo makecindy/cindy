@@ -132,3 +132,33 @@ it('keeps the second plugin draft open when the first plugin save finishes', asy
   expect(entrance.getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByDisplayValue('Draft for the second plugin')).toBeTruthy();
 });
+
+it('refreshes the displayed installed version on in-place update while keeping the draft', async () => {
+  const ui = () => <GhostFulfillmentContext.Provider value={new Map([['message', {
+    ghostIds: new Set(['_root__one']), pendingGhostIds: new Set(), running: false,
+  }]])}>
+    <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" />
+  </GhostFulfillmentContext.Provider>;
+  const { rerender } = render(ui(), { wrapper: LocalReviewSession });
+
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.open' }));
+  await screen.findByText('v1.0');
+  const fourStars = screen.getByRole('radio', { name: 'star 4' }) as HTMLButtonElement;
+  await waitFor(() => expect(fourStars.disabled).toBe(false));
+  fireEvent.click(fourStars);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Unsaved review draft' } });
+
+  ghosts.list = ghosts.list.map(ghost => ghost.manifest.id === 'one'
+    ? { ...ghost, manifest: { ...ghost.manifest, version: '1.1' } } : ghost);
+  reviewTarget.mockImplementation(async ({ instanceId }) => ({
+    pluginId: instanceId, serverRoot: 'https://plugins.invalid', ownerKey: 'owner',
+    installedVersion: instanceId.includes('one') ? '1.1' : '2.0',
+  }));
+  rerender(ui());
+
+  await screen.findByText('v1.1');
+  expect(reviewTarget).toHaveBeenCalledTimes(2);
+  expect(myReview).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('radio', { name: 'star 4' }).getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByDisplayValue('Unsaved review draft')).toBeTruthy();
+});

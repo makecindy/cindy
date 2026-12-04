@@ -106,7 +106,7 @@ function GhostSummonReview({ ghosts, children }: { ghosts: Array<{ name: string;
   // Confirm session ownership before exposing the editor backed by this device's catalog.
   const eligible = localConfirmed
     ? ghosts.flatMap(({ name, ghost }) => ghost && ghost.publishingSource?.kind !== 'local'
-      ? [{ name, instanceId: installedGhostStoragePart(ghost) }] : [])
+      ? [{ name, instanceId: installedGhostStoragePart(ghost), version: ghost.manifest.version }] : [])
     : [];
   const target = eligible.find(ghost => ghost.instanceId === selected) ?? eligible[0];
   const label = t(open ? 'settings.ghosts.reviews.collapse' : 'settings.ghosts.reviews.open');
@@ -209,7 +209,8 @@ function GhostSummonReview({ ghosts, children }: { ghosts: Array<{ name: string;
             tone={ghost.instanceId === target.instanceId ? undefined : 'quiet'} aria-pressed={ghost.instanceId === target.instanceId}
             onClick={() => setSelected(ghost.instanceId)}>{ghost.name}</Button>)}
         </div> : null}
-        <PluginReviewEditor key={target.instanceId} request={{ instanceId: target.instanceId }} name={target.name}
+        <PluginReviewEditor key={target.instanceId} request={{ instanceId: target.instanceId }}
+          installedVersion={target.version} name={target.name}
           onRatingRow={bindRatingRow} onSaved={() => close('saved')} />
       </div> : null}
     </Collapse>

@@ -36,6 +36,7 @@ interface PluginReviewEditorFormProps {
 
 interface PluginReviewEditorProps extends Omit<PluginReviewEditorFormProps, 'state'> {
   request: PluginReviewTargetRequest | PluginReviewTarget;
+  installedVersion?: string;
 }
 
 export function PluginReviewEditor(props: PluginReviewEditorProps) {
@@ -48,8 +49,8 @@ export function PluginReviewEditor(props: PluginReviewEditorProps) {
   return <PluginReviewEditorWithTarget key={JSON.stringify([owner.dataOwnerId, owner.generation])} {...props} />;
 }
 
-function PluginReviewEditorWithTarget({ request, ...formProps }: PluginReviewEditorProps) {
-  const state = usePluginReviews(request);
+function PluginReviewEditorWithTarget({ request, installedVersion, ...formProps }: PluginReviewEditorProps) {
+  const state = usePluginReviews(request, { installedVersion });
   return <PluginReviewEditorForm {...formProps} state={state} />;
 }
 
