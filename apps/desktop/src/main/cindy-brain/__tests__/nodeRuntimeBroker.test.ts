@@ -4,6 +4,7 @@ import { session, utilityProcess } from 'electron';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { closeCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
+import { resetOutboundProxyResolverStateForTest } from '../../maker-host/outbound-proxy-resolver.js';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -3650,6 +3651,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally {
       if (saved) Object.defineProperty(session.defaultSession, 'resolveProxy', saved);
       else Reflect.deleteProperty(session.defaultSession, 'resolveProxy');
+      resetOutboundProxyResolverStateForTest();
       await closeCliProxyBridge();
       for (const server of [upstream, direct]) {
         server.closeAllConnections();
@@ -3660,14 +3662,19 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
 
   // #14456 · unit: spawnHarness through the desktop fork. Bridge-only tests cannot
   // catch a missing HTTPS_PROXY in the actual engine environment after a GUI launch.
-  it.each(['system', 'explicit', 'remote'] as const)('selects the ACP child HTTPS proxy for %s', async mode => {
+  it.each(['system', 'stale-bridge', 'explicit', 'remote'] as const)('selects the ACP child HTTPS proxy for %s', async mode => {
     const original = process.env;
     process.env = { ...original };
-    for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY']) {
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'CINDY_CLI_PROXY_BRIDGE_URL']) {
       delete process.env[key];
     }
     process.env.no_proxy = 'intranet.test';
     if (mode === 'explicit') process.env.https_proxy = 'http://explicit.test:8080';
+    if (mode === 'stale-bridge') {
+      process.env.HTTPS_PROXY = 'http://127.0.0.1:54620';
+      process.env.https_proxy = 'http://127.0.0.1:54620';
+      process.env.CINDY_CLI_PROXY_BRIDGE_URL = 'http://127.0.0.1:54620';
+    }
     const child = new FakeUtilityProcess();
     child.pid = undefined;
     const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
@@ -3679,14 +3686,17 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     try {
       await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: mode === 'remote' });
       const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
-      if (mode === 'system') {
+      if (mode === 'system' || mode === 'stale-bridge') {
         expect(env.HTTPS_PROXY).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
         expect(env.https_proxy).toBe(env.HTTPS_PROXY);
+        expect(env.CINDY_CLI_PROXY_BRIDGE_URL).toBe(env.HTTPS_PROXY);
+        if (mode === 'stale-bridge') expect(env.HTTPS_PROXY).not.toBe('http://127.0.0.1:54620');
         await verifySystemRoutes(env.HTTPS_PROXY!);
         expect(env.NO_PROXY?.split(',')).toEqual(expect.arrayContaining(['intranet.test', '127.0.0.1', '::1']));
       } else {
         expect(env.https_proxy).toBe(mode === 'explicit' ? 'http://explicit.test:8080' : undefined);
         expect(env.HTTPS_PROXY).toBeUndefined();
+        expect(env.CINDY_CLI_PROXY_BRIDGE_URL).toBeUndefined();
       }
       expect(env.HTTP_PROXY ?? env.http_proxy).toBeUndefined();
     } finally {

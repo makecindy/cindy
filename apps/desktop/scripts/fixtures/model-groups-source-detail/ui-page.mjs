@@ -23,9 +23,19 @@ export default {
   cases: {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
+    'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'mixed-tier') {
+      const control = page.locator('[data-source-route-provider="mixed-kimi"] [data-model-group-source-tier]');
+      await control.getByRole('combobox').waitFor();
+      await ui.capture('mixed-tier');
+      assert.equal(await control.getAttribute('data-model-group-source-tier'), 'follow');
+      await control.getByRole('combobox').click();
+      assert.equal(await page.getByRole('option').count(), 4);
+      return;
+    }
     const members = [0, 1, 2, 3].map((i) => page.locator(`[data-source-route-member="${i}"]`));
     await members[0].waitFor();
     await page.getByText('OpenAI · account-a@example.com').waitFor();

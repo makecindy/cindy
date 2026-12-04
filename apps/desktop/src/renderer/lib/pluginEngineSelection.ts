@@ -130,7 +130,7 @@ export function sameInstalledPluginHarness(
 export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
-  fallbackPermissionMode?: PermissionMode | null,
+  draftPermissionMode?: PermissionMode | null,
 ): ActivePluginEngine | null {
   if (!selection || !pluginEngineKeyFromProviderId(selection.providerId)) return null;
   // An engine of another computer never falls back to this computer's engine of the same plugin.
@@ -142,7 +142,7 @@ export function resolveActivePluginEngine(
   return {
     engine,
     modelId,
-    permissionMode: pluginEnginePermissionMode(selection.permissionMode ?? fallbackPermissionMode, engine),
+    permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
     effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
   };
 }

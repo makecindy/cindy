@@ -97,6 +97,7 @@ export function IncomingShareBridge() {
       !auth.initialized
       || !auth.isAuthenticated
       || segments[0] === '(auth)'
+      || segments[0] === 'add-account'
       || !!batch.destination
       || presentedBatchIds.current.has(batch.id)
     ) {

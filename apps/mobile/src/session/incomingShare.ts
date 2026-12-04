@@ -21,6 +21,7 @@ import {
   type MobileAttachmentCategory,
 } from '@/session/attachments';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import type { NewSessionDeviceOption } from '@/session/newSession';
 import { resolvePastedImageAsset } from '@/session/pastedImageAttachment';
 import {
   forgetIncomingSharePresented,
@@ -32,8 +33,10 @@ export interface IncomingShareBatch {
   id: string;
   payloads: readonly ResolvedSharePayload[];
   acknowledge: () => void;
+  discard?: () => void;
   owner: MobileAuthOwnerGeneration;
   destination?: string;
+  newSessionDevice?: NewSessionDeviceOption;
 }
 
 export interface IncomingShareUploadSelection {
@@ -42,6 +45,7 @@ export interface IncomingShareUploadSelection {
 }
 
 let currentBatch: IncomingShareBatch | null = null;
+let unassignedBatchesSnapshot: readonly IncomingShareBatch[] = [];
 const pendingBatches: IncomingShareBatch[] = [];
 const listeners = new Set<() => void>();
 let unsubscribeOwner: (() => void) | undefined;
@@ -66,7 +70,7 @@ export async function deleteIncomingSharedFiles(uris: readonly string[]): Promis
 }
 
 function acknowledgeBatch(batch: IncomingShareBatch): void {
-  try { batch.acknowledge(); } catch {
+  try { (batch.discard ?? batch.acknowledge)(); } catch {
     // Older native binaries may not expose the App Group.
   }
 }
@@ -173,15 +177,18 @@ export function watchIncomingShareAccount(
 }
 
 function refreshCurrentBatch(): void {
-  // Surface the newest unassigned batch so a stuck destination or failed
+  // Surface newest unassigned batches first so a stuck destination or failed
   // cancellation on an older batch never deadlocks future shares.
+  const unassigned: IncomingShareBatch[] = [];
   for (let index = pendingBatches.length - 1; index >= 0; index -= 1) {
-    if (!pendingBatches[index]!.destination) {
-      currentBatch = pendingBatches[index]!;
-      return;
-    }
+    if (!pendingBatches[index]!.destination) unassigned.push(pendingBatches[index]!);
   }
-  currentBatch = pendingBatches[0] ?? null;
+  unassignedBatchesSnapshot = unassigned;
+  currentBatch = unassigned[0] ?? pendingBatches[0] ?? null;
+}
+
+function getUnassignedBatchesSnapshot(): readonly IncomingShareBatch[] {
+  return unassignedBatchesSnapshot;
 }
 
 function emit(): void {
@@ -199,6 +206,10 @@ function subscribe(listener: () => void): () => void {
 
 export function useIncomingShareBatch(): IncomingShareBatch | null {
   return useSyncExternalStore(subscribe, currentIncomingShareBatch, currentIncomingShareBatch);
+}
+
+export function useUnassignedIncomingShareBatches(): readonly IncomingShareBatch[] {
+  return useSyncExternalStore(subscribe, getUnassignedBatchesSnapshot, getUnassignedBatchesSnapshot);
 }
 
 export function useIncomingShareBatchById(id: string | null): IncomingShareBatch | null {
@@ -238,12 +249,15 @@ export function stageIncomingShareBatch(
   payloads: readonly ResolvedSharePayload[],
   acknowledge: () => void,
   id = incomingShareBatchId(payloads),
+  discard?: () => void,
 ): IncomingShareBatch | null {
   if (payloads.length === 0 || getMobileAuthOwner().switching) return null;
   const existing = pendingBatches.find((batch) => batch.id === id);
   if (existing) return existing;
   unsubscribeOwner ??= observeIncomingShareOwner(updateIncomingShareOwner);
-  const batch = { id, payloads: [...payloads], acknowledge, owner: getMobileAuthOwner() };
+  const batch: IncomingShareBatch = {
+    id, payloads: [...payloads], acknowledge, ...(discard ? { discard } : {}), owner: getMobileAuthOwner(),
+  };
   pendingBatches.push(batch);
   refreshCurrentBatch();
   emit();
@@ -251,12 +265,12 @@ export function stageIncomingShareBatch(
 }
 
 /** Only the destination explicitly chosen by the user may claim this batch. */
-export function selectIncomingShareDestination(id: string, destination: string): boolean {
+export function selectIncomingShareDestination(id: string, destination: string, newSessionDevice?: NewSessionDeviceOption): boolean {
   const index = pendingBatches.findIndex((batch) => batch.id === id);
   if (index < 0) return false;
   const batch = pendingBatches[index]!;
-  if (!isMobileAuthOwnerCurrent(batch.owner)) return false;
-  pendingBatches[index] = { ...batch, destination };
+  if (batch.destination || !isMobileAuthOwnerCurrent(batch.owner)) return false;
+  pendingBatches[index] = { ...batch, destination, newSessionDevice };
   refreshCurrentBatch();
   emit();
   return true;
@@ -274,7 +288,38 @@ export function incomingShareDestination(deviceId: string, sessionId: string,
     : JSON.stringify([deviceId, sessionId]);
 }
 
-export function consumeIncomingShareBatch(id: string): boolean {
+export function incomingShareGroupDestination(deviceId: string, groupId: string): string {
+  return JSON.stringify([deviceId, 'bot-group', groupId]);
+}
+
+/**
+ * Removes a single item from a staged share batch before navigation.
+ * Removing the final item discards the whole batch through its native tombstone.
+ */
+export function removeIncomingSharePayload(id: string, payloadIndex: number): boolean {
+  if (getMobileAuthOwner().switching) return false;
+  const index = pendingBatches.findIndex((batch) => batch.id === id);
+  if (index < 0) return false;
+  const batch = pendingBatches[index]!;
+  if (!isMobileAuthOwnerCurrent(batch.owner) || batch.destination) return false;
+  if (payloadIndex < 0 || payloadIndex >= batch.payloads.length) return false;
+  if (batch.payloads.length === 1) {
+    return discardIncomingShareBatch(id);
+  }
+  const removed = batch.payloads[payloadIndex]!;
+  pendingBatches[index] = {
+    ...batch,
+    payloads: batch.payloads.filter((_, currentIndex) => currentIndex !== payloadIndex),
+  };
+  refreshCurrentBatch();
+  emit();
+  if (isFilePayload(removed)) {
+    void deleteIncomingSharedFiles([removed.contentUri ?? removed.value]).catch(() => undefined);
+  }
+  return true;
+}
+
+function finishIncomingShareBatch(id: string, mode: 'acknowledge' | 'discard'): boolean {
   if (getMobileAuthOwner().switching) return false;
   const index = pendingBatches.findIndex((batch) => batch.id === id);
   if (index < 0) return false;
@@ -282,7 +327,8 @@ export function consumeIncomingShareBatch(id: string): boolean {
   if (!consumed.owner.accountKey || !isMobileAuthOwnerCurrent(consumed.owner)) return false;
   // Do not expose a removable attachment until consumption is durable. On failure
   // keep the mailbox entry so focusing the screen again can retry the handoff.
-  consumed.acknowledge();
+  if (mode === 'discard') (consumed.discard ?? consumed.acknowledge)();
+  else consumed.acknowledge();
   for (const completed of pendingNativeReads) completed.add(consumed.id);
   const currentIndex = pendingBatches.indexOf(consumed);
   if (currentIndex >= 0) pendingBatches.splice(currentIndex, 1);
@@ -292,10 +338,14 @@ export function consumeIncomingShareBatch(id: string): boolean {
   return true;
 }
 
-/** Cancelling the chooser discards only this share, never the source app's files. */
+export function consumeIncomingShareBatch(id: string): boolean {
+  return finishIncomingShareBatch(id, 'acknowledge');
+}
+
+/** Cancelling the chooser discards only this share via native tombstone, never the source app's files. */
 export function discardIncomingShareBatch(id: string): boolean {
   const batch = pendingBatches.find((item) => item.id === id);
-  if (!batch || !consumeIncomingShareBatch(id)) return false;
+  if (!batch || batch.destination || !finishIncomingShareBatch(id, 'discard')) return false;
   void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map(payload => payload.contentUri ?? payload.value)).catch(() => undefined);
   return true;
 }
@@ -386,7 +436,11 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
   stageIncomingShareBatch(payloads, () => {
     // Native compares the captured bytes and clears under the writer's lock.
     native.clearSharedPayloads(raw);
-  }, id);
+  }, id, () => {
+    // Explicit cancellation persists a native tombstone before clearing so the
+    // rejected share cannot resurface on next cold start even if App Group I/O fails.
+    discardNativeShare(native, raw);
+  });
 }
 
 function safeDecode(value: string): string {
@@ -482,6 +536,7 @@ export function __resetIncomingShareForTest(): void {
   unsubscribeOwner?.();
   unsubscribeOwner = undefined;
   currentBatch = null;
+  unassignedBatchesSnapshot = [];
   pendingBatches.length = 0;
   listeners.clear();
   rejectedNativeSnapshots = new WeakMap();

@@ -527,8 +527,8 @@ export interface UnifiedModelPanelProps {
    * 见 model-selector-unified §1.2 行规则。定宽测量仍按宽排法量。
    */
   narrowRows?: boolean;
-  /** Keep intrinsic sizing independent of responsive row layout in route fields. */
-  keepWidthSizer?: boolean;
+  /** Content-width settings pickers size from the full catalog's wide rows. */
+  sizeFromCatalog?: boolean;
   /** 窄排法的档位缩写(英文用 compactEnglishEffortLabel,如 Extra High → Extra;其它语言与全称相同)。 */
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   /**
@@ -643,7 +643,7 @@ function UnifiedModelPanelContent({
   panelElement,
   overlayClassName,
   narrowRows = false,
-  keepWidthSizer = false,
+  sizeFromCatalog = false,
   compactEffortLabelOf,
   catalogNotice,
   emptyCatalogNotice,
@@ -2267,11 +2267,12 @@ function UnifiedModelPanelContent({
    *
    * Rank the full catalog with text metrics and give `w-max` one actual row
    * and group label. A windowed All view needs the probe as well because most
-   * of its rows have no DOM. Narrow rows also measure through the probe: the probe keeps the
-   * wide layout, so switching to narrow rows can never shrink the panel that triggered it.
+   * of its rows have no DOM. For content-width settings pickers, the probe stays mounted
+   * across the responsive threshold, and the visible list follows its width. Otherwise
+   * swapping the probe or changing a row's layout can move the panel back across the threshold.
    */
   const widthSizerActive =
-    !deferCatalog && (keepWidthSizer || narrowRows || windowed || listRail.kind !== 'all' || query.trim() !== '');
+    !deferCatalog && (sizeFromCatalog || narrowRows || windowed || listRail.kind !== 'all' || query.trim() !== '');
   const widthSizerSections = useMemo(
     () =>
       widthSizerActive
@@ -2718,6 +2719,9 @@ function UnifiedModelPanelContent({
             // 底部加宽到 12px:滚到底时最后一行不贴着面板底边/footer(Chris 2026-08-13:
             // 「最底部稍微放宽一点高度」)。
             'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2 pb-3 [scrollbar-gutter:stable]',
+            // Give the scroll area the width resolved from the probe, without feeding its
+            // filtered or responsive rows back into the panel's intrinsic measurement.
+            sizeFromCatalog && widthCandidates?.row && 'w-0 min-w-full',
             'overflow-x-hidden',
             // min-h-0 是能不能滚到底的关键:flex item 的默认 min-height:auto 会让它按内容
             // 撑开、拒绝收缩,于是超出面板的部分被外层裁掉且**滚不到**(2026-08-13 实测:

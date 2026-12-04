@@ -2,6 +2,25 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
 
+## 远端供应商重启优雅通知与无通知回退（2026-12-02）
+
+远端供应商电脑优雅退出／重启时，宿主 `dropAllControllers(client, 'shutdown')` 在 `abortAll('app-quit')` 之前收集
+当前仍有活跃会话或运行中远程 Agent 的点对点控制端（上限 64 个），复用意图既有的点对点 `link-close(reason: 'shutdown')`
+（Device-Link 与 Agent-Net 均只沿已有活动会话发送，不广播、不建新连接；无活跃控制端时零发包、零关闭开销）。
+
+控制端新增内存有界跟踪器 `PeerRestartNoticeTracker`（2 分钟 TTL、256 条 LRU，账号切换／断链即重置；将作用域分享对端
+`providerShareHostPeer(shareId, deviceId)` 同时映射到 `share:<shareId>`；对端重新上线或建链时立即清除「正在重启等待」态并唤醒等待方，
+同时保留重启后授权恢复资格 `wasRecentlyRestarted` 直到首次有效 `poll`／`caps` 成功或 TTL 到期才清除，
+遇到 `revoked`／`toggle-off`／`user` 等终态关闭则立刻全清且不唤醒）。
+
+会话投影的可选 `AutoResumeInfo` 追加可选布尔字段 `providerRestarting?: true`：有明确重启通知时桌面端在低调状态条
+与输入栏展示“供应商正在重启，等待恢复并自动重试（attempt/total）”，不阻塞任务、不弹出“无法在原电脑上恢复任务”切机弹窗。
+不新增 wire 帧、IPC channel、错误码或中继接口；自建中转无需改动；旧版桌面与手机查看端忽略 `providerRestarting`
+并沿用原有重连文案，新控制端连接旧宿主机时自动走无通知回退路径。
+回归见 `peerRestartNotice.test.ts`、`providerShareDispatch.test.ts`、`poll.test.ts`、`sharedTaskRecovery.test.ts`、
+`provider-group/directory.test.ts`、`provider-group/service.test.ts`、`remoteStartupRestartRecovery.test.ts`、
+`autoResumePresentation.test.ts`、`SystemCard.i18n.test.tsx` 与 Host `device-link.test.mjs`。
+
 ## 模型切换准备状态与逐条来源（2026-11-27）
 
 既有 `agentSwitchIntent` 推送与 `maker:get-session-agent-switch-intent` 响应追加可选
@@ -34,6 +53,26 @@ Desktop 与 Node Host 的共同发送事务仅在本次实际路由与待切换�
 
 插件提供的引擎（2026-11-20）：`open.agentKind` 新增取值 `acp`，运行端以 `caps.pluginEngines` 声明支持，只对同账号
 控制端开放；字段、旧端降级与拒绝条件见[插件任务执行引擎](plugin-harnesses.md)「自己的其他电脑使用插件引擎」。
+
+## 插件引擎启动期的 MCP 握手预备与就绪门禁（2026-12-03，#13143）
+
+agy 只给 MCP 预加载 5 秒，任一服务超时就整批丢弃却仍报启动成功；中继拥塞（单次往返 7–19 秒）时会话里一个工具都没有。
+运行端在启动插件引擎前经既有反向 HTTP 发 `POST /cindy/mcp-prewarm`（空 JSON 正文），任务所在电脑在本机对
+`cindy_exec` 和本任务由 Cindy 本机桥托管的 MCP 依次做 `server/discover`、`initialize`、`notifications/initialized`、首页 `tools/list`，
+回 `{ servers: { <名>: { clientName, anyClientExcept?, sessionId?, protocolVersion, supportedVersions, initialize, tools?, discover? } } }`。
+`clientName` 与引擎一致（Antigravity 为 `antigravity-client`，决定目录精简）；`discover` 只记没成功的原样答复（JSON-RPC 错误或 4xx）。
+运行端在引擎答复启动前，按结果在本机答复同一服务、同一会话的这些握手与 `GET`（405），名字或会话对不上、分页目录、
+成功的 discover 照常转发；`DELETE` 预备会话在本机应答，会话随运行结束由任务所在电脑回收。工具调用与之后的目录刷新照常转发。
+外部 HTTP MCP 的握手与关闭原样转发给服务，由引擎协商版本并管理会话。外部 MCP 仍可能受引擎的预加载时限影响。
+预备只在插件引擎启动完成前受理；最多等 120 秒、失败再试一次，仍失败或旧任务所在电脑回 404 时逐条转发，行为与之前相同。
+旧运行端不发这个请求。
+
+两端都按启动期间到达的握手判定就绪：`cindy_exec` 必须成功 `initialize`（从未尝试也算未就绪），尝试过的其它服务必须就绪，
+传输失败（超时、取消、5xx、408/429）计失败，JSON-RPC 错误与其它 4xx 只算 discover 探测落空。任务所在电脑把自己预备好的服务
+记作就绪（引擎对它们的握手到不了这里，由运行端按真实请求判定）。旧运行端则按到达的请求拦截，放行时复核回包交付期间的取消。
+未就绪沿用
+`[REMOTE_EXEC_MCP_UNREADY]`：关闭引擎、重开一次、仍失败明确报错。不新增 channel 或 relay 字段，自建中转只透传既有反向 HTTP，
+无需同步修改。回归见 `roundtrip.test.ts` 的 plugin engine 用例（握手代答与会话延续、零握手、其它 MCP 超时、旧运行端零握手）。
 
 ## 跨设备发送前的账号检查
 
