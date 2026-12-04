@@ -501,11 +501,11 @@ export function createGhostCardRemoteProvider(deps: {
           throw new RemoteResourceRegistryError('NOT_FOUND', 'Task archive status unavailable');
         await deps.authorize(id);
         if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
-        const { status, humanRevision, hasUnmergedPr } = await deps.archiveStatus(id);
+        const { status, humanRevision, hasUnmergedPr, optedOut } = await deps.archiveStatus(id);
         await deps.authorize(id);
         if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
-        return { ref: request.ref, revision: `${status}:${humanRevision ?? ''}${hasUnmergedPr ? ':open' : ''}`, display: { title: 'Task archive' }, links: [],
-          blocks: [{ id: 'archive', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { archiveStatus: status, humanRevision, ...(hasUnmergedPr ? { hasUnmergedPr } : {}) } }] };
+        return { ref: request.ref, revision: `${status}:${humanRevision ?? ''}${hasUnmergedPr ? ':open' : ''}${optedOut ? ':off' : ''}`, display: { title: 'Task archive' }, links: [],
+          blocks: [{ id: 'archive', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { archiveStatus: status, humanRevision, ...(hasUnmergedPr ? { hasUnmergedPr } : {}), ...(optedOut ? { optedOut } : {}) } }] };
       }
       const { card, callId, valid, revision } = await read(request.ref.id);
       const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');

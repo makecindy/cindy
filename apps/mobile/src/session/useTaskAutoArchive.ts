@@ -117,8 +117,8 @@ export function useTaskAutoArchive({
     };
   }, [sessionId, canAutoArchive]);
 
-  // 历史同步完成后才报告:还没读到的消息不能当成新消息。
-  const lastUserMessage = historyLoaded ? lastUserAuthoredClientId(messages) : undefined;
+  // 离开后只依赖宿主的真人消息版本，不读取仍挂在栈里的展示缓存。
+  const lastUserMessage = canAutoArchive && historyLoaded ? lastUserAuthoredClientId(messages) : undefined;
   useEffect(() => {
     if (sessionId && lastUserMessage !== undefined) taskAutoArchive.noteUserMessage(sessionId, lastUserMessage);
   }, [sessionId, canAutoArchive, lastUserMessage]);
@@ -148,9 +148,9 @@ async function hostArchiveStatus(invoke: RemoteInvoke, deviceId: string, session
   try {
     const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
       { collectionId: 'plugin-results', kind: 'card', id: sessionId }, undefined, CARD_PRIMITIVES, 'task-auto-archive');
-    const data = result.blocks?.find(block => block.id === 'archive')?.data as { archiveStatus?: TaskPrArchiveStatus; humanRevision?: string; hasUnmergedPr?: unknown } | undefined;
+    const data = result.blocks?.find(block => block.id === 'archive')?.data as { archiveStatus?: TaskPrArchiveStatus; humanRevision?: string; hasUnmergedPr?: unknown; optedOut?: unknown } | undefined;
     const status = data?.archiveStatus;
-    if (status === 'disabled') return { status };
+    if (status === 'disabled') return data?.optedOut === true ? { status, optedOut: true } : { status };
     if ((status === 'ready' || status === 'waiting') && typeof data?.humanRevision === 'string')
       return { status, humanRevision: data.humanRevision, ...(data.hasUnmergedPr === true ? { hasUnmergedPr: true } : {}) };
     return { status: 'disabled' };

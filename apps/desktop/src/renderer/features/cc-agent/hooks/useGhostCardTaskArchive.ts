@@ -107,7 +107,7 @@ export function useGhostCardTaskArchive({
 
   // 历史加载完成后才报告:还没读到的消息不能当成新消息。
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !canAutoArchive) return;
     const report = () => {
       const state = makerChatStore.getSnapshot(sessionId);
       if (state.historyLoaded) noteGhostCardTaskUserMessage(sessionId, lastUserAuthoredMessage(state.messages));

@@ -20,6 +20,8 @@ export interface TaskArchiveSnapshot {
   status: TaskPrArchiveStatus;
   /** A waiting response may be inconclusive; only this evidence releases continuation protection. */
   hasUnmergedPr?: true;
+  /** No effective card opts in, rather than just temporarily being unable to archive. */
+  optedOut?: true;
   humanRevision?: string;
 }
 
@@ -74,8 +76,6 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
    * 待生效时最后一条用户消息的 clientId(undefined = 当时还不知道)。
    */
   const armed = new Map<string, { cards: Set<string>; baseline: string | null | undefined }>();
-  /** 任务里最后一条用户发的消息(由任务页在历史加载完成后报告)。 */
-  const lastUserMessage = new Map<string, string | null>();
   const left = new Map<string, { timer?: ReturnType<typeof setTimeout> }>();
   const stopChecking = (id: string) => {
     clearTimeout(left.get(id)?.timer);
@@ -85,6 +85,11 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
 
   const changed = (sessionId: string): void => {
     for (const listener of changeListeners) listener(sessionId);
+  };
+  const clearCycle = (sessionId: string): void => {
+    const wasArmed = armed.delete(sessionId);
+    const wasCancelled = cancelled.delete(sessionId);
+    if (wasArmed || wasCancelled) changed(sessionId);
   };
   const getState = (sessionId: string): GhostCardTaskAutoArchiveState => {
     if (!enabledViews.has(sessionId) || !armed.has(sessionId)) return 'inactive';
@@ -129,7 +134,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       if (on) {
         if (!entry) {
           const view = enabledViews.get(sessionId);
-          armed.set(sessionId, { cards: new Set([cardId]), baseline: lastUserMessage.get(sessionId) });
+          armed.set(sessionId, { cards: new Set([cardId]), baseline: view?.lastMessage });
           // Once the card qualifies, the task's cancellation owns the reply protection.
           if (view?.continuedWithoutCard) {
             view.continuedWithoutCard = false;
@@ -141,9 +146,7 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       }
       if (!entry?.cards.delete(cardId) || entry.cards.size > 0) return;
       // 任务里最后一张符合条件的卡片也退出了:清除本次取消状态,下次重新开始。
-      armed.delete(sessionId);
-      cancelled.delete(sessionId);
-      changed(sessionId);
+      clearCycle(sessionId);
     },
     armedCards(sessionId) {
       return [...(armed.get(sessionId)?.cards ?? [])];
@@ -159,14 +162,13 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       }
     },
     noteUserMessage(sessionId, clientId) {
-      lastUserMessage.set(sessionId, clientId);
-      const entry = armed.get(sessionId);
       const view = enabledViews.get(sessionId);
-      if (view) {
-        if (!entry && clientId !== null && view.lastMessage !== undefined && clientId !== view.lastMessage)
-          view.continuedWithoutCard = true;
-        view.lastMessage = clientId;
-      }
+      if (!view) return; // Once left, only the host's persisted revision can prove a reply.
+      const entry = armed.get(sessionId);
+      if (clientId === null && (view.lastMessage != null || entry?.baseline != null)) return;
+      if (!entry && clientId !== null && view.lastMessage !== undefined && clientId !== view.lastMessage)
+        view.continuedWithoutCard = true;
+      view.lastMessage = clientId;
       if (!entry) return;
       if (entry.baseline === undefined) entry.baseline = clientId;
       else if (entry.baseline !== clientId) cancel(sessionId);
@@ -182,17 +184,14 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       let confirmedMerged = false;
       const readStatus: ReadTaskArchiveStatus = async () => {
         if (!current()) return 'disabled';
-        const { status, hasUnmergedPr, humanRevision } = await read();
-        if (!current() || status === 'disabled') return 'disabled';
-        if (status === 'waiting' && hasUnmergedPr) {
+        const { status, hasUnmergedPr, optedOut, humanRevision } = await read();
+        if (!current()) return 'disabled';
+        if ((status === 'waiting' && hasUnmergedPr) || (status === 'disabled' && optedOut)) {
           confirmedMerged = false;
           continuedWithoutCard = false;
-          if (cancelled.delete(sessionId)) {
-            armed.delete(sessionId);
-            changed(sessionId);
-          }
+          clearCycle(sessionId);
         }
-        if (cancelled.has(sessionId)) return 'disabled';
+        if (status === 'disabled' || cancelled.has(sessionId)) return 'disabled';
         baseline ??= humanRevision;
         const continuedAfterLeave = baseline !== humanRevision;
         // Once the host has confirmed the merge, a reply outlives this particular visit.

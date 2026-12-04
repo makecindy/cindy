@@ -10119,7 +10119,8 @@ async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnap
     const button = readTaskArchiveButton(html);
     if (button?.auto && !readGhostCardSupersededBy(html)) keys.add(button.key);
   }
-  if (!keys.size || !current()) return { status: 'disabled' };
+  if (!current() || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
+  if (!keys.size) return { status: 'disabled', optedOut: true };
   const humanRevision = await readTaskArchiveHumanRevision(sessionId);
   const git = await loadGitContextIpc();
   if (humanRevision === undefined || !current()) return { status: 'disabled' };

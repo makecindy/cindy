@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
   sessions: [] as Array<Record<string, unknown>>,
   running: false,
   hostSessionStatus: 'active' as 'active' | 'archived' | 'deleted' | null,
-  hostAuto: true as boolean | 'error' | 'waiting' | 'unconfirmed',
+  hostAuto: true as boolean | 'error' | 'waiting' | 'unconfirmed' | 'opted-out',
   statusReadError: null as Error | null,
   failStatusReadAfter: 0,
   preflightFailure: null as 'maker:schedule:list' | 'worktree:removal-preview' | null,
@@ -31,8 +31,9 @@ vi.mock('@/device-link/remoteResources', () => ({
       if (h.statusReadError && h.failStatusReadAfter-- <= 0) throw h.statusReadError;
       return { blocks: [{ id: 'archive', data: {
         humanRevision: h.humanRevision,
-        archiveStatus: h.hostAuto === 'waiting' || h.hostAuto === 'unconfirmed' ? 'waiting' : h.hostAuto ? 'ready' : 'disabled',
+        archiveStatus: h.hostAuto === 'waiting' || h.hostAuto === 'unconfirmed' ? 'waiting' : h.hostAuto === true ? 'ready' : 'disabled',
         ...(h.hostAuto === 'waiting' ? { hasUnmergedPr: true } : {}),
+        ...(h.hostAuto === 'opted-out' ? { optedOut: true } : {}),
       } }] };
     }
     return { blocks: [{ primitive: 'plugin-card-actions', data: { taskArchive: { auto: h.hostAuto } } }] };
@@ -139,8 +140,8 @@ describe('auto-archive when leaving the phone task page', () => {
   });
 
   // #14888, unit: a reply cancels the current merged cycle even without a card.
-  // Only an authoritative unmerged result turns a later departure into a new cycle.
-  it('preserves cancellation across card-free visits until the host confirms a new PR cycle', async () => {
+  // Only an authoritative loss of eligibility ends the cancelled cycle, not a generic disabled response.
+  it.each(['waiting', 'opted-out'] as const)('preserves cancellation across card-free visits until the host confirms %s', async (reset) => {
     vi.useFakeTimers();
     try {
       patches.length = 0;
@@ -162,10 +163,17 @@ describe('auto-archive when leaving the phone task page', () => {
       h.hostAuto = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
       expect(patches).toEqual([]);
-      h.hostAuto = 'waiting';
+      h.hostAuto = false;
       await visit();
       h.hostAuto = true;
-      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      await visit();
+      expect(patches).toEqual([]);
+      h.hostAuto = reset;
+      await visit();
+      expect(patches).toEqual([]);
+      h.hostAuto = true;
+      if (reset === 'waiting') await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      else await visit();
       expect(patches.map(({ patch }) => patch.status)).toEqual(['archived']);
     } finally {
       vi.useRealTimers();
@@ -384,6 +392,32 @@ describe('auto-archive when leaving the phone task page', () => {
       h.hostAuto = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
       expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
+      await act(async () => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #14888, unit: after blur a mounted page can lose its message window, but
+  // no new human revision was persisted on the host. The archive must still finish.
+  it('does not cancel a departed task when its mounted page loses cached messages', async () => {
+    vi.useFakeTimers();
+    try {
+      patches.length = 0;
+      h.sessions = [session];
+      h.bound = ['PR follow-up'];
+      const root = createRoot(document.createElement('div'));
+      const render = (messages: unknown[]) => act(async () => root.render(createElement(Page, { id: 's', messages })));
+      const messages = [{ role: 'user', clientId: 'history' }];
+      await render(messages);
+      taskAutoArchive.setArmed('s', 'card', true);
+      Object.assign(h, { focused: false, pathname: '/sessions/other' });
+      await render(messages);
+      await render([]);
+      expect(patches).toEqual([]);
+      h.bound = [];
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches.map(({ patch }) => patch.status)).toEqual(['archived']);
       await act(async () => root.unmount());
     } finally {
       vi.useRealTimers();
