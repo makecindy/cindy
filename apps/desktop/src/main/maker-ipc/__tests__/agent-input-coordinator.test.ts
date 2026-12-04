@@ -135,6 +135,67 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+// #15217, unit tier. A deadline can pass while the receiver is paused or running.
+// Older tests only settle explicit withdrawals and do not exercise dispatch at equality.
+describe('session delivery deadline', () => {
+  // #15217 review: both recovery paths copy the accepted input back to the queue.
+  it.each([false, true])('recovers an accepted turn after its deadline (progress=%s)', async progress => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    h.setHasAssistantProgressAfter(async () => progress);
+    const sid = 'deadline-recovery';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('accepted', 'original', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'original' } }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    now = 1000;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it('skips an already expired delivery admitted to an idle queue', async () => {
+    const h = createHarness({ now: () => 1000 });
+    const sid = 'idle-deadline-target';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('expired', 'stale', { expiresAtMs: 999,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } }));
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce());
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it.each(['drain', 'steer'] as const)('skips expired input on %s and sends the next item once', async path => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    const sid = 'deadline-target';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const first = makeItem('A', 'stale', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } });
+    h.coordinator.enqueue(sid, first);
+    h.coordinator.enqueue(sid, makeItem('B', 'still valid'));
+    await flush();
+    if (path === 'drain') h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    now = 1000;
+    if (path === 'steer') {
+      expect(await h.coordinator.steer(sid, first, { removeFromQueue: true })).toBe(false);
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+    }
+    h.setRunning(false);
+    if (path === 'drain') h.coordinator.resume(sid);
+    else h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('B');
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'A' }), { expired: true });
+  });
+});
+
 describe('task action dispatch authorization', () => {
   // Unit integration, shared-task-mode.md: the new native handoff must join the
   // existing busy input queue and dispatch once when idle, preserving author/runtime.
@@ -1323,7 +1384,9 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(deps.interactions.resumeTimeout).not.toHaveBeenCalled();
   });
 
-  // Unit / shared Pi retry: distinguish an idle task from an admitted recovery.
+  // Unit / #15048: run the shared production action with the real coordinator.
+  // Existing coverage proved no dispatch, but incorrectly accepted a success receipt.
+  // Minimal failure: retry an idle Pi task with no recovery; no external resources.
   it('does not enqueue or dispatch a Pi control retry without recoverable input', async () => {
     const h = createHarness(), sid = 'pi-control-retry-noop';
     h.setAgentKind('pi');
@@ -1331,7 +1394,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       coordinator: h.coordinator, persist: async () => {}, compact: async () => {},
     });
     await flush();
-    expect(result).toEqual({ ok: true, result: { executionPaused: false, queuePaused: false } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'RETRY_NOT_STARTED' });
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
@@ -1344,11 +1407,34 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     h.setHasAssistantProgressAfter(async () => false); h.setRunning(true);
     let maySubmit = true;
     const beforeMutation = async () => { if (!maySubmit) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); };
-    await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation, beforeDelivery: async () => {} }, {
+    const result = await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation, beforeDelivery: async () => {} }, {
       coordinator: h.coordinator, persist: async () => {}, compact: async () => {},
     });
+    expect(result).toMatchObject({ ok: true, result: { status: 'requested' } });
+    expect(h.sendToAgent).toHaveBeenCalledOnce(); // Accepted into the queue, not dispatched yet.
     maySubmit = false; h.setRunning(false); h.coordinator.wakeSession(sid, 'idle'); await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit / #15048: a recovery can disappear during the real progress read.
+  // Neither an entry-time recovery check nor the final projection proves this call retried.
+  it('reports a control retry superseded during the progress read as not started', async () => {
+    const h = createHarness(), sid = 'retry-recovery-superseded';
+    h.coordinator.enqueue(sid, makeItem('original', 'original')); await flush();
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'error', 'failed'); await flush();
+    const read = deferred<boolean>();
+    const entered = deferred<void>();
+    h.setHasAssistantProgressAfter(async () => { entered.resolve(); return read.promise; });
+    const retry = runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation: async () => {} }, {
+      coordinator: h.coordinator, persist: async () => {}, compact: async () => {},
+    });
+    await entered.promise;
+    h.coordinator.clearError(sid);
+    read.resolve(false);
+    expect(await retry).toMatchObject({ ok: false, errorCode: 'RETRY_NOT_STARTED' });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
   it.each([false, true])('returns compact status and native counts without queued content (native=%s)', async native => {
@@ -2427,6 +2513,7 @@ function unsupportedChatBridgeImageError(feature = "input content part 'input_im
 }
 
 function createHarness(opts?: {
+  now?: () => number;
   workerInputs?: WeakSet<object>;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
@@ -2586,6 +2673,7 @@ function createHarness(opts?: {
   >(async () => []);
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
+    now: opts?.now,
     workerInputs: opts?.workerInputs,
     sendToSessionHint: opts?.sendToSessionHint,
     rewindPersistedUserMessageAfterClear,
@@ -2995,7 +3083,10 @@ describe('agent-chosen control steering', () => {
       coordinator: control.coordinator, persist: async () => {}, compact: async () => {},
     });
     await flush();
-    expect(result).toMatchObject({ ok: true });
+    // An uncertain ACK without recoverable input is still a no-op for retry.
+    // Preserve explicit-user parity below, while reporting that no retry was scheduled.
+    expect(result).toMatchObject(action === 'retry'
+      ? { ok: false, errorCode: 'RETRY_NOT_STARTED' } : { ok: true });
     expect(control.coordinator.isPausedForUncertainDelivery(sid)).toBe(user.coordinator.isPausedForUncertainDelivery(sid));
     expect(control.coordinator.isQueuePaused(sid)).toBe(user.coordinator.isQueuePaused(sid));
     expect(control.sendToAgent.mock.calls.map(call => call[1])).toEqual(user.sendToAgent.mock.calls.map(call => call[1]));
@@ -6244,6 +6335,8 @@ describe('AgentInputCoordinator send transaction', () => {
     });
   });
 
+  // Unit / #15048: existing image-only coverage did not check the control receipt.
+  // A recovery that cannot produce safe input must fail without discarding it.
   it.each([false, true])('retries remaining reference files or keeps image-only recovery without fabricating text (reference=%s)', async withReference => {
     const h = createHarness();
     const sid = 'retry-unsupported-image-only';
@@ -6294,7 +6387,11 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.onTurnEvent(sid, 'error', error);
     await flush();
 
-    await h.coordinator.retryLastError(sid);
+    const result = await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation: async () => {} }, {
+      coordinator: h.coordinator, persist: async () => {}, compact: async () => {},
+    });
+    expect(result).toMatchObject(withReference
+      ? { ok: true, result: { status: 'requested' } } : { ok: false, errorCode: 'RETRY_NOT_STARTED' });
     await flush();
 
     if (withReference) {
@@ -11017,7 +11114,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     };
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
-      sessionExists: async () => true, getLiveSession: () => live,
+      sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
@@ -11092,7 +11189,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     };
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
-      sessionExists: async () => true, getLiveSession: () => live,
+      sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {

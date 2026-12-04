@@ -16,7 +16,12 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
-import { installedGhostStoragePart, installedGhostWebviewPartitionClaim } from '../../shared/pluginIdentity';
+import {
+  appendGhostPanelSlotToken,
+  ghostPanelSlotScopeFromUrl,
+  installedGhostStoragePart,
+  installedGhostWebviewPartitionClaim,
+} from '../../shared/pluginIdentity';
 import { buildGhostMainViewThemeCss, createGhostThemeInjector, observeHostTheme } from './ghostPanelTheme';
 import {
   clearGhostUnread,
@@ -34,6 +39,8 @@ import {
  */
 
 const log = createLogger('GhostWebview');
+
+let nextPanelSlotRequestSeq = 0;
 
 /** 面板 webview 被销毁的原因类别:卸载 / 依赖变化后原位重挂 / 崩溃或加载失败。 */
 type WebviewCloseReason = 'unmount' | 'reload' | 'crash';
@@ -204,6 +211,7 @@ export function GhostWebviewBody({
   html,
   query,
   wallpaperCanvas = false,
+  allowMultiple = false,
   onHostNode,
 }: {
   ghost: Pick<InstalledGhost, 'manifest' | 'dir' | 'namespace'> & Partial<Pick<InstalledGhost, 'approval'>>;
@@ -215,6 +223,8 @@ export function GhostWebviewBody({
   query?: string;
   /** Main-view pages share the host canvas, including when docked or detached. */
   wallpaperCanvas?: boolean;
+  /** 插件显式声明 `mainView.multiple: true` 时跳过单活槽位互斥。 */
+  allowMultiple?: boolean;
   onHostNode?: (node: HTMLDivElement | null) => void;
 }): ReactNode {
   const { manifest } = ghost;
@@ -262,90 +272,159 @@ export function GhostWebviewBody({
     if (crashed || !html || librarySwapping) return;
     const host = hostRef.current;
     if (!host) return;
-    const webview = document.createElement('webview') as WebviewTag;
-    webview.setAttribute('partition', partitionClaim);
-    webview.setAttribute('src', `${GHOST_SCHEME}://${manifest.id}/${html}${query ? `?${query}` : ''}`);
-    webview.setAttribute('style', 'display:flex;flex:1 1 auto;width:100%;height:100%;');
     let disposed = false;
-    let themeTimer: ReturnType<typeof setTimeout> | null = null;
-    // 状态机见 createGhostThemeInjector:换肤误触发去重、dom-ready(含拖动
-    // 换位触发的 Electron 整页重载)无条件重灌,规则都封在里面(带单测)。
-    const injector = createGhostThemeInjector(webview, wallpaperCanvas ? buildGhostMainViewThemeCss : undefined);
-    // 突发属性变动(换肤瞬间多个属性接连翻动)合并成一次注入。
-    const scheduleInjectTheme = () => {
-      if (themeTimer !== null) return;
-      themeTimer = setTimeout(() => {
-        themeTimer = null;
-        if (!disposed) injector.inject();
-      }, 50);
-    };
-    const onDomReady = () => injector.onDomReady();
-    const onGone = () => {
-      if (disposed) return;
-      crashMarkedRef.current = true;
-      setCrashed(true);
-    };
-    // 主文档缺失、协议供片失败等必须进入可恢复错误态，不能留下白屏。
-    // -3 = ABORTED（导航中断）；子 frame 失败也不代表主页面已经失效。
-    const onFailLoad = (event: Electron.DidFailLoadEvent) => {
-      if (disposed || event.errorCode === -3 || !event.isMainFrame) return;
-      crashMarkedRef.current = true;
-      setCrashed(true);
-    };
-    // 右键产物 cell → 宿主自绘菜单(复制文件 / 打开所在目录,与聊天媒体同款)。
-    // context-menu 是 Chromium 对真实右键的原生上报,guest 脚本 dispatchEvent
-    // 触发不了;地址过 main 闸(形状/归属/mime)换发 cindy-media:// 后才弹,
-    // 非本意识名下的产物静默不弹(与预览闸同纪律,不给沙箱差异面)。
-    const onContextMenu = (e: ContextMenuEvent) => {
-      const uri = pickGhostPanelMediaUri(e.params, manifest.id);
-      if (!uri) return;
-      // 坐标:webview 转发的 context-menu params.x/y 已经是宿主窗口坐标系
-      // (OOPIF 命中测试按根帧算;Windows 实测 2077 > 面板宽,叠加 rect 会把
-      // 菜单顶出屏外),直接用,不要再加 webview 偏移。
-      const pos = { x: e.params.x, y: e.params.y };
-      void window.electronAPI.ghosts.resolvePanelMedia(uri, 'menu', instanceId).then(
-        ({ url, kind }) => {
-          if (disposed) return;
-          // 焦点还在 guest 里,不挪回宿主的话 Esc/方向键进不了菜单
-          // (与 GhostMediaLightboxHost 同款处理)。
-          const active = document.activeElement;
-          if (active instanceof HTMLElement) active.blur();
-          setMediaMenu({ ...pos, url, kind: kind ?? 'image' });
-        },
-        () => {
-          /* 过闸失败:静默不弹(调用方无需区分原因)。 */
-        },
-      );
-    };
-    webview.addEventListener('dom-ready', onDomReady);
-    webview.addEventListener('render-process-gone', onGone);
-    webview.addEventListener('did-fail-load', onFailLoad);
-    webview.addEventListener('context-menu', onContextMenu);
-    const unobserveTheme = observeHostTheme(scheduleInjectTheme);
-    host.appendChild(webview);
-    // 每次创建 / 销毁各一条:只记插件实例 id、存活毫秒与原因类别,不带 URL 与页面内容。
-    const createdAt = Date.now();
-    log.info('webview created', { instanceId });
-    return () => {
-      const reason = toWebviewCloseReason(crashMarkedRef.current, unmountingRef.current);
+    let cleanupWebview: (() => void) | null = null;
+    const targetSrc = `${GHOST_SCHEME}://${manifest.id}/${html}${query ? `?${query}` : ''}`;
+
+    const mountWebview = (slotToken?: string): (() => void) => {
       crashMarkedRef.current = false;
-      log.info('webview destroyed', { instanceId, aliveMs: Date.now() - createdAt, reason });
+      const webview = document.createElement('webview') as WebviewTag;
+      webview.setAttribute('partition', partitionClaim);
+      webview.setAttribute(
+        'src',
+        slotToken ? appendGhostPanelSlotToken(targetSrc, slotToken) : targetSrc,
+      );
+      webview.setAttribute('style', 'display:flex;flex:1 1 auto;width:100%;height:100%;');
+      let themeTimer: ReturnType<typeof setTimeout> | null = null;
+      // 状态机见 createGhostThemeInjector:换肤误触发去重、dom-ready(含拖动
+      // 换位触发的 Electron 整页重载)无条件重灌,规则都封在里面(带单测)。
+      const injector = createGhostThemeInjector(webview, wallpaperCanvas ? buildGhostMainViewThemeCss : undefined);
+      // 突发属性变动(换肤瞬间多个属性接连翻动)合并成一次注入。
+      const scheduleInjectTheme = () => {
+        if (themeTimer !== null) return;
+        themeTimer = setTimeout(() => {
+          themeTimer = null;
+          if (!disposed) injector.inject();
+        }, 50);
+      };
+      const onDomReady = () => injector.onDomReady();
+      const onGone = () => {
+        if (disposed) return;
+        crashMarkedRef.current = true;
+        setCrashed(true);
+      };
+      // 主文档缺失、协议供片失败等必须进入可恢复错误态，不能留下白屏。
+      // -3 = ABORTED（导航中断）；子 frame 失败也不代表主页面已经失效。
+      const onFailLoad = (event: Electron.DidFailLoadEvent) => {
+        if (disposed || event.errorCode === -3 || !event.isMainFrame) return;
+        crashMarkedRef.current = true;
+        setCrashed(true);
+      };
+      // 右键产物 cell → 宿主自绘菜单(复制文件 / 打开所在目录,与聊天媒体同款)。
+      // context-menu 是 Chromium 对真实右键的原生上报,guest 脚本 dispatchEvent
+      // 触发不了;地址过 main 闸(形状/归属/mime)换发 cindy-media:// 后才弹,
+      // 非本意识名下的产物静默不弹(与预览闸同纪律,不给沙箱差异面)。
+      const onContextMenu = (e: ContextMenuEvent) => {
+        const uri = pickGhostPanelMediaUri(e.params, manifest.id);
+        if (!uri) return;
+        // 坐标:webview 转发的 context-menu params.x/y 已经是宿主窗口坐标系
+        // (OOPIF 命中测试按根帧算;Windows 实测 2077 > 面板宽,叠加 rect 会把
+        // 菜单顶出屏外),直接用,不要再加 webview 偏移。
+        const pos = { x: e.params.x, y: e.params.y };
+        void window.electronAPI.ghosts.resolvePanelMedia(uri, 'menu', instanceId).then(
+          ({ url, kind }) => {
+            if (disposed) return;
+            // 焦点还在 guest 里,不挪回宿主的话 Esc/方向键进不了菜单
+            // (与 GhostMediaLightboxHost 同款处理)。
+            const active = document.activeElement;
+            if (active instanceof HTMLElement) active.blur();
+            setMediaMenu({ ...pos, url, kind: kind ?? 'image' });
+          },
+          () => {
+            /* 过闸失败:静默不弹(调用方无需区分原因)。 */
+          },
+        );
+      };
+      webview.addEventListener('dom-ready', onDomReady);
+      webview.addEventListener('render-process-gone', onGone);
+      webview.addEventListener('did-fail-load', onFailLoad);
+      webview.addEventListener('context-menu', onContextMenu);
+      const unobserveTheme = observeHostTheme(scheduleInjectTheme);
+      host.appendChild(webview);
+      // 每次创建 / 销毁各一条:只记插件实例 id、存活毫秒与原因类别,不带 URL 与页面内容。
+      const createdAt = Date.now();
+      log.info('webview created', { instanceId });
+      return () => {
+        const reason = toWebviewCloseReason(crashMarkedRef.current, unmountingRef.current);
+        crashMarkedRef.current = false;
+        log.info('webview destroyed', { instanceId, aliveMs: Date.now() - createdAt, reason });
+        injector.dispose();
+        if (themeTimer !== null) clearTimeout(themeTimer);
+        unobserveTheme();
+        webview.removeEventListener('dom-ready', onDomReady);
+        webview.removeEventListener('render-process-gone', onGone);
+        webview.removeEventListener('did-fail-load', onFailLoad);
+        webview.removeEventListener('context-menu', onContextMenu);
+        webview.remove();
+        // 菜单与 webview 同生共死:原位升级/重载导致的重挂载把开着的旧菜单
+        // 一并收掉,避免坐标/内容指向已不存在的旧面板上下文。
+        setMediaMenu(null);
+      };
+    };
+
+    const acquirePanelSlot = window.electronAPI?.ghosts?.acquirePanelSlot;
+    const releasePanelSlot = window.electronAPI?.ghosts?.releasePanelSlot;
+    if (allowMultiple || !acquirePanelSlot) {
+      cleanupWebview = mountWebview();
+      return () => {
+        disposed = true;
+        cleanupWebview?.();
+        cleanupWebview = null;
+      };
+    }
+
+    const requestId = `panel-slot-${++nextPanelSlotRequestSeq}`;
+    const slotScope = ghostPanelSlotScopeFromUrl(targetSrc);
+    let acquiredToken: string | null = null;
+    const releasedIds = new Set<string>();
+    const releaseId = (id: string) => {
+      if (releasedIds.has(id)) return;
+      releasedIds.add(id);
+      void releasePanelSlot?.(instanceId, id, slotScope)?.catch?.(() => {});
+    };
+
+    void acquirePanelSlot(instanceId, requestId, slotScope).then(
+      (lease) => {
+        if (disposed) {
+          if (lease?.acquired && lease.token) releaseId(lease.token);
+          return;
+        }
+        if (!lease?.acquired || !lease.token) {
+          setCrashed(true);
+          return;
+        }
+        if (!host.isConnected) {
+          releaseId(lease.token);
+          return;
+        }
+        acquiredToken = lease.token;
+        cleanupWebview = mountWebview(lease.token);
+      },
+      (err) => {
+        if (disposed) return;
+        log.warn('acquire panel slot failed', {
+          instanceId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        setCrashed(true);
+      },
+    );
+
+    return () => {
       disposed = true;
-      injector.dispose();
-      if (themeTimer !== null) clearTimeout(themeTimer);
-      unobserveTheme();
-      webview.removeEventListener('dom-ready', onDomReady);
-      webview.removeEventListener('render-process-gone', onGone);
-      webview.removeEventListener('did-fail-load', onFailLoad);
-      webview.removeEventListener('context-menu', onContextMenu);
-      webview.remove();
-      // 菜单与 webview 同生共死:原位升级/重载导致的重挂载把开着的旧菜单
-      // 一并收掉,避免坐标/内容指向已不存在的旧面板上下文。
-      setMediaMenu(null);
+      // 顺序约束:先 webview.remove() 卸载旧 guest,再释放单活许可,杜绝新旧 webview 并存。
+      cleanupWebview?.();
+      cleanupWebview = null;
+      if (acquiredToken) {
+        releaseId(acquiredToken);
+      } else {
+        // 等待 acquire 期间卸载:按 requestId 立即取消排队,避免泄漏或误触发 3s 强回收。
+        releaseId(requestId);
+      }
     };
     // version 入依赖:原位更新换版后 webview 重挂载,面板立刻跑新代码
     // (供片协议直读安装目录,不重挂会一直渲染旧版缓存的页面)。
-  }, [crashed, generation, librarySwapping, instanceId, approvalToken, partitionClaim, manifest.id, manifest.version, manifest.resolvedLocale, html, query, wallpaperCanvas]);
+  }, [allowMultiple, crashed, generation, librarySwapping, instanceId, approvalToken, partitionClaim, manifest.id, manifest.version, manifest.resolvedLocale, html, query, wallpaperCanvas]);
 
   if (crashed) {
     return (

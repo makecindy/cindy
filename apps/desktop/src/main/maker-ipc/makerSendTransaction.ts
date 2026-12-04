@@ -88,6 +88,7 @@ import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
+import { runTaskActionRequest } from './taskActionAuthorization.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -1014,11 +1015,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.closeSession(sessionId);
         // Rebuild the SDK handle with the repaired cwd and current MCP options.
         createOpts.preserveStartupStoppedError = true;
+        // Rebuilding the receiver is Host runtime work, not another mutation by
+        // the sender's admitting turn. Account/startup fences remain inside
+        // bootstrap; the queued input keeps its own per-message delivery guard.
         const {
           session: newSess,
           didInjectOrcaInstructions,
           didInjectProjectContext,
-        } = await deps.bootstrapSession(createOpts);
+        } = await runTaskActionRequest(() => deps.bootstrapSession(createOpts));
         await deps.markOrcaRoleIfNeeded(newSess.id, createOpts.orcaRole);
         deps.log.info('send: rehydrate active session', {
           sessionId,
@@ -1151,11 +1155,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?.();
     try {
       createOpts.preserveStartupStoppedError = true;
+      // A queued receiver may also need its first runtime after the sender rolled over.
       const {
         session: lazySess,
         didInjectOrcaInstructions,
         didInjectProjectContext,
-      } = await (recovery
+      } = await runTaskActionRequest(() => recovery
         ? deps.bootstrapSession(createOpts, assertStartupCurrent, recovery)
         : assertStartupCurrent ? deps.bootstrapSession(createOpts, assertStartupCurrent) : deps.bootstrapSession(createOpts));
       await deps.markOrcaRoleIfNeeded(lazySess.id, createOpts.orcaRole);

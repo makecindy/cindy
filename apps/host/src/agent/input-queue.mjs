@@ -388,6 +388,7 @@ export function createInputQueue(deps) {
       coordinator: () => coordinator,
       history: id => executor.autoResumeHistory(id),
       getSession: id => deps.getMaker()?.getSession(id),
+      closeSessionForRebuild: id => executor.closeRuntime(id),
       createDbMessage: (id, input, options) => deps.persistMessage?.(id, input, options),
       onTakeoverReleased: (id, reason) => releaseResumeOrigin(id, reason),
       onSuppressedErrorSurfaced: (id, detail) => {

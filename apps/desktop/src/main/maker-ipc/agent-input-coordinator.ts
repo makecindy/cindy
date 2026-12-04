@@ -394,6 +394,7 @@ export type AgentInputSendResult =
     };
 
 export interface AgentInputCoordinatorDeps {
+  now?: () => number;
   /**
    * The host-reconciled send_to_session route of the runtime that receives this input: 'live' for a steer
    * into the running turn, 'send' for a dispatch whose send transaction may first apply a pending switch.
@@ -740,7 +741,7 @@ export interface AgentInputCoordinatorDeps {
    * host 用它释放按 clientId 暂存的 accepted 副作用(如 orca 排队消息的回调表),
    * 否则被丢弃项的暂存条目会永久泄漏。
    */
-  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; sealDelivery?: true }) => void;
+  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; expired?: true; sealDelivery?: true }) => void;
   /**
    * 排队项派发那一刻，追加在发给模型的 wire 消息末尾的宿主说明；返回 null 不追加。
    * `pendingQueue` 是该项取出后仍在等待的队列。说明不写回队列项（不进排队正文与落库正文）。
@@ -3181,6 +3182,7 @@ export class AgentInputCoordinator {
       });
       return true;
     }
+    if (steersStoredQueueItem && this.expirePendingSessionInput(sessionId, item)) return false;
     if (!steersStoredQueueItem && this.isDuplicateEnqueueClientId(state, item.clientId)) {
       log.info('steer ignored: duplicate clientId (control-side resend)', {
         sessionId,
@@ -4250,6 +4252,14 @@ export class AgentInputCoordinator {
 
   /** 用户点「重试 / 继续任务」。行为见 performRetryLastError。 */
   async retryLastError(
+    ...args: Parameters<AgentInputCoordinator['retryLastErrorWithOutcome']>
+  ): Promise<AgentInputProjection> {
+    const { projection } = await this.retryLastErrorWithOutcome(...args);
+    return projection;
+  }
+
+  /** Control receipts need the transaction outcome, not just the resulting queue snapshot. */
+  async retryLastErrorWithOutcome(
     sessionId: string,
     expectedQueueHeadClientId?: string,
     expectedSwitchRevision?: number,
@@ -4265,7 +4275,7 @@ export class AgentInputCoordinator {
       ownerConfirmed?: boolean;
       confirmedRecoveryClientId?: string;
     },
-  ): Promise<AgentInputProjection> {
+  ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const confirmedRecoveryClientId = typeof guards?.confirmedRecoveryClientId === 'string'
       && guards.confirmedRecoveryClientId.trim().length > 0
       ? guards.confirmedRecoveryClientId.trim()
@@ -4278,10 +4288,9 @@ export class AgentInputCoordinator {
       ? recovery : undefined;
     if (claim) this.manualRetryClaims.set(claim, (this.manualRetryClaims.get(claim) ?? 0) + 1);
     try {
-      const { projection } = await this.performRetryLastError(sessionId, {
+      return await this.performRetryLastError(sessionId, {
         expectedQueueHeadClientId, expectedSwitchRevision, ...guards, ownerConfirmed, confirmedRecoveryClientId,
       });
-      return projection;
     } finally {
       if (claim) {
         const remaining = (this.manualRetryClaims.get(claim) ?? 1) - 1;
@@ -4705,6 +4714,8 @@ export class AgentInputCoordinator {
       }
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
+      // A retry continues a turn that already started. Do not persist its original start deadline.
+      delete item.expiresAtMs;
       for (const replayItem of [item, ...replayFollowers]) this.acceptedHistoryReplays.add(replayItem);
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       inheritTelegramQuestionRetry(recovery.item, item);
@@ -4808,6 +4819,13 @@ export class AgentInputCoordinator {
     return this.removeQueuedInput(sessionId, clientId);
   }
 
+  private expirePendingSessionInput(sessionId: string, item: AgentInputQueuedMessage): boolean {
+    if (item.expiresAtMs === undefined || item.origin?.kind !== 'session') return false;
+    if ((this.deps.now?.() ?? Date.now()) < item.expiresAtMs) return false;
+    this.removeQueuedInput(sessionId, item.clientId, false, true);
+    return true;
+  }
+
   private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
     const failed = state.pendingQueue.find(item => item.clientId === clientId);
     if (failed) {
@@ -4909,7 +4927,7 @@ export class AgentInputCoordinator {
   }
 
   /** Failed admission releases callbacks without publishing a user withdrawal. */
-  private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false): AgentInputProjection {
+  private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false, expired = false): AgentInputProjection {
     const state = this.getState(sessionId);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', state.pendingQueue.find((item) => item.clientId === clientId));
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
@@ -4929,6 +4947,7 @@ export class AgentInputCoordinator {
     }
     if (removed) {
       if (admissionFailed) this.deps.onDiscardedQueuedMessage?.(sessionId, removed, { admissionFailed: true });
+      else if (expired) this.deps.onDiscardedQueuedMessage?.(sessionId, removed, { expired: true });
       else this.deps.onDiscardedQueuedMessage?.(sessionId, removed);
     }
     // 显式移除的消息从未派发:该 clientId 允许被合法地重新入队(重排/再发都是
@@ -7001,10 +7020,11 @@ export class AgentInputCoordinator {
       this.scheduleExternalTurnRetryIfNeeded(sessionId, state, `drain-blocked:${reason}`);
       return;
     }
+    if (this.expirePendingSessionInput(sessionId, drainHead)) return;
+    this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
     const items = this.selectDrainBatch(state, drainHead);
     const replay = this.replayBatches.get(drainHead);
-    this.botRouteIdleWaits.delete(drainHead);
     let head = drainHead;
     for (const item of items) {
       this.queuedRemoteCompatRefusals.delete(item);

@@ -23,6 +23,7 @@ import {
   saveCancelledInputDelivery,
   hasInputDeliveryCancellation,
   readInputDeliveryReceipts,
+  readExpiredSessionInput,
 } from '../agentInputQueueSnapshots.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 
@@ -72,6 +73,22 @@ function installDb(
 }
 
 describe('agent input queue snapshot durability boundary', () => {
+  // #15217, db tier: an empty queue previously gave senders no terminal evidence.
+  // One expired ID survives a new owner epoch and remains private to its sender.
+  it('reads the sender expiry receipt after queue removal and restart', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+      tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    try {
+      await saveCancelledInputDelivery('receiver', 'A', { senderSessionId: 'sender', expiresAtMs: 1000 });
+      mocks.epoch += 1;
+      expect(await readExpiredSessionInput('receiver', 'A', 'sender')).toEqual({
+        status: 'expired', source: 'sender', expires_at: '1970-01-01T00:00:01.000Z',
+      });
+      expect(await readExpiredSessionInput('receiver', 'A', 'other')).toBeNull();
+    } finally { sqlite.close(); }
+  });
   // #9346, db tier: real writer/readers must not retire B before the [A+B]
   // snapshot owns B's body. Existing tests only cover single delivery IDs.
   // Two rows and an injected snapshot/alias failure expose both crash windows.
