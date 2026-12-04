@@ -5683,17 +5683,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// Development preview: render a saved view model and open the panel without main.
   private func startPreview(path: String, args: [String]) {
     guard let data = FileManager.default.contents(atPath: path) else {
-      FileHandle.standardError.write(Data("menubar: preview file missing\n".utf8))
-      NSApp.terminate(nil)
-      return
+      Self.failPreview("preview file missing")
     }
     do {
       let view = try decoder.decode(MBView.self, from: data)
       store.apply(view)
     } catch {
-      FileHandle.standardError.write(Data("menubar: preview decode failed: \(error)\n".utf8))
-      NSApp.terminate(nil)
-      return
+      Self.failPreview("preview decode failed: \(error)")
     }
     if let index = args.firstIndex(of: "--appearance"), index + 1 < args.count {
       NSApp.appearance = NSAppearance(named: args[index + 1] == "dark" ? .darkAqua : .aqua)
@@ -5750,13 +5746,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // --hold <seconds> keeps the panel open over the real desktop to try by hand, then quits.
     var hold: Double?
     if let index = args.firstIndex(of: "--hold"), index + 1 < args.count { hold = Double(args[index + 1]) }
-    if let hold { DispatchQueue.main.asyncAfter(deadline: .now() + hold) { NSApp.terminate(nil) } }
-    let shouldPin = snapshotPath != nil || recordDir != nil || hold != nil
+    let capturesOutput = snapshotPath != nil || recordDir != nil
+    if let hold, !capturesOutput { DispatchQueue.main.asyncAfter(deadline: .now() + hold) { NSApp.terminate(nil) } }
+    let shouldPin = capturesOutput || hold != nil
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
       self?.controller?.openForPreview(page: page, route: routeStart, pinned: shouldPin) {
-        guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else { return }
+        guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else {
+          if capturesOutput { Self.failPreview("preview window unavailable") }
+          return
+        }
         FileHandle.standardError.write(Data("menubar: preview window \(window.windowNumber)\n".utf8))
-        if let stage { PreviewStage.show(stage, behind: window) }
+        if let stage, !PreviewStage.show(stage, behind: window) {
+          Self.failPreview("could not set up the preview backdrop")
+        }
         // Glass is drawn dimmer and flatter while its window is not key. A click on the status
         // item makes the panel key; opened from a shell it often is not, so a staged or held
         // preview takes key itself and shows what users see.
@@ -5771,13 +5773,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           }
           guard let snapshotPath else { return }
           DispatchQueue.main.asyncAfter(deadline: .now() + snapshotDelay) {
-            if stage != nil {
-              if !window.isKeyWindow {
-                FileHandle.standardError.write(Data("menubar: the panel is not key, so its glass is dimmer in this capture than in use\n".utf8))
+            do {
+              if stage != nil {
+                if !window.isKeyWindow {
+                  FileHandle.standardError.write(Data("menubar: the panel is not key, so its glass is dimmer in this capture than in use\n".utf8))
+                }
+                try PreviewStage.capture(window, to: snapshotPath)
+              } else {
+                try Self.writeSnapshot(of: window, to: snapshotPath)
               }
-              PreviewStage.capture(window, to: snapshotPath)
-            } else {
-              Self.writeSnapshot(of: window, to: snapshotPath)
+            } catch {
+              Self.failPreview("snapshot failed: \(error)")
             }
             NSApp.terminate(nil)
           }
@@ -5800,14 +5806,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
+  private static func failPreview(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("menubar: \(message)\n".utf8))
+    exit(EXIT_FAILURE)
+  }
+
   /// Preview only: frames of whatever is animating, named by the milliseconds since the first.
   private static func record(_ window: NSWindow, into dir: String, frames: Int, gap: Double, lead: Double) {
-    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    do {
+      try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    } catch {
+      failPreview("could not create recording directory: \(error)")
+    }
     let started = Date()
     var taken = 0
     func next() {
       let elapsed = Int((Date().timeIntervalSince(started) * 1000).rounded())
-      writeSnapshot(of: window, to: (dir as NSString).appendingPathComponent(String(format: "frame-%05d.png", elapsed)))
+      do {
+        try writeSnapshot(of: window, to: (dir as NSString).appendingPathComponent(String(format: "frame-%05d.png", elapsed)))
+      } catch {
+        failPreview("could not write recording frame: \(error)")
+      }
       taken += 1
       guard taken < frames else { NSApp.terminate(nil); return }
       // Timed from the start, so a slow capture does not push every later frame back.
@@ -5819,15 +5838,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   /// Renders the panel into a PNG without screen recording access. The frosted material
   /// cannot be sampled this way, so the backdrop is a flat stand-in for it.
-  private static func writeSnapshot(of window: NSWindow, to path: String) {
-    guard let view = window.contentView else { return }
+  private static func writeSnapshot(of window: NSWindow, to path: String) throws {
+    guard let view = window.contentView else { throw PreviewCaptureError.renderFailed }
     let scale = window.backingScaleFactor
     let size = view.bounds.size
     guard let rep = NSBitmapImageRep(
       bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
-    else { return }
+    else { throw PreviewCaptureError.renderFailed }
     rep.size = size
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
@@ -5836,7 +5855,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSBezierPath(roundedRect: view.bounds, xRadius: PanelBackgroundView.radius, yRadius: PanelBackgroundView.radius).fill()
     NSGraphicsContext.restoreGraphicsState()
     view.cacheDisplay(in: view.bounds, to: rep)
-    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    guard let png = rep.representation(using: .png, properties: [:]) else { throw PreviewCaptureError.renderFailed }
+    try png.write(to: URL(fileURLWithPath: path))
   }
 
   private func startReadingStdin() {
@@ -5874,6 +5894,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+private enum PreviewCaptureError: Error {
+  case renderFailed
+  case screenCaptureFailed(status: Int32)
+  case emptyScreenCapture
+}
+
 /// Development preview only: a window with a known picture right behind the panel, and a
 /// snapshot taken from the screen, so a material is reviewed as it really renders.
 @MainActor
@@ -5882,8 +5908,8 @@ enum PreviewStage {
   /// Backdrop kept around the panel in the snapshot, so its edge and shadow are judged too.
   private static let margin: CGFloat = 40
 
-  static func show(_ kind: String, behind panel: NSWindow) {
-    guard let screen = panel.screen ?? NSScreen.main else { return }
+  static func show(_ kind: String, behind panel: NSWindow) -> Bool {
+    guard let screen = panel.screen ?? NSScreen.main else { return false }
     // Room below for a page the panel grows into after it opens.
     let sheet = panel.frame.insetBy(dx: PanelGlass.bleed, dy: PanelGlass.bleed)
     let top = sheet.maxY + margin
@@ -5904,28 +5930,35 @@ enum PreviewStage {
       // the wallpaper it has under the real menu bar item.
       stage.contentView = StageWallpaper(image: image, screenFrame: screen.frame, mirrored: sheet.midX < screen.frame.midX)
     } else {
-      FileHandle.standardError.write(Data("menubar: stage picture missing\n".utf8))
-      return
+      return false
     }
     stage.setFrame(frame, display: true)
     stage.order(.below, relativeTo: panel.windowNumber)
     window = stage
+    return true
   }
 
-  static func capture(_ panel: NSWindow, to path: String) {
+  static func capture(_ panel: NSWindow, to path: String) throws {
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent("cindy-menubar-capture-\(UUID().uuidString)", isDirectory: true)
+    try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: folder) }
+    let image = folder.appendingPathComponent("snapshot.png")
     // screencapture measures from the top-left corner of the first display.
     let primaryHeight = NSScreen.screens.first?.frame.height ?? panel.screen?.frame.height ?? 0
     let frame = panel.frame.insetBy(dx: PanelGlass.bleed - margin, dy: PanelGlass.bleed - margin)
     let rect = [frame.minX, primaryHeight - frame.maxY, frame.width, frame.height].map { String(Int($0.rounded())) }.joined(separator: ",")
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    task.arguments = ["-x", "-R", rect, path]
-    do {
-      try task.run()
-      task.waitUntilExit()
-    } catch {
-      FileHandle.standardError.write(Data("menubar: screen capture failed: \(error)\n".utf8))
+    task.arguments = ["-x", "-t", "png", "-R", rect, image.path]
+    try task.run()
+    task.waitUntilExit()
+    guard task.terminationReason == .exit, task.terminationStatus == 0 else {
+      throw PreviewCaptureError.screenCaptureFailed(status: task.terminationStatus)
     }
+    let png = try Data(contentsOf: image)
+    guard !png.isEmpty else { throw PreviewCaptureError.emptyScreenCapture }
+    try png.write(to: URL(fileURLWithPath: path), options: .atomic)
   }
 }
 
