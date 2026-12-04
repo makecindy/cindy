@@ -185,20 +185,11 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       if (command.portalCapture && command.lease) portal.prepare(command.lease);
       return;
     }
-    if (command.op === 'privacy-invalidate') {
-      if (live && command.lease === activeLease && typeof command.privacyEpoch === 'number') {
-        live.invalidate(command.privacyEpoch);
-      }
-      return;
-    }
     if (command.op === 'frame') {
       try {
-        const captured = !command.lease
-          ? null
-          : live && command.lease === activeLease
-            ? live.frame(command.privacyEpoch)
-            : portal.frame(command.lease);
-        void api.reply(command.id, captured).catch(() => {});
+        void api
+          .reply(command.id, command.lease ? portal.frame(command.lease) : null)
+          .catch(() => {});
       } catch {
         void api.reply(command.id, { error: 'DESKTOP_VIDEO_UNAVAILABLE' }).catch(() => {});
       }
@@ -413,7 +404,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             (keyframe) => api.liveScreenFrames!(lease, keyframe),
             () => current === generation,
             () => stop(),
-            { initialPrivacyEpoch: command.privacyEpoch },
           );
           if (current !== generation) {
             result.stop();

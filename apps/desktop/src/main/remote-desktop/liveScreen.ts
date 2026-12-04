@@ -21,7 +21,6 @@ import {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import type { LiveScreenEvent, LiveScreenOpened } from '../cindy-brain/liveScreenHost';
-import type { LiveScreenFrameBatch } from '../../shared/remoteDesktop';
 
 const log = createLogger('remote-desktop:live-screen');
 
@@ -119,14 +118,11 @@ export class LiveScreenInputMapper {
 
 export class LiveScreenSession {
   private opened: LiveScreenOpened | null;
-  private openedEpoch: number;
   private reopening: Promise<void> | null = null;
   private request: http.ClientRequest | null = null;
-  private queue: Array<{ message: Uint8Array; privacyEpoch: number }> = [];
+  private queue: Uint8Array[] = [];
   private queuedBytes = 0;
-  private waiter: ((batch: LiveScreenFrameBatch | null) => void) | null = null;
-  private privacyEpoch: number;
-  private streamActive = false;
+  private waiter: ((messages: Uint8Array[] | null) => void) | null = null;
   private streamEnded = false;
   /** Deltas are useless until the next keyframe after a drop or a decoder reset. */
   private awaitingKey = false;
@@ -153,12 +149,8 @@ export class LiveScreenSession {
     opened: LiveScreenOpened,
     private readonly source: LiveScreenSource,
     private readonly ended: () => void,
-    private readonly readPrivacyEpoch: () => number = () => 1,
   ) {
     this.opened = opened;
-    const initialEpoch = this.readPrivacyEpoch();
-    this.privacyEpoch = Number.isFinite(initialEpoch) ? initialEpoch : 1;
-    this.openedEpoch = this.privacyEpoch;
     this.keepalive = setInterval(() => {
       void this.source.control(this.plugin, this.id, {}).then(
         () => {
@@ -181,11 +173,9 @@ export class LiveScreenSession {
     await this.reopening;
     if (this.closed || generation !== this.connectGeneration)
       throw new Error('DESKTOP_SCREEN_ENDED');
-    const streamEpoch = this.syncPrivacyEpoch(this.readPrivacyEpoch());
     let opened: LiveScreenOpened;
     try {
-      const reusable = this.opened && this.openedEpoch === streamEpoch ? this.opened : null;
-      opened = reusable ?? (await this.source.open(this.plugin, this.id));
+      opened = this.opened ?? (await this.source.open(this.plugin, this.id));
     } catch (error) {
       // The device was shut down or removed: end now rather than after the
       // keepalive gives up, so the viewer can say so.
@@ -194,32 +184,12 @@ export class LiveScreenSession {
       throw error;
     }
     this.opened = null; // one GET per URL
-    this.openedEpoch = 0;
-    if (
-      this.closed ||
-      generation !== this.connectGeneration ||
-      streamEpoch < this.privacyEpoch
-    )
+    if (this.closed || generation !== this.connectGeneration)
       throw new Error('DESKTOP_SCREEN_ENDED');
     this.streamEnded = false;
-    this.streamActive = true;
-    await this.openHttpStream(opened.url, generation, streamEpoch);
-  }
-
-  private openHttpStream(url: string, generation: number, streamEpoch: number): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const framer = new LiveScreenFramer();
-      const request = http.get(url, { agent: false, timeout: 10_000 }, (response) => {
-        if (
-          this.closed ||
-          generation !== this.connectGeneration ||
-          streamEpoch < this.privacyEpoch
-        ) {
-          response.resume();
-          request.destroy();
-          resolve();
-          return;
-        }
+      const request = http.get(opened.url, { agent: false, timeout: 10_000 }, (response) => {
         if (response.statusCode !== 200) {
           response.resume();
           reject(new Error('DESKTOP_SCREEN_UNAVAILABLE'));
@@ -229,16 +199,9 @@ export class LiveScreenSession {
         request.setTimeout(0);
         resolve();
         response.on('data', (chunk: Buffer) => {
-          if (
-            this.closed ||
-            generation !== this.connectGeneration ||
-            streamEpoch < this.privacyEpoch
-          ) {
-            request.destroy();
-            return;
-          }
+          if (generation !== this.connectGeneration) return;
           try {
-            for (const message of framer.push(chunk)) this.enqueue(message, streamEpoch);
+            for (const message of framer.push(chunk)) this.enqueue(message);
           } catch (error) {
             log.warn('Live screen stream rejected', error);
             request.destroy();
@@ -258,41 +221,6 @@ export class LiveScreenSession {
   }
 
   /**
-   * Opens a brand-new plugin HTTP stream after a privacy epoch transition so no
-   * bytes captured or buffered on the pre-privacy stream can ever enter the new epoch.
-   */
-  private async reconnectForPrivacyEpoch(generation: number, targetEpoch: number): Promise<void> {
-    if (
-      this.closed ||
-      !this.streamActive ||
-      generation !== this.connectGeneration ||
-      targetEpoch < this.privacyEpoch
-    ) {
-      return;
-    }
-    try {
-      const opened = await this.source.open(this.plugin, this.id);
-      if (
-        this.closed ||
-        !this.streamActive ||
-        generation !== this.connectGeneration ||
-        targetEpoch < this.privacyEpoch
-      ) {
-        return;
-      }
-      await this.openHttpStream(opened.url, generation, targetEpoch);
-    } catch (error) {
-      if (error instanceof Error && /DESKTOP_SCREEN_NOT_(RUNNING|FOUND)/.test(error.message)) {
-        this.end();
-        return;
-      }
-      if (!this.closed && generation === this.connectGeneration) {
-        this.streamClosed();
-      }
-    }
-  }
-
-  /**
    * The picture's current upright size: the device as it shows now, turned by
    * the plugin's reported rotation. Null until the plugin has described it.
    */
@@ -306,40 +234,7 @@ export class LiveScreenSession {
     return () => this.shapeListeners.delete(listener);
   }
 
-  /**
-   * Advances the session's privacy epoch, destroys any pre-privacy HTTP stream and
-   * partial-frame buffer, clears queued pre-privacy pixels, wakes any waiting pull
-   * with an empty batch at the new epoch, and opens a fresh producer stream for the
-   * new epoch so only post-boundary captures can enter the pipeline.
-   */
-  syncPrivacyEpoch(nextEpoch = this.readPrivacyEpoch()): number {
-    if (!Number.isFinite(nextEpoch) || nextEpoch <= this.privacyEpoch) {
-      return this.privacyEpoch;
-    }
-    this.privacyEpoch = nextEpoch;
-    this.opened = null;
-    this.openedEpoch = 0;
-    this.queue = [];
-    this.queuedBytes = 0;
-    this.awaitingKey = true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter({ privacyEpoch: this.privacyEpoch, messages: [] });
-    }
-    if (this.streamActive && !this.closed) {
-      const generation = ++this.connectGeneration;
-      const previous = this.request;
-      this.request = null;
-      previous?.destroy();
-      void this.reconnectForPrivacyEpoch(generation, nextEpoch);
-    }
-    return this.privacyEpoch;
-  }
-
-  private enqueue(message: Uint8Array, streamEpoch: number): void {
-    const currentEpoch = this.syncPrivacyEpoch(this.readPrivacyEpoch());
-    if (streamEpoch < currentEpoch) return;
+  private enqueue(message: Uint8Array): void {
     const type = message[0];
     if (type === LIVE_SCREEN_MESSAGE.screen) {
       const shape = uprightShape(message);
@@ -354,14 +249,13 @@ export class LiveScreenSession {
       // Keep configuration and geometry; drop pictures until the next keyframe.
       this.queue = this.queue.filter(
         (item) =>
-          item.message[0] === LIVE_SCREEN_MESSAGE.description ||
-          item.message[0] === LIVE_SCREEN_MESSAGE.screen,
+          item[0] === LIVE_SCREEN_MESSAGE.description || item[0] === LIVE_SCREEN_MESSAGE.screen,
       );
-      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.message.length, 0);
+      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.length, 0);
       this.requestKeyframe();
       if (type === LIVE_SCREEN_MESSAGE.delta) return;
     }
-    this.queue.push({ message, privacyEpoch: streamEpoch });
+    this.queue.push(message);
     this.queuedBytes += message.length;
     this.flush();
   }
@@ -370,23 +264,14 @@ export class LiveScreenSession {
     if (!this.waiter || (!this.queue.length && !this.streamEnded)) return;
     const waiter = this.waiter;
     this.waiter = null;
-    const epoch = this.privacyEpoch;
-    const messages = this.queue
-      .filter(
-        (item) =>
-          item.privacyEpoch >= epoch ||
-          item.message[0] === LIVE_SCREEN_MESSAGE.description ||
-          item.message[0] === LIVE_SCREEN_MESSAGE.screen,
-      )
-      .map((item) => item.message);
+    const messages = this.queue;
     this.queue = [];
     this.queuedBytes = 0;
-    waiter(messages.length || !this.streamEnded ? { privacyEpoch: epoch, messages } : null);
+    waiter(messages.length || !this.streamEnded ? messages : null);
   }
 
   private streamClosed(): void {
     this.request = null;
-    this.streamActive = false;
     this.streamEnded = true;
     this.flush();
     this.reopening ??= this.reopen().finally(() => {
@@ -402,13 +287,9 @@ export class LiveScreenSession {
    */
   private async reopen(): Promise<void> {
     if (this.closed || this.opened) return;
-    const openEpoch = this.privacyEpoch;
     try {
       const opened = await this.source.open(this.plugin, this.id);
-      if (!this.closed && openEpoch === this.privacyEpoch && !this.opened) {
-        this.opened = opened;
-        this.openedEpoch = openEpoch;
-      }
+      if (!this.closed) this.opened ??= opened;
     } catch (error) {
       if (error instanceof Error && /DESKTOP_SCREEN_NOT_(RUNNING|FOUND)/.test(error.message))
         this.end();
@@ -421,50 +302,37 @@ export class LiveScreenSession {
   }
 
   /**
-   * The capture page's next frame batch (`{ privacyEpoch, messages }`), waiting up to
-   * `waitMs` for one; empty messages when none arrived, null once the stream ended.
-   * `keyframe` means the page lost its decoder state and needs a new keyframe before any delta.
+   * The capture page's next messages, waiting up to `waitMs` for one; `[]`
+   * when none arrived, null once the stream ended. `keyframe` means the page
+   * lost its decoder state and needs a new keyframe before any delta.
    */
-  pullBatch(waitMs: number, keyframe = false): Promise<LiveScreenFrameBatch | null> {
-    this.syncPrivacyEpoch(this.readPrivacyEpoch());
+  pull(waitMs: number, keyframe = false): Promise<Uint8Array[] | null> {
     if (keyframe) {
-      this.queue = this.queue.filter((item) => item.message[0] !== LIVE_SCREEN_MESSAGE.delta);
-      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.message.length, 0);
+      this.queue = this.queue.filter((item) => item[0] !== LIVE_SCREEN_MESSAGE.delta);
+      this.queuedBytes = this.queue.reduce((sum, item) => sum + item.length, 0);
       this.requestKeyframe();
     }
     // Only one capture page pulls; a newer pull supersedes an older one.
-    this.waiter?.({ privacyEpoch: this.privacyEpoch, messages: [] });
+    this.waiter?.([]);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (this.waiter === settle) {
           this.waiter = null;
-          this.syncPrivacyEpoch(this.readPrivacyEpoch());
-          resolve({ privacyEpoch: this.privacyEpoch, messages: [] });
+          resolve([]);
         }
       }, waitMs);
-      const settle = (batch: LiveScreenFrameBatch | null) => {
+      const settle = (messages: Uint8Array[] | null) => {
         clearTimeout(timer);
-        resolve(batch);
+        resolve(messages);
       };
       this.waiter = settle;
       this.flush();
     });
   }
 
-  /**
-   * The capture page's next messages, waiting up to `waitMs` for one; `[]`
-   * when none arrived, null once the stream ended. `keyframe` means the page
-   * lost its decoder state and needs a new keyframe before any delta.
-   */
-  async pull(waitMs: number, keyframe = false): Promise<Uint8Array[] | null> {
-    const batch = await this.pullBatch(waitMs, keyframe);
-    return batch ? batch.messages : null;
-  }
-
   /** Stops the current frame stream; the lease and the plugin's view stay. */
   disconnect(): void {
     this.connectGeneration++;
-    this.streamActive = false;
     this.request?.destroy();
     this.request = null;
     this.queue = [];

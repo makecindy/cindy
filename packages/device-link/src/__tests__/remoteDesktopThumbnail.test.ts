@@ -56,6 +56,9 @@ describe("remote desktop thumbnail protocol", () => {
     expect(() => parseRemoteDesktopThumbnailRequest({ version: 2 })).toThrow("INVALID_REQUEST");
     expect(() => parseRemoteDesktopThumbnailRequest({ format: "png" })).toThrow("INVALID_REQUEST");
     expect(() => parseRemoteDesktopThumbnailRequest({ maxWidth: -1 })).toThrow("INVALID_REQUEST");
+    expect(() =>
+      parseRemoteDesktopThumbnailRequest({ version: 1, screen: { plugin: "sim", id: "phone-a" } }),
+    ).toThrow("INVALID_REQUEST");
   });
 
   it("enforces resolution and 80 KiB ceilings on ok responses and rejects pixels on blocked statuses", () => {
@@ -321,19 +324,14 @@ describe("RemoteDesktopThumbnailWallController", () => {
     controller.dispose();
   });
 
-  it("validates optional plugin screen target and rejects sensitive-handoff responses carrying pixels", () => {
-    expect(
+  it("rejects plugin screen targets fail-closed and rejects sensitive-handoff responses carrying pixels", () => {
+    expect(() =>
       parseRemoteDesktopThumbnailRequest({
         version: 1,
         maxWidth: 640,
         screen: { plugin: "sim", id: "iphone-1", pluginIdentity: "sim-id" },
       }),
-    ).toEqual({
-      version: 1,
-      maxWidth: 640,
-      format: "jpeg",
-      screen: { plugin: "sim", id: "iphone-1", pluginIdentity: "sim-id" },
-    });
+    ).toThrow("INVALID_REQUEST");
     expect(() =>
       parseRemoteDesktopThumbnailRequest({ version: 1, screen: { plugin: "", id: "x" } }),
     ).toThrow("INVALID_REQUEST");

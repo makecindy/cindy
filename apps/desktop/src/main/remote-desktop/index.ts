@@ -154,12 +154,7 @@ import {
 } from './inputHost';
 import { getDeepLinkMainWindow } from '../deepLink';
 import { RemoteDesktopPermissionsService } from './permissions';
-import {
-  LIVE_SCREEN_MESSAGE,
-  LiveScreenRetirement,
-  LiveScreenSession,
-  type LiveScreenProvider,
-} from './liveScreen';
+import { LiveScreenRetirement, LiveScreenSession, type LiveScreenProvider } from './liveScreen';
 import {
   MAC_ACCESSIBILITY_SETTINGS_URL,
   MAC_SCREEN_RECORDING_SETTINGS_URL,
@@ -306,7 +301,6 @@ const applyExcludedWindows = () =>
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
   applyExcludedWindows();
-  currentPrivacyInvalidationEpoch();
 }
 async function linuxInputSupported(): Promise<boolean> {
   // The managed cloud X11 desktop keeps its guarded X11 input adapter.
@@ -324,7 +318,6 @@ const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
     applyExcludedWindows();
-    currentPrivacyInvalidationEpoch();
   },
   () => {
     return remoteDesktop
@@ -914,15 +907,12 @@ async function liveScreenOffer(
       throw new Error('DESKTOP_LEASE_EXPIRED');
     setVideoLease(lease.lease);
     videoAttempt = attemptId;
-    const initialPrivacyEpoch = currentPrivacyInvalidationEpoch();
-    session.syncPrivacyEpoch(initialPrivacyEpoch);
     const result = await requestHost(
       {
         id: randomUUID(),
         op: 'offer',
         liveScreen: true,
         lease: lease.lease,
-        privacyEpoch: initialPrivacyEpoch,
         sdp,
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
@@ -949,8 +939,6 @@ function liveScreenSource(): LiveScreenProvider {
 }
 
 /** Plugin screens for remote desktop; one session at a time, owned by the lease. */
-let liveSessionGeneration = 0;
-
 function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   return {
     liveScreens: {
@@ -972,7 +960,6 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
         if (listed.state !== 'running') throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
         const previous = liveSession;
         liveSession = null;
-        liveSessionGeneration += 1;
         liveRetirement.retire(previous);
         await liveRetirement.settled();
         const opened = await source.open(plugin, id);
@@ -986,18 +973,13 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
           opened,
           source,
           () => {
-            if (liveSession === session) {
-              liveSession = null;
-              liveSessionGeneration += 1;
-            }
+            if (liveSession === session) liveSession = null;
             // The session closed itself: it still has to finish before a reopen.
             liveRetirement.retire(session);
             ended();
           },
-          () => currentPrivacyInvalidationEpoch(),
         );
         liveSession = session;
-        liveSessionGeneration += 1;
         return {
           screen,
           width,
@@ -1009,7 +991,6 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
       close: () => {
         const session = liveSession;
         liveSession = null;
-        liveSessionGeneration += 1;
         liveRetirement.retire(session);
         syncControlledOverlay();
       },
@@ -1147,111 +1128,30 @@ export async function requestRemoteDesktop(
 }
 
 let pendingInteractionCountReader: (() => number) | null = null;
-/**
- * Monotonic privacy/lock/sensitive-handoff transition epoch.
- * Incremented on any entry into or exit from lock screen, privacy cover, or active password
- * input-handoff, so static plugin live-screen canvases painted before a privacy boundary are
- * invalidated until a genuine new frame paints after recovery.
- */
-let privacyInvalidationEpoch = 1;
-let lastPrivacyGuardSignature = '';
 
-function readActiveHandoffPasswordNow(): boolean {
-  const snapshots = getInputHandoffService()?.pendingSnapshots() ?? [];
-  return snapshots.some(({ request }) =>
-    request.controls.some(
-      (control) =>
-        control.kind === 'text' &&
-        (control.contentType === 'password' || control.contentType === 'one-time-code'),
-    ),
-  );
+function readDesktopCaptureEpoch(): string {
+  const handoffEpoch = getInputHandoffService()?.sensitiveEpoch?.() ?? 0;
+  return `desktop:${sessionTransition}:${handoffEpoch}`;
 }
 
-function readPrivacyGuardSignature(): string {
-  let idleLocked = false;
-  try {
-    idleLocked = powerMonitor.getSystemIdleState(1) === 'locked';
-  } catch {
-    idleLocked = false;
-  }
-  const covered =
+const thumbnailHandler = createRemoteDesktopThumbnailHandler({
+  readSettings: () => readDeviceLinkSettings(),
+  isPrivacyCovered: () =>
     privacyScreen.active ||
     isAwayCoverUp() ||
     linuxPrivacy.active ||
     linuxPrivacy.inputShielded ||
     privacyExcluded.length > 0 ||
-    awayExcluded.length > 0;
-  const sensitive = readActiveHandoffPasswordNow();
-  const handoffEpoch = getInputHandoffService()?.sensitiveEpoch?.() ?? 0;
-  return `${sessionTransition}:${covered ? 1 : 0}:${idleLocked ? 1 : 0}:${sensitive ? 1 : 0}:${handoffEpoch}`;
-}
-
-function notifyLiveScreenPrivacyEpoch(epoch: number): void {
-  liveSession?.syncPrivacyEpoch(epoch);
-  const currentHost = host;
-  if (
-    currentHost &&
-    !currentHost.isDestroyed() &&
-    videoLease &&
-    remoteDesktop.liveScreen(videoLease)
-  ) {
-    try {
-      currentHost.send(DESKTOP_LOCAL.COMMAND, {
-        id: randomUUID(),
-        op: 'privacy-invalidate',
-        lease: videoLease,
-        privacyEpoch: epoch,
-      } satisfies DesktopHostCommand);
-    } catch {
-      /* best-effort push; pullBatch() and frame() enforce epoch synchronously */
-    }
-  }
-}
-
-function bumpPrivacyInvalidationEpoch(): number {
-  privacyInvalidationEpoch += 1;
-  lastPrivacyGuardSignature = readPrivacyGuardSignature();
-  notifyLiveScreenPrivacyEpoch(privacyInvalidationEpoch);
-  return privacyInvalidationEpoch;
-}
-
-function currentPrivacyInvalidationEpoch(): number {
-  const sig = readPrivacyGuardSignature();
-  if (lastPrivacyGuardSignature && sig !== lastPrivacyGuardSignature) {
-    privacyInvalidationEpoch += 1;
-    lastPrivacyGuardSignature = sig;
-    notifyLiveScreenPrivacyEpoch(privacyInvalidationEpoch);
-    return privacyInvalidationEpoch;
-  }
-  lastPrivacyGuardSignature = sig;
-  return privacyInvalidationEpoch;
-}
-
-const thumbnailHandler = createRemoteDesktopThumbnailHandler({
-  readSettings: () => readDeviceLinkSettings(),
-  isPrivacyCovered: () => {
-    currentPrivacyInvalidationEpoch();
-    return (
-      privacyScreen.active ||
-      isAwayCoverUp() ||
-      linuxPrivacy.active ||
-      linuxPrivacy.inputShielded ||
-      privacyExcluded.length > 0 ||
-      awayExcluded.length > 0
-    );
-  },
+    awayExcluded.length > 0,
   readLockState: async () => {
     try {
       if (powerMonitor.getSystemIdleState(1) === 'locked') {
-        currentPrivacyInvalidationEpoch();
         return 'locked';
       }
     } catch {
       /* fall through to platform probe */
     }
-    const state = await readDesktopLockState();
-    currentPrivacyInvalidationEpoch();
-    return state;
+    return readDesktopLockState();
   },
   readScreenPermission: async () => {
     const status = await permissions.read();
@@ -1266,7 +1166,6 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
           (control.contentType === 'password' || control.contentType === 'one-time-code'),
       ),
     );
-    currentPrivacyInvalidationEpoch();
     const rawPendingInteractionCount = pendingInteractionCountReader?.() ?? 0;
     const pendingInteractionCount =
       Number.isInteger(rawPendingInteractionCount) && rawPendingInteractionCount > 0
@@ -1278,67 +1177,9 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       activeHandoffPassword,
     };
   },
-  readCaptureEpoch: (requestedScreen) => {
-    const privacyEpoch = currentPrivacyInvalidationEpoch();
-    if (requestedScreen) {
-      const session = liveSession;
-      if (
-        !session ||
-        !videoLease ||
-        !remoteDesktop.hasLease(videoLease) ||
-        session.plugin !== requestedScreen.plugin ||
-        session.id !== requestedScreen.id ||
-        (requestedScreen.pluginIdentity !== undefined &&
-          session.screen.pluginIdentity !== requestedScreen.pluginIdentity)
-      ) {
-        return null;
-      }
-      return `screen:${liveSessionGeneration}:${videoLease}:${offerGeneration}:${privacyEpoch}`;
-    }
-    return `desktop:${sessionTransition}:${privacyEpoch}`;
-  },
-  captureDisplay: async (requestedDisplayId, maxWidth, requestedScreen) => {
-    const originPrivacyEpoch = currentPrivacyInvalidationEpoch();
-    if (requestedScreen) {
-      const originSession = liveSession;
-      const originLease = videoLease;
-      const originLiveGen = liveSessionGeneration;
-      const originOfferGen = offerGeneration;
-      if (
-        !originSession ||
-        !originLease ||
-        !remoteDesktop.hasLease(originLease) ||
-        originSession.plugin !== requestedScreen.plugin ||
-        originSession.id !== requestedScreen.id ||
-        (requestedScreen.pluginIdentity !== undefined &&
-          originSession.screen.pluginIdentity !== requestedScreen.pluginIdentity)
-      ) {
-        return null;
-      }
-      const result = await requestHost(
-        { id: randomUUID(), op: 'frame', lease: originLease, privacyEpoch: originPrivacyEpoch },
-        2000,
-      ).catch(() => null);
-      // Discard frame if the live screen lease, offer generation, or privacy epoch changed mid-capture.
-      if (
-        liveSession !== originSession ||
-        videoLease !== originLease ||
-        liveSessionGeneration !== originLiveGen ||
-        offerGeneration !== originOfferGen ||
-        currentPrivacyInvalidationEpoch() !== originPrivacyEpoch ||
-        !remoteDesktop.hasLease(originLease)
-      ) {
-        return null;
-      }
-      if (typeof result !== 'string' || !result) return null;
-      const image = nativeImage.createFromBuffer(Buffer.from(result, 'base64'));
-      if (image.isEmpty()) return null;
-      return {
-        image,
-        captureEpoch: `screen:${originLiveGen}:${originLease}:${originOfferGen}:${originPrivacyEpoch}`,
-      };
-    }
-    const originTransition = sessionTransition;
+  readCaptureEpoch: () => readDesktopCaptureEpoch(),
+  captureDisplay: async (requestedDisplayId, maxWidth) => {
+    const originEpoch = readDesktopCaptureEpoch();
     const displays = screen.getAllDisplays();
     if (displays.length === 0) return null;
     const targetDisplay = requestedDisplayId
@@ -1356,7 +1197,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
         image: nativeImage.createFromBuffer(Buffer.from(jpeg, 'base64')),
         displayId: targetId,
         displayCount: displays.length,
-        captureEpoch: `desktop:${originTransition}:${originPrivacyEpoch}`,
+        captureEpoch: originEpoch,
       };
     }
     const available = await desktopCapturer
@@ -1372,7 +1213,7 @@ const thumbnailHandler = createRemoteDesktopThumbnailHandler({
       image: source.thumbnail,
       displayId: targetId,
       displayCount: displays.length,
-      captureEpoch: `desktop:${originTransition}:${originPrivacyEpoch}`,
+      captureEpoch: originEpoch,
     };
   },
 });
@@ -1417,7 +1258,6 @@ function handoffWindowDeps(): Pick<
 }
 
 async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promise<void> {
-  bumpPrivacyInvalidationEpoch();
   if (
     enabled &&
     (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
@@ -1986,7 +1826,6 @@ export function registerRemoteDesktopIpc(
   });
   const sessionChanged = (unlock = false) => {
     const transition = ++sessionTransition;
-    currentPrivacyInvalidationEpoch();
     nativeCapture.stop(); // do not retain pixels from the previous OS session state
     clearX11CaptureDisplayCache();
     // ScreenCaptureKit rejects content queries while macOS is still switching
@@ -2123,21 +1962,9 @@ export function registerRemoteDesktopIpc(
         !remoteDesktop.liveScreen(lease)
       )
         throwIpcError('PERMISSION_DENIED', 'Invalid live screen lease');
-      const batch = await session.pullBatch(1000, keyframe);
+      const messages = await session.pull(1000, keyframe);
       if (liveSession !== session || lease !== videoLease) return null;
-      if (!batch) return null;
-      const latestEpoch = currentPrivacyInvalidationEpoch();
-      if (batch.privacyEpoch < latestEpoch) {
-        return {
-          privacyEpoch: latestEpoch,
-          messages: batch.messages.filter(
-            (message) =>
-              message[0] === LIVE_SCREEN_MESSAGE.description ||
-              message[0] === LIVE_SCREEN_MESSAGE.screen,
-          ),
-        };
-      }
-      return batch;
+      return messages;
     },
   );
   ipcMain.handle(DESKTOP_LOCAL.VIEW_HEARTBEAT, (event, lease: unknown) => {

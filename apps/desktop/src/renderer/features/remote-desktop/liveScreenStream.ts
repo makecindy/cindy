@@ -1,5 +1,3 @@
-import type { LiveScreenFrameBatch } from '../../../shared/remoteDesktop';
-
 /**
  * A plugin live screen as a video track: H.264 messages are decoded with
  * WebCodecs (hardware when available), drawn upright on a canvas and handed to
@@ -46,16 +44,10 @@ export function screenRotation(payload: Uint8Array, current: number): number {
 }
 
 export async function liveScreenStream(
-  read: (keyframe: boolean) => Promise<Uint8Array[] | LiveScreenFrameBatch | null>,
+  read: (keyframe: boolean) => Promise<Uint8Array[] | null>,
   alive: () => boolean,
   failed: () => void,
-  options?: { initialPrivacyEpoch?: number },
-): Promise<{
-  stream: MediaStream;
-  invalidate(nextPrivacyEpoch: number): void;
-  frame(requiredPrivacyEpoch?: number): string | null;
-  stop(): void;
-}> {
+): Promise<{ stream: MediaStream; stop(): void }> {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
@@ -66,37 +58,22 @@ export async function liveScreenStream(
   let stopped = false;
   let rotation = 0;
   let decoder: VideoDecoder | null = null;
-  let decoderEpoch = -1;
   /** The plugin sends the avcC once per stream, so a rebuilt decoder needs ours. */
   let description: Uint8Array | null = null;
   let awaitingKey = true;
   let wantKey = false;
   let timestamp = 0;
   let painted = false;
-  let frameEpoch = 0;
-  /** Minimum host privacy epoch required for exporting pixels; synced from host on start and transitions. */
-  let currentPrivacyEpoch =
-    typeof options?.initialPrivacyEpoch === 'number' && Number.isFinite(options.initialPrivacyEpoch)
-      ? options.initialPrivacyEpoch
-      : 0;
-  /** Privacy epoch active at the moment a real decoded plugin frame was last painted onto the canvas. */
-  let paintedAtPrivacyEpoch = -1;
   /** Still pictures: one decode at a time, newest waiting, so a slow decode never queues up. */
   let imageBusy = false;
-  let imageNext: { type: number; payload: Uint8Array<ArrayBuffer>; privacyEpoch: number } | null =
-    null;
+  let imageNext: { type: number; payload: Uint8Array<ArrayBuffer> } | null = null;
   let resolveFirst: (() => void) | null = null;
   const first = new Promise<void>((resolve) => {
     resolveFirst = resolve;
   });
 
-  const paint = (
-    picture: VideoFrame | ImageBitmap,
-    width: number,
-    height: number,
-    framePrivacyEpoch: number,
-  ) => {
-    if (stopped || framePrivacyEpoch !== currentPrivacyEpoch) return;
+  const paint = (picture: VideoFrame | ImageBitmap, width: number, height: number) => {
+    if (stopped) return;
     const turned = rotation % 2 === 1;
     const w = turned ? height : width;
     const h = turned ? width : height;
@@ -109,23 +86,10 @@ export async function liveScreenStream(
     context.rotate((rotation * Math.PI) / 2);
     context.drawImage(picture, -width / 2, -height / 2, width, height);
     track.requestFrame();
-    frameEpoch += 1;
-    paintedAtPrivacyEpoch = framePrivacyEpoch;
     if (!painted) {
       painted = true;
       resolveFirst?.();
     }
-  };
-  const invalidate = (nextPrivacyEpoch: number) => {
-    if (!Number.isFinite(nextPrivacyEpoch) || nextPrivacyEpoch <= currentPrivacyEpoch) return;
-    currentPrivacyEpoch = nextPrivacyEpoch;
-    imageNext = null;
-    painted = false;
-    paintedAtPrivacyEpoch = -1;
-    wantKey = true;
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    if (decoder) resetDecoder();
   };
   const resetDecoder = () => {
     try {
@@ -136,10 +100,6 @@ export async function liveScreenStream(
     decoder = null;
     awaitingKey = true;
     wantKey = true;
-    painted = false;
-    frameEpoch = 0;
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.clearRect(0, 0, canvas.width, canvas.height);
     // Rebuild from the last configuration: the keyframe asked for next has
     // nothing to decode it otherwise and the picture would stay stuck.
     if (description && !stopped) {
@@ -159,13 +119,10 @@ export async function liveScreenStream(
     } catch {
       /* already closed */
     }
-    const decoderPrivacyEpoch = currentPrivacyEpoch;
     const current = new VideoDecoder({
       output: (frame) => {
         try {
-          if (decoder === current) {
-            paint(frame, frame.displayWidth, frame.displayHeight, decoderPrivacyEpoch);
-          }
+          if (decoder === current) paint(frame, frame.displayWidth, frame.displayHeight);
         } finally {
           frame.close();
         }
@@ -181,17 +138,14 @@ export async function liveScreenStream(
       hardwareAcceleration: 'prefer-hardware',
     });
     decoder = current;
-    decoderEpoch = decoderPrivacyEpoch;
     awaitingKey = true;
   };
-  const handle = (message: Uint8Array, framePrivacyEpoch: number) => {
+  const handle = (message: Uint8Array) => {
     const type = message[0];
     const payload = message.subarray(1);
     if (type === SCREEN) rotation = screenRotation(payload, rotation);
     else if (type === DESCRIPTION) configure(payload);
     else if (type === KEY || type === DELTA) {
-      if (framePrivacyEpoch !== currentPrivacyEpoch) return;
-      if (decoder && decoderEpoch !== currentPrivacyEpoch) resetDecoder();
       if (!decoder || decoder.state !== 'configured') return;
       if (type === DELTA && awaitingKey) return;
       // A decoder that cannot keep up would only add delay: start over from a keyframe.
@@ -210,8 +164,7 @@ export async function liveScreenStream(
         resetDecoder();
       }
     } else if (type === JPEG || type === PNG) {
-      if (framePrivacyEpoch !== currentPrivacyEpoch) return;
-      imageNext = { type, payload: payload.slice(), privacyEpoch: framePrivacyEpoch };
+      imageNext = { type, payload: payload.slice() };
       if (!imageBusy) void drawImages();
     }
   };
@@ -219,15 +172,14 @@ export async function liveScreenStream(
     imageBusy = true;
     try {
       while (imageNext && !stopped) {
-        const { type, payload, privacyEpoch: framePrivacyEpoch } = imageNext;
+        const { type, payload } = imageNext;
         imageNext = null;
-        if (framePrivacyEpoch !== currentPrivacyEpoch) continue;
         try {
           const bitmap = await createImageBitmap(
             new Blob([payload], { type: type === JPEG ? 'image/jpeg' : 'image/png' }),
           );
           try {
-            paint(bitmap, bitmap.width, bitmap.height, framePrivacyEpoch);
+            paint(bitmap, bitmap.width, bitmap.height);
           } finally {
             bitmap.close();
           }
@@ -242,7 +194,6 @@ export async function liveScreenStream(
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    imageNext = null;
     clearInterval(refresh);
     try {
       decoder?.close();
@@ -250,16 +201,11 @@ export async function liveScreenStream(
       /* already closed */
     }
     decoder = null;
-    painted = false;
-    paintedAtPrivacyEpoch = -1;
-    frameEpoch = 0;
     track.stop();
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.clearRect(0, 0, canvas.width, canvas.height);
     canvas.width = canvas.height = 1;
   };
   const refresh = setInterval(() => {
-    if (!painted || stopped || paintedAtPrivacyEpoch < currentPrivacyEpoch) return;
+    if (!painted || stopped) return;
     // A canvas that has not been drawn on since its last capture gives no frame,
     // whatever is requested: draw the picture onto itself so there is one to take.
     context.save();
@@ -274,25 +220,10 @@ export async function liveScreenStream(
       while (!stopped && alive()) {
         const keyframe = wantKey;
         wantKey = false;
-        const readEpochBefore = currentPrivacyEpoch;
-        const raw = await read(keyframe);
-        if (raw === null) throw new Error('DESKTOP_SCREEN_ENDED');
+        const messages = await read(keyframe);
+        if (messages === null) throw new Error('DESKTOP_SCREEN_ENDED');
         if (stopped || !alive()) break;
-        const batchEpoch = Array.isArray(raw) ? readEpochBefore : raw.privacyEpoch;
-        const messages = Array.isArray(raw) ? raw : raw.messages;
-        if (batchEpoch > currentPrivacyEpoch) {
-          invalidate(batchEpoch);
-        }
-        const stalePixels = batchEpoch < currentPrivacyEpoch;
-        for (const message of messages) {
-          if (!message.length) continue;
-          const type = message[0];
-          if (stalePixels && type !== SCREEN && type !== DESCRIPTION) continue;
-          handle(message, batchEpoch);
-        }
-        if (stalePixels) {
-          wantKey = true;
-        }
+        for (const message of messages) if (message.length) handle(message);
       }
       stop();
     } catch {
@@ -315,28 +246,5 @@ export async function liveScreenStream(
     clearTimeout(timer);
   }
   if (stopped) throw new Error('DESKTOP_VIDEO_STOPPED');
-  const frame = (requiredPrivacyEpoch?: number): string | null => {
-    if (requiredPrivacyEpoch !== undefined && requiredPrivacyEpoch > currentPrivacyEpoch) {
-      invalidate(requiredPrivacyEpoch);
-      return null;
-    }
-    if (
-      !painted ||
-      stopped ||
-      frameEpoch <= 0 ||
-      paintedAtPrivacyEpoch < currentPrivacyEpoch ||
-      canvas.width <= 0 ||
-      canvas.height <= 0
-    ) {
-      return null;
-    }
-    try {
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-      const comma = dataUrl.indexOf(',');
-      return comma >= 0 ? dataUrl.slice(comma + 1) : null;
-    } catch {
-      return null;
-    }
-  };
-  return { stream, invalidate, frame, stop };
+  return { stream, stop };
 }

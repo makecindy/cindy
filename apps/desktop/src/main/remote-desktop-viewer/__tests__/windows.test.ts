@@ -786,9 +786,10 @@ it('rebinds linked task session when reusing an active viewer window and invalid
 });
 
 // 测试价值：经真实 RemoteDesktopViewerWindows.open() 与 SEND_FRAME_TO_TASK 入口，
-// 验证复用窗口纳入 plugin screen 与 pluginIdentity 作用域：从任务 B 打开同一设备的另一插件画面或整个桌面时，
-// 绝不复用任务 A 的插件画面窗口，截图请求不会把任务 A 的插件画面附给任务 B。
-it('scopes viewer window reuse by plugin screen and pluginIdentity so Task B never captures Task A plugin screen', async () => {
+// 验证复用窗口纳入 plugin screen 与 pluginIdentity 作用域（不同插件画面与全桌面互不复用），
+// 且插件实时画面窗口显式拒绝 SEND_FRAME_TO_TASK（FRAME_CAPTURE_UNSUPPORTED，零网络抓帧、零媒体写入、不回退宿主桌面），
+// 仅全桌面窗口携带精确 displayId 触发宿主授权抓帧。
+it('scopes viewer window reuse by plugin screen and blocks plugin live-screen frame export without falling back to host desktop', async () => {
   const opener = { id: 1 } as never;
   manager = new RemoteDesktopViewerWindows((value) => value === opener);
   manager.register();
@@ -852,28 +853,30 @@ it('scopes viewer window reuse by plugin screen and pluginIdentity so Task B nev
     };
   };
 
+  // Plugin live-screen viewer must fail closed without invoking host thumbnail capture or falling back to host desktop.
   const stateB = call(REMOTE_VIEWER.STATE, winB);
-  await call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, winB, stateB.generation, {
-    sessionBindingGen: stateB.sessionBindingGen,
-  });
-  expect(capturedPayloads[0]).toEqual({
-    version: 1,
-    maxWidth: 640,
-    format: 'jpeg',
-    screen: { plugin: 'sim', id: 'phone-b', pluginIdentity: 'sim-1' },
-  });
+  await expect(
+    call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, winB, stateB.generation, {
+      sessionBindingGen: stateB.sessionBindingGen,
+    }),
+  ).rejects.toThrow(/FRAME_CAPTURE_UNSUPPORTED/);
+  expect(capturedPayloads).toHaveLength(0);
+  expect(fixture.handOffFrame).not.toHaveBeenCalled();
 
   const stateDesktop = call(REMOTE_VIEWER.STATE, winDesktop);
   await call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, winDesktop, stateDesktop.generation, {
     sessionBindingGen: stateDesktop.sessionBindingGen,
     displayId: 'display-2',
   });
-  expect(capturedPayloads[1]).toEqual({
-    version: 1,
-    maxWidth: 640,
-    format: 'jpeg',
-    displayId: 'display-2',
-  });
+  expect(capturedPayloads).toEqual([
+    {
+      version: 1,
+      maxWidth: 640,
+      format: 'jpeg',
+      displayId: 'display-2',
+    },
+  ]);
+  expect(fixture.handOffFrame).toHaveBeenCalledTimes(1);
 });
 
 it('keeps one viewer window per computer across reopen, handoff clicks, rename and minimized state', async () => {

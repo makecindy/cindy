@@ -270,9 +270,9 @@ describe('createRemoteDesktopThumbnailHandler', () => {
         pendingInteractionCount: 1,
         activeHandoffPassword: sensitiveNow,
       }),
-      captureDisplay: async (_displayId, _maxWidth, screen) => {
-        if (screen?.id === 'revoke-perm') permission = 'missing';
-        if (screen?.id === 'enter-sensitive') sensitiveNow = true;
+      captureDisplay: async (displayId) => {
+        if (displayId === 'revoke-perm') permission = 'missing';
+        if (displayId === 'enter-sensitive') sensitiveNow = true;
         return { image: fakeImage(640, 360, 0.05) };
       },
       now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
@@ -280,7 +280,7 @@ describe('createRemoteDesktopThumbnailHandler', () => {
 
     const permRevokedRes = await midCaptureHandler('peer-1', {
       version: 1,
-      screen: { plugin: 'sim', id: 'revoke-perm' },
+      displayId: 'revoke-perm',
     });
     expect(permRevokedRes.status).toBe('permission-required');
     expect('dataBase64' in permRevokedRes).toBe(false);
@@ -288,7 +288,7 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     permission = 'granted';
     const sensitiveMidRes = await midCaptureHandler('peer-1', {
       version: 1,
-      screen: { plugin: 'sim', id: 'enter-sensitive' },
+      displayId: 'enter-sensitive',
     });
     expect(sensitiveMidRes.status).toBe('sensitive-handoff');
     expect('dataBase64' in sensitiveMidRes).toBe(false);
@@ -350,8 +350,8 @@ describe('createRemoteDesktopThumbnailHandler', () => {
     expect(res2.status).toBe('sensitive-handoff');
     expect('dataBase64' in res2).toBe(false);
 
-    // 3) Lease/capture epoch changes while awaiting the final probe -> discards frame with unavailable.
-    let epoch = 'screen:1:lease-a:1';
+    // 3) Session/capture epoch changes while awaiting the final probe -> discards frame with unavailable.
+    let epoch = 'desktop:1:0';
     let captureDone3 = false;
     const epochChangedHandler = createRemoteDesktopThumbnailHandler({
       readSettings: () => ({
@@ -362,19 +362,19 @@ describe('createRemoteDesktopThumbnailHandler', () => {
       isPrivacyCovered: () => false,
       readLockState: async () => 'unlocked',
       readScreenPermission: async () => {
-        if (captureDone3) epoch = 'screen:2:lease-b:2';
+        if (captureDone3) epoch = 'desktop:2:0';
         return 'granted';
       },
       readCaptureEpoch: () => epoch,
       captureDisplay: async () => {
         captureDone3 = true;
-        return { image: fakeImage(640, 360, 0.05), captureEpoch: 'screen:1:lease-a:1' };
+        return { image: fakeImage(640, 360, 0.05), captureEpoch: 'desktop:1:0' };
       },
       now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
     });
     const res3 = await epochChangedHandler('peer-1', {
       version: 1,
-      screen: { plugin: 'sim', id: 'phone-1' },
+      displayId: 'display-1',
     });
     expect(res3.status).toBe('unavailable');
     expect('dataBase64' in res3).toBe(false);

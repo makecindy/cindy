@@ -44,18 +44,11 @@ export type RemoteDesktopThumbnailStatus =
   | "permission-required"
   | "unavailable";
 
-export interface RemoteDesktopThumbnailScreenTarget {
-  plugin: string;
-  id: string;
-  pluginIdentity?: string;
-}
-
 export interface RemoteDesktopThumbnailRequest {
   version: 1;
   maxWidth: number;
   format: RemoteDesktopThumbnailFormat;
   displayId?: string;
-  screen?: RemoteDesktopThumbnailScreenTarget;
 }
 
 /** Safe, secret-free attention counts surfaced alongside a device thumbnail. */
@@ -164,49 +157,16 @@ export function parseRemoteDesktopThumbnailRequest(
     }
     displayId = raw.displayId.trim();
   }
-  let screen: RemoteDesktopThumbnailScreenTarget | undefined;
   if (raw.screen !== undefined) {
-    if (
-      !raw.screen ||
-      typeof raw.screen !== "object" ||
-      Array.isArray(raw.screen)
-    ) {
-      throw new Error("INVALID_REQUEST");
-    }
-    const rawScreen = raw.screen as Record<string, unknown>;
-    if (
-      typeof rawScreen.plugin !== "string" ||
-      !rawScreen.plugin.trim() ||
-      rawScreen.plugin.length > 128 ||
-      typeof rawScreen.id !== "string" ||
-      !rawScreen.id.trim() ||
-      rawScreen.id.length > 128
-    ) {
-      throw new Error("INVALID_REQUEST");
-    }
-    let pluginIdentity: string | undefined;
-    if (rawScreen.pluginIdentity !== undefined) {
-      if (
-        typeof rawScreen.pluginIdentity !== "string" ||
-        !rawScreen.pluginIdentity.trim() ||
-        rawScreen.pluginIdentity.length > 256
-      ) {
-        throw new Error("INVALID_REQUEST");
-      }
-      pluginIdentity = rawScreen.pluginIdentity.trim();
-    }
-    screen = {
-      plugin: rawScreen.plugin.trim(),
-      id: rawScreen.id.trim(),
-      ...(pluginIdentity ? { pluginIdentity } : {}),
-    };
+    // Plugin live screens do not carry verifiable capture epochs; fail closed instead of
+    // silently falling back to the host computer's desktop.
+    throw new Error("INVALID_REQUEST");
   }
   return {
     version: 1,
     maxWidth,
     format,
-    ...(displayId && !screen ? { displayId } : {}),
-    ...(screen ? { screen } : {}),
+    ...(displayId ? { displayId } : {}),
   };
 }
 

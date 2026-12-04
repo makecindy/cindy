@@ -18,6 +18,8 @@ export interface RemoteDesktopAiActionBarProps {
   closing: boolean;
   /** True when this viewer is a sensitive input-handoff view or host is in password handoff mode. */
   sensitiveHandoffActive: boolean;
+  /** False for plugin live screens whose external stream lacks verifiable capture boundaries. */
+  frameCaptureSupported?: boolean;
   onSendFrameToTask: () => Promise<void>;
   onHandBackToAgent: () => Promise<void>;
 }
@@ -26,13 +28,15 @@ export function RemoteDesktopAiActionBar({
   ready,
   closing,
   sensitiveHandoffActive,
+  frameCaptureSupported = true,
   onSendFrameToTask,
   onHandBackToAgent,
 }: RemoteDesktopAiActionBarProps) {
   const { t } = useTranslation();
   const [busyAction, setBusyAction] = useState<'frame' | 'handBack' | null>(null);
 
-  const captureDisabled = !ready || closing || sensitiveHandoffActive || busyAction !== null;
+  const captureDisabled =
+    !frameCaptureSupported || !ready || closing || sensitiveHandoffActive || busyAction !== null;
   const handBackDisabled = !ready || closing || busyAction !== null;
 
   const captureTip = sensitiveHandoffActive
@@ -58,27 +62,29 @@ export function RemoteDesktopAiActionBar({
       aria-label={t('remoteDesktop.aiBar.ariaLabel')}
       className="remote-viewer-ai-bar"
     >
-      <Tip text={captureTip} side="top">
-        <span className="inline-flex">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            compact
-            disabled={captureDisabled}
-            loading={busyAction === 'frame'}
-            onClick={handleSendFrame}
-            data-testid="remote-desktop-ai-send-frame"
-          >
-            {sensitiveHandoffActive ? (
-              <Lock size={13} aria-hidden />
-            ) : (
-              <Camera size={13} aria-hidden />
-            )}
-            {t('remoteDesktop.aiBar.sendFrame')}
-          </Button>
-        </span>
-      </Tip>
+      {frameCaptureSupported && (
+        <Tip text={captureTip} side="top">
+          <span className="inline-flex">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              compact
+              disabled={captureDisabled}
+              loading={busyAction === 'frame'}
+              onClick={handleSendFrame}
+              data-testid="remote-desktop-ai-send-frame"
+            >
+              {sensitiveHandoffActive ? (
+                <Lock size={13} aria-hidden />
+              ) : (
+                <Camera size={13} aria-hidden />
+              )}
+              {t('remoteDesktop.aiBar.sendFrame')}
+            </Button>
+          </span>
+        </Tip>
+      )}
       <Tip text={t('remoteDesktop.aiBar.handBackHint')} side="top">
         <Button
           type="button"

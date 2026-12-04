@@ -7,9 +7,9 @@
 - **通道位置**：`packages/device-link/src/remoteDesktopThumbnail.ts`（常量 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL`），加入 `REMOTE_INVOKE_ALLOWLIST`（timeout 10s）与 `BACKGROUND_INVOKE_CHANNELS`（让位于交互式发送与实时远控）；不进入 `PUSH_FORWARD_ALLOWLIST`。
 - **同账号硬边界**：仅同账号设备可调用。被控端在 `apps/desktop/src/main/device-link/dispatch.ts` 经 `isSameAccountController(src)` 再次校验，**严禁向共享任务访客（`sharedTaskPeer`）与供应商分享受邀者（`providerShareGuestPeer`）开放**；`apps/host` 保持 `requestRemoteDesktopThumbnail: 'unbound'`（无桌面环境）。
 - **请求体（`RemoteDesktopThumbnailRequest`）**：
-  - `{ version: 1, maxWidth?: number, format?: "jpeg" | "webp", displayId?: string, screen?: { plugin: string, id: string, pluginIdentity?: string } }`
+  - `{ version: 1, maxWidth?: number, format?: "jpeg" | "webp", displayId?: string }`
   - 被控端通过 `parseRemoteDesktopThumbnailRequest` 强制将 `maxWidth` 钳位在 `[160, 640]`，防止恶意请求超大图；
-  - 显式传入 `displayId` 时仅抓该显示器（不存在时返回 `unavailable`，不静默回退主屏）；传入 `screen` 时仅从对应的活跃插件实时画面取帧（不回退电脑主屏）。
+  - 显式传入 `displayId` 时仅抓该显示器（不存在时返回 `unavailable`，不静默回退主屏）；外部插件实时画面（`screen`）因插件协议未提供可核验的生产端采集代次边界，本通道明确拒收 `screen` 参数（`INVALID_REQUEST`）且绝不静默回退抓取电脑主屏。
 - **响应体（`RemoteDesktopThumbnailResponse`）与零像素泄露保证**：
   - 成功：`{ version: 1, status: "ok", format: "jpeg" | "webp", dataBase64, width, height, capturedAt, displayId?, displayCount?, attention? }`
     - 尺寸上限：`width <= 640`、`height <= 480`；
@@ -31,7 +31,7 @@
 ## 3. 远控直连任务 AI 快捷介入与敏感代输入不留痕红线
 
 - Desktop（`RemoteDesktopAiActionBar` + `REMOTE_VIEWER.SEND_FRAME_TO_TASK` / `HAND_BACK_TO_AGENT`）与 Mobile（`RemoteDesktopAiActionBar` + `composerAttachmentInbox`）在远程桌面视图中提供「截当前画面发给当前任务」与「人工操作完成，交还给 Agent」动作条。
-- **单次原子授权取帧与 fail-closed**：Desktop 与 Mobile 的「截当前画面」均通过 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` 由宿主在同一次操作中完成隐私/锁屏/权限/敏感代输入校验与当前显示器/插件画面抓帧；探测超时、报错、回包不可解析或任何非 `ok` 状态均拒绝落盘，绝不回退交付查看器缓存帧。
+- **单次原子授权取帧与 fail-closed**：Desktop 与 Mobile 的「截当前画面」仅面向电脑显示器视图，通过 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` 由宿主在同一次操作中完成隐私/锁屏/权限/敏感代输入校验与当前显示器抓帧；探测超时、报错、回包不可解析或任何非 `ok` 状态均拒绝落盘，绝不回退交付查看器缓存帧。插件实时画面视图（`target.screen`）在双端 UI 隐藏抓帧按钮并在 Desktop Main IPC `SEND_FRAME_TO_TASK` 硬拒绝（`FRAME_CAPTURE_UNSUPPORTED`），仅保留「人工操作完成，交还给 Agent」，绝不回退抓取宿主桌面。
 - **任务重绑与账号代次隔离**：Desktop 复用同一设备已开窗口打开新任务时同步更新任务绑定并递增 `sessionBindingGen`，使旧任务在途动作失效；Mobile 异步取帧、附件信箱与返回导航均绑定发起操作的账号代次（`userId:accountGeneration`）与任务，切账号或离开查看器时丢弃迟到结果。
 - 复用既有截图交接通路（Desktop 经 `handOffRemoteDesktopFrameToTask` / `applyScreenshotComposeRequest`，Mobile 经 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` + `queueComposerAnnotationSubmission`），不引入 Mobile 原生依赖（零冷更）。
 - **敏感 `input-handoff` 密码输入态禁用抓帧**：当远程桌面处于 `handoff` 单窗口视图或宿主报告 `sensitive-handoff` / `activeHandoffPassword` 时，UI 按钮强制禁用，且 Desktop Main 进程 IPC `SEND_FRAME_TO_TASK` 与 Mobile 动作处理器二次硬拦截（`HANDOFF_SENSITIVE_BLOCKED`），严格守住 `docs/product-rules/input-handoff.md` 不留痕红线。

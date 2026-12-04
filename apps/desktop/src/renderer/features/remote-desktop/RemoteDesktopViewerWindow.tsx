@@ -1015,30 +1015,19 @@ export function RemoteDesktopViewerWindow() {
             ready={state.ready}
             closing={state.closing}
             sensitiveHandoffActive={Boolean(state.target?.handoff)}
+            frameCaptureSupported={!state.screen && !state.target?.screen}
             onSendFrameToTask={async () => {
+              if (state.screen || state.target?.screen) return;
               if (state.target?.handoff) {
                 toast.info(t('remoteDesktop.aiBar.captureBlockedSensitive'));
                 return;
               }
               const originGen = generation.current;
               const originBindingGen = sessionBindingGen.current;
-              const activeScreen = state.screen ?? state.target?.screen;
               try {
                 await api.sendFrameToTask?.(originGen, {
                   sessionBindingGen: originBindingGen,
-                  ...(activeScreen
-                    ? {
-                        screen: {
-                          plugin: activeScreen.plugin,
-                          id: activeScreen.id,
-                          ...(activeScreen.pluginIdentity
-                            ? { pluginIdentity: activeScreen.pluginIdentity }
-                            : {}),
-                        },
-                      }
-                    : state.displayId
-                      ? { displayId: state.displayId }
-                      : {}),
+                  ...(state.displayId ? { displayId: state.displayId } : {}),
                 });
                 if (
                   generation.current === originGen &&

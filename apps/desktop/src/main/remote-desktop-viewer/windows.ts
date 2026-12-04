@@ -593,42 +593,10 @@ export class RemoteDesktopViewerWindows {
         }
         displayId = opts.displayId.trim();
       }
-      let screenTarget: { plugin: string; id: string; pluginIdentity?: string } | undefined =
-        target.screen
-          ? {
-              plugin: target.screen.plugin,
-              id: target.screen.id,
-              ...(target.screen.pluginIdentity
-                ? { pluginIdentity: target.screen.pluginIdentity }
-                : {}),
-            }
-          : undefined;
-      if (!screenTarget && opts.screen !== undefined) {
-        if (!opts.screen || typeof opts.screen !== 'object' || Array.isArray(opts.screen)) {
-          throwIpcError('INVALID_PARAMS', 'Invalid screen target');
-        }
-        const s = opts.screen as Record<string, unknown>;
-        if (
-          typeof s.plugin !== 'string' ||
-          !s.plugin.trim() ||
-          s.plugin.length > 128 ||
-          typeof s.id !== 'string' ||
-          !s.id.trim() ||
-          s.id.length > 128 ||
-          (s.pluginIdentity !== undefined &&
-            (typeof s.pluginIdentity !== 'string' ||
-              !s.pluginIdentity.trim() ||
-              s.pluginIdentity.length > 256))
-        ) {
-          throwIpcError('INVALID_PARAMS', 'Invalid screen target');
-        }
-        screenTarget = {
-          plugin: s.plugin.trim(),
-          id: s.id.trim(),
-          ...(typeof s.pluginIdentity === 'string' && s.pluginIdentity.trim()
-            ? { pluginIdentity: s.pluginIdentity.trim() }
-            : {}),
-        };
+      if (target.screen || opts.screen !== undefined) {
+        // Plugin live screens do not carry verifiable producer capture epochs; block export
+        // explicitly rather than falling back to the host computer's desktop.
+        throwIpcError('PRECONDITION_FAILED', 'FRAME_CAPTURE_UNSUPPORTED');
       }
       const originBindingGen = entry.connection.sessionBindingGen;
       const originSessionId = target.sessionId;
@@ -644,7 +612,7 @@ export class RemoteDesktopViewerWindows {
             version: 1,
             maxWidth: 640,
             format: 'jpeg',
-            ...(screenTarget ? { screen: screenTarget } : displayId ? { displayId } : {}),
+            ...(displayId ? { displayId } : {}),
           },
         ]);
       } catch {

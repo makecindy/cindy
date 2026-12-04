@@ -4662,19 +4662,7 @@ export function RemoteDesktopSession({
                       ? undefined
                       : lease?.display.id || recovery.current.displayId || undefined
                   }
-                  screen={
-                    lease?.screen
-                      ? {
-                          plugin: lease.screen.plugin,
-                          id: lease.screen.id,
-                          ...(lease.screen.pluginIdentity
-                            ? { pluginIdentity: lease.screen.pluginIdentity }
-                            : {}),
-                        }
-                      : screenTarget
-                        ? { plugin: screenTarget.plugin, id: screenTarget.id }
-                        : undefined
-                  }
+                  frameCaptureSupported={!lease?.screen && !screenTarget}
                   sensitiveHandoffActive={Boolean(handoff)}
                   invoke={link.invoke}
                   onReturnToTask={onBack}

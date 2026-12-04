@@ -233,16 +233,16 @@ export interface RemoteDesktopViewerApi {
     enabled?: boolean,
   ): Promise<RemoteViewerCredentialState>;
   /**
-   * Requests a host-authorized frame for the currently viewed display or plugin screen and
+   * Requests a host-authorized frame for the currently viewed computer display and
    * hands it off to the linked/active task in one atomic check+capture step.
-   * Fails closed on lock/privacy/disabled/sensitive-handoff/probe error with zero media writes.
+   * Fails closed on plugin live screens, lock/privacy/disabled/sensitive-handoff, or probe error
+   * with zero media writes.
    */
   sendFrameToTask?(
     generation: number,
     options?: {
       displayId?: string;
       sessionBindingGen?: number;
-      screen?: { plugin: string; id: string; pluginIdentity?: string };
     },
   ): Promise<void>;
   /** Sends a clear "manual operation finished, hand back to Agent" continuation to the linked/active task. */

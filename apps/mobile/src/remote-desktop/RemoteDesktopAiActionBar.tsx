@@ -12,7 +12,6 @@ import { Camera, CheckCircle2, Lock } from 'lucide-react-native';
 import {
   REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   parseRemoteDesktopThumbnailResponse,
-  type RemoteDesktopThumbnailScreenTarget,
 } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -42,8 +41,8 @@ export interface MobileRemoteDesktopAiActionBarProps {
   active?: boolean;
   /** Active display ID currently viewed on the host; forwarded so multi-monitor captures match what the user sees. */
   displayId?: string;
-  /** Active plugin live screen currently viewed; forwarded so plugin captures never fall back to host desktop. */
-  screen?: RemoteDesktopThumbnailScreenTarget;
+  /** False for plugin live screens whose external stream lacks verifiable capture boundaries. */
+  frameCaptureSupported?: boolean;
   /** True when opened from a sensitive input-handoff request or host reports active password handoff. */
   sensitiveHandoffActive: boolean;
   invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
@@ -58,7 +57,7 @@ export function RemoteDesktopAiActionBar({
   ready,
   active = true,
   displayId,
-  screen,
+  frameCaptureSupported = true,
   sensitiveHandoffActive,
   invoke,
   onReturnToTask,
@@ -69,9 +68,6 @@ export function RemoteDesktopAiActionBar({
   const styles = useThemedStyles(makeStyles);
   const [busyAction, setBusyAction] = useState<'frame' | 'handBack' | null>(null);
 
-  const screenKey = screen
-    ? `${screen.plugin}|${screen.id}|${screen.pluginIdentity ?? ''}`
-    : '';
   const scopeRef = useRef({
     mounted: true,
     active,
@@ -101,7 +97,8 @@ export function RemoteDesktopAiActionBar({
     };
   }, []);
 
-  const captureDisabled = !ready || !active || sensitiveHandoffActive || busyAction !== null;
+  const captureDisabled =
+    !frameCaptureSupported || !ready || !active || sensitiveHandoffActive || busyAction !== null;
   const handBackDisabled = !ready || !active || busyAction !== null;
 
   const isStillCurrent = (
@@ -133,7 +130,6 @@ export function RemoteDesktopAiActionBar({
     const originSessionId = sessionId;
     const originDeviceId = deviceId;
     const originDisplayId = displayId;
-    const originScreen = screen ? { ...screen } : undefined;
     setBusyAction('frame');
     try {
       const raw = await invoke(originDeviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
@@ -141,11 +137,7 @@ export function RemoteDesktopAiActionBar({
           version: 1,
           maxWidth: 640,
           format: 'jpeg',
-          ...(originScreen
-            ? { screen: originScreen }
-            : originDisplayId
-              ? { displayId: originDisplayId }
-              : {}),
+          ...(originDisplayId ? { displayId: originDisplayId } : {}),
         },
       ]);
       // Discard late results if the user switched account, changed task, or left the viewer.
@@ -211,38 +203,38 @@ export function RemoteDesktopAiActionBar({
       }
     }
   };
-  void screenKey;
-
   return (
     <View style={styles.bar} testID="remoteDesktop.aiActionBar">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={
-          sensitiveHandoffActive
-            ? t('remoteDesktop.aiBar.captureBlockedSensitive')
-            : t('remoteDesktop.aiBar.sendFrame')
-        }
-        accessibilityState={{ disabled: captureDisabled }}
-        disabled={captureDisabled}
-        onPress={() => void handleSendFrame()}
-        style={({ pressed }) => [
-          styles.secondaryButton,
-          captureDisabled && styles.disabled,
-          pressed && !captureDisabled && mobileInteractionStyles.pressed,
-        ]}
-        testID="remoteDesktop.aiSendFrame"
-      >
-        {busyAction === 'frame' ? (
-          <ActivityIndicator color={colors.textPrimary} size="small" />
-        ) : sensitiveHandoffActive ? (
-          <Lock color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-        ) : (
-          <Camera color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-        )}
-        <Text numberOfLines={1} style={[styles.secondaryLabel, captureDisabled && styles.disabledLabel]}>
-          {t('remoteDesktop.aiBar.sendFrame')}
-        </Text>
-      </Pressable>
+      {frameCaptureSupported ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            sensitiveHandoffActive
+              ? t('remoteDesktop.aiBar.captureBlockedSensitive')
+              : t('remoteDesktop.aiBar.sendFrame')
+          }
+          accessibilityState={{ disabled: captureDisabled }}
+          disabled={captureDisabled}
+          onPress={() => void handleSendFrame()}
+          style={({ pressed }) => [
+            styles.secondaryButton,
+            captureDisabled && styles.disabled,
+            pressed && !captureDisabled && mobileInteractionStyles.pressed,
+          ]}
+          testID="remoteDesktop.aiSendFrame"
+        >
+          {busyAction === 'frame' ? (
+            <ActivityIndicator color={colors.textPrimary} size="small" />
+          ) : sensitiveHandoffActive ? (
+            <Lock color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+          ) : (
+            <Camera color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+          )}
+          <Text numberOfLines={1} style={[styles.secondaryLabel, captureDisabled && styles.disabledLabel]}>
+            {t('remoteDesktop.aiBar.sendFrame')}
+          </Text>
+        </Pressable>
+      ) : null}
 
       <Pressable
         accessibilityRole="button"

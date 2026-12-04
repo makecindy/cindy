@@ -45,12 +45,9 @@ export interface DesktopHostCommand {
     | 'background-viewing'
     | 'ice'
     | 'prepare'
-    | 'privacy-invalidate'
     | 'frame';
   /** Local-only: retain the system-selected Wayland stream for this lease. */
   portalCapture?: boolean;
-  /** Local-only: minimum host privacy/lock/handoff epoch required for plugin live-screen frame export. */
-  privacyEpoch?: number;
   attemptId?: string;
   retire?: true;
   candidates?: RemoteDesktopIceCandidate[];
@@ -122,11 +119,6 @@ export interface NativeUnchangedFrame {
   cursor: RemoteDesktopCursor | null;
 }
 /** Narrow bridge exposed only to the dedicated capture surface. */
-export interface LiveScreenFrameBatch {
-  privacyEpoch: number;
-  messages: Uint8Array[];
-}
-
 export interface DesktopCaptureApi {
   stop(): Promise<void>;
   registerHost(): Promise<void>;
@@ -141,14 +133,11 @@ export interface DesktopCaptureApi {
   ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>;
   nativeAudio?(lease: string): Promise<Uint8Array>;
   /**
-   * A live screen lease's next frame-stream batch (`[type][payload]` plus host
-   * `privacyEpoch`), empty after a quiet second, null once the stream ended.
-   * `keyframe` asks for a new keyframe after the decoder lost its state.
+   * A live screen lease's next frame-stream messages (`[type][payload]`), `[]`
+   * after a quiet second, null once the stream ended. `keyframe` asks for a new
+   * keyframe after the decoder lost its state.
    */
-  liveScreenFrames?(
-    lease: string,
-    keyframe: boolean,
-  ): Promise<Uint8Array[] | LiveScreenFrameBatch | null>;
+  liveScreenFrames?(lease: string, keyframe: boolean): Promise<Uint8Array[] | null>;
   input(lease: string, sequence: number, events: DesktopInput[]): Promise<void>;
   /** A control request the viewer sent over `input-v1`; Main authorizes it. */
   request?(lease: string, request: unknown): Promise<DesktopChannelResult>;

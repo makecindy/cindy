@@ -338,8 +338,9 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
     expect(submissions[0]?.displayUri).toBe(`data:image/jpeg;base64,${SMALL_JPEG_B64}`);
     expect(submissions[0]?.accountKey).toBe('user-a:1');
 
-    // 3) Plugin live screen forwards screen target and never falls back to displayId.
+    // 3) Plugin live screen hides frame capture (never falls back to host desktop) while keeping hand-back actionable.
     invoke.mockClear();
+    onReturnToTask.mockClear();
     await act(async () => {
       root.render(
         createElement(RemoteDesktopAiActionBar, {
@@ -347,7 +348,7 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
           sessionId: 'sess-1',
           accountKey: 'user-a:1',
           ready: true,
-          screen: { plugin: 'sim', id: 'iphone-1' },
+          frameCaptureSupported: false,
           sensitiveHandoffActive: false,
           invoke,
           onReturnToTask,
@@ -355,13 +356,13 @@ describe('MobileMonitorWall & RemoteDesktopAiActionBar', () => {
         }),
       );
     });
+    expect(host.querySelector('[data-testid="remoteDesktop.aiSendFrame"]')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
     await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-testid="remoteDesktop.aiSendFrame"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="remoteDesktop.aiHandBack"]')!.click();
     });
-    expect(invoke).toHaveBeenCalledWith('mac-1', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
-      { version: 1, maxWidth: 640, format: 'jpeg', screen: { plugin: 'sim', id: 'iphone-1' } },
-    ]);
-    drainComposerAnnotationSubmissions('sess-1', 'user-a:1');
+    expect(onReturnToTask).toHaveBeenCalledTimes(1);
+    drainRemoteDesktopHandBack('sess-1', 'user-a:1');
 
     // 4) Switching account or leaving viewer while capture is in flight discards the late result (no inbox write, no navigation).
     let resolveLate!: (value: unknown) => void;
