@@ -89,6 +89,12 @@ import {
   type AgentSwitchSessionRow,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler';
+import { registerMakerSessionSendHandler } from '../sessionSendHandler';
+import type { DesktopMakerSendResult } from '../../maker-host/send-outcome';
+import { setSessionRuntimeHarness } from '../sessionRuntimeHarnessSelection';
+import { runSessionExecutionAction } from '../sessionExecutionActions';
+import { runModelGroupBeforeSend } from '../../model-groups/applyTurnRouting';
+import * as sessionBindings from '../../model-groups/sessionBindings';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { IpcHarness } from './helpers/ipcHarness';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
@@ -1793,6 +1799,94 @@ describe('maker SEND transaction', () => {
       | { agentMeta?: Record<string, unknown> }
       | undefined;
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
+  });
+
+  // #15363, unit: an idle bot with no schedule baseline has a pre-accept
+  // queue-head failure. The adjacent restart tests cover durable manual moves,
+  // but never replace an outstanding group route through the runtime control.
+  it('dispatches the original failed queue head once on the explicit local next-send selection', async ({ onTestFinished }) => {
+    const sessionId = 'session-1';
+    const clientId = 'original-failed-head';
+    const content = 'Synthetic request';
+    const profile = { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai',
+      agentDeviceId: null, effort: null, fastMode: false } as const;
+    const local = createSession({ model: profile.model });
+    const store = testModelChoiceStore(() => 'isolated-owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    await store.write(sessionId, { kind: 'route', selection: { type: 'route', id: 'previous-group' }, options: {} });
+    const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
+    onTestFinished(() => binding.mockRestore());
+    const remoteAdmission = vi.fn(async (_device: string | null | undefined) => {
+      throw new Error('synthetic remote unreachable');
+    });
+    const { deps } = createDeps({
+      applyPendingAgentSwitch: async id => {
+        await runModelGroupBeforeSend({
+          readSession: async () => ({ ...profile, source: 'bot', scheduledModelBaseline: null }),
+          readDeferredChoice: store.read,
+          evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+          resolveDeferredSelection: async () => ({ outcome: 'routed', groupName: 'Previous group',
+            route: { agentKind: 'codex', model: profile.model, providerId: profile.providerId, agentDeviceId: 'old-computer' },
+            modelName: profile.model, sourceName: 'other', why: 'only', quota: null, trace: [] }),
+          applySameEngineRoute: vi.fn(),
+          performCrossSwitch: async target => remoteAdmission(target.agentDeviceId),
+        }, id);
+      },
+    }, local);
+    const transaction = createMakerSendTransaction(deps);
+    const ipc = new IpcHarness();
+    registerMakerSessionSendHandler(ipc, transaction);
+    const accepted = vi.fn();
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (id, message, opts, sendOpts) =>
+        (await ipc.invoke(MAKER_INVOKE.SEND, id, message, { id, ...opts }, sendOpts) as DesktopMakerSendResult).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+    });
+    coordinator.enqueue(sessionId, {
+      clientId, text: content, persistedContent: content, model: profile.model,
+      effort: 'medium', permissionMode: 'default', workingDir: local.workDir,
+      chatMessage: { clientId, content, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: profile.model, workingDir: local.workDir },
+    }, { manualUiSend: true });
+    const recovery = { kind: 'queue-head', clientId };
+    await vi.waitFor(() => expect(coordinator.getProjection(sessionId).recovery).toEqual(recovery));
+    expect(remoteAdmission).toHaveBeenCalledExactlyOnceWith('old-computer');
+    const selection = await setSessionRuntimeHarness({
+      ownerEpoch: () => 'isolated-owner', generation: () => 5, pendingRevision: id => pending.revision!(id),
+      withSessionLock: async (_id, run) => run(), read: async () => profile, resolve: async next => next,
+      pending: pending.get,
+      stage: async (id, next, assertCurrent, _before, source) => {
+        assertCurrent();
+        await pending.set(id, { targetAgentKind: next.agentKind, model: next.model,
+          providerId: next.providerId, sameAgentSelection: true,
+          runtimeSource: source === 'agent' ? 'agent' : undefined,
+          routeChangeAttribution: { by: source ?? 'agent', reason: 'explicit' } });
+        return { deferred: true };
+      },
+    }, { targetSessionId: sessionId, expectedGeneration: 5,
+      patch: { harness: 'codex', agentDeviceId: null, model: profile.model, providerId: profile.providerId } });
+    expect(selection).toMatchObject({ ok: true, effectiveBoundary: 'next_send', pendingMutation: { profile } });
+    const action = (action: 'retry' | 'resume') => runSessionExecutionAction({
+      targetSessionId: sessionId, action, beforeMutation: async () => {},
+    }, { coordinator, persist: async () => {}, compact: async () => {} });
+    expect(await action('resume')).toMatchObject({ ok: true, result: { queuePaused: false, executionPaused: false } });
+    expect(coordinator.getProjection(sessionId)).toMatchObject({ recovery, pendingQueue: [{ clientId }] });
+    expect(accepted).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(local.send).not.toHaveBeenCalled();
+
+    await Promise.all([action('retry'), action('retry')]);
+    await vi.waitFor(() => expect(local.send).toHaveBeenCalledOnce());
+    expect(await action('retry')).toMatchObject({ ok: false, errorCode: 'RETRY_NOT_STARTED' });
+    expect(remoteAdmission).toHaveBeenCalledTimes(1);
+    expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+    expect(accepted).toHaveBeenCalledTimes(1);
+    expect(accepted.mock.calls[0]?.[1]).toMatchObject({ clientId });
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(sessionId,
+      expect.objectContaining({ clientId, content }), expect.anything());
+    expect(local.send).toHaveBeenCalledOnce();
   });
 
   // 0f239070fa: reloading the choice via IPC while native resume is pending
