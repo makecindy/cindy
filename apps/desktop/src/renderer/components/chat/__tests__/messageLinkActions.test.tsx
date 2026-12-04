@@ -80,16 +80,17 @@ describe('message link entry points', () => {
     expect(mocks.sidebar).toHaveBeenCalledOnce();
   });
 
-  // 回归：带首个 Worker 身份的合批必须显示数量并保留全部正文（unit）。
+  // 回归：带首个 Worker 身份的合批必须显示数量并保留全部正文（unit）。宿主盖章的 Orca 行画成
+  // 发送方一行 + 正文（message-source.md「协同任务里 Agent 发来的消息」），合批不归属首个 Worker、没有打开入口。
   it.each([undefined, 2])('renders Orca history for %s workers without a misleading source link', async count => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const automationOrigin = toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'A', senderSessionId: 'worker-1',
       ...(count ? { autoBridge: true, autoBridgeBatchCount: count } : {}) });
     render(<MemoryRouter><UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content={JSON.stringify({ orcaSource: 'worker', content: body })}
-      workingDir="/workspace" automationOrigin={automationOrigin} /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: count
-      ? `chat.userMessage.orcaFromWorkerBatch:${count}` : 'chat.userMessage.orcaFromWorkerNamed:A' }));
-    // 正文现在走聊天 Markdown 渲染：仍要保住合并后的完整正文，而不是只剩首条摘要。
+      workingDir="/workspace" automationOrigin={automationOrigin} /></MemoryRouter>, { wrapper: Tooltip.Provider });
+    const message = document.querySelector('[data-agent-message]') as HTMLElement;
+    expect(message.textContent).toContain(count ? `chat.userMessage.agentSender.workers:${count}` : 'A');
+    // 正文走聊天 Markdown 渲染：仍要保住合并后的完整正文，而不是只剩首条摘要。
     const bodyElement = await waitFor(() => {
       const element = document.querySelector('[data-selection-quote-body]');
       expect(element).toBeTruthy();
@@ -97,8 +98,9 @@ describe('message link entry points', () => {
     });
     expect(bodyElement.textContent).toContain('A full report');
     expect(bodyElement.textContent).toContain('B full report');
-    if (count) expect(screen.queryByRole('button', { name: 'chat.userMessage.sessionSent' })).toBeNull();
-    else expect(screen.getByRole('button', { name: 'chat.userMessage.sessionSent' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.userMessage.sessionSent' })).toBeNull();
+    if (count) expect(screen.queryByRole('button', { name: 'chat.userMessage.agentSender.openTask' })).toBeNull();
+    else expect(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' })).toBeTruthy();
   });
 
   // Unit, docs/plans/acp-plugin-bridge.md「分叉、侧聊与起名」: plugin engine tasks fork from Cindy's
