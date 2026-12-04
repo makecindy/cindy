@@ -6,7 +6,7 @@ import { bindTaskActionInput } from '../taskActionAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { HOST_ONLY_AGENT_PREFIX, buildMakerUserMessage, sanitizeQueuedMessageForPersistence } from '../../../shared/agentInputQueue';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 
@@ -15,6 +15,9 @@ import {
   readWireSourceDevice,
   readWireSourcePlugin,
 } from '../messageSourceNote';
+import { createMakerSteerTransaction } from '../makerSteerTransaction';
+import { createWireNoteMemory } from '../wireNoteMemory';
+import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 
 const taskOrigin = {
   kind: 'session',
@@ -204,6 +207,57 @@ describe('wire source readers', () => {
   });
 });
 
+// Issue 11637, regression: steer(插话)与 send 事务各自组装说明,命令清单也要到达这一路。
+// 从手机插话 `/subtask-fork ping` 时正文原样送达;下一条普通插话仍带设备说明。
+describe('steer keeps a session command at the head of the wire input', () => {
+  const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+
+  function steerWith(commandNames: readonly string[] | undefined) {
+    const steer = vi.fn(async (_content: string, _opts: Record<string, unknown>) => {});
+    const session = {
+      steer,
+      agentKind: 'claude-code' as const,
+      capabilities: { sameTurnSteer: { supported: true } },
+      isTurnRunning: () => true,
+      getTurnGeneration: () => 1,
+      readSessionCommandNames: async () => commandNames,
+    };
+    const transaction = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({}) },
+      assertInputAllowed: async () => {},
+      assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => message as string,
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: async () => [],
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => ({ deviceId: 'mac-1', name: 'Mac' }),
+      getResolvedMainLocale: () => null,
+      getMainClassicalStyle: () => DEFAULT_CLASSICAL_REPLY_STYLE,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null,
+      inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume() {} }),
+      publishUiSessionIntervention: () => {},
+      log: { info() {}, warn() {}, debug() {} },
+    });
+    return { steer, transaction };
+  }
+
+  it('delivers the command verbatim and still notes the next ordinary steer', async () => {
+    const { steer, transaction } = steerWith(['subtask-fork']);
+    await transaction('session-1', '/subtask-fork ping', { sourceDevice: phone });
+    expect(vi.mocked(steer).mock.calls[0][0]).toBe('/subtask-fork ping');
+    await transaction('session-1', '继续', { sourceDevice: phone });
+    expect(vi.mocked(steer).mock.calls[1][0]).toContain('[客户端说明]');
+  });
+
+  it('notes an input whose command list is unknown', async () => {
+    const { steer, transaction } = steerWith(undefined);
+    await transaction('session-1', '/subtask-fork ping', { sourceDevice: phone });
+    expect(vi.mocked(steer).mock.calls[0][0]).toContain('[客户端说明]');
+  });
+});
+
 describe('delivery-path wiring (source contract)', () => {
   const read = (rel: string) =>
     readFileSync(resolve(process.cwd(), rel), 'utf8').replace(/\r\n?/g, '\n');
@@ -236,7 +290,7 @@ describe('delivery-path wiring (source contract)', () => {
       'async function sendUserMessageWithAwaitedGitBaseline',
       'async function readSenderIdentity',
     );
-    expect(direct).toContain('shouldPrependMobileClientPromptNote(message, session.agentKind)');
+    expect(direct).toContain('shouldPrependMobileClientPromptNote(message, session.agentKind, sessionCommandNames)');
     expect(direct).toContain(
       'prependNoteToWireUserMessage(withHandoff as HandoffWireMessage, sourceNote)',
     );

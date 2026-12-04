@@ -313,6 +313,36 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
     expect(shouldPrependMobileClientPromptNote('/compact', 'codex')).toBe(true);
   });
 
+  // Issue 11637, regression: 行首 /subtask-fork 是只由用户手打的命令(disable-model-invocation),
+  // 模型看不到它;前置 [客户端说明] 后 CLI 不再把整行当命令派发。命令清单来自会话本身,
+  // 只认完整名字 —— 未注册的相似词、路径和带附件的消息保持旧行为。
+  it('会话命令清单里的自定义 Skill 保持在消息开头，清单外的相似输入照常加说明', () => {
+    const names = ['subtask-fork', 'compact', 'cindy:learn', 'worktree:create'];
+    expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'claude-code', names)).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/subtask-fork', 'claude-code', names)).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/worktree:create fix', 'claude-code', names)).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/compactness', 'claude-code', names)).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/subtask-forked ping', 'claude-code', names)).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/other:create fix', 'claude-code', names)).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/tmp/subtask-fork.log 为什么失败', 'claude-code', names)).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('先看一下 /subtask-fork ping', 'claude-code', names)).toBe(true);
+    expect(shouldPrependMobileClientPromptNote(
+      {
+        type: 'user',
+        content: [
+          { type: 'text', text: '/subtask-fork ping' },
+          { type: 'image', url: 'x' },
+        ],
+      },
+      'claude-code',
+      names,
+    )).toBe(true);
+    // 清单未知(远端或不支持上报)时保持旧行为:只豁免内置命令与 Learn 别名。
+    expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'claude-code')).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'claude-code', [])).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'codex', names)).toBe(true);
+  });
+
   it('ACP 插件引擎的句首斜杠指令保持在消息开头，多段文件路径不受影响', () => {
     expect(shouldPrependMobileClientPromptNote('/plan', 'acp')).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/plan 重构登录流程', 'acp')).toBe(false);

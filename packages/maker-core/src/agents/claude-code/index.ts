@@ -943,6 +943,14 @@ let supportedModelsListener: ((models: unknown[]) => void) | null = null;
 /** 主动清单探测(ClaudeCodeAgent.refreshLocalModels)的上限:CLI 冷启动通常几秒内应答。 */
 const SUPPORTED_MODELS_PROBE_TIMEOUT_MS = 30_000;
 
+/**
+ * 会话可手动派发的命令全名(含 `disable-model-invocation: true` 的 Skill)。
+ * SDK 的 supportedCommands() 读的是同一次 init 里 CLI 报的 slash_commands,
+ * 首次调用要等 CLI 起完;宿主用它判断行首输入是不是原生命令,必须同步拿,
+ * 所以初始化完成前给它一个上限,超时按「不知道」处理(照旧加说明)。
+ */
+const SESSION_COMMANDS_READY_TIMEOUT_MS = 5_000;
+
 /** host 注入 SDK supportedModels 捕获回调;传 null 解除。 */
 export function setClaudeSupportedModelsListener(
   listener: ((models: unknown[]) => void) | null,
@@ -996,6 +1004,35 @@ function notifySupportedModels(q: Query): void {
       /* 捕获失败静默:发现是附加能力,不影响会话 */
     },
   );
+}
+
+/**
+ * 读一次 SDK 的会话命令清单(CLI 的 slash_commands)。远端 RemoteQuery 没有这个方法,
+ * 返回 undefined;其余失败同样返回 undefined,由调用方按「不知道」降级。
+ */
+export async function readSdkSessionCommands(q: unknown): Promise<string[] | undefined> {
+  const fn = (q as { supportedCommands?: () => Promise<Array<{ name?: unknown }>> } | null)
+    ?.supportedCommands;
+  if (typeof fn !== 'function') return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const commands = await Promise.race([
+      fn.call(q),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('SESSION_COMMANDS_TIMEOUT')),
+          SESSION_COMMANDS_READY_TIMEOUT_MS,
+        );
+      }),
+    ]);
+    return Array.isArray(commands)
+      ? commands.map((command) => command?.name).filter((name): name is string => typeof name === 'string' && name.length > 0)
+      : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // (与目标模式同级的 UI 入口), agent 内部仍用 SDK permissionMode='plan' 实现。
@@ -7181,6 +7218,10 @@ export class ClaudeCodeAgent extends BaseAgent {
     const handle: AgentSessionHandle = {
       disabledSkillPaths: disabledSkillSnapshot,
       appliedClaudeToolSearch: opts.remoteHostId ? undefined : env.ENABLE_TOOL_SEARCH,
+      // 宿主判断行首输入是否原生命令(命令名前置说明会让 CLI 认不出)。命令清单以
+      // 当前 Query 的 init 为准,重建后换代即失效重读;远端 RemoteQuery 没有这个
+      // 方法时返回 undefined,宿主保持旧行为。
+      readSessionCommandNames: () => readSdkSessionCommands(q),
       // IM turn policies carry requester authority the native classifier cannot see.
       getAutoReviewOwner: () => usesNativeClaudeAutoReview() && !activeTurnPermissionPolicy ? 'native' : 'cindy',
       reviewAutoPermissionAction: async (action) => {

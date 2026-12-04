@@ -594,6 +594,10 @@ export class Session {
   hasAcceptedMcpServer(name: string): boolean | undefined {
     return this.handle.hasAcceptedMcpServer?.(name);
   }
+  /** Claude-only: names this session dispatches from the start of a prompt. */
+  readSessionCommandNames(): Promise<readonly string[] | undefined> | undefined {
+    return this.handle.readSessionCommandNames?.();
+  }
   /** 见 SessionOptions.remoteHostId。 */
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */

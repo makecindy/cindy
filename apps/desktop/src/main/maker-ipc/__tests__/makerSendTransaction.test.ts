@@ -506,6 +506,60 @@ describe('MCP App next-turn context', () => {
       read.mockRestore();
     }
   });
+
+  // Issue 11637, regression: 从手机发的 `/subtask-fork ping` 是用户手打的命令
+  // (Skill 可设 disable-model-invocation: true,模型看不到它)。前置 [客户端说明]
+  // 之后 CLI 只当普通文本,Skill 不触发。改后正文原样送达、命令仍在开头;下一条
+  // 普通消息仍应收到设备说明,待交接内容也不丢。
+  it('keeps a session command at the head of the wire input and still notes the next ordinary send', async () => {
+    const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+    const session = createSession({
+      agentKind: 'claude-code',
+      readSessionCommandNames: async () => ['compact', 'subtask-fork'],
+    });
+    const { deps } = createDeps({
+      getSession: () => session,
+      readHostDeviceIdentity: () => ({ deviceId: 'mac-1', name: 'Mac' }),
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+    const transaction = createMakerSendTransaction(deps);
+    await transaction.sendToAgentAccepted('session-1', '/subtask-fork ping', undefined, {
+      sourceDevice: phone,
+      persistUserMessage: { clientId: 'cmd', content: '/subtask-fork ping' },
+    });
+    expect(vi.mocked(session.send).mock.calls[0][0]).toBe('/subtask-fork ping');
+    // 落库/显示仍是原话,说明只进 wire。
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1]).toMatchObject({
+      content: '/subtask-fork ping',
+    });
+
+    await transaction.sendToAgentAccepted('session-1', '继续', undefined, {
+      sourceDevice: phone,
+      persistUserMessage: { clientId: 'next', content: '继续' },
+    });
+    const next = vi.mocked(session.send).mock.calls[1][0] as string;
+    expect(next).toContain('[客户端说明]');
+    expect(next.endsWith('继续')).toBe(true);
+  });
+
+  it('still notes a near-miss of a session command', async () => {
+    const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+    const session = createSession({
+      agentKind: 'claude-code',
+      readSessionCommandNames: async () => ['subtask-fork'],
+    });
+    const { deps } = createDeps({
+      getSession: () => session,
+      readHostDeviceIdentity: () => ({ deviceId: 'mac-1', name: 'Mac' }),
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1',
+      '/subtask-forked ping',
+      undefined,
+      { sourceDevice: phone, persistUserMessage: { clientId: 'near', content: '/subtask-forked ping' } },
+    );
+    expect(vi.mocked(session.send).mock.calls[0][0]).toContain('[客户端说明]');
+  });
 });
 
 function createSession(overrides: Partial<MakerSendTransactionSession> = {}): MakerSendTransactionSession {

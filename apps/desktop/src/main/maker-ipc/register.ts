@@ -1891,6 +1891,7 @@ function captureSharedTaskSettingGuard(sessionId: string) {
 import {
   attachMainOwnedInputBoundary,
   buildClientEnvironmentNote,
+  readSessionCommandNamesForInput,
   shouldPrependMobileClientPromptNote,
   stampDirectSendSourceDevice,
   stripMainOnlySendOpts,
@@ -15001,8 +15002,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ) as UserMessage)
         : { type: 'user', content: message };
       // 来源说明是元信息,排在交接段之前(交接自带「以下是用户的新消息」结束标记);
-      // 原生命令必须留在消息开头,同 send 事务的占位规则。
-      const sourceNote = source && shouldPrependMobileClientPromptNote(message, session.agentKind)
+      // 原生命令必须留在消息开头,同 send 事务的占位规则(命令清单取自会话引擎)。
+      const sessionCommandNames = await readSessionCommandNamesForInput(session, message);
+      const sourceNote = source && shouldPrependMobileClientPromptNote(message, session.agentKind, sessionCommandNames)
         ? buildWireMessageSourceNote(
             { origin: source.origin, sourcePlugin: source.sourcePlugin, autoReviewUserText: source.autoReviewUserText },
             {

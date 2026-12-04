@@ -11,7 +11,11 @@ import { prependPrivateChatContext } from './privateChatContext.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
-import { buildClientEnvironmentNote, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
+import {
+  buildClientEnvironmentNote,
+  readSessionCommandNamesForInput,
+  shouldPrependMobileClientPromptNote,
+} from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
@@ -155,7 +159,10 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`);
     }
     // Same `[引用说明]` as an ordinary send (steer does not go through the send transaction).
-    const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+    // 行首命令(含只在命令清单里的自定义 Skill)必须仍由命令本体开头;清单取自会话
+    // 引擎自己的命令来源,命令名之外的输入保持原行为。
+    const sessionCommandNames = await readSessionCommandNamesForInput(sess, normalized);
+    const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
       ? ((await readReplyQuoteNote(sessionId, so[REPLY_QUOTE_SOURCE_CONTENT]).catch(() => null)) ?? null)
       : null;
     const meta = await maker.getSessionMeta(sessionId).catch(() => null);
@@ -173,7 +180,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     }
     // 来源说明与客户端说明同样只进 wire payload(steer 路径的落库由 coordinator 写原话,
     // 天然不污染原话)。steer 不经 send 事务,两段说明只在这里加一次。
-    const steerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+    const steerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
       ? buildWireMessageSourceNote({
           origin: so.sourceOrigin,
           autoReviewUserText: so[FORWARDED_REQUEST_RECEIPT],
@@ -193,7 +200,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     // 设备来源只认盖章值(coordinator 透传 / 直连 IPC 边界按 async context 盖);没有设备
     // 信息时沿用旧手机判据:IPC 直连 steer 时 async context 在;coordinator 投递时靠透传。
     const steerDevice = readWireSourceDevice(so.sourceDevice);
-    const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+    const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames);
     const steerNote = steerAllowsEnvironmentNotes
       ? buildClientEnvironmentNote({
           device: steerDevice,
@@ -232,7 +239,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       ? inputHandoffSteerNote(sessionId, message)
       : null;
     // A native command keeps its first characters: it carries no note, and the note is dropped, not kept for later.
-    const steerHandoffNote = pendingHandoffNote && shouldPrependMobileClientPromptNote(normalized, sess.agentKind) ? pendingHandoffNote : null;
+    const steerHandoffNote = pendingHandoffNote && shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames) ? pendingHandoffNote : null;
     if (pendingHandoffNote && !steerHandoffNote) inputHandoffNoteDelivered(sessionId);
     if (steerHandoffNote) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, steerHandoffNote);
@@ -240,7 +247,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (steerPlannedNotes['side-chat']) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, steerPlannedNotes['side-chat']);
     }
-    const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+    const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
       ? await mcpAppModelContext(sessionId)
       : undefined;
     if (appContext?.text) {

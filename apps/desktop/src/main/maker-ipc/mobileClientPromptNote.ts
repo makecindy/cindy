@@ -108,11 +108,17 @@ function singleTextContent(message: unknown): string | null {
 
 /**
  * 原生命令必须位于消息开头；环境说明不能抢占这个位置。
- * Claude 旁路 /compact 和 Learn 技能调用；Pi 与插件引擎的 slash 输入交由各自的命令发现处理。
+ * Claude 旁路 /compact、Learn 技能调用，以及当前会话命令清单里的命令与 Skill
+ * （含 `disable-model-invocation: true` 的 Skill —— 模型看不到它，但用户手打 `/name` 能派发）；
+ * Pi 与插件引擎的 slash 输入交由各自的命令发现处理。
+ *
+ * `sessionCommandNames` 由会话从引擎自己的命令清单读出，未知时（远端或不支持上报）
+ * 传 undefined：那时不认任何自定义命令，保持加说明的旧行为。
  */
 export function shouldPrependMobileClientPromptNote(
   message: unknown,
   agentKind: string,
+  sessionCommandNames?: readonly string[],
 ): boolean {
   const text = singleTextContent(message);
   // Pi owns command discovery. Leave slash inputs intact so its runtime can
@@ -139,8 +145,44 @@ export function shouldPrependMobileClientPromptNote(
   if (text === null) return true;
   // Learn's exact-path pin is expanded at the provider boundary, where the
   // command must still lead the input. Keep its aliases free of wire notes.
-  return !/^\/compact(?:\s|$)/.test(text)
-    && !/^\/(?:(?:skill|cindy):)?learn(?:\s|$)/i.test(text.trimStart());
+  if (/^\/compact(?:\s|$)/.test(text) || /^\/(?:(?:skill|cindy):)?learn(?:\s|$)/i.test(text.trimStart())) {
+    return false;
+  }
+  return !startsWithSessionCommand(text, sessionCommandNames);
+}
+
+/**
+ * 行首斜杠输入才需要对照会话命令清单；普通消息不必为读清单等一次 SDK 应答。
+ */
+export function hasLeadingSlashText(message: unknown): boolean {
+  const text = singleTextContent(message);
+  return text !== null && /^\s*\//.test(text);
+}
+
+/**
+ * 当前会话能派发的命令名；只对 Claude 且行首是斜杠时去问会话，其余一律 undefined。
+ * 读失败/超时同样是 undefined —— 调用方按「不知道」保持加说明的旧行为。
+ */
+export async function readSessionCommandNamesForInput(
+  session: { agentKind: string; readSessionCommandNames?(): Promise<readonly string[] | undefined> | undefined },
+  message: unknown,
+): Promise<readonly string[] | undefined> {
+  if (session.agentKind !== 'claude-code' || !hasLeadingSlashText(message)) return undefined;
+  try {
+    return await session.readSessionCommandNames?.();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 行首 `/name` 的 name 是否在本会话的命令清单里（整名匹配：`/compactness` 不算，
+ * `/tmp/...` 这类路径与未注册的相似词仍按普通消息处理）。
+ */
+function startsWithSessionCommand(text: string, names?: readonly string[]): boolean {
+  if (!names?.length) return false;
+  const match = /^\/([A-Za-z][A-Za-z0-9_-]*(?::[A-Za-z][A-Za-z0-9_-]*)?)(?:\s|$)/.exec(text);
+  return match !== null && names.includes(match[1]!);
 }
 
 /**
