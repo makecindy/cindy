@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { release } from 'node:os';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('node:os', { spy: true });
 const state = vi.hoisted(() => ({
@@ -150,6 +150,11 @@ beforeEach(() => {
   state.createFails = false;
   state.confirm.mockReset().mockResolvedValue({ response: 1 });
 });
+afterEach(() => vi.unstubAllGlobals());
+
+function usePlatform(platform: NodeJS.Platform): void {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+}
 
 it('relayouts the non-captured display and releases its listeners on stop', async () => {
   state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
@@ -349,6 +354,45 @@ it('restores passive masking and input on cancel, but ignores an old dialog afte
   f.masks.stop();
 });
 
+it('restores remote input and accepts another local confirmation after replacing its parent mask', async () => {
+  usePlatform('darwin');
+  const fixtureState = fixture();
+  await fixtureState.masks.set(true, () => true);
+  const original = state.windows[0];
+  let cancel!: (result: { response: number }) => void;
+  state.confirm.mockImplementationOnce(() => new Promise((resolve) => {
+    cancel = resolve;
+  }));
+  original.setIgnoreMouseEvents.mockImplementation(() => {
+    if (original.isDestroyed()) throw new Error('Object has been destroyed');
+  });
+  try {
+    fixtureState.local();
+    await settle();
+    expect(state.confirm.mock.calls[0]?.[0]).toBe(original);
+
+    vi.spyOn(original, 'loadURL').mockRejectedValueOnce(new Error('ERR_FAILED'));
+    original.webContents.emit('render-process-gone');
+    await settle();
+    const replacement = state.windows[1];
+    expect(original.isDestroyed()).toBe(true);
+    expect(fixtureState.excluded).toHaveBeenLastCalledWith([replacement.id]);
+
+    cancel({ response: 0 });
+    await settle();
+    expect(fixtureState.resume).toHaveBeenCalledBefore(fixtureState.monitor.resume);
+    expect(state.confirm.mock.calls[0]?.[1].signal.aborted).toBe(true);
+    expect(fixtureState.stopped).not.toHaveBeenCalled();
+
+    state.confirm.mockResolvedValueOnce({ response: 0 });
+    fixtureState.local();
+    await settle();
+    expect(state.confirm.mock.calls[1]?.[0]).toBe(replacement);
+  } finally {
+    fixtureState.masks.stop();
+  }
+});
+
 it('does not open a stale dialog if disconnected while input is draining', async () => {
   const f = fixture();
   let drained!: () => void;
@@ -529,6 +573,7 @@ it('does not lock a replacement lease after delayed old hook teardown', async ()
 it.each(['closed', 'render-process-gone'] as const)(
   'restores a mask on %s after verification releases and rearms input, ending only when it cannot',
   async (event) => {
+    usePlatform('darwin');
     const f = fixture();
     await f.masks.set(true, () => true);
     await f.masks.releaseInput();
@@ -557,6 +602,7 @@ it.each(['closed', 'render-process-gone'] as const)(
 // a mask that dies is replaced before the old one goes; only a display that cannot be
 // covered fails (the caller then ends the cover the safe way).
 it('covers an added display and replaces a dead mask before removing it', async () => {
+  usePlatform('darwin');
   const f = fixture();
   await f.masks.set(true, () => true);
   const first = state.windows[0];
@@ -593,9 +639,26 @@ it('covers an added display and replaces a dead mask before removing it', async 
   expect(state.windows).toHaveLength(3);
 });
 
+it('leaves the existing X11 mask in place when a new display cannot be covered', async () => {
+  usePlatform('linux');
+  const fixtureState = fixture();
+  await fixtureState.masks.set(true, () => true);
+  try {
+    const original = state.windows[0];
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    await expect(fixtureState.masks.extend()).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(state.windows).toEqual([original]);
+    expect(original.isDestroyed()).toBe(false);
+    expect(fixtureState.excluded).toHaveBeenLastCalledWith([original.id]);
+  } finally {
+    fixtureState.masks.stop();
+  }
+});
+
 // A mask added (or replaced) while the system's verification prompt is open must stay below
 // that prompt, or the owner could not see it to verify.
 it('keeps masks added while lowered for verification below the prompt', async () => {
+  usePlatform('darwin');
   const f = fixture();
   await f.masks.set(true, () => true);
   f.masks.lowerForSystemPrompt(true);

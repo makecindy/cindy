@@ -146,17 +146,20 @@ export class PrivacyScreen {
     if (this.confirming || generation !== this.generation || window.isDestroyed()) return;
     this.confirming = true;
     let resumeInput: (() => Promise<void>) | undefined;
+    const dialogAbort = new AbortController();
+    const cancelDialog = () => dialogAbort.abort();
     try {
       // No local dialog exists while the old input helper drains/releases.
       // Then the native hook blocks even late injected events before focus moves.
       resumeInput = await this.suspendInput();
       if (generation !== this.generation || !this.monitor) return;
       await this.monitor.confirm();
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || window.isDestroyed()) return;
       window.setFocusable(true);
       window.setIgnoreMouseEvents(false);
       app.focus({ steal: true });
       window.focus();
+      window.once('closed', cancelDialog);
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: t('privacyExit.title'),
@@ -164,10 +167,11 @@ export class PrivacyScreen {
         buttons: [t('privacyExit.cancel'), t('privacyExit.disconnect')],
         defaultId: 0,
         cancelId: 0,
+        signal: dialogAbort.signal,
         noLink: true,
       });
       // Only this choice, made by someone at this computer, is a local exit.
-      if (response === 1 && generation === this.generation) {
+      if (response === 1 && generation === this.generation && !dialogAbort.signal.aborted) {
         resumeInput = undefined;
         await this.disconnect(generation);
       }
@@ -179,11 +183,14 @@ export class PrivacyScreen {
         await this.lost(generation);
       }
     } finally {
+      if (!window.isDestroyed()) window.removeListener('closed', cancelDialog);
       if (generation === this.generation) {
-        window.setIgnoreMouseEvents(true);
-        window.setFocusable(false);
-        configureMacPrivacyMask(window, false);
         try {
+          if (!window.isDestroyed()) {
+            window.setIgnoreMouseEvents(true);
+            window.setFocusable(false);
+            configureMacPrivacyMask(window, false);
+          }
           // Restore input while the native fence is still up. Only then re-arm
           // local exit; a fresh physical click cannot be lost during resume.
           await resumeInput?.();
