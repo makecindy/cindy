@@ -11606,15 +11606,11 @@ describe('resident lifecycle (持续运行)', () => {
   it('r5 守卫：lastFiredAt 落库窗口内完成暂停，迟到管线按离册复查丢弃', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
-    let releaseCalls = 0;
     let runsStarted = 0;
     const h = makeHarness({
       clock,
       ensureResidentExecutor: async () => {
         ensureCalls += 1;
-      },
-      releaseResidentExecutor: async () => {
-        releaseCalls += 1;
       },
       runnerImpl: async () => {
         runsStarted += 1;
@@ -12149,7 +12145,7 @@ describe('resident lifecycle (持续运行)', () => {
     const s1 = await h.scheduler.create(residentInput);
     const s2 = await h.scheduler.create({ ...residentInput, name: 'r11-s2' });
     void h.scheduler.runNow(s2.id);
-    await yieldUntil(() => { console.log("P:runnerStarted",runnerStarted); return runnerStarted; }); // s2 的 run 在飞
+    await yieldUntil(() => runnerStarted); // s2 的 run 在飞
     // pause 的状态写挂起：让 pause 停在校验写上，随后按 r6 回滚语义补拉。
     const realUpdate = h.storage.update.bind(h.storage);
     const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch) => {
@@ -12158,14 +12154,15 @@ describe('resident lifecycle (持续运行)', () => {
       }
       return realUpdate(id, patch);
     });
-    const pausing = h.scheduler.pause(s1.id);
-    await yieldUntil(() => { console.log("P:rel",releaseCalls); return releaseCalls >= 1; });
+    // 拒绝处理即时挂上：Linux 的 unhandled-rejection 检测先于后续 await 触发。
+    const pausingRejected = expect(h.scheduler.pause(s1.id)).rejects.toThrow('db down');
+    await yieldUntil(() => releaseCalls >= 1);
     const stopping = h.scheduler.stop(); stopping.then(()=>{stoppingSettled=true;},()=>{stoppingSettled=true;}); // 目标快照在此刻定格
     rejectPausedWrite(new Error('db down'));
-    await yieldUntil(() => { console.log("P:ensure",ensureCalls); return ensureCalls >= 3; });
+    await yieldUntil(() => ensureCalls >= 3);
     resolveS2Run(); // s2 run 结算 → 排水完成 → 重扫并入 s1 的迟到持有
-    await yieldUntil(()=>{ console.log("P:stopping?", stoppingSettled); return stoppingSettled; });
-    await expect(pausing).rejects.toThrow('db down');
+    await yieldUntil(() => stoppingSettled);
+    await pausingRejected;
     await yieldUntil(() => releaseCalls >= 3); // 快照外的迟到持有也被放掉
     expect(releaseCalls).toBe(3);
     updateSpy.mockRestore();
