@@ -78,7 +78,10 @@ import {
   tryEnableUncustomizedBetaAtomic,
   writeEnableBeta,
 } from './updateChannelStore';
-import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from './security/trustedAppRenderer';
 import {
   AUTO_UPDATE_IDLE_THRESHOLD_SECONDS,
   getAutoRelaunchBlockReason,
@@ -2557,7 +2560,7 @@ export function initUpdateService(): void {
     // Linux 分支会退出应用并触发 pkexec 系统授权,属于特权操作;
     // 按仓库规则先校验 sender 是 Cindy 顶层 frame,不给未来可能拿到
     // 该 channel 的副窗口 renderer 留强制退出/弹授权的口子。
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'update-relaunch')) return;
     // Defensive default: if an old preload is somehow loaded (or theme is
     // missing), fall back to dark — matches the renderer's getStoredTheme()
     // default and the .env'd-out look most users have.

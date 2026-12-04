@@ -520,6 +520,7 @@ import {
 } from '../../shared/pluginIdentity.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
@@ -8285,7 +8286,7 @@ export function registerModelVisibilitySyncIpc(): void {
   // Register with model visibility before the first window; a cold-start preference
   // push must not be lost while the larger Maker bundle is still initializing.
   ipcMain.on(MAKER_SEND.SYNC_NEW_MAKER_DRAFT, (event, payload: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, MAKER_SEND.SYNC_NEW_MAKER_DRAFT)) return;
     if (syncNewMakerDraftCache(payload, getActiveDataOwnerPushStamp(),
       activeOwnerScopeKey(), isAppSessionBoundaryPending())) broadcastNewMakerDraftChanged();
   });
