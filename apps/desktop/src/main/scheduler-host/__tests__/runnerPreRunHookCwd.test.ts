@@ -105,6 +105,7 @@ function createRunner(getSessionMeta: Maker['getSessionMeta']) {
   const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
   const maker = {
     createSession: vi.fn(),
+    getSession: vi.fn(() => undefined),
     getSessionMeta,
     isSessionAlive: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),
