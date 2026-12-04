@@ -26,6 +26,7 @@ import {
   attachMainOwnedInputBoundary,
   buildClientEnvironmentNote,
   buildMobileClientPromptNote,
+  readSessionCommandNamesForInput,
   shouldPrependMobileClientPromptNote,
   stampDirectSendSourceDevice,
   stampMobileClientOrigin,
@@ -369,6 +370,44 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
       'acp',
     )).toBe(false);
     expect(shouldPrependMobileClientPromptNote('open /pr', 'acp')).toBe(true);
+  });
+});
+
+// Review (Codex P2)：`/compact` 与 Learn 别名本来就无条件不加说明，却仍先等一次
+// `supportedCommands()`（上限 5s）；那段时间在进 send/steer 之前，用户看到的是发送卡住。
+// 最小失败输入：内置命令 + 一个记账的 readSessionCommandNames（修复前被调用一次）。
+describe('readSessionCommandNamesForInput(会话命令清单读取)', () => {
+  const countingSession = (names: readonly string[] | undefined) => {
+    let calls = 0;
+    return {
+      session: {
+        agentKind: 'claude-code',
+        readSessionCommandNames: async () => { calls += 1; return names; },
+      },
+      calls: () => calls,
+    };
+  };
+
+  it('内置命令不去读清单，判定本来就与清单无关', async () => {
+    for (const input of ['/compact', '/compact 保留接口契约', '/learn 写周报', '/skill:learn', '/cindy:learn']) {
+      const probe = countingSession(['learn']);
+      expect(await readSessionCommandNamesForInput(probe.session, input)).toBeUndefined();
+      expect(probe.calls()).toBe(0);
+    }
+  });
+
+  it('普通消息、非 Claude 会话同样不读；自定义命令才读一次', async () => {
+    const plain = countingSession(['subtask-fork']);
+    expect(await readSessionCommandNamesForInput(plain.session, '看看这个报错')).toBeUndefined();
+    expect(plain.calls()).toBe(0);
+
+    const pi = countingSession(['subtask-fork']);
+    expect(await readSessionCommandNamesForInput({ ...pi.session, agentKind: 'pi' }, '/subtask-fork')).toBeUndefined();
+    expect(pi.calls()).toBe(0);
+
+    const command = countingSession(['subtask-fork']);
+    expect(await readSessionCommandNamesForInput(command.session, '/subtask-fork ping')).toEqual(['subtask-fork']);
+    expect(command.calls()).toBe(1);
   });
 });
 
