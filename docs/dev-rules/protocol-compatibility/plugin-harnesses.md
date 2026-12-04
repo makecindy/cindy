@@ -491,7 +491,7 @@ ACP 连接可以在模型选择项（含分组中的具体选项）的 `_meta.ci
 
 插件引擎无需新增扩展即可通过 `agent_message_chunk`、`agent_thought_chunk`、`tool_call` / `tool_call_update` 与回合末 `PromptResponse.usage` 获得实时生成速度与轮次结束后的消息级速度曲线（口径见 [live-generation-speed.md](live-generation-speed.md)）。
 
-能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。
+能观察到每次内部模型请求完成的入口（例如官方 Antigravity 插件），可在 `session/update` 的 `usage_update` 中附带可选扩展 `_meta.cindy.requestUsage = { outputTokens, thoughtTokens?, durationMs? }`（其中 `outputTokens` 为该次模型请求的正整数输出 token，含思考；`thoughtTokens`（亦兼容 `reasoningTokens` 别名）、`durationMs` 可选；也可在省略 `used`/`size` 时单独发送）。该字段仅供实时测速与速度曲线打点，不参与计费、额度或上下文窗口统计；计费与用量账本仍只以 `PromptResponse.usage` 结算。当中间步骤未提供逐请求 `thoughtTokens` 或存在未配对工具步时，若回合末 `PromptResponse.usage` 上报了整轮 `thoughtTokens`（或 `reasoningTokens`），宿主将其写入可选的 `GenerationTrace.reportedThinkingTokens` 与 `reportedOutputTokens` 以展示整轮推理占比，且不在 `marks` 上伪造逐次推理笔画。
 
 - **旧 Host 兼容**：旧版 Host 的 `usage_update` 处理只读取 `used`/`size`/`cost`，忽略 `_meta`，缺 `used`/`size` 时直接返回且不改变后台活跃态，无任何副作用。
 - **旧插件 / 无扩展引擎兼容**：不上报 `_meta.cindy.requestUsage` 时，新 Host 按标准 ACP 流式增量与 `PromptResponse.usage` 测速，含未流式工具步骤的混合回合对 `durationMs` fail-closed，不虚高速度。自建中转透明透传既有 `status.data.tokenSpeed` 与 `turnUsageDetails`。
