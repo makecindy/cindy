@@ -509,14 +509,14 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     const noop = () => {};
     new Function(
       'setAppSessionCommitBoundaryHook', 'notifyPluginIdleOwnerChanged', 'cancelLocalAgentConfirmations',
-      'cancelClaudeCliLogin', 'clearAllSessionAttention', 'remoteDesktopViewerWindows',
+      'cancelClaudeCliLogin', 'clearAllSessionAttention', 'remoteDesktopViewerWindows', 'deviceTerminalWindows',
       'cloudLoginWindowLifecycle', 'sidebarTabWindowsController', 'clearSecondaryWindowPrewarmTimer',
       'destroySecondaryWindowSpare', 'clearOwnerScopedSessionRuntimeSelection', 'getMakerIfReady', 'resetMaker',
       commitHookCode,
     )(
       (hook: () => void) => { commitBoundaryHook = hook; },
       noop, noop, noop, noop,
-      { reset: noop }, { reset: noop }, { destroyAllWindows: noop },
+      { reset: noop }, { reset: noop }, { reset: noop }, { destroyAllWindows: noop },
       noop, noop, noop, () => maker, resetMaker,
     );
 
