@@ -598,7 +598,9 @@ export function createWolService(ports: WolServicePorts) {
     // an in-flight profile sync or active wake belonging to directory B.
     const invalidatedInScope = new Set<string>(pruned.prunedScopeIds ?? pruned.removedIds);
     for (const [activePeerId, byScope] of activeSyncTokensByPeerAndScope.entries()) {
-      if ((byScope.get(directoryScope)?.size ?? 0) > 0 && !registeredIds.has(activePeerId)) {
+      const hasKnownScopeSync = (byScope.get(directoryScope)?.size ?? 0) > 0;
+      const hasUnknownScopeSync = (byScope.get('')?.size ?? 0) > 0;
+      if ((hasKnownScopeSync || hasUnknownScopeSync) && !registeredIds.has(activePeerId)) {
         invalidatedInScope.add(activePeerId);
       }
     }
@@ -1075,8 +1077,11 @@ export function createWolService(ports: WolServicePorts) {
     }
     if (devices.length === 0) return;
 
+    // Bind in-flight sync registration, cooldown, and generation validation to the device rows'
+    // known originating directory (`effectiveScope`) even when this snapshot is partial/non-pruning,
+    // while independently gating disk `directoryScopes` tagging on `canPruneScope`.
+    const syncScopeKey = effectiveScope ?? '';
     const persistScope = canPruneScope ? effectiveScope : undefined;
-    const syncScopeKey = persistScope ?? '';
     const currentTs = now();
     const onlinePeers = devices.filter((d) => {
       if (d.isSelf || d.deviceId === selfDeviceId) return false;
@@ -1111,6 +1116,7 @@ export function createWolService(ports: WolServicePorts) {
         syncToken,
         capturedPeerGen: getDeviceGeneration(peer.deviceId),
         capturedScopeGen: getDeviceScopeGeneration(syncScopeKey, peer.deviceId),
+        capturedAnyScopePruneGen: getAnyScopePruneGeneration(peer.deviceId),
       };
     });
 
@@ -1132,28 +1138,33 @@ export function createWolService(ports: WolServicePorts) {
       peerId: string,
       capturedPeerGen: number,
       capturedScopeGen: number,
+      capturedAnyScopePruneGen: number,
     ): boolean => (
       !disposed
       && observeAccountScope() === accountScope
       && accountGeneration === capturedAccountGen
       && getDeviceGeneration(peerId) === capturedPeerGen
-      && getDeviceScopeGeneration(syncScopeKey, peerId) === capturedScopeGen
+      && (
+        syncScopeKey !== ''
+          ? getDeviceScopeGeneration(syncScopeKey, peerId) === capturedScopeGen
+          : getAnyScopePruneGeneration(peerId) === capturedAnyScopePruneGen
+      )
     );
 
     // Share a single service-wide MAX_CONCURRENT_PEER_OPS limit across overlapping sync batches
     // so concurrent directory refreshes never exceed MAX_CONCURRENT_PEER_OPS in-flight profile RPCs.
     await Promise.all(
-      batch.map(async ({ peer, syncToken, capturedPeerGen, capturedScopeGen }) => {
+      batch.map(async ({ peer, syncToken, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen }) => {
         try {
           while (activeProfileRpcCount >= MAX_CONCURRENT_PEER_OPS) {
-            if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen)) {
+            if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
               return;
             }
             await new Promise<void>((resolve) => {
               profileSlotWaiters.push(resolve);
             });
           }
-          if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen)) {
+          if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
             wakeProfileSlotWaiters();
             return;
           }
@@ -1162,7 +1173,7 @@ export function createWolService(ports: WolServicePorts) {
             peerSyncedAtByScope.set(scopedPeerKey(syncScopeKey, peer.deviceId), now());
             try {
               const raw = await ports.invokePeerWol(peer.deviceId, { op: 'profile' });
-              if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen)) {
+              if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
                 return;
               }
               const parsed = parseWolProfileReply(raw);

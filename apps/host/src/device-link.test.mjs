@@ -4862,3 +4862,138 @@ test('Host reads fresh authoritative empty directory while first-time WOL profil
   assert.ok(pongCount >= 0);
   await host.stop();
 });
+
+// Regression (PR #15380): a first-time WOL profile sync started from a partial official directory
+// (`partial: true`, `directoryScope: 'official'`, `pruneAuthoritative: false`) MUST bind its
+// in-flight registration and generation check to `'official'`, so if a subsequent complete official
+// directory removes that device before the profile reply arrives, the stale reply is discarded and
+// never written as an untagged profile.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host discards late WOL profile reply started from a partial official directory after complete official directory removes the peer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-partial-removed-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-partial-removed-owner' });
+  let hostSocket = null;
+  let dirMode = 'partial-with-peer';
+  let dirReadCount = 0;
+  let pendingProfileFrame = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'link-open' && frame.dst === 'peer-partial-removed') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-partial-removed' && !pendingProfileFrame) {
+          pendingProfileFrame = { socket, id: frame.id, src: frame.dst, dst: id };
+        }
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => {
+      dirReadCount += 1;
+      if (dirMode === 'partial-with-peer') {
+        return {
+          partial: true,
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-partial-removed', name: 'Peer Partial', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      return {
+        devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        ],
+      };
+    },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  await waitFor(() => pendingProfileFrame !== null);
+
+  // While peer-partial-removed's profile sync (started from partial: true official directory) is in flight,
+  // a complete official directory refresh omits peer-partial-removed.
+  const readsBeforeRemoval = dirReadCount;
+  dirMode = 'official-removed';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-trigger', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsBeforeRemoval);
+
+  // Late profile reply for peer-partial-removed arrives; it MUST NOT be written to disk.
+  pendingProfileFrame.socket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'invoke-result',
+    id: pendingProfileFrame.id,
+    src: pendingProfileFrame.src,
+    dst: pendingProfileFrame.dst,
+    payload: {
+      ok: true,
+      result: {
+        version: 1,
+        interfaces: [
+          { mac: 'A4:83:E7:55:66:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ],
+        remotePowerEnabled: false,
+      },
+    },
+  }));
+  const readsAfterReply = dirReadCount;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-flush', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsAfterReply);
+
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  const saved = fs.existsSync(registryPath) ? fs.readFileSync(registryPath, 'utf8') : '';
+  assert.ok(
+    !saved.includes('peer-partial-removed'),
+    'expected late profile reply from partial official directory to be discarded after complete official directory removal',
+  );
+  await host.stop();
+});

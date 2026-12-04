@@ -2266,5 +2266,54 @@ describe('WolService & WolRegistryStore', () => {
     });
     await newSync;
     expect(h.registryStore.getDevice('global:user-4', 'target-shared')).toBeNull();
+
+    // --- Part 3: Partial official sync (`directoryScope: 'official', pruneAuthoritative: false`) ---
+    // Unrelated relay removal must NOT drop it, whereas complete official removal MUST drop it.
+    h.setAccountScope('global:user-5');
+    const partialKeepSync = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'official',
+      pruneAuthoritative: false,
+      devices: [selfRow, { ...onlineTarget, deviceId: 'partial-keep' }],
+    });
+    const partialDropSync = h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'official',
+      pruneAuthoritative: false,
+      devices: [selfRow, { ...onlineTarget, deviceId: 'partial-drop' }],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(profileResolvers).toHaveLength(4);
+
+    // Unrelated relay removes partial-keep -> must NOT drop partial-keep's official-sourced sync.
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'relay:unrelated',
+      devices: [selfRow],
+    });
+    profileResolvers[2]!({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:CC:CC:CC', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await partialKeepSync;
+    const savedPartialKeep = h.registryStore.getDevice('global:user-5', 'partial-keep');
+    expect(savedPartialKeep?.interfaces[0]?.mac).toBe('A4:83:E7:CC:CC:CC');
+    expect(savedPartialKeep?.directoryScopes).toBeUndefined();
+
+    // Complete official directory omits partial-drop -> MUST drop partial-drop's late profile reply.
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    profileResolvers[3]!({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:DD:DD:DD', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await partialDropSync;
+    expect(h.registryStore.getDevice('global:user-5', 'partial-drop')).toBeNull();
   });
 });
