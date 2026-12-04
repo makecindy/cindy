@@ -328,6 +328,36 @@ describe('composer structured list input rules', () => {
     expect(doc.childCount).toBe(listIndex + 3);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：handleComposerListEnter 在 smart 模式下，结构化列表（multiline=true）按 Enter 续写下一列表项，单行（multiline=false）不拦截 Enter。
+  // - Bug／规则依据：smart 模式进入列表后按 Enter 必须续写列表而非提前发送。
+  // - 现有覆盖缺口：此前仅测试 enter + Shift+Enter 与 modifier-enter，未覆盖 smart 模式的 multiline 参数分流。
+  // - 最小失败输入：单条 bulletList 文档传入 preference='smart' 与 multiline=true/false 并派发 plain Enter。
+  // - tier：unit/jsdom。
+  it('continues structured lists on plain Enter in smart mode when multiline is active', () => {
+    const editor = makeEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'first' }] }],
+            },
+          ],
+        },
+      ],
+    });
+    selectDocumentEnd(editor);
+
+    const enter = new KeyboardEvent('keydown', { key: 'Enter' });
+    expect(handleComposerListEnter(editor.view, enter, 'smart', false)).toBe(false);
+    expect(handleComposerListEnter(editor.view, enter, 'smart', true)).toBe(true);
+    expect(editor.state.doc.firstChild?.type.name).toBe('bulletList');
+    expect(editor.state.doc.firstChild?.childCount).toBe(2);
+  });
+
   it('turns a marker after an empty hard-break paragraph following a list into structure', () => {
     const editor = makeEditor({
       type: 'doc',

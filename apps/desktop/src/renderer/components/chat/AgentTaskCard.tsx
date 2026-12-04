@@ -1,7 +1,7 @@
 import { reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
 import type { TFunction } from 'i18next';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
-import { Fragment, useEffect, useMemo, useCallback, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useCallback, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -188,6 +188,7 @@ function statusIcon(status: AgentTaskUpdate['status']) {
  * 正结果永久有效;负结果(读不到)同样缓存 —— 历史卡的文件早已定型,与面板
  * 补读的 per-task 记忆同口径,不轮询不重试。
  */
+const MAX_HISTORY_FILE_STATUS_CACHE = 512;
 const historyFileStatusCache = new Map<
   string,
   Promise<'completed' | 'failed' | 'stopped' | null>
@@ -199,25 +200,37 @@ function readHistoryFileStatus(
 ): Promise<'completed' | 'failed' | 'stopped' | null> {
   const key = `${sessionId} ${taskId}`;
   let pending = historyFileStatusCache.get(key);
-  if (!pending) {
-    pending = getWorkflowProgressFor(sessionId, taskId)
-      .then((progress) => {
-        const mapped = fileStatusToTaskStatus(progress?.status);
-        // 只缓存终态:null(文件缺失/未收口)可能是终态通知先于落盘的窄窗口,
-        // 永久缓存会把这张卡钉死在推导状态 —— 让下次挂载重读。
-        if (mapped === null) historyFileStatusCache.delete(key);
-        return mapped;
-      })
-      .catch(() => {
-        historyFileStatusCache.delete(key);
-        return null;
-      });
+  if (pending) {
+    historyFileStatusCache.delete(key);
     historyFileStatusCache.set(key, pending);
+    return pending;
+  }
+  pending = getWorkflowProgressFor(sessionId, taskId)
+    .then((progress) => {
+      const mapped = fileStatusToTaskStatus(progress?.status);
+      // 只缓存终态:null(文件缺失/未收口)可能是终态通知先于落盘的窄窗口,
+      // 永久缓存会把这张卡钉死在推导状态 —— 让下次挂载重读。
+      if (mapped === null && historyFileStatusCache.get(key) === pending) {
+        historyFileStatusCache.delete(key);
+      }
+      return mapped;
+    })
+    .catch(() => {
+      if (historyFileStatusCache.get(key) === pending) {
+        historyFileStatusCache.delete(key);
+      }
+      return null;
+    });
+  historyFileStatusCache.set(key, pending);
+  while (historyFileStatusCache.size > MAX_HISTORY_FILE_STATUS_CACHE) {
+    const oldest = historyFileStatusCache.keys().next().value;
+    if (oldest === undefined) break;
+    historyFileStatusCache.delete(oldest);
   }
   return pending;
 }
 
-export function AgentTaskCard({
+export const AgentTaskCard = memo(function AgentTaskCard({
   renderItemKey,
   toolCall,
   update,
@@ -818,4 +831,4 @@ export function AgentTaskCard({
       </div>
     </div>
   );
-}
+});

@@ -2,7 +2,6 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, vi } from 'vitest';
-import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 import type { MobileUsageWidgetSnapshot as Snapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
 import { UsageQuotaColumns } from '@/widgets/UsageQuotaColumns';
 import { DrawerUsage, UsageDashboard } from '@/widgets/UsageDashboard';
@@ -13,7 +12,10 @@ const sync = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('@/widgets/usageWidgetSync', () => ({
   automaticUsageState: () => sync.state, readUsageWidgetStore: () => null, subscribeUsageWidgetStore: () => () => {},
 }));
-vi.mock('@/session/MobileProviderMark', () => ({ MobileProviderMark: () => null }));
+vi.mock('@/session/MobileProviderMark', () => ({
+  MobileProviderMark: ({ logoKind }: { logoKind?: string }) =>
+    logoKind ? <u data-logo-kind={logoKind} /> : null,
+}));
 // Reduce Motion as the phone last reported it; null is "not known yet".
 const motion = vi.hoisted(() => ({ reduced: true as boolean | null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => motion.reduced }));
@@ -97,16 +99,16 @@ describe('widget quota countdowns', () => {
   function columns(source: Source, compact = false) {
     return renderToStaticMarkup(<UsageQuotaColumns sources={[source]} strings={strings} compact={compact} />);
   }
-  // Unit / #12735: a legacy ACP source in the real quota panel has the brand
-  // name but no logo. Ordinary subscriptions with that label keep their mark.
-  it('draws the Antigravity arch for a legacy plugin quota source', () => {
+  // Unit / #12735: a legacy ACP Antigravity source in the real quota panel uses the
+  // Google Gemini provider mark. Ordinary subscriptions with that label keep their mark.
+  it('draws the Google Gemini mark for a legacy Antigravity plugin quota source', () => {
     const legacy = { ...subscription, name: 'Antigravity', monogram: 'A' };
-    expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli' })).toContain(ANTIGRAVITY_MARK_PATH);
+    expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli' })).toContain('data-logo-kind="google"');
     const detail = { title: 'Antigravity', plan: '', rings: [], bigValue: '68', bigUnit: '%',
       bigColor: null, bigCompact: false, bigCaption: '', legend: [] };
     expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli', name: 'Office Mac', detail }))
-      .toContain(ANTIGRAVITY_MARK_PATH);
-    expect(columns(legacy)).not.toContain(ANTIGRAVITY_MARK_PATH);
+      .toContain('data-logo-kind="google"');
+    expect(columns(legacy)).not.toContain('data-logo-kind="google"');
   });
   it('uses the reset deadline in both layouts and rounds compact durations to the largest unit', () => {
     const source = { ...subscription, when: 'old time', resetsAtMs: Date.now() + 36 * 3_600_000 + 30_000 };
@@ -239,4 +241,16 @@ describe('drawer without a reading', () => {
     expect(html).toContain(copy);
     expect(html).not.toContain('session.menu.usage.quotaUnavailable');
   });
+});
+
+// Unit, snapshot compatibility: the ACP token index is optional and old snapshots
+// have no per-model series. This renders the production fallback plus the value total.
+it('includes ACP tokens and value when the desktop sends harness buckets', () => {
+  const snapshot = snapshotOf([], { usage: { scope: 'local', days: ['2026-12-02'], daily: [
+    { money: [1, 0, 0], paid: 1, tokens: [100, 0, 0, 0, 400], acpEstimate: 2 },
+  ] } });
+  const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);
+  expect(html).toContain('$3.00');
+  expect(html).toContain('models.pluginEngines.genericName');
+  expect(html).toContain('data-fill="taskTagPurple"');
 });

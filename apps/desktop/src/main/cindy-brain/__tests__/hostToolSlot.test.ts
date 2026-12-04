@@ -1052,6 +1052,38 @@ describe('retained tool result readback', () => {
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
   });
 
+  // Unit boundary: a token delivered under a companion grant becomes unreadable
+  // when it is revoked. Task-only readback tests cannot catch that fallback.
+  it('checks the companion grant on each retained model-request page', async () => {
+    const f = fixture();
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    const store = createToolResultRetention();
+    let granted = true;
+    store.put(TOKEN, {
+      sessionId: 'companion-chat', toolUseId: '', file: keepFile('marker'), chars: 6,
+      point: 'will-model-request',
+    });
+    const page = (token: string, offset: number) =>
+      lifecycleCall(f, store, { token, offset, limit: 3 }, 'original', false);
+    const alias = store.bindCompanionReader(TOKEN, {
+      grant: 'first', pluginId: 'dashboard', isCurrent: async () => granted,
+    })!;
+    expect(alias).not.toBe(TOKEN);
+    expect(code(await page(TOKEN, 0))).toBe('PERMISSION_DENIED');
+    expect(body(await page(alias, 0))).toEqual({ ok: true, text: 'mar', nextOffset: 3, chars: 6 });
+    granted = false;
+    expect(code(await page(alias, 3))).toBe('PERMISSION_DENIED');
+
+    const nextAlias = store.bindCompanionReader(TOKEN, {
+      grant: 'second', pluginId: 'dashboard', isCurrent: async () => true,
+    })!;
+    expect(nextAlias).not.toBe(alias);
+    expect(body(await page(alias, 3))).toMatchObject({ text: '', nextOffset: null });
+    expect(body(await page(nextAlias, 3))).toMatchObject({ text: 'ker', nextOffset: null });
+    // Legacy task selection can still read the underlying original.
+    expect(body(await lifecycleCall(f, store))).toMatchObject({ text: 'marker' });
+  });
+
   it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
     const f = fixture();
     const store = createToolResultRetention();

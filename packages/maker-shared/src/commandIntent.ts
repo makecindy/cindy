@@ -401,6 +401,7 @@ function sameIntent(left: CommandIntent, right: CommandIntent): boolean {
 
 /** 顶层单 `&` 会把命令放到后台；不能把前半段当成整条命令的摘要。 */
 function hasTopLevelBackgroundOperator(input: string): boolean {
+  if (!input.includes('&')) return false;
   let quote: '"' | "'" | null = null;
   for (let index = 0; index < input.length; index += 1) {
     const ch = input[index];
@@ -430,9 +431,8 @@ function hasTopLevelBackgroundOperator(input: string): boolean {
 }
 
 /** echo / printf / true 只给复合检查排版或吞掉非零退出码，不改变主意图。 */
-function isCompositePresentationSegment(segment: string): boolean {
-  const argv = analyzeCommandShape(segment);
-  if (!argv || argv.length === 0) return false;
+function isCompositePresentationArgv(argv: readonly string[]): boolean {
+  if (argv.length === 0) return false;
   const bin = binaryName(argv[0]);
   if (bin === 'true' || bin === 'echo') return true;
   return bin === 'printf' && !argv.slice(1).some((token) => token === '-v' || token.startsWith('-v'));
@@ -449,6 +449,14 @@ function commandIntentFromCompositeCommand(command: string): CommandIntent | und
   if (typeof command !== 'string') return undefined;
   const trimmed = command.trim();
   if (!trimmed || trimmed.length > COMMAND_MAX_CHARS) return undefined;
+  if (
+    !trimmed.includes('&&') &&
+    !trimmed.includes('||') &&
+    !trimmed.includes(';') &&
+    !trimmed.includes('\n')
+  ) {
+    return undefined;
+  }
   if (/[`]|\$\(|<</.test(trimmed) || hasTopLevelBackgroundOperator(trimmed)) return undefined;
 
   const chain = splitTopLevel(trimmed, ['&&', '||', ';', '\n']);
@@ -461,8 +469,11 @@ function commandIntentFromCompositeCommand(command: string): CommandIntent | und
 
   const resolved: CommandIntent[] = [];
   for (const segment of chain) {
-    if (isCompositePresentationSegment(segment)) continue;
-    const intent = commandIntentFromSingleCommand(segment);
+    // 每段只过一次形态解析，避免先判 presentation 再判 single 重复扫描长命令。
+    const argv = analyzeCommandShape(segment);
+    if (!argv || argv.length === 0) return undefined;
+    if (isCompositePresentationArgv(argv)) continue;
+    const intent = commandIntentFromArgv(argv);
     if (!intent) return undefined;
     resolved.push(intent);
   }
@@ -503,17 +514,46 @@ function commandIntentFromCompositeCommand(command: string): CommandIntent | und
 }
 
 /**
+ * 纯函数命令意图的有界 LRU 缓存：同一条长命令在历史视图、工作行投影与渲染层
+ * 会被反复解析。超长命令直接跳过缓存避免常驻内存膨胀；返回浅拷贝防止外部修改。
+ */
+const COMMAND_INTENT_CACHE_LIMIT = 1024;
+const COMMAND_INTENT_CACHE_MAX_KEY_CHARS = 4096;
+const commandIntentCache = new Map<string, CommandIntent | null>();
+
+/**
  * 从命令原文解析意图。可靠性优先：形态安全检查见 `analyzeCommandShape`；
  * 通过后按首段 argv 的二进制名走规则表，握不准一律返回 undefined 回退原文。
  */
 export function commandIntentFromCommand(command: string): CommandIntent | undefined {
-  return commandIntentFromCompositeCommand(command) ?? commandIntentFromSingleCommand(command);
+  if (typeof command !== 'string') return undefined;
+  const cacheable = command.length <= COMMAND_INTENT_CACHE_MAX_KEY_CHARS;
+  if (cacheable) {
+    const hit = commandIntentCache.get(command);
+    if (hit !== undefined) {
+      commandIntentCache.delete(command);
+      commandIntentCache.set(command, hit);
+      return hit ? { ...hit } : undefined;
+    }
+  }
+  const resolved = commandIntentFromCompositeCommand(command) ?? commandIntentFromSingleCommand(command);
+  if (cacheable) {
+    if (commandIntentCache.size >= COMMAND_INTENT_CACHE_LIMIT) {
+      const oldest = commandIntentCache.keys().next().value;
+      if (oldest !== undefined) commandIntentCache.delete(oldest);
+    }
+    commandIntentCache.set(command, resolved ? { ...resolved } : null);
+  }
+  return resolved ? { ...resolved } : undefined;
 }
 
 function commandIntentFromSingleCommand(command: string): CommandIntent | undefined {
   const argv = typeof command === 'string' ? analyzeCommandShape(command) : undefined;
   if (!argv) return undefined;
+  return commandIntentFromArgv(argv);
+}
 
+function commandIntentFromArgv(argv: string[]): CommandIntent | undefined {
   const bin = binaryName(argv[0]);
   const rest = argv.slice(1);
   if (/^python(?:\d+(?:\.\d+)?)?$/.test(bin)) return pythonIntent(rest);
@@ -1516,45 +1556,51 @@ function hasFdExecFlag(token: string): boolean {
  */
 function splitTopLevel(input: string, separators: string[]): string[] | undefined {
   const segments: string[] = [];
-  let current = '';
+  const allowDoublePipe = separators.includes('||');
+  const len = input.length;
+  let segStart = 0;
   let quote: '"' | "'" | null = null;
-  for (let index = 0; index < input.length; index += 1) {
+  for (let index = 0; index < len; index += 1) {
     const ch = input[index];
     if (quote) {
-      current += ch;
       if (ch === quote && (quote !== '"' || input[index - 1] !== '\\')) quote = null;
       continue;
     }
-    if (ch === '\\' && input[index + 1] !== undefined) {
-      current += ch + input[index + 1];
+    if (ch === '\\' && index + 1 < len) {
       index += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
-      current += ch;
       continue;
     }
-    if (ch === '|' && input[index + 1] === '|' && !separators.includes('||')) return undefined;
-    const matched = separators.find((sep) => input.startsWith(sep, index));
+    if (ch === '|' && input[index + 1] === '|' && !allowDoublePipe) return undefined;
+    // Fast-path guard relies on all callers passing only 1-2 char shell operators from {&, |, ;, \n}.
+    if (ch !== '&' && ch !== '|' && ch !== ';' && ch !== '\n') continue;
+    let matched: string | undefined;
+    for (let s = 0; s < separators.length; s += 1) {
+      const sep = separators[s];
+      if (sep[0] === ch && (sep.length === 1 || input[index + 1] === sep[1])) {
+        matched = sep;
+        break;
+      }
+    }
+    if (!matched) continue;
     if (
       matched === '&' &&
       ((index > 0 && input[index - 1] === '>') || input[index + 1] === '>')
     ) {
-      current += ch; // 2>&1 / >&2 / &>/dev/null 是重定向,不是后台操作符
-      continue;
+      continue; // 2>&1 / >&2 / &>/dev/null 是重定向,不是后台操作符
     }
-    if (matched) {
-      segments.push(current);
-      current = '';
-      index += matched.length - 1;
-      continue;
-    }
-    current += ch;
+    const piece = input.slice(segStart, index).trim();
+    if (piece.length > 0) segments.push(piece);
+    index += matched.length - 1;
+    segStart = index + 1;
   }
   if (quote) return undefined;
-  segments.push(current);
-  return segments.map((segment) => segment.trim()).filter((segment) => segment.length > 0);
+  const tail = input.slice(segStart).trim();
+  if (tail.length > 0) segments.push(tail);
+  return segments;
 }
 
 /**

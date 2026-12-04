@@ -234,9 +234,11 @@ export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
   hasLiveSchedule: boolean;
   hasQueuedAutoResume: boolean;
   isContinuationOnly: boolean;
+  /** True when Session.closeFromRuntime() initiated teardown (e.g. 250ms terminal-error drain timeout). */
+  wasClosedByRuntime?: boolean;
 }): boolean {
   if (input.closeReason !== 'unexpected') return false;
-  if (input.isContinuationOnly !== true) return false;
+  if (input.isContinuationOnly !== true && input.wasClosedByRuntime !== true) return false;
   const token =
     input.leasedAttemptToken ??
     (typeof input.coordinatorAttemptToken === 'number' ? input.coordinatorAttemptToken : undefined);

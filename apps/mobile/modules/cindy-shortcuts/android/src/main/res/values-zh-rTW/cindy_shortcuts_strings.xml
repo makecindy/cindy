@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="cindy_shortcut_create_label">Cindy 捷徑</string>
+  <string name="cindy_shortcut_create_title">選擇 Cindy 捷徑</string>
+  <string name="cindy_shortcut_pick_computer">選擇電腦</string>
+  <string name="cindy_shortcut_pick_buddy">選擇夥伴</string>
+  <string name="cindy_shortcut_computer_auto">自動（首選線上電腦）</string>
+  <string name="cindy_shortcut_buddy_default">Cindy（預設）</string>
+  <string name="cindy_shortcut_voice_new_task_short">語音建任務</string>
+  <string name="cindy_shortcut_voice_new_task_long">語音新增任務</string>
+  <string name="cindy_shortcut_voice_new_task_named">語音 · %1$s</string>
+  <string name="cindy_shortcut_voice_call_short">語音通話</string>
+  <string name="cindy_shortcut_voice_call_long">與 Cindy 語音通話</string>
+  <string name="cindy_shortcut_call_named">通話 · %1$s</string>
+  <string name="cindy_shortcut_new_task_short">新增任務</string>
+  <string name="cindy_shortcut_new_task_long">新增任務</string>
+  <string name="cindy_shortcut_new_task_named">任務 · %1$s</string>
+  <string name="cindy_shortcut_pending_tasks_short">待處理任務</string>
+  <string name="cindy_shortcut_pending_tasks_long">開啟待處理任務</string>
+  <string name="cindy_shortcut_remote_desktop_short">遠端桌面</string>
+  <string name="cindy_shortcut_remote_desktop_long">開啟遠端桌面</string>
+  <string name="cindy_shortcut_remote_desktop_named">桌面 · %1$s</string>
+  <string name="cindy_shortcut_usage_short">用量與額度</string>
+  <string name="cindy_shortcut_usage_long">用量與額度</string>
+  <string name="cindy_shortcut_automations_short">自動化</string>
+  <string name="cindy_shortcut_automations_long">開啟自動化</string>
+  <string name="cindy_tile_voice_new_task_label">Cindy 語音</string>
+  <string name="cindy_tile_voice_new_task_subtitle">新增任務</string>
+  <string name="cindy_tile_voice_call_label">Cindy 通話</string>
+  <string name="cindy_tile_voice_call_subtitle">語音通話</string>
+  <string name="cindy_tile_pending_tasks_label">Cindy 任務</string>
+  <string name="cindy_tile_pending_tasks_subtitle">待處理</string>
+  <string name="cindy_tile_status_waiting">%1$d 待處理</string>
+  <string name="cindy_tile_status_unread">%1$d 未讀</string>
+  <string name="cindy_tile_status_running">%1$d 執行中</string>
+  <string name="cindy_tile_status_all_clear">無待處理</string>
+</resources>

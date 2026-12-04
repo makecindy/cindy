@@ -29,6 +29,7 @@ import {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
 } from '../ghostAvailability.js';
+import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
   ghostInstallApprovalToken,
@@ -63,6 +64,7 @@ const productionIdentityDeps = {
   isGhostAvailableForSessionIn,
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
+  createTrustedBundledIdMatcher,
   libraryRestartRequiredReason: (): string | null => null,
   clearStalePluginPageActivityOnKeyChange,
   getPluginSessionCleanupKey: (): string | undefined => undefined,
