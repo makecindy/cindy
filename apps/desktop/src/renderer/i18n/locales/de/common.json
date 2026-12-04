@@ -14483,6 +14483,7 @@
         "add": "Echtzeit-Audiomodelle hinzufügen",
         "off": "Sprachsynthese verwenden",
         "proTitle": "Echtzeit-Sprache Pro",
+        "estimatedPerMinute": "Ca. {{price}}/Min.",
         "standardCostHint": "Die Standard-Stufe reagiert schnell und ist günstiger, typischerweise ca. {{price}}/Min. (Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung, typischerweise ca. {{price}}/Min. (höherer Tarif als Standard, Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",

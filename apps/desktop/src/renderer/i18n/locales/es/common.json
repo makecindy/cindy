@@ -14599,6 +14599,7 @@
         "add": "Añadir modelos de audio en tiempo real",
         "off": "Usar síntesis de voz",
         "proTitle": "Voz en tiempo real Pro",
+        "estimatedPerMinute": "Aprox. {{price}}/min",
         "standardCostHint": "El nivel estándar ofrece respuestas rápidas a menor costo, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens y varía según la densidad del habla y la duración).",
         "proCostHint": "El nivel Pro ofrece mejor comprensión hablada y seguimiento de instrucciones, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens a una tarifa más alta que el estándar; varía según la densidad del habla y la duración).",
         "standardOptionHint": "Aprox. {{price}}/min · Nivel estándar, respuesta rápida, cobro por uso",

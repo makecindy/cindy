@@ -14429,6 +14429,7 @@
         "add": "增即時聲模型",
         "off": "用語音合成",
         "proTitle": "即時語音·上階",
+        "estimatedPerMinute": "約每分鐘 {{price}}",
         "standardCostHint": "常階應答迅捷而費省，通常約每分鐘 {{price}}（按實際 token 用量計費，隨對話疏密與時長浮動）。",
         "proCostHint": "上階（Pro）聽辨解意尤精，通常約每分鐘 {{price}}（按實際 token 用量計費，單價高於常階，隨對話疏密與時長浮動）。",
         "standardOptionHint": "通常約每分鐘 {{price}} · 常階，應答迅捷、按實耗計費",

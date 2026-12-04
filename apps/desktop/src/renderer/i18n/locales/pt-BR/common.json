@@ -14599,6 +14599,7 @@
         "add": "Adicionar modelos de áudio em tempo real",
         "off": "Usar síntese de voz",
         "proTitle": "Voz em tempo real Pro",
+        "estimatedPerMinute": "Cerca de {{price}}/min",
         "standardCostHint": "O nível padrão oferece respostas rápidas com menor custo, normalmente em torno de {{price}}/min (cobrado pelo uso real de tokens; varia conforme o ritmo e a duração da conversa).",
         "proCostHint": "O nível Pro oferece compreensão falada e seguimento de instruções mais fortes, normalmente em torno de {{price}}/min (cobrado pelo uso real de tokens com tarifa maior que o padrão; varia conforme o ritmo e a duração da conversa).",
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
