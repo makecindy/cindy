@@ -827,7 +827,7 @@ export interface ImTurnRunnerDeps {
    */
   acquirePendingAgentSwitch?: (
     sessionId: string,
-    opts?: { channelOwned?: boolean; hasImages?: boolean },
+    opts?: { channelOwned?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
   ) => Promise<() => void>;
   /** 渠道默认跟随: 发送前授权检查按真实会跑的路由判断; 未接线的任务接线前先对齐。 */
   channelDefaultRoute?: Pick<ImChannelDefaultRouteSync, 'previewSwitchTarget' | 'syncBeforeWiring'>;
@@ -858,7 +858,7 @@ export interface ImTurnRunnerDeps {
   prepareUnhealthySession?: (
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   /**
    * 设置页那份个人机器人(由 Cindy 自己回复时)的群成员轮次(「群成员也能提问」, guestGate.ts):
    * 每个任务最多排队 `queueLimit` 条群成员的提问, 再多的不回答; 不进主人 `/ctr` 接管的桌面任务;
@@ -3866,10 +3866,13 @@ export function createTurnRunner(
             (
               (isChannelOverloadError(event.data) &&
                 (isChannelOverloadRetryable(event.data) ||
+                  Boolean(deps.canSwitchAccount) ||
                   Boolean(deps.canUseModelGroupOverloadFallback) ||
                   Boolean(deps.canUseBotRuntimeFallback))) ||
               (isChannelFallbackCandidateError(event.data) &&
-                (Boolean(deps.canUseModelGroupOverloadFallback) || Boolean(deps.canUseBotRuntimeFallback)))
+                (Boolean(deps.canSwitchAccount) ||
+                  Boolean(deps.canUseModelGroupOverloadFallback) ||
+                  Boolean(deps.canUseBotRuntimeFallback)))
             )
           ) {
             void tryScheduleOverloadRetry(state, userId, turn, event.data);
@@ -4921,6 +4924,7 @@ export function createTurnRunner(
       void executeOverloadRetryAsync(state, userId, turn, errData, generation, {
         mode: 'retry-same-source',
         maxAttempts: decision.maxAttempts,
+        requireAccountSwitch: decision.requireAccountSwitch,
       });
     }, delayMs);
     turn.overloadRetryTimer.unref?.();
@@ -4939,6 +4943,7 @@ export function createTurnRunner(
       providerGroupExhausted?: boolean;
       cause?: ModelGroupSwitchCause;
       allowBotFallback?: boolean;
+      requireAccountSwitch?: boolean;
     },
   ): Promise<void> {
     const rowId = state.makerSession.id;
@@ -5006,6 +5011,19 @@ export function createTurnRunner(
           ensureActivityTicker(turn);
           void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
         }
+        if (deps.acquirePendingAgentSwitch) {
+          const suppression = { expectedSession: state.makerSession };
+          expectedSessionCloses.set(rowId, suppression);
+          try {
+            releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
+              channelOwned: false,
+            });
+          } finally {
+            expectedSessionCloses.delete(rowId);
+          }
+          if (!isStillCurrent()) return;
+        }
+        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
       } else {
         const retryOption =
           !useContinuationPrompt && item.prePersistedUserMessage?.clientId
@@ -5016,26 +5034,40 @@ export function createTurnRunner(
                 },
               }
             : undefined;
-        if (deps.prepareUnhealthySession) {
-          await deps.prepareUnhealthySession(rowId, retryOption);
-          if (!isStillCurrent()) return;
-        }
-      }
-      const refreshOptions = plan.mode === 'switch-model-group' ? { forceRefresh: true } : undefined;
-      if (deps.acquirePendingAgentSwitch) {
-        const suppression = { expectedSession: state.makerSession };
+        let preparedUnhealthy = false;
+        const suppression = { expectedSession: state.makerSession, anyForSession: true };
         expectedSessionCloses.set(rowId, suppression);
         try {
-          releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
-            channelOwned: false,
-          });
+          if (deps.acquirePendingAgentSwitch) {
+            releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
+              channelOwned: false,
+              ...(deps.prepareUnhealthySession ? { skipPrepareUnhealthySession: true } : {}),
+            });
+            if (!isStillCurrent()) return;
+          }
+          if (deps.prepareUnhealthySession) {
+            preparedUnhealthy = (await deps.prepareUnhealthySession(rowId, retryOption)) === true;
+            if (!isStillCurrent()) return;
+          }
         } finally {
           expectedSessionCloses.delete(rowId);
         }
-        if (!isStillCurrent()) return;
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, refreshOptions);
-      } else {
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, refreshOptions);
+        if (plan.requireAccountSwitch && !preparedUnhealthy) {
+          log.warn(
+            `[${channel}/turn] account-switch retry aborted: replacement account no longer available (session=...${rowId.slice(-8)})`,
+          );
+          turn.overloadRetryPending = false;
+          releaseAgentSwitchLock();
+          releaseAgentSwitchLock = (): void => {};
+          await handleTurnErrorAsync(state, userId, errData);
+          return;
+        }
+        await refreshSessionAfterPendingAgentSwitch(
+          state,
+          rowId,
+          userId,
+          preparedUnhealthy ? { forceRefresh: true } : undefined,
+        );
       }
       if (!isStillCurrent()) return;
       const retryPendingHandoff = await agentHandoffPending.peek(

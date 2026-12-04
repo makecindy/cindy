@@ -1,3 +1,4 @@
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -66,7 +67,13 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
-import { setVoiceTaskDispatch, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
+import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
+import {
+  createVoiceSessionController,
+  VOICE_OPEN_TASK_SQL,
+  VOICE_VISIBLE_SESSIONS_SQL,
+  type VoiceVisibleSessionRow,
+} from './voiceSessionController.js';
 import { getAuthState } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
@@ -584,6 +591,7 @@ import {
   runSessionCloseCleanup,
 } from './sessionBindingLifecycle.js';
 import {
+  createCanonicalSessionActivityBatchReader,
   readCanonicalSessionActivity,
   setSessionActivityProvisioningLookup,
 } from './sessionActivityProjection.js';
@@ -3784,10 +3792,17 @@ interface PendingInteractionEntry extends PendingInteractionTimeoutEntry {
    * renderer,让重建出的 pending 复用同一条消息(按 requestId 去重,不产生重复气泡)。
    */
   persistId?: string;
+  /** Host-delivered `question-reply:answered:` clientId pairing an async ask_user card with its user row. */
+  asyncReplyClientId?: string;
   deferredDecision?: InteractionDecision;
 }
 
 const pendingInteractionResolvers = new Map<string, PendingInteractionEntry>();
+
+function noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void {
+  const entry = pendingInteractionResolvers.get(requestId);
+  if (entry && entry.kind === 'ask_user_question') entry.asyncReplyClientId = clientId;
+}
 
 /**
  * submit_github_issue 工具的提交前确认桥(kind='issue_confirm')。独立于
@@ -4270,6 +4285,7 @@ function persistInteractionDecision(
   kind: PendingInteractionEntry['kind'],
   request: RecoverableInteractionSnapshot,
   decision: InteractionDecision | Record<string, unknown>,
+  replyClientId?: string,
 ): void {
   if (kind !== 'ask_user_question' && kind !== 'plan_review') return;
   onInteractionResolved(
@@ -4283,6 +4299,7 @@ function persistInteractionDecision(
       planFilePath?: unknown;
     },
     decision as Record<string, unknown>,
+    replyClientId,
   );
 }
 
@@ -4361,6 +4378,7 @@ function resolvePendingInteraction(requestId: string, decision: InteractionDecis
     resolver.kind,
     resolver.request,
     decision,
+    resolver.asyncReplyClientId,
   );
   // (Option B)ask_user_question 答完 → 即时改写该会话的 goal 目标(仅首轮澄清,controller 内 guard)。
   // 连同本次问题(含选项)一并交出,让 controller 用确定性标记甄别这是不是"目标澄清问题"。
@@ -5181,6 +5199,7 @@ let pendingAgentSwitchApplyHolder:
     scheduledModelOverride?: boolean,
     scheduledInput?: boolean,
     hasImages?: boolean,
+    skipPrepareUnhealthySession?: boolean,
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
 type ScheduledBillingFallback = (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
@@ -5455,6 +5474,11 @@ export function isSessionInTurn(sessionId: string): boolean {
   return sessionTurnActivityTracker.isSessionInTurn(sessionId);
 }
 
+/** Subscribe to per-session dispatch-boundary idle transitions (fires after terminal broadcast / stop / close). */
+export function onSessionDispatchIdle(observer: (sessionId: string) => void): () => void {
+  return sessionTurnActivityTracker.addDispatchBoundaryIdleObserver(observer);
+}
+
 export function getSessionLastUserActionAt(sessionId: string): number | null {
   return agentInputCoordinatorHolder?.getLastUserActionAt(sessionId) ?? null;
 }
@@ -5570,28 +5594,28 @@ export function acquirePendingAgentSwitchForDirectSend(
   signal?: AbortSignal,
   selection?: undefined,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean },
+  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
 ): Promise<() => void>;
 export function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal: AbortSignal | undefined,
   selection: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean },
+  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
 ): Promise<ScheduledModelSelectionLease>;
 export function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal?: AbortSignal,
   selection?: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean },
+  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
 ): Promise<(() => void) | ScheduledModelSelectionLease>;
 export async function acquirePendingAgentSwitchForDirectSend(
   sessionId: string,
   signal?: AbortSignal,
   selection?: ScheduledModelSelection,
   scheduledModelOverride?: boolean,
-  options?: { scheduled?: boolean; hasImages?: boolean },
+  options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
 ): Promise<(() => void) | ScheduledModelSelectionLease> {
   if (selection && !pendingAgentSwitchApplyHolder) throw new Error('Scheduled model selection is not initialized');
   const scheduled = options?.scheduled ?? Boolean(selection || scheduledModelOverride);
@@ -5603,6 +5627,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
     scheduledModelOverride,
     scheduled,
     options?.hasImages,
+    options?.skipPrepareUnhealthySession,
   );
   if (!selection) return lease?.release ?? (() => {});
   if (!lease?.selection) {
@@ -12481,8 +12506,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const describePluginEngine = (providerId: string | null): string | null => {
     const key = pluginEngineKeyFromProviderId(providerId);
-    // The name the user sees for it (their own display name when they gave one).
-    return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name ?? null : null;
+    // Execution harness name (e.g. "Antigravity" for Google Gemini / Antigravity, matching Claude Code / Codex).
+    const engine = key ? listPluginEngineViews().find((item) => item.key === key) : undefined;
+    return engine ? pluginEngineHarnessName(engine) : null;
   };
 
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = {
@@ -13198,7 +13224,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let recoverRenamedSessionModelOnSend: (sessionId: string) => Promise<void> = async () => {
     throw new Error('session model recovery is not ready');
   };
-  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput, hasImagesInput) => {
+  pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput, hasImagesInput, skipPrepareUnhealthySession) => {
     await takeOverLocalAgentVisibleSession(sessionId);
     let stage = 'direct-send:acquire';
     let deferPendingApply = false;
@@ -13262,7 +13288,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         resolvedSelection = await applyScheduledProfile(sessionId, selection, signal);
       }
       stage = 'direct-send:prepareUnhealthySession';
-      const recovered = await prepareUnhealthySessionForSend(sessionId);
+      const recovered = skipPrepareUnhealthySession ? false : await prepareUnhealthySessionForSend(sessionId);
       if (recovered && resolvedSelection) {
         const row = await getSessionRowSnapshotStrict(sessionId);
         if (!row) throw new Error('The task route changed');
@@ -20292,6 +20318,85 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isSelfDeviceId: (id) => id === getSelfDeviceId(),
   };
 
+  setVoiceSessionController(createVoiceSessionController({
+    getSessionActivity: readCanonicalSessionActivity,
+    getLiveSession: (sessionId) => maker.getSession(sessionId),
+    ensureQueueRestored: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
+    isQueueRestored: (sessionId) => inputCoordinator.isQueueRestored(sessionId),
+    isQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),
+    getPendingQueue: (sessionId) => inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue,
+    getQueueInspection: (sessionId) => inputCoordinator.getQueueInspection(sessionId),
+    getActiveTurnClientId: (sessionId) => {
+      const provenance = inputCoordinator.getAcceptedInputProvenance(sessionId);
+      if (!provenance) return undefined;
+      return inputCoordinator.getActiveInputClientIds(sessionId)[0] ?? provenance.clientId;
+    },
+    withSendToSessionLock,
+    assertExternalInputAllowed: assertReviewExternalInputAllowed,
+    buildControlInputItem: async (params) => {
+      const meta = await maker.getSessionMeta(params.targetSessionId).catch(() => null);
+      if (!meta) return null;
+      return buildSessionControlInputItem({
+        targetSessionId: params.targetSessionId,
+        clientId: params.clientId,
+        message: params.message,
+        persistedContent: params.persistedContent,
+        meta,
+        autoReviewUserText: params.autoReviewUserText,
+        inheritTargetPlanMode: true,
+      });
+    },
+    steerControlInput: (sessionId, item, expectedTurn) =>
+      inputCoordinator.steerControlInput(sessionId, { item }, expectedTurn),
+    dispatchBotSessionMessage,
+    stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
+    updateQueuedMessageText: (sessionId, expected, text, finalize) => {
+      if (
+        !inputCoordinator.hasQueuedItemWhere(sessionId, (item) => item === expected) ||
+        inputCoordinator
+          .getQueueInspection(sessionId)
+          .some((entry) => entry.queuedMessageId === expected.clientId && entry.consuming)
+      ) {
+        return false;
+      }
+      inputCoordinator.updateText(sessionId, expected.clientId, text, undefined, undefined, false, finalize);
+      return true;
+    },
+    removeQueuedMessage: (sessionId, clientId, expected) => {
+      if (
+        !inputCoordinator.hasQueuedItemWhere(
+          sessionId,
+          (item) => item.clientId === clientId && (!expected || item === expected),
+        )
+      ) {
+        return false;
+      }
+      inputCoordinator.remove(sessionId, clientId);
+      return !inputCoordinator.hasQueuedItemWhere(sessionId, (item) => item.clientId === clientId);
+    },
+    steerStoredControlMessage,
+    moveStoredControlMessage,
+    queryVisibleSessions: async () =>
+      getDbClient().query<VoiceVisibleSessionRow>(
+        VOICE_VISIBLE_SESSIONS_SQL,
+      ),
+    createBatchActivityReader: (persisted, rows) => {
+      const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
+      return createCanonicalSessionActivityBatchReader(persisted, async (sessionId) => {
+        const createdAt = terminalErrors.get(sessionId);
+        return createdAt == null ? undefined : { status: 'error', createdAt };
+      });
+    },
+    getVisibleSessionTarget: async (sessionId) => {
+      const row = await getDbClient().queryOne<{ id: string; title: string | null }>(
+        VOICE_OPEN_TASK_SQL,
+        [sessionId],
+      );
+      return row ?? null;
+    },
+    openSessionWindow: (sessionId) => openMainWindowSession(sessionId, { focus: true }),
+  }));
+
   // ─── 把 internal 业务函数发布到 module-level holder ────────────────────
   // mcp-providers.ts 的 cindy_helper control deps 通过
   // tryGetOrcaCollabService() 拿到这些函数引用, 让 MCP tool
@@ -23441,11 +23546,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
       });
       // An uncertain ACK is already held in the coordinator's paused queue. Never resume or replay it.
-      if (outcome === 'steered' || outcome === 'queued') return;
+      if (outcome === 'steered' || outcome === 'queued') {
+        noteAsyncQuestionReplyClientId(requestId, item.clientId);
+        return;
+      }
       if (outcome === 'rejected') throw new Error('Question answer was not accepted');
     }
     assertCurrent();
     inputCoordinator.enqueue(session.id, item);
+    noteAsyncQuestionReplyClientId(requestId, item.clientId);
     // An answer submitted after Stop explicitly resumes; a newer Stop still wins the race.
     // An ACK-uncertain steer keeps its protective pause: only an explicit user decision may re-dispatch it.
     if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&

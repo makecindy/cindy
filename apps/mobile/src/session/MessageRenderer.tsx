@@ -10,7 +10,7 @@ import {
   PreviewFooter,
 } from "./PreviewChrome";
 import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
-import { segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
+import { projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
 import { VideoSitePreview } from './VideoSitePreview';
@@ -106,7 +106,6 @@ import {
   Ellipsis,
   ExternalLink,
   Ghost,
-  Layers,
   ListTodo,
   MessageSquare,
   Monitor,
@@ -156,7 +155,8 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { CompactActivityIndicator, ToolActivityRow, ToolRowStatusIcon, toolActivityStyles } from './ToolActivityRow';
+import { WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
   parseChatQuoteSegments,
@@ -420,6 +420,7 @@ import {
 } from '@/session/autoResumePresentation';
 import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
+  mobileWorkActivityKey,
   projectMobileWorkActivities,
   projectRecentMobileWorkActivities,
   type MobileProjectedToolActivity,
@@ -3553,7 +3554,15 @@ const RenderItemView = memo(function RenderItemView({
   switch (item.type) {
     case 'message':
       if (item.message.voiceCall) {
-        node = <VoiceCallHistoryCard record={item.message.voiceCall} />;
+        const assistantLabel = actions.companion
+          ? actions.companionQuoteActions?.names.companion || undefined
+          : 'Cindy';
+        node = (
+          <VoiceCallHistoryCard
+            record={item.message.voiceCall}
+            assistantLabel={assistantLabel}
+          />
+        );
         break;
       }
       node = item.message.authorization
@@ -5144,6 +5153,7 @@ function ToolActionRow({
   actions,
   contentLayout,
   onOpenInput,
+  node,
   repeatCount,
   row,
   rowKey,
@@ -5153,6 +5163,7 @@ function ToolActionRow({
   contentLayout: MessageContentLayout;
   onOpenInput?: () => void;
   repeatCount?: number;
+  node?: WorkTimelineNode;
   row: ToolRowPresentation;
   rowKey?: string;
   tool: NormalizedRemoteMessage;
@@ -5174,10 +5185,11 @@ function ToolActionRow({
     : tool;
   const visibleBody = isCollabTool && tool.body === `${tool.label}()` ? '' : tool.body;
   const hasDetails = !!(row.detail || visibleBody || tool.diff || visibleSecondaryBody || onOpenInput);
+  const processMedia = readToolProcessMedia(tool.secondaryBody);
   return (
-    <ToolActivityRow label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
+    <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
-      preview={readToolProcessMedia(tool.secondaryBody).map((entry) => (
+      preview={processMedia.length ? processMedia.map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
@@ -5186,7 +5198,7 @@ function ToolActionRow({
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-        ))}>
+        )) : undefined}>
       {row.detail || visibleBody ? (
         <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
@@ -5734,58 +5746,52 @@ function WorkGroupCard({
   // without building the hidden activity tree or reading any work details.
   // Expanding keeps these lines on screen until the detail read has rows to replace them.
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
-  const lineRows = lines?.length ? (
+  const previewSteps = lines ?? liveActivities;
+  const visibleSteps = expanded && !holdLines ? activityProjection?.activities : previewSteps;
+  const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], isStreaming), [visibleSteps, isStreaming]);
+  const lineRows = (!expanded || holdLines) && previewSteps.length ? (
     <View style={styles.workActivityStack}>
-      {lines.map((line) => (
-        <WorkLineRow key={line.key} line={line} onPress={onToggle} />
-      ))}
-    </View>
-  ) : !lineMode && liveActivities.length ? (
-    <View style={styles.workActivityStack}>
-      {liveActivities.map((activity) => activity.kind === 'tool'
-        ? (
-          <WorkToolActivityRow key={activity.key} activity={activity} actions={toolActions} contentLayout={contentLayout} />
-        ) : (
-          <WorkLineRow key={activity.key} line={{ kind: 'thinking', key: activity.key, text: activity.content }} onPress={onToggle} />),
-      )}
+      {previewSteps.map(step => {
+        const node = timeline.get(step.key);
+        if (step.kind === 'tool' && 'message' in step) {
+          return <WorkToolActivityRow key={step.key} activity={step} node={node}
+            actions={toolActions} contentLayout={contentLayout} />;
+        }
+        const line = step.kind === 'thinking' && 'content' in step
+          ? { kind: 'thinking' as const, key: step.key, text: step.content } : step;
+        return <WorkLineRow key={step.key} line={line} node={node} onPress={onToggle} />;
+      })}
     </View>
   ) : null;
   return (
     <>
-    {pluginWork ? (
+      {pluginWork && (
         <PluginInvocationHeader plugins={pluginWork.plugins} running={pluginWork.running}
-      showCompletionBadge={false}
-      deviceId={actions.remoteDeviceId} sessionId={pluginWork.sessionId} />
-      ) : null}
-    <FoldablePanel
-      chevronPosition={header.chevronPosition}
-      chevronSize={header.chevronSize}
-      controlledExpanded={expanded}
-      collapsedBody={lineRows ? <Rail layout={layout}>{lineRows}</Rail> : undefined}
-      onControlledToggle={onToggle}
-      title={title}
-      subtitle={header.subtitle ?? undefined}
-      trailingMeta={isStreaming
-        ? <WorkGroupElapsed sinceIso={startedAtIso} />
-        : undefined}
-      leadingIcon={isStreaming
-        ? (
-            <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
-          ) : (
-            <Layers color={colors.textTertiary} size={header.iconSize} strokeWidth={iconStroke.regular} />
-          )
-        }
-      layout={layout}
-      testID="message.workGroupToggle"
-      variant={header.variant}
-    >
-      {expanded ? (
-        <Rail layout={layout}>
-          <View style={styles.workGroupStack}>
+          showCompletionBadge={false} deviceId={actions.remoteDeviceId} sessionId={pluginWork.sessionId} />
+      )}
+      <FoldablePanel
+        chevronPosition={header.chevronPosition}
+        chevronSize={header.chevronSize}
+        controlledExpanded={expanded}
+        collapsedBody={lineRows}
+        onControlledToggle={onToggle}
+        title={title}
+        heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
+          elapsed={isStreaming && startedAtIso ? <WorkGroupElapsed sinceIso={startedAtIso} /> : undefined} />}
+        layout={layout}
+        testID="message.workGroupToggle"
+        variant={header.variant}
+      >
+        {expanded && (
+          <View style={[
+            styles.workGroupStack,
+            !timeline.size && styles.rail,
+            !timeline.size && { borderLeftWidth: 1, paddingLeft: layout.railPaddingLeft },
+          ]}>
             {holdLines && lineRows}
             {item.deferred?.loading && (
-                <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
-              )}
+              <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
+            )}
             {item.deferred?.failed && (
               <MessageListActionButton
                 accessibilityLabel={t('message.renderer.retryPreview')}
@@ -5800,8 +5806,8 @@ function WorkGroupCard({
             {!holdLines && item.children.map((child) => {
               if (child.type === 'thinking') {
                 return (
-                      <ExpandedWorkThinkingRow key={child.key} item={child} />
-                    );
+                  <ExpandedWorkThinkingRow key={child.key} item={child} node={timeline.get(mobileWorkActivityKey(child.message))} />
+                );
               }
               if (child.type === 'tool_group') {
                 return (
@@ -5811,20 +5817,18 @@ function WorkGroupCard({
                         key={activity.key}
                         actions={toolActions}
                         activity={activity}
-                        contentLayout={contentLayout!}
+                        node={timeline.get(activity.key)}
+                        contentLayout={contentLayout}
                       />
                     ))}
                   </View>
                 );
               }
-              return (
-                    <RenderItemView key={child.key} item={child} actions={childActions} />
-                  );
+              return <RenderItemView key={child.key} item={child} actions={childActions} />;
             })}
           </View>
-        </Rail>
-      ) : null}
-    </FoldablePanel>
+        )}
+      </FoldablePanel>
     </>
   );
 }
@@ -5832,13 +5836,15 @@ function WorkGroupCard({
 /** One Host-projected running line; pressing it opens the whole work group. */
 const WorkLineRow = memo(function WorkLineRow({
   line,
+  node,
   onPress,
 }: {
   line: HistoryWorkLine;
+  node?: WorkTimelineNode;
   onPress: () => void;
 }) {
   const { colors } = useTheme();
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const label = useMemo(
     () =>
@@ -5849,28 +5855,21 @@ const WorkLineRow = memo(function WorkLineRow({
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
+      accessibilityValue={node && { text: t(workStepStatusKey[node.state]) }}
+      accessibilityState={node?.live ? { selected: true } : undefined}
       onPress={onPress}
-      style={({ pressed }) => [line.kind === 'tool' ? styles.toolRowHeader : styles.workThinkingRow, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.toolRowHeader, workStepLayout.header, pressed && styles.pressed]}
       testID="message.workLine"
     >
-      {line.kind === 'tool' ? (
-        <>
-          <ToolRowStatusIcon hasError={line.hasError === true} status={line.status} />
-          <Text numberOfLines={1} style={[styles.toolName, styles.toolNameFlex]}>{label}</Text>
-          {line.repeatCount && line.repeatCount > 1 ? (
-            <Text style={styles.toolInputActionText}>×{line.repeatCount}</Text>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <View style={stylesStatic.workActivityIconSlot}>
-            <Sparkles color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-          </View>
-          <Text numberOfLines={1} style={[styles.workActivityText, styles.italicText, styles.workThinkingText]}>
-            <ThinkingInlineText content={label} />
-          </Text>
-        </>
-      )}
+      <Text numberOfLines={1} style={[styles.toolName, workStepLayout.label,
+        line.kind === 'thinking' && styles.italicText, node?.live && { color: colors.textPrimary }]}>
+        {line.kind === 'thinking' ? <ThinkingInlineText content={label} /> : label}
+      </Text>
+      {line.kind === 'tool' && line.repeatCount && line.repeatCount > 1 ? (
+        <Text style={styles.toolInputActionText}>×{line.repeatCount}</Text>
+      ) : null}
+      <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+      {node && <WorkTimelineTrack node={node} />}
     </Pressable>
   );
 });
@@ -5888,12 +5887,14 @@ function WorkGroupElapsed({ sinceIso }: { sinceIso: string | undefined }) {
 
 export const WorkToolActivityRow = memo(function WorkToolActivityRow({
   actions,
+  node,
   activity,
   contentLayout,
   onOpenInput,
 }: {
   actions: ToolDetailActions & Pick<MessageActions, 'isSessionStreaming'>;
   activity: MobileProjectedToolActivity;
+  node?: WorkTimelineNode;
   contentLayout: MessageContentLayout;
   onOpenInput?: () => void;
 }) {
@@ -5911,6 +5912,7 @@ export const WorkToolActivityRow = memo(function WorkToolActivityRow({
       contentLayout={contentLayout}
       onOpenInput={onOpenInput}
       repeatCount={activity.repeatCount}
+      node={node}
       row={row}
       rowKey={activity.key}
       tool={tool}
@@ -5920,12 +5922,17 @@ export const WorkToolActivityRow = memo(function WorkToolActivityRow({
     previous.actions === next.actions
   && previous.contentLayout === next.contentLayout
   && previous.onOpenInput === next.onOpenInput
+  && previous.node?.state === next.node?.state
+  && previous.node?.live === next.node?.live
+  && previous.node?.last === next.node?.last
   && sameMobileWorkToolActivity(previous.activity, next.activity));
 
 const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   item,
+  node,
 }: {
   item: MobileThinkingItem;
+  node?: WorkTimelineNode;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -5938,23 +5945,24 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
     <Pressable
       accessibilityLabel={expanded ? t('message.renderer.collapseThinking') : t('message.renderer.expandThinking')}
       accessibilityRole="button"
-      accessibilityState={{ expanded: canExpand ? expanded : undefined }}
+      accessibilityState={{ expanded: canExpand ? expanded : undefined, selected: node?.live || undefined }}
       disabled={!canExpand}
       onPress={canExpand ? toggleExpanded : undefined}
       style={({ pressed }) => [
         styles.workThinkingRow,
+        node && workStepLayout.header,
         expanded && styles.workThinkingRowExpanded,
         pressed && canExpand && styles.pressed,
       ]}
       testID="message.workThinkingToggle"
     >
-      <View style={stylesStatic.workActivityIconSlot}>
+      {!node && <View style={stylesStatic.workActivityIconSlot}>
         <Sparkles color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      </View>
-      <View style={styles.workThinkingText}>
+      </View>}
+      <View style={node ? workStepLayout.label : styles.workThinkingText}>
         <Text
           numberOfLines={expanded ? undefined : 1}
-          style={[styles.workActivityText, styles.italicText]}
+          style={[styles.workActivityText, styles.italicText, node?.live && { color: colors.textPrimary }]}
         >
           <ThinkingInlineText content={rawContent || t('message.renderer.thinkingNoContent')} />
         </Text>
@@ -5984,6 +5992,7 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
           <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
         )
       ) : null}
+      {node && <WorkTimelineTrack node={node} />}
     </Pressable>
   );
 });
@@ -6078,6 +6087,7 @@ function FoldablePanel({
   testID,
   leadingIcon,
   trailingMeta,
+  heading,
   onControlledToggle,
   chevronSize = 18,
   chevronPosition = 'leading',
@@ -6103,6 +6113,7 @@ function FoldablePanel({
   testID?: string;
   leadingIcon?: ReactNode;
   trailingMeta?: ReactNode;
+  heading?: ReactNode;
   onControlledToggle?: () => void;
   chevronSize?: number;
   chevronPosition?: 'leading' | 'trailing';
@@ -6147,22 +6158,24 @@ function FoldablePanel({
         testID={testID}
       >
         {chevronPosition === 'leading' ? chevron : null}
-        {leadingIcon}
-        <View style={styles.foldText}>
-          <Text
-            style={[
-              styles.foldTitle,
-              variant === 'plain' && styles.foldTitlePlain,
-            ]}
-            numberOfLines={1}
-          >
-            {title}
-          </Text>
-          {subtitle ? (
-            <Text style={styles.foldSubtitle} numberOfLines={1}>{subtitle}</Text>
-          ) : null}
-        </View>
-        {trailingMeta}
+        {heading ?? (<>
+          {leadingIcon}
+          <View style={styles.foldText}>
+            <Text
+              style={[
+                styles.foldTitle,
+                variant === 'plain' && styles.foldTitlePlain,
+              ]}
+              numberOfLines={1}
+            >
+              {title}
+            </Text>
+            {subtitle ? (
+              <Text style={styles.foldSubtitle} numberOfLines={1}>{subtitle}</Text>
+            ) : null}
+          </View>
+          {trailingMeta}
+        </>)}
         {chevronPosition === 'trailing' ? chevron : null}
       </FoldableHeaderButton>
       {footer}

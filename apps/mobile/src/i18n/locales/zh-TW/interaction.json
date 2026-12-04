@@ -45,6 +45,8 @@
     "exit": "退出計劃模式"
   },
   "panel": {
+    "recommended": "推薦",
+    "recommendedOption": "{{label}}（推薦）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "無需再回答",
     "withdrawnDraft": "這個問題已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作為補充傳送。",
