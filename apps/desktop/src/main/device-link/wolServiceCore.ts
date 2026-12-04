@@ -451,6 +451,7 @@ export function createWolService(ports: WolServicePorts) {
   const anyScopePruneGeneration = new Map<string, number>();
   let nextProfileSyncSeq = 0;
   const lastAcceptedProfileSeqByPeer = new Map<string, number>();
+  const lastAcceptedRegistrationByPeer = new Map<string, { registrationId: string; scope?: string }>();
   // Per-request unique entry objects / tokens prevent an exiting pre-switch request from clearing
   // a new account's registration for the same deviceId, while separating invalidation scope from
   // partial vs complete dedup/cooldown buckets.
@@ -548,6 +549,7 @@ export function createWolService(ports: WolServicePorts) {
       deviceScopeGeneration.clear();
       anyScopePruneGeneration.clear();
       lastAcceptedProfileSeqByPeer.clear();
+      lastAcceptedRegistrationByPeer.clear();
       activeSyncEntriesByPeer.clear();
       activeWakeTokensByTarget.clear();
       rateLimiter.reset();
@@ -566,6 +568,7 @@ export function createWolService(ports: WolServicePorts) {
     if (!id) return;
     clearPeerSyncTimestampsForDevice(id);
     lastAcceptedProfileSeqByPeer.delete(id);
+    lastAcceptedRegistrationByPeer.delete(id);
     deviceGeneration.set(id, getDeviceGeneration(id) + 1);
     const removeResult = registry.removeDevice(accountScope, id);
     if (!removeResult.persisted) {
@@ -616,6 +619,7 @@ export function createWolService(ports: WolServicePorts) {
     });
     for (const removedId of pruned.removedIds) {
       lastAcceptedProfileSeqByPeer.delete(removedId);
+      lastAcceptedRegistrationByPeer.delete(removedId);
     }
     // Directory absence ONLY invalidates syncs, cooldowns, and wakes bound to THIS `directoryScope`.
     // Global `deviceGeneration` is reserved for explicit cross-scope revocations (`forgetDevice`,
@@ -1142,6 +1146,7 @@ export function createWolService(ports: WolServicePorts) {
     // register a unique per-request entry so a peer removed from `syncInvalidationScope` while
     // waiting for a slot OR awaiting its first profile reply is skipped and never written back,
     // while an exiting pre-account-switch sync can never clear a new account's registration.
+    const versionScope = persistScope ?? (syncInvalidationScope || undefined);
     const batch = onlinePeers.map((peer) => {
       const syncEntry: ActiveSyncEntry = {
         invalidationScope: syncInvalidationScope,
@@ -1159,6 +1164,10 @@ export function createWolService(ports: WolServicePorts) {
         capturedPeerGen: getDeviceGeneration(peer.deviceId),
         capturedScopeGen: getDeviceScopeGeneration(syncInvalidationScope, peer.deviceId),
         capturedAnyScopePruneGen: getAnyScopePruneGeneration(peer.deviceId),
+        // Cross-handle disk/cache snapshot at directory-selection time so a sibling handle pruning,
+        // deleting, or isolating this device's `versionScope` before our RPC reply arrives rejects
+        // stale write-back even on a clean disk read.
+        capturedScopeVersion: registry.captureDeviceScopeVersion(accountScope, peer.deviceId, versionScope),
       };
     });
 
@@ -1191,7 +1200,14 @@ export function createWolService(ports: WolServicePorts) {
     // Share a single service-wide MAX_CONCURRENT_PEER_OPS limit across overlapping sync batches
     // so concurrent directory refreshes never exceed MAX_CONCURRENT_PEER_OPS in-flight profile RPCs.
     await Promise.all(
-      batch.map(async ({ peer, syncEntry, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen }) => {
+      batch.map(async ({
+        peer,
+        syncEntry,
+        capturedPeerGen,
+        capturedScopeGen,
+        capturedAnyScopePruneGen,
+        capturedScopeVersion,
+      }) => {
         try {
           while (activeProfileRpcCount >= MAX_CONCURRENT_PEER_OPS) {
             if (!isPeerSyncStillValid(peer.deviceId, capturedPeerGen, capturedScopeGen, capturedAnyScopePruneGen)) {
@@ -1218,6 +1234,17 @@ export function createWolService(ports: WolServicePorts) {
               if (parsed && parsed.interfaces.length > 0) {
                 const finalPersistScope = persistScope ?? syncEntry.confirmedPersistScope;
                 const lastAcceptedSeq = lastAcceptedProfileSeqByPeer.get(peer.deviceId) ?? 0;
+                const preserveExistingInterfaces = rpcSeq < lastAcceptedSeq;
+                const lastAcceptedReg = lastAcceptedRegistrationByPeer.get(peer.deviceId);
+                const sameScopeAcceptedRegId =
+                  lastAcceptedReg && lastAcceptedReg.scope === finalPersistScope
+                    ? lastAcceptedReg.registrationId
+                    : null;
+                const expectedRegistrationId = capturedScopeVersion.scopePresent
+                  ? capturedScopeVersion.registrationId
+                  : (preserveExistingInterfaces
+                    ? sameScopeAcceptedRegId
+                    : capturedScopeVersion.registrationId);
                 const upsertResult = registry.upsertDeviceProfile(
                   accountScope,
                   peer.deviceId,
@@ -1225,11 +1252,21 @@ export function createWolService(ports: WolServicePorts) {
                   now(),
                   {
                     ...(finalPersistScope ? { directoryScope: finalPersistScope } : {}),
-                    preserveExistingInterfaces: rpcSeq < lastAcceptedSeq,
+                    preserveExistingInterfaces,
+                    expectedScopeVersion: {
+                      ...capturedScopeVersion,
+                      registrationId: expectedRegistrationId,
+                    },
                   },
                 );
                 if (upsertResult.interfacesPersisted) {
                   lastAcceptedProfileSeqByPeer.set(peer.deviceId, rpcSeq);
+                  if (upsertResult.registrationId) {
+                    lastAcceptedRegistrationByPeer.set(peer.deviceId, {
+                      registrationId: upsertResult.registrationId,
+                      ...(finalPersistScope ? { scope: finalPersistScope } : {}),
+                    });
+                  }
                 }
               }
             } catch (error) {
@@ -1576,6 +1613,7 @@ export function createWolService(ports: WolServicePorts) {
     deviceScopeGeneration.clear();
     anyScopePruneGeneration.clear();
     lastAcceptedProfileSeqByPeer.clear();
+    lastAcceptedRegistrationByPeer.clear();
     activeSyncEntriesByPeer.clear();
     activeWakeTokensByTarget.clear();
     rateLimiter.reset();

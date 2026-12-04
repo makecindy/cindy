@@ -5725,37 +5725,123 @@ describe('WolService & WolRegistryStore', () => {
     ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
     expect(sent3).toHaveLength(0);
 
-    // --- Part 4: Cross-scope dual-handle prune hash-chaining (Handle A prunes `'official'` +
-    // queues `attach_scope('relay:survivor')` under `renameSync EIO` while Handle B prunes
-    // `'relay:survivor'` on disk; replaying Handle A's `'official'` prune MUST NOT overwrite
-    // Handle B's prune token and allow stale `'relay:survivor'` re-attachment) ---
-    const dir4 = fs.mkdtempSync(path.join(tempDir, 'r36-p4-'));
-    const handleB4 = createWolRegistryStore({ getUserDataDir: () => dir4 });
+    // --- Part 4a: Unrelated scope prune by Handle B MUST preserve Handle A's genuinely queued
+    // brand-new `attach_scope('relay:survivor')` (previously absent on disk) ---
+    const dir4a = fs.mkdtempSync(path.join(tempDir, 'r36-p4a-'));
+    const handleB4a = createWolRegistryStore({ getUserDataDir: () => dir4a });
     expect(
-      handleB4.upsertDevice(
+      handleB4a.upsertDevice(
         'global:user-1',
-        'peer-r36-cross-scope',
+        'peer-r37-preserve-valid',
         [{ mac: 'A4:83:E7:33:00:04', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
         undefined,
         { directoryScope: 'official' },
       ),
     ).toBe(true);
-    expect(handleB4.attachDirectoryScope('global:user-1', 'peer-r36-cross-scope', 'relay:survivor')).toBe(true);
-    expect(handleB4.attachDirectoryScope('global:user-1', 'peer-r36-cross-scope', 'relay:anchor')).toBe(true);
+    expect(handleB4a.attachDirectoryScope('global:user-1', 'peer-r37-preserve-valid', 'relay:anchor')).toBe(true);
 
-    let failRename4 = true;
-    const sent4: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
-    const registryA4 = createWolRegistryStore({
-      getUserDataDir: () => dir4,
+    let failRename4a = true;
+    const sent4a: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const registryA4a = createWolRegistryStore({
+      getUserDataDir: () => dir4a,
       fsOps: {
         renameSync: (oldPath, newPath) => {
-          if (failRename4) throw Object.assign(new Error('handle A4 renameSync EIO'), { code: 'EIO' });
+          if (failRename4a) throw Object.assign(new Error('handle A4a renameSync EIO'), { code: 'EIO' });
           fs.renameSync(oldPath, newPath);
         },
       },
     });
-    const serviceA4 = createWolService({
-      getUserDataDir: () => dir4,
+    const serviceA4a = createWolService({
+      getUserDataDir: () => dir4a,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makeOffline('peer-r37-preserve-valid')],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () => {
+        throw Object.assign(new Error('not mocked'), { code: 'WOL_UNAVAILABLE' });
+      },
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        sent4a.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: registryA4a,
+    });
+
+    // `'relay:survivor'` is NOT yet on disk -> this call genuinely enqueues `attach_scope('relay:survivor')`!
+    expect(
+      registryA4a.upsertDeviceProfile(
+        'global:user-1',
+        'peer-r37-preserve-valid',
+        [{ mac: 'A4:83:E7:33:00:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'relay:survivor', preserveExistingInterfaces: true },
+      ),
+    ).toMatchObject({ outcome: 'preserved', persisted: false });
+    expect(registryA4a.hasPendingPersistenceFailure()).toBe(true);
+
+    // Handle B4a prunes ONLY the unrelated `'official'` scope on disk.
+    expect(handleB4a.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official')).toEqual({
+      removedIds: [],
+      prunedScopeIds: ['peer-r37-preserve-valid'],
+      persisted: true,
+    });
+
+    // Handle A4a recovers & flushes -> per-scope prune tokens keep `'relay:survivor'` intact!
+    failRename4a = false;
+    expect(registryA4a.flushPendingChanges()).toEqual({ persisted: true });
+    const reader4a = createWolRegistryStore({ getUserDataDir: () => dir4a });
+    expect(reader4a.getDevice('global:user-1', 'peer-r37-preserve-valid')?.directoryScopes).toEqual([
+      'relay:anchor',
+      'relay:survivor',
+    ]);
+    // Even after `'relay:anchor'` is removed, `'relay:survivor'` keeps the record alive & wakeable!
+    expect(handleB4a.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:anchor')).toEqual({
+      removedIds: [],
+      prunedScopeIds: ['peer-r37-preserve-valid'],
+      persisted: true,
+    });
+    expect(reader4a.getDevice('global:user-1', 'peer-r37-preserve-valid')?.directoryScopes).toEqual(['relay:survivor']);
+    const wakeRes4a = await serviceA4a.handleRemoteRequest(
+      { op: 'wake', targetDeviceId: 'peer-r37-preserve-valid' },
+      'phone-1',
+      { controllerPlatform: 'ios', isMobileController: true },
+    );
+    expect(wakeRes4a).toMatchObject({ packetsSent: 1, alreadyOnline: false });
+    expect(sent4a).toHaveLength(1);
+    expect(sent4a[0]!.packet).toHaveLength(102);
+
+    // --- Part 4b: Cross-scope negative safety (Handle A prunes `'official'` + genuinely enqueues
+    // brand-new `attach_scope('relay:survivor')` under `renameSync EIO` while Handle B independently
+    // attaches & prunes `'relay:survivor'` on disk; Handle A's `'official'` prune replay MUST NOT
+    // clobber Handle B's `'relay:survivor'` prune token) ---
+    const dir4b = fs.mkdtempSync(path.join(tempDir, 'r36-p4b-'));
+    const handleB4b = createWolRegistryStore({ getUserDataDir: () => dir4b });
+    expect(
+      handleB4b.upsertDevice(
+        'global:user-1',
+        'peer-r36-cross-scope',
+        [{ mac: 'A4:83:E7:33:00:05', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(handleB4b.attachDirectoryScope('global:user-1', 'peer-r36-cross-scope', 'relay:anchor')).toBe(true);
+
+    let failRename4b = true;
+    const sent4b: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const registryA4b = createWolRegistryStore({
+      getUserDataDir: () => dir4b,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRename4b) throw Object.assign(new Error('handle A4b renameSync EIO'), { code: 'EIO' });
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const serviceA4b = createWolService({
+      getUserDataDir: () => dir4b,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
       listAccountDevices: async () => [selfRow, makeOffline('peer-r36-cross-scope')],
@@ -5767,18 +5853,17 @@ describe('WolService & WolRegistryStore', () => {
         en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
       }),
       sendUdpPacket: async (packet, broadcastAddress, port) => {
-        sent4.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+        sent4b.push({ packet: new Uint8Array(packet), broadcastAddress, port });
       },
-      registryStore: registryA4,
+      registryStore: registryA4b,
     });
 
-    // Handle A4 queues prune('official') AND attach('relay:survivor') under `renameSync EIO` first,
-    // capturing expectedPruneToken = H('' : uuidA).
+    // Handle A4b queues prune('official') AND brand-new attach('relay:survivor') under `renameSync EIO`.
     expect(
-      registryA4.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official').persisted,
+      registryA4b.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official').persisted,
     ).toBe(false);
     expect(
-      registryA4.upsertDeviceProfile(
+      registryA4b.upsertDeviceProfile(
         'global:user-1',
         'peer-r36-cross-scope',
         [{ mac: 'A4:83:E7:33:00:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
@@ -5786,32 +5871,246 @@ describe('WolService & WolRegistryStore', () => {
         { directoryScope: 'relay:survivor', preserveExistingInterfaces: true },
       ),
     ).toMatchObject({ outcome: 'preserved', persisted: false });
-    // Now Handle B4 prunes `'relay:survivor'` on disk (disk token = H('' : uuidB), `'official'` still on disk).
-    expect(handleB4.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:survivor')).toEqual({
+    // Handle B4b independently attaches & prunes `'relay:survivor'` on disk while `'official'` is still on disk.
+    expect(handleB4b.attachDirectoryScope('global:user-1', 'peer-r36-cross-scope', 'relay:survivor')).toBe(true);
+    expect(handleB4b.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:survivor')).toEqual({
       removedIds: [],
       prunedScopeIds: ['peer-r36-cross-scope'],
       persisted: true,
     });
 
-    // Handle A4 recovers & flushes: replaying Handle A4's `'official'` prune advances disk token to
-    // H(H('' : uuidB) : uuidA) !== H('' : uuidA), so stale `attach_scope('relay:survivor')` is rejected!
-    failRename4 = false;
-    expect(registryA4.flushPendingChanges()).toEqual({ persisted: true });
-    const reader4 = createWolRegistryStore({ getUserDataDir: () => dir4 });
-    expect(reader4.getDevice('global:user-1', 'peer-r36-cross-scope')?.directoryScopes).toEqual(['relay:anchor']);
-    expect(handleB4.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:anchor')).toMatchObject({
+    // Handle A4b recovers & flushes: `'official'` is pruned, stale `'relay:survivor'` attach is rejected!
+    failRename4b = false;
+    expect(registryA4b.flushPendingChanges()).toEqual({ persisted: true });
+    const reader4b = createWolRegistryStore({ getUserDataDir: () => dir4b });
+    expect(reader4b.getDevice('global:user-1', 'peer-r36-cross-scope')?.directoryScopes).toEqual(['relay:anchor']);
+    expect(handleB4b.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:anchor')).toMatchObject({
       removedIds: ['peer-r36-cross-scope'],
       prunedScopeIds: ['peer-r36-cross-scope'],
       persisted: true,
     });
-    expect(reader4.getDevice('global:user-1', 'peer-r36-cross-scope')).toBeNull();
+    expect(reader4b.getDevice('global:user-1', 'peer-r36-cross-scope')).toBeNull();
     await expect(
-      serviceA4.handleRemoteRequest(
+      serviceA4b.handleRemoteRequest(
         { op: 'wake', targetDeviceId: 'peer-r36-cross-scope' },
         'phone-1',
         { controllerPlatform: 'ios', isMobileController: true },
       ),
     ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
-    expect(sent4).toHaveLength(0);
+    expect(sent4b).toHaveLength(0);
+  });
+
+  // Regression (PR #15380): when Handle A dispatches `profile` RPC(s) from an older `'official'`
+  // directory and Handle B prunes `'official'` on disk (while `'relay:other'` keeps the record
+  // alive) before Handle A's older reply returns on a clean readable disk, Handle A MUST reject
+  // restoring `'official'` (for both superseded `preserveExistingInterfaces: true` AND single-RPC
+  // `preserveExistingInterfaces: false` paths, and for both pre-existing and brand-new records).
+  // Coverage gap: prior service generation checks were instance-local and `upsertDeviceProfile`
+  // seeded `attach_scope` with the post-prune token it just read from disk, re-adding `'official'`.
+  // Minimal failing input: Handle A dispatches two `'official'` profile RPCs (2nd completes first),
+  // Handle B prunes `'official'` on disk while `'relay:other'` survives, then Handle A's 1st reply
+  // returns on clean readable disk; subsequently `'relay:other'` is pruned and wake is attempted.
+  // Tier: unit.
+  it('rejects stale profile replies on clean disk reads after another handle pruned the scope so wake fails once independent scopes expire', async () => {
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const makePeer = (deviceId: string, online: boolean): WolAccountDevice => ({
+      deviceId,
+      online,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    });
+
+    // Sub-case 1 (pre-existing multi-scope record, two overlapping `'official'` RPCs, 2nd finishes first)
+    // and Sub-case 2 (brand-new device from empty disk, two overlapping `'official'` RPCs, 2nd finishes first).
+    for (const mode of ['preexisting', 'brand_new'] as const) {
+      const dir = fs.mkdtempSync(path.join(tempDir, `r37-rpc-${mode}-`));
+      const targetId = `peer-r37-${mode}`;
+      const handleB = createWolRegistryStore({ getUserDataDir: () => dir });
+      if (mode === 'preexisting') {
+        expect(
+          handleB.upsertDevice(
+            'global:user-1',
+            targetId,
+            [{ mac: 'A4:83:E7:44:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            undefined,
+            { directoryScope: 'official' },
+          ),
+        ).toBe(true);
+        expect(handleB.attachDirectoryScope('global:user-1', targetId, 'relay:other')).toBe(true);
+      }
+
+      const resolvers: Array<(reply: unknown) => void> = [];
+      let targetOnline = true;
+      const sent: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+      const registryA = createWolRegistryStore({ getUserDataDir: () => dir });
+      const serviceA = createWolService({
+        getUserDataDir: () => dir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'proxy-mac',
+        listAccountDevices: async () => [selfRow, makePeer(targetId, targetOnline)],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: async () =>
+          await new Promise((resolve) => {
+            resolvers.push(resolve);
+          }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+        }),
+        sendUdpPacket: async (packet, broadcastAddress, port) => {
+          sent.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+        },
+        registryStore: registryA,
+      });
+
+      // Handle A dispatches two overlapping `'official'` profile RPCs from the old directory.
+      const rpc1 = serviceA.syncOnlinePeers({
+        authoritative: true,
+        directoryScope: 'official',
+        devices: [selfRow, makePeer(targetId, true)],
+      });
+      await Promise.resolve();
+      const rpc2 = serviceA.syncOnlinePeers(
+        {
+          authoritative: true,
+          directoryScope: 'official',
+          devices: [selfRow, makePeer(targetId, true)],
+        },
+        { force: true },
+      );
+      await Promise.resolve();
+      expect(resolvers).toHaveLength(2);
+
+      // 2nd RPC finishes first -> persists interfaces & sets `lastAcceptedSeq = 2`.
+      resolvers[1]!({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:44:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+      await rpc2;
+
+      if (mode === 'brand_new') {
+        expect(handleB.attachDirectoryScope('global:user-1', targetId, 'relay:other')).toBe(true);
+      }
+
+      // Handle B prunes `'official'` on disk while `'relay:other'` keeps the record alive.
+      expect(handleB.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official')).toEqual({
+        removedIds: [],
+        prunedScopeIds: [targetId],
+        persisted: true,
+      });
+
+      // Handle A's earlier 1st RPC resolves last on clean readable disk (`preserveExistingInterfaces: true`).
+      resolvers[0]!({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:44:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+      await rpc1;
+
+      // Disk MUST NOT have `'official'` restored; only `'relay:other'` survives.
+      const reader = createWolRegistryStore({ getUserDataDir: () => dir });
+      expect(reader.getDevice('global:user-1', targetId)?.directoryScopes).toEqual(['relay:other']);
+
+      // Once `'relay:other'` is also removed, record is deleted & wake sends 0 UDP packets.
+      expect(handleB.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:other')).toEqual({
+        removedIds: [targetId],
+        prunedScopeIds: [targetId],
+        persisted: true,
+      });
+      expect(reader.getDevice('global:user-1', targetId)).toBeNull();
+      targetOnline = false;
+      await expect(
+        serviceA.handleRemoteRequest(
+          { op: 'wake', targetDeviceId: targetId },
+          'phone-1',
+          { controllerPlatform: 'ios', isMobileController: true },
+        ),
+      ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+      expect(sent).toHaveLength(0);
+    }
+
+    // Sub-case 3: single non-superseded `'official'` RPC (`preserveExistingInterfaces: false`)
+    // started before Handle B pruned `'official'` on disk MUST also be rejected on clean read.
+    const dir3 = fs.mkdtempSync(path.join(tempDir, 'r37-rpc-single-'));
+    const target3 = 'peer-r37-single';
+    const handleB3 = createWolRegistryStore({ getUserDataDir: () => dir3 });
+    expect(
+      handleB3.upsertDevice(
+        'global:user-1',
+        target3,
+        [{ mac: 'A4:83:E7:44:00:03', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(handleB3.attachDirectoryScope('global:user-1', target3, 'relay:other')).toBe(true);
+
+    let resolveSingle!: (reply: unknown) => void;
+    let target3Online = true;
+    const sent3: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
+    const registryA3 = createWolRegistryStore({ getUserDataDir: () => dir3 });
+    const serviceA3 = createWolService({
+      getUserDataDir: () => dir3,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'proxy-mac',
+      listAccountDevices: async () => [selfRow, makePeer(target3, target3Online)],
+      isRemotePowerControlEnabled: () => false,
+      invokePeerWol: async () =>
+        await new Promise((resolve) => {
+          resolveSingle = resolve;
+        }),
+      readNetworkInterfaces: () => ({
+        en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: 'dc:a6:32:10:20:30', internal: false }],
+      }),
+      sendUdpPacket: async (packet, broadcastAddress, port) => {
+        sent3.push({ packet: new Uint8Array(packet), broadcastAddress, port });
+      },
+      registryStore: registryA3,
+    });
+
+    const singleRpc = serviceA3.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, makePeer(target3, true)],
+    });
+    await Promise.resolve();
+    expect(handleB3.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official')).toEqual({
+      removedIds: [],
+      prunedScopeIds: [target3],
+      persisted: true,
+    });
+    resolveSingle({
+      version: 1,
+      interfaces: [{ mac: 'A4:83:E7:44:00:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+      remotePowerEnabled: false,
+    });
+    await singleRpc;
+
+    const reader3 = createWolRegistryStore({ getUserDataDir: () => dir3 });
+    expect(reader3.getDevice('global:user-1', target3)?.directoryScopes).toEqual(['relay:other']);
+    expect(handleB3.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:other')).toEqual({
+      removedIds: [target3],
+      prunedScopeIds: [target3],
+      persisted: true,
+    });
+    expect(reader3.getDevice('global:user-1', target3)).toBeNull();
+    target3Online = false;
+    await expect(
+      serviceA3.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: target3 },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(sent3).toHaveLength(0);
   });
 });
