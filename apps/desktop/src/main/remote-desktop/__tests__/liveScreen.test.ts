@@ -422,13 +422,14 @@ describe('live screen session', () => {
     session.close();
   });
 
-  // 测试价值：经真实 LiveScreenSession 队列与 pullBatch 入口，验证插件帧从宿主入队起绑定宿主 privacyEpoch：
-  // 隐私代次推进时立即丢弃旧队列中的像素帧（保留 description/screen 非像素头）、唤醒在途 pullBatch 返回新代次空批并请求新关键帧，
-  // 仅恢复后新代次到达的帧才随新代次交付给渲染器。
-  it('binds host privacyEpoch at queue entry, discards stale pixels and wakes in-flight pulls on epoch change', async () => {
-    let response: http.ServerResponse | null = null;
+  // 测试价值：经真实 HTTP 流、LiveScreenFramer 分帧缓冲与 LiveScreenSession.pullBatch 入口，
+  // 验证隐私代次切换时销毁旧 HTTP 流与未完成分帧缓冲、重新调用 source.open 建流以确立生产端采集边界：
+  // 1) 切换前已写入一半的跨分片旧帧即使在恢复后补齐尾字节也绝不入队或交付；
+  // 2) 仅新代次重新建流后由插件新发送的帧才以新代次交付给渲染器。
+  it('destroys the pre-privacy HTTP stream and partial framer buffer on privacyEpoch change and only accepts frames from the freshly opened stream', async () => {
+    const responses: http.ServerResponse[] = [];
     const url = await serve((res) => {
-      response = res;
+      responses.push(res);
     });
     const plugin = source(url);
     let hostEpoch = 1;
@@ -443,43 +444,59 @@ describe('live screen session', () => {
       () => hostEpoch,
     );
     await session.connect();
-    await vi.waitFor(() => expect(response).not.toBeNull());
+    await vi.waitFor(() => expect(responses).toHaveLength(1));
 
-    // 1. Normal initial batch carries host starting epoch 1.
-    response!.write(Buffer.concat([frame(0x01, 1, 2, 3), frame(0x04, 0xff, 0xd8)]));
+    // 1. Normal initial frame on epoch-1 stream delivers cleanly with privacyEpoch 1.
+    responses[0]!.write(frame(0x04, 0x01, 0x02));
     const first = await session.pullBatch(1000);
-    const firstRest = first && first.messages.length < 2 ? await session.pullBatch(1000) : null;
     expect(first?.privacyEpoch).toBe(1);
-    expect([...(first?.messages ?? []), ...(firstRest?.messages ?? [])].map((m) => m[0])).toEqual([
-      0x01,
-      0x04,
-    ]);
+    expect(first?.messages.map((m) => [...m])).toEqual([[0x04, 0x01, 0x02]]);
 
-    // 2. While an in-flight pullBatch is waiting, host privacy epoch advances to 2:
-    // the waiting pull wakes immediately with epoch 2 and zero pixel messages, requesting a fresh keyframe.
+    // 2. Write ONLY the first half of a pre-privacy frame into stream #1 so it sits inside LiveScreenFramer.
+    const splitOldFrame = frame(0x04, 0xde, 0xad, 0xbe, 0xef);
+    responses[0]!.write(splitOldFrame.subarray(0, 5));
     const inFlightPull = session.pullBatch(5000);
+
+    // 3. Privacy epoch advances 1 -> 2: session must destroy stream #1 + framer buffer,
+    // wake the in-flight pull with epoch 2 empty batch, and open a fresh stream #2 via plugin.open.
     hostEpoch = 2;
     session.syncPrivacyEpoch(2);
     const woken = await inFlightPull;
     expect(woken).toEqual({ privacyEpoch: 2, messages: [] });
-    expect(plugin.control).toHaveBeenCalledWith('sim', 'UDID-1', { keyframe: true });
+    await vi.waitFor(() => expect(plugin.open).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(responses).toHaveLength(2));
 
-    // 3. Queued pre-privacy pixel frames are dropped on epoch transition while non-pixel headers survive.
-    response!.write(Buffer.concat([frame(0x01, 9), frame(0x04, 0xaa, 0xbb)]));
-    await vi.waitFor(() => {
-      expect((session as unknown as { queue: unknown[] }).queue.length).toBeGreaterThanOrEqual(2);
-    });
-    hostEpoch = 3;
-    session.syncPrivacyEpoch(3);
-    const afterTransition = await session.pullBatch(1000);
-    expect(afterTransition?.privacyEpoch).toBe(3);
-    expect(afterTransition?.messages.map((m) => m[0])).toEqual([0x01]);
+    // 4. Even if the tail bytes of the split pre-privacy frame are written to old stream #1 after recovery,
+    // they must NEVER enter the queue or be delivered under epoch 2.
+    try {
+      responses[0]!.write(splitOldFrame.subarray(5));
+    } catch {
+      /* old socket may already be destroyed */
+    }
+    const afterTail = await session.pullBatch(50);
+    expect(afterTail).toEqual({ privacyEpoch: 2, messages: [] });
 
-    // 4. Fresh frame arriving after epoch 3 is delivered with epoch 3.
-    response!.write(frame(0x04, 0xcc, 0xdd));
+    // 5. A genuinely new frame produced on freshly opened stream #2 delivers cleanly with privacyEpoch 2.
+    responses[1]!.write(frame(0x04, 0xcc, 0xdd));
     const recovered = await session.pullBatch(1000);
-    expect(recovered?.privacyEpoch).toBe(3);
+    expect(recovered?.privacyEpoch).toBe(2);
     expect(recovered?.messages.map((m) => [...m])).toEqual([[0x04, 0xcc, 0xdd]]);
+
+    // 6. If hostEpoch advances passively (e.g. sensitive handoff started before explicit syncPrivacyEpoch)
+    // and stream #2 delivers a stale frame, enqueue() detects streamEpoch (2) < currentEpoch (3),
+    // drops the stale frame, opens stream #3, and only delivers frames from stream #3.
+    hostEpoch = 3;
+    responses[1]!.write(frame(0x04, 0xba, 0xad));
+    await vi.waitFor(() => expect(plugin.open).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(responses).toHaveLength(3));
+    const staleCheck = await session.pullBatch(50);
+    expect(staleCheck).toEqual({ privacyEpoch: 3, messages: [] });
+
+    responses[2]!.write(frame(0x04, 0x77, 0x88));
+    const epoch3Frame = await session.pullBatch(1000);
+    expect(epoch3Frame?.privacyEpoch).toBe(3);
+    expect(epoch3Frame?.messages.map((m) => [...m])).toEqual([[0x04, 0x77, 0x88]]);
+
     session.close();
   });
 });
