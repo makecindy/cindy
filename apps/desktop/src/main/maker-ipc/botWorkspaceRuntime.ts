@@ -86,9 +86,13 @@ async function isExistingDirectory(dir: string): Promise<boolean> {
  * path, and Electron drops the custom `Error.code`, so the renderer cannot tell this expected
  * failure apart from anything else. Translate it to a sanitized IPC error; main keeps the raw
  * one as `cause` for its own logs.
+ *
+ * Queued starts reach this through `LAZY_CREATE_FAILED: <message>`, where a model group would
+ * otherwise take it for a provider failure and try its next source on the same unreadable
+ * directory. The marker keeps it a local preparation failure (`botCandidateRecovery.ts`).
  */
 function workspaceUnavailable(cause: unknown): Error {
-  return Object.assign(createIpcError('PRECONDITION_FAILED', '伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限'), { cause });
+  return Object.assign(createIpcError('PRECONDITION_FAILED', '[BOT_WORKDIR_UNAVAILABLE] 伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限'), { cause });
 }
 
 /**
