@@ -297,7 +297,7 @@ describe('asset preparation boundaries', () => {
     Object.defineProperty(adapter, 'codexHome', { value: 'unused-codex-listing-home' });
 
     await adapter.ensureGlobalCodexSkillsForListing();
-    await adapter.ensureGlobalCodexSkillsForListing();
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
     expect(state.codexLinks).toHaveBeenCalledTimes(1);
     expect(state.bridge).not.toHaveBeenCalled();
 
@@ -313,5 +313,28 @@ describe('asset preparation boundaries', () => {
     state.owner.generation += 1;
     await adapter.ensureGlobalCodexSkillsForListing();
     expect(state.codexLinks).toHaveBeenCalledTimes(3);
+  });
+
+  // Unit regression (PR #9199 Codex listing cleanliness): the palette must read a boolean
+  // it can gate its roster cache on, and a warned projection must stay out of the
+  // completion cache so the next read re-projects instead of inheriting a partial roster.
+  it('returns listing cleanliness and keeps a warned projection out of the cache', async () => {
+    state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
+    state.managedSkills = [{ claudeCommandName: 'cindy:learn', path: '/skills/learn/SKILL.md' }];
+    const adapter = Object.assign(Object.create(DesktopCodexAuthAdapter.prototype), {
+      listingSkillsPrep: new PreparationCache(60_000),
+    }) as DesktopCodexAuthAdapter;
+    Object.defineProperty(adapter, 'codexHome', { value: 'unused-codex-listing-home' });
+
+    state.codexLinks.mockResolvedValueOnce({ changed: false, sources: [], warnings: ['cannot link skill z: EACCES'] });
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(false);
+    // The warned completion is not cached, so the next read re-projects (default mock is clean
+    // here) and that clean result starts caching again.
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
+    expect(state.codexLinks).toHaveBeenCalledTimes(2);
+
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
+    // A clean completion caches: still 2 calls, no re-projection while roots are unchanged.
+    expect(state.codexLinks).toHaveBeenCalledTimes(2);
   });
 });

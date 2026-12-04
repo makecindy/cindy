@@ -9082,11 +9082,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           // inheriting an entry that predates a `pi install`.
           skillParams.palettePreview = isPalettePreviewRead(skillParams.forceReload);
           // A preparation that warned or failed can leave its Skills out of a scan that
-          // reports no errors, so its roster must not be cached.
+          // reports no errors, so its roster must not be cached. The listing entry is
+          // skill-only: the Codex plugin launch gate must not run here, or an unexpected
+          // bridge/routing failure would reject before the scan and blank the roster that
+          // palette reads serve — including for an already-running session.
           let preparationClean = projectLinks.clean;
           await measureTraceOperation('maker:list-agent-skills:global-assets', async () => {
             const globalAssetsClean = kind === 'codex' && !skillParams.remoteHostId
-              ? await desktopCodexAuthAdapter.ensureGlobalCodexAssets()
+              ? await desktopCodexAuthAdapter.ensureGlobalCodexSkillsForListing()
               : // Pi scans ~/.agents/skills directly. Refresh the managed projection here so a
                 // Codex-only skill added after Cindy startup is visible without using another agent
                 // or restarting the app first. Claude keeps the same shared-root refresh semantics.

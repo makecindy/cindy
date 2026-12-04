@@ -1307,10 +1307,12 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
 
   /**
    * Lightweight skill-only preparation for `maker:list-agent-skills` palette reads.
-   * Skips repeated Codex link/rules/plugin walks when global roots and verified managed
-   * skills are unchanged; actual Codex app-server launches still run `ensureGlobalCodexAssets`.
+   * Skips repeated Codex link/rules walks when global roots and verified managed skills
+   * are unchanged, and never runs the plugin launch gate: a bridge or routing failure
+   * must fail a Codex launch, not blank the `/` skill roster. Returns whether the
+   * projection ran clean; actual Codex app-server launches still run `ensureGlobalCodexAssets`.
    */
-  async ensureGlobalCodexSkillsForListing(): Promise<void> {
+  async ensureGlobalCodexSkillsForListing(): Promise<boolean> {
     const scope = preparationScope();
     await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
     const paths = codexGlobalSkillsPaths(this.codexHome);
@@ -1337,7 +1339,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       dirStamps,
       managedSkills.map((skill) => [skill.claudeCommandName, skill.path ?? null]),
     ]);
-    await this.listingSkillsPrep.ensure(key, async () => {
+    return await this.listingSkillsPrep.ensure(key, async () => {
       const outcome = await withSharedGlobalSkillProjectionMutation(scope.ownerId, async () =>
         prepareCodexGlobalSkillsLinks(this.codexHome, {
           managedRoots: await cindyManagedSkillRoots(),
