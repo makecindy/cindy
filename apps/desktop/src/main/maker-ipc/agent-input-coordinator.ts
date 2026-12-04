@@ -115,6 +115,7 @@ import {
   HOST_ONLY_AGENT_PREFIX,
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
   appendNoteToMakerUserMessage,
+  orcaDuplicateNotice,
   buildMakerUserMessage,
   getAgentInputAttachmentBlockType,
   getAgentFacingText,
@@ -846,7 +847,7 @@ export interface AgentInputCoordinatorDeps {
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
-  getPersistedClientIds?: (sessionId: string, clientIds: string[]) => Promise<Set<string>>;
+  getPersistedClientIds?: (sessionId: string, clientIds: string[], batchRecoveryIds?: ReadonlySet<string>) => Promise<Set<string>>;
   getQueueAttachmentReceipts?: (sessionId: string, clientId: string) => QueuedAttachmentReceipt[];
   restoreQueueAttachments?: (sessionId: string, clientId: string, receipts: QueuedAttachmentReceipt[]) => void;
 }
@@ -1761,6 +1762,8 @@ export class AgentInputCoordinator {
   private readonly accountLimitRecoveries = new WeakSet<object>();
   /** Only this saved continuation can cross a restore pause; the ordinary queue stays paused. */
   private readonly restorePauseBypassItems = new WeakSet<AgentInputQueuedMessage>();
+  private readonly orcaBatchDispatch = new WeakMap<AgentInputQueuedMessage, 'preparing' | 'unconfirmed'>();
+  private readonly restoredUnconfirmedBatch = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
   /** Presentation only, owned by the exact pending input, never by its successor. */
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
@@ -2220,6 +2223,8 @@ export class AgentInputCoordinator {
         const persisted = await this.deps.getPersistedClientIds(
           sessionId,
           items.map((i) => i.clientId),
+          new Set(items.filter(i => i.origin?.kind === 'orca'
+            && (i.orcaBatchDispatch === 'preparing' || i.orcaBatchDispatch === 'unconfirmed')).map(i => i.clientId)),
         );
         const currentState = this.getState(sessionId);
         if (currentState !== preState || currentState.generation !== preGeneration) {
@@ -2330,16 +2335,20 @@ export class AgentInputCoordinator {
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
-      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, ...item } = entry;
+      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
         hasRestoredUnsent = true;
         this.keepUnsentInput(sessionId, state, { generation, item });
       } else {
         // Keep object identity when there is no snapshot-only metadata.
-        const queued = ownedAttachmentReceipts || acceptedReplay || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        const queued = ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
         if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
         if (acceptedReplay) this.acceptedHistoryReplays.add(queued);
+        if (queued.origin?.kind === 'orca' && (orcaBatchDispatch === 'preparing' || orcaBatchDispatch === 'unconfirmed')) {
+          this.orcaBatchDispatch.set(queued, orcaBatchDispatch);
+          if (orcaBatchDispatch === 'unconfirmed') this.restoredUnconfirmedBatch.add(queued);
+        }
         restoredQueue.push(queued);
       }
     }
@@ -2410,7 +2419,7 @@ export class AgentInputCoordinator {
     // pause so startup auto-resume or subsequent turn completions never unlock it.
     // A process exit can preempt the steer timeout handler and its pause write.
     // Preserve the same explicit-resume boundary even when startup drains queues.
-    const unconfirmedReport = restoredQueue.find(item => item.orcaReportDelivery?.steerUnconfirmed);
+    const unconfirmedReport = restoredQueue.find(item => item.orcaReportDelivery?.steerUnconfirmed || this.restoredUnconfirmedBatch.has(item));
     if (unconfirmedReport) {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
@@ -6471,7 +6480,7 @@ export class AgentInputCoordinator {
   private computeQueueSnapshotItems(sessionId: string, state: SessionInputState): AgentInputQueueSnapshotItem[] {
     const active = state.activeTurn;
     const activeItem = (active?.batchItems ?? (active?.item ? [active.item] : [])).filter(item =>
-      !active?.persisted && !active?.batchPersistedClientIds?.has(item.clientId) &&
+      (this.orcaBatchDispatch.has(item) || (!active?.persisted && !active?.batchPersistedClientIds?.has(item.clientId))) &&
       !state.pendingQueue.some(q => q.clientId === item.clientId));
     // scheduler 撞忙排队项不进崩溃快照:runner 的 run 在重启时会被 sweep 标
     // interrupted,恢复出的副本没有等待方;心跳 prompt 每轮 fire 重新生成,
@@ -6485,7 +6494,7 @@ export class AgentInputCoordinator {
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
     const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
       const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
-        dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
+        dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
       const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
         ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
         : undefined;
@@ -6497,6 +6506,8 @@ export class AgentInputCoordinator {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
         const sanitized = snapshotItem(item);
+        const batchDispatch = this.orcaBatchDispatch.get(item);
+        if (batchDispatch) sanitized.orcaBatchDispatch = batchDispatch;
         // A crash can preempt the ACK handler. Mark the durable in-flight copy
         // only, so the original steer carries no duplicate warning.
         if (sanitized.orcaReportDelivery && state.steeringQueueClientIds.includes(item.clientId)) {
@@ -6650,6 +6661,7 @@ export class AgentInputCoordinator {
     delete (projected as SnapshotQueueItem).unsentGeneration;
     delete (projected as SnapshotQueueItem).ownedAttachmentReceipts;
     delete (projected as SnapshotQueueItem).acceptedReplay;
+    delete (projected as SnapshotQueueItem).orcaBatchDispatch;
     Reflect.deleteProperty(projected, MCP_APP_MESSAGE_GUARD);
     Reflect.deleteProperty(projected, TASK_ACTION_INPUT_GUARD);
     Reflect.deleteProperty(projected, TELEGRAM_QUESTION_ORIGIN);
@@ -7448,9 +7460,11 @@ export class AgentInputCoordinator {
         const referenceContexts = await this.resolveReferenceContexts(item);
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
         item.persistedContent = attachSessionReferenceMetadata(item.persistedContent, referenceContexts);
-        makerMessages.set(item, buildMakerUserMessage(item, referenceContexts, {
+        const message = buildMakerUserMessage(item, referenceContexts, {
           sendToSession: this.deps.sendToSessionHint?.(sessionId, 'send'),
-        }));
+        });
+        makerMessages.set(item, this.restoredUnconfirmedBatch.has(item)
+          ? appendNoteToMakerUserMessage(message, orcaDuplicateNotice(item)) : message);
       }
       for (let i = 1; i < items.length; i++) {
         const candidate = combineQueuedTurnMessages(items.slice(0, i + 1).map(item => makerMessages.get(item)!),
@@ -7468,7 +7482,14 @@ export class AgentInputCoordinator {
         }
       }
       const reports = items.filter(requiresOrcaReportPersistence);
-      if (reports.length) {
+      const journalBatch = !!this.deps.awaitQueuePersistence && items.every(item => item.origin?.kind === 'orca')
+        && (items.length > 1 || items.some(item => this.orcaBatchDispatch.has(item)));
+      if (journalBatch) {
+        for (const item of items) {
+          if (!this.restoredUnconfirmedBatch.has(item)) this.orcaBatchDispatch.set(item, 'preparing');
+        }
+      }
+      if (reports.length || journalBatch) {
         // Every durable report must independently fence an uncertain attempt.
         for (const item of reports) if (item.orcaReportDelivery) item.orcaReportDelivery.recoveryBlocked = true;
         this.maybePersistQueueSnapshot(sessionId);
@@ -7582,6 +7603,14 @@ export class AgentInputCoordinator {
               throw new Error(
                 '[SEND_CANCELLED_BEFORE_DISPATCH] User turn was cancelled before vendor dispatch',
               );
+            }
+            if (active.persisted && journalBatch) {
+              // All per-row hooks have completed. The vendor can now receive the
+              // whole batch after this durable boundary, even if its ACK is lost.
+              for (const member of items) this.orcaBatchDispatch.set(member, 'unconfirmed');
+              this.maybePersistQueueSnapshot(sessionId);
+              await this.deps.awaitQueuePersistence!(sessionId);
+              if (!this.isActiveTurnCurrent(sessionId, active)) throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH]');
             }
             if (active.persisted) active.dispatchLifecycle = 'sending';
           },
@@ -7718,7 +7747,9 @@ export class AgentInputCoordinator {
         );
         return;
       }
+      for (const item of items) this.orcaBatchDispatch.delete(item);
       this.markActiveTurnDispatched(sessionId, active);
+      if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
       // 派发成功 = 凭证切换等待与启动重启恢复租约(若有)统一结束。
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);

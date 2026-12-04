@@ -9050,6 +9050,34 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(restarted.sendToAgent).not.toHaveBeenCalled();
   });
 
+  // #15619, unit: after one member was stored, the old crash snapshot silently
+  // dropped it even though the engine had not received the batch. Hold its
+  // pre-vendor hook and capture the actual persisted snapshots at both fences.
+  it('retains every preparing Orca member and fences the batch until vendor confirmation', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    const sid = 'preparing-orca-restart';
+    const written = deferred<void>();
+    const release = deferred<void>();
+    h.beforeDispatchUserTurn.mockImplementationOnce(async () => {
+      written.resolve();
+      await release.promise;
+    });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const id of ['A', 'B']) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id));
+    const dispatched = trackDispatches(h);
+    finishTurn(h, sid);
+    try {
+      await written.promise;
+      const rows = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+      expect(rows.map(row => [row.clientId, row.orcaBatchDispatch])).toEqual([['A', 'preparing'], ['B', 'preparing']]);
+    } finally { release.resolve(); }
+    await dispatched.next('B');
+    expect(h.persistQueueSnapshot.mock.calls.some(([, rows]) => rows.length === 2
+      && rows.every(row => row.orcaBatchDispatch === 'unconfirmed'))).toBe(true);
+    expect(h.persistQueueSnapshot.mock.calls.at(-1)![1]).toEqual([]);
+  });
+
   it.each(['confirmed-rejection', 'uncertain'] as const)(
     'does not confuse persisted rows with vendor acceptance: %s', async outcome => {
       const durable = vi.fn(async () => {});

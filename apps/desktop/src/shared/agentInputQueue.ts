@@ -1284,6 +1284,12 @@ export function deriveAutoTitleSeed(
   return described ? { text: described, isUserText: false } : null;
 }
 
+export function orcaDuplicateNotice(item: AgentInputQueuedMessage): string {
+  const queuedAt = new Date(item.hostAcceptedAtMs ?? NaN);
+  const timestamp = Number.isFinite(queuedAt.getTime()) ? ` Originally queued at ${queuedAt.toISOString()}.` : '';
+  return `[Possible duplicate.${timestamp} Prior delivery was not acknowledged.]`;
+}
+
 export function buildMakerUserMessage(
   queued: AgentInputQueuedMessage,
   sessionReferenceContexts: AgentInputSessionReferenceContext[] = [],
@@ -1366,9 +1372,7 @@ export function buildMakerUserMessage(
     ? { type: 'user', content: first.text as string }
     : { type: 'user', content: blocks };
   if (queued.origin?.kind === 'orca' && queued.orcaReportDelivery?.steerUnconfirmed) {
-    const queuedAt = new Date(queued.hostAcceptedAtMs ?? NaN);
-    const timestamp = Number.isFinite(queuedAt.getTime()) ? ` Originally queued at ${queuedAt.toISOString()}.` : '';
-    return appendNoteToMakerUserMessage(message, `[Possible duplicate.${timestamp} Prior delivery was not acknowledged.]`);
+    return appendNoteToMakerUserMessage(message, orcaDuplicateNotice(queued));
   }
   return message;
 }
