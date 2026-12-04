@@ -6,6 +6,7 @@ import {
   asyncQuestionReplyDisplayText,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
+  parseAsyncQuestionReplyWireText,
   withdrawnQuestionDraftText,
   buildAskQuestionProgressSummary,
   buildAskQuestionReviewPresentation,
@@ -145,6 +146,14 @@ describe('interaction shared model', () => {
       .toBe('> Q?\n\nA');
     const unreadable = '<send_user_message_question_reply>\nnot a reply list\n</send_user_message_question_reply>';
     expect(asyncQuestionReplyDisplayText(unreadable)).toBe(unreadable);
+    expect(parseAsyncQuestionReplyWireText(unreadable)).toBeNull();
+    expect(parseAsyncQuestionReplyWireText('> Q?\n\nA')).toBeNull();
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([question], answers)))
+      .toEqual({ displayText: '> Install?\n> Now?\n\nYes', hasAuthoredAnswer: true, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([question], answers, { late: true })))
+      .toEqual({ displayText: '> Install?\n> Now?\n\nYes', hasAuthoredAnswer: true, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([{ question: 'Q?' }], { 'Q?': 'A' }, { late: true })))
+      .toEqual({ displayText: '> Q?\n\nA', hasAuthoredAnswer: true, isNativeFormat: false });
   });
 
   // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
@@ -159,6 +168,10 @@ describe('interaction shared model', () => {
     expect(nativePure).toContain('"answer":""');
     expect(nativePure).toContain('<cindy_question_context>');
     expect(asyncQuestionReplyDisplayText(nativePure)).toBe('> Which layout looks right?');
+    expect(parseAsyncQuestionReplyWireText(nativePure))
+      .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([plain], {}, { late: true, hasAttachments: true })))
+      .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
   });
 
   it('never supplements an accepted native answer', async () => {

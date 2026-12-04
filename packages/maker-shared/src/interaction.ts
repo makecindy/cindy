@@ -154,18 +154,49 @@ export function formatAsyncQuestionReplyDisplay(
   return readableQuestionReplies(resolvedReplies);
 }
 
+/**
+ * Parse a Cindy-wrapped async question reply back to its exact display text and whether
+ * any reply carried user-authored answer text (as opposed to a pure-image quote of only
+ * the agent's question). Returns null when `text` is not a recognized Cindy reply wrapper.
+ */
+export function parseAsyncQuestionReplyWireText(
+  text: string,
+): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
+  const hasLateContext = text.endsWith(LATE_ANSWER_CONTEXT);
+  const body = hasLateContext ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  if (body.startsWith(NATIVE_REPLY_OPEN) && body.endsWith(NATIVE_REPLY_CLOSE)) {
+    try {
+      const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
+      if (
+        Array.isArray(replies) &&
+        replies.length > 0 &&
+        replies.every(
+          (reply): reply is { question: string; answer: string } =>
+            isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string',
+        )
+      ) {
+        return {
+          displayText: readableQuestionReplies(replies),
+          hasAuthoredAnswer: replies.some((reply) => reply.answer.trim().length > 0),
+          isNativeFormat: true,
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (!hasLateContext || !body) return null;
+  // Non-native late reply: `> question\n\nanswer`, or `> question` for pure-image attachment.
+  const hasAuthoredAnswer = body.split('\n').some((line) => line.length > 0 && !line.startsWith('> '));
+  return { displayText: body, hasAuthoredAnswer, isNativeFormat: false };
+}
+
 /** Rows saved before the display text existed hold the model's copy; read them back as question and answer. */
 export function asyncQuestionReplyDisplayText(text: string): string {
-  const body = text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
-  if (!body.startsWith(NATIVE_REPLY_OPEN) || !body.endsWith(NATIVE_REPLY_CLOSE)) return body;
-  try {
-    const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
-    if (Array.isArray(replies) && replies.length && replies.every((reply): reply is { question: string; answer: string } =>
-      isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string')) {
-      return readableQuestionReplies(replies);
-    }
-  } catch { /* Not the native reply format: show the text as written. */ }
-  return body;
+  const parsed = parseAsyncQuestionReplyWireText(text);
+  if (parsed) return parsed.displayText;
+  return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
 }
 
 /** Keep selected choices and typed text editable when an obsolete card becomes a supplement. */
