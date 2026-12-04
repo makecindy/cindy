@@ -830,8 +830,10 @@ export class Scheduler extends EventEmitter {
   // 被 silenceInflightRuns 标记为"本轮静默"的 runId。仅内存(进程重启丢失 →
   // 通知照发,fail-safe);fireOne/runNow 终态落库后清理对应条目。
   private readonly silencedRuns = new Set<string>();
-  /** 在飞的保活 ensure 控制器，按自动化登记，供暂停/删除/修改/停机路径中止。 */
-  private readonly residentEnsureControllers = new Map<string, AbortController>();
+  /** 在飞的保活 ensure 控制器，按自动化登记，供暂停/删除/修改/停机路径中止。
+   * 一个自动化可同时有多个在飞拉起（如创建的后台拉起与首次投递的拉起重叠），
+   * 全部各自登记：新拉起不得覆盖旧拉起的中止入口（review r3 P1-A）。 */
+  private readonly residentEnsureControllers = new Map<string, Set<AbortController>>();
   // 瞬时前置检查故障（限流／超时／DNS）在 24 小时静默期内的 runId：落库生而已读、
   // 不外发通知、不顶任务、归档目标放回已归档；超过 1 天未恢复后不再加入此集合。
   private readonly quietFailedRuns = new Set<string>();
@@ -1063,14 +1065,22 @@ export class Scheduler extends EventEmitter {
     const capMs = budgetMs ?? config.eventHardCapMs;
     // 控制器在本函数登记，fire/quiet 两路共用：暂停/删除/停机经
     // abortResidentEnsure 能中止任意一路在飞的拉起（review r2 P1-1）。
+    // 重叠拉起各自登记、settle 只摘自己（review r3 P1-A）。
     const controller = new AbortController();
     const { id } = schedule;
-    this.residentEnsureControllers.set(id, controller);
+    let controllers = this.residentEnsureControllers.get(id);
+    if (!controllers) {
+      controllers = new Set();
+      this.residentEnsureControllers.set(id, controllers);
+    }
+    controllers.add(controller);
     let settled = false;
     const settle = () => {
       if (settled) return;
       settled = true;
-      if (this.residentEnsureControllers.get(id) === controller) this.residentEnsureControllers.delete(id);
+      const set = this.residentEnsureControllers.get(id);
+      if (!set || !set.delete(controller)) return;
+      if (set.size === 0) this.residentEnsureControllers.delete(id);
     };
     // 外层 signal（投递轮的 run signal / quiet 的哑 signal）转发给控制器；
     // 已中止的 signal 不会再触发事件，必须先行短路（review r2 P2-5）。
@@ -1122,37 +1132,69 @@ export class Scheduler extends EventEmitter {
       });
   }
 
-  /** 中止在飞的保活 ensure：放掉/停机前先调，防止钩子迟到的拉起复活旧执行体。 */
+  /** 中止在飞的保活 ensure（该自动化的全部拉起）：放掉/停机前先调，
+   * 防止钩子迟到的拉起复活旧执行体。 */
   private abortResidentEnsure(scheduleId: string): void {
-    const controller = this.residentEnsureControllers.get(scheduleId);
-    if (!controller) return;
+    const controllers = this.residentEnsureControllers.get(scheduleId);
+    if (!controllers) return;
     this.residentEnsureControllers.delete(scheduleId);
-    try {
-      controller.abort();
-    } catch {
-      // abort 观察者抛错也按已中止处理
+    for (const controller of controllers) {
+      try {
+        controller.abort();
+      } catch {
+        // abort 观察者抛错也按已中止处理
+      }
     }
   }
 
-  /** 持续运行终结（到期/用尽）的统一收口：中止在飞拉起 + 放掉执行体。过期
-   * 悬挂没有监督器兑底——行已不在 activeSchedules，stop() 扫不到，心跳新鲜
-   * 会一直续（review r2 P1-3）。到期放掉本身是 review P1-4 的工程决定，
-   * spec 原文未列。 */
+  /** 持续运行终结（到期/用尽）的统一收口：中止在飞拉起 → 中止并等待在飞
+   * 事件结算 → 放掉执行体。过期悬挂没有监督器兑底——行已不在 activeSchedules，
+ * stop() 扫不到，心跳新鲜会一直续（review r2 P1-3）。放掉不打断正在处理的
+ * 事件，与停机/暂停/删除同序（spec「停用与删除时放掉执行体」，review r3 P1-C）。到期
+ * 放掉本身是 review P1-4 的工程决定，spec 原文未列。调用点 fire-and-forget：
+ * 两条异步链各有上限（中止等待 5s / 放掉 stopGraceMs），不占 tick 预算。 */
   private retireResident(row: Schedule | undefined | null): void {
     if (!row || row.lifecycle !== 'resident' || row.status !== 'expired') return;
     this.abortResidentEnsure(row.id);
-    void this.releaseResidentExecutorQuiet(row);
+    void this.abortInflightAndWait(row.id, new Set()).then(() =>
+      this.releaseResidentExecutorQuiet(row),
+    );
   }
 
-  /** 放掉执行体；失败只记日志。放不掉的由监督器心跳超时兑底（变更 3）。 */
+  /** 放掉执行体；等待上限 stopGraceMs，超时经 signal 通知钩子后继续——钩子
+   * 无视 signal 时由监督器心跳超时兑底（变更 3）。失败只记日志。所有终结
+   * 路径（停机/删除/暂停/编辑/过期收口）共用，卡死的释放钩子不拖死调用方
+   * （review r3 P2-D）。 */
   private releaseResidentExecutorQuiet(schedule: Schedule): Promise<void> {
     const release = this.runner.releaseResidentExecutor;
     if (!release) return Promise.resolve();
-    return release({ schedule, signal: new AbortController().signal }).catch((err) => {
-      this.logger?.warn?.('scheduler: resident executor release failed', {
-        scheduleId: schedule.id,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    const controller = new AbortController();
+    const capMs = resolveResidentConfig(schedule.residentConfig).stopGraceMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          // 已中止
+        }
+        this.logger?.warn?.('scheduler: resident executor release timed out', {
+          scheduleId: schedule.id,
+          capMs,
+        });
+        resolve();
+      }, capMs);
+    });
+    return Promise.race([
+      release({ schedule, signal: controller.signal }).catch((err) => {
+        this.logger?.warn?.('scheduler: resident executor release failed', {
+          scheduleId: schedule.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }),
+      timeoutPromise,
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
     });
   }
 
@@ -1320,24 +1362,10 @@ export class Scheduler extends EventEmitter {
     const residentStopTargets = [...this.activeSchedules.values()].filter((s) => s.lifecycle === 'resident');
     for (const schedule of residentStopTargets) this.abortResidentEnsure(schedule.id);
     await Promise.all(residentStopTargets.map((schedule) => this.abortInflightAndWait(schedule.id, new Set())));
-    // spec「停用与删除时放掉执行体」原文「之后才落库或返回」：放掉也等——每个
-    // 钩子上限 stopGraceMs，超时的钩子留在后台继续跑，退出不被拖死（review r2 P2-1）。
-    await Promise.all(
-      residentStopTargets.map(async (schedule) => {
-        const capMs = resolveResidentConfig(schedule.residentConfig).stopGraceMs;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            this.releaseResidentExecutorQuiet(schedule),
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, capMs);
-            }),
-          ]);
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      }),
-    );
+    // spec「停用与删除时放掉执行体」原文「之后才落库或返回」：放掉也等——上限
+    // 在共用放掉函数内（stopGraceMs，超时先中止钩子信号），退出不被拖死
+    // （review r2 P2-1，review r3 P2-D 收敛到共用函数）。
+    await Promise.all(residentStopTargets.map((schedule) => this.releaseResidentExecutorQuiet(schedule)));
     if (options?.interrupted) {
       // A returned runner no longer owns a live turn, but its original terminal
       // writes still own the attempt. Keep those writes (and silence) alive.
@@ -3264,8 +3292,12 @@ export class Scheduler extends EventEmitter {
       this.activeSchedules.set(id, inserted);
       if (inserted.lifecycle === 'resident' && this.canManageAutomaticSchedule?.(inserted) !== false) {
         // 启用即拉起（spec「新建、启用与启动恢复时保证已启动」）；失败只记日志，
-        // 不阻断创建。无保活资格的实例不拉起（spec 同章，review P1-3）。
-        void this.ensureResidentExecutorQuiet(inserted);
+        // 不阻断创建。无保活资格的实例不拉起（spec 同章，review P1-3）。等待期
+        // 按 startTimeoutMs 预算，不占 eventHardCapMs（review r2 P2-4 的同类
+        // 落点：create，review r3 P1-A 一并指出）。
+        void this.ensureResidentExecutorQuiet(inserted, {
+          budgetMs: resolveResidentConfig(inserted.residentConfig).startTimeoutMs,
+        });
       }
     }
     this.emitScheduleChanged(id, inserted);

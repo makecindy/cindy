@@ -10759,10 +10759,10 @@ describe('resident lifecycle (持续运行)', () => {
     });
     try {
       await h.scheduler.start();
-    // create 路径的等待预算 = eventHardCapMs：5s 是校验下限，用假时钟推进
-    // 触发硬上限；钩子#1 仍挂着（无视 signal），条目必须保留在
-    // residentEnsureControllers（挂在钩子 settle 而非 race 上），随后编辑
-    // 仍能经 abortResidentEnsure 中止它。
+    // create 路径的等待预算 = startTimeoutMs（r2 P2-4 同类落点，r3 P1-A 指出
+    // create 漏了）：两值都设 5000，假时钟推进触发硬上限；钩子#1 仍挂着
+    //（无视 signal），条目必须保留在 residentEnsureControllers（挂在钩子
+    // settle 而非 race 上），随后编辑仍能经 abortResidentEnsure 中止它。
     const s = await h.scheduler.create({
       ...residentInput,
       residentConfig: { ...residentInput.residentConfig, eventHardCapMs: 5000, startTimeoutMs: 5000 },
@@ -10780,6 +10780,159 @@ describe('resident lifecycle (持续运行)', () => {
     expect(calls).toBe(2);
     } finally {
       releaseEnsure1();
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('持续运行 review r3 P1-A：重叠拉起各自登记，新者先落也不丢旧者的中止入口', async () => {
+    const clock = new FakeClock();
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+    let releaseOld!: () => void;
+    const oldSettled = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ signal }) => {
+        calls += 1;
+        signals.push(signal);
+        // 钩子#1（创建的后台拉起）挂着；钩子#2（投递路径）立即返回。
+        if (calls === 1) await oldSettled;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r3a' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    expect(calls).toBe(1);
+    // 创建的后台拉起仍在飞，手动触发再拉起一次 → 重叠拉起。
+    await h.scheduler.runNow(s.id);
+    expect(calls).toBe(2);
+    // 钩子#2 先落（settle 只摘自己）；旧拉起的登记必须保留——单控制器覆盖
+    // 会在这里把入口丢掉（变异点）。
+    await Promise.resolve();
+    await Promise.resolve();
+    await h.scheduler.pause(s.id);
+    expect(signals[0]!.aborted).toBe(true);
+    releaseOld();
+    await oldSettled;
+    await h.scheduler.stop();
+  });
+
+  it('持续运行 review r3 P1-A 同类：创建的后台拉起等待期按 startTimeoutMs 预算', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    let ensureSignal: AbortSignal | undefined;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async ({ signal }) => {
+        ensureSignal = signal;
+        await new Promise<void>(() => {});
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r3b' }),
+    });
+    try {
+      await h.scheduler.start();
+      await h.scheduler.create({
+        ...residentInput,
+        residentConfig: { ...residentInput.residentConfig, eventHardCapMs: 300_000, startTimeoutMs: 5_000 },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      // 若误用 eventHardCapMs（300s）当预算，5s 处不会中止 → 本断言红。
+      expect(ensureSignal!.aborted).toBe(true);
+    } finally {
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('持续运行 review r3 P1-C：过期收口先中止并等待在飞事件，再放掉执行体', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireStarted: (() => void) | undefined;
+    const fireStartedPromise = new Promise<void>((resolve) => {
+      fireStarted = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: (_schedule, ctx) => {
+        order.push('fire-start');
+        fireStarted?.();
+        return new Promise<FireResult>((resolve) => {
+          ctx.signal.addEventListener(
+            'abort',
+            () => {
+              queueMicrotask(() => {
+                order.push('run-settled');
+                resolve({ sessionId: 'sess-r' });
+              });
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    try {
+      await h.scheduler.start();
+      const s = await h.scheduler.create({
+        ...residentInput,
+        recurring: true,
+        expireAt: clock.now() + 10_000,
+      });
+      const pending = h.scheduler.runNow(s.id);
+      await fireStartedPromise;
+      await tickOnce(h, clock, 60_000);
+      await vi.advanceTimersByTimeAsync(200);
+      await pending;
+      expect(order.indexOf('run-settled')).toBeGreaterThan(order.indexOf('fire-start'));
+      expect(order.indexOf('release')).toBeGreaterThan(order.indexOf('run-settled'));
+      expect((await h.scheduler.get(s.id))?.status).toBe('expired');
+    } finally {
+      await h.scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('持续运行 review r3 P2-D：释放钩子卡死时暂停不被拖死（stopGraceMs 上限并中止钩子信号）', async () => {
+    vi.useFakeTimers();
+    const clock = new FakeClock();
+    let releaseSignal: AbortSignal | undefined;
+    let finishRelease!: () => void;
+    const releaseDone = new Promise<void>((resolve) => {
+      finishRelease = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async ({ signal }) => {
+        releaseSignal = signal;
+        await releaseDone;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r3d' }),
+    });
+    try {
+      await h.scheduler.start();
+      const s = await h.scheduler.create({
+        ...residentInput,
+        residentConfig: { ...residentInput.residentConfig, stopGraceMs: 4_000 },
+      });
+      const pausing = h.scheduler.pause(s.id);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await pausing;
+      expect(releaseSignal!.aborted).toBe(true);
+      expect((await h.scheduler.get(s.id))?.status).toBe('paused');
+    } finally {
+      finishRelease();
       await h.scheduler.stop();
       vi.useRealTimers();
     }
