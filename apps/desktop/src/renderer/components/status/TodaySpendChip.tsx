@@ -918,6 +918,10 @@ interface TodaySpendChipProps {
    * features/model-groups/TaskMixedBalance.tsx)：给了就写平均余额，不写任务此刻落在的那一个账号。
    */
   mixedBalance?: RouteBalance | null;
+  /**
+   * 伙伴聊天仅展示账号/路由剩余额度，不附加本次会话费用、价值估算或纯消费占位。
+   */
+  quotaOnly?: boolean;
 }
 
 export function TodaySpendChip({
@@ -933,6 +937,7 @@ export function TodaySpendChip({
   deviceLinkDeviceId,
   usageAccount = TASK_USAGE_ACCOUNT,
   mixedBalance = null,
+  quotaOnly = false,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -1309,8 +1314,8 @@ export function TodaySpendChip({
       ? remoteClaudeSubscriptionUsage
       : localClaudeSubscriptionUsage;
   const latestTurnUsage = useLatestTurnUsageSummary(sessionId);
-  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokens);
-  const quotaCardTurnUsage = toQuotaHoverCardTurnUsage(latestTurnUsage, t);
+  const quotaCardSessionUsage = quotaOnly ? null : toQuotaHoverCardSessionUsage(sessionUsage, sessionTokens);
+  const quotaCardTurnUsage = quotaOnly ? null : toQuotaHoverCardTurnUsage(latestTurnUsage, t);
   const [quotaPopoverOpen, setQuotaPopoverOpen] = React.useState(false);
   const refreshRemoteCodex = React.useCallback(() => {
     if (liveRemoteCodex && remoteCodexDeviceId) requestRemoteCodexLiveRefresh(remoteCodexDeviceId, providerId ?? 'openai');
@@ -1514,27 +1519,29 @@ export function TodaySpendChip({
     [clearQuotaPopoverCloseTimer, clearQuotaPopoverOpenTimer],
   );
 
-  const sessionSegment = sessionUsage.totalMoney?.amount
-    ? t(
-        sessionUsage.totalMoney.kind === 'value-estimate'
-          ? 'todaySpend.codex.sessionValueLabel'
-          : 'todaySpend.sessionCostLabel',
-        { cost: formatTurnCostMoney(sessionUsage.totalMoney) },
-      )
-    : [
-        sessionUsage.actualMoney?.amount
-          ? t('todaySpend.tooltip.sessionUsed', {
-              cost: formatSessionAmounts(sessionUsage.actualAmounts, sessionUsage.actualMoney),
-            })
-          : null,
-        sessionUsage.estimatedValueMoney?.amount
-          ? t('todaySpend.codex.sessionValueLabel', {
-              cost: formatSessionAmounts(sessionUsage.estimatedAmounts, sessionUsage.estimatedValueMoney),
-            })
-          : null,
-      ]
-        .filter(Boolean)
-        .join(' · ') || null;
+  const sessionSegment = quotaOnly
+    ? null
+    : sessionUsage.totalMoney?.amount
+      ? t(
+          sessionUsage.totalMoney.kind === 'value-estimate'
+            ? 'todaySpend.codex.sessionValueLabel'
+            : 'todaySpend.sessionCostLabel',
+          { cost: formatTurnCostMoney(sessionUsage.totalMoney) },
+        )
+      : [
+          sessionUsage.actualMoney?.amount
+            ? t('todaySpend.tooltip.sessionUsed', {
+                cost: formatSessionAmounts(sessionUsage.actualAmounts, sessionUsage.actualMoney),
+              })
+            : null,
+          sessionUsage.estimatedValueMoney?.amount
+            ? t('todaySpend.codex.sessionValueLabel', {
+                cost: formatSessionAmounts(sessionUsage.estimatedAmounts, sessionUsage.estimatedValueMoney),
+              })
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || null;
   // codex-oauth / cc+chatgpt bridge → ChatGPT 用量看板; cc+xai bridge → grok.com 用量页;
   // cc Claude 订阅 → claude.ai 用量页; 其余(cc 网关 / codex-api)→ 暂无看板(null,见文件头 TODO)。
   // device-link 远程会话额度属于被控端账号,本机浏览器打开的看板是控制端自己的账号 → 不跳。
@@ -1803,13 +1810,14 @@ export function TodaySpendChip({
       (isDeviceLinkRemote &&
         (hasCodexApiKey || usesCodexQuotaForm || usesXaiQuotaForm || isDeviceLinkRemoteGateway)));
   let apiKeyLabel: React.ReactNode = null;
-  if (isCodexApi && hasCodexApiKey) {
+  if (!quotaOnly && isCodexApi && hasCodexApiKey) {
     const upstream = explicitCodexModel?.route?.baseUrl ?? explicitCodexRoute?.upstream;
     apiKeyLabel = codexMemberKind === 'apiKey' || (upstream && isOpenAiApiEndpoint(upstream))
       ? t('todaySpend.codex.openAiApiLabel')
       : <span className="uppercase">{t('menubar.detail.apiKey')}</span>;
   }
   let labelNode: React.ReactNode;
+  let hasQuotaOnlyContent = Boolean(mixed);
   let account: UsageCardAccount = { title: t('quotaCard.usageTitle'), windows: [] };
   // 订阅(codex/xai/claude)与 codex-api 两个形态共用的「有没有用量数据」判定（#12149）：
   // 只在这里调一次 getCodexApiEmptyState，两个空态分支各按自身条件取用，避免同一判定
@@ -1842,6 +1850,7 @@ export function TodaySpendChip({
         </span>,
       );
     }
+    if (chipSegments.length > 0) hasQuotaOnlyContent = true;
     if (sessionSegment) chipSegments.push(sessionSegment);
     // 订阅形态没有可展示的额度窗口、也没有金额时（典型：SSH 远程 Codex —— 账号快照
     // 读不到、反向隧道计费为 0），回退展示会话已记录的 token；与下方 codex-api 分支
@@ -1849,7 +1858,7 @@ export function TodaySpendChip({
     // 连 token 都没有时区分「尚无用量」与「数据暂不可用」，不再渲染孤立的货币符号。
     // codex 家族（含 xai-backed codex）远程会话同样两手空空，一并覆盖。
     const codexQuotaTokenFallback =
-      codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
+      !quotaOnly && codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
     if (codexQuotaTokenFallback) {
       chipSegments.push(
         t('todaySpend.codex.sessionTokensLine', {
@@ -1933,8 +1942,9 @@ export function TodaySpendChip({
   } else {
     const slots = computeMetricSlots(claudeQuota, creditTotals, sessionSegment, t);
     const chipSegments: React.ReactNode[] = getGatewayChipSegments(slots);
+    if (chipSegments.length > 0) hasQuotaOnlyContent = true;
     const codexApiHasTokenFallback =
-      isCodexApi && !slots.session.available && hasPositiveSessionTokens(sessionTokens);
+      !quotaOnly && isCodexApi && !slots.session.available && hasPositiveSessionTokens(sessionTokens);
     const codexApiEmptyState =
       isCodexApi && !slots.session.available && !hasPositiveSessionTokens(sessionTokens)
         ? codexEmptyState
@@ -2037,6 +2047,8 @@ export function TodaySpendChip({
   const chipAlertingFallback = !mixed && usesXaiQuotaForm
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
+
+  if (quotaOnly && !hasQuotaOnlyContent) return null;
 
   // 与 ContextCapacityRing 视觉对齐 (h-5 = 20px) + reset button UA 默认 padding/border。
   // tabular-nums 让 "$306 / $1.2k" 这类数字段的字符宽度等宽, 段间数字落点对齐。

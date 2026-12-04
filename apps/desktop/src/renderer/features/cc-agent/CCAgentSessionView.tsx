@@ -6998,6 +6998,7 @@ function CCAgentSessionContent({
           deviceLinkDeviceId={remoteDeviceId ?? null}
           usageAccount={usageAccount}
           mixedBalance={mixedBalance}
+          quotaOnly={Boolean(botChatIdentity)}
         />
       )}
     </>)}</TaskMixedBalanceScope>
@@ -7962,7 +7963,7 @@ function CCAgentSessionContent({
                       disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId}
                     />
                   }
-                  quotaIndicator={!hideRuntimeControls && viewVisible ? sessionQuotaIndicator : null}
+                  quotaIndicator={!isCompactRail && viewVisible ? sessionQuotaIndicator : null}
                 />
               )}
             </div>
