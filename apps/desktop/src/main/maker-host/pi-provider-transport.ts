@@ -224,7 +224,9 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
   const api = row.execution.pi.api;
   const copilot = options.copilotOAuth && !!copilotModelsUrl(destination);
   const copilotChat = copilot && (api === 'openai-completions' || api === 'anthropic-messages');
-  const model: Model<Api> = { id: modelId, name: row.name, provider: adapter ?? (copilotChat ? 'github-copilot' : options.providerId),
+  const provider = adapter ?? (copilotChat ? 'github-copilot' : options.providerId);
+  const compat = row.execution.pi.compat;
+  const model: Model<Api> = { id: modelId, name: row.name, provider,
     api: row.execution.pi.api, baseUrl: destination, contextWindow: row.contextWindow ?? 200_000,
     maxTokens: row.maxOutput ?? Math.min(4096, row.contextWindow ?? 200_000), reasoning: row.reasoning ?? (row.efforts?.length ?? 0) > 0,
     input: (row.supportsImageInput ?? row.modalities?.input.includes('image') ?? true) ? ['text', 'image'] : ['text'],
@@ -232,7 +234,10 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
       cacheRead: row.cost?.cacheRead ?? 0, cacheWrite: row.cost?.cacheWrite ?? 0 },
     thinkingLevelMap: { ...row.execution.pi.thinkingLevelMap, ...Object.fromEntries(PI_REASONING_EFFORTS.map(level =>
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
-    compat: row.execution.pi.compat,
+    // The bundled pi-ai 0.85.1 predates the system-role default in Pi 1.7.0.
+    compat: api === 'openai-completions' &&
+      (provider === 'github-copilot' || !!copilotModelsUrl(destination)) &&
+      compat?.supportsDeveloperRole === undefined ? { ...compat, supportsDeveloperRole: false } : compat,
     samplingParams: row.execution.pi.samplingParams,
     headers: (copilot && api === 'openai-responses') || copilotChat
       ? withCopilotInferenceHeaders(destination, headers)

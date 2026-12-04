@@ -5,6 +5,22 @@ This inventory applies to Cindy Headless `0.4.3`, based on Cindy upstream commit
 only when the Headless CLI or Harbor adapter can exercise it; vendored source
 alone is not sufficient.
 
+## Pi runtime pin alignment: 2026-12-01
+
+Pi example and smoke profiles now follow `tools/pi/latest.json` at `1.7.0`,
+with the production Pi profile lock regenerated via `pnpm profiles:freeze`
+(Claude Code and Codex pins are unchanged). Bundled `github-copilot` catalog
+metadata is synced from `@earendil-works/pi-ai@1.7.0` (restoring
+`supportsReasoningEffort: true` on `gemini-4-carbon`, adding new 1.7.0 models,
+and retaining 12 legacy entries), while Desktop bridges and the shared Pi
+launch descriptor keep explicit `supportsDeveloperRole: false` for Copilot
+Chat when older runtimes (such as Pi `1.5.2` or bundled `pi-ai@0.85.1`) remain
+active. Real-binary `PiAgent` integration tests verify Carbon and Neon
+reasoning effort, read-only tool calls, and multi-turn `reasoning_opaque`
+round-trips, and `src/production-profile-parity.test.ts` verifies profile and
+lock alignment. This is a runtime pin and catalog alignment update, not a new
+Headless release or live-model benchmark.
+
 ## Pi runtime pin alignment: 2026-11-11
 
 Pi example and smoke profiles follow `tools/pi/latest.json` at `1.5.2`, with

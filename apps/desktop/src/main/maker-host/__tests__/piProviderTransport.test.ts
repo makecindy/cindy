@@ -54,6 +54,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         expect(body).toMatchObject({ model: 'gemini-4-carbon', stream: true });
         expect(body).not.toHaveProperty('store');
         expect(body.reasoning_effort).toBe('high');
+        expect(body.messages[0]).toMatchObject({ role: 'system' });
         expect(body.messages.some((message: { role: string }) => message.role === 'developer')).toBe(false);
         return new Response(requests.length === 1 ? frames : reply, { headers: { 'content-type': 'text/event-stream' } });
       },
@@ -78,6 +79,34 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(second).toContain('response.completed');
     expect(second).toContain('Hello');
     expect(second).not.toContain('response.failed');
+  });
+
+  // #14355 review, unit: direct Business/Enterprise Copilot hosts do not match
+  // the Individual catalog row in providerModelAdapterId, so the 0.85.1 system-role
+  // fallback must also recognize official Copilot destinations without affecting spoofs.
+  it.each([
+    ['https://api.business.githubcopilot.com', 'system'],
+    ['https://api.enterprise.githubcopilot.com', 'system'],
+    ['https://api.business.githubcopilot.com.example.org', 'developer'],
+  ] as const)('serializes system prompt for %s as %s role', async (upstream, expectedRole) => {
+    const provider = buildUserProvider({ id: 'copilot-direct-host', name: 'Copilot', runtimes: {
+      codex: { baseUrl: upstream, wireProtocol: 'openai-chat', catalogPresetId: 'github-copilot',
+        models: [{ id: 'gemini-4-carbon', name: 'Carbon', reasoningEfforts: ['low', 'high'] }] },
+    } }, { presets: BUNDLED_CATALOG.presets });
+    const row = invocationModelRecord(provider.models.codex![0], upstream, 'openai-completions')!;
+    let role: string | undefined;
+    const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-token',
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        role = body.messages[0]?.role;
+        return new Response(reply, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    await (await send('https://unused.invalid', { body: JSON.stringify({
+      model: 'gemini-4-carbon', instructions: 'Be concise', stream: true,
+      input: [{ role: 'user', content: 'Hi' }],
+    }) })).text();
+    expect(role).toBe(expectedRole);
   });
 
   // Native bridge regression: create_worker is a prefix of create_workers, so
