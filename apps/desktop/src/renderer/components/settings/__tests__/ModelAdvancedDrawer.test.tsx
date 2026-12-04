@@ -679,6 +679,9 @@ describe('model advanced editor', () => {
       // 非 Pi 引擎不接受 minimal；混进同一条编辑会让主进程校验整单拒绝。
       expect(config.runtimes.codex!.models[0].reasoningEfforts).toEqual(expect.arrayContaining(['low', 'high', 'max']));
       expect(config.runtimes.codex!.models[0].reasoningEfforts).not.toContain('minimal');
+      // 用户没动共享默认选择器，各引擎保留自己的已存默认。
+      expect(config.runtimes.pi!.models[0].reasoningDefaultEffort).toBe('minimal');
+      expect(config.runtimes.codex!.models[0].reasoningDefaultEffort).toBe('high');
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
     }

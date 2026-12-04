@@ -430,6 +430,9 @@ export function ModelAdvancedDrawer({
     const defaultEffort = reasoningDefault && efforts.includes(reasoningDefault)
       ? reasoningDefault
       : efforts[0] ?? null;
+    // The default selector is shared, so a tier-only edit must not rewrite another
+    // engine's own stored default (Pi minimal vs. Codex high, for example).
+    const defaultWasEdited = reasoningDefault !== initialReasoningDefault;
     // Pi-only tiers are invalid on the Cindy runtimes: the main-process validator rejects
     // the whole config, so keep them out of the edits sent to those engines.
     const edits = chatAgents.flatMap((agent) => {
@@ -438,9 +441,14 @@ export function ModelAdvancedDrawer({
       const agentEfforts = agent === 'pi'
         ? efforts
         : efforts.filter((effort) => DECLARABLE_EFFORTS.includes(effort));
-      const agentDefault = defaultEffort && agentEfforts.includes(defaultEffort)
-        ? defaultEffort
-        : agentEfforts[0] ?? null;
+      const agentSavedDefault = model.userModelConfig?.reasoningDefaultEffort ?? model.defaultEffort;
+      const agentDefault = !defaultWasEdited
+        && agentSavedDefault
+        && agentEfforts.includes(agentSavedDefault as PiReasoningEffort)
+        ? agentSavedDefault as PiReasoningEffort
+        : defaultEffort && agentEfforts.includes(defaultEffort)
+          ? defaultEffort
+          : agentEfforts[0] ?? null;
       return [{
         agent,
         modelId: model.id,
