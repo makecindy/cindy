@@ -1839,7 +1839,8 @@ interface ElectronAPI {
     answerRemoteModelPicker: (viewId: string, requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) => Promise<{ handled: boolean; accepted: boolean }>;
     /** taskView 槽:插件请求在指定任务的右侧栏打开 / 聚焦它的任务页页签(main 已资格审)。 */
     onTaskViewOpen: (
-      callback: (payload: { instanceId: string; sessionId: string; focus?: true }) => void,
+      callback: (payload: { instanceId: string; sessionId: string; focus?: true;
+        usageActivation?: import('../shared/pluginUsage').PluginViewUsageActivation }) => void,
     ) => () => void;
     /** preview 槽:插件请求在右侧栏内置浏览器开预览标签(main 已白名单守门+限速)。 */
     onPreviewOpen: (
@@ -1868,6 +1869,7 @@ interface ElectronAPI {
     reload: (id: string) => Promise<{ state: string }>;
     /** Library(持久作品库)设置面:概览/选位置/绑定/迁移/回默认/解绑/删除。 */
     usageSummary: (id: string) => Promise<import('../shared/pluginUsage').PluginUsageSummary | null>;
+    recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation) => Promise<void>;
     usageHistory: () => Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]>;
     usageHistorySummary: (subjectId: string) => Promise<import('../shared/pluginUsage').PluginUsageSummary | null>;
     clearUsage: (subjectId: string | null) => Promise<void>;
@@ -1923,6 +1925,7 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
+    authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
     localShareDetail: (snapshotId: string) => Promise<import('@cindy/plugin-protocol').LocalPluginShareSnapshot>;
@@ -3531,10 +3534,12 @@ interface ElectronAPI {
     | null
   >;
 
-  /** 全局截图交给新任务: main 唤醒后取走待处理请求 (只有主窗口能取)。 */
+  /** 全局截图交给主窗口: main 唤醒后取走待处理请求 (只有主窗口能取)。 */
   regionScreenshotCompose?: {
     onWake: (callback: () => void) => () => void;
     take: () => Promise<import('../shared/regionScreenshot').RegionScreenshotComposeRequest | null>;
+    /** 从输入框发起截图, 完成后添加到该输入框; 已在截图中或平台不支持时为 false。 */
+    start: (target: import('../shared/regionScreenshot').RegionScreenshotComposeTarget) => Promise<boolean>;
   };
 
   // ── TextLightbox (text-lightbox F4/F5) ──
@@ -7816,7 +7821,10 @@ interface ElectronAPI {
 
     /* ── Agent 联合状态 (binary + auth, 取代老 codex.binary.getStatus) ── */
     agent: {
-      getStatus: (agentKind: 'claude-code' | 'codex' | 'pi') => Promise<{
+      getStatus: (
+        agentKind: 'claude-code' | 'codex' | 'pi',
+        options?: { binaryOnly?: boolean },
+      ) => Promise<{
         binaryReady: boolean;
         binaryPath: string;
         authReady: boolean;

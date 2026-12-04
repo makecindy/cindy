@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
+import { PluginAuthorUsageSection } from './PluginSharedUsage';
 import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import './plugin-detail-layout.css';
@@ -29,6 +30,7 @@ export interface PluginDetailHeroProps {
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
   onReviews?: MouseEventHandler<HTMLButtonElement>;
+  showAuthorUsage?: boolean;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
   installationPending?: boolean;
@@ -54,6 +56,7 @@ export function PluginDetailHero({
   versionLabel = 'current',
   marketItem,
   onReviews,
+  showAuthorUsage,
   origin,
   publisherKind,
   installationPending,
@@ -155,6 +158,12 @@ export function PluginDetailHero({
       })}
     </dl>
   ) : null;
+  const detailFacts = (
+    <>
+      {factRows}
+      {showAuthorUsage && sharedMarketItem ? <PluginAuthorUsageSection pluginId={sharedMarketItem.pluginId} /> : null}
+    </>
+  );
   return (
     <div className="plugin-detail-hero-container">
       <div data-v5-detail-header className="plugin-detail-identity">
@@ -182,7 +191,7 @@ export function PluginDetailHero({
           </div>
         </div>
       </div>
-      {renderAfterIdentity ? renderAfterIdentity(factRows) : factRows}
+      {renderAfterIdentity ? renderAfterIdentity(detailFacts) : detailFacts}
     </div>
   );
 }

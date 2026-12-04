@@ -970,6 +970,7 @@
     "hint": "单击选中窗口或元素，拖动框选 · 滚轮切换范围 · 空格选中整个窗口 · C 复制颜色 · Esc 退出",
     "hintWithLast": "单击选中窗口或元素，拖动框选 · 滚轮切换范围 · 空格选中整个窗口 · R 上次区域 · C 复制颜色 · Esc 退出",
     "copy": "复制",
+    "composerEntry": "截图…",
     "cancel": "退出截图",
     "captureFailed": "未能截取屏幕",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "问 {{appName}}",
+      "attach": "添加到输入框",
       "translate": "翻译",
       "explain": "解释",
       "extract": "提取文字"
@@ -1581,6 +1583,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "verdict": {
+      "none": "余量都用完了",
+      "unread": "还没读到余量",
+      "empty": "还没有带余量的账号",
+      "low": "{{n}} 个账号快见底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 个账号用完了",
+      "fineOne": "{{name}} 余量充足",
+      "fineBoth": "两个账号余量都充足",
+      "fineAll": "{{n}} 个账号余量都充足",
+      "count": "{{n}} 个账号"
+    },
+    "pool": {
+      "lowAll": "都快见底",
+      "low": "{{n}} 个快见底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 个已用完",
+      "nextReset": "最早重置"
+    },
     "cell": {
       "payg": "按量",
       "plan": "订阅",
@@ -1730,7 +1751,8 @@
       "deviceSynced": "{{name}}（同步到 {{date}}）",
       "deviceNotSynced": "{{name}}（还没同步）",
       "deviceJoiner": " + ",
-      "allDevices": "全部设备 = {{list}}。"
+      "allDevices": "全部设备 = {{list}}。",
+      "spendLine": "已记录支出 {{spent}} · 订阅估值 {{value}}"
     },
     "manage": {
       "balance": "余额 · 不会自动回满",
@@ -1822,7 +1844,11 @@
       "showSource": "在菜单里显示 {{name}}",
       "reorderHint": "拖动，或用操作菜单调整顺序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "needsInput_other": "{{n}} 个任务等你确认",
+      "unreadCount_other": "{{n}} 个未读",
+      "moreRunning": "+{{n}} 个运行中",
+      "runningCount_other": "{{n}} 个运行中"
     }
   },
   "settings": {
@@ -1857,7 +1883,7 @@
       "usage": "用量历史",
       "personalization": "个性化",
       "apiKeys": "工具密钥",
-      "voiceInput": "语音输入",
+      "voiceInput": "语音",
       "shortcuts": "键盘快捷键",
       "agentIsland": "灵动岛",
       "import": "任务导入",
@@ -1900,7 +1926,7 @@
       "linkOpen": "打开链接",
       "streamFade": "回复动效",
       "compatMode": "小技巧",
-      "voiceInput": "语音输入",
+      "voiceInput": "语音",
       "import": "任务导入",
       "providers": "模型供应商",
       "remote": "远端机器",
@@ -3138,8 +3164,8 @@
       "hideKey": "隐藏密钥"
     },
     "voiceInput": {
-      "title": "语音输入",
-      "description": "设置识别语言、麦克风、快捷键、语音润色和语音输入时静音。",
+      "title": "语音",
+      "description": "配置全局语音对话、共享识别能力（麦克风、语言、声纹、词典）与语音听写偏好。",
       "saveFailed": "语音输入设置保存失败：{{message}}",
       "sections": {
         "serviceSource": "服务来源",
@@ -3148,7 +3174,11 @@
         "preferences": "偏好",
         "usageData": "用量",
         "speakerFilter": "声纹过滤",
-        "offlineAsr": "离线识别"
+        "offlineAsr": "离线识别",
+        "conversation": "语音对话",
+        "shared": "共享识别与音频",
+        "dictionary": "个人语音词典",
+        "dictation": "语音听写"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3303,7 +3333,7 @@
       },
       "interactionSound": {
         "label": "交互提示音",
-        "hint": "语音输入开始和结束时播放短提示音。",
+        "hint": "在语音输入起止，以及语音通话开始、断连和重连时播放短提示音。",
         "ariaLabel": "切换交互提示音"
       },
       "fastActivation": {
@@ -3332,7 +3362,7 @@
         },
         "dictionary": {
           "label": "自定义词典",
-          "hint": "写入常用人名、产品名、术语或容易识别错的词，润色时会优先参考。",
+          "hint": "写入常用人名、产品名、术语或容易识别错的词，语音对话与听写润色时都会优先参考。",
           "ariaLabel": "自定义词典",
           "autoLearning": {
             "label": "自动学习",
@@ -3565,6 +3595,41 @@
             "unavailable": "暂时无法获取识别模型，请稍后重试。"
           }
         }
+      },
+      "conversation": {
+        "caption": "适用于所有普通任务对话的语音模式与消息朗读；伙伴默认继承此处配置，并可单独覆盖对话方式或音色。",
+        "mode": {
+          "label": "默认对话方式",
+          "hint": "实时语音为全双工低延迟直连；语音合成复用当前任务的对话模型与 TTS 朗读。",
+          "realtime": "实时语音",
+          "speech": "语音合成"
+        },
+        "realtimeModel": {
+          "label": "实时语音模型",
+          "hint": "用于全双工实时语音对话。"
+        },
+        "speechModel": {
+          "label": "语音合成模型",
+          "hint": "用于语音合成对话与消息朗读。"
+        },
+        "voice": {
+          "label": "默认音色",
+          "hint": "可在下拉菜单中直接试听音色。"
+        },
+        "sentencePlayback": {
+          "label": "语音合成按句朗读"
+        },
+        "openingGreeting": {
+          "label": "开场白问候",
+          "hint": "入场提示音结束后，由 AI 说一句简短开场白，提示已就绪可以开始说话。"
+        },
+        "byok": {
+          "label": "管理模型供应商（BYOK）"
+        },
+        "secondarySpeechTitle": "备用：语音合成与消息朗读设置",
+        "secondarySpeechHint": "用于消息朗读，以及单独切到语音合成模式的伙伴。",
+        "secondaryRealtimeTitle": "备用：实时语音模型与音色",
+        "secondaryRealtimeHint": "供单独切到实时语音模式的伙伴使用。"
       }
     },
     "sessionImport": {
@@ -4664,7 +4729,22 @@
         },
         "retryPlugin": "重试",
         "officialModelPlugins": "官方模型插件",
-        "moreLocal": "更多本机服务"
+        "moreLocal": "更多本机服务",
+        "googleGeminiSubscription": {
+          "subtitle": "通过官方 Antigravity 插件连接 Google Gemini 订阅，无需 API key。",
+          "preparing": "正在准备 Antigravity 插件…",
+          "enabling": "正在启用 Antigravity 插件…",
+          "installing": "正在安装 Antigravity 插件…",
+          "awaitingConsent": "请在确认窗口中允许安装 Antigravity 插件。",
+          "cancelledNote": "安装 Antigravity 插件后即可连接 Google Gemini 订阅。",
+          "installAction": "安装 Antigravity 插件",
+          "detecting": "正在检测 Google Gemini 运行环境…",
+          "connectedHeading": "已连接的 Google 账号",
+          "signInWithGoogle": "用 Google 账号登录",
+          "addAnotherAccount": "登录其他 Google 账号",
+          "signingInHint": "请在打开的浏览器窗口中完成 Google 登录。",
+          "cliSetupHint": "在下方安装本机 Antigravity CLI 后，将自动进入 Google 登录。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -10020,6 +10100,7 @@
         "deleteDone": "作品数据已移入回收站",
         "deleteFailed": "删除失败",
         "pickFailed": "所选位置不可用",
+        "noFileIdentity": "该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）",
         "installLocationLabel": "作品库存储位置",
         "installLocationDefault": "默认（Cindy 管理的位置）",
         "installLocationPickedPrefix": "已选择：",
@@ -10251,7 +10332,27 @@
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
         "downloadsValue": "{{value}} 次下载",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。"
+        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。",
+        "author": {
+          "title": "活跃设备",
+          "average": "近 7 天日均",
+          "caption": "按 UTC 自然日统计。同一设备可出现在多个分项。总数按设备去重。",
+          "kind": "分项",
+          "below_minimum": "少于 5",
+          "suppressed": "已隐藏",
+          "unavailable": "暂无数据",
+          "kinds": {
+            "total": "总数",
+            "tool": "工具调用",
+            "execution": "执行",
+            "main-view": "插件页面",
+            "panel": "侧栏面板",
+            "task-view": "任务页",
+            "card-action": "卡片操作",
+            "control-point": "控制点",
+            "engine-turn": "引擎轮次"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新的处理结果",
@@ -11660,7 +11761,6 @@
     "historyForwardUnavailable": "没有下一个任务",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "还原",
     "close": "关闭",
     "menuItems": {
@@ -14364,11 +14464,15 @@
         "add": "添加实时语音模型",
         "off": "使用语音合成",
         "proTitle": "实时语音 Pro",
-        "proCostHint": "进阶档（Pro）提供更强的口语理解和指令遵循能力，单价高于标准档，费用按实际用量由个人或企业额度承担。",
+        "standardCostHint": "标准档响应快、费用更低，通常约 {{price}} / 分钟（按实际 token 用量计费，随对话密度和时长浮动）。",
+        "proCostHint": "进阶档（Pro）口语理解和指令遵循更强，通常约 {{price}} / 分钟（按实际 token 用量计费，单价高于标准档，随对话密度和时长浮动）。",
+        "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
+        "proOptionHint": "通常约 {{price}} / 分钟 · 进阶档，理解与指令遵循更强、按实际用量计费",
         "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
         "manageByok": "自带 API Key"
       },
       "openConversation": "打开对话",
+      "dragFloatingBar": "拖动调整位置，双击复位",
       "inCallWith": "正在与 {{name}} 通话",
       "showDetails": "展开通话记录",
       "hideDetails": "收起通话记录",
@@ -14388,6 +14492,9 @@
       },
       "settingsTitle": "语音",
       "openSettings": "语音设置",
+      "expand": "展开",
+      "collapse": "收起",
+      "tapForMoreHint": "点此查看通话记录与设置",
       "startConversation": "开始语音对话",
       "settingsHint": "使用语音合成通话时，通话和消息朗读共用下方的模型和音色。",
       "previewNeedsChat": "与伙伴开始对话后可试听。",
@@ -14484,6 +14591,20 @@
       "callHistoryTitle": "语音通话",
       "you": "你",
       "companion": "伙伴",
+      "companionOverride": {
+        "globalSummaryTitle": "当前全局语音设置",
+        "globalUnconfigured": "尚未配置可用语音模型",
+        "openGlobalSettings": "修改全局语音设置",
+        "modeLabel": "对话方式",
+        "modeHint": "默认跟随全局设置；如需让该伙伴单独使用实时语音或语音合成，可在此覆盖。",
+        "followGlobalMode": "跟随全局（{{mode}}）",
+        "voiceLabel": "伙伴音色",
+        "followGlobalVoice": "跟随全局（{{voice}}）",
+        "voiceFallbackNotice": "该伙伴先前保存的自定义音色与当前全局模型不兼容，已自动回退为全局音色，你可以重新选择一个音色。",
+        "modeModelUnavailable": "当前所选对话方式尚未配置可用模型，请先在全局语音设置中配置模型。",
+        "resetToGlobal": "恢复跟随全局",
+        "footerHint": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在「设置 → 语音」中管理。"
+      },
       "callInProgress": "通话中",
       "callSendFailed": "发送失败，原话已保留。",
       "handoff": {
@@ -14496,7 +14617,15 @@
       "taskFromCall": "来自通话的工作",
       "viewTaskProgress": "查看进展",
       "liveDraft": "正在识别",
-      "questionDraft": "待确认"
+      "questionDraft": "待确认",
+      "refreshModels": "刷新语音模型",
+      "protocols": {
+        "openai": "OpenAI 语音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 语音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新回复",
@@ -17020,6 +17149,7 @@
     "prevMessageJump": "跳到上一条提问：{{preview}}",
     "sessionLoading": "正在加载任务",
     "askUserQuestion": {
+      "recommended": "推荐",
       "unanswered": "未回答",
       "withdrawn": "无需再回答",
       "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",
@@ -17790,7 +17920,7 @@
         }
       },
       "compact": {
-        "savedTokens": "节省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手动压缩",
         "auto": "自动压缩",
         "aria": "对话已压缩"
@@ -17965,6 +18095,7 @@
       "botSentNamed": "由伙伴「{{name}}」发送",
       "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的话题里发送",
       "groupRequestSent": "来自群「{{group}}」· {{name}}",
+      "groupViewChat": "查看群聊",
       "orcaFromLead": "来自 Lead 的消息",
       "orcaFromWorker": "来自 Worker 的消息",
       "orcaFromWorkerBatch": "系统回传的 {{count}} 条 Worker 结果",
@@ -25139,8 +25270,11 @@
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "自动",
       "routeDefault": "路由默认",
-      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
-      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
+      "taskEffortHint": "仅当前任务",
+      "draftEffortHint": "仅本次任务",
+      "routeSettings": "智能路由设置",
+      "customEffort": "自定义",
+      "restoreCustomEffort": "恢复自定义"
     },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
@@ -25205,8 +25339,7 @@
       "moreStrategies": "更多选法",
       "retiredStrategies": "不再提供",
       "effort": "推理强度",
-      "effortUnset": "不指定",
-      "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
+      "effortHint": "未单独设置来源的默认档位；选中的模型不支持目标档位时，自动匹配最接近的档位。",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
       "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",

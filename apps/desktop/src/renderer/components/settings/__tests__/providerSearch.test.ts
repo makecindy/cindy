@@ -86,3 +86,12 @@ it.each([
   const choice = providerSearchChoices([provider], [], 'en', 'Ollama', 'llama.cpp', official).find(p => p.key === `builtin:${id}`)!;
   expect(choice.metaKey).toBe(expected);
 });
+
+it('includes Google Gemini subscription search target only when local official plugins are enabled', () => {
+  expect(providerSearchChoices([], presets, 'en', 'Ollama', 'llama.cpp', {}, false).some(p => p.key === 'google-gemini-subscription')).toBe(false);
+  const choices = providerSearchChoices([], presets, 'en', 'Ollama', 'llama.cpp', {}, true);
+  const matchByGemini = matchProviderChoices(choices, 'gemini').find(p => p.key === 'google-gemini-subscription');
+  const matchByAgy = matchProviderChoices(choices, 'antigravity').find(p => p.key === 'google-gemini-subscription');
+  expect(matchByGemini?.target).toEqual({ kind: 'google-gemini-subscription' });
+  expect(matchByAgy?.target).toEqual({ kind: 'google-gemini-subscription' });
+});

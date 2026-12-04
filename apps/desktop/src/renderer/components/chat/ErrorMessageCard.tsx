@@ -36,6 +36,7 @@ import {
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
   redactSensitiveText,
@@ -241,6 +242,9 @@ export function ErrorMessageCard({
       ? t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: externalProviderName })
       : t('providerError.QUOTA_EXCEEDED');
     explain = buildChatErrorExplain('providerQuotaExceeded', t, { providerName: externalProviderName });
+  } else if (!isProviderSafetyRefusal && !remoteGuidance && !localizedReasonError && isTlsCertificateError(decoded, reason)) {
+    showRetry = canOfferRetry;
+    fallbackText = t('providerError.CERT_ERROR');
   } else if (!isProviderSafetyRefusal && !remoteGuidance && !localizedReasonError && isNetworkishErrorMessage(decoded)) {
     // 与实时横幅同一口径：网络类失败说明服务不可达，原文仍折叠在详情里。
     showRetry = canOfferRetry;

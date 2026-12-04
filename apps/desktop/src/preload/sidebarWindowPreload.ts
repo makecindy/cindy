@@ -375,6 +375,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ...(options?.cleared ? { cleared: true } : {}),
       }),
     listSync: (): { ghosts: unknown[] } => ipcRenderer.sendSync('ghosts:list'),
+    recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation): Promise<void> =>
+      ipcRenderer.invoke('ghosts:record-view-activation', activation),
     reload: (id: string): Promise<{ state: string }> => ipcRenderer.invoke('ghosts:reload', id),
     openRetirement: (id: string): Promise<{ ok: true }> =>
       ipcRenderer.invoke('ghosts:open-retirement', id),
