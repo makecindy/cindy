@@ -79,7 +79,7 @@ export const additionalSettingsSchemas = {
   privacy: z.strictObject({ analyticsEnabled: bool }),
   diagnostics: z.strictObject({ crashAutoUploadEnabled: bool }),
   desktopGeneral: z.strictObject({ themeFamilyId: routeId, theme: z.enum(['system', 'light', 'dark']), locale: z.enum(SETTINGS_DISPLAY_LOCALES), sidebarPinnedMode: z.enum(['text', 'card', 'list']), sidebarMainMode: z.enum(['text', 'list']), ghostPanelRestoreMode: z.enum(['bubble', 'sidebar']) }),
-  desktopChat: z.strictObject({ composerSendShortcut: z.enum(['enter', 'modifier-enter']), webLinkOpenPreference: z.enum(['external', 'sidebar']), localLinkOpenPreference: z.enum(['external', 'sidebar']), streamFadePreference: z.enum(['on', 'off']), promptRecommendationEnabled: bool, messageNavRailEnabled: bool }),
+  desktopChat: z.strictObject({ composerSendShortcut: z.enum(['enter', 'smart', 'modifier-enter']), webLinkOpenPreference: z.enum(['external', 'sidebar']), localLinkOpenPreference: z.enum(['external', 'sidebar']), streamFadePreference: z.enum(['on', 'off']), promptRecommendationEnabled: bool, messageNavRailEnabled: bool }),
   desktopNotifications: z.strictObject({ notificationsEnabled: bool, feishuNotificationsEnabled: bool, swallowActivationClick: bool, networkDebugEnabled: bool }),
   linuxWindow: z.strictObject({ linuxCloseBehavior: z.enum(['quit', 'minimize']).nullable() }),
   telegramBehavior: z.strictObject({ emojiReactions: z.enum(['off', 'minimal', 'expressive']), replyQuoteGroup: z.enum(['off', 'first', 'all']), replyQuoteDm: z.enum(['off', 'first']) }),

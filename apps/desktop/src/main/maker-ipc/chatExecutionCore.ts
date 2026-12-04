@@ -26,7 +26,7 @@ import {
   ChatResponseError, chatErrorDiagnostic, recoverableAuth, retryableResponse,
 } from './chatServerErrors.js';
 import {
-  bodyBlocks, bodyText, chatId as id, isGroupRoom, taskCardOf, titleWords,
+  bodyBlocks, bodyText, chatId as id, isGroupRoom, stripGroupTitleMentions, taskCardOf, titleWords,
   type Actor, type ChatRequest, type Member, type Message, type Room, type Snapshot, type createChatGroupProjection,
 } from './chatServerGroupCore.js';
 import type { ChatUploadAttachment, createChatMediaCore } from './chatServerMediaCore.js';
@@ -585,7 +585,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const others = contextLines(s, thread.filter(m => m.threadRootId === rootId && m.id !== source.id && !m.deleted && m.origin === 'user'
       && m.author.kind === 'human' && m.authorId !== ports.selfId && (card.threadSeenSeq === undefined || BigInt(m.seq) > BigInt(card.threadSeenSeq))));
     const quote = readBotGroupQuote(source.content);
-    const original = quote ? await readQuotedOriginal(s.room.id, quote.messageId, source) : undefined;
+    const original = quote ? availableQuotedOriginal(await readMessage(s.room.id, quote.messageId).catch(() => undefined), source) : undefined;
     const { attachments, downloadFailed, limitReached } = await downloadTaskAttachments(s.room.id, [
       source, ...(original ? [original] : []), ...others.included.reverse().filter(message => message.id !== quote?.messageId),
     ]);
@@ -623,8 +623,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     return true;
   }
   /** A quote snapshot cannot authorize a file. Re-read the main-room original and preserve the current turn on failure. */
-  async function readQuotedOriginal(roomId: string, messageId: string, source: Message): Promise<Message | undefined> {
-    const original = await readMessage(roomId, messageId).catch(() => undefined);
+  function availableQuotedOriginal(original: Message | undefined, source: Message): Message | undefined {
     return original && !original.deleted && original.origin !== 'system' && original.threadRootId === null
       && BigInt(original.seq) < BigInt(source.seq) ? original : undefined;
   }
@@ -638,6 +637,32 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       throw error;
     }
   }
+  /** A turn shares one authorized read per quoted original between naming and execution. */
+  function executionQuotes(s: Snapshot, history?: Promise<Message[]>) {
+    const reads = new Map<string, Promise<Message | undefined>>();
+    function read(messageId: string) {
+      let result = reads.get(messageId);
+      if (!result) {
+        result = readMessage(s.room.id, messageId).catch(() => undefined);
+        reads.set(messageId, result);
+      }
+      return result;
+    }
+    async function titleSubject(message?: Message) {
+      if (!message || message.deleted || message.origin === 'system') return '';
+      const strip = (text: string) => stripGroupTitleMentions(text, s.members, publicMemberName);
+      const own = strip(titleWords(message));
+      if (own) return own;
+      const quote = readBotGroupQuote(message.content);
+      if (!quote) return '';
+      const original = await read(quote.messageId)
+        ?? (await history)?.find(m => m.id === quote.messageId)
+        ?? s.messages.find(m => m.id === quote.messageId);
+      if (!original) return strip(quote.excerpt);
+      return availableQuotedOriginal(original, message) ? strip(botGroupQuoteExcerpt(quotedText(original))) : '';
+    }
+    return { read, titleSubject };
+  }
   /** The group's Cindy on this computer: one ordinary visible task per main group or Thread (`groupAssistantTask.ts`). */
   const assistantTasks = createGroupAssistantTasks({
     current, store: ports.assistantSessionStore,
@@ -650,7 +675,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
    * recent ones on the first — plus the message it replies to. The task's own answers are already
    * in it and are left out.
    */
-  async function assistantRequestBackground(s: Snapshot, source: Message, sessionId: string, delivered: string | undefined) {
+  async function assistantRequestBackground(s: Snapshot, source: Message, sessionId: string, delivered: string | undefined,
+    quotes: ReturnType<typeof executionQuotes>) {
     const threadRootId = source.threadRootId;
     const page = await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}&` : ''}limit=50&before=${BigInt(source.seq)}`);
     const ownAnswer = (m: Message) => m.content.some(block => {
@@ -670,7 +696,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const omitted = replies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
     return {
       // Keep the root, then the newest visible messages, when the shared attachment budget fills up.
-      rootTitleText: titleWords(root),
+      rootTitleText: await quotes.titleSubject(root),
       attachmentSources: [...rootContext.included, ...replies.included.reverse()].filter(m => m.id !== quote?.messageId),
       visibleBackground: [...omitted, ...recentLines.filter((_, i) => recentMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
@@ -754,17 +780,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live()) throw new Error('STALE_EXECUTOR');
       // Words in the Thread of a task card it posted go into that task.
       if (source.threadRootId && await runInCardTask(run, s, Promise.resolve(source))) return;
+      const quotes = executionQuotes(s);
+      const titleSubject = await quotes.titleSubject(source);
+      if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, source.threadRootId ?? undefined,
-        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleWords(source));
+        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleSubject);
       if (!live()) throw new Error('STALE_EXECUTOR');
       const sessionId = task.sessionId;
       const threadRootId = source.threadRootId ?? undefined;
       const scope = threadRootId ?? 'main';
-      const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope]);
+      const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes);
       // Read only the directly quoted original through the room's authorized endpoint. Never
       // take media IDs from the quote snapshot, scan history or follow another quote from it.
       const quote = readBotGroupQuote(source.content);
-      const quotedMessage = quote ? await readQuotedOriginal(roomId, quote.messageId, source) : undefined;
+      const quotedMessage = quote ? availableQuotedOriginal(await quotes.read(quote.messageId), source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       selectReplyQuote(run, s.members, source, quotedMessage, []);
       // Files on the request and its direct quote take priority over its displayed background.
@@ -914,6 +943,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (await runInCardTask(run, s, sourceRead)) return;
       // Lane setup and context metadata reads run together; attachment bytes wait for setup
       // to succeed so a failed setup cannot leave downloads running after settlement.
+      const quotes = executionQuotes(s, historyRead);
       const laneSetup = (async () => {
         // Metadata only: the server remains the sole message store and scheduler.
         if (!metadata.has(s.room.id)) metadata.set(s.room.id, ports.ensureLaneRoom(s.room, () =>
@@ -955,11 +985,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         const threadRootId = run.plan || digest ? undefined : source?.threadRootId ?? undefined;
         const participant = s.members.find(member => member.id === execution.bot_id)?.name || bot.displayName;
-        const subject = run.plan
-          ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
-          : threadRootId ? titleWords(source) : undefined;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
           : execution.mask_kind === 'reply' ? t('bots.groupChat.mask.title') : undefined;
+        const planSubject = run.plan
+          ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
+          : undefined;
+        const subject = planSubject !== undefined
+          ? (stripGroupTitleMentions(planSubject, s.members, publicMemberName) || await quotes.titleSubject(source))
+          : (threadRootId || !purpose) ? await quotes.titleSubject(source) : undefined;
+        if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
         const roomTitle = purpose ? `${purpose} · ${s.room.name}` : s.room.name;
         const name = formatGroupTaskName(roomTitle, participant, t('bots.groupChat.mask.catchup.main'), subject);
         const lane = await deps.ensureLane({ botId: bot.id, groupId: s.room.id, ...name,
@@ -1059,7 +1093,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const unseenRoot = root && !root.deleted && (!ordinary || !localAfter || BigInt(root.seq) > BigInt(localAfter));
         const quote = (source && !source.deleted ? readBotGroupQuote(source.content) : null)
           ?? (unseenRoot ? readBotGroupQuote(root.content) : null);
-        const quoted = quote ? await readMessage(s.room.id, quote.messageId).catch(() => undefined) : undefined;
+        const quoted = quote ? await quotes.read(quote.messageId) : undefined;
         const quotedMessage = quoted && quoted.threadRootId === null
           && BigInt(quoted.seq) <= BigInt(execution.context_seq) ? quoted : undefined;
         const focusMessages = [source, quotedMessage, thread?.root, ...(thread?.replies ?? [])].flatMap(message => message ? [message] : []);
@@ -1348,6 +1382,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         await updateExecution(run, 'heartbeat');
       }
       if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
+      const rootTitleText = !run.plan && lane.name.topic ? await quotes.titleSubject(thread?.root) : '';
+      if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
       const stillContinuous = previous && laneContext(lane.sessionId)?.key === runtime?.key;
       const dispatched = await deps.dispatch({ targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${fullPrompt}`, autoReviewUserText,
@@ -1362,7 +1398,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             throw new Error('STALE_EXECUTOR');
           }
           if (!run.accepted && lane.name.topic) deps.refineTopicTitle?.(lane.sessionId, lane.created ? lane.name.title : undefined, {
-            ...lane.name.topic, text: (!run.plan && titleWords(thread?.root)) || lane.name.topic.text,
+            ...lane.name.topic, text: rootTitleText || lane.name.topic.text,
           });
           run.accepted = true;
           run.lifecycle.markDispatched();

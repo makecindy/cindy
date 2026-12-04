@@ -1166,11 +1166,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if ((!request.useCreationPrefs || request.agent === 'acp') && request.agent) {
       return createResolvedWorkerInTeam({ ...request, agent: request.agent }, assertCurrent, onCreated);
     }
-    // 显式按模型组创建(未传 concrete agent): 不读手工创建偏好，交由模型组解析；不可用时 fail-closed。
+    // 显式按模型组创建(未传 concrete agent): 不读手工创建偏好，交由目标运行设备的模型组解析；不可用时 fail-closed。
     if (request.modelGroup && !request.agent) {
-      if (request.executionDeviceId !== undefined) {
-        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'model_group cannot be combined with execution_device_id' };
-      }
       return createResolvedWorkerInTeam(request, assertCurrent, onCreated, undefined, false);
     }
     const role = normalizeOrcaWorkerRole(request.role);
@@ -1225,7 +1222,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       || !deps.createWorkerWorktree || !deps.discardWorkerWorktree)) {
       return {ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker worktree requires a local project'};
     }
-    if (workingParams.modelGroup && !deps.modelGroupStart) {
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
@@ -1257,10 +1254,17 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       };
       rememberedRouting = undefined;
     }
-    if (!workingParams.agent) {
-      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker agent is required' };
+    let resolvedAgent = workingParams.agent;
+    if (!resolvedAgent) {
+      // 跨电脑显式按模型组创建：执行端按 modelGroup 决定真实 agentKind/model/providerId；
+      // wire 协议要求 agentKind 非空且不为 acp，这里只传兼容占位，不改变远端选路。
+      if (workingParams.executionDeviceId !== undefined && workingParams.modelGroup) {
+        resolvedAgent = lead.agentKind === 'codex' || lead.agentKind === 'pi' ? lead.agentKind : 'claude-code';
+      } else {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker agent is required' };
+      }
     }
-    const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: workingParams.agent };
+    const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: resolvedAgent };
     const workerLocation = resolveWorkerAgentDeviceId(params, lead, deps.isSelfDeviceId);
     if (!workerLocation.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: workerLocation.message };

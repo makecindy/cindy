@@ -19,9 +19,19 @@ mountPage({
       }
     };
     flatten(i18n.getResourceBundle(ctx.locale, 'common').menubar.ui);
+    strings['harness.auxiliary'] = i18n.t('usageHistory.auxiliary.label');
     const days = Array.from({ length: 90 }, (_, i) => new Date(now - (89 - i) * 86400000).toISOString().slice(0, 10));
-    const daily = days.map((_, i) => ({ money: [i % 3, (i % 7) * 5, 0] as [number, number, number], paid: 0, tokens: [10, 20, 0] as [number, number, number] }));
-    const scope = { daily, models: { '7': [], '30': [], '90': [] }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
+    const daily = days.map((_, i) => ({
+      money: [i % 3, (i % 7) * 5, 0] as [number, number, number],
+      paid: i % 5 === 0 ? 12 : 0,
+      tokens: [(i % 4 + 1) * 2_500_000, ((i % 7) + 1) * 4_000_000, (i % 3) * 300_000, 0, (i % 2) * 1_200_000] as [number, number, number, ...number[]],
+    }));
+    const models = [
+      { name: 'Opus 5.5', harness: 'claude-code' as const, money: 120, tokens: 48_600_000 },
+      { name: 'GPT-6.2 Sol', harness: 'codex' as const, money: 80, tokens: 22_200_000 },
+      { name: 'Gemini 4 Neon', harness: 'acp' as const, money: 0, tokens: 11_700_000 },
+    ];
+    const scope = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;
     let unread = true;
@@ -56,6 +66,62 @@ mountPage({
         ],
         credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
       });
+      if (ctx.case === 'capacity-plans') {
+        sources.splice(0, sources.length,
+          {
+            kind: 'subscription', id: 'claude-max', providerId: 'anthropic', family: 'claude',
+            logoSvg: familyLogo('claude'), brand: 'Claude', account: 'dash@example.com', plan: 'Max 20×',
+            windows: [
+              { kind: 'session', usedPercent: 18, resetsAtMs: now + 3 * 3600000, windowMinutes: 300 },
+              { kind: 'week', usedPercent: 32, resetsAtMs: now + 4 * 86400000, windowMinutes: 10080 },
+            ],
+            credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+            capacity: [{
+              poolKey: 'weekly', windowMinutes: 10080, status: 'ready',
+              fullUsd: 240, fullTokens: 48_000_000, remainingUsd: 163.2, remainingTokens: 32_640_000,
+              remainingPercent: 68, currentWindowUsd: 76.8, currentWindowTokens: 15_360_000,
+              cacheReadRatio: 0.84, sampleCount: 6, observedDeltaPercent: 32, requiredDeltaPercent: 10, updatedAtMs: now,
+            }],
+          },
+          {
+            kind: 'subscription', id: 'antigravity', providerId: 'acp-plugin:agy:agy', family: 'plugin',
+            logoSvg: familyLogo('plugin'), brand: 'Antigravity', account: null, plan: 'Google AI Pro',
+            windows: [
+              { kind: 'custom', label: 'Gemini Models · 5h', usedPercent: 8, resetsAtMs: now + 3 * 3600000, windowMinutes: 300 },
+              { kind: 'custom', label: 'Gemini Models · weekly', usedPercent: 15, resetsAtMs: now + 5 * 86400000, windowMinutes: 10080 },
+              { kind: 'custom', label: 'Claude and GPT Models · 5h', usedPercent: 30, resetsAtMs: now + 2 * 3600000, windowMinutes: 300 },
+              { kind: 'custom', label: 'Claude and GPT Models · weekly', usedPercent: 45, resetsAtMs: now + 5 * 86400000, windowMinutes: 10080 },
+            ],
+            credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+            capacity: [
+              {
+                poolKey: 'pool:gemini', poolLabel: 'Gemini', windowMinutes: 10080, status: 'ready',
+                fullUsd: 140, fullTokens: 64_000_000, remainingUsd: 119, remainingTokens: 54_400_000,
+                remainingPercent: 85, currentWindowUsd: 21, currentWindowTokens: 9_600_000,
+                cacheReadRatio: 0.78, sampleCount: 4, observedDeltaPercent: 15, requiredDeltaPercent: 10, updatedAtMs: now,
+              },
+              {
+                poolKey: 'pool:claude-gpt', poolLabel: 'Claude & GPT', windowMinutes: 10080, status: 'ready',
+                fullUsd: 88, fullTokens: 17_600_000, remainingUsd: 48.4, remainingTokens: 9_680_000,
+                remainingPercent: 55, currentWindowUsd: 39.6, currentWindowTokens: 7_920_000,
+                cacheReadRatio: 0.81, sampleCount: 5, observedDeltaPercent: 25, requiredDeltaPercent: 10, updatedAtMs: now,
+              },
+            ],
+          },
+          {
+            kind: 'subscription', id: 'codex-plus', providerId: 'openai', family: 'codex',
+            logoSvg: familyLogo('codex'), brand: 'Codex', account: 'dash@example.com', plan: 'Plus',
+            windows: [{ kind: 'week', usedPercent: 6, resetsAtMs: now + 6 * 86400000, windowMinutes: 10080 }],
+            credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+            capacity: [{
+              poolKey: 'weekly', windowMinutes: 10080, status: 'warming',
+              fullUsd: null, fullTokens: null, remainingUsd: null, remainingTokens: null,
+              remainingPercent: 94, currentWindowUsd: 5.5, currentWindowTokens: 1_100_000,
+              cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 6, requiredDeltaPercent: 10, updatedAtMs: now,
+            }],
+          },
+        );
+      }
       const view = buildMenubarView({
         nowMs: now, locale: ctx.locale, moneySymbol: '¥', settings, sources, tasks: [],
         usage: { days, scopes: { all: scope, local: scope } }, updatedAtMs: now,
@@ -67,13 +133,22 @@ mountPage({
         value: 25, tokens: 10, running: false, startedAtMs: null, idleStatus: '', meta: '' }];
       if (ctx.case === 'usage-money') {
         const usage = view.usage.scopes[view.settings.scope];
-        usage.daily = daily.map(day => ({ ...day, money: [0, 0, 0], paid: 0 }));
+        usage.daily = daily.map(day => ({ ...day, money: [0, 0, 0], paid: 0, tokens: [0, 0, 0] }));
         const last = usage.daily[usage.daily.length - 1];
         last.money = [9_999.99, 10_000, 6_221.18];
         last.paid = 10_001;
-        usage.models['7'] = [{ name: 'Example model', harness: 'codex', money: 100.01, tokens: 20 }];
+        last.tokens = [12_400_000, 48_600_000, 933_000, 2_000_000, 11_700_000];
+        usage.models['7'] = [
+          { name: 'Opus 5.5', harness: 'claude-code', money: 100.01, tokens: 48_600_000 },
+          { name: 'Example fee model', harness: 'codex', money: 100.01, tokens: 0 },
+        ];
         view.taskMoneySymbol = '$';
-        view.tasks[0].value = 26_221.17;
+        view.tasks = [
+          { sessionId: 'usage-task', title: 'Usage task', harness: 'codex', logoSvg: familyLogo('codex'),
+            value: 26_221.17, tokens: 12_400_000, running: false, startedAtMs: null, idleStatus: '', meta: '' },
+          { sessionId: 'fee-task', title: 'Fee-only task', harness: 'codex', logoSvg: familyLogo('codex'),
+            value: 26_221.17, tokens: 0, running: false, startedAtMs: null, idleStatus: '', meta: '' },
+        ];
       }
       view.activities = Array.from({ length: 8 }, (_, i) => ({
         sessionId: 'preview-' + i, title: 'Review task ' + (i + 1), logoSvg: familyLogo('codex'),

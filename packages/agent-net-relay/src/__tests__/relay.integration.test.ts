@@ -1038,6 +1038,82 @@ describe('independent V2 relay', () => {
     expect(await after).toEqual(['member', opaque]);
   });
 
+  // 2026-12-04 rolling-restart regression: after WS upgrade and before a peer's first valid `presence` frame,
+  // the relay previously marked the session `online: true, remoteControlEnabled: false` and announced it,
+  // causing controllers to fail-closed with REMOTE_DISABLED during reconnect storms.
+  // Existing presence tests always called `presence()` before reading directory. Minimal input: upgraded member
+  // WS before `presence` (including invalid presence close and 4409 replacement). Tier: integration.
+  it('withholds online status until the first valid presence frame while still forwarding datagrams and handling replacement close', async () => {
+    const f = await fixture();
+    const m = await f.join();
+    const nextDirectory = (uplink: AgentNetUplink, match: (devices: typeof uplink.devices) => boolean): Promise<void> =>
+      new Promise((resolve) => {
+        const onDirectory = () => {
+          if (!match(uplink.devices)) return;
+          uplink.off('directory', onDirectory);
+          resolve();
+        };
+        uplink.on('directory', onDirectory);
+      });
+    const owner = await f.client.connect(); f.uplinks.push(owner);
+    const ownerOnline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'owner' && d.online));
+    owner.presence(true, ['remote-control'], { platform: 'darwin' });
+    await ownerOnline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'owner')).toMatchObject({ online: true, remoteControlEnabled: true });
+
+    const observedMemberBroadcasts: Array<{ online: boolean; remoteControlEnabled: boolean; capabilities: string[] }> = [];
+    owner.on('directory', () => {
+      const view = owner.devices.find((d) => d.certificate.deviceId === 'member');
+      if (view) observedMemberBroadcasts.push({ online: view.online, remoteControlEnabled: view.remoteControlEnabled, capabilities: [...view.capabilities] });
+    });
+
+    // 1. Fresh WS upgrade without presence yet: datagrams forward, but directory stays offline (never online + remoteControlEnabled=false).
+    const first = await m.client.connect(); f.uplinks.push(first);
+    const received = nextPacket(first);
+    const payload = randomBytes(256);
+    owner.send('member', payload);
+    expect(await received).toEqual(['owner', payload]);
+    expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+
+    // 2. Invalid presence closes the socket (1008) without ever marking the session online or broadcasting.
+    const invalidClosed = once(first, 'close');
+    first.presence(true, ['remote-control'], { app: 'invalid app with spaces' });
+    expect(await invalidClosed).toEqual([1008, 'invalid control', undefined]);
+    expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+
+    // 3. Valid presence transitions member directly to online=true, remoteControlEnabled=true without any intermediate false-disabled broadcast.
+    const second = await m.client.connect(); f.uplinks.push(second);
+    const memberOnline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'member' && d.online));
+    second.presence(true, ['remote-control', 'tasks'], { platform: 'win32' });
+    await memberOnline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: true, remoteControlEnabled: true, capabilities: ['remote-control', 'tasks'], platform: 'win32',
+    });
+    expect(observedMemberBroadcasts).toEqual([
+      { online: true, remoteControlEnabled: true, capabilities: ['remote-control', 'tasks'] },
+    ]);
+
+    // 4. Replacing a live session (4409) with a new unreported WS never exposes online=true + remoteControlEnabled=false,
+    // and closing that replacement before its first presence still announces the peer offline so observers do not stay stuck online.
+    const replacedClosed = once(second, 'close');
+    const replacement = await m.client.connect(); f.uplinks.push(replacement);
+    expect(await replacedClosed).toEqual([4409, 'replaced', undefined]);
+    expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+    const memberOffline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'member' && !d.online));
+    replacement.close();
+    await memberOffline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+    expect(observedMemberBroadcasts.some((entry) => entry.online && !entry.remoteControlEnabled)).toBe(false);
+  });
+
   // 2026-11-13: TCP toward a slow device only queues, so forwarded datagrams arrived minutes late.
   // Real relay sockets: the member stops reading; once the relay's oldest write to it is older than the
   // limit, newer datagrams are dropped (never delivered after it resumes) and its session stays open.
