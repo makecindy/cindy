@@ -674,7 +674,6 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
           .finally(() => { telegramPausing = null; }) ?? null;
       },
       async releaseDesktopHold() {
-        await postBoundaryAttachFlight;
         await telegramPausing;
         return inputQueue.releaseDesktopHold();
       },
@@ -689,12 +688,8 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
-      if (postBoundaryAttach && !isAppSessionBoundaryPending()) {
-        void runPostBoundaryAttach();
-      } else {
-        telegram?.start();
-        void orca?.restoreReportQueues();
-      }
+      telegram?.start();
+      void orca?.restoreReportQueues();
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
   });
@@ -881,18 +876,6 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
   await syncHostRemoteDaemonEdgeConfig();
 }
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
-let postBoundaryAttach: (() => Promise<void>) | null = null;
-let postBoundaryAttachFlight: Promise<void> | null = null;
-function runPostBoundaryAttach(): Promise<void> {
-  if (postBoundaryAttachFlight) return postBoundaryAttachFlight;
-  const task = postBoundaryAttach;
-  if (!task) return Promise.resolve();
-  const flight = task().finally(() => {
-    if (postBoundaryAttachFlight === flight) postBoundaryAttachFlight = null;
-  });
-  postBoundaryAttachFlight = flight;
-  return flight;
-}
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
 let groupTaskHandoff: ReturnType<typeof createHostSessionHandoff> | null = null;
@@ -1853,93 +1836,60 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const telegramOwner = getCurrentDbClientSnapshot();
   const telegramGraph = agentGraph;
   const telegramStorage = sessionStorage;
-  const stamp = activeOwnerScopeKey();
-  const telegramCurrent = () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
-    && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
-  const officialIdentity = currentDeviceId;
-  const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
-  // Official hook URLs are cached for this owner runtime. Restart Host to pick up a manifest update.
-  let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
-  const readOfficialEndpoints = () => officialEndpoints ??=
-    readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
-  const attachPostBoundaryServices = async () => {
-    if (postBoundaryAttach !== attachPostBoundaryServices) return;
-    if (!telegramCurrent()) {
-      if (postBoundaryAttach === attachPostBoundaryServices) postBoundaryAttach = null;
-      return;
-    }
-    if (inputQueue.isHeldForDesktop()) {
-      // Keep registered so onInputReleased() retries once Desktop leaves this profile.
-      return;
-    }
-    postBoundaryAttach = null;
-    if (telegramOwner && telegramGraph) {
-      const initialized = await initializeHostTelegramRuntime({
-        profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
-        ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
-        selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
-        feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
-        isCurrent: telegramCurrent,
-        assertWritable() {
-          const held = inputQueue.profileHoldReason();
-          if (held) throw holdError(held);
-        },
-        listProviders: async withSideEffects => withSideEffects
-          ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
-          : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
-        listPluginEngineViews: () => pluginEngines?.list() ?? [],
-        readGatewayKey: () => currentGateway()?.credential ?? null,
-        pendingHandoff, createMessage: insertSessionMessage,
-        sessionCreated: sessionDraftPorts.emitSessionCreated,
-        publish: event => eventHub.publish(event),
-        ...(telegramStorage && officialIdentity && { official: {
-          isCurrent: officialCurrent,
-          getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
-          getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
-          getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
-          getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
-          refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
-          deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
-          createDraft: draft => telegramStorage.create(draft),
-          touchUserSendInDb: touchUserSend,
-          restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
-          isBusyForArchive: isHostTaskBusyForArchive,
-          readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
-          worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
-          subscribeProjectsChanged: notify => eventHub.subscribe((event: Record<string, unknown>) => {
-            if (event.type === 'project_aliases_changed' ||
-                (event.type === 'settings_changed' && event.domain === 'sidebar') ||
-                (event.type === 'plugin_push' && event.channel === 'local-db:recent-workdirs:changed')) notify();
-          }),
-        } }),
-      }, hostLog);
-      if (initialized) {
-        if (!telegramCurrent()) {
-          await initialized.close().catch(() => undefined);
-          return;
-        }
-        telegram = initialized;
-        if (inputQueue.isHeldForDesktop()) {
-          await initialized.pause().catch(() => undefined);
-          return;
-        }
-        initialized.start();
-      } else if (inputQueue.isHeldForDesktop() && telegramCurrent()) {
-        // Desktop entered mid-initialization and assertWritable() aborted setup: retry on release.
-        postBoundaryAttach = attachPostBoundaryServices;
-        return;
-      }
-    }
-    if (agentGraph === telegramGraph && toolOwnerCurrent() && !inputQueue.isHeldForDesktop()) {
-      void ownerOrca.restoreReportQueues();
-    }
-  };
-  postBoundaryAttach = attachPostBoundaryServices;
+  if (telegramOwner && telegramGraph) {
+    const stamp = activeOwnerScopeKey();
+    const telegramCurrent = () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
+      && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
+    const officialIdentity = currentDeviceId;
+    const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
+    // Official hook URLs are cached for this owner runtime. Restart Host to pick up a manifest update.
+    let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
+    const readOfficialEndpoints = () => officialEndpoints ??=
+      readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
+    telegram = await initializeHostTelegramRuntime({
+      profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
+      ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
+      selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
+      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
+      isCurrent: telegramCurrent,
+      assertWritable() {
+        const held = inputQueue.profileHoldReason();
+        if (held) throw holdError(held);
+      },
+      listProviders: async withSideEffects => withSideEffects
+        ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
+        : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
+      listPluginEngineViews: () => pluginEngines?.list() ?? [],
+      readGatewayKey: () => currentGateway()?.credential ?? null,
+      pendingHandoff, createMessage: insertSessionMessage,
+      sessionCreated: sessionDraftPorts.emitSessionCreated,
+      publish: event => eventHub.publish(event),
+      ...(telegramStorage && officialIdentity && { official: {
+        isCurrent: officialCurrent,
+        getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
+        getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
+        getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
+        getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
+        refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
+        deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
+        createDraft: draft => telegramStorage.create(draft),
+        touchUserSendInDb: touchUserSend,
+        restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
+        isBusyForArchive: isHostTaskBusyForArchive,
+        readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
+        worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
+        subscribeProjectsChanged: notify => eventHub.subscribe((event: Record<string, unknown>) => {
+          if (event.type === 'project_aliases_changed' ||
+              (event.type === 'settings_changed' && event.domain === 'sidebar') ||
+              (event.type === 'plugin_push' && event.channel === 'local-db:recent-workdirs:changed')) notify();
+        }),
+      } }),
+    }, hostLog);
+  }
   runtime.state = 'ready';
   runtime.unavailable = null;
-  if (!isAppSessionBoundaryPending()) {
-    await runPostBoundaryAttach();
-  }
+  telegram?.start();
+  if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
 }
 
 const eventHub = createEventHub();
@@ -3295,7 +3245,6 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
-  postBoundaryAttach = null;
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();
   unsubscribeCompanionAuth = undefined;
@@ -3340,7 +3289,6 @@ async function disposeOwnerRuntime(): Promise<void> {
     const drainedPlugins = stopPlugins?.then(() => {}, error => { errors.push(error); });
     const drainedApps = stopApps?.then(() => {}, error => { errors.push(error); });
     await attempt(() => remote?.stop());
-    await attempt(() => postBoundaryAttachFlight);
     await attempt(() => telegram?.close());
     telegram = null;
     // Settle disconnected platform calls before Maker awaits task-close hooks.
@@ -3476,16 +3424,15 @@ const accountSwitcher = createHostAccountSwitcher({
     try {
       return await runOwnerBoundary(ownerBoundary, steps);
     } finally {
-      server.resumeOwnerRequests();
       releaseBoundary();
-      // Re-attach Remote Daemon and IM/Orca runtimes only AFTER releaseBoundary() clears
-      // boundary-pending, matching startup and covering both switch success (B) and Tier 2 rollback (A).
-      if (deviceLink && !remoteDaemonBridge && runtime.state === 'ready') {
-        void maybeAttachHostRemoteDaemon();
-      }
-      if (postBoundaryAttach && runtime.state === 'ready' && !isAppSessionBoundaryPending()) {
-        void runPostBoundaryAttach();
-      }
+    }
+  },
+  withAppSessionBoundary: async (task) => {
+    const releaseBoundary = beginAppSessionBoundary();
+    try {
+      return await task();
+    } finally {
+      releaseBoundary();
     }
   },
   resumeOwnerRequests: () => server.resumeOwnerRequests(),
@@ -3529,22 +3476,22 @@ const accountSwitcher = createHostAccountSwitcher({
     account = { authenticated: true, realm };
     await ensureRuntime(ownerId);
     startDeviceLink();
-    if (!isAppSessionBoundaryPending()) void maybeAttachHostRemoteDaemon();
+    void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     scheduleAuthRefresh();
-    server.resumeOwnerRequests();
   },
   reopenPreviousRuntime: async ({ ownerId, realm }) => {
     authClosed = false;
     account = { authenticated: false, realm };
     await ensureRuntime(ownerId);
     startDeviceLink();
+    void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     scheduleAuthRefresh();
   },
-  commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId),
+  commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId, true),
   enterErrorState: (reason) => {
     authClosed = true;
     endAuthRefreshes();

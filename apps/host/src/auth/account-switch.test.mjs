@@ -18,6 +18,10 @@ import test from 'node:test';
 
 import { accountVaultKey, AuthApiError, parseAuthSessionRecord, passportVaultKey } from '@cindy/auth-client';
 import {
+  beginAppSessionBoundary,
+  isAppSessionBoundaryPending,
+} from '../../../desktop/src/main/appSessionState.ts';
+import {
   configureProjectionBoundaryOwnerCommit,
   readGhostSkillProjectionBoundaryState,
 } from '../../../desktop/src/main/authBoundaryQuarantine.ts';
@@ -201,6 +205,7 @@ async function createSwitchHarness(t, opts = {}) {
         : readGhostSkillProjectionBoundaryState(dir),
     runBoundary: async (steps) => {
       trace.push('runBoundary:enter');
+      const releaseBoundary = beginAppSessionBoundary();
       try {
         return await runOwnerBoundary(ownerBoundary, {
           beforeDispose: async () => {
@@ -217,7 +222,16 @@ async function createSwitchHarness(t, opts = {}) {
           },
         });
       } finally {
+        releaseBoundary();
         trace.push('runBoundary:exit');
+      }
+    },
+    withAppSessionBoundary: async (task) => {
+      const releaseBoundary = beginAppSessionBoundary();
+      try {
+        return await task();
+      } finally {
+        releaseBoundary();
       }
     },
     resumeOwnerRequests: () => {
@@ -1023,4 +1037,46 @@ test('switchAccount and adoptCompletedLogin treat outcome.kind === success as co
   assert.deepEqual(res, { switched: true });
   assert.equal(activatedOwner, 'owner-b');
   assert.equal(authChangedCount, 1);
+});
+
+test('activateRuntime and reopenPreviousRuntime run after app-session boundary releases (modelAccess, IM, Orca, queued input resume)', async (t) => {
+  // 1. Success path: activateRuntime sees !isAppSessionBoundaryPending(), and runs before resumeOwnerRequests & publishAuthChanged.
+  let activateBoundaryPending = true;
+  const hOk = await createSwitchHarness(t, {
+    onActivateRuntime: async () => {
+      activateBoundaryPending = isAppSessionBoundaryPending();
+    },
+  });
+  await hOk.switcher.switchAccount({ accountKey: hOk.keyB });
+  assert.equal(activateBoundaryPending, false, 'activateRuntime must run after beginAppSessionBoundary() releases');
+  const exitIdx = hOk.trace.indexOf('runBoundary:exit');
+  const activateIdx = hOk.trace.indexOf('hook:activateRuntime:owner-b');
+  const resumeIdx = hOk.trace.indexOf('hook:resumeOwnerRequests');
+  const publishIdx = hOk.trace.lastIndexOf('hook:publishAuthChanged');
+  assert.ok(
+    exitIdx >= 0 && activateIdx > exitIdx && resumeIdx > activateIdx && publishIdx > resumeIdx,
+    `expected runBoundary:exit < activateRuntime < resumeOwnerRequests < publishAuthChanged: ${JSON.stringify(hOk.trace)}`,
+  );
+
+  // 2. Tier 2(a) commit-failed rollback: reopenPreviousRuntime sees !isAppSessionBoundaryPending().
+  let reopen2aBoundaryPending = true;
+  const h2a = await createSwitchHarness(t, {
+    commitOwner: async () => { throw new Error('commit failed'); },
+    onReopenPreviousRuntime: async () => {
+      reopen2aBoundaryPending = isAppSessionBoundaryPending();
+    },
+  });
+  await assert.rejects(h2a.switcher.switchAccount({ accountKey: h2a.keyB }));
+  assert.equal(reopen2aBoundaryPending, false, 'Tier 2(a) reopenPreviousRuntime must run after app-session boundary releases');
+
+  // 3. Tier 2(b) open-failed rollback: reopenPreviousRuntime sees !isAppSessionBoundaryPending().
+  let reopen2bBoundaryPending = true;
+  const h2b = await createSwitchHarness(t, {
+    onActivateRuntime: async () => { throw new OwnerDatabaseError('DB_SCHEMA_LOCKED', 'locked'); },
+    onReopenPreviousRuntime: async () => {
+      reopen2bBoundaryPending = isAppSessionBoundaryPending();
+    },
+  });
+  await assert.rejects(h2b.switcher.switchAccount({ accountKey: h2b.keyB }));
+  assert.equal(reopen2bBoundaryPending, false, 'Tier 2(b) reopenPreviousRuntime must run after rollback app-session boundary releases');
 });

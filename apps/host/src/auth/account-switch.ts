@@ -115,6 +115,8 @@ export interface HostAccountSwitcherDeps {
     dispose: () => Promise<void>;
     afterDispose: () => Promise<T>;
   }) => Promise<{ result: T | undefined; errors: unknown[] }>;
+  /** Hold app-session boundary pending during Tier 2(b) rollback teardown/reconcile before reopening A. */
+  readonly withAppSessionBoundary?: <T>(task: () => Promise<T>) => Promise<T>;
   readonly beforeDispose: () => Promise<void>;
   readonly disposeRuntime: () => Promise<void>;
   readonly activateRuntime: (input: {
@@ -594,14 +596,19 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       | { readonly kind: 'rolled-back'; readonly error: HostAccountError }
       | { readonly kind: 'error'; readonly error: HostAccountError };
 
+    const runWithAppBoundary = <T>(task: () => Promise<T>): Promise<T> =>
+      deps.withAppSessionBoundary ? deps.withAppSessionBoundary(task) : task();
+
     const fallIntoTier3Error = async (error: unknown): Promise<BoundaryFinalization> => {
       const reason: HostStartFailureReason = classifyHostStartFailure(error) ?? 'HOST_START_FAILED';
-      try {
-        await deps.disposeRuntime();
-      } catch {
-        // Best-effort cleanup before entering error state.
-      }
-      deps.enterErrorState(reason);
+      await runWithAppBoundary(async () => {
+        try {
+          await deps.disposeRuntime();
+        } catch {
+          // Best-effort cleanup before entering error state.
+        }
+        deps.enterErrorState(reason);
+      });
       return {
         kind: 'error',
         error: new HostAccountError(reason, 409, { interruptedRunningTasks: hadRunningTurns }),
@@ -619,19 +626,18 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
 
       try {
         if (needsOwnerRollbackFromB) {
-          // §8.2 Tier 2(b) mandatory order: FIRST write session back to A, SECOND commit owner back to A.
-          await restoreSessionRecordToPrevious();
-          await runReconcileOwner({
-            userDataDir: deps.userDataDir,
-            ownerId: previousOwnerId,
-            previousOwnerId: nextOwnerId,
-          });
-        } else {
-          // §8.2 Tier 2(a): session already rolled back to A; ensure boundary is stable for A if transition failed mid-way.
-          await runReconcileOwner({
-            userDataDir: deps.userDataDir,
-            ownerId: previousOwnerId,
-            previousOwnerId,
+          // §8.2 Tier 2(b) mandatory order inside app-session boundary:
+          // dispose partial B -> FIRST restore session back to A -> SECOND commit owner back to A
+          // -> commit volatile cloud session for A -> release boundary -> reopen A cleanly.
+          await runWithAppBoundary(async () => {
+            try { await deps.disposeRuntime(); } catch { /* ignore */ }
+            await restoreSessionRecordToPrevious();
+            await runReconcileOwner({
+              userDataDir: deps.userDataDir,
+              ownerId: previousOwnerId,
+              previousOwnerId: nextOwnerId,
+            });
+            deps.commitVolatileCloud(previousOwnerId);
           });
         }
         await deps.reopenPreviousRuntime({ ownerId: previousOwnerId, realm: previousRealm });
@@ -642,7 +648,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         return fallIntoTier3Error(rollbackError);
       }
 
-      deps.commitVolatileCloud(previousOwnerId);
       return {
         kind: 'rolled-back',
         error: new HostAccountError(
@@ -667,6 +672,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     // No active runtime (signed-out, invalidated, or error state — §3.5): skip runOwnerBoundary.
     if (!deps.hasActiveRuntime()) {
       await writeNextSessionAndOwner();
+      deps.commitVolatileCloud(nextOwnerId);
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
       } catch (error) {
@@ -700,7 +706,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         throw new HostAccountError(reason, 409);
       }
       deps.clearUnavailable();
-      deps.commitVolatileCloud(nextOwnerId);
       // §3.5: invalidateHostSession pauses owner requests without resuming; resume before auth_changed.
       deps.resumeOwnerRequests?.();
       deps.clearEvents();
@@ -708,70 +713,98 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       return;
     }
 
-    // Active runtime present: execute full owner boundary (§7, §8.1 step 3).
-    // §8.1 step 4: clearEvents() and publishAuthChanged() MUST run AFTER runBoundary() returns
-    // so server.resumeOwnerRequests(), releaseBoundary(), and turn-ended suppression release have
-    // already completed before windows react to `auth_changed`.
-    const { result: outcome, errors } = await deps.runBoundary<BoundaryFinalization>({
-      beforeDispose: deps.beforeDispose,
-      dispose: deps.disposeRuntime,
-      afterDispose: async () => {
-        // Phase 3a: commit B's session + vault + owner.
-        try {
-          await writeNextSessionAndOwner();
-        } catch (commitError) {
-          deps.log?.('warn', 'account switch commit failed before opening target runtime', {
-            code: toFixedErrorCode(commitError, 'ACCOUNT_SWITCH_FAILED'),
-          });
-          return reopenPreviousOrError(commitError, false);
-        }
+    type BoundaryCommitOutcome =
+      | { readonly kind: 'committed-next' }
+      | { readonly kind: 'reopen-previous'; readonly error: unknown }
+      | { readonly kind: 'fatal'; readonly error: unknown };
 
-        // Phase 3b: open B's runtime & database.
+    // Active runtime present: execute owner teardown + disk/owner commit inside runBoundary()
+    // (which holds beginAppSessionBoundary + turn-ended suppression). Runtime activation /
+    // rollback reopening runs AFTER runBoundary() releases app-session boundary pending so
+    // ensureRuntime() (modelAccess, scheduler, startup queued input resume, IM, Orca, Remote
+    // Daemon) runs identically to normal startup while server.pauseOwnerRequests() stays active
+    // until activation/rollback settles and before publishAuthChanged() notifies windows.
+    let outcome: BoundaryFinalization;
+    let teardownErrors: unknown[] = [];
+    try {
+      const { result: commitPhase, errors } = await deps.runBoundary<BoundaryCommitOutcome>({
+        beforeDispose: deps.beforeDispose,
+        dispose: deps.disposeRuntime,
+        afterDispose: async () => {
+          // Phase 3a: commit B's session + vault + owner.
+          try {
+            await writeNextSessionAndOwner();
+          } catch (commitError) {
+            deps.log?.('warn', 'account switch commit failed before opening target runtime', {
+              code: toFixedErrorCode(commitError, 'ACCOUNT_SWITCH_FAILED'),
+            });
+            if (!previousOwnerId || !previousRealm || input.previousSessionRaw === null) {
+              return { kind: 'fatal', error: commitError };
+            }
+            try {
+              // §8.2 Tier 2(a): session already rolled back to A; ensure boundary is stable for A
+              // and bump volatile cloud session BEFORE releasing app-session boundary pending.
+              await runReconcileOwner({
+                userDataDir: deps.userDataDir,
+                ownerId: previousOwnerId,
+                previousOwnerId,
+              });
+              deps.commitVolatileCloud(previousOwnerId);
+              return { kind: 'reopen-previous', error: commitError };
+            } catch (reconcileError) {
+              return { kind: 'fatal', error: reconcileError };
+            }
+          }
+          deps.clearUnavailable();
+          deps.commitVolatileCloud(nextOwnerId);
+          return { kind: 'committed-next' };
+        },
+      });
+      teardownErrors = errors;
+
+      if (commitPhase?.kind === 'committed-next') {
+        // Phase 3b (post-boundary, owner HTTP requests still paused): open B's runtime & database.
         try {
           await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
+          deps.clearUnavailable();
+          outcome = { kind: 'success' };
         } catch (openError) {
           deps.log?.('warn', 'account switch target runtime failed to open; rolling back to previous account', {
             code: toFixedErrorCode(openError, 'HOST_DATABASE_UNAVAILABLE'),
           });
-          try { await deps.disposeRuntime(); } catch { /* ignore */ }
-          return reopenPreviousOrError(openError, true);
+          outcome = await reopenPreviousOrError(openError, true);
         }
+      } else if (commitPhase?.kind === 'reopen-previous') {
+        outcome = await reopenPreviousOrError(commitPhase.error, false);
+      } else {
+        outcome = await fallIntoTier3Error(
+          commitPhase?.kind === 'fatal' ? commitPhase.error : new Error('ACCOUNT_SWITCH_FAILED'),
+        );
+      }
+    } finally {
+      deps.resumeOwnerRequests?.();
+    }
 
-        // Phase 4 (in-boundary): update volatile owner & clear unavailable flag before boundary releases.
-        deps.clearUnavailable();
-        deps.commitVolatileCloud(nextOwnerId);
-        return { kind: 'success' };
-      },
-    });
-
-    if (outcome?.kind === 'success') {
+    if (outcome.kind === 'success') {
       // Target account B is already committed on disk and activated in-process. Never report
       // failure to callers (such as login-flow's commitOutcome, which would revoke B's active
       // access token via endRefusedSession) even if outgoing runtime teardown logged errors.
-      if (errors.length > 0) {
+      if (teardownErrors.length > 0) {
         deps.log?.('warn', 'account switch succeeded with outgoing runtime teardown errors', {
-          errorCount: errors.length,
+          errorCount: teardownErrors.length,
         });
       }
       deps.clearEvents();
       deps.publishAuthChanged();
       return;
     }
-    if (outcome?.kind === 'rolled-back') {
+    if (outcome.kind === 'rolled-back') {
       deps.publishAuthChanged();
       throw outcome.error;
     }
-    if (outcome?.kind === 'error') {
-      deps.clearEvents();
-      deps.publishAuthChanged();
-      throw outcome.error;
-    }
+    deps.clearEvents();
     deps.publishAuthChanged();
-    if (errors.length > 0) {
-      const first = errors[0];
-      if (first instanceof HostAccountError) throw first;
-      throw new HostAccountError(toFixedErrorCode(first, 'ACCOUNT_SWITCH_FAILED'), toHttpStatus(first, 409));
-    }
+    throw outcome.error;
   }
 
   async function switchAccount(input: {
