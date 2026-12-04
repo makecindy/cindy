@@ -108,6 +108,63 @@ describe('evaluateTestFlightUpdate', () => {
     expect(zhEval.target?.releaseNotes).toBe('中文更新摘要');
   });
 
+  it('prefers exact and script/region-matched locale notes before falling back', () => {
+    const multiLocaleLatest = {
+      ...sampleLatest,
+      releaseNotesByLocale: {
+        'zh-Hans': '简体更新摘要',
+        'zh-Hant': '繁體更新摘要',
+        'ja-JP': '日本語の更新内容',
+        'pt-BR': 'Notas em português do Brasil',
+        'pt-PT': 'Notas em português de Portugal',
+        'en-US': 'English release summary',
+      },
+    };
+
+    expect(evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      latest: multiLocaleLatest,
+      locale: 'ja',
+    }).target?.releaseNotes).toBe('日本語の更新内容');
+
+    expect(evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      latest: multiLocaleLatest,
+      locale: 'zh-TW',
+    }).target?.releaseNotes).toBe('繁體更新摘要');
+
+    expect(evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      latest: multiLocaleLatest,
+      locale: 'zh-Hant-x-lzh',
+    }).target?.releaseNotes).toBe('繁體更新摘要');
+
+    expect(evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      latest: multiLocaleLatest,
+      locale: 'pt-BR',
+    }).target?.releaseNotes).toBe('Notas em português do Brasil');
+
+    expect(evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      latest: multiLocaleLatest,
+      locale: 'fr',
+    }).target?.releaseNotes).toBe('English release summary');
+
+    // When Traditional Chinese notes are absent, zh-TW falls back to zh-Hans before en-US
+    expect(evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      latest: sampleLatest,
+      locale: 'zh-TW',
+    }).target?.releaseNotes).toBe('中文更新摘要');
+  });
+
   it('does not prompt when current build is equal or newer (e.g. Beta App Review)', () => {
     expect(evaluateTestFlightUpdate({
       currentVersion: '0.999.0',
@@ -189,6 +246,65 @@ describe('fetchTestFlightRelease & coordinator', () => {
     currentTime += TESTFLIGHT_RESUME_COOLDOWN_MS + 1000;
     expect(await coordinator.runCheck('resume')).toBe('update-available');
     expect(prompted).toEqual(['2026120401', '2026120401', '2026120501']);
+  });
+
+  it('shares an in-flight request across auto and manual checks and prompts only once', async () => {
+    let resolveFetch: ((value: unknown) => void) | null = null;
+    const fetchLatest = vi.fn(() => new Promise<unknown>((resolve) => {
+      resolveFetch = resolve;
+    }));
+    const prompted: string[] = [];
+    let dismissLast: (() => void) | null = null;
+
+    const coordinator = createTestFlightUpdateCoordinator({
+      enabled: true,
+      fetchLatest,
+      getCurrentVersion: () => '0.999.0',
+      getCurrentBuildNumber: () => '2026120202',
+      getLocale: () => 'zh-CN',
+      onUpdateAvailable: (target, markDismissed) => {
+        prompted.push(target.buildNumber);
+        dismissLast = markDismissed;
+      },
+    });
+
+    const autoPromise = coordinator.runCheck('startup', { isCurrent: () => true });
+    const manualPromise = coordinator.runCheck('manual', { isCurrent: () => true });
+    const secondManualPromise = coordinator.runCheck('manual', { isCurrent: () => true });
+    const concurrentResumePromise = coordinator.runCheck('resume', { isCurrent: () => true });
+
+    expect(fetchLatest).toHaveBeenCalledTimes(1);
+    expect(await secondManualPromise).toBe('busy');
+    expect(await concurrentResumePromise).toBe('busy');
+
+    resolveFetch!({
+      tfVersion: '0.999.0',
+      buildNumber: '2026120401',
+      testflightUrl: 'https://testflight.apple.com/join/Nt5eWFqx',
+    });
+
+    expect(await Promise.all([autoPromise, manualPromise])).toEqual([
+      'update-available',
+      'update-available',
+    ]);
+    expect(prompted).toEqual(['2026120401']);
+
+    // Dismissing the shared prompt suppresses subsequent auto checks, while a concurrent
+    // manual check joining an in-flight auto check still prompts once.
+    dismissLast!();
+    const autoAfterDismiss = coordinator.runCheck('startup', { isCurrent: () => true });
+    const manualAfterDismiss = coordinator.runCheck('manual', { isCurrent: () => true });
+    expect(fetchLatest).toHaveBeenCalledTimes(2);
+    resolveFetch!({
+      tfVersion: '0.999.0',
+      buildNumber: '2026120401',
+      testflightUrl: 'https://testflight.apple.com/join/Nt5eWFqx',
+    });
+    expect(await Promise.all([autoAfterDismiss, manualAfterDismiss])).toEqual([
+      'update-available',
+      'update-available',
+    ]);
+    expect(prompted).toEqual(['2026120401', '2026120401']);
   });
 
   it('is a complete no-op when disabled', async () => {

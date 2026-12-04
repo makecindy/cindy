@@ -23,8 +23,25 @@ import {
   type TestFlightUpdateTarget,
 } from './testFlightUpdate';
 
-// 跨 hook 实例(启动/恢复与设置页)共享「稍后」防打扰状态，避免设置页点完稍后切回前台又弹。
-let sessionDismissedBuildNumber = '';
+// 跨 hook 实例(根布局自动检查与设置页手动检查)共享同一个协调器，
+// 保证两者共用进行中的 tf-release.json 请求、避免并发重复弹窗，并同步「稍后」防打扰状态。
+let sharedCoordinator: ReturnType<typeof createTestFlightUpdateCoordinator> | null = null;
+
+function getSharedTestFlightCoordinator(): ReturnType<typeof createTestFlightUpdateCoordinator> {
+  if (!sharedCoordinator) {
+    sharedCoordinator = createTestFlightUpdateCoordinator({
+      enabled: true,
+      fetchLatest: () => fetchTestFlightRelease(ENDPOINT_MANIFEST_BASE_URL),
+      getCurrentVersion: () => APP_BINARY_VERSION || null,
+      getCurrentBuildNumber: () => Application.nativeBuildVersion ?? null,
+      getLocale: () => i18n.language || '',
+      onUpdateAvailable: (target, markDismissed) => {
+        promptTestFlightUpdate(target, markDismissed);
+      },
+    });
+  }
+  return sharedCoordinator;
+}
 
 export async function openTestFlightUpdate(target: TestFlightUpdateTarget): Promise<void> {
   const primaryUrl = target.testflightUrl || TESTFLIGHT_FALLBACK_URL;
@@ -62,7 +79,6 @@ export function promptTestFlightUpdate(
       text: i18n.t('update.later'),
       style: 'cancel',
       onPress: () => {
-        sessionDismissedBuildNumber = target.buildNumber;
         onDismiss?.();
       },
     },
@@ -98,24 +114,6 @@ export function useTestFlightUpdatePrompt({
 }: Options = {}) {
   const gateEnabled = isDedicatedTestFlightUpdateEnabled();
   const mountedRef = useRef(true);
-  const coordinatorRef = useRef<ReturnType<typeof createTestFlightUpdateCoordinator> | null>(null);
-
-  if (!coordinatorRef.current) {
-    coordinatorRef.current = createTestFlightUpdateCoordinator({
-      enabled: gateEnabled,
-      fetchLatest: () => fetchTestFlightRelease(ENDPOINT_MANIFEST_BASE_URL),
-      getCurrentVersion: () => APP_BINARY_VERSION || null,
-      getCurrentBuildNumber: () => Application.nativeBuildVersion ?? null,
-      getLocale: () => i18n.language || '',
-      onUpdateAvailable: (target, markDismissed) => {
-        if (sessionDismissedBuildNumber === target.buildNumber && auto) {
-          return;
-        }
-        promptTestFlightUpdate(target, markDismissed);
-      },
-      isCurrent: () => mountedRef.current,
-    });
-  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -126,14 +124,16 @@ export function useTestFlightUpdatePrompt({
 
   useEffect(() => {
     if (!auto || !enabled || !gateEnabled) return;
-    void coordinatorRef.current?.runCheck('startup');
+    const coordinator = getSharedTestFlightCoordinator();
+    const isCurrent = () => mountedRef.current;
+    void coordinator.runCheck('startup', { isCurrent });
 
     let prevState = AppState.currentState;
     const subscription = AppState.addEventListener('change', (nextState) => {
       const resumed = prevState !== 'active' && nextState === 'active';
       prevState = nextState;
       if (resumed) {
-        void coordinatorRef.current?.runCheck('resume');
+        void coordinator.runCheck('resume', { isCurrent });
       }
     });
     return () => subscription.remove();
@@ -141,18 +141,9 @@ export function useTestFlightUpdatePrompt({
 
   const checkNow = useCallback(async (): Promise<BundleUpdateCheckOutcome> => {
     if (!gateEnabled) return 'skipped';
-    const coordinator = createTestFlightUpdateCoordinator({
-      enabled: gateEnabled,
-      fetchLatest: () => fetchTestFlightRelease(ENDPOINT_MANIFEST_BASE_URL),
-      getCurrentVersion: () => APP_BINARY_VERSION || null,
-      getCurrentBuildNumber: () => Application.nativeBuildVersion ?? null,
-      getLocale: () => i18n.language || '',
-      onUpdateAvailable: (target, markDismissed) => {
-        promptTestFlightUpdate(target, markDismissed);
-      },
+    const outcome = await getSharedTestFlightCoordinator().runCheck('manual', {
       isCurrent: () => mountedRef.current,
     });
-    const outcome = await coordinator.runCheck('manual');
     // 手动检查时如果 tf-release.json 拉取失败，不阻断后续 JS OTA 检查
     return outcome === 'error' ? 'up-to-date' : outcome;
   }, [gateEnabled]);

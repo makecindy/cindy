@@ -128,12 +128,74 @@ export function pickTestFlightReleaseNotes(
 ): string | undefined {
   const byLocale = record.releaseNotesByLocale;
   if (byLocale) {
-    const normalized = locale.trim().toLowerCase();
-    const candidates = normalized.startsWith('zh')
-      ? ['zh-Hans', 'zh-CN', 'zh', 'en-US', 'en']
-      : ['en-US', 'en', 'zh-Hans', 'zh-CN'];
+    const normalizedEntries = new Map<string, string>();
+    for (const [key, value] of Object.entries(byLocale)) {
+      const normalizedKey = key.trim().replace(/_/g, '-').toLowerCase();
+      if (normalizedKey && value && !normalizedEntries.has(normalizedKey)) {
+        normalizedEntries.set(normalizedKey, value);
+      }
+    }
+
+    const normalized = locale.trim().replace(/_/g, '-').toLowerCase();
+    const parts = normalized ? normalized.split('-').filter(Boolean) : [];
+    const primaryLang = parts[0] ?? '';
+    const candidates: string[] = [];
+    const pushCandidate = (tag: string) => {
+      if (tag && !candidates.includes(tag)) {
+        candidates.push(tag);
+      }
+    };
+
+    if (normalized) {
+      pushCandidate(normalized);
+      if (primaryLang === 'zh') {
+        const isTraditional = parts.includes('hant')
+          || parts.includes('tw')
+          || parts.includes('hk')
+          || parts.includes('mo');
+        if (isTraditional) {
+          pushCandidate('zh-hant');
+          pushCandidate('zh-tw');
+          pushCandidate('zh-hk');
+          pushCandidate('zh-hans');
+          pushCandidate('zh-cn');
+          pushCandidate('zh');
+        } else {
+          pushCandidate('zh-hans');
+          pushCandidate('zh-cn');
+          pushCandidate('zh');
+          pushCandidate('zh-hant');
+          pushCandidate('zh-tw');
+        }
+      } else {
+        if (parts.length > 1) {
+          pushCandidate(parts.slice(0, 2).join('-'));
+        }
+        pushCandidate(primaryLang);
+      }
+    }
+
     for (const key of candidates) {
-      if (byLocale[key]) return byLocale[key];
+      const hit = normalizedEntries.get(key);
+      if (hit) return hit;
+    }
+
+    // 非中文语种支持基础语言标签匹配地区变体（如当前语言 ja 匹配 releaseNotesByLocale 中的 ja-JP）
+    if (primaryLang && primaryLang !== 'zh') {
+      const prefix = `${primaryLang}-`;
+      for (const [key, value] of normalizedEntries.entries()) {
+        if (key.startsWith(prefix)) {
+          return value;
+        }
+      }
+    }
+
+    const fallbacks = primaryLang === 'zh'
+      ? ['zh-hans', 'zh-cn', 'zh', 'en-us', 'en']
+      : ['en-us', 'en', 'zh-hans', 'zh-cn', 'zh'];
+    for (const key of fallbacks) {
+      const hit = normalizedEntries.get(key);
+      if (hit) return hit;
     }
   }
   return record.releaseNotes;
@@ -224,54 +286,94 @@ export interface TestFlightCoordinatorDeps {
   isCurrent?: () => boolean;
 }
 
+export interface TestFlightRunCheckOptions {
+  isCurrent?: () => boolean;
+}
+
+interface InFlightTestFlightCheck {
+  hasManual: boolean;
+  autoIsCurrent: (() => boolean) | null;
+  manualIsCurrent: (() => boolean) | null;
+  promise: Promise<TestFlightCheckOutcome>;
+}
+
 /**
- * 协调启动/前台恢复/设置页手动检查，负责并发去重、30 分钟恢复节流与同构建号「稍后」防打扰。
+ * 协调启动/前台恢复/设置页手动检查，负责并发请求复用与去重、30 分钟恢复节流与同构建号「稍后」防打扰。
  */
 export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDeps) {
-  let inFlight = false;
-  let lastAutoCheckAt = 0;
+  let inFlight: InFlightTestFlightCheck | null = null;
+  let lastCheckAt = 0;
   let dismissedBuildNumber = '';
   const now = deps.now ?? (() => Date.now());
   const cooldownMs = deps.cooldownMs ?? TESTFLIGHT_RESUME_COOLDOWN_MS;
-  const isCurrent = deps.isCurrent ?? (() => true);
+  const defaultIsCurrent = deps.isCurrent ?? (() => true);
 
-  async function runCheck(mode: 'startup' | 'resume' | 'manual'): Promise<TestFlightCheckOutcome> {
+  async function runCheck(
+    mode: 'startup' | 'resume' | 'manual',
+    options?: TestFlightRunCheckOptions,
+  ): Promise<TestFlightCheckOutcome> {
     if (!deps.enabled) return 'skipped';
-    if (inFlight) return 'busy';
 
-    if (mode === 'resume' && lastAutoCheckAt > 0 && now() - lastAutoCheckAt < cooldownMs) {
+    const callerIsCurrent = options?.isCurrent ?? defaultIsCurrent;
+
+    if (inFlight) {
+      if (mode !== 'manual' || inFlight.hasManual) {
+        return 'busy';
+      }
+      // 自动检查进行中时收到设置页手动检查：复用同一请求并只弹窗一次，避免双请求双弹窗。
+      inFlight.hasManual = true;
+      inFlight.manualIsCurrent = callerIsCurrent;
+      return inFlight.promise;
+    }
+
+    if (mode === 'resume' && lastCheckAt > 0 && now() - lastCheckAt < cooldownMs) {
       return 'skipped';
     }
 
-    inFlight = true;
-    if (mode !== 'manual') {
-      lastAutoCheckAt = now();
-    }
-    try {
-      const latest = await deps.fetchLatest();
-      if (!isCurrent()) return 'skipped';
-      const evaluation = evaluateTestFlightUpdate({
-        currentVersion: deps.getCurrentVersion(),
-        currentBuildNumber: deps.getCurrentBuildNumber(),
-        latest,
-        locale: deps.getLocale(),
-      });
-      if (!evaluation.needsUpdate || !evaluation.target) {
-        return 'up-to-date';
+    lastCheckAt = now();
+    const batch: InFlightTestFlightCheck = {
+      hasManual: mode === 'manual',
+      autoIsCurrent: mode === 'manual' ? null : callerIsCurrent,
+      manualIsCurrent: mode === 'manual' ? callerIsCurrent : null,
+      promise: Promise.resolve('skipped'),
+    };
+
+    const promise = (async (): Promise<TestFlightCheckOutcome> => {
+      try {
+        const latest = await deps.fetchLatest();
+        const manualActive = batch.hasManual && (batch.manualIsCurrent?.() ?? true);
+        const autoActive = batch.autoIsCurrent !== null && batch.autoIsCurrent();
+        if (!manualActive && !autoActive) return 'skipped';
+
+        const evaluation = evaluateTestFlightUpdate({
+          currentVersion: deps.getCurrentVersion(),
+          currentBuildNumber: deps.getCurrentBuildNumber(),
+          latest,
+          locale: deps.getLocale(),
+        });
+        if (!evaluation.needsUpdate || !evaluation.target) {
+          return 'up-to-date';
+        }
+        if (!manualActive && dismissedBuildNumber === evaluation.target.buildNumber) {
+          return 'up-to-date';
+        }
+        const target = evaluation.target;
+        deps.onUpdateAvailable(target, () => {
+          dismissedBuildNumber = target.buildNumber;
+        });
+        return 'update-available';
+      } catch {
+        return 'error';
+      } finally {
+        if (inFlight === batch) {
+          inFlight = null;
+        }
       }
-      if (mode !== 'manual' && dismissedBuildNumber === evaluation.target.buildNumber) {
-        return 'up-to-date';
-      }
-      const target = evaluation.target;
-      deps.onUpdateAvailable(target, () => {
-        dismissedBuildNumber = target.buildNumber;
-      });
-      return 'update-available';
-    } catch {
-      return 'error';
-    } finally {
-      inFlight = false;
-    }
+    })();
+
+    batch.promise = promise;
+    inFlight = batch;
+    return promise;
   }
 
   return {
