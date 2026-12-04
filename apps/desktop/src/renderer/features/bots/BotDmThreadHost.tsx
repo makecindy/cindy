@@ -18,6 +18,7 @@ import {
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
@@ -49,6 +50,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const windowShown = useWindowShown();
   const focused = useSplitPaneFocus();
   const rightSidebarHost = useRightSidebarHost();
   const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
@@ -58,7 +60,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const topicProjections = useMemo(() => (profile?.sessions ?? []).filter((session) =>
     session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === rootSessionId), [profile?.sessions, rootSessionId]);
   const topicSessionIds = useMemo(() => topicProjections.map((session) => session.id).sort(), [topicProjections]);
-  const { threads, reload, readVersion } = useBotDmThreadList(enabled ? bot.id : null, enabled ? rootSessionId : null, topicSessionIds);
+  const { threads, reload, readVersion } = useBotDmThreadList(bot.id, rootSessionId, topicSessionIds, enabled && windowShown);
 
   const sidebarBucket = useSyncExternalStore(
     useCallback(
@@ -200,6 +202,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         {!useNativeSidebar && enabled && open ? (
           <BotDmThreadPanel
             key={open.rootClientId}
+            visible={windowShown}
             bot={bot}
             rootSessionId={rootSessionId}
             rootClientId={open.rootClientId}

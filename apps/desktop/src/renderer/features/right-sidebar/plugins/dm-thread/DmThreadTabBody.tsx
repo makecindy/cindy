@@ -7,6 +7,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -44,6 +45,8 @@ export function DmThreadTabBody({
   shellVisible = true,
 }: TabKindBodyProps<DmThreadTabState>) {
   const { t } = useTranslation();
+  const windowShown = useWindowShown();
+  const visible = active && shellVisible && windowShown;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
   const rootSessionId = state.rootSessionId || ctx.sessionId;
@@ -55,15 +58,6 @@ export function DmThreadTabBody({
       void ensureBotProfilesLoaded().catch(() => undefined);
     }
   }, [ownerKey]);
-
-  // Pop-out windows maintain their own makerChatStore instance; load the root
-  // session's history so BotDmThreadPanel can render the topic's root message.
-  useEffect(() => {
-    if (!rootSessionId || !isSidebarWindow()) return;
-    if (!makerChatStore.getSnapshot(rootSessionId).historyLoaded) {
-      makerChatStore.ensureInitialMessages(rootSessionId);
-    }
-  }, [ownerKey, rootSessionId]);
 
   const profile = useMemo(
     () => profiles.find((candidate) => candidate.id === state.botId),
@@ -123,6 +117,7 @@ export function DmThreadTabBody({
     state.botId || null,
     rootSessionId || null,
     topicSessionIds,
+    visible,
   );
 
   const [panelState, setPanelState] = useState<BotDmThreadPanelState>(() =>
@@ -210,7 +205,7 @@ export function DmThreadTabBody({
     <BotDmThreadPanel
       key={`${state.rootClientId}:${ownerKey}`}
       embedded
-      visible={Boolean(active && shellVisible)}
+      visible={visible}
       bot={bot}
       rootSessionId={rootSessionId}
       rootClientId={state.rootClientId}

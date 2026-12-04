@@ -2,12 +2,14 @@
  * 私聊话题与群聊复用 ThreadPanel 和根消息行；原文放在话题 Session 的消息滚动区内
  * （回复、工具进度、确认、停止都在里面），所以这里不另做一套消息列表。
  */
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
+import { aroundClientId } from '@/lib/messageService';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -18,15 +20,29 @@ import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
 
-/** The root message as the main chat has it loaded; null while it is not among the loaded rows. */
-function useRootMessage(rootSessionId: string, rootClientId: string) {
+function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, rootSessionId, rootClientId]);
+  const [fetched, setFetched] = useState<{ key: string; message: ChatMessage }>();
   const snapshot = useSyncExternalStore(
     (listener) => makerChatStore.subscribe(rootSessionId, listener),
     () => makerChatStore.getSnapshot(rootSessionId),
     () => makerChatStore.getSnapshot(rootSessionId),
   );
-  const message = snapshot?.messages?.find((row) => row.clientId === rootClientId);
-  return message && (message.role === 'user' || message.role === 'assistant') ? message : null;
+  const loaded = snapshot?.messages?.find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+  const root = loaded ?? (fetched?.key === key ? fetched.message : null);
+  const needsFetch = !root && visible && Boolean(rootSessionId && rootClientId);
+  useEffect(() => {
+    if (!needsFetch || !window.electronAPI?.localDb?.messages?.aroundClientId || !isDataOwnerGenerationCurrent(owner)) return;
+    let cancelled = false;
+    void aroundClientId(rootSessionId, rootClientId, { radius: 0 }).then(rows => {
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      const message = mapServerMessages(rows).find(row => row.clientId === rootClientId && (row.role === 'user' || row.role === 'assistant'));
+      if (message) setFetched({ key, message });
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [key, needsFetch, owner, rootClientId, rootSessionId]);
+  return root;
 }
 
 export type BotDmThreadPanelState =
@@ -57,7 +73,7 @@ export function BotDmThreadPanel({ bot, rootSessionId, rootClientId, state, ment
 }) {
   const { t, i18n } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates();
-  const root = useRootMessage(rootSessionId, rootClientId);
+  const root = useRootMessage(rootSessionId, rootClientId, visible);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
 
