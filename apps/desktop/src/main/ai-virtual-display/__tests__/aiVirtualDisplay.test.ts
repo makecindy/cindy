@@ -16,6 +16,7 @@ import {
   LinuxAiVirtualDisplayBackend,
   MacOsAiVirtualDisplayBackend,
   WindowsAiVirtualDisplayBackend,
+  createAiVirtualDisplayRemoteHandler,
   encodeXauthorityRecords,
   hasViewableX11WindowForPid,
   isX11SocketOwnedByPid,
@@ -23,10 +24,12 @@ import {
   parseXauthorityCookie,
   resolveManagedBrowserPid,
   routeManagedBrowserToVirtualDisplay,
+  type AiVirtualDisplayBackend,
   type LinuxHelperProcess,
   type MacOsHelperProcess,
 } from '../index';
 import { createInboundDispatch } from '../../device-link/dispatch';
+import { createRemoteControlAccess } from '../../device-link/remoteControlAccessCore';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -1933,6 +1936,327 @@ describe('AiVirtualDisplayService', () => {
     expect(requestAiVirtualDisplay).toHaveBeenCalledExactlyOnceWith('same-account-device-1', {
       op: 'status',
     });
+  });
+});
+
+/**
+ * Target-computer entry regression (tier: unit).
+ * Protects against stale queued or mid-flight remote virtual-display mutations
+ * surviving a remote-control off/on toggle or per-controller revoke/re-authorize
+ * cycle while an earlier operation occupies AiVirtualDisplayService's serial queue.
+ */
+describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
+  function createHarness() {
+    const settings = {
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
+      remoteDesktopEnabled: false,
+      remoteControlEnabled: true,
+      keepAwake: false,
+      revokedControllers: [] as string[],
+      disabledControlDeviceIds: [] as string[],
+      lastKnownDeviceNames: {} as Record<string, string>,
+    };
+    const access = createRemoteControlAccess({
+      readDeviceLinkSettings: () => settings,
+    });
+
+    let activeDisplay: ReturnType<AiVirtualDisplayBackend['getActiveDisplay']> = null;
+    let createGate: Promise<void> | null = null;
+    let onCreateEntered: (() => void) | null = null;
+    let probeGate: Promise<void> | null = null;
+    let onProbeEntered: (() => void) | null = null;
+
+    const routeWindowSpy = vi.fn(async () => ({
+      target: 'window' as const,
+      moved: true,
+      focusPreserved: true,
+      displayId: 'vd-1',
+    }));
+    const destroySpy = vi.fn(async () => {
+      activeDisplay = null;
+    });
+    const routeBrowserSpy = vi.fn(async () => ({
+      target: 'browser' as const,
+      moved: true,
+      focusPreserved: true,
+      displayId: 'vd-1',
+    }));
+
+    const backend: AiVirtualDisplayBackend = {
+      platform: 'darwin',
+      async probe() {
+        onProbeEntered?.();
+        if (probeGate) await probeGate;
+        return {
+          supported: true,
+          platform: 'darwin',
+          backend: 'macos-cg-virtual-display',
+          capabilities: {
+            create: true,
+            routeWindow: true,
+            routeBrowser: true,
+            remoteDesktopView: true,
+            nonFocusStealing: true,
+          },
+        };
+      },
+      async create(options, _onUnexpectedExit, assertAuthorized) {
+        onCreateEntered?.();
+        if (createGate) await createGate;
+        assertAuthorized?.();
+        const created = {
+          displayId: 'vd-1',
+          backend: 'macos-cg-virtual-display' as const,
+          label: options.label,
+          geometry: {
+            x: 1512,
+            y: 0,
+            width: options.width,
+            height: options.height,
+            scaleFactor: 1,
+          },
+          createdAt: 1_700_000_000_000,
+        };
+        activeDisplay = created;
+        return created;
+      },
+      getActiveDisplay: () => activeDisplay,
+      destroy: destroySpy,
+      routeWindow: routeWindowSpy,
+    };
+
+    const service = new AiVirtualDisplayService(backend, {
+      routeBrowserToDisplay: routeBrowserSpy,
+    });
+    const handleRemote = createAiVirtualDisplayRemoteHandler({
+      service,
+      readDeviceLinkSettings: () => settings,
+      remoteControlAccessGeneration: access.remoteControlAccessGeneration,
+      deviceAccessGeneration: access.deviceAccessGeneration,
+      isControllerAccessAllowed: access.isControllerAccessAllowed,
+      noteControllerAccessDenied: access.noteControllerAccessDenied,
+    });
+
+    return {
+      settings,
+      access,
+      service,
+      handleRemote,
+      routeWindowSpy,
+      destroySpy,
+      routeBrowserSpy,
+      holdNextCreate() {
+        let release!: () => void;
+        let markEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          markEntered = resolve;
+        });
+        createGate = new Promise<void>((resolve) => {
+          release = () => {
+            createGate = null;
+            resolve();
+          };
+        });
+        onCreateEntered = () => {
+          onCreateEntered = null;
+          markEntered();
+        };
+        return { entered, release };
+      },
+      holdNextProbe() {
+        let release!: () => void;
+        let markEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          markEntered = resolve;
+        });
+        probeGate = new Promise<void>((resolve) => {
+          release = () => {
+            probeGate = null;
+            resolve();
+          };
+        });
+        onProbeEntered = () => {
+          onProbeEntered = null;
+          markEntered();
+        };
+        return { entered, release };
+      },
+    };
+  }
+
+  it('rejects queued route-window and destroy requests after remote control is disabled and re-enabled, while allowing fresh requests', async () => {
+    const h = createHarness();
+    const createHold = h.holdNextCreate();
+
+    // Hold the serialized queue with an in-flight create.
+    const createPromise = h.service.create({ width: 1280, height: 800 });
+    await createHold.entered;
+
+    // Enqueue old remote requests under the original authorization.
+    const staleRoutePromise = h.handleRemote('peer-a', {
+      op: 'route-window',
+      target: 'window',
+      pid: 4242,
+    });
+    const staleDestroyPromise = h.handleRemote('peer-a', { op: 'destroy' });
+
+    // Disable remote control, then re-enable it before the queue drains.
+    h.settings.remoteControlEnabled = false;
+    h.access.syncRemoteControlAccessGeneration();
+    h.settings.remoteControlEnabled = true;
+    h.access.syncRemoteControlAccessGeneration();
+
+    // Release the queue and verify both stale requests are fenced without touching the backend.
+    createHold.release();
+    const [created, staleRoute, staleDestroy] = await Promise.all([
+      createPromise,
+      staleRoutePromise,
+      staleDestroyPromise,
+    ]);
+    expect(created.created).toBe(true);
+    expect(staleRoute).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(staleDestroy).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(h.routeWindowSpy).not.toHaveBeenCalled();
+    expect(h.destroySpy).not.toHaveBeenCalled();
+
+    // Fresh requests issued under the restored authorization succeed normally.
+    const freshRoute = await h.handleRemote('peer-a', {
+      op: 'route-window',
+      target: 'window',
+      pid: 4243,
+    });
+    expect(freshRoute).toMatchObject({
+      ok: true,
+      op: 'route-window',
+      result: { moved: true, displayId: 'vd-1' },
+    });
+    expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
+      pid: 4243,
+      windowId: undefined,
+      title: undefined,
+    });
+
+    const freshDestroy = await h.handleRemote('peer-a', { op: 'destroy' });
+    expect(freshDestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
+    expect(h.destroySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects queued requests for a revoked-then-reauthorized peer without affecting neighbors, and allows fresh requests from that peer', async () => {
+    const h = createHarness();
+    const createHold = h.holdNextCreate();
+
+    const createPromise = h.service.create({ width: 1280, height: 800 });
+    await createHold.entered;
+
+    const stalePeerARoutePromise = h.handleRemote('peer-a', {
+      op: 'route-window',
+      target: 'window',
+      pid: 5151,
+    });
+    const stalePeerADestroyPromise = h.handleRemote('peer-a', { op: 'destroy' });
+    const peerBRoutePromise = h.handleRemote('peer-b', {
+      op: 'route-window',
+      target: 'window',
+      pid: 6161,
+    });
+
+    // Revoke peer-a and re-authorize it before the queue drains.
+    h.settings.revokedControllers = ['peer-a'];
+    h.access.bumpDeviceAccessGeneration('peer-a');
+    h.settings.revokedControllers = [];
+
+    createHold.release();
+    const [created, stalePeerARoute, stalePeerADestroy, peerBRoute] = await Promise.all([
+      createPromise,
+      stalePeerARoutePromise,
+      stalePeerADestroyPromise,
+      peerBRoutePromise,
+    ]);
+    expect(created.created).toBe(true);
+    expect(stalePeerARoute).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(stalePeerADestroy).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(peerBRoute).toMatchObject({
+      ok: true,
+      op: 'route-window',
+      result: { moved: true, displayId: 'vd-1' },
+    });
+    expect(h.routeWindowSpy).toHaveBeenCalledExactlyOnceWith({
+      pid: 6161,
+      windowId: undefined,
+      title: undefined,
+    });
+    expect(h.destroySpy).not.toHaveBeenCalled();
+
+    // Fresh requests issued by peer-a after re-authorization execute normally.
+    const freshPeerARoute = await h.handleRemote('peer-a', {
+      op: 'route-window',
+      target: 'window',
+      pid: 5152,
+    });
+    expect(freshPeerARoute).toMatchObject({
+      ok: true,
+      op: 'route-window',
+      result: { moved: true, displayId: 'vd-1' },
+    });
+    expect(h.routeWindowSpy).toHaveBeenLastCalledWith({
+      pid: 5152,
+      windowId: undefined,
+      title: undefined,
+    });
+
+    const freshPeerADestroy = await h.handleRemote('peer-a', { op: 'destroy' });
+    expect(freshPeerADestroy).toMatchObject({ ok: true, op: 'destroy', destroyed: true });
+    expect(h.destroySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences an in-flight route-window(browser) at its post-probe async checkpoint when access is interrupted and restored', async () => {
+    const h = createHarness();
+    await h.service.create({ width: 1280, height: 800 });
+
+    const probeHold = h.holdNextProbe();
+    const staleBrowserRoutePromise = h.handleRemote('peer-a', {
+      op: 'route-window',
+      target: 'browser',
+    });
+    await probeHold.entered;
+
+    // Interrupt and restore remote control while probe() is in flight.
+    h.settings.remoteControlEnabled = false;
+    h.access.syncRemoteControlAccessGeneration();
+    h.settings.remoteControlEnabled = true;
+    h.access.syncRemoteControlAccessGeneration();
+
+    probeHold.release();
+    const staleResult = await staleBrowserRoutePromise;
+    expect(staleResult).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+    expect(h.routeBrowserSpy).not.toHaveBeenCalled();
+
+    const freshResult = await h.handleRemote('peer-a', {
+      op: 'route-window',
+      target: 'browser',
+    });
+    expect(freshResult).toMatchObject({
+      ok: true,
+      op: 'route-window',
+      result: { moved: true, displayId: 'vd-1' },
+    });
+    expect(h.routeBrowserSpy).toHaveBeenCalledTimes(1);
   });
 });
 

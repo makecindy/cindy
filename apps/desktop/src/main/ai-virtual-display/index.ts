@@ -5,6 +5,12 @@ import {
   type AiVirtualDisplayStatus,
 } from '@cindy/device-link';
 import { AI_VIRTUAL_DISPLAY_LOCAL } from '../../shared/aiVirtualDisplay';
+import {
+  deviceAccessGeneration,
+  isControllerAccessAllowed,
+  noteControllerAccessDenied,
+  remoteControlAccessGeneration,
+} from '../device-link/remoteControlAccess.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop';
 import { onQuit } from '../lifecycle';
 import { createLogger } from '../logger';
@@ -238,24 +244,76 @@ export function registerAiVirtualDisplayIpc(): void {
   log.info('AI virtual display IPC handlers registered');
 }
 
+export interface AiVirtualDisplayRemoteHandlerDeps {
+  service: Pick<AiVirtualDisplayService, 'handleRequest'>;
+  readDeviceLinkSettings: () => Pick<
+    ReturnType<typeof readDeviceLinkSettings>,
+    'remoteControlEnabled'
+  >;
+  remoteControlAccessGeneration: () => number;
+  deviceAccessGeneration: (deviceId: string) => number;
+  isControllerAccessAllowed: (deviceId: string) => boolean;
+  noteControllerAccessDenied?: (deviceId: string) => void;
+}
+
+/**
+ * Builds the same-account device-link entry point (invoked by dispatch.ts after
+ * `isSameAccountController(src)` gate). Captures the global remote-control
+ * generation and the peer's device access generation on arrival, then re-checks
+ * both generations alongside live settings on entry, on queue dequeue, and at
+ * every existing async checkpoint so requests queued before an off/on toggle or
+ * revoke/re-authorize cycle cannot run after access is restored.
+ */
+export function createAiVirtualDisplayRemoteHandler(
+  deps: AiVirtualDisplayRemoteHandlerDeps,
+): (peer: string, raw: unknown) => Promise<AiVirtualDisplayResponse> {
+  return async function handleRemoteAiVirtualDisplayRequest(
+    peer: string,
+    raw: unknown,
+  ): Promise<AiVirtualDisplayResponse> {
+    const capturedControlGeneration = deps.remoteControlAccessGeneration();
+    const capturedDeviceGeneration = deps.deviceAccessGeneration(peer);
+    const assertAuthorized = () => {
+      const settings = deps.readDeviceLinkSettings();
+      const currentControlGeneration = deps.remoteControlAccessGeneration();
+      const controllerAllowed = deps.isControllerAccessAllowed(peer);
+      if (!controllerAllowed) {
+        deps.noteControllerAccessDenied?.(peer);
+      }
+      if (
+        !settings.remoteControlEnabled ||
+        !controllerAllowed ||
+        currentControlGeneration !== capturedControlGeneration ||
+        deps.deviceAccessGeneration(peer) !== capturedDeviceGeneration
+      ) {
+        throw new AiVirtualDisplayError(
+          'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+          'Remote control is disabled or this controller has been revoked on the target computer.',
+        );
+      }
+    };
+    return deps.service.handleRequest(raw, { assertAuthorized });
+  };
+}
+
+const defaultRemoteAiVirtualDisplayHandler = createAiVirtualDisplayRemoteHandler({
+  service: aiVirtualDisplay,
+  readDeviceLinkSettings,
+  remoteControlAccessGeneration,
+  deviceAccessGeneration,
+  isControllerAccessAllowed,
+  noteControllerAccessDenied,
+});
+
 /**
  * Same-account device-link entry point (invoked by dispatch.ts after
- * `isSameAccountController(src)` gate). Enforces local remote-control opt-in
- * and per-controller revocation both on arrival AND inside the serialized
- * service turn before executing any queued operation.
+ * `isSameAccountController(src)` gate). Enforces local remote-control opt-in,
+ * per-controller revocation, and captured access generations on arrival, inside
+ * the serialized service turn, and at every async checkpoint.
  */
 export async function requestAiVirtualDisplay(
   peer: string,
   raw: unknown,
 ): Promise<AiVirtualDisplayResponse> {
-  const assertAuthorized = () => {
-    const settings = readDeviceLinkSettings();
-    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer)) {
-      throw new AiVirtualDisplayError(
-        'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
-        'Remote control is disabled or this controller has been revoked on the target computer.',
-      );
-    }
-  };
-  return aiVirtualDisplay.handleRequest(raw, { assertAuthorized });
+  return defaultRemoteAiVirtualDisplayHandler(peer, raw);
 }
