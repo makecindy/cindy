@@ -623,4 +623,17 @@ describe('cached Home display order', () => {
       getItemSpy.mockRestore();
     }
   });
+
+  it('preserves confirmed ordinary source: null while keeping unknown source undefined', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('confirmed-null', 'mac', { source: null }),
+      makeSession('confirmed-desktop', 'mac', { source: 'desktop' }),
+      makeSession('unknown-source', 'mac', { source: undefined }),
+    ]);
+    const [cached] = await getCachedHomeListSnapshot(USER_ID);
+    const byId = new Map(cached.sessions.map((row) => [row.id, row]));
+    expect(byId.get('confirmed-null')?.source).toBeNull();
+    expect(byId.get('confirmed-desktop')?.source).toBe('desktop');
+    expect(byId.get('unknown-source')?.source).toBeUndefined();
+  });
 });

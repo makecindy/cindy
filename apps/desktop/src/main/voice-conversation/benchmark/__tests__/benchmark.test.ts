@@ -218,6 +218,7 @@ describe('Voice Conductor Benchmark suite', () => {
         models: [target],
       });
       expect(bench.models[0].connectError).toContain('noise_reduction is not supported');
+      expect(bench.models[0].connectError).toContain('stage=session_setup');
       expect(bench.models[0].failed).toBe(1);
 
       // Premature socket close right after session.updated must NOT vacuously mark compatibleWithDefaultClient=true.

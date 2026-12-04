@@ -1645,24 +1645,30 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Everything is used up",
-      "unread": "Quota not read yet",
-      "empty": "Nothing with a quota yet",
-      "low": "{{n}} accounts are running low",
-      "usedOne": "{{name}} is used up",
-      "usedMany": "{{n}} accounts are used up",
-      "fineOne": "{{name}} has room",
-      "fineBoth": "Both accounts have room",
-      "fineAll": "All {{n}} accounts have room",
-      "count": "{{n}} accounts"
+    "routing": {
+      "scopeMerged": "Providers",
+      "scopeRoutes": "Smart routing",
+      "left": "{{name}} has {{n}}% left.",
+      "unread": "{{name}} has no reading yet.",
+      "expiring_one": "{{count}} quota expiring unused",
+      "expiring_other": "{{count}} quotas expiring unused",
+      "expiringShort": "Expiring",
+      "expiringBadge_one": "{{count}} expiring",
+      "expiringBadge_other": "{{count}} expiring",
+      "accounts_one": "{{count}} account",
+      "accounts_other": "{{count}} accounts",
+      "sources_one": "{{count}} source",
+      "sources_other": "{{count}} sources",
+      "models_one": "{{count}} model",
+      "models_other": "{{count}} models",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "No reading",
+      "a11y": "{{name}}, {{n}}% left, {{detail}}"
     },
-    "pool": {
-      "lowAll": "All running low",
-      "low": "{{n}} running low",
-      "usedAll": "All used up",
+    "alert": {
+      "none": "Everything is used up",
       "used": "{{n}} used up",
-      "nextReset": "first reset"
+      "usedOne": "{{name}} is used up"
     },
     "cell": {
       "payg": "API",
@@ -1933,6 +1939,9 @@
       "reorderHint": "Drag, or use the actions menu to reorder",
       "moveUp": "Move up",
       "moveDown": "Move down",
+      "routingScope": "Quota view",
+      "routingManage": "Manage smart routing",
+      "routingOpenLayer": "Show what makes up {{name}}",
       "needsInput_one": "{{n}} task needs your input",
       "needsInput_other": "{{n}} tasks need your input",
       "unreadCount_one": "{{n}} unread",
@@ -14823,6 +14832,7 @@
         "busy": "Voice is in use by another call, read-aloud, preview or dictation. End it and try again.",
         "connection": "Voice connection interrupted. Your unsent text is kept below.",
         "microphone": "Microphone stopped. Check its permission and connection, then resume.",
+        "quota": "Quota or balance exhausted. Check your provider account or switch to another model.",
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "speechTimeout": "Speech response timed out"
@@ -19633,7 +19643,8 @@
         "compactResumeFirst": "Send a message to resume this session before compacting its context.",
         "compactNothing": "Nothing to compact yet",
         "sessionBranches": "Session branches",
-        "copySessionLink": "Copy session link"
+        "copySessionLink": "Copy session link",
+        "mutedByProject": "From project"
       },
       "sessionBranches": {
         "title": "Session branches",
@@ -26042,7 +26053,13 @@
     "sourceShort_local": "Local folder",
     "sourceHint_local": "Enter a name to create a folder, or choose an existing one.",
     "chooseExistingFolder": "Choose existing folder",
-    "changeMainDirectory": "Change"
+    "changeMainDirectory": "Change",
+    "muteNotifications": "Mute notifications",
+    "muteNotificationsHint": "Tasks in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
+    "mutedToast": "Muted notifications for this project",
+    "unmutedToast": "Allowed notifications for this project",
+    "muteFailed": "Could not update project notification setting. Try again.",
+    "alreadyMutedByProject": "This project is already muted. Turn it off in Project Settings."
   },
   "taskManagement": {
     "scope": "Applies to this account on this computer only.",

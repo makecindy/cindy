@@ -489,6 +489,79 @@ describe('MakerScheduleRunner model selection', () => {
       expect(modelGroupStart.prepare).not.toHaveBeenCalled();
       expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
     });
+
+    // 回归依据：合并供应商路由带 effort/fastMode 上下文新建任务时，runner 须把上下文交给 prepare 并保留返回 fastMode；
+    // validateModelSelection 在 modelGroup 兜底恰好为 ACP 时须先看 canRoute，且仅改 modelGroup 也须重校验。tier: unit。
+    it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai-b',
+            effort: 'xhigh',
+            fastMode: 'ultrafast' as const,
+            agentDeviceId: null,
+          },
+          token: 'tok-fast',
+        })),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-saved', workDir: '/work' }, {
+        modelGroupStart, resolveModelSelection: async (choice) => choice,
+      });
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+      })) as { model: string; effort?: string; fastMode?: boolean | 'ultrafast'; modelGroupStart?: string };
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('src:auto:openai:gpt-6.2-sol', {
+        scheduled: true,
+        keptModelName: 'gpt-6.2-sol',
+        localOnly: false,
+        context: { effort: 'xhigh', fastMode: 'ultrafast' },
+      });
+      expect(opts.model).toBe('gpt-6.2-sol');
+      expect(opts.effort).toBe('xhigh');
+      expect(opts.fastMode).toBe('ultrafast');
+      expect(opts.modelGroupStart).toBe('tok-fast');
+    });
+
+    it('admits a modelGroup schedule via canRoute even when its fallback is an unavailable ACP engine, and re-validates on modelGroup-only edits', async () => {
+      const h = createSessionHarness();
+      const canRoute = vi.fn(async () => true);
+      const admitPluginEngine = vi.fn(() => { throw new Error('ACP fallback unavailable'); });
+      const harness = createRunnerHarness(h, null, {
+        modelGroupStart: { ...picked(), canRoute },
+        admitPluginEngine,
+      });
+      const acpGrouped = baseSchedule({
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__demo:demo',
+        model: 'demo-model',
+        modelGroup: 'src:auto:antigravity:demo-model',
+      });
+      await expect(harness.runner.validateModelSelection(acpGrouped)).resolves.toBeUndefined();
+      expect(canRoute).toHaveBeenCalledWith('src:auto:antigravity:demo-model', { localOnly: false });
+      expect(admitPluginEngine).not.toHaveBeenCalled();
+
+      // When only modelGroup changes on update, validation must re-run and reject if both canRoute and fallback fail.
+      canRoute.mockResolvedValueOnce(false);
+      await expect(
+        harness.runner.validateModelSelection(
+          { ...acpGrouped, modelGroup: 'src:auto:antigravity:other-model' },
+          acpGrouped,
+        ),
+      ).rejects.toThrow('ACP fallback unavailable');
+      expect(canRoute).toHaveBeenLastCalledWith('src:auto:antigravity:other-model', { localOnly: false });
+      expect(admitPluginEngine).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('plugin engine schedules', () => {

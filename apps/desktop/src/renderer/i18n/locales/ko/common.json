@@ -1626,24 +1626,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "모두 다 썼어요",
-      "unread": "남은 양을 아직 읽지 못했어요",
-      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
-      "low": "계정 {{n}}개 곧 소진",
-      "usedOne": "{{name}} 다 썼어요",
-      "usedMany": "계정 {{n}}개 다 썼어요",
-      "fineOne": "{{name}} 여유 있어요",
-      "fineBoth": "두 계정 모두 여유 있어요",
-      "fineAll": "계정 {{n}}개 모두 여유 있어요",
-      "count": "계정 {{n}}개"
+    "routing": {
+      "scopeMerged": "제공자",
+      "scopeRoutes": "스마트 라우팅",
+      "left": "{{name}}에 {{n}}% 남았어요.",
+      "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
+      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "곧 만료",
+      "expiringBadge_other": "{{count}}개 곧 만료",
+      "accounts_other": "계정 {{count}}개",
+      "sources_other": "소스 {{count}}개",
+      "models_other": "모델 {{count}}개",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "읽지 못함",
+      "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
     },
-    "pool": {
-      "lowAll": "모두 곧 소진",
-      "low": "{{n}}개 곧 소진",
-      "usedAll": "모두 다 씀",
+    "alert": {
+      "none": "모두 다 썼어요",
       "used": "{{n}}개 다 씀",
-      "nextReset": "가장 빠른 초기화"
+      "usedOne": "{{name}} 다 썼어요"
     },
     "cell": {
       "payg": "종량",
@@ -1902,6 +1903,9 @@
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
       "moveDown": "아래로 이동",
+      "routingScope": "남은 양 보기 범위",
+      "routingManage": "스마트 라우팅 관리",
+      "routingOpenLayer": "{{name}} 구성 보기",
       "needsInput_other": "작업 {{n}}개 확인 대기",
       "unreadCount_other": "읽지 않음 {{n}}개",
       "moreRunning": "+{{n}}개 실행 중",
@@ -14758,6 +14762,7 @@
         "busy": "다른 통화, 읽어주기, 미리 듣기 또는 받아쓰기에서 음성을 사용 중입니다. 종료한 후 다시 시도하세요.",
         "connection": "음성 연결이 끊겼습니다. 전송되지 않은 텍스트는 유지됩니다.",
         "microphone": "마이크가 중지되었습니다. 권한과 연결을 확인한 후 계속하세요.",
+        "quota": "할당량 또는 잔액이 부족합니다. 제공자 계정을 확인하거나 다른 모델로 전환하세요.",
         "send": "메시지가 접수되지 않았습니다. 텍스트는 유지됩니다.",
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다"
@@ -19536,7 +19541,8 @@
         "compactResumeFirst": "먼저 메시지를 보내 작업을 재개한 다음 컨텍스트를 압축하세요.",
         "compactNothing": "아직 압축할 내용이 없습니다",
         "sessionBranches": "세션 분기",
-        "copySessionLink": "세션 링크 복사"
+        "copySessionLink": "세션 링크 복사",
+        "mutedByProject": "프로젝트 따름"
       },
       "sessionBranches": {
         "title": "세션 분기",
@@ -25918,7 +25924,13 @@
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",
     "chooseExistingFolder": "기존 폴더 선택",
-    "changeMainDirectory": "변경"
+    "changeMainDirectory": "변경",
+    "muteNotifications": "알림 끄기",
+    "muteNotificationsHint": "이 프로젝트의 작업은 기본적으로 조용히 완료됩니다. 정상 완료 시 알림과 읽지 않음 표시를 띄우지 않으며 대기함에도 들어가지 않습니다. 오류나 확인 요청은 평소대로 알려줍니다.",
+    "mutedToast": "이 프로젝트의 알림을 껐습니다",
+    "unmutedToast": "이 프로젝트의 알림을 켰습니다",
+    "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+    "alreadyMutedByProject": "소속 프로젝트의 알림이 꺼져 있습니다. 프로젝트 설정에서 해제해 주세요."
   },
   "taskManagement": {
     "scope": "이 컴퓨터의 현재 계정에만 적용됩니다.",

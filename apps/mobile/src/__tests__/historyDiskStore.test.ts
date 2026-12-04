@@ -151,4 +151,34 @@ describe('history disk cache', () => {
     expect(vi.mocked(h.io.write).mock.calls.length).toBeGreaterThan(writesAfterFirst);
     expect(await h.cache.read('s', current)).toBe('{"messages":["a","b"]}');
   });
+  it('supports index-only membership checks and hides entries synchronously during clear', async () => {
+    const h = fixture();
+    expect(h.cache.peek('s')).toBeNull();
+    expect(await h.cache.write('s', '{"messages":["a"]}', current)).toBe(true);
+    expect(h.cache.peek('s')).toBe(true);
+    expect(h.cache.peek('missing')).toBe(false);
+
+    const restarted = new HistoryDiskStore(h.io);
+    expect(restarted.peek('s')).toBeNull();
+    vi.mocked(h.io.read).mockClear();
+    expect(await restarted.has('s', current)).toBe(true);
+    // Only index.json was read, not the message body file.
+    expect(vi.mocked(h.io.read)).toHaveBeenCalledExactlyOnceWith('index.json');
+    expect(restarted.peek('s')).toBe(true);
+
+    let releaseRemove!: () => void;
+    const originalRemove = h.io.remove;
+    h.io.remove = async name => {
+      await new Promise<void>(resolve => { releaseRemove = resolve; });
+      await originalRemove(name);
+    };
+    const clearing = restarted.clear(key => key === 's');
+    // Immediately hidden synchronously before disk removal settles.
+    expect(restarted.peek('s')).toBe(false);
+    await vi.waitFor(() => expect(releaseRemove).toBeDefined());
+    releaseRemove();
+    await clearing;
+    expect(restarted.peek('s')).toBe(false);
+    expect(await restarted.has('s', current)).toBe(false);
+  });
 });
