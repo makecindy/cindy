@@ -170,6 +170,7 @@ export interface HookSessionRunnerPorts {
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   setSessionProviderIdInDb: typeof import('../localDb/ipc/sessions.js').setSessionProviderIdInDb;
   setSessionSourceInDb: typeof import('../localDb/ipc/sessions.js').setSessionSourceInDb;
+  setSessionImChannelInDb?: typeof import('../localDb/ipc/sessions.js').setSessionImChannelInDb;
   setWorktreePathInDb: typeof import('../localDb/ipc/sessions.js').setWorktreePathInDb;
   getWorktree: typeof import('../worktree/worktreeStoreCore.js').get;
   removeWorktree: typeof import('../worktree/WorktreeManager.js').removeWorktreeForSession;
@@ -1315,6 +1316,9 @@ export function createMakerHookSessionRunner(
           if (createOnlySessionSource !== null) {
             assertAccount?.();
             await ports.setSessionSourceInDb(req.sessionId, createOnlySessionSource);
+          } else if (req.source?.im?.trim()) {
+            assertAccount?.();
+            await ports.setSessionImChannelInDb?.(req.sessionId, req.source.im.trim());
           }
           assertAccount?.();
           if (resolved?.modelGroupStart && accountStillCurrent()) {
@@ -1638,6 +1642,8 @@ export function createMakerHookSessionRunner(
         const newSessionSource = hookSessionSource(req.source?.im);
         if (newSessionSource !== null && accountStillCurrent()) {
           await ports.setSessionSourceInDb(session.id, newSessionSource);
+        } else if (req.source?.im?.trim() && accountStillCurrent()) {
+          await ports.setSessionImChannelInDb?.(session.id, req.source.im.trim());
         }
         if (accountStillCurrent()) await recordNewTaskDefaultRoute(session.id);
         if (accountStillCurrent()) ports.emitSessionCreated(session.id);
