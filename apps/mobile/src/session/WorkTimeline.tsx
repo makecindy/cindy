@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import type { WorkTimelineNode } from '@cindy/maker-shared/work-activity-projection';
 import { Text } from '@/components/AppText';
@@ -72,9 +72,10 @@ export function WorkStepText({ live, style, numberOfLines, boxStyle, children }:
   const { colors } = useTheme();
   const motion = useWorkMotion();
   const [width, setWidth] = useState(0);
+  const tone = live && motion;
   const animate = live && motion && width > 0;
   const progress = useNativeCycle(animate, motionDuration.workStepSweep);
-  const color = live ? (animate ? colors.textSecondary : colors.textPrimary) : undefined;
+  const color = live ? (tone ? colors.textSecondary : colors.textPrimary) : undefined;
   const lead = width * SWEEP_BANDS[0].share / 2;
   return (
     // Measured on every step: a step that becomes live may not lay out again.
@@ -120,7 +121,7 @@ export function WorkTimelineTrack({ node }: { node: WorkTimelineNode }) {
       <View style={styles.junction}>
         <View style={[styles.node, node.state !== 'error' && styles.round,
           empty ? { borderColor: color, borderWidth: 1 } : { backgroundColor: color },
-          node.state === 'completed' && !node.live && { opacity: 0.6 }]} />
+          (node.state === 'completed' || node.state === 'running') && !node.live && { opacity: 0.6 }]} />
       </View>
       {!node.last && <View style={[rail, styles.railBottom]} />}
     </View>
@@ -190,3 +191,43 @@ function MovingHeading({ running, onRest, label }: { running: boolean; onRest():
     <View style={styles.titleBox}>{label}</View>
   </>;
 }
+
+const RHYTHM_BEAT_HEIGHT = { 1: 4, 2: 7, 3: 10, 4: 13 } as const;
+
+const rhythmStyles = StyleSheet.create({
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 14, flexShrink: 1, minWidth: 0, overflow: 'hidden' },
+  cluster: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  beat: { width: 2 },
+});
+
+/**
+ * Rhythm bar after a work summary header (P4-2): one tick per step, its height by kind —
+ * thinking, looking, acting, editing. Failed steps use the error color; while running, the newest
+ * tick takes the primary ink. Static and decorative: the header text carries the meaning.
+ * `rhythm` is serialised (`2341|13e2`) so the strip re-renders only when a tick changes.
+ */
+export const WorkRhythmBar = memo(function WorkRhythmBar({ rhythm, running }: { rhythm: string; running: boolean }) {
+  const { colors } = useTheme();
+  const clusters = rhythm.split('|').map((cluster) => [...cluster.matchAll(/([1-4])(e?)/g)].map((tick) => ({
+    level: Number(tick[1]) as keyof typeof RHYTHM_BEAT_HEIGHT,
+    error: tick[2] === 'e',
+  })));
+  if (clusters.reduce((sum, cluster) => sum + cluster.length, 0) < 2) return null;
+  const lastCluster = clusters.length - 1;
+  return (
+    <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={rhythmStyles.bar} testID="message.workRhythm">
+      {clusters.map((cluster, clusterIndex) => (
+        <View key={clusterIndex} style={rhythmStyles.cluster}>
+          {cluster.map((beat, beatIndex) => {
+            const live = running && clusterIndex === lastCluster && beatIndex === cluster.length - 1;
+            return <View key={beatIndex} testID={beat.error ? 'message.workRhythm.error' : undefined} style={[rhythmStyles.beat, {
+              height: RHYTHM_BEAT_HEIGHT[beat.level],
+              backgroundColor: beat.error ? colors.statusError : live ? colors.textPrimary : colors.textTertiary,
+            }]} />;
+          })}
+        </View>
+      ))}
+    </View>
+  );
+});

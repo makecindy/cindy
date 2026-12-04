@@ -12,6 +12,8 @@ import * as Updates from 'expo-updates';
 import { i18n } from '@/i18n';
 import {
   APP_BINARY_VERSION,
+  DESKTOP_PACKAGE_VERSION,
+  ENDPOINT_MANIFEST_BASE_URL,
   IS_OTA_SELFHOST,
   IS_TESTFLIGHT_BUILD,
   REVIEW_MODE,
@@ -27,6 +29,7 @@ import {
 import type { BundleUpdateCheckOutcome } from './manualUpdateCheck';
 import { enterForcedUpdate } from './forcedUpdateStore';
 import { resolveUpdateChannelForDevice } from './canaryChannelStore';
+import { mobileUpdateNoticeStore } from './mobileUpdateNoticeStore';
 import type { UpdateChannel } from '@cindy/maker-shared/update-channel';
 
 type CheckState = 'idle' | 'checking' | 'up-to-date' | 'update-available' | 'error';
@@ -67,16 +70,24 @@ async function openGooglePlay(packageName: string): Promise<void> {
   }
 }
 
-type BundleInstallTarget = { version?: string; itmsUrl?: string; installUrl?: string; releaseNotes?: string };
+type BundleInstallTarget = {
+  version?: string;
+  itmsUrl?: string;
+  installUrl?: string;
+  releaseNotes?: string;
+  noticeVersion?: string;
+};
 
 /** Android 应用内安装:旧原生包、网页地址或 Play 安装返回 false,由调用方走原有出口。 */
 function startAndroidInstall(target: BundleInstallTarget, confirm: boolean, automatic = false): boolean {
   if (Platform.OS !== 'android' || isGooglePlayInstallation() || !target.version || !target.installUrl) return false;
   const releaseNotes = target.releaseNotes?.trim();
+  const noticeVersion = target.noticeVersion?.trim();
   return androidInstaller.start({
     version: target.version,
     installUrl: target.installUrl,
     ...(releaseNotes ? { releaseNotes } : {}),
+    ...(noticeVersion ? { noticeVersion } : {}),
   }, { confirm, ...(automatic ? { automatic: true } : {}) });
 }
 
@@ -119,15 +130,18 @@ export function promptBundleUpdate(evaluation: ReturnType<typeof evaluateBundleU
   // 自动检查先在 Wi-Fi 下静默备好 APK；手动检查仍可直接打开更新卡。
   if (startAndroidInstall(evaluation.target, true, automatic)) return;
 
-  const notes = evaluation.target.releaseNotes?.trim();
-  const message = [
-    i18n.t('update.bundleAvailableBody'),
-    notes ? i18n.t('update.releaseNotes', { notes }) : '',
-  ].join('');
-  Alert.alert(i18n.t('update.newVersionTitle'), message, [
-    { text: i18n.t('update.later'), style: 'cancel' },
-    { text: i18n.t('update.goUpdate'), onPress: () => openBundleInstall(evaluation.target!) },
-  ]);
+  const target = evaluation.target;
+  mobileUpdateNoticeStore.showBundleUpdate({
+    version: target.version,
+    currentVersion: APP_BINARY_VERSION || '',
+    preferredUrl: url,
+    fallbackNotes: target.releaseNotes?.trim(),
+    noticeVersion: target.noticeVersion,
+    cdnBaseUrl: ENDPOINT_MANIFEST_BASE_URL || '',
+    currentDesktopVersion: DESKTOP_PACKAGE_VERSION || '',
+    locale: i18n.language || '',
+    onUpdate: () => openBundleInstall(target),
+  });
 }
 
 export function useBundleUpdatePrompt({

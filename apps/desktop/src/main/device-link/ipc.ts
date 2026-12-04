@@ -781,7 +781,25 @@ export function handleListDevices(
           // A bounded cached REST row is not new presence/control evidence.
           // Keep only the target whose current authenticated data path is verified.
           // Fresh REST rows still use raw evidence above and retained direct below.
+          // This device itself (`isSelf`) never opens an outbound control link to
+          // itself, so derive its live stale status from local link/control state.
           if (stale) {
+            if (device.isSelf) {
+              const local = deps.getState();
+              const online =
+                local.standby !== true &&
+                local.linkStatus !== 'stopped' &&
+                (local.linkStatus === 'online' || (local.directDataDeviceIds?.length ?? 0) > 0);
+              const available = online && nonMobile && local.remoteControlEnabled === true;
+              return {
+                ...deviceWithoutDesktop,
+                online,
+                remoteControlEnabled: available,
+                ...(available && typeof device.remoteDesktopEnabled === 'boolean'
+                  ? { remoteDesktopEnabled: device.remoteDesktopEnabled }
+                  : {}),
+              };
+            }
             const online = deps.isDeviceDataPathAvailable?.(deviceId) ?? retained;
             return { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
           }

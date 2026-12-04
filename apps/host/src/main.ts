@@ -36,6 +36,12 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../remote-daemon/src/protocol.js';
+import {
+  attachHostToRemoteDaemon,
+  isHostRemoteDaemonOptIn,
+  type AttachedHostRemoteDaemonBridge,
+} from './remote-daemon-bridge.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
@@ -57,6 +63,7 @@ import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers, type DeviceView,
+  remoteDesktopVideoIcePath, resolveDesktopVideoIceConfig,
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
@@ -93,6 +100,33 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
+import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.js';
+import {
+  CODEX_POOL_RESET_PREFIX,
+  createHostDefaultClaudeSubscriptionUsagePort,
+  resolveHostPooledCodexResetAccount,
+} from './device-link-usage-plugins.js';
+import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
+import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
+import { hasClaudeNativeLogin } from '../../desktop/src/main/maker-host/claude-native-auth.js';
+import { peekClaudeCliLoginStatus } from '../../desktop/src/main/maker-host/claude-native-cli-status.js';
+import { createXaiSubscriptionUsageReader } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
+import {
+  fetchXaiSubscriptionUsageSnapshot,
+  XaiSubscriptionUsageRateLimitedError,
+  XaiSubscriptionUsageUnauthorizedError,
+} from '../../desktop/src/main/usage/xaiSubscriptionUsage.js';
+import { isXaiSubscriptionProviderId } from '../../desktop/src/main/maker-host/subscription-account-kind.js';
+import type { XaiSubscriptionUsageSnapshot } from '../../desktop/src/shared/xaiSubscriptionUsage.js';
+import {
+  broadcastSubscriptionAccountUsage,
+  clearClaudeSubscriptionUsageSnapshot,
+  clearXaiSubscriptionUsageSnapshot,
+  readClaudeSubscriptionUsageSnapshot,
+  readXaiSubscriptionUsageSnapshot,
+  recordClaudeSubscriptionUsageSnapshot,
+  recordXaiSubscriptionUsageSnapshot,
+} from '../../desktop/src/main/usageBroadcasterCore.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
@@ -102,7 +136,12 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
-import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
+import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
+import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
+import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -135,6 +174,7 @@ import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
 import { createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { createHostOrca, type HostOrca } from './agent/orca.js';
 import { createHostRemoteWorker } from './agent/orca-remote-worker.js';
@@ -164,7 +204,10 @@ import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
 import { readOrCreateApiToken } from './api-token.mjs';
 import { CindyAuthClient } from '@cindy/auth-client';
 import { hostAuthFetch } from './auth-fetch.mjs';
-import type { Effort, PermissionMode } from '@cindy/maker-core';
+import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
+import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
+import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import { createRequire } from 'node:module';
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { assertHostSessionRegion, HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
@@ -614,6 +657,8 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
+      void flushPendingDefaultClaudeInvalidation?.();
+      void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
       telegram?.start();
       void orca?.restoreReportQueues();
@@ -691,6 +736,109 @@ let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
+let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
+
+async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
+  const bridge = remoteDaemonBridge;
+  const link = deviceLink;
+  const owner = activeOwner;
+  const deviceId = currentDeviceId;
+  const isCurrent = () => bridge?.client.isConnected === true && bridge === remoteDaemonBridge &&
+    link === deviceLink && owner === activeOwner && deviceId === currentDeviceId &&
+    !shuttingDown && !isAppSessionBoundaryPending() && account.authenticated && remoteIdentityReady;
+  if (!link || !isCurrent()) return;
+  const config = await link.buildRemoteDaemonEdgeConfig().catch(() => null);
+  if (config && isCurrent()) {
+    bridge?.syncEdgeConfig(config);
+  }
+}
+
+async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteDaemonBridge | null = null): Promise<void> {
+  if (!isHostRemoteDaemonOptIn() || !deviceLink) return;
+  const activeDeviceLink = deviceLink;
+  const isCurrent = () => !shuttingDown && !isAppSessionBoundaryPending() &&
+    deviceLink === activeDeviceLink && remoteDaemonBridge === restartingBridge;
+  if (!isCurrent()) return;
+  let attached: AttachedHostRemoteDaemonBridge | null = null;
+  attached = await attachHostToRemoteDaemon({
+    hostVersion: layout.version,
+    capabilities: activeDeviceLink.sameAccountCapabilities(),
+    ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
+    onInvoke: (src, channel, args) => activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args),
+    onInboundLinkAccepted: (link) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+      }
+    },
+    onInboundLinkClosed: (event) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.handleDaemonInboundLinkClosed(event);
+      }
+    },
+    loadDesktopVideoIce: async (peerDeviceId) => {
+      const owner = activeOwner;
+      const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+      const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+      const isAttached = () => attached !== null && remoteDaemonBridge === attached &&
+        deviceLink === activeDeviceLink && owner === activeOwner && account.authenticated &&
+        !shuttingDown && !isAppSessionBoundaryPending();
+      if (!baseUrl || !isAttached()) return { kind: 'stun' };
+      const ice = await resolveDesktopVideoIceConfig(() => serverApi(
+        peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
+        { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
+      ));
+      return isAttached() ? ice : { kind: 'stun' };
+    },
+    onEdgeStateChanged: (edge) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+      }
+    },
+    onDisconnected: (reason) => {
+      if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
+      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
+      if (reason === 'daemon-shutdown') {
+        void maybeAttachHostRemoteDaemon(attached);
+      } else {
+        remoteDaemonBridge = null;
+        activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null, null);
+      }
+    },
+  });
+  if (!isCurrent()) {
+    attached?.dispose();
+    return;
+  }
+  if (!attached) {
+    if (restartingBridge) {
+      remoteDaemonBridge = null;
+      activeDeviceLink.setDelegatedToDaemon(false, null, null);
+    }
+    return;
+  }
+  remoteDaemonBridge = attached;
+  const currentBridge = attached;
+  const edge = attached.client.currentEdgeState;
+  if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+  activeDeviceLink.setDelegatedToDaemon(
+    true,
+    (patch) => currentBridge.syncSettings(patch),
+    {
+      isOnline: () =>
+        remoteDaemonBridge === currentBridge &&
+        currentBridge.client.isConnected &&
+        currentBridge.client.currentEdgeState?.connected === true,
+      getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
+      getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
+      sendPush: (dst, channel, payload, guard, ownerStamp) =>
+        currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
+    },
+  );
+  for (const link of currentBridge.client.currentInboundLinks) {
+    activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+  }
+  await syncHostRemoteDaemonEdgeConfig();
+}
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
@@ -784,6 +932,7 @@ async function performAuthRefresh(): Promise<boolean> {
       account = { authenticated: true, realm: account.realm ?? resolveHostRegion() };
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
       scheduleAuthRefresh(epoch);
+      void syncHostRemoteDaemonEdgeConfig();
       return true;
     }
     deferAuthRefresh(epoch, null);
@@ -854,6 +1003,7 @@ function endAuthRefreshes(): void {
 let claudeState: Record<string, unknown> | null = null;
 /** Real maker-core agents registered in this process. */
 let agentGraph: ReturnType<typeof createHostAgentGraph> | null = null;
+let currentMcpProviders: McpProvider[] = [];
 let taskRuntimePlugins: ReturnType<typeof createHostTaskRuntimePlugins> | null = null;
 /** The maker's session-closed subscription of the current agent graph (runtime-selection.ts). */
 let offMakerSessionClosed: (() => void) | null = null;
@@ -879,6 +1029,8 @@ const usagePricing = createHostUsagePricing({
  * The desktop's turn usage recorders over this process's owner database (release table row 13, 3d;
  * agent/usage-recording.ts). Reads only in-memory credentials: the gateway key and the Codex proxy mode.
  */
+let flushPendingDefaultClaudeInvalidation: (() => Promise<void>) | null = null;
+let flushPendingDefaultXaiInvalidation: (() => Promise<void>) | null = null;
 const usageRecording = createHostUsageRecording({
   pricing: usagePricing,
   isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
@@ -1120,7 +1272,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     assertProviderExecutionSupported,
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
-    admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews()),
+    admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews(), readModelDisableOverrides()),
     selfDeviceId: () => currentDeviceId,
     remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
       if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
@@ -1448,6 +1600,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     }
     const gatewayOwner = pluginGateway;
     const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
+    currentMcpProviders = mcpProviders;
     agentGraph = createHostAgentGraph({
       deviceLink: () => deviceLink,
       appVersion: layout.version,
@@ -1584,6 +1737,60 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       }
     };
     await startScheduler();
+    if (getCurrentDbClientSnapshot()?.client === schedulerOwner && agentGraph) {
+      startupQueuedResumeRunner?.cancel();
+      const resumeScope = activeOwnerScopeKey();
+      const isCurrent = () =>
+        getCurrentDbClientSnapshot()?.client === schedulerOwner &&
+        agentGraph !== null &&
+        activeOwnerScopeKey() === resumeScope &&
+        !isAppSessionBoundaryPending() &&
+        !authClosed &&
+        !inputQueue.isHeldForDesktop();
+      const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
+      const networkRecoveryStore = createNetworkRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
+      const runner = new StartupQueuedInputResumeRunner({
+        isCurrent,
+        listCandidateSessionIds: listResumableQueuedSessionIds,
+        ensureQueueRestored: async (sessionId) => {
+          await inputQueue.ensureQueueRestored(sessionId);
+        },
+        isEligible: async (sessionId) => {
+          if (!isCurrent() || inputQueue.isTurnRunning(sessionId)) return false;
+          const row = await getSessionRowSnapshot(sessionId);
+          if (!row || row.status !== 'active' || !row.workingDir) return false;
+          if (typeof row.activeTurnStartedAt === 'number' && row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0)) {
+            return false;
+          }
+          if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+          return !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
+            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId)
+            && !networkRecoveryStore.blocksStartupQueueResume(sessionId);
+        },
+        resumeSessionQueue: (sessionId) => inputQueue.resumeRestoredQueueForStartup(sessionId),
+        setTimer: (fn, delayMs) => {
+          const timer = setTimeout(fn, delayMs);
+          timer.unref?.();
+          return timer;
+        },
+        clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        log: (message, fields) => hostLog.info(message, fields),
+      });
+      startupQueuedResumeRunner = runner;
+      void runner.run().catch((error: unknown) => {
+        hostLog.warn('startup queued input auto-resume failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
   }
   void hostModelGroups.refresh();
   const telegramOwner = getCurrentDbClientSnapshot();
@@ -1670,7 +1877,14 @@ setOnSessionTurnEndedPersisted(
 );
 setSessionOpeningModelAdmission(async body => {
   if (isPluginEngineKind(body.agentKind)) {
-    return admitPluginEngineSession(body, getPluginHarnessRegistry().list(), pluginEngineModelsOf, pluginEngineSettingsOf);
+    return admitPluginEngineSession(
+      body,
+      getPluginHarnessRegistry().list(),
+      pluginEngineModelsOf,
+      pluginEngineSettingsOf,
+      undefined,
+      readModelDisableOverrides(),
+    );
   }
   const kind = body.agentKind === 'cc' ? 'claude-code' : body.agentKind;
   const snapshot = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
@@ -2082,8 +2296,12 @@ configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   invalidate: () => {}, // A hand-over rebuilds the canonical runtime before admitting work.
 }));
 
+let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
+
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  startupQueuedResumeRunner?.cancel();
+  startupQueuedResumeRunner = null;
   stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
@@ -2414,6 +2632,9 @@ const serverDeps = {
       // session; the server revoke is best effort (auth/logout.mjs), a failed revoke does not fail the logout.
       const { result, errors } = await runOwnerBoundary(ownerBoundary, {
         beforeDispose: async () => {
+          await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
+          remoteDaemonBridge?.dispose();
+          remoteDaemonBridge = null;
           // Signing out: this profile's SSH keys leave the authorized keys file (ssh-access.ts); never fails the logout.
           await deviceLink?.sshAccessSignedOut().catch(() => undefined);
           return authRefreshFlight;
@@ -2907,6 +3128,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     try { await operation(); } catch (error) { errors.push(error); }
   };
   try {
+    startupQueuedResumeRunner?.cancel();
+    startupQueuedResumeRunner = null;
     // Keep storage alive until all execution and memory writers have settled,
     // but still release every resource when any individual teardown fails.
     await attempt(() => hostScheduler.stop());
@@ -2966,6 +3189,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     offMakerSessionClosed?.();
     offMakerSessionClosed = null;
     agentGraph = null;
+    currentMcpProviders = [];
     gitSnapshot = null;
     mcpRuntime = null;
     codexRuntime = null;
@@ -3410,6 +3634,278 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
+  async function readHostCodexAccountIdentity(providerId?: string): Promise<{ email: string | null; accountId: string | null }> {
+    const id = providerId ?? 'openai';
+    const pooled = id.startsWith(CODEX_POOL_RESET_PREFIX) ? resolveHostPooledCodexResetAccount(id) : null;
+    const home = pooled
+      ? pooled.directory
+      : id === 'openai'
+        ? path.join(profileDir, 'codex-home')
+        : providerConfig?.codexAccounts.codexAccountHome(id);
+    if (!home) return { email: null, accountId: null };
+    try {
+      const parsed = JSON.parse(await readFile(path.join(home, 'auth.json'), 'utf8')) as {
+        tokens?: { id_token?: unknown; access_token?: unknown; account_id?: unknown };
+      };
+      const tokens = parsed?.tokens;
+      if (!tokens || typeof tokens.access_token !== 'string' || !tokens.access_token) {
+        return { email: null, accountId: null };
+      }
+      const idToken = typeof tokens.id_token === 'string' ? tokens.id_token : tokens.access_token;
+      const claims = readChatgptIdTokenClaims(idToken) as { email?: unknown } | null;
+      const email = typeof claims?.email === 'string' && claims.email.includes('@') ? claims.email : null;
+      const accountId = codexWorkspaceIdFromTokens(tokens);
+      return { email, accountId };
+    } catch {
+      return { email: null, accountId: null };
+    }
+  }
+  const enterpriseQuota = createHostEnterpriseQuotaReader({
+    isOrgAccount: () => Boolean(account.authenticated && accountUser?.membershipKind === 'org' && runtime.owner),
+    modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    fetchQuota: (baseUrl) => serverApi('/api/model-access/quota', { baseUrl, timeoutMs: 8000, redactErrorDetails: true }),
+  });
+  const currentClaudeAccountFingerprint = (): string | null => {
+    const email = peekClaudeCliLoginStatus()?.email;
+    return email ? createHash('sha256').update(`claude-usage:${email}`).digest('hex').slice(0, 16) : null;
+  };
+  let defaultClaudeUsagePort: ReturnType<typeof createHostDefaultClaudeSubscriptionUsagePort> | null = null;
+  const claudeSubscriptionReader = createClaudeSubscriptionUsageReader({
+    readAccount: () => (!inputQueue.isHeldForDesktop() && hasClaudeNativeLogin()
+      ? currentClaudeAccountFingerprint() ?? ''
+      : null),
+    fetchSnapshot: async () => {
+      if (inputQueue.isHeldForDesktop()) throw new Error('Profile held by Desktop');
+      const usage = await providerConfig?.claudeNative.readClaudeCliPlanUsage();
+      if (!usage) return 'empty';
+      const snapshot = parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now());
+      if (!snapshot) throw new Error('claude get_usage returned unrecognized rate_limits');
+      const subscriptionType = usage.subscriptionType ?? peekClaudeCliLoginStatus()?.subscriptionType;
+      const planTier = peekClaudeCliLoginStatus()?.planTier;
+      const planDisplayName = peekClaudeCliLoginStatus()?.planDisplayName ?? null;
+      return {
+        ...snapshot,
+        ...(subscriptionType ? { subscriptionType } : {}),
+        ...(planTier ? { planTier } : {}),
+        planDisplayName,
+      };
+    },
+    recordSnapshot: (snapshot) => {
+      if (inputQueue.isHeldForDesktop()) return Promise.resolve();
+      defaultClaudeUsagePort?.noteRecorded();
+      return recordClaudeSubscriptionUsageSnapshot(snapshot);
+    },
+    clearSnapshot: () =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearClaudeSubscriptionUsageSnapshot(),
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    now: () => Date.now(),
+    onRefreshError: (err) => {
+      hostLog.warn('Claude subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
+    },
+  });
+  defaultClaudeUsagePort = createHostDefaultClaudeSubscriptionUsagePort({
+    activeOwnerScopeKey,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    hasClaudeNativeLogin,
+    currentAccountFingerprint: currentClaudeAccountFingerprint,
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    readLive: (options) => claudeSubscriptionReader.read(options),
+    syncForCredentialChange: () => claudeSubscriptionReader.syncForCredentialChange(),
+    markActivity: () => claudeSubscriptionReader.markActivity(),
+    triggerRefresh: (options) => claudeSubscriptionReader.triggerRefresh(options),
+  });
+  flushPendingDefaultClaudeInvalidation = () => defaultClaudeUsagePort!.syncIfAccountChanged();
+  const peekXaiAccessToken = (providerId: string): string | null => (
+    providerConfig?.grok.hasGrokOAuthLogin(providerId)
+      ? (providerConfig.grok.peekGrokAccessToken(providerId) ?? null)
+      : null
+  );
+  let lastDefaultXaiOwner = activeOwnerScopeKey();
+  let lastDefaultXaiToken: string | null | undefined;
+  let defaultXaiInvalidationPending = false;
+  const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
+    readCredentials: async () => {
+      if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
+      try {
+        const accessToken = await providerConfig.grok.getGrokAccessToken('xai');
+        return accessToken ? { accessToken } : null;
+      } catch {
+        return null;
+      }
+    },
+    fetchSnapshot: (credentials) =>
+      fetchXaiSubscriptionUsageSnapshot({
+        accessToken: credentials.accessToken,
+        fetchFn: hostOutbound.outboundFetch,
+      }),
+    recordSnapshot: (snapshot) => {
+      if (inputQueue.isHeldForDesktop()) return Promise.resolve();
+      lastDefaultXaiOwner = activeOwnerScopeKey();
+      lastDefaultXaiToken = peekXaiAccessToken('xai');
+      return recordXaiSubscriptionUsageSnapshot(snapshot);
+    },
+    clearSnapshot: () =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearXaiSubscriptionUsageSnapshot(),
+    readCachedSnapshot: () => readXaiSubscriptionUsageSnapshot(),
+    now: () => Date.now(),
+    isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
+    isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
+    onRefreshError: (err) => {
+      hostLog.warn('xAI subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
+    },
+  });
+  const syncDefaultXaiIfTokenChanged = async () => {
+    const currentOwner = activeOwnerScopeKey();
+    const currentToken = peekXaiAccessToken('xai');
+    const ownerChanged = currentOwner !== lastDefaultXaiOwner;
+    const tokenChanged = lastDefaultXaiToken !== undefined && currentToken !== lastDefaultXaiToken;
+    if (ownerChanged || tokenChanged) {
+      defaultXaiInvalidationPending = true;
+    }
+    if (defaultXaiInvalidationPending) {
+      if (inputQueue.isHeldForDesktop()) return;
+      lastDefaultXaiOwner = currentOwner;
+      lastDefaultXaiToken = currentToken;
+      defaultXaiInvalidationPending = false;
+      await xaiSubscriptionReader.syncForCredentialChange().catch(() => {});
+      return;
+    }
+    lastDefaultXaiOwner = currentOwner;
+    lastDefaultXaiToken = currentToken;
+  };
+  flushPendingDefaultXaiInvalidation = () => syncDefaultXaiIfTokenChanged();
+  // Independent SuperGrok connections keep per-(owner, providerId) isolated caches and readers,
+  // and invalidate on credential change / sign-out / account switch so stale usage is never served.
+  const independentXaiReaders = new Map<string, {
+    reader: ReturnType<typeof createXaiSubscriptionUsageReader>;
+    peekCached: () => XaiSubscriptionUsageSnapshot | null;
+    invalidateForCredentialChange: () => Promise<void>;
+    syncIfTokenChanged: () => Promise<void>;
+  }>();
+  const getIndependentXaiReader = (providerId: string) => {
+    const scope = activeOwnerScopeKey();
+    const key = `${scope}:${providerId}`;
+    const existing = independentXaiReaders.get(key);
+    if (existing) return existing;
+    const isCurrentOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope;
+    let cached: XaiSubscriptionUsageSnapshot | null = null;
+    let cachedToken: string | null = peekXaiAccessToken(providerId);
+    const record = async (value: XaiSubscriptionUsageSnapshot | null) => {
+      if (!isCurrentOwner() || inputQueue.isHeldForDesktop()) return;
+      cached = value;
+      cachedToken = peekXaiAccessToken(providerId);
+      broadcastSubscriptionAccountUsage(providerId, value);
+    };
+    const reader = createXaiSubscriptionUsageReader({
+      readCredentials: async () => {
+        if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
+          return null;
+        }
+        try {
+          const accessToken = await providerConfig.grok.getGrokAccessToken(providerId);
+          return isCurrentOwner() && accessToken ? { accessToken } : null;
+        } catch {
+          return null;
+        }
+      },
+      fetchSnapshot: (credentials) =>
+        fetchXaiSubscriptionUsageSnapshot({
+          accessToken: credentials.accessToken,
+          fetchFn: hostOutbound.outboundFetch,
+        }),
+      recordSnapshot: record,
+      clearSnapshot: () => record(null),
+      readCachedSnapshot: async () => (isCurrentOwner() ? cached : null),
+      now: () => Date.now(),
+      isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
+      isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
+      onRefreshError: (err) => {
+        hostLog.warn('xAI subscription usage refresh failed', {
+          providerId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      },
+    });
+    const invalidateForCredentialChange = async () => {
+      cached = null;
+      cachedToken = peekXaiAccessToken(providerId);
+      if (!inputQueue.isHeldForDesktop() && isCurrentOwner()) {
+        await reader.syncForCredentialChange().catch(() => {});
+      }
+    };
+    const syncIfTokenChanged = async () => {
+      const currentToken = peekXaiAccessToken(providerId);
+      if (currentToken !== cachedToken) {
+        await invalidateForCredentialChange();
+      }
+    };
+    const entry = {
+      reader,
+      peekCached: () => {
+        const currentToken = peekXaiAccessToken(providerId);
+        if (!isCurrentOwner() || currentToken !== cachedToken) return null;
+        return cached;
+      },
+      invalidateForCredentialChange,
+      syncIfTokenChanged,
+    };
+    independentXaiReaders.set(key, entry);
+    return entry;
+  };
+  eventHub.subscribe((event: { type?: string; channel?: string; payload?: { providerId?: unknown } }) => {
+    if (event.type === 'auth_changed') {
+      const currentOwner = activeOwnerScopeKey();
+      if (currentOwner !== lastDefaultXaiOwner) {
+        independentXaiReaders.clear();
+      } else {
+        for (const entry of independentXaiReaders.values()) {
+          void entry.syncIfTokenChanged();
+        }
+      }
+      void defaultClaudeUsagePort.syncIfAccountChanged();
+      void syncDefaultXaiIfTokenChanged();
+      return;
+    }
+    if (event.type === 'provider_changed' || event.channel === MAKER_PUSH.PROVIDER_CHANGED) {
+      const changedId = typeof event.payload?.providerId === 'string' ? event.payload.providerId : undefined;
+      if (!changedId || changedId === 'anthropic') {
+        void defaultClaudeUsagePort.syncIfAccountChanged();
+      }
+      if (!changedId || changedId === 'xai') {
+        void syncDefaultXaiIfTokenChanged();
+      }
+      if (!changedId) {
+        for (const entry of independentXaiReaders.values()) {
+          void entry.syncIfTokenChanged();
+        }
+      } else {
+        const entry = independentXaiReaders.get(`${activeOwnerScopeKey()}:${changedId}`);
+        if (entry) void entry.syncIfTokenChanged();
+      }
+    }
+  });
+  usageRecording.bindQuotaRefreshers({
+    triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+    triggerClaudeSubscriptionUsageRefresh: (providerId, options) =>
+      defaultClaudeUsagePort.triggerRefresh(providerId, options),
+    triggerXaiSubscriptionUsageRefresh: (providerId, options) => {
+      if (inputQueue.isHeldForDesktop()) return;
+      const source = options?.source ?? 'turn';
+      const refreshOpts = source === 'manual' ? { manual: true } : { activity: source === 'turn' };
+      if (!providerId || providerId === 'xai') {
+        void syncDefaultXaiIfTokenChanged().then(() => {
+          if (!inputQueue.isHeldForDesktop()) xaiSubscriptionReader.triggerRefresh(refreshOpts);
+        });
+        return;
+      }
+      if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) return;
+      const entry = getIndependentXaiReader(providerId);
+      void entry.syncIfTokenChanged().then(() => {
+        if (!inputQueue.isHeldForDesktop()) entry.reader.triggerRefresh(refreshOpts);
+      });
+    },
+  });
   deviceLink = createHostDeviceLink({
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
@@ -3504,6 +4000,66 @@ function startDeviceLink(): void {
     }) : undefined,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
+    usage: {
+      readApiKey: () => currentGateway()?.credential ?? null,
+      readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
+      readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
+      triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+      readClaudeSubscriptionUsageSnapshot: (providerId, options) =>
+        defaultClaudeUsagePort.readSnapshot(providerId, options),
+      readXaiSubscriptionUsageSnapshot: async (providerId, options) => {
+        if (!providerId || providerId === 'xai') {
+          const currentOwner = activeOwnerScopeKey();
+          const currentToken = peekXaiAccessToken('xai');
+          if (lastDefaultXaiToken === undefined) {
+            lastDefaultXaiOwner = currentOwner;
+            lastDefaultXaiToken = currentToken;
+          }
+          if (inputQueue.isHeldForDesktop()) {
+            if (defaultXaiInvalidationPending || currentOwner !== lastDefaultXaiOwner || currentToken !== lastDefaultXaiToken) {
+              defaultXaiInvalidationPending = true;
+              return null;
+            }
+            return options?.fresh === true ? null : readXaiSubscriptionUsageSnapshot();
+          }
+          await syncDefaultXaiIfTokenChanged();
+          return xaiSubscriptionReader.read();
+        }
+        if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
+          return null;
+        }
+        const entry = getIndependentXaiReader(providerId);
+        if (inputQueue.isHeldForDesktop()) {
+          return options?.fresh === true ? null : entry.peekCached();
+        }
+        await entry.syncIfTokenChanged();
+        return entry.reader.read();
+      },
+      codexRateLimits: {
+        readRateLimits: (providerId) => {
+          if (!agentGraph) throw new Error('Agent runtime is unavailable');
+          return agentGraph.maker.readAgentAccountRateLimits('codex', providerId);
+        },
+        consumeResetCredit: (params, providerId) => {
+          if (!agentGraph) throw new Error('Agent runtime is unavailable');
+          return agentGraph.maker.consumeAgentAccountRateLimitResetCredit('codex', params, providerId);
+        },
+        readAccountIdentity: (providerId) => readHostCodexAccountIdentity(providerId),
+        isOpenAiSubscriptionProviderId: (id) => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
+      },
+    },
+    subscriptionAccounts: {
+      isPluginEngineRemoteOffered: (providerId, model) => Boolean(
+        pluginEngines
+        && !pluginEngines.remoteUse.isPluginEngineModelTurnedOff(providerId, model)
+        && pluginEngines.remoteUse.isPluginEngineOfferedRemotely(providerId)
+        && pluginEngines.remoteModelAccess.allows(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL),
+      ),
+    },
+    composerPlugins: plugins ? { listAvailableGhosts: () => plugins!.listAvailableGhosts() } : undefined,
+    pluginList: {
+      isBotToolsetAvailable: (input) => isBotToolsetProviderAvailable(currentMcpProviders, input),
+    },
     remotePlugins: plugins ? {
       runtime: plugins,
       transfer: chromiumReadiness?.available && chromiumExecutable ? {
@@ -3686,6 +4242,7 @@ server.listen(PORT, '127.0.0.1', () => {
     }
     await ensureRuntime(owner);
     startDeviceLink();
+    void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     if (account.authenticated) { scheduleAuthRefresh(); return; }
@@ -3730,6 +4287,11 @@ const stop = () => {
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
       // Always drain every in-flight writer before releasing the profile lease,
       // including when another startup/auth operation rejected.
+      if (remoteDaemonBridge) {
+        remoteDaemonBridge.prepareForHostUpgrade(layout.version);
+        remoteDaemonBridge.dispose();
+        remoteDaemonBridge = null;
+      }
       const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
