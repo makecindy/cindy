@@ -13,7 +13,12 @@ export function pluginCatalogPublisherGroup(scope: VisiblePluginSummary['scope']
   return kind === 'official' ? 'official' : kind === 'personal' ? 'community' : null;
 }
 export type PluginReadPage = Omit<ListPluginsResponse, 'removals'>;
-export interface PluginCatalogPage extends PluginReadPage { counts: PluginCatalogCounts | null }
+export type PluginCatalogFilter = 'official-model-engines';
+export interface PluginCatalogPage extends PluginReadPage {
+  counts: PluginCatalogCounts | null;
+  /** Absent on older servers which ignore the optional catalog filter. */
+  filterApplied?: PluginCatalogFilter;
+}
 export type PluginRecommendationPublishers = 'official' | 'public';
 export function isPluginRecommendationSource(
   scope: VisiblePluginSummary['scope'],
@@ -49,7 +54,13 @@ export function parsePluginReadPage(value: unknown, options?: PluginObjectUrlOpt
 
 export function parsePluginCatalogPage(value: unknown, options?: PluginObjectUrlOptions): PluginCatalogPage {
   const raw = object(value, 'response');
-  const page = parsePluginReadPage(raw, options);
+  const page: PluginReadPage & { filterApplied?: PluginCatalogFilter } = parsePluginReadPage(raw, options);
+  if (raw.filterApplied !== undefined) {
+    if (raw.filterApplied !== 'official-model-engines'
+      || page.plugins.some(plugin => plugin.scope !== 'public' || plugin.publisherKind !== 'official'))
+      throw new PluginProtocolError('response.filterApplied 或筛选来源不合法');
+    page.filterApplied = raw.filterApplied;
+  }
   if (raw.counts === null) return { ...page, counts: null };
   const counts = object(raw.counts, 'response.counts');
   const result = {} as PluginCatalogCounts;

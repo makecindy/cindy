@@ -269,7 +269,6 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft,
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
   const exitQueueEdit = pageCallback('exitQueueEdit', {
@@ -667,7 +666,6 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft: vi.fn(),
-    inspectVoiceRefinementUndoDraft: vi.fn(),
   });
   const editing = { clientId: 'queue-1' };
   const restore = pageCallback('restoreDraftAfterFailure', {
@@ -791,8 +789,6 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   });
   const currentSession = { id: 's1', workingDir: '/repo', permissionMode: 'ask', planModeEnabled: false };
   const sendFn = pageCallback('send', {
-    readSendButtonOrigin: () => null,
-    sendButtonRef: { current: null },
     messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
     voiceState: 'idle',

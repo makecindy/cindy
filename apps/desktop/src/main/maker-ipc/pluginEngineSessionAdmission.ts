@@ -11,6 +11,7 @@
  * tasks never reach this function.
  */
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../localDb/sessionOpening.js';
@@ -179,5 +180,5 @@ export function admitPluginEngineSwitchTarget(
     engine.permissionModes.map((mode) => mode.id),
     engine.defaultPermissionMode,
   ) as PluginEnginePermissionModeId;
-  return { model, effort, permissionMode, engineName: engine.name };
+  return { model, effort, permissionMode, engineName: pluginEngineHarnessName(engine) };
 }

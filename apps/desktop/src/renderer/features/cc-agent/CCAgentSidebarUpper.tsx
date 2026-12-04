@@ -285,7 +285,7 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
-import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
+import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -355,6 +355,8 @@ import {
   queueOfflineInboxComplete,
   removeOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
+import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
+import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
 import {
   selectRemoteSessionBootstrapFailures,
   selectRemoteSessionBootstrapLoadingDevices,
@@ -3369,7 +3371,7 @@ function ExpandedView({
    */
   // includeArchived 跟随当前列表桶（filter.status）—— archived / all 桶里
   // 删除后要刷对应桶，否则已删行残留（见 hook 文件头注释）。
-  const { runSessionAction, unarchiveSession, archiveBlockedByRunning } = useSessionLifecycleActions({
+  const { runSessionAction, unarchiveSession, archiveBlockedByRunning, queueOfflineArchive } = useSessionLifecycleActions({
     includeArchived: filter.status,
   });
 
@@ -3408,7 +3410,7 @@ function ExpandedView({
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
       if (action === 'unarchive' && canHandleOfflineInbox && offlineDeviceId) {
-        if (getOfflineInboxIntent(offlineDeviceId, sessionId)?.kind === 'complete') {
+        if (isOfflineArchiveIntent(getOfflineInboxIntent(offlineDeviceId, sessionId))) {
           try {
             await removeOfflineInboxIntent(offlineDeviceId, sessionId);
           } catch {
@@ -3417,7 +3419,11 @@ function ExpandedView({
           return;
         }
       }
-      if (isRemoteSessionWriteBlocked(session) && !(action === 'complete' && canHandleOfflineInbox)) {
+      const isArchiveAction = action === 'archive' || action === 'archive-now';
+      if (
+        isRemoteSessionWriteBlocked(session) &&
+        !((action === 'complete' || isArchiveAction) && canHandleOfflineInbox)
+      ) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
@@ -3455,6 +3461,15 @@ function ExpandedView({
           toast.error(t('ccAgent.sidebar.archiveFailed'));
         }
         return;
+      }
+      // Explicit archive while the task's computer is offline: queue it and replay on reconnect.
+      if (isArchiveAction && canHandleOfflineInbox && session) {
+        if (attachedSessionIdsRef.current.has(sessionId)) {
+          toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+          return;
+        }
+        const queued = await queueOfflineArchive(session, viewedSessionIdRef.current);
+        return queued ? 'handled' as const : undefined;
       }
       const isArchiveLike = action === 'archive' || action === 'archive-now' || action === 'complete';
       // 执行中的 session 不允许归档 —— 让用户先停下当前任务
@@ -3579,6 +3594,7 @@ function ExpandedView({
       handleSessionClick,
       navigate,
       markSessionsRead,
+      queueOfflineArchive,
       runSessionAction,
       unarchiveSession,
       t,
@@ -3603,42 +3619,36 @@ function ExpandedView({
           const session = sessionsByIdRef.current.get(sessionId);
           if (session?.status === 'archived') return false;
           const isInbox = taskListModeRef.current === 'inbox';
-          const action = isInbox ? 'complete' : 'archive';
           const rowKey = sessionRowKey(session ?? { id: sessionId });
-          const attempt = isInbox ? markInboxDisposition(rowKey) : null;
-          let succeeded = false;
-          void (async () => {
-            try {
-              const result = await handleActionClick(sessionId, action, undefined, session);
-              succeeded = result === 'handled' || result === 'marked-read';
-              if (result === 'handled') {
-                toast.info(
-                  t(
-                    isInbox
-                      ? 'shortcuts.toast.taskCompleted'
-                      : 'shortcuts.toast.taskArchived',
-                  ),
-                  {
-                    duration: 5000,
-                    action: {
-                      label: t('shortcuts.toast.undo'),
-                      onClick: () => {
-                        void handleActionClick(sessionId, 'unarchive', undefined, session).then(
-                          () => {
-                            void handleSessionClick(sessionId);
-                          },
-                        );
-                      },
+          if (isInbox && (!session || getInboxWorkingRow(rowKey) !== false)) return false;
+          const action = isInbox ? 'complete' : 'archive';
+          const queuesOfflineArchive = !isInbox && canQueueOfflineSessionArchive(session);
+          void handleActionClick(sessionId, action, undefined, session).then((result) => {
+            if (result === 'handled' && !queuesOfflineArchive) {
+              toast.info(
+                t(
+                  isInbox
+                    ? 'shortcuts.toast.taskCompleted'
+                    : 'shortcuts.toast.taskArchived',
+                ),
+                {
+                  duration: 5000,
+                  action: {
+                    label: t('shortcuts.toast.undo'),
+                    onClick: () => {
+                      void handleActionClick(sessionId, 'unarchive', undefined, session).then(
+                        () => {
+                          void handleSessionClick(sessionId);
+                        },
+                      );
                     },
                   },
-                );
-              } else if (result === 'marked-read') {
-                toast.info(t('shortcuts.toast.taskMarkedDone'));
-              }
-            } finally {
-              if (attempt) settleInboxDisposition(rowKey, attempt, succeeded);
+                },
+              );
+            } else if (result === 'marked-read') {
+              toast.info(t('shortcuts.toast.taskMarkedDone'));
             }
-          })();
+          });
           return true;
         }
         if (command.type === 'session-next-attention') {
@@ -4309,12 +4319,6 @@ function ExpandedView({
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
                   inboxPriorityContext={inboxPriorityContext}
                   onInboxAction={handleInboxAction}
-                  inboxCelebrationScope={JSON.stringify([
-                    sidebarSettingsSnapshot.dataOwnerId ?? '',
-                    sidebarSettingsSnapshot.ownerGeneration,
-                    selectedMachineId,
-                  ])}
-                  inboxSearchActive={searchActive}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
@@ -5074,6 +5078,7 @@ function RailPanels({
 
   const entryListShared = {
     activeSessionId: visibilityActiveId,
+    navigationActiveSessionId: activeSessionId ?? null,
     runningSessionIds,
     attachedSessionIds,
     notifications: panelNotifications,

@@ -7,6 +7,9 @@
  *   每个机器人同一套设置」; 设置搜索落点契约(settingsSearchCatalog.guard)。
  * - 现有覆盖为何不够: 旧用例断言的是 11 张折叠卡的分区布局, 结构已整体替换; 「服务器频道」搜索结果过去只滚到
  *   没展开的卡上(新结构改为直接打开那一页), 需要回归。
+ * - 飞书扫码入口(#14991): #13166 把本机个人飞书 / Lark 绑定改成扫码授权, 接线却只落在 FeishuBotSection 上,
+ *   用户真正点击的入口(ImBotSection → FeishuBotSettings)仍只渲染手填凭证表单。已有扫码用例渲染的是
+ *   FeishuBotSection, 没经过真实导航, 替不了入口验收。
  * - 最小失败输入 / tier: jsdom unit; 子渠道组件以测试替身渲染, 官方组件替身回报各渠道可见。
  */
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -21,6 +24,15 @@ import imBotSearch from '../ImBotSection.settings-search';
 const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const telegramState = vi.hoisted(() => ({ configured: true }));
+const registrationBegin = vi.hoisted(() =>
+  vi.fn(async () => ({
+    ok: true as const,
+    verificationUrl: 'https://open.feishu.cn/page/cli?user_code=TEST-ONLY',
+    userCode: 'TEST-ONLY',
+    expiresIn: 30,
+    runId: 7,
+  })),
+);
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: authState.mode, dataOwnerId: 'owner-1', user: null }),
@@ -28,6 +40,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+// 飞书扫码卡生成二维码走 qrcode; 这里只关心入口接线, 不生成真图。
+vi.mock('qrcode', () => ({ toDataURL: vi.fn(async () => 'data:image/png;base64,test-only') }));
 vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => [] }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
@@ -100,12 +114,14 @@ describe('ImBotSection', () => {
         feishuBot: {
           onRegistrationStatus: vi.fn(() => () => {}),
           registrationCancel: vi.fn(async () => ({ ok: true })),
+          registrationBegin,
         },
       },
     });
     authState.mode = 'cloud';
     officialShows.length = 0;
     telegramState.configured = true;
+    registrationBegin.mockClear();
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   });
 
@@ -239,5 +255,39 @@ describe('ImBotSection', () => {
     );
     expect(screen.queryByTestId('personal-telegram')).toBeNull();
     expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
+  });
+
+  // #14991: 本机个人飞书 / Lark 走扫码授权(#13166), 不再手填 App ID / App Secret。
+  it('offers the QR authorization entry instead of the credential form when adding the personal bot', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="feishu"]')!);
+    // 还没连上机器人时, 平台页直接给「添加自己的机器人」; 点它进填写页。
+    fireEvent.click(screen.getByText('settings.imBot.ways.personalSetupTitle'));
+
+    expect(screen.getByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeTruthy();
+    // 手填凭证表单(输入框 + 「绑定」按钮)不再出现。
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.feishuBot.bind' })).toBeNull();
+  });
+
+  it('offers the same QR authorization entry from the settings search result', () => {
+    renderWithSearch('imBot.feishu');
+
+    expect(screen.getByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.feishuBot.bind' })).toBeNull();
+  });
+
+  it('starts the personal bot authorization from the settings entry', async () => {
+    renderWithSearch('imBot.feishu');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
+    });
+
+    // 个人机器人的授权通道(feishuBot.registrationBegin), 不是伙伴连接的通道。
+    expect(registrationBegin).toHaveBeenCalledWith('feishu');
+    expect(screen.getByAltText('settings.feishuBot.qr.qrAlt')).toBeTruthy();
+    expect(screen.getByText('TEST-ONLY')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('settings.feishuBot.qr.expiresIn');
   });
 });

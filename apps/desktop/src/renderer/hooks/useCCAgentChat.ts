@@ -462,7 +462,6 @@ export function useCCAgentChat(
         onInputCreated?: (clientId: string) => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         annotationBurnFailure?: 'abort';
-        sendOrigin?: { x: number; y: number };
       },
     ): Promise<boolean> => {
       if (!sessionId) return Promise.resolve(false);

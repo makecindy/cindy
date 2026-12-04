@@ -17,6 +17,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
 
 import {
+  MODEL_GROUP_EFFORTS,
   modelGroupUniformEffort,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
@@ -28,12 +29,15 @@ export interface ModelGroupQuickEffortConfig {
   label: string;
   title: string;
   efforts: readonly Effort[];
-  effort: Effort;
+  effort: Effort | null;
   recommended: Effort | null;
   recommendedLabel?: string;
+  unselectedLabel?: string | null;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   hint?: string | null;
+  resetAction?: { label: string; onClick: () => void } | null;
+  action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
 }
 
@@ -47,12 +51,18 @@ export interface ModelGroupsPickerProps {
    */
   onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
   /**
+   * 进行中的任务在待切换自定义路由（pendingSwitch）上清除已写入的待切换推理强度覆盖（deferredEffort），
+   * 恢复按路由默认或各来源独立设置生效。
+   */
+  onResetDeferredEffort?(): void | boolean | Promise<void | boolean>;
+  /**
    * 进行中的任务处于智能路由持续托管时的元信息：按钮显示实际运行的模型 + 路由标记，
    * 选择器顶部显示当前托管路由并提供显式「解除托管」入口(2026-11-27)。
    */
   managedMeta?: ModelGroupSessionBindingView | null;
   /** 显式解除当前任务的智能路由持续托管，保留当前具体模型。 */
-  onDetach?(): void;
+  onDetach?(): void | boolean;
+  detachDisabled?: boolean;
   /**
    * 当前记着的选择是用户在某个供应商自己那一格里选的(「只用这一家」)：它已并进一条合并的供应商时，面板也不把它
    * 显示成那条路由下的一行。不带 = 升级前存下的选择，照旧算作交给路由。
@@ -77,19 +87,19 @@ export interface ModelGroupsPickerProps {
    * 也能钉死某一个成员。
    */
   listMembers?: boolean;
-  /** 打开设置里的「模型组」。组属于另一台电脑(远程控制它的伙伴)时不传：这台电脑的设置管不到那边的组。 */
-  onManage?(): void;
+  /** 打开设置里的「智能路由」（可选传入 routeId 直达该路由详情）。组属于另一台电脑时不传：这台电脑的设置管不到那边的组。 */
+  onManage?(routeId?: string): void;
   /** 另一台电脑自己的模式，每台一格；只列有模式的电脑。选中的 selection 带上那台的 deviceId。 */
   devices?: readonly ModelGroupsPickerDevice[];
   /**
    * 新任务草稿选中智能路由时，底栏拉杆只改这个任务的推理强度，不改路由本身(2026-11-29 用户裁决)。
-   * value null = 没调过，按来源 / 路由的推理强度。发出后由主进程记在任务的托管绑定上，之后换来源也沿用。
+   * value null = 没调过，按路由默认推理强度；拖回路由默认档时传 null 清除覆盖。发出后由主进程记在任务的托管绑定上。
    */
-  taskEffort?: { value: string | null; onChange(effort: string): void };
+  taskEffort?: { value: string | null; onChange(effort: string | null): void };
 }
 
-/** 智能路由可选的推理强度档(设置页与底栏共用)。选中的模型不支持某一档时按它自己的默认档运行。 */
-export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** 智能路由可选的推理强度档(设置页与底栏共用，定义见 shared/modelGroups.ts)。 */
+export { MODEL_GROUP_EFFORTS };
 
 export interface ModelGroupsPickerDevice {
   deviceId: string;
@@ -123,7 +133,11 @@ export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunctio
   // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
   return config.routes.filter((route) => !route.hidden).map((route) => {
     const effort = modelGroupUniformEffort(route);
-    const effortLabel = effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : undefined;
+    const effortLabel = effort
+      ? t(`effortLevels.${effort}`, { defaultValue: effort })
+      : !route.parent
+        ? t('modelGroups.picker.customEffort')
+        : undefined;
     const baseParts = [
       t('modelGroups.sourceCount', { count: route.candidates.length }),
       t(`modelGroups.strategy.${route.strategy}.title`),
@@ -237,7 +251,7 @@ export function ModelGroupsPickerSection({
     onPicked();
   };
   const detach = () => {
-    picker.onDetach?.();
+    if (selectionInFlight.current || picker.detachDisabled || picker.onDetach?.() === false) return;
     onPicked();
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
@@ -262,8 +276,9 @@ export function ModelGroupsPickerSection({
           <button
             type="button"
             data-model-group-detach
+            disabled={picker.detachDisabled}
             onClick={detach}
-            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:text-[var(--text-tertiary)]"
           >
             {t('modelGroups.picker.detach')}
           </button>
@@ -405,10 +420,20 @@ export function ModelGroupsPickerSection({
             effort={activeEffort.effort}
             recommended={activeEffort.recommended}
             recommendedLabel={activeEffort.recommendedLabel}
+            unselectedLabel={activeEffort.unselectedLabel ?? null}
             labelOf={activeEffort.labelOf}
             onEffortChange={activeEffort.onEffortChange}
             speed={null}
             hint={activeEffort.hint}
+            resetAction={activeEffort.resetAction ?? null}
+            action={activeEffort.action ? {
+              label: activeEffort.action.label,
+              onClick: () => {
+                setQuickEffortOpen(null);
+                onPicked();
+                activeEffort.action?.onClick();
+              },
+            } : null}
             disabled={activeEffort.disabled}
           />
         </EffortQuickMenuPopover>
