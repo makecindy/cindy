@@ -734,7 +734,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const learningHints = new Set<string>();
   // Suggestions and discovery follow the same gate `recipe` applies before running one.
   const runnable = (recipe: Recipe) => !recipeUnsupportedByBackend(recipe, deps);
-  const textResult = (value: Record<string, unknown>, source?: { profile?: string; targetId?: string }) => resultText(results.digest(value, source));
+  const textResult = (value: Record<string, unknown>, source?: { profile?: string; targetId?: string }, previewSmallSnapshots = true) =>
+    resultText(results.digest(value, source, previewSmallSnapshots));
   // Session-local evidence and repair budget: never share successful trials
   // between agents, and never retain caller inputs or page contents here.
   const verifiedDrafts = new Map<string, { site: string; content: string; profile: string }>();
@@ -1738,7 +1739,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         const targetId = readTargetId(result) ?? args.request?.targetId ?? args.targetId;
         if (targetId && result.ok && args.action !== 'close' && args.request?.kind !== 'close') onTarget?.(targetId);
         const targetKey = targetId && JSON.stringify([args.profile ?? '', targetId]);
-        let retainResult = scopeIsCurrent() && !batchStep;
+        let retainResult = scopeIsCurrent();
         try {
           if (args.action === 'stop') { experiences.clear(); discovered.clear(); results.clear(); }
           const restricted = deps.pageReadsRestricted && await deps.pageReadsRestricted({ profile: args.profile, targetId }).catch(() => true);
@@ -1789,7 +1790,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         const advisory = lintBrowserOutput((result.data as { result?: unknown } | undefined)?.result);
         if (advisory.length) result = { ...result, advisory } as typeof result;
         return {
-          content: [{ type: 'text', text: retainResult && scopeIsCurrent() ? textResult(result as unknown as Record<string, unknown>, { profile: args.profile, targetId }) : resultText(result) }],
+          content: [{ type: 'text', text: retainResult && scopeIsCurrent() ? textResult(result as unknown as Record<string, unknown>, { profile: args.profile, targetId }, !batchStep) : resultText(result) }],
           isError: !result.ok || extractFailed,
         };
       } catch (err) {

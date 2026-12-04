@@ -2159,6 +2159,29 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   };
   const long = 'x'.repeat(3000);
 
+  it('reads the tail of an oversized batch evaluate without replaying it', async () => {
+    const marker = 'FIXTURE_END_928';
+    const payload = 'x'.repeat(210_000 - marker.length) + marker;
+    let executions = 0;
+    const h = await scripted(request => {
+      if (request.action === 'act' && (request.request as { kind: string }).kind === 'evaluate') {
+        executions++;
+        return { data: { result: payload } };
+      }
+      return { data: {} };
+    });
+    try {
+      const step = { action: 'act', targetId: 'tab', request: { kind: 'evaluate', fn: '() => 1' } };
+      const { body } = await h.invoke({ action: 'batch', steps: [step] });
+      expect(body).toMatchObject({ ok: true, completed: 1 });
+      expect(body.truncated).not.toBe(true);
+      const original = body.steps[0].fullResult;
+      const tail = await h.invoke({ ...original.read, offset: original.chars - 100, maxChars: 100 });
+      expect(tail.body).toMatchObject({ ok: true, text: expect.stringContaining(marker) });
+      expect(executions).toBe(1);
+    } finally { await h.cleanup(); }
+  });
+
   it.each([4, 5])('delivers all %i default reads and a snapshot inline in a batch', async count => {
     const body = (target: string) => 'h'.repeat(2400) + target + 't'.repeat(2400);
     const h = await scripted(request => {

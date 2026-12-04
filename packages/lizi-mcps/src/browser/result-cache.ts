@@ -35,6 +35,7 @@ export class BrowserResultCache {
   digest(
     value: Record<string, unknown>,
     source: { profile?: string; targetId?: string } = {},
+    previewSmallSnapshots = true,
   ): Record<string, unknown> {
     const json = JSON.stringify(value);
     // Oversize results keep the existing explicit truncation fallback. Never
@@ -45,7 +46,7 @@ export class BrowserResultCache {
     const preview = value.ok === true && value.action === 'snapshot' && typeof snapshot === 'string' && snapshot.length > 4096
       ? headTail(snapshot) : undefined;
     if (json.length <= 16_384) {
-      if (!preview) return value;
+      if (!preview || !previewSmallSnapshots) return value;
       return { ...value, data: { ...data, snapshot: preview.head, truncated: true }, truncated: true,
         snapshotPreview: { tail: preview.tail, chars: preview.chars }, fullResult: this.retain(json, source) };
     }
