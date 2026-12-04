@@ -58,12 +58,12 @@ export interface WolStoredDeviceRecord {
    */
   unverifiedDirectoryScopes?: string[];
   /**
-   * Monotonic per-scope prune counter incremented whenever a `directoryScope` is stripped from
-   * this record while the record survives via another scope. Allows deferred `attach_scope`
-   * replays to detect whether another handle pruned `directoryScope` on the same `registrationId`
-   * after the attach was queued.
+   * Hash-chained token advanced whenever any disk-origin `directoryScope` is stripped from this
+   * surviving record. Chaining `H(prev : opPruneToken)` guarantees O(1) storage with zero bounded
+   * map truncation and ensures independent prunes across handles (same scope OR different scopes)
+   * can never collide or be overwritten during replay.
    */
-  scopePruneCounts?: Record<string, number>;
+  scopePruneToken?: string;
 }
 
 interface WolRegistryFileData {
@@ -216,23 +216,6 @@ function normalizeUnverifiedDirectoryScopes(
   return out.length > 0 ? out : undefined;
 }
 
-function normalizeScopePruneCounts(raw: unknown): Record<string, number> | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return undefined;
-  }
-  const out: Record<string, number> = {};
-  let count = 0;
-  for (const [scope, value] of Object.entries(raw as Record<string, unknown>)) {
-    const normalizedScope = normalizeDirectoryScope(scope);
-    if (!normalizedScope) continue;
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) continue;
-    out[normalizedScope] = value;
-    count += 1;
-    if (count >= 64) break;
-  }
-  return count > 0 ? out : undefined;
-}
-
 function normalizeInterfaces(raw: unknown): WolInterfaceTarget[] {
   if (!Array.isArray(raw)) return [];
   const out: WolInterfaceTarget[] = [];
@@ -281,7 +264,12 @@ function normalizeRegistryData(raw: unknown): WolRegistryFileData {
         rec.unverifiedDirectoryScopes,
         directoryScopes,
       );
-      const scopePruneCounts = normalizeScopePruneCounts(rec.scopePruneCounts);
+      const scopePruneToken =
+        typeof rec.scopePruneToken === 'string'
+        && rec.scopePruneToken.trim().length > 0
+        && rec.scopePruneToken.trim().length <= 128
+          ? rec.scopePruneToken.trim()
+          : undefined;
       const registrationId =
         typeof rec.registrationId === 'string' && rec.registrationId.trim().length > 0 && rec.registrationId.trim().length <= 128
           ? rec.registrationId.trim()
@@ -293,7 +281,7 @@ function normalizeRegistryData(raw: unknown): WolRegistryFileData {
         ...(directoryScopes ? { directoryScopes } : {}),
         ...(scopeVersions ? { scopeVersions } : {}),
         ...(unverifiedDirectoryScopes ? { unverifiedDirectoryScopes } : {}),
-        ...(scopePruneCounts ? { scopePruneCounts } : {}),
+        ...(scopePruneToken ? { scopePruneToken } : {}),
         ...(registrationId ? { registrationId } : {}),
       };
       count += 1;
@@ -318,6 +306,13 @@ function interfacesEqual(a: readonly WolInterfaceTarget[], b: readonly WolInterf
     }
   }
   return true;
+}
+
+function advanceScopePruneToken(previousToken: string, opPruneToken: string): string {
+  return createHash('sha256')
+    .update(`${previousToken}:${opPruneToken}`)
+    .digest('hex')
+    .slice(0, 32);
 }
 
 export function createWolRegistryStore(ports: WolRegistryStorePorts) {
@@ -377,8 +372,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       deviceId: string;
       directoryScope: string;
       expectedFingerprint?: string;
-      expectedPruneCount?: number;
-      expectedFileSignature?: string | null;
+      expectedPruneToken?: string;
     }
     | {
       kind: 'adopt_untagged_targets';
@@ -388,11 +382,18 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       directoryScope: string;
       targets: readonly AdoptUntaggedTarget[];
     }
-    | { kind: 'prune_scope_targets'; scopeKey: string; directoryScope: string; targets: readonly PruneScopeTarget[] }
+    | {
+      kind: 'prune_scope_targets';
+      pruneToken: string;
+      scopeKey: string;
+      directoryScope: string;
+      targets: readonly PruneScopeTarget[];
+    }
     | {
       kind: 'reconcile_scope';
       opId: number;
       scopeToken: string;
+      pruneToken: string;
       scopeKey: string;
       directoryScope: string;
       registeredIds: ReadonlySet<string>;
@@ -505,8 +506,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         && prev.deviceId === op.deviceId
         && prev.directoryScope === op.directoryScope
         && prev.expectedFingerprint === op.expectedFingerprint
-        && prev.expectedPruneCount === op.expectedPruneCount
-        && prev.expectedFileSignature === op.expectedFileSignature
+        && prev.expectedPruneToken === op.expectedPruneToken
       ) {
         return;
       }
@@ -566,7 +566,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   interface ReplayedDeviceRecord {
     record: WolStoredDeviceRecord;
     scopes: Array<{ scope: string; origin: ScopeOrigin; token?: string; unverified?: boolean }>;
-    pruneCounts: Record<string, number>;
+    pruneToken: string;
   }
 
   function replayPendingOpsWithOrigins(
@@ -594,7 +594,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
               };
             })
             : [],
-          pruneCounts: rec.scopePruneCounts ? { ...rec.scopePruneCounts } : {},
+          pruneToken: rec.scopePruneToken ?? '',
         };
       }
       accounts[scopeKey] = clonedBucket;
@@ -617,30 +617,16 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       if (op.kind === 'attach_scope') {
         const entry = bucket[op.deviceId];
         if (!entry) continue;
-        // Skip if another handle replaced the record on disk with a newer registration.
+        // Only attach `op.directoryScope` as verified when this handle actually observed both
+        // this exact `registrationId` AND this exact `scopePruneToken` (so no independent handle
+        // pruned a scope or re-registered the device since our read; never bypassed by raw file
+        // signature).
         if (
-          op.expectedFingerprint !== undefined
-          && recordVersionFingerprint(entry.record) !== op.expectedFingerprint
+          op.expectedFingerprint === undefined
+          || op.expectedPruneToken === undefined
+          || recordVersionFingerprint(entry.record) !== op.expectedFingerprint
+          || entry.pruneToken !== op.expectedPruneToken
         ) {
-          continue;
-        }
-        // Only attach `op.directoryScope` as verified when we can prove no newer prune of
-        // `op.directoryScope` occurred on this record since enqueue:
-        // - disk file signature is unchanged since enqueue (`expectedFileSignature`), OR
-        // - we observed this exact `registrationId` AND `scopePruneCounts[directoryScope]` has
-        //   not incremented since enqueue.
-        const diskUnmodifiedSinceAttach =
-          op.expectedFileSignature !== undefined
-          && op.expectedFileSignature !== null
-          && options?.diskFileSignature !== undefined
-          && op.expectedFileSignature === options.diskFileSignature;
-        const currentPruneCount = entry.pruneCounts[op.directoryScope] ?? 0;
-        const verifiedNoNewerPrune =
-          op.expectedFingerprint !== undefined
-          && recordVersionFingerprint(entry.record) === op.expectedFingerprint
-          && op.expectedPruneCount !== undefined
-          && currentPruneCount === op.expectedPruneCount;
-        if (!diskUnmodifiedSinceAttach && !verifiedNoNewerPrune) {
           continue;
         }
         // Preserve disk origin AND any `unverified` suspension if `op.directoryScope` is already
@@ -686,7 +672,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           if (entry.scopes.length === 0 && target.deleteIfLastScope) {
             delete bucket[target.deviceId];
           } else if (isDiskOrigin(removed.origin)) {
-            entry.pruneCounts[op.directoryScope] = (entry.pruneCounts[op.directoryScope] ?? 0) + 1;
+            entry.pruneToken = advanceScopePruneToken(entry.pruneToken, op.pruneToken);
           }
         }
         if (Object.keys(bucket).length === 0) {
@@ -767,7 +753,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         if (entry.scopes.length === 0 && strippedVerified) {
           delete bucket[id];
         } else if (strippedDiskScope) {
-          entry.pruneCounts[op.directoryScope] = (entry.pruneCounts[op.directoryScope] ?? 0) + 1;
+          entry.pruneToken = advanceScopePruneToken(entry.pruneToken, op.pruneToken);
         }
       }
       if (Object.keys(bucket).length === 0) {
@@ -822,9 +808,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
             nextUnverifiedScopes = unverified;
           }
         }
-        const nextPruneCounts = Object.keys(entry.pruneCounts).length > 0
-          ? { ...entry.pruneCounts }
-          : undefined;
         materialized[id] = {
           deviceId: entry.record.deviceId,
           interfaces: entry.record.interfaces,
@@ -832,7 +815,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           ...(nextScopes ? { directoryScopes: nextScopes } : {}),
           ...(nextScopeVersions ? { scopeVersions: nextScopeVersions } : {}),
           ...(nextUnverifiedScopes ? { unverifiedDirectoryScopes: nextUnverifiedScopes } : {}),
-          ...(nextPruneCounts ? { scopePruneCounts: nextPruneCounts } : {}),
+          ...(entry.pruneToken ? { scopePruneToken: entry.pruneToken } : {}),
           ...(entry.record.registrationId ? { registrationId: entry.record.registrationId } : {}),
         };
       }
@@ -963,8 +946,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           deviceId: id,
           directoryScope,
           ...(cachedRec ? { expectedFingerprint: recordVersionFingerprint(cachedRec) } : {}),
-          ...(cachedRec ? { expectedPruneCount: cachedRec.scopePruneCounts?.[directoryScope] ?? 0 } : {}),
-          expectedFileSignature: loaded.fileSignature ?? cachedFileSignature,
+          ...(cachedRec ? { expectedPruneToken: cachedRec.scopePruneToken ?? '' } : {}),
         });
         pendingPersist = true;
       }
@@ -1002,8 +984,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           deviceId: id,
           directoryScope,
           expectedFingerprint: recordVersionFingerprint(uncappedExisting),
-          expectedPruneCount: uncappedExisting.scopePruneCounts?.[directoryScope] ?? 0,
-          expectedFileSignature: loaded.fileSignature,
+          expectedPruneToken: uncappedExisting.scopePruneToken ?? '',
         });
         const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
         const res = writeData(merged);
@@ -1085,9 +1066,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         nextScopeVersions = versions;
       }
     }
-    const nextScopePruneCounts = existing?.scopePruneCounts
-      ? { ...existing.scopePruneCounts }
-      : undefined;
+    const nextScopePruneToken = existing?.scopePruneToken;
     const nextBucket: Record<string, WolStoredDeviceRecord> = {
       ...bucket,
       [id]: {
@@ -1097,7 +1076,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ...(nextDirectoryScopes ? { directoryScopes: nextDirectoryScopes } : {}),
         ...(nextScopeVersions ? { scopeVersions: nextScopeVersions } : {}),
         ...(nextUnverifiedDirectoryScopes ? { unverifiedDirectoryScopes: nextUnverifiedDirectoryScopes } : {}),
-        ...(nextScopePruneCounts ? { scopePruneCounts: nextScopePruneCounts } : {}),
+        ...(nextScopePruneToken ? { scopePruneToken: nextScopePruneToken } : {}),
         ...(nextRegistrationId ? { registrationId: nextRegistrationId } : {}),
       },
     };
@@ -1228,6 +1207,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         kind: 'reconcile_scope',
         opId: nextPendingOpId++,
         scopeToken: randomUUID(),
+        pruneToken: randomUUID(),
         scopeKey,
         directoryScope,
         registeredIds: new Set(registeredDeviceIds),
@@ -1360,6 +1340,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (pruneTargets.length > 0) {
       enqueuePendingOp({
         kind: 'prune_scope_targets',
+        pruneToken: randomUUID(),
         scopeKey,
         directoryScope,
         targets: pruneTargets,
@@ -1397,8 +1378,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           deviceId: id,
           directoryScope,
           ...(cachedRec ? { expectedFingerprint: recordVersionFingerprint(cachedRec) } : {}),
-          ...(cachedRec ? { expectedPruneCount: cachedRec.scopePruneCounts?.[directoryScope] ?? 0 } : {}),
-          expectedFileSignature: loaded.fileSignature ?? cachedFileSignature,
+          ...(cachedRec ? { expectedPruneToken: cachedRec.scopePruneToken ?? '' } : {}),
         });
         pendingPersist = true;
         lastPersistErrorCode = loaded.errorCode;
@@ -1423,8 +1403,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       deviceId: id,
       directoryScope,
       expectedFingerprint: recordVersionFingerprint(uncappedExisting),
-      expectedPruneCount: uncappedExisting.scopePruneCounts?.[directoryScope] ?? 0,
-      expectedFileSignature: loaded.fileSignature,
+      expectedPruneToken: uncappedExisting.scopePruneToken ?? '',
     });
     const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
     return writeData(merged).persisted;
