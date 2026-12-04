@@ -143,6 +143,7 @@ function createChannelSendGuard(guard: WsWireGuard, replacement: Uint8Array | nu
       return true;
     },
     replacement,
+    wireGuard: guard,
   };
 }
 
@@ -1117,6 +1118,50 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const retired = previous && previous.outbound !== outbound && outbound !== preferredOutbound && !peerRedialed;
     const peer: Peer = { deviceId, key: channel.remoteId, channel, outbound, since: now, connection: ++this.connections };
     let closed = false;
+    channel.onStreamReset?.((surviving) => {
+      if (this.closed) return;
+      const recovered: { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard }[] = [];
+      for (const item of surviving) {
+        if (item.bytes.length <= 4) continue;
+        try {
+          const raw = decodeUtf8(item.bytes.subarray(4));
+          const frame = JSON.parse(raw) as Envelope;
+          recovered.push({
+            frame,
+            bytes: item.bytes.length - 4,
+            resend: true,
+            ...(item.guard?.wireGuard ? { wireGuard: item.guard.wireGuard } : {}),
+          });
+        } catch {
+          // Malformed framed item cannot be recovered; drop fail-closed.
+        }
+      }
+      if (this.peers.get(deviceId) === peer) {
+        this.peers.delete(deviceId);
+        this.options.onPathChanged?.(deviceId, null);
+        if (recovered.length > 0) {
+          const existing = this.pending.get(deviceId) ?? [];
+          let added = 0;
+          for (const entry of recovered) added += entry.bytes;
+          this.pending.set(deviceId, [...recovered, ...existing]);
+          this.pendingBytes += added;
+        }
+        void this.dial(deviceId).catch(() => {
+          for (const item of this.pending.get(deviceId) ?? []) {
+            this.pendingBytes -= item.bytes;
+            if (!item.resend) this.reject(item.frame, 'DEVICE_OFFLINE');
+          }
+          this.pending.delete(deviceId);
+        });
+      } else {
+        const live = this.peers.get(deviceId);
+        if (live) {
+          for (const entry of recovered) {
+            this.write(live, entry.frame, entry.resend, entry.wireGuard);
+          }
+        }
+      }
+    });
     channel.onClose(() => {
       closed = true;
       const key = this.sessionKeys.get(deviceId), attached = key === undefined ? undefined : this.sessions.get(key);

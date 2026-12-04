@@ -7,6 +7,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
+import { SendStream, type SendStreamResetItem } from '@cindy/agent-net-core/node';
 import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import type { Delegation, DeviceView } from '@cindy/agent-net-protocol';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
@@ -1634,4 +1635,89 @@ it('avoids redundant verifyDelegation calls on hot scopedPeerTarget lookups and 
     dateNowSpy.mockRestore();
     socket.close();
   }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：WASM `SendStream.drain()` 遇核心短写（`conn_send` 只接前 12 字节）后在下一轮前发生撤权，
+ *   验证 `drain()` 直接调用 `core.conn_abandon`、不提交任何后缀字节、不触发 `Endpoint.call` 重入，且随后的 `flushPartialRevoke()`
+ *   按序把替代帧与未撤权的后续帧回传给上层以便新建流恢复。
+ * - Bug 依据：PR #15381 评审（#6184555863 第 2 项）及 WASM `Endpoint.call` 不可重入约束。
+ * - 现有覆盖缺口：`nativeTransport.test.ts` 覆盖了原生 `NativeChannel` 短写撤权，此前缺少 WASM `SendStream` 路径直测。
+ * - 最小失败输入：首轮 `conn_send` 返回 12 截断 64 字节受保护帧，撤权后再执行 `drain()` 与 `flushPartialRevoke()`。
+ * - tier：unit，真实 `SendStream` 状态机 + 最小 WASM 导出替身。
+ */
+it('abandons WASM SendStream without submitting suffix or reentering Endpoint.call when revoked after a short write', () => {
+  const sendStreams = new Map<number, SendStream>();
+  const endpointCalls: string[] = [];
+  const fakeConnection = {
+    id: 7,
+    closed: false,
+    sendStreams,
+    endpoint: {
+      schedule() {},
+      call() {
+        endpointCalls.push('reentrant');
+        throw new Error('reentrant call into agent-net core');
+      },
+    },
+  };
+  const stream = new SendStream(fakeConnection as unknown as ConstructorParameters<typeof SendStream>[0], 4);
+  sendStreams.set(4, stream);
+
+  let authorized = true;
+  const secretFrame = Buffer.from('PREFIX_12345_SECRET_SUFFIX_NEVER_SENT_ON_WASM', 'utf8');
+  const replacementFrame = Buffer.from('DISABLED_REPLACEMENT', 'utf8');
+  const trailingDropFrame = Buffer.from('TRAILING_DATA_SECRET', 'utf8');
+  const trailingKeepFrame = Buffer.from('KEEP_WRITE_REPLY', 'utf8');
+
+  stream.write(secretFrame, { isAuthorized: () => authorized, replacement: replacementFrame });
+  stream.write(trailingDropFrame, { isAuthorized: () => authorized, replacement: null });
+  stream.write(trailingKeepFrame);
+
+  let revokedItems: SendStreamResetItem[] | null = null;
+  stream.onPartialRevoke((items) => {
+    revokedItems = items;
+  });
+
+  const ioBuf = new Uint8Array(256);
+  const submitted: Buffer[] = [];
+  const abandoned: Array<[number, number]> = [];
+  let acceptLimit = 12;
+  const fakeCore = {
+    conn_send(_connId: number, _now: number, _streamId: number, len: number) {
+      const take = Math.min(len, acceptLimit);
+      if (take > 0) submitted.push(Buffer.from(ioBuf.subarray(0, take)));
+      return take;
+    },
+    conn_finish() { return 1; },
+    conn_abandon(connId: number, streamId: number) {
+      abandoned.push([connId, streamId]);
+      return 0;
+    },
+  };
+
+  // Turn 1: short write accepts only first 12 bytes -> offset = 12 > 0.
+  expect(stream.drain(fakeCore as unknown as Parameters<SendStream['drain']>[0], () => ioBuf, 100)).toBe(true);
+  expect(Buffer.concat(submitted).toString('utf8')).toBe('PREFIX_12345');
+
+  // Revoke before turn 2 (even if conn_send now has unlimited space).
+  authorized = false;
+  acceptLimit = 1024;
+  expect(stream.drain(fakeCore as unknown as Parameters<SendStream['drain']>[0], () => ioBuf, 200)).toBe(false);
+
+  // Zero suffix submitted, core.conn_abandon invoked directly without reentering Endpoint.call, callback deferred until flush.
+  expect(Buffer.concat(submitted).toString('utf8')).toBe('PREFIX_12345');
+  expect(abandoned).toEqual([[7, 4]]);
+  expect(endpointCalls).toEqual([]);
+  expect(sendStreams.has(4)).toBe(false);
+  expect(stream.pendingBytes).toBe(0);
+  expect(revokedItems).toBeNull();
+
+  // Flushing outside Endpoint.call delivers replacement + surviving unguarded frame (dropping trailing revoked push).
+  stream.flushPartialRevoke();
+  expect(revokedItems).not.toBeNull();
+  expect(revokedItems!.map((item) => Buffer.from(item.bytes).toString('utf8'))).toEqual([
+    'DISABLED_REPLACEMENT',
+    'KEEP_WRITE_REPLY',
+  ]);
 });

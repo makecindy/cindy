@@ -26,6 +26,13 @@ export interface PeerChannelSendGuard {
   isAuthorized(): boolean;
   /** Framed replacement bytes (including 4-byte length prefix) if revoked, or null to drop. */
   replacement: Uint8Array | null;
+  /** Original wire guard preserved if a partial-write stream reset re-queues a still-authorized item. */
+  wireGuard?: import('@cindy/device-link').WsWireGuard;
+}
+
+export interface PeerChannelResetItem {
+  bytes: Uint8Array;
+  guard?: PeerChannelSendGuard;
 }
 
 export interface RosterEntry { id: string; dial: unknown; }
@@ -36,6 +43,8 @@ export interface PeerChannel {
   send(bytes: Uint8Array, guard?: PeerChannelSendGuard): void;
   onData(handler: (bytes: Uint8Array) => void): void;
   onClose(handler: () => void): void;
+  /** Fires before closing a channel whose data stream was reset mid-frame due to guard revocation. */
+  onStreamReset?(handler: (surviving: PeerChannelResetItem[]) => void): void;
   /** `bufferedAmount` went down because the core took queued bytes. Optional: channels without it never call back. */
   onDrain?(handler: () => void): void;
   close(options?: { drain?: boolean }): void;

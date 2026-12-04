@@ -352,6 +352,11 @@ export interface SendStreamGuard {
   replacement: Uint8Array | null;
 }
 
+export interface SendStreamResetItem {
+  bytes: Uint8Array;
+  guard?: SendStreamGuard;
+}
+
 interface QueuedSendChunk {
   bytes: Uint8Array;
   offset: number;
@@ -365,11 +370,25 @@ export class SendStream {
   private finishing = false;
   private finished = false;
   private abandoned = false;
+  private partialRevokeHandler?: (surviving: SendStreamResetItem[]) => void;
+  private pendingPartialRevoke: SendStreamResetItem[] | null = null;
 
   constructor(
     private readonly connection: Connection,
     readonly id: number,
   ) {}
+
+  onPartialRevoke(handler: (surviving: SendStreamResetItem[]) => void): void {
+    this.partialRevokeHandler = handler;
+  }
+
+  /** @internal Invoked by Endpoint.service() outside `Endpoint.call()` to avoid WASM core reentrancy. */
+  flushPartialRevoke(): void {
+    const surviving = this.pendingPartialRevoke;
+    if (!surviving) return;
+    this.pendingPartialRevoke = null;
+    this.partialRevokeHandler?.(surviving);
+  }
 
   /** 还没交给核心的字节数。 */
   get pendingBytes(): number {
@@ -453,6 +472,33 @@ export class SendStream {
     let moved = false;
     while (this.queue.length > 0) {
       const head = this.queue[0];
+      if (head.offset > 0 && head.guard && !head.guard.isAuthorized()) {
+        // A prefix was already accepted by the WASM core before revocation: never submit the suffix.
+        // Abandon this stream and hand surviving/replacement frames back so the channel can reset cleanly.
+        const surviving: SendStreamResetItem[] = [];
+        if (head.guard.replacement && head.guard.replacement.length > 0) {
+          surviving.push({ bytes: head.guard.replacement });
+        }
+        for (let i = 1; i < this.queue.length; i++) {
+          const item = this.queue[i]!;
+          if (item.guard && !item.guard.isAuthorized()) {
+            if (item.guard.replacement && item.guard.replacement.length > 0) {
+              surviving.push({ bytes: item.guard.replacement });
+            }
+          } else {
+            surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}) });
+          }
+        }
+        this.abandoned = true;
+        this.queue.length = 0;
+        this.queued = 0;
+        this.finishing = true;
+        this.finished = true;
+        this.connection.sendStreams.delete(this.id);
+        core.conn_abandon?.(this.connection.id, this.id);
+        this.pendingPartialRevoke = surviving;
+        return false;
+      }
       if (head.offset === 0 && head.guard && !head.guard.isAuthorized()) {
         this.queued -= head.bytes.length;
         if (head.guard.replacement && head.guard.replacement.length > 0) {
@@ -1069,9 +1115,10 @@ export class Endpoint extends EventEmitter {
         }
       }
       let drained = false;
-      for (const stream of connection.sendStreams.values()) {
+      for (const stream of [...connection.sendStreams.values()]) {
         if (connection.closed) return;
         if (this.call((core, io) => stream.drain(core, io, now))) drained = true;
+        stream.flushPartialRevoke();
       }
       if (drained) {
         progressed = true;

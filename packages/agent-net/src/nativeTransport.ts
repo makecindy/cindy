@@ -3,7 +3,7 @@ import {
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
-  type PeerChannel, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
+  type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
 import { PathRouter, type PathRouteEvent } from './pathRouter.js';
@@ -1136,6 +1136,7 @@ class NativeChannel implements PeerChannel {
   private bodiesDeclared = false;
   private readonly drainHandlers: Array<() => void> = [];
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
+  private readonly streamResetHandlers: Array<(surviving: PeerChannelResetItem[]) => void> = [];
   private reportedPath = '';
   private webrtcDeviceId: string | null = null;
   private webrtcPort: AgentNetRtcPeerPort | null = null;
@@ -1253,6 +1254,7 @@ class NativeChannel implements PeerChannel {
   /** Session v2: this channel opens and reads body streams (as the Desktop's CoreChannel); not on a plain-native transport. */
   get sessionBodies(): boolean { return this.owner.bodies; }
   onDrain(handler: () => void): void { this.drainHandlers.push(handler); }
+  onStreamReset(handler: (surviving: PeerChannelResetItem[]) => void): void { this.streamResetHandlers.push(handler); }
 
   /** See CoreChannel.declareSessions (transport.ts): once per connection, on the control stream older nodes read only for candidates. */
   declareSessions(features: readonly string[] = []): void {
@@ -1383,11 +1385,48 @@ class NativeChannel implements PeerChannel {
   /** `bufferedAmount` when the turn's writes were planned, for `afterWrites`. */
   private plannedFrom = 0;
   /**
-   * Resolves unstarted (`offset === 0`) guarded items right before engine submission: revoked items are
-   * replaced in-place with their sanitized replacement bytes or dropped cleanly before any byte reaches
-   * the native engine.
+   * Resolves guarded items right before engine submission:
+   * - Unstarted (`offset === 0`) revoked items are replaced in-place or dropped cleanly.
+   * - If a short write already handed a prefix (`offset > 0`) of a guarded data-stream item to the engine
+   *   and authorization is then revoked before the suffix goes out, never submit the suffix: collect the
+   *   replacement and resolved trailing frames, notify `onStreamReset`, abandon the data stream, and close
+   *   the channel (`drain: false`) so `PortableSocket` recovers on a fresh stream with intact framing.
+   * Returns `true` when the channel was reset and disposed.
    */
-  private resolveGuardedItems(outgoing: Outgoing): void {
+  private resolveGuardedItems(outgoing: Outgoing): boolean {
+    if (
+      outgoing === this.data
+      && outgoing.items.length > 0
+      && outgoing.items[0]!.offset > 0
+      && outgoing.items[0]!.guard
+      && !outgoing.items[0]!.guard.isAuthorized()
+    ) {
+      const head = outgoing.items[0]!;
+      const surviving: PeerChannelResetItem[] = [];
+      if (head.guard!.replacement && head.guard!.replacement.length > 0) {
+        surviving.push({ bytes: head.guard!.replacement });
+      }
+      for (let i = 1; i < outgoing.items.length; i++) {
+        const item = outgoing.items[i]!;
+        if (item.guard && !item.guard.isAuthorized()) {
+          if (item.guard.replacement && item.guard.replacement.length > 0) {
+            surviving.push({ bytes: item.guard.replacement });
+          }
+        } else {
+          surviving.push({ bytes: item.bytes, ...(item.guard ? { guard: item.guard } : {}) });
+        }
+      }
+      if (outgoing.reserved && outgoing.queued > 0) this.owner.release(outgoing.queued);
+      outgoing.items.length = 0;
+      outgoing.queued = 0;
+      const stream = outgoing.stream;
+      for (const handler of this.streamResetHandlers) handler(surviving);
+      if (stream !== null) {
+        void this.owner.call({ op: 'abandon', id: this.id, stream }).catch(() => undefined);
+      }
+      this.close({ drain: false });
+      return true;
+    }
     for (let i = 0; i < outgoing.items.length;) {
       const item = outgoing.items[i]!;
       if (item.offset === 0 && item.guard && !item.guard.isAuthorized()) {
@@ -1407,6 +1446,7 @@ class NativeChannel implements PeerChannel {
       }
       i += 1;
     }
+    return false;
   }
   /** `binary-io`: opens any streams with pending writes before the synchronous `plan` -> `io` step. */
   async prepareStreams(): Promise<void> {
@@ -1414,7 +1454,7 @@ class NativeChannel implements PeerChannel {
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
     for (const outgoing of this.order()) {
       while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
-      this.resolveGuardedItems(outgoing);
+      if (this.resolveGuardedItems(outgoing)) return;
       if (!outgoing.items.length || outgoing.stream !== null) continue;
       await this.open(outgoing);
       if (this.disposed) return;
@@ -1432,7 +1472,7 @@ class NativeChannel implements PeerChannel {
     const writes: PlannedWrite[] = [];
     for (const outgoing of this.order()) {
       while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
-      this.resolveGuardedItems(outgoing);
+      if (this.resolveGuardedItems(outgoing)) return [];
       if (!outgoing.items.length || outgoing.stream === null || budget.bytes <= 0 || budget.writes <= 0) continue;
       let index = 0, offset = outgoing.items[0].offset;
       for (let turn = 0; turn < (outgoing.short ? 1 : WRITES_PER_STREAM) && index < outgoing.items.length && budget.bytes > 0 && budget.writes > 0; turn++) {
@@ -1460,6 +1500,7 @@ class NativeChannel implements PeerChannel {
   }
   /** `binary-io`: after the turn's `io` call, what `flush` does once its writes are done. */
   async afterWrites(): Promise<void> {
+    if (this.disposed) return;
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
     await this.drained(this.plannedFrom);
   }
@@ -1477,11 +1518,11 @@ class NativeChannel implements PeerChannel {
     return true;
   }
   private async flushStream(outgoing: Outgoing): Promise<void> {
-    this.resolveGuardedItems(outgoing);
+    if (this.resolveGuardedItems(outgoing)) return;
     if (!outgoing.items.length) return;
     if (outgoing.stream === null && !await this.open(outgoing)) return;
     for (let turn = 0; turn < WRITES_PER_STREAM && outgoing.items.length && !this.disposed; turn++) {
-      this.resolveGuardedItems(outgoing);
+      if (this.resolveGuardedItems(outgoing)) return;
       if (!outgoing.items.length) break;
       const item = outgoing.items[0], part = item.bytes.subarray(item.offset, item.offset + WRITE_CHUNK);
       const written = await this.owner.call<number>({ op: 'write', id: this.id, stream: outgoing.stream, data: toBase64Url(part) });

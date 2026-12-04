@@ -4430,14 +4430,37 @@ export class DeviceLinkClient {
     const segment = meta.segment;
     if (!segment) {
       const bytes = byteLength(parsed.data);
+      const existingAssembly = stream.assemblies.get(meta.seq);
       if (isSkip) {
         this.removeReceiveEntry(stream, meta.seq);
-      } else if (stream.assemblies.has(meta.seq)) {
-        // 同一 seq 只有 timeout / relay-error 生成的 skip 允许从分片消息改成
-        // 单帧。其它 shape 变化保留原重组，避免混入不一致 payload。
-        this.log.warn(`dropping reliable payload with changed segment shape seq=${meta.seq}`);
-        this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
-        return { handled: true };
+      } else if (existingAssembly) {
+        // 同一 seq 的部分分片重组允许被撤权后的单帧错误回包（同 requestId、ok:false）取消，
+        // 避免首片已到达后重发禁用回包被拒导致后续有序消息卡死。
+        let allowErrorSupersede = false;
+        if (
+          env.kind === 'invoke-result'
+          && existingAssembly.kind === 'invoke-result'
+          && env.id
+          && existingAssembly.id === env.id
+          && existingAssembly.src === env.src
+          && existingAssembly.dst === env.dst
+        ) {
+          try {
+            const decoded = decodeTransportJson(parsed.data);
+            allowErrorSupersede = isRecord(decoded) && decoded.ok === false;
+          } catch {
+            allowErrorSupersede = false;
+          }
+        }
+        if (allowErrorSupersede) {
+          this.removeReceiveEntry(stream, meta.seq);
+        } else {
+          // 同一 seq 只有 timeout / relay-error 生成的 skip 或同请求的撤权错误回包允许从分片消息改成
+          // 单帧。其它 shape 变化保留原重组，避免混入不一致 payload。
+          this.log.warn(`dropping reliable payload with changed segment shape seq=${meta.seq}`);
+          this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
+          return { handled: true };
+        }
       }
       const rejection = bytes > MAX_TRANSPORT_CHUNK_BYTES ? 'chunk_too_large'
         : !this.ensureReceiveCapacity(stream, meta.seq, bytes) ? 'receive_capacity_exceeded' : null;
@@ -5121,7 +5144,7 @@ export class DeviceLinkClient {
     }
     if (!hasPendingCapacity()) {
       this.warnSendBacklog(env.dst, peer, 'full');
-      if (routedEnv.kind === 'invoke-result' && this.trySendResultPastStalledWindow(routedEnv, peer)) {
+      if (routedEnv.kind === 'invoke-result' && this.trySendResultPastStalledWindow(routedEnv, peer, sendGuard)) {
         return false;
       }
       throw new DeviceLinkError(
@@ -5186,10 +5209,19 @@ export class DeviceLinkClient {
   /** A full live window cannot evict its head. Only completed replies may bypass
    * it, using the existing legacy result format that callers pair by request id.
    * Never infer a stalled window from unrelated peer traffic or local pacing. */
-  private trySendResultPastStalledWindow(env: Envelope, peer: PeerTransportState): boolean {
+  private trySendResultPastStalledWindow(
+    env: Envelope,
+    peer: PeerTransportState,
+    sendGuard?: OutboundSendGuard,
+  ): boolean {
     const head = peer.pending.values().next().value;
     if (this.status !== 'online' || !this.isPeerSendReady(peer)
       || !head?.sent || head.firstSentAt === undefined || head.attempts < 2) return false;
+    if (sendGuard && !sendGuard.isAuthorized()) {
+      if (!sendGuard.revokedPayload) return false;
+      env = { ...env, payload: sendGuard.revokedPayload };
+      sendGuard = undefined;
+    }
 
     const dst = env.dst!;
     const bytes = this.measureReliableFrames([env]);
@@ -5218,8 +5250,8 @@ export class DeviceLinkClient {
     }
     try {
       // No reliable slot is retained here, so authentication queuing must not
-      // count as delivery. Keep signing, scoped routing and socket hard caps.
-      const id = this.sendRoutedEnvelope(env, peer.linkGeneration, true);
+      // count as delivery. Keep signing, scoped routing, sendGuard and socket hard caps.
+      const id = this.sendRoutedEnvelope(env, peer.linkGeneration, true, sendGuard);
       written = true;
       if (id) this.settleOutboundRouteAttemptsForId(dst, id);
       peer.lastBusinessSentAt = this.monotonicNow();

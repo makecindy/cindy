@@ -1796,3 +1796,373 @@ it('revokes queued remote-terminal frames inside encrypted AgentNetSocket + Nati
     socket.close();
   }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：经真实 `DeviceLinkClient` -> `AgentNetSocket.sendGuarded` -> `NativeTransport`（`binary-io`），
+ *   原生引擎对受保护的终端 `read` 回包发生短写（只接收前 40 字节、`offset > 0`），随后发生撤权并重开；
+ *   验证旧连接立即放弃/关闭且绝不提交剩余后缀字节或排队中的旧 `data` 推送，随后 `PortableSocket` 拨出新连接并在干净流上
+ *   交付可完整解码的 `REMOTE_TERMINAL_DISABLED`、`transport-skip`、`write` 回包与 `closed(disabled)` 通知。
+ * - Bug 依据：PR #15381 评审（#6184555863 第 2 项），引擎短写后若只检查 `offset === 0`，撤权后下一轮仍会提交后缀。
+ * - 现有覆盖缺口：前一用例在首字节提交前拦住整帧，未覆盖 `0 < offset < length` 短写后的流重置与恢复。
+ * - 最小失败输入：首轮 `io()` 仅返回 `written = [40]` 截断受保护 `read` 帧，暂停后触发撤权，放行后拨通新连接并交付恢复帧。
+ * - tier：unit，真实 `DeviceLinkClient`、`AgentNetSocket` 与 `NativeTransport`，原生引擎替身可控短写。
+ */
+it('resets stream and recovers cleanly without submitting suffix when revocation happens after an engine short write', async () => {
+  const host = generateIdentity('z-host-short');
+  const phone = generateIdentity('a-phone-short');
+  const { root, bootstrap } = createPrivateNetwork('user-short', host);
+  const phoneCert = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: bootstrap.ownerCertificate.subject,
+    identity: phone,
+    role: 'member',
+  });
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [
+      { certificate: phoneCert, name: 'Phone', online: true, remoteControlEnabled: true, capabilities: [] },
+    ],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+
+  const chunksByConn = new Map<number, Uint8Array[]>();
+  const dataStreamByConn = new Map<number, number>();
+  const closedConns = new Set<number>();
+  const abandonedStreams: Array<{ connId: number; stream: number }> = [];
+  let nextStream = 0;
+  let nextConnId = 1;
+  const activeConns = new Set<number>([1]);
+  let revokeTriggered = false;
+  let recoveredConnId: number | null = null;
+
+  let armShortWrite = false;
+  let shortWriteDone: (() => void) | null = null;
+  const shortWriteDonePromise = new Promise<void>((resolve) => { shortWriteDone = resolve; });
+  let pauseAfterShortWrite = false;
+  let releaseAfterRevoke: () => void = () => {};
+
+  const linkOpenEnv: Envelope = {
+    v: PROTOCOL_VERSION,
+    kind: 'link-open',
+    id: 'open-short-1',
+    dst: host.deviceId,
+    payload: {
+      controllerName: 'Phone',
+      protocolVersion: 1,
+      appVersion: '1.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+    },
+  };
+  const openBytes = Buffer.from(JSON.stringify(linkOpenEnv), 'utf8');
+  const openPrefix = Buffer.alloc(4);
+  openPrefix.writeUInt32BE(openBytes.length, 0);
+  let inboundPending: Uint8Array | null = Buffer.concat([Buffer.from([0x44]), openPrefix, openBytes]);
+  let inboundArmed = false;
+
+  const buildPoll = () => {
+    const arrived = inboundArmed && inboundPending ? inboundPending : null;
+    if (arrived) inboundPending = null;
+    const connections = [...activeConns]
+      .filter((id) => !closedConns.has(id))
+      .map((id) => ({
+        id,
+        established: true,
+        dead: false,
+        closedByPeer: false,
+        unacked: false,
+        remoteKey: phone.transportKey,
+        path: { link: 0 },
+        events: id === 1 && arrived ? [{ kind: 'open', stream: 71 }] : [],
+        data: id === 1 && arrived ? [{ stream: 71, len: arrived.length }] : [],
+        rttUs: 0,
+        sent: 0,
+        received: 0,
+        rotations: 0,
+      }));
+    return {
+      value: { packets: [], connections },
+      payload: arrived ? [arrived] : [],
+    };
+  };
+
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      if (command.op === 'identity') {
+        return {
+          deviceId: host.deviceId,
+          transportKey: host.transportKey,
+          udpPort: null,
+          features: ['binary-io'],
+        } as T;
+      }
+      if (command.op === 'openStream') {
+        const id = ++nextStream;
+        const connId = command.id as number;
+        if ((!command.priority || command.priority === 'normal') && !dataStreamByConn.has(connId)) {
+          dataStreamByConn.set(connId, id);
+        }
+        return id as T;
+      }
+      if (command.op === 'connect') {
+        const id = ++nextConnId;
+        activeConns.add(id);
+        if (revokeTriggered && recoveredConnId === null) recoveredConnId = id;
+        return id as T;
+      }
+      if (command.op === 'abandon') {
+        abandonedStreams.push({ connId: command.id as number, stream: command.stream as number });
+        return undefined as T;
+      }
+      if (command.op === 'close') {
+        closedConns.add(command.id as number);
+        return undefined as T;
+      }
+      return undefined as T;
+    },
+    async io(input: Uint8Array) {
+      if (pauseAfterShortWrite) {
+        await new Promise<void>((resolve) => { releaseAfterRevoke = resolve; });
+      }
+      const headerLen = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+      const decoded = JSON.parse(Buffer.from(input.subarray(4, 4 + headerLen)).toString('utf8')) as {
+        writes?: Array<[number, number, number]>;
+        poll?: boolean;
+      };
+      const inputPayload = input.subarray(4 + headerLen);
+      const writes = decoded.writes ?? [];
+      let offset = 0;
+      const written: number[] = [];
+      for (const [connId, streamId, len] of writes) {
+        const slice = inputPayload.subarray(offset, offset + len);
+        offset += len;
+        const isDataStream = dataStreamByConn.get(connId) === streamId;
+        if (armShortWrite && connId === 1 && isDataStream && len > 40) {
+          const partial = slice.subarray(0, 40).slice();
+          const list = chunksByConn.get(connId) ?? [];
+          list.push(partial);
+          chunksByConn.set(connId, list);
+          written.push(40);
+          armShortWrite = false;
+          pauseAfterShortWrite = true;
+          shortWriteDone?.();
+          shortWriteDone = null;
+          while (written.length < writes.length) written.push(0);
+          break;
+        }
+        if (isDataStream) {
+          const list = chunksByConn.get(connId) ?? [];
+          list.push(slice.slice());
+          chunksByConn.set(connId, list);
+        }
+        written.push(len);
+      }
+      const poll = decoded.poll ? buildPoll() : null;
+      return encodeNativeIo(
+        { ok: true, value: { written, poll: poll?.value ?? null } },
+        poll?.payload ?? [],
+      );
+    },
+    kick() {},
+    async destroy() {},
+  };
+
+  let transport!: NativeTransport;
+  let socket!: AgentNetSocket;
+
+  const client = new DeviceLinkClient({
+    getWsUrl: () => 'wss://agent-net.local',
+    getToken: async () => 'agent-net-local-node',
+    getHello: () => ({
+      deviceId: host.deviceId,
+      deviceName: 'Host',
+      platform: 'darwin',
+      appVersion: '1.0.0',
+      remoteControlEnabled: true,
+      busy: false,
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+    }),
+    createWebSocket: async () => {
+      socket = await AgentNetSocket.openWithBindings({
+        userId: bootstrap.ownerCertificate.subject,
+        client: {
+          base: 'https://relay.example.test',
+          rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate,
+          identity: host,
+          connect: async () => uplink,
+        },
+        bindings: {
+          verifyCertificate,
+          createTransport: async (options) => {
+            transport = await NativeTransport.create(engine, options, [], true);
+            return transport;
+          },
+        },
+      });
+      return socket;
+    },
+  });
+
+  try {
+    const linkOpenReceived = new Promise<void>((resolve) => {
+      client.onFrame((env) => {
+        if (env.kind === 'link-open' && env.id === 'open-short-1') {
+          client.sendLinkAccept(phone.deviceId, 'open-short-1', {
+            appVersion: '1.0.0',
+            allowlistHash: 'hash',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          });
+          resolve();
+        }
+      });
+    });
+
+    client.start();
+    await vi.waitFor(() => {
+      expect(client.getStatus()).toBe('online');
+    });
+
+    inboundArmed = true;
+    transport.wake();
+    await linkOpenReceived;
+
+    await vi.waitFor(() => {
+      expect((chunksByConn.get(1) ?? []).length).toBeGreaterThan(0);
+      expect(socket.bufferedAmount).toBe(0);
+    });
+    chunksByConn.set(1, []);
+
+    const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+    const capturedEpoch = Atomics.load(wireEpoch, 0);
+    let terminalEnabled = true;
+    const disabledPayload = {
+      ok: false as const,
+      error: {
+        code: 'IPC_ERROR' as const,
+        message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+      },
+    };
+    const terminalGuard = {
+      isAuthorized: () => terminalEnabled && Atomics.load(wireEpoch, 0) === capturedEpoch,
+      revokedPayload: disabledPayload,
+      wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: capturedEpoch }],
+    };
+
+    armShortWrite = true;
+    const secretPayload = `SHORT_PREFIX_${'X'.repeat(512)}_SHORT_SUFFIX_MUST_NEVER_SUBMIT`;
+    client.sendInvokeResult(
+      phone.deviceId,
+      'req-read-short',
+      { ok: true, result: { chunks: [{ seq: 1, data: secretPayload }], cursor: 1 } },
+      terminalGuard,
+    );
+    client.sendPush(
+      phone.deviceId,
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term-s', generation: 'g1', event: { type: 'data', seq: 2, chunk: 'TRAILING_PUSH_SECRET' } },
+      undefined,
+      { isAuthorized: terminalGuard.isAuthorized, wireEpochs: terminalGuard.wireEpochs },
+    );
+    client.sendInvokeResult(
+      phone.deviceId,
+      'req-write-short',
+      { ok: true, result: { acceptedBytes: 7 } },
+    );
+    client.sendPush(
+      phone.deviceId,
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term-s', generation: 'g1', event: { type: 'closed', reason: 'disabled' } },
+    );
+
+    await shortWriteDonePromise;
+
+    const conn1BeforeRevoke = Buffer.concat(chunksByConn.get(1) ?? []);
+    expect(conn1BeforeRevoke.length).toBe(40);
+    expect(conn1BeforeRevoke.toString('utf8')).not.toContain('SHORT_SUFFIX_MUST_NEVER_SUBMIT');
+
+    // Revoke (toggle OFF -> ON) while offset === 40 > 0.
+    revokeTriggered = true;
+    terminalEnabled = false;
+    Atomics.add(wireEpoch, 0, 1);
+    client.scrubUnauthorizedPending();
+    terminalEnabled = true;
+
+    pauseAfterShortWrite = false;
+    releaseAfterRevoke();
+
+    await vi.waitFor(() => {
+      expect(closedConns.has(1)).toBe(true);
+      expect(recoveredConnId).not.toBeNull();
+      expect((chunksByConn.get(recoveredConnId!) ?? []).length).toBeGreaterThan(0);
+      expect(socket.bufferedAmount).toBe(0);
+    });
+
+    // Conn 1 received ZERO bytes after the 40-byte short write, and its data stream was abandoned.
+    const conn1Total = Buffer.concat(chunksByConn.get(1) ?? []);
+    expect(conn1Total.length).toBe(40);
+    expect(abandonedStreams.some((entry) => entry.connId === 1)).toBe(true);
+
+    // Neither conn 1 nor the recovered connection ever received the revoked suffix or trailing push secret.
+    const allBytesUtf8 = [...chunksByConn.values()]
+      .flat()
+      .map((b) => Buffer.from(b).toString('utf8'))
+      .join('');
+    expect(allBytesUtf8).not.toContain('SHORT_SUFFIX_MUST_NEVER_SUBMIT');
+    expect(allBytesUtf8).not.toContain('TRAILING_PUSH_SECRET');
+
+    // Every frame submitted on the recovered connection decodes cleanly with strict 4-byte framing.
+    const recoveredStream = Buffer.concat(chunksByConn.get(recoveredConnId!) ?? []);
+    const recoveredEnvelopes: Envelope[] = [];
+    let pos = 0;
+    while (pos < recoveredStream.length) {
+      expect(pos + 4).toBeLessThanOrEqual(recoveredStream.length);
+      const len = recoveredStream.readUInt32BE(pos);
+      pos += 4;
+      expect(pos + len).toBeLessThanOrEqual(recoveredStream.length);
+      recoveredEnvelopes.push(JSON.parse(recoveredStream.subarray(pos, pos + len).toString('utf8')) as Envelope);
+      pos += len;
+    }
+    expect(pos).toBe(recoveredStream.length);
+
+    const decoded = recoveredEnvelopes.map((env) => {
+      const parsed = parseTransportPayload(env.payload);
+      return {
+        kind: env.kind,
+        id: env.id,
+        body: parsed ? JSON.parse(parsed.data) : env.payload,
+      };
+    });
+
+    const readReplies = decoded.filter((m) => m.kind === 'invoke-result' && m.id === 'req-read-short');
+    expect(readReplies.length).toBeGreaterThanOrEqual(1);
+    for (const reply of readReplies) {
+      expect(reply.body).toEqual(disabledPayload);
+    }
+    expect(decoded.some((m) => isTransportSkipPayload(m.body))).toBe(true);
+    expect(decoded).toContainEqual(
+      expect.objectContaining({
+        kind: 'invoke-result',
+        id: 'req-write-short',
+        body: { ok: true, result: { acceptedBytes: 7 } },
+      }),
+    );
+    expect(decoded).toContainEqual(
+      expect.objectContaining({
+        kind: 'push',
+        body: expect.objectContaining({
+          channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+          payload: expect.objectContaining({
+            event: { type: 'closed', reason: 'disabled' },
+          }),
+        }),
+      }),
+    );
+  } finally {
+    client.stop();
+    socket.close();
+  }
+});

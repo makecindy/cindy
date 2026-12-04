@@ -125,6 +125,7 @@ class CoreChannel implements PeerChannel {
   /** This side declared `AGENT_NET_SESSION_V2`: the peer may open body streams. */
   private bodiesDeclared = false;
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
+  private readonly streamResetHandlers: Array<(surviving: import('./types.js').PeerChannelResetItem[]) => void> = [];
   private webrtcPort: AgentNetRtcPeerPort | null = null;
   private lastUnderlyingDirectUdp = false;
   private earlyRtcControls: Record<string, unknown>[] = [];
@@ -152,6 +153,10 @@ class CoreChannel implements PeerChannel {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = connection.openStream('normal');
     this.outbound.write(Uint8Array.of(DATA));
+    this.outbound.onPartialRevoke((surviving) => {
+      for (const handler of this.streamResetHandlers) handler(surviving as import('./types.js').PeerChannelResetItem[]);
+      this.close({ drain: false });
+    });
     this.control = connection.openStream('interactive');
     this.control.write(Uint8Array.of(CONTROL));
     this.localCandidates = localCandidates;
@@ -382,6 +387,10 @@ class CoreChannel implements PeerChannel {
 
   onClose(handler: () => void): void {
     this.events.onClose(handler);
+  }
+
+  onStreamReset(handler: (surviving: import('./types.js').PeerChannelResetItem[]) => void): void {
+    this.streamResetHandlers.push(handler);
   }
 
   onDrain(handler: () => void): void {

@@ -7,7 +7,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   DeviceLinkError,
@@ -16928,6 +16928,315 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       ).toBe(false);
     } finally {
       h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：可靠队列已满且队头多次未获 ACK 触发 `trySendResultPastStalledWindow` 绕行裸帧时，
+   *   仍把 `sendGuard`（含 `SharedArrayBuffer` 代次与禁用替代帧）交给 `ws.sendGuarded`；在加密 socket 排队期间
+   *   关闭再开启终端，实际提交给底层传输的是 `[REMOTE_TERMINAL_DISABLED]` 而非旧输出。
+   * - Bug 依据：PR #15381 评审（#6184555863 第 1 项），绕行路径此前未透传 `sendGuard`。
+   * - 现有覆盖缺口：既有可靠队列撤权单测未填满窗口触发绕行。
+   * - 最小失败输入：填满 `MAX_TRANSPORT_PENDING_MESSAGES` 并让队头重发到 `attempts >= 2`，随后发送受保护 `read` 回包并在 socket 队列释放前撤权。
+   * - tier：unit，真实 `DeviceLinkClient` 状态机 + 模拟异步加密 socket `sendGuarded`。
+   */
+  it('preserves sendGuard and wireGuard on stalled-window bypass invoke-results across encrypted socket queuing and toggle OFF->ON', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const socketQueue: Array<{ data: string; wireGuard?: WsWireGuard }> = [];
+    let holdHostSocket = false;
+    let hostWsRef: WsLike | null = null;
+    const wireFlushed: Envelope[] = [];
+
+    const host = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok-host',
+      getHello: () => ({
+        deviceId: 'host',
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      createWebSocket: () => {
+        const rawWs = relay.makeWebSocket('host');
+        const wrapped: WsLike = {
+          send(data: string) {
+            if (holdHostSocket) {
+              socketQueue.push({ data });
+              return;
+            }
+            wireFlushed.push(JSON.parse(data) as Envelope);
+            rawWs.send(data);
+          },
+          sendGuarded(data: string, wireGuard: WsWireGuard) {
+            if (holdHostSocket) {
+              socketQueue.push({ data, wireGuard });
+              return;
+            }
+            wireFlushed.push(JSON.parse(data) as Envelope);
+            rawWs.send(data);
+          },
+          close(code?: number, reason?: string) { rawWs.close(code, reason); },
+          on: rawWs.on.bind(rawWs),
+        };
+        hostWsRef = wrapped;
+        return wrapped;
+      },
+      timing: {
+        reconnectBaseMs: 5,
+        reconnectMaxMs: 20,
+        pingIntervalMs: 60_000,
+        pongMissLimit: 4,
+        requestTimeoutMs: 2_000,
+        transportRetryIntervalMs: 50,
+      },
+    });
+    const phone = makeRelayClient(relay, 'phone', { transportRetryIntervalMs: 50 });
+
+    const seenHostInvokes: Envelope[] = [];
+    try {
+      host.onFrame((env) => {
+        if (env.kind === 'link-open' && env.src && env.id) {
+          host.sendLinkAccept(env.src, env.id, {
+            appVersion: '1.0.0',
+            allowlistHash: 'hash',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          });
+        }
+        if (env.kind === 'invoke') seenHostInvokes.push(env);
+      });
+
+      host.start();
+      phone.start();
+      await pump();
+      const openPromise = phone.openLink('host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await openPromise;
+
+      // Drop all phone ACKs so host's reliable head stalls and reaches attempts >= 2 while filling the pending queue.
+      const origRoute = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((senderId, ws, env) => {
+        if (senderId === 'phone' && parseTransportAck(env) !== null) return;
+        origRoute(senderId, ws, env);
+      });
+
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        host.sendInvokeResult('phone', `filler-${i}`, { ok: true, result: { n: i } });
+      }
+      await vi.advanceTimersByTimeAsync(200);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+
+      const phoneInvoke = phone.invoke('host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term-1', cursor: 0 }],
+      }, 5_000);
+      await pump();
+      const bypassReqId = seenHostInvokes.at(-1)!.id!;
+
+      // Hold the encrypted socket queue so the bypassed reply sits in the socket BEFORE submission.
+      holdHostSocket = true;
+      const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+      const expectedEpoch = Atomics.load(wireEpoch, 0);
+      let terminalEnabled = true;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+
+      // Queue is full & head stalled (attempts >= 2): sendInvokeResult takes trySendResultPastStalledWindow!
+      host.sendInvokeResult(
+        'phone',
+        bypassReqId,
+        { ok: true, result: { chunks: [{ seq: 1, data: 'BYPASS_SECRET_99' }], cursor: 1 } },
+        {
+          isAuthorized: () => terminalEnabled && Atomics.load(wireEpoch, 0) === expectedEpoch,
+          revokedPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: expectedEpoch }],
+        },
+      );
+
+      // Confirm the bypassed reply entered ws.sendGuarded with a wireGuard (never dropped the guard!).
+      const queuedBypass = socketQueue.find((item) => item.data.includes(bypassReqId));
+      expect(queuedBypass).toBeDefined();
+      expect(queuedBypass!.wireGuard).toBeDefined();
+      expect(queuedBypass!.wireGuard!.epochs).toHaveLength(1);
+      expect(queuedBypass!.wireGuard!.replacement).toContain('REMOTE_TERMINAL_DISABLED');
+
+      // Toggle OFF then immediately BACK ON before the socket flushes to the engine.
+      terminalEnabled = false;
+      Atomics.add(wireEpoch, 0, 1);
+      host.scrubUnauthorizedPending();
+      terminalEnabled = true;
+
+      // Flush the encrypted socket queue evaluating wireGuard just before wire submission.
+      holdHostSocket = false;
+      expect(hostWsRef).not.toBeNull();
+      for (const item of socketQueue.splice(0)) {
+        let out: string | null = item.data;
+        if (item.wireGuard) {
+          const ok =
+            (!item.wireGuard.isAuthorized || item.wireGuard.isAuthorized())
+            && (item.wireGuard.epochs ?? []).every((c) => Atomics.load(new Int32Array(c.buffer), 0) === c.expected);
+          if (!ok) out = item.wireGuard.replacement;
+        }
+        if (out !== null) hostWsRef!.send(out);
+      }
+      await pump();
+
+      const resolved = await phoneInvoke;
+      expect(resolved).toEqual(revokedPayload);
+      expect(JSON.stringify(wireFlushed)).not.toContain('BYPASS_SECRET_99');
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：超分片阈值（如大量控制字符经 JSON 转义超过 `MAX_TRANSPORT_CHUNK_BYTES`）的可靠 `read` 回包，
+   *   在首片（segment 0/2）已到达手机端建立部分重组后发生撤权；宿主用单帧禁用错误替换该 `seq` 并重发，手机端清除该序号的
+   *   部分重组、向原 `read` 调用返回 `REMOTE_TERMINAL_DISABLED`、推进有序序号并正常交付后续 `write` 回包与 `closed(disabled)` 推送。
+   * - Bug 依据：PR #15381 评审（#6184555863 第 3 项），此前接收端只允许 `transport-skip` 覆盖部分重组，导致禁用回包被丢弃且序号卡死。
+   * - 现有覆盖缺口：既有撤权用例均为单帧回包，不触发多片分片与部分重组冲突。
+   * - 最小失败输入：30,000 个 `\\u001b` 控制字符（JSON 约 180 KB > 128 KB 分片阈值）放行第 0 片、拦截第 1 片后撤权。
+   * - tier：unit，双端真实 `DeviceLinkClient` + `MemoryRelay`。
+   */
+  it('cancels partial multi-chunk read assembly on revocation so disabled reply, subsequent write reply, and closed(disabled) push all advance in order', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const host = makeRelayClient(relay, 'host', { transportRetryIntervalMs: 500 });
+    const phone = makeRelayClient(relay, 'phone', { transportRetryIntervalMs: 500 });
+
+    const phonePushes: Array<{ channel: string; payload: unknown }> = [];
+    phone.onFrame((env) => {
+      if (env.kind === 'push') {
+        phonePushes.push(env.payload as { channel: string; payload: unknown });
+      }
+    });
+
+    const inboundRequests: Envelope[] = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        });
+      }
+      if (env.kind === 'invoke') inboundRequests.push(env);
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const openPromise = phone.openLink('host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await openPromise;
+
+      const readPromise = phone.invoke('host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term-chunk', cursor: 0 }],
+      }, 5_000);
+      const writePromise = phone.invoke('host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'write', sessionId: 'term-chunk', data: 'ok\n' }],
+      }, 5_000);
+      await pump();
+      expect(inboundRequests).toHaveLength(2);
+      const readReqId = inboundRequests[0]!.id!;
+      const writeReqId = inboundRequests[1]!.id!;
+
+      // Drop only trailing segments (index > 0) of the chunked read reply so segment 0/N arrives and
+      // creates a partial assembly on `phone`, while trailing segments are held before revocation.
+      let chunk0Delivered = false;
+      let dropTrailingSegments = true;
+      const origRoute = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((senderId, ws, env) => {
+        if (dropTrailingSegments && senderId === 'host' && env.kind === 'invoke-result' && env.id === readReqId) {
+          const parsed = parseTransportPayload(env.payload);
+          if (parsed?.meta.segment) {
+            if (parsed.meta.segment.index === 0) {
+              chunk0Delivered = true;
+            } else {
+              return;
+            }
+          }
+        }
+        origRoute(senderId, ws, env);
+      });
+
+      let authorized = true;
+      const disabledPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+      // 30,000 ESC control chars escape to ~180 KB JSON (> 128 KB MAX_TRANSPORT_CHUNK_BYTES -> 2 segments).
+      const escapedControlOutput = '\u001b'.repeat(30_000);
+      host.sendInvokeResult(
+        'phone',
+        readReqId,
+        { ok: true, result: { chunks: [{ seq: 1, data: escapedControlOutput }], cursor: 1 } },
+        { isAuthorized: () => authorized, revokedPayload: disabledPayload },
+      );
+      host.sendInvokeResult('phone', writeReqId, { ok: true, result: { acceptedBytes: 3 } });
+      host.sendPush('phone', 'device-link:remote-terminal:event:v1', {
+        sessionId: 'term-chunk',
+        generation: 'g1',
+        event: { type: 'closed', reason: 'disabled' },
+      });
+
+      await pump();
+      expect(chunk0Delivered).toBe(true);
+
+      // Chunk 0 arrived on phone, creating a partial assembly that blocks seq; subsequent write & closed are still waiting.
+      expect(phonePushes).toHaveLength(0);
+
+      // Revoke and scrub: host replaces the multi-chunk pending entry at `seq` with single-frame REMOTE_TERMINAL_DISABLED
+      // and sends it immediately. Phone must cancel the partial assembly, deliver disabled result, and drain write + closed.
+      dropTrailingSegments = false;
+      authorized = false;
+      host.scrubUnauthorizedPending();
+      await pump();
+      await vi.advanceTimersByTimeAsync(600);
+      await pump();
+
+      await expect(readPromise).resolves.toEqual(disabledPayload);
+      await expect(writePromise).resolves.toEqual({ ok: true, result: { acceptedBytes: 3 } });
+      expect(
+        phonePushes.some(
+          (p) =>
+            p.channel === 'device-link:remote-terminal:event:v1'
+            && (p.payload as { event?: { type?: string; reason?: string } })?.event?.type === 'closed'
+            && (p.payload as { event?: { reason?: string } })?.event?.reason === 'disabled',
+        ),
+      ).toBe(true);
+    } finally {
+      phone.stop();
+      host.stop();
       vi.useRealTimers();
     }
   });
