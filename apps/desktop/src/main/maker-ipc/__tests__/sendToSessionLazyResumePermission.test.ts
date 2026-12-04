@@ -339,6 +339,7 @@ function botTaskDispatchHarness(
     // create 分支的位置与执行配置走真实解析；不指定位置与配置时不读任何供应商。
     resolveSendToSessionCreateRoute,
     listPluginEngineViews: () => [],
+    readModelDisableOverrides: () => ({}),
     readOfferedRemotePluginEngines: async () => [],
     isBotGroupInTaskClientId,
     getSelfDeviceId: () => 'self-device',
