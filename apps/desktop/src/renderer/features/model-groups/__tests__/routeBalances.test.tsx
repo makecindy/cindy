@@ -750,6 +750,8 @@ it.each([
   { localReading: 'older', expectedLeft: 20, expectedClaude: 20, expectedGemini: 23 },
   { localReading: 'missing', expectedLeft: 20, expectedClaude: 20, expectedGemini: undefined },
   { localReading: 'newer', expectedLeft: 23, expectedClaude: 87, expectedGemini: 23 },
+  { localReading: 'older with a distinct remote window', expectedLeft: 0, expectedClaude: 0, expectedGemini: 23 },
+  { localReading: 'older but more complete', expectedLeft: 0, expectedClaude: 0, expectedGemini: 23 },
 ])('deduplicates remote plugin accounts and combines scoped readings when the local reading is $localReading', ({
   localReading, expectedLeft, expectedClaude, expectedGemini,
 }) => {
@@ -771,24 +773,31 @@ it.each([
         updatedAt: now - 1000,
         windows: [
           { label: 'Gemini', remainingPercent: geminiLeft, resetsAt: resetMs, models: ['gemini-4-neon'] },
-          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, models: ['claude-opus-5-5'] },
+          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] },
         ],
       },
     },
   });
 
   const localShared = agyAcc('local-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
+  if (localReading === 'older but more complete') {
+    localShared.usage!.plugin!.windows!.push({ label: 'Claude', remainingPercent: 0, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] });
+  }
   const localOther = agyAcc('local-2', 'dash@gmail.com', 'plugin:antigravity:agy:fp-dash', 58, 91);
   const remoteShared = {
     ...agyAcc('mini-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 20),
     usage: { plugin: { updatedAt: now - 500, windows: [
-      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, models: ['claude-opus-5-5'] },
+      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5'] },
+      ...(localReading === 'older with a distinct remote window'
+        ? [{ label: 'Claude', remainingPercent: 0, resetsAt: resetMs + HOUR * 1000, windowMinutes: 60, models: ['claude-opus-5-5'] }]
+        : []),
     ] } },
   };
   const localPoolShared = localReading === 'missing' ? { ...localShared, usage: undefined }
     : localReading === 'newer' ? { ...localShared, usage: { plugin: { ...localShared.usage!.plugin!, updatedAt: now } } }
       : localShared;
-  const remoteOnly = agyAcc('mini-2', 'cindy@huang.co', 'plugin:antigravity:agy:fp-cindy', 40, 100);
+  const remoteOnly = agyAcc('mini-2', 'cindy@huang.co', 'plugin:antigravity:agy:fp-cindy', 80, 100);
+  remoteOnly.usage!.plugin!.windows!.push({ label: 'Gemini', remainingPercent: 40, resetsAt: resetMs, models: ['gemini-4-neon'] });
 
   const anthropicRoute: ModelGroupSourceRoute = {
     id: 'auto:anthropic',
@@ -880,11 +889,19 @@ it.each([
   expect(graph.accounts.map((acc) => acc.name)).toEqual(['sub1@huang.co', 'dash@gmail.com', 'cindy@huang.co']);
   const sharedAccount = graph.accounts.find((acc) => acc.name === 'sub1@huang.co')!;
   expect(sharedAccount.left).toBe(expectedLeft);
+  if (localReading === 'older with a distinct remote window' || localReading === 'older but more complete') {
+    const windows = sharedAccount.usageCard!.windows.filter((window) => window.title === 'Claude');
+    expect(windows.map((window) => window.window.utilization))
+      .toEqual(localReading === 'older but more complete' ? [13, 100] : [80, 100]);
+    expect(new Set(windows.map((window) => window.key)).size).toBe(2);
+  }
   expect(sharedAccount.usageCard?.windows.find((window) => window.title === 'Gemini')?.window.utilization)
     .toBe(expectedGemini === undefined ? undefined : 100 - expectedGemini);
   const cindyAccount = graph.accounts.find((acc) => acc.name === 'cindy@huang.co')!;
   expect(cindyAccount.detail).toBe("Cindy's Mac mini");
   expect(cindyAccount.left).toBe(40);
+  expect(cindyAccount.usageCard?.windows.filter((window) => window.title === 'Gemini')
+    .map((window) => window.window.utilization)).toEqual([20, 60]);
   expect(iconsSeen).toContainEqual([agyProviderId, 'data:image/png;base64,REMOTE']);
 
   const providerSources = graph.groups.find((group) => group.key === 'provider')!.sources;
