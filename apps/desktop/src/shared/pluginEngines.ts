@@ -325,3 +325,186 @@ export function isPluginEngineKind(kind: unknown): kind is typeof PLUGIN_ENGINE_
 export function isPluginEngineSwitchSourceAllowed(source: string | null | undefined): boolean {
   return source !== 'review';
 }
+
+export function isPluginEngineSelectable(
+  engine: Pick<PluginEngineView, 'availability' | 'suspended'>,
+): boolean {
+  // 'unknown' = the plugin never published a status: allowed, the entry process reports failures.
+  return engine.availability.state !== 'unavailable' && engine.suspended !== true;
+}
+
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+export function isPureHostRoutedPluginEngine(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models'>,
+): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+}
+
+/**
+ * Whether Cindy's host model proxy (`resolveHostModelProxyRoute`) currently supports routing
+ * this provider to a host-routed plugin harness:
+ * - xAI / SuperGrok subscription accounts (`xai`, `xai-*`, `xai~*`, or `auth.native === 'xai'`)
+ * - User-configured BYOM custom providers (`source === 'user'`)
+ * Built-in providers whose auth/endpoints are not wired into the proxy (`openai`, `xd`,
+ * `anthropic`, etc.) return false so the picker and tools never offer a route that would fail at launch.
+ */
+export function isSupportedHostModelProxyProvider(
+  providerId: string,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): boolean {
+  if (provider) {
+    if (provider.auth?.native === 'xai') return true;
+    // Standalone ChatGPT/Codex or Claude subscription accounts are projected as `source: 'user'`
+    // with `auth.native` set; only BYOM custom providers without non-xAI native auth are supported.
+    if (provider.source === 'user' && !provider.auth?.native) return true;
+    return false;
+  }
+  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+}
+
+function outboundApiProtocols(api: string | null | undefined): readonly string[] {
+  if (!api) return [];
+  return api === 'openai-completions' ? ['openai-completions', 'openai-chat'] : [api];
+}
+
+export type HostRoutedPluginEngineCandidate = Pick<
+  PluginEngineView,
+  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting'
+> & { deviceId?: string | null };
+
+/**
+ * Returns host-routed plugin harnesses that can execute a Cindy model row (`entry`) on `deviceId`.
+ * Matches by host proxy support, device scope, optional provider allowlist, and advertised wire protocol.
+ */
+export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngineCandidate>(
+  engines: readonly T[],
+  entry: {
+    providerId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+  },
+  deviceId?: string | null,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): T[] {
+  // Host-routed harnesses are local-only (not offered for remote/borrowed computer model rows).
+  if (deviceId != null) return [];
+  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const entryProtocols = new Set<string>();
+  // Only match against protocols the provider endpoint actually serves (`outboundApi`), never the
+  // model vendor's `nativeApi` (which may differ when a custom provider serves a model via compat).
+  for (const cap of Object.values(entry.capabilities)) {
+    for (const protocol of outboundApiProtocols(cap?.outboundApi)) {
+      entryProtocols.add(protocol);
+    }
+  }
+  if (entryProtocols.size === 0) return [];
+  const isXaiSubscription = provider
+    ? provider.auth?.native === 'xai'
+    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
+  return engines.filter((engine) => {
+    if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.deviceId) return false;
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
+    const allowedProviders = engine.hostModelRouting.providers;
+    if (allowedProviders?.length) {
+      // Match the exact allowlist rule enforced by `createPluginHarnessModelProxyOpener`:
+      // exact provider id, or xAI subscription account when the allowlist includes `'xai'`.
+      const providerMatches = allowedProviders.some((slug) =>
+        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
+      if (!providerMatches) return false;
+    }
+    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+  });
+}
+
+function pickHostRoutedPluginHarnessCapability<
+  TCap extends { outboundApi?: string | null; wireModelId?: string | null },
+>(
+  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  entry: {
+    capabilities: Partial<Record<string, TCap>>;
+  },
+  preferredAgent?: string | null,
+): TCap | undefined {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return undefined;
+  const supportedSet = new Set<string>(supported);
+  const matches = (cap: TCap | undefined): boolean =>
+    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+  if (preferredAgent) {
+    const preferred = entry.capabilities[preferredAgent];
+    if (matches(preferred)) return preferred;
+  }
+  for (const agent of ['codex', 'pi', 'claude-code']) {
+    const cap = entry.capabilities[agent];
+    if (matches(cap)) return cap;
+  }
+  for (const cap of Object.values(entry.capabilities)) {
+    if (matches(cap)) return cap;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the wire model id for a matched host-routed plugin harness from the row's
+ * protocol-compatible capabilities (preferring `preferredAgent` when its `outboundApi` is
+ * already compatible, then following `codex → pi → claude-code` runtime order).
+ */
+export function resolveHostRoutedPluginHarnessModelId(
+  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+  preferredAgent?: string | null,
+  fallbackModelId?: string | null,
+): string {
+  const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent);
+  if (matched) {
+    if (preferredAgent && matched === entry.capabilities[preferredAgent]) {
+      return matched.wireModelId ?? fallbackModelId ?? entry.modelId;
+    }
+    return matched.wireModelId ?? entry.modelId;
+  }
+  return fallbackModelId ?? entry.modelId;
+}
+
+/**
+ * Resolves the selectable plugin-engine efforts and default effort for a matched host-routed
+ * plugin harness row, matching the same protocol-compatible capability order as model resolution.
+ */
+export function resolveHostRoutedPluginHarnessEfforts(
+  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  entry: {
+    capabilities: Partial<
+      Record<
+        string,
+        {
+          outboundApi?: string | null;
+          wireModelId?: string | null;
+          efforts?: readonly string[];
+          defaultEffort?: string | null;
+        }
+      >
+    >;
+  },
+  preferredAgent?: string | null,
+): { efforts: PluginEngineEffort[]; defaultEffort: PluginEngineEffort | '' } {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return { efforts: [], defaultEffort: '' };
+  const supportedSet = new Set<string>(supported);
+  const effortSet = new Set<PluginEngineEffort>();
+  for (const cap of Object.values(entry.capabilities)) {
+    if (!cap || !outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol))) continue;
+    for (const effort of cap.efforts ?? []) {
+      if (isPluginEngineEffort(effort)) effortSet.add(effort);
+    }
+  }
+  const efforts = PLUGIN_ENGINE_EFFORTS.filter((effort) => effortSet.has(effort));
+  const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent);
+  const declaredDefault = matched?.defaultEffort;
+  const defaultEffort = isPluginEngineEffort(declaredDefault) && efforts.includes(declaredDefault)
+    ? declaredDefault
+    : '';
+  return { efforts, defaultEffort };
+}

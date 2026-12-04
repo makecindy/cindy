@@ -3617,7 +3617,12 @@ export async function openRemoteLink(
       ),
     };
     if (isDelegatedToLiveDaemon()) {
-      const accepted = await openOutboundLinkViaRemoteDaemon(deviceId, openPayload);
+      const accepted = await openOutboundLinkViaRemoteDaemon(
+        deviceId,
+        openPayload,
+        undefined,
+        opts?.preSend ? { preSend: assertHandshakeAllowed } : undefined,
+      );
       if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
         closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
         throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
@@ -3807,6 +3812,7 @@ async function remoteInvokeLive(
         deviceId,
         { channel, args },
         resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        options?.preSend ? { preSend } : undefined,
       );
     }
     if (!client?.isLinkReady(deviceId))
@@ -3822,7 +3828,7 @@ async function remoteInvokeLive(
     if (isDelegatedToLiveDaemon()) {
       await ensureInvokeLinkReady(
         () => !daemonOutboundLinks.has(deviceId),
-        () => openRemoteLink(deviceId, { observed: false, preSend }),
+        () => openRemoteLink(deviceId, options?.preSend ? { observed: false, preSend } : { observed: false }),
         preSend,
       );
       preSend();
@@ -3831,6 +3837,7 @@ async function remoteInvokeLive(
           deviceId,
           { channel, args },
           resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+          options?.preSend ? { preSend } : undefined,
         );
       } catch (err) {
         if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
@@ -3867,7 +3874,10 @@ async function remoteInvokeLive(
       // invoke 启动后发生的 CLOSE_LINK 无感知,必须由持有旧代次的这里拒绝。
       () => {
         preSend();
-        return openRemoteLink(deviceId, { observed: false, preSend });
+        return openRemoteLink(
+          deviceId,
+          !isDelegatedToLiveDaemon() || options?.preSend ? { observed: false, preSend } : { observed: false },
+        );
       },
       () => assertRemoteControlTargetEnabled(deviceId),
       () => closeRemoteLink(deviceId),

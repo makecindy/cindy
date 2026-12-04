@@ -903,4 +903,255 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       edgeManager.dispose();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 RemoteDaemonServer + RemoteDaemonBridgeClient + DeviceLinkEdge + MockRelay，
+  //   直调生产 openOutboundLink / invokeOutbound，观测到达 relay 的真实远端帧。
+  // - 规则/Bug 依据：Review #14634 (6193109919) P2：启用独立守护进程后，队列等待发送槽位或冷链路建链期间插件被撤权，
+  //   守护进程必须在出队派发前向桌面复验调用授权（无法复验时 fail-closed 拒绝），不得再发出远端目录或建链帧。
+  // - 现有覆盖缺口：此前 deviceLinkEdge.test.ts 与 remoteInvokeSendGuard.test.ts 仅覆盖普通透传或内嵌 client 路径，
+  //   未覆盖独立守护进程队列等待撤权、冷链路建链撤权及旧守护进程缺少复验能力时的 fail-closed。
+  // - 最小失败输入：12 个并发 maker:provider:list 占满远端发送槽位后，第 13 个带 preSend 的目录请求入队期间撤权；
+  //   旧实现在出队时不会复验 preSend，会向 relay 发出第 13 个 invoke 帧。
+  // - tier：integration（真实本地 loopback WS 守护进程桥接 + 真实 DeviceLinkClient 调度器 + 模拟 relay）。
+  it('re-verifies outbound preSend on daemon dequeue/openLink and fails closed when daemon lacks capability', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'outbound-presend');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      onInvoke: async () => ({ ok: true, result: {} }),
+    });
+    await desktop.connect();
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Controller-Mac',
+      wsUrl: relay.url,
+      accessToken: 'ctrl-token',
+    });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    try {
+      // 1. Cold-link openOutboundLink revoked before daemon dispatch -> rejected with zero link-open frames on relay.
+      let openChecks = 0;
+      let coldAuthorized = true;
+      const coldOpenFrames: Envelope[] = [];
+      const origWaiters = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'cold-peer');
+      void origWaiters.then((frame) => coldOpenFrames.push(frame)).catch(() => {});
+
+      await expect(
+        desktop.openOutboundLink(
+          'cold-peer',
+          {
+            controllerName: 'Controller-Mac',
+            protocolVersion: PROTOCOL_VERSION,
+            appVersion: '2.0.0',
+            capabilities: [],
+          },
+          5_000,
+          {
+            preSend: () => {
+              openChecks += 1;
+              if (openChecks === 1) {
+                // Passes desktop handoff, then revokes before daemon pre-send verification runs.
+                coldAuthorized = false;
+                return;
+              }
+              if (!coldAuthorized) throw new Error('PLUGIN_REVOKED');
+            },
+          },
+        ),
+      ).rejects.toThrow('PLUGIN_REVOKED');
+      expect(openChecks).toBe(2);
+      expect(coldOpenFrames).toHaveLength(0);
+
+      // 2. Establish link to remote-mac, fill all 4 background invokeScheduler slots (`MAX_BACKGROUND_ACTIVE = 4`),
+      //    then enqueue a 5th `maker:provider:list` read with `preSend` and revoke authorization before a slot frees up.
+      const outOpenFrame = relay.nextFrame((e) => e.kind === 'link-open' && e.dst === 'remote-mac');
+      const openPromise = desktop.openOutboundLink('remote-mac', {
+        controllerName: 'Controller-Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+      });
+      const sentOpen = await outOpenFrame;
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: sentOpen.id,
+        src: 'remote-mac',
+        dst: 'daemon-dev-1',
+        payload: { appVersion: '2.0.0', allowlistHash: 'h', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] },
+      });
+      await openPromise;
+
+      const sentInvokes: Envelope[] = [];
+      const collectInvokes = (targetCount: number) =>
+        new Promise<void>((resolve) => {
+          const waitNext = () => {
+            if (sentInvokes.length >= targetCount) {
+              resolve();
+              return;
+            }
+            void relay!.nextFrame((e) => e.kind === 'invoke' && e.dst === 'remote-mac').then((frame) => {
+              sentInvokes.push(frame);
+              waitNext();
+            });
+          };
+          waitNext();
+        });
+
+      const fillSlotsDone = collectInvokes(4);
+      const occupying = Array.from({ length: 4 }, (_, idx) =>
+        desktop!.invokeOutbound('remote-mac', {
+          channel: 'maker:provider:list',
+          args: [{ slot: idx }],
+        }, 10_000),
+      );
+      await fillSlotsDone;
+      expect(sentInvokes).toHaveLength(4);
+
+      // Enqueue the 5th request with preSend; it passes desktop handoff and parks in daemon's InvokeScheduler.
+      let queuedAuthorized = true;
+      let queuedChecks = 0;
+      const extraFrame = relay.nextFrame((e) => e.kind === 'invoke' && e.dst === 'remote-mac');
+      let leakedExtraFrame = false;
+      void extraFrame.then(() => { leakedExtraFrame = true; }).catch(() => {});
+
+      const invokeSpy = vi.spyOn(edgeManager.edge!, 'invokeOutbound');
+      const queuedRequest = desktop.invokeOutbound(
+        'remote-mac',
+        { channel: 'maker:provider:list', args: [{ slot: 'revoked-while-queued' }] },
+        10_000,
+        {
+          preSend: () => {
+            queuedChecks += 1;
+            if (!queuedAuthorized) throw new Error('PLUGIN_REVOKED');
+          },
+        },
+      );
+
+      // Wait until the daemon has actually received and enqueued the 5th request in InvokeScheduler.
+      await vi.waitFor(() => expect(invokeSpy).toHaveBeenCalledTimes(1));
+      expect(queuedChecks).toBe(1);
+      expect(leakedExtraFrame).toBe(false);
+
+      // Revoke plugin authorization while queued, then finish the 4 occupying requests so the 5th dequeues.
+      queuedAuthorized = false;
+      for (const frame of sentInvokes) {
+        relay.sendToDaemon({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: 'remote-mac',
+          dst: 'daemon-dev-1',
+          payload: { ok: true, result: { providers: [] } },
+        });
+      }
+      await Promise.all(occupying);
+
+      await expect(queuedRequest).rejects.toThrow('PLUGIN_REVOKED');
+      expect(queuedChecks).toBe(2);
+      expect(leakedExtraFrame).toBe(false);
+
+      // 3. Fail closed when connected to an older daemon that does not advertise outboundPreSendCheck.
+      const legacyTmp = path.join(tmpRoot, 'legacy-daemon-presend');
+      await fs.mkdir(legacyTmp, { recursive: true });
+      const { WebSocketServer } = await import('ws');
+      const legacyServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await new Promise<void>((resolve) => legacyServer.once('listening', () => resolve()));
+      const legacyPort = (legacyServer.address() as { port: number }).port;
+      const legacyMessages: unknown[] = [];
+      legacyServer.on('connection', (ws) => {
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(String(raw)) as { type?: string };
+          legacyMessages.push(msg);
+          if (msg.type === 'hello') {
+            ws.send(JSON.stringify({
+              type: 'welcome',
+              protocolVersion: 1,
+              daemonVersion: '0.0.9',
+              instanceId: 'legacy-instance',
+              activeRemoteDesktop: null,
+              upgrade: {
+                runningVersion: '0.0.9',
+                stagedVersion: null,
+                previousVersion: null,
+                status: 'idle',
+                blockReasons: [],
+                stagedAt: null,
+                lastBusyAt: null,
+                disconnectGraceMs: 0,
+                applyAttempts: 0,
+              },
+            }));
+          }
+        });
+      });
+      const { buildRemoteDaemonPaths } = await import('../paths.js');
+      const legacyPaths = buildRemoteDaemonPaths(legacyTmp);
+      await fs.mkdir(path.dirname(legacyPaths.endpointFile), { recursive: true });
+      await fs.mkdir(path.dirname(legacyPaths.tokenFile), { recursive: true });
+      await fs.writeFile(legacyPaths.tokenFile, `${'a'.repeat(64)}\n`, 'utf8');
+      await fs.writeFile(
+        legacyPaths.endpointFile,
+        JSON.stringify({
+          protocolVersion: 1,
+          daemonVersion: '0.0.9',
+          instanceId: 'legacy-instance',
+          url: `http://127.0.0.1:${legacyPort}`,
+          wsUrl: `ws://127.0.0.1:${legacyPort}/ws`,
+          pid: process.pid,
+          startedAt: Date.now(),
+          installRoot: legacyTmp,
+          activeVersionDir: null,
+          platform: process.platform,
+        }),
+        'utf8',
+      );
+      const legacyClient = new RemoteDaemonBridgeClient({
+        rootDir: legacyTmp,
+        kind: 'desktop',
+        appVersion: '2.0.0',
+        onInvoke: async () => ({ ok: true, result: {} }),
+      });
+      try {
+        await legacyClient.connect();
+        await expect(
+          legacyClient.openOutboundLink(
+            'remote-mac',
+            { controllerName: 'Controller-Mac', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+            5_000,
+            { preSend: () => {} },
+          ),
+        ).rejects.toMatchObject({ code: 'VERSION_MISMATCH' });
+        await expect(
+          legacyClient.invokeOutbound(
+            'remote-mac',
+            { channel: 'maker:provider:list', args: [] },
+            5_000,
+            { preSend: () => {} },
+          ),
+        ).rejects.toMatchObject({ code: 'VERSION_MISMATCH' });
+        expect(legacyMessages.filter((m) => (m as { type?: string }).type !== 'hello')).toEqual([]);
+      } finally {
+        legacyClient.disconnect();
+        await new Promise<void>((resolve) => legacyServer.close(() => resolve()));
+      }
+    } finally {
+      edgeManager.dispose();
+    }
+  });
 });

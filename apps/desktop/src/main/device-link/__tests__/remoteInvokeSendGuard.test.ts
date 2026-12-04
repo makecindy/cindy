@@ -960,3 +960,117 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     }
   },
 );
+
+// 测试价值
+// - 生产入口与可观察结果：真实编译 device-link/index.ts 的 openRemoteLink + remoteInvokeLive + remoteBackgroundInvoke，
+//   在 isDelegatedToLiveDaemon() === true 时验证冷链路建链与目录调用都把 preSend 透传给独立守护进程桥接。
+// - 规则/Bug 依据：Review #14634 (6193109919) P2：桌面交接给独立守护进程时此前未透传 preSend，导致守护进程无法复核授权。
+// - 现有覆盖缺口：本文件所有测试此前固定 isDelegatedToLiveDaemon: () => false，从未覆盖独立守护进程委派路径。
+// - 最小失败输入：isDelegatedToLiveDaemon() 返回 true，带 preSend 调 remoteBackgroundInvoke，断言 open/invoke 桥接均收到
+//   options.preSend 并在守护进程侧复验失败时中止派发。
+// - tier：unit（真实编译生产函数 + 守护进程桥接桩）。
+it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
+  'forwards preSend through delegated remote-daemon openOutboundLink and invokeOutbound (%s)',
+  async (scenario) => {
+    const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) && [
+        'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+      ].includes(node.name?.text ?? ''));
+    const withOpenLinkCode = ts.transpileModule(
+      withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+
+    let authorized = true;
+    const daemonOpenLink = vi.fn(async (_dst: string, _payload: unknown, _timeout?: number, opts?: { preSend?: () => void }) => {
+      expect(typeof opts?.preSend).toBe('function');
+      if (scenario === 'open-revoked') authorized = false;
+      opts?.preSend?.();
+      return { appVersion: '1', allowlistHash: 'h' };
+    });
+    const daemonInvoke = vi.fn(async (_dst: string, _payload: unknown, _timeout?: number, opts?: { preSend?: () => void }) => {
+      expect(typeof opts?.preSend).toBe('function');
+      if (scenario === 'invoke-revoked') authorized = false;
+      opts?.preSend?.();
+      return { ok: true as const, result: { providers: [] } };
+    });
+
+    const epochs = new Map<string, number>();
+    const dependencies = {
+      DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      parseProviderSharePeer, providerShareHostPeer,
+      parseProviderShareAgentDeviceId: () => null,
+      findReceivedShareForExecution: () => null,
+      activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+      getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
+      invokeProviderMetadataContinuity: (_target: string, _channel: string, _args: unknown[], read: () => unknown) => read(),
+      resolveRemoteAgentTargetWhenReady: async (id: string) => id,
+      assertBackgroundLinkAccepted: () => {}, snapshotSubscriptions: () => [],
+      getReceivedShares: () => [], isCrossRegionProviderShareTarget: () => false,
+      providerShareAccessEpoch: () => 0, isTemporaryProviderMetadataFailure, isShareAvailabilityRead, projectShareAvailabilityRead,
+      isProviderShareRefusal: () => false, noteProviderShareAccessFailure: vi.fn(),
+      PROVIDER_SHARE_UNAVAILABLE_MESSAGE: 'unavailable',
+      assertNotStandby: () => {},
+      assertRemoteControlTargetEnabled: () => {},
+      openLinkCloseEpochs: epochs,
+      daemonOutboundLinks: new Set<string>(),
+      isDelegatedToLiveDaemon: () => true,
+      openOutboundLinkViaRemoteDaemon: daemonOpenLink,
+      invokeOutboundViaRemoteDaemon: daemonInvoke,
+      closeOutboundLinkViaRemoteDaemon: () => {},
+      isProviderSharePeer: () => false,
+      replayActiveSubscriptions: () => {},
+      shortDeviceRef: (id: string) => id,
+      orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+      remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
+      openLinkInFlight: new Map(),
+      revokedByRemote: new Set<string>(),
+      invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
+      linkedShareUpgrade: null,
+      transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      ensureOnlineForRequest: async () => {},
+      isScopedPeer: () => false,
+      tryPeerInvoke: async () => null,
+      resolveRemoteInvokeTimeoutMs: () => undefined,
+      canUpgradeLinkedShareBackgroundLink: () => false,
+      linkOpenCapabilities: () => [],
+      deviceName: () => 'test',
+      app: { getVersion: () => '1.0.0' },
+      CONTROLLER_CAPABILITIES: [],
+      OPEN_LINK_OBSERVATION_CHANNEL: 'open-link',
+      responsivenessTracker: null,
+      client: null,
+    };
+
+    const { remoteBackgroundInvoke } = new Function(
+      ...Object.keys(dependencies),
+      withOpenLinkCode + '; return { remoteBackgroundInvoke };',
+    )(...Object.values(dependencies)) as {
+      remoteBackgroundInvoke: (
+        deviceId: string,
+        channel: string,
+        args: unknown[],
+        options?: { preSend?: () => void },
+      ) => Promise<unknown>;
+    };
+
+    const call = remoteBackgroundInvoke('peer-daemon', 'maker:provider:list', [], {
+      preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
+    });
+
+    if (scenario === 'valid') {
+      await expect(call).resolves.toEqual({ ok: true, result: { providers: [] } });
+      expect(daemonOpenLink).toHaveBeenCalledTimes(1);
+      expect(daemonInvoke).toHaveBeenCalledTimes(1);
+    } else if (scenario === 'open-revoked') {
+      await expect(call).rejects.toThrow('PLUGIN_REVOKED');
+      expect(daemonOpenLink).toHaveBeenCalledTimes(1);
+      expect(daemonInvoke).not.toHaveBeenCalled();
+    } else {
+      await expect(call).rejects.toThrow('PLUGIN_REVOKED');
+      expect(daemonOpenLink).toHaveBeenCalledTimes(1);
+      expect(daemonInvoke).toHaveBeenCalledTimes(1);
+    }
+  },
+);

@@ -1,13 +1,27 @@
 import { readRemotePluginEngines, readRemoteVisibleProviders } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { randomUUID } from 'node:crypto';
-import { effectiveSourceIdForModel, isModelVisible, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
+import {
+  effectiveSourceIdForModel,
+  isModelVisible,
+  isModelSelectableForNewRoute,
+  unifiedModelEntries,
+  type AgentKind,
+  type CatalogModel,
+  type ProviderView,
+} from '@cindy/model-providers';
 import type { resolveNewMakerDefaultTuple } from '../../shared/newMakerDefaultTuple.js';
 import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
 import { listPluginEngineViews } from './pluginEnginesIpc.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
+  isPureHostRoutedPluginEngine,
+  matchingHostRoutedPluginHarnesses,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineHostRoutedProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginHarnessEfforts,
+  resolveHostRoutedPluginHarnessModelId,
   type PluginEngineEffort,
 } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -229,54 +243,121 @@ function availableRemoteBuiltinModels(input: {
  */
 export function pluginEngineModelChoices(
   engines: ReturnType<typeof listPluginEngineViews> = listPluginEngineViews(),
-  options: { agentDeviceId?: string | null; currentRoute?: CompanionModelRoute | null } = {},
+  options: {
+    agentDeviceId?: string | null;
+    currentRoute?: CompanionModelRoute | null;
+    hostCatalog?: {
+      providers: readonly ProviderView[];
+      enabled: (agent: AgentKind, providerId: string, model: CatalogModel) => boolean;
+    };
+  } = {},
 ): AppDefaultModelChoice[] {
   const agentDeviceId = options.agentDeviceId || undefined;
   const current = options.currentRoute?.harness === 'acp'
     && (options.currentRoute.agentDeviceId ?? undefined) === agentDeviceId
     ? options.currentRoute : null;
-  return engines
-    .filter(engine =>
-      !!pluginEngineKeyFromProviderId(engine.providerId)
-      && engine.availability.state !== 'unavailable'
-      && !engine.hidden
-      && !engine.suspended)
-    .flatMap(engine => {
-      // The engine default stays a choice whenever the engine allows it, as the saved-chain check
-      // (`resolveAvailableTaskModels`) does: a chain or default saved with it must stay editable once
-      // the engine reports its models.
-      const models = engine.defaultModelAllowed === false || engine.models.some(model => model.id === PLUGIN_ENGINE_DEFAULT_MODEL)
-        ? engine.models
-        : [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }, ...engine.models];
-      return models.map(model => {
-        const efforts = (model.efforts ?? []).filter(isPluginEngineEffort);
-        let effort: string = model.defaultEffort && efforts.includes(model.defaultEffort) ? model.defaultEffort : '';
-        if (current && current.providerId === engine.providerId && current.model === model.id) {
-          if (current.effort && efforts.includes(current.effort as PluginEngineEffort)) effort = current.effort;
-          else if (current.effort === '') effort = '';
-        }
-        const route: BotModelRoute = {
-          harness: 'acp',
-          providerId: engine.providerId,
-          model: model.id,
-          effort,
-          fastMode: false,
-          ...(agentDeviceId ? { agentDeviceId } : {}),
-        };
-        const id = agentDeviceId
-          ? JSON.stringify([route.harness, route.providerId, route.model, agentDeviceId])
-          : JSON.stringify([route.harness, route.providerId, route.model]);
-        return {
-          id,
-          route,
-          efforts,
-          supportsFastMode: false,
-          supportsUltrafastMode: false,
-          engine: engine.name,
-          ...(model.displayName && model.displayName !== model.id ? { displayName: model.displayName } : {}),
-        };
-      });
+  const selectableEngines = engines.filter(engine =>
+    !!pluginEngineKeyFromProviderId(engine.providerId)
+    && engine.availability.state !== 'unavailable'
+    && !engine.hidden
+    && !engine.suspended);
+  const standaloneChoices: AppDefaultModelChoice[] = selectableEngines.flatMap(engine => {
+    // Pure host-routed plugin harnesses (`models: []` + `hostModelRouting`) only run on Cindy host
+    // providers (`acp-plugin:<key>@<hostProviderId>`) and never accept a standalone `default` route.
+    if (isPureHostRoutedPluginEngine(engine)) return [];
+    // The engine default stays a choice whenever the engine allows it, as the saved-chain check
+    // (`resolveAvailableTaskModels`) does: a chain or default saved with it must stay editable once
+    // the engine reports its models.
+    const models = engine.defaultModelAllowed === false || engine.models.some(model => model.id === PLUGIN_ENGINE_DEFAULT_MODEL)
+      ? engine.models
+      : [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }, ...engine.models];
+    return models.map(model => {
+      const efforts = (model.efforts ?? []).filter(isPluginEngineEffort);
+      let effort: string = model.defaultEffort && efforts.includes(model.defaultEffort) ? model.defaultEffort : '';
+      if (current && current.providerId === engine.providerId && current.model === model.id) {
+        if (current.effort && efforts.includes(current.effort as PluginEngineEffort)) effort = current.effort;
+        else if (current.effort === '') effort = '';
+      }
+      const route: BotModelRoute = {
+        harness: 'acp',
+        providerId: engine.providerId,
+        model: model.id,
+        effort,
+        fastMode: false,
+        ...(agentDeviceId ? { agentDeviceId } : {}),
+      };
+      const id = agentDeviceId
+        ? JSON.stringify([route.harness, route.providerId, route.model, agentDeviceId])
+        : JSON.stringify([route.harness, route.providerId, route.model]);
+      return {
+        id,
+        route,
+        efforts,
+        supportsFastMode: false,
+        supportsUltrafastMode: false,
+        engine: engine.name,
+        ...(model.displayName && model.displayName !== model.id ? { displayName: model.displayName } : {}),
+      };
     });
+  });
+
+  if (agentDeviceId || !options.hostCatalog) return standaloneChoices;
+  const hostRoutedEngines = selectableEngines.filter(engine =>
+    Boolean(engine.hostModelRouting?.protocols.length)
+    && !engine.accountProviderOf
+    && !engine.key.includes('~'));
+  if (hostRoutedEngines.length === 0) return standaloneChoices;
+
+  const { providers, enabled } = options.hostCatalog;
+  const providerById = new Map(providers.map(provider => [provider.id, provider]));
+  const entries = unifiedModelEntries({
+    providers,
+    isVisible: (providerId, model, agent) => enabled(agent, providerId, model),
+    includeHiddenProviders: true,
+    scope: 'draft',
+  });
+  const seenIds = new Set(standaloneChoices.map(choice => choice.id));
+  const hostRoutedChoices: AppDefaultModelChoice[] = [];
+  for (const entry of entries) {
+    const provider = providerById.get(entry.providerId);
+    const matchedEngines = matchingHostRoutedPluginHarnesses(hostRoutedEngines, entry, null, provider);
+    for (const engine of matchedEngines) {
+      const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, entry.providerId);
+      const preferredAgent = entry.recommended;
+      const routedModelId = resolveHostRoutedPluginHarnessModelId(
+        engine,
+        entry,
+        preferredAgent,
+        entry.capabilities[preferredAgent]?.wireModelId ?? entry.modelId,
+      );
+      const id = JSON.stringify(['acp', routedProviderId, routedModelId]);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const { efforts, defaultEffort } = resolveHostRoutedPluginHarnessEfforts(engine, entry, preferredAgent);
+      let effort: string = defaultEffort;
+      if (current && current.providerId === routedProviderId && current.model === routedModelId) {
+        if (current.effort && efforts.includes(current.effort as PluginEngineEffort)) effort = current.effort;
+        else if (current.effort === '') effort = '';
+      }
+      const route: BotModelRoute = {
+        harness: 'acp',
+        providerId: routedProviderId,
+        model: routedModelId,
+        effort,
+        fastMode: false,
+      };
+      hostRoutedChoices.push({
+        id,
+        route,
+        efforts,
+        supportsFastMode: false,
+        supportsUltrafastMode: false,
+        engine: engine.name,
+        ...(entry.displayName && entry.displayName !== routedModelId ? { displayName: entry.displayName } : {}),
+      });
+    }
+  }
+  return [...standaloneChoices, ...hostRoutedChoices];
 }
 
 /** Compatibility alias for callers that project local plugin engine choices (e.g. Group Cindy fallback). */
@@ -321,7 +402,10 @@ async function readLocalSelection(options: { includeLocations?: boolean } = {}) 
     enabled: (agent, providerId, model) => isModelVisible(getModelVisibilityOverride(agent, providerId, model.id), model.defaultEnabled),
   } satisfies Parameters<typeof availableAppDefaultModels>[0];
   const builtinAvailable = availableAppDefaultModels(inputs);
-  const pluginAvailable = pluginEngineModelChoices(listPluginEngineViews(), { currentRoute: current });
+  const pluginAvailable = pluginEngineModelChoices(listPluginEngineViews(), {
+    currentRoute: current,
+    hostCatalog: { providers, enabled: inputs.enabled },
+  });
   const available: AppDefaultModelChoice[] = [...builtinAvailable, ...pluginAvailable];
   return { owner, assertOwner, current, currentOverlay, location: null as string | null, locations, available, builtinAvailable, inputs };
 }
@@ -528,11 +612,22 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
     }
     if (route.harness === 'acp') {
       if (route.fastMode) return null;
+      if (!route.agentDeviceId && pluginEngineHostProviderIdFromProviderId(route.providerId)) {
+        const local = await readLocal();
+        assertOwner();
+        const choice = local.available.find(item => item.route.harness === 'acp'
+          && !item.route.agentDeviceId
+          && item.route.providerId === route.providerId
+          && item.route.model === route.model);
+        if (!choice) return null;
+        if (route.effort && (!isPluginEngineEffort(route.effort) || !choice.efforts.includes(route.effort))) return null;
+        return route;
+      }
       const engines = route.agentDeviceId ? await readEngines(route.agentDeviceId) : localEngines;
       assertOwner();
       const engine = engines.find(item => item.providerId === route.providerId
         && item.availability.state !== 'unavailable' && !item.suspended);
-      if (!engine) return null;
+      if (!engine || isPureHostRoutedPluginEngine(engine)) return null;
       const offered = engine.models.find(model => model.id === route.model);
       if (!offered && (route.model !== PLUGIN_ENGINE_DEFAULT_MODEL || engine.defaultModelAllowed === false)) return null;
       if (route.effort && (!isPluginEngineEffort(route.effort) || !offered?.efforts?.includes(route.effort))) return null;

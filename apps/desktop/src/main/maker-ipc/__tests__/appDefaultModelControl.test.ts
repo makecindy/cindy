@@ -15,7 +15,8 @@ import {
 import { setNewMakerDraftCache, syncNewMakerDraftCache } from '../../maker-host/newMakerDefaultsCache';
 
 const host = vi.hoisted(() => ({ owner: 'owner:1', enabled: true, connected: true, agents: ['codex'],
-  enableSecond: false, providers: vi.fn(), remote: vi.fn(), remoteProviders: vi.fn(), remotePlugin: vi.fn(), pluginEngines: vi.fn((): unknown[] => []) }));
+  enableSecond: false, visibilityOverride: undefined as undefined | ((a: string, p: string, m: string) => boolean | undefined),
+  providers: vi.fn(), remote: vi.fn(), remoteProviders: vi.fn(), remotePlugin: vi.fn(), pluginEngines: vi.fn((): unknown[] => []) }));
 vi.mock('../pluginEnginesIpc.js', () => ({ listPluginEngineViews: host.pluginEngines }));
 vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
   readRemoteProviderRoute: host.remote,
@@ -27,7 +28,9 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders: host.providers }),
 }));
 vi.mock('../../maker-host/model-visibility-mirror.js', () => ({
-  waitForModelVisibilityMirror: async () => {}, getModelVisibilityOverride: (_a: string, _p: string, model: string) => host.enabled && (model === 'luna' || (model === 'sol' && host.enableSecond)),
+  waitForModelVisibilityMirror: async () => {},
+  getModelVisibilityOverride: (a: string, p: string, model: string) =>
+    host.visibilityOverride ? host.visibilityOverride(a, p, model) : (host.enabled && (model === 'luna' || (model === 'sol' && host.enableSecond))),
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => host.owner, isAppSessionBoundaryPending: () => false,
@@ -61,6 +64,7 @@ const id = JSON.stringify(['codex', 'openai', 'luna']);
 
 beforeEach(() => {
   host.enableSecond = false;
+  host.visibilityOverride = undefined;
   host.pluginEngines.mockReset();
   host.pluginEngines.mockReturnValue([]);
   host.remoteProviders.mockReset();
@@ -850,5 +854,206 @@ describe('remote providers and ACP plugin engines for app default model', () => 
 
     await expect(pending).rejects.toThrow('账号');
     expect(wireSend).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：直调生产 inspectAppDefaultModel / changeAppDefaultModel / validateTaskModel，
+  //   验证本机纯宿主路由插件引擎（acp-plugin:<key>@<hostProviderId>）与界面 UnifiedModelPanel 的选路和 ID 生成完全一致。
+  // - 规则/Bug 依据：Review #14634 (6193109919) P2：合入 #15263 后界面把宿主模型路由保存为 acp-plugin:<key>@<hostProviderId>，
+  //   但旧工具目录只生成插件自己的 default 选项，导致 getter 不列当前宿主路由且 setter 无法回写同一 ID。
+  // - 现有覆盖缺口：此前 appDefaultModelControl.test.ts 仅测试带自有模型列表的独立 ACP 引擎，未覆盖 hostModelRouting 引擎。
+  // - 最小失败输入：纯宿主路由引擎（models: []，hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] }）+ 本机已连 xai/grok-4；
+  //   旧实现只返回 ["acp","acp-plugin:demo:grok","default"]，对 ["acp","acp-plugin:demo:grok@xai","grok-4"] 直接报不可用。
+  // - tier：unit（真实 appDefaultModelControl + 共享 unifiedModelEntries / matchingHostRoutedPluginHarnesses）。
+  it('lists and round-trips local host-routed ACP models selected in the UI without emitting a fake default entry', async () => {
+    const {
+      pluginEngineHostRoutedProviderId,
+      resolveHostRoutedPluginHarnessModelId,
+    } = await import('../../../shared/pluginEngines');
+    const { unifiedModelEntries } = await import('@cindy/model-providers');
+
+    const pureHostEngine = {
+      key: 'demo:grok',
+      providerId: 'acp-plugin:demo:grok',
+      ghostId: 'demo',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+      defaultPermissionMode: 'ask' as const,
+      hostModelRouting: {
+        protocols: ['openai-responses' as const, 'openai-chat' as const],
+        providers: ['xai'],
+      },
+    };
+    const byomHarness = {
+      key: 'demo:open-harness',
+      providerId: 'acp-plugin:demo:open-harness',
+      ghostId: 'demo',
+      harnessId: 'open-harness',
+      name: 'Open Harness',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [{ id: 'ask' as const, displayName: 'Ask' }],
+      defaultPermissionMode: 'ask' as const,
+      hostModelRouting: {
+        protocols: ['openai-chat' as const],
+      },
+    };
+    const xaiProvider = {
+      id: 'xai',
+      source: 'builtin',
+      connected: true,
+      auth: { native: 'xai' },
+      agents: ['codex', 'pi'],
+      routing: {
+        codex: { upstream: 'https://api.x.ai/v1', authStrategy: 'oauth-passthrough' },
+        pi: { upstream: 'https://api.x.ai/v1', api: 'openai-responses', authStrategy: 'oauth-passthrough' },
+      },
+      models: {
+        codex: [
+          {
+            id: 'grok-4',
+            displayName: 'Grok 4',
+            status: 'active',
+            mode: 'chat',
+            defaultEnabled: true,
+            efforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+            supportsFastMode: false,
+          },
+          {
+            id: 'grok-hidden',
+            displayName: 'Grok Hidden',
+            status: 'active',
+            mode: 'chat',
+            defaultEnabled: false,
+            efforts: ['medium'],
+            defaultEffort: 'medium',
+            supportsFastMode: false,
+          },
+        ],
+        pi: [
+          {
+            id: 'grok-4',
+            displayName: 'Grok 4',
+            status: 'active',
+            mode: 'chat',
+            defaultEnabled: true,
+            efforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+            supportsFastMode: false,
+          },
+        ],
+      },
+    } as unknown as ProviderView;
+    const byomProvider = {
+      id: 'custom-openai',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      routing: {
+        pi: { upstream: 'https://custom.invalid/v1', wireProtocol: 'openai-completions', authStrategy: 'api-key' },
+      },
+      models: {
+        pi: [
+          {
+            id: 'org/my-model',
+            displayName: 'My Custom Model',
+            piApi: 'openai-completions',
+            status: 'active',
+            mode: 'chat',
+            defaultEnabled: true,
+            efforts: ['low', 'high'],
+            defaultEffort: 'low',
+            supportsFastMode: false,
+          },
+        ],
+      },
+    } as unknown as ProviderView;
+    const unsupportedBuiltinProvider = {
+      id: 'openai',
+      source: 'builtin',
+      connected: true,
+      agents: ['codex'],
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: {
+        codex: [{ id: 'luna', status: 'active', mode: 'chat', defaultEnabled: true, efforts: ['low', 'medium'], defaultEffort: 'medium', supportsFastMode: true }],
+      },
+    } as unknown as ProviderView;
+
+    host.agents = ['codex', 'pi'];
+    host.visibilityOverride = () => undefined;
+    host.providers.mockImplementation(async () => [xaiProvider, byomProvider, unsupportedBuiltinProvider]);
+    host.pluginEngines.mockReturnValue([pureHostEngine, byomHarness]);
+
+    // Compute the exact providerId + modelId that UnifiedModelPanel saves when the user picks Grok Harness on xai/grok-4.
+    const uiEntry = unifiedModelEntries({
+      providers: [xaiProvider, byomProvider, unsupportedBuiltinProvider],
+      includeHiddenProviders: true,
+      scope: 'draft',
+    }).find((item) => item.providerId === 'xai' && item.modelId === 'grok-4');
+    expect(uiEntry).toBeDefined();
+    const uiRoutedProviderId = pluginEngineHostRoutedProviderId(pureHostEngine.key, uiEntry!.providerId);
+    const uiRoutedModelId = resolveHostRoutedPluginHarnessModelId(
+      pureHostEngine,
+      uiEntry!,
+      uiEntry!.recommended,
+      uiEntry!.capabilities[uiEntry!.recommended]?.wireModelId ?? uiEntry!.modelId,
+    );
+    const uiRoutedId = JSON.stringify(['acp', uiRoutedProviderId, uiRoutedModelId]);
+    const uiRoutedRoute: CompanionModelRoute = {
+      harness: 'acp',
+      providerId: uiRoutedProviderId,
+      model: uiRoutedModelId,
+      effort: 'high',
+      fastMode: false,
+    };
+
+    // 1. UI selected the host-routed ACP model -> getter exposes current and lists the exact same ID,
+    //    never synthesizes a bogus standalone `default` entry for pure host-routed engines,
+    //    never offers unsupported built-in `openai` or disabled `grok-hidden`, and includes BYOM custom provider.
+    mirror(uiRoutedRoute);
+    const inspection = await inspectAppDefaultModel();
+    expect(inspection.current).toEqual(uiRoutedRoute);
+    expect(inspection.available.some((item) => item.id === JSON.stringify(['acp', pureHostEngine.providerId, 'default']))).toBe(false);
+    expect(inspection.available.some((item) => item.id === JSON.stringify(['acp', byomHarness.providerId, 'default']))).toBe(false);
+    expect(inspection.available.some((item) => item.route.providerId === 'acp-plugin:demo:grok@openai')).toBe(false);
+    expect(inspection.available.some((item) => item.route.providerId === 'acp-plugin:demo:open-harness@openai')).toBe(false);
+    expect(inspection.available.some((item) => item.route.model === 'grok-hidden')).toBe(false);
+    expect(inspection.available).toContainEqual(
+      expect.objectContaining({
+        id: uiRoutedId,
+        route: uiRoutedRoute,
+        efforts: ['low', 'medium', 'high'],
+        supportsFastMode: false,
+        engine: 'Grok Harness',
+      }),
+    );
+    expect(inspection.available).toContainEqual(
+      expect.objectContaining({
+        id: JSON.stringify(['acp', 'acp-plugin:demo:open-harness@custom-openai', 'org/my-model']),
+        route: {
+          harness: 'acp',
+          providerId: 'acp-plugin:demo:open-harness@custom-openai',
+          model: 'org/my-model',
+          effort: 'low',
+          fastMode: false,
+        },
+        efforts: ['low', 'high'],
+        engine: 'Open Harness',
+      }),
+    );
+
+    // 2. Switch away to built-in model, then set back to the exact UI-routed ACP ID via setter + validateTaskModel.
+    mirror(route);
+    configureAppDefaultModelSelection((selection) => {
+      mirror(selection.route, selection.requestId);
+    });
+    const setResult = await changeAppDefaultModel(uiRoutedId, 'high');
+    expect(setResult.current).toEqual(uiRoutedRoute);
+    expect(await validateTaskModel(uiRoutedRoute)).toBe(true);
+    expect(await validateTaskModel({ harness: 'acp', providerId: pureHostEngine.providerId, model: 'default', effort: '', fastMode: false })).toBe(false);
   });
 });

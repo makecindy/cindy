@@ -2258,9 +2258,13 @@ export class DeviceLinkClient {
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void> },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
+    if (options?.preSendAsync) {
+      await options.preSendAsync();
+      options?.preSend?.();
+    }
     // 主动开链 = 控制意图续新:清除出站关闭标记,后续 transport-timeout 恢复照常。
     this.getPeerTransport(dst).outboundExplicitlyClosed = false;
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
@@ -2375,7 +2379,7 @@ export class DeviceLinkClient {
     dst: string,
     payload: InvokePayload,
     timeoutMs?: number,
-    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       /**
        * Local-only write receipt: runs once, at the first socket write of this call's own invoke request (the same point that
        * marks its failure `inFlight`), before the call settles. A call that settles without it never wrote its request:
@@ -2397,7 +2401,9 @@ export class DeviceLinkClient {
       wireTimeoutMs: number | undefined,
       hooks: {
         checkBeforeSend: () => void;
+        checkBeforeSendAsync?: () => Promise<void>;
         checkBeforeRetry: () => void;
+        checkBeforeRetryAsync?: () => Promise<void>;
         canRerouteBeforeWrite?: () => boolean;
         setUnderlyingControls?: (controls: ListingUnderlyingControls) => void;
       },
@@ -2406,8 +2412,12 @@ export class DeviceLinkClient {
       const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.timing.requestTimeoutMs, 30_000);
       const admissionMs = Math.round(this.monotonicNow() - queuedAt);
       // Admission may wait: validate caller ownership/cancellation after dequeue,
-      // synchronously before creating the request or retaining a transport frame.
+      // before creating the request or retaining a transport frame.
       hooks.checkBeforeSend();
+      if (hooks.checkBeforeSendAsync) {
+        await hooks.checkBeforeSendAsync();
+        hooks.checkBeforeSend();
+      }
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }
@@ -2483,6 +2493,10 @@ export class DeviceLinkClient {
         const timeout = outcome.retry === 'full-timeout' ? wireTimeoutMs : remainingMs;
         if (outcome.retry === 'full-timeout' || remainingMs >= 100) {
           hooks.checkBeforeRetry();
+          if (hooks.checkBeforeRetryAsync) {
+            await hooks.checkBeforeRetryAsync();
+            hooks.checkBeforeRetry();
+          }
           sentId = createRequestId();
           outcome = await attempt(sentId, outcome.retry === 'full-timeout', timeout);
         }
@@ -2499,7 +2513,7 @@ export class DeviceLinkClient {
       }
       throw error;
     };
-    if (!bypassInvokeScheduling(payload)) {
+    if (!bypassInvokeScheduling(payload) && !options?.preSendAsync) {
       const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.(this.ws)?.peerChallenge ? 'signed' : 'plain'}`;
       const coalesced = this.listingReadCoalescer.run(
         scopeKey,
@@ -2530,6 +2544,7 @@ export class DeviceLinkClient {
     };
     const send = () => executeWire(payload, timeoutMs, {
       checkBeforeSend: directGuards,
+      ...(options?.preSendAsync ? { checkBeforeSendAsync: options.preSendAsync, checkBeforeRetryAsync: options.preSendAsync } : {}),
       checkBeforeRetry: directGuards,
       canRerouteBeforeWrite: options?.canRerouteBeforeWrite,
     });
