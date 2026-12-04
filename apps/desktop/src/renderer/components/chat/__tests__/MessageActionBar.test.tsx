@@ -352,6 +352,8 @@ describe('MessageActionBar', () => {
     const edit = screen.getByRole('button', { name: 'chat.messageActionBar.edit' }) as HTMLButtonElement;
     expect(edit.disabled).toBe(true);
     expect(edit.getAttribute('aria-description')).toBe('Rewind the full turn first');
+    // DESIGN §14.6: the shared Tip explains it; a native title would show a second tooltip.
+    expect(edit.closest('[title]')).toBeNull();
     fireEvent.click(edit);
     expect(onEdit).not.toHaveBeenCalled();
   });

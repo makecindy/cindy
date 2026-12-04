@@ -663,7 +663,7 @@ export function MessageActionBar({
   const editBtn = (onEdit || editDisabledReason) && !editInMenu && (
     <Tooltip.Root key="edit">
       <Tooltip.Trigger asChild>
-        <span className="inline-flex" title={editDisabledReason}>
+        <span className="inline-flex">
         <button
           type="button"
           onClick={(e) => {
