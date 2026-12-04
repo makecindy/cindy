@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SwipeableProps } from "@/platform/gestureHandler";
 import type { RemoteSession } from "@/session/types";
 import { SwipeableSessionRow } from "@/session/SwipeableSessionRow.ios";
+import { createSwipeRowRegistry } from "@/session/swipeRowRegistry";
 
 const runtime = vi.hoisted(() => ({
   rowWidth: 400,
@@ -18,6 +19,7 @@ const runtime = vi.hoisted(() => ({
   holdDisclosure: vi.fn(),
   reactions: new Set<() => void>(),
   styles: [] as Array<() => Record<string, unknown>>,
+  pendingOnRN: null as Array<() => void> | null,
 }));
 vi.mock("react-native", () => ({
   View: ({ children, onLayout }: { children?: React.ReactNode; onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void }) => {
@@ -118,7 +120,10 @@ vi.mock("react-native-reanimated", async () => {
   };
 });
 vi.mock("react-native-worklets", () => ({
-  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => {
+    if (runtime.pendingOnRN) runtime.pendingOnRN.push(() => fn(...args));
+    else fn(...args);
+  },
   scheduleOnUI: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
 }));
 vi.mock("lucide-react-native", () =>
@@ -142,7 +147,9 @@ vi.mock("@/session/listDisclosureTransition", () => ({
   useDisclosurePrepare: () => () => {},
   useDisclosureHold: () => runtime.holdDisclosure,
 }));
-vi.mock("@/session/swipeRowRegistry", () => ({
+vi.mock("@/i18n", () => ({ i18n: { t: (key: string) => key } }));
+vi.mock("@/session/swipeRowRegistry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/session/swipeRowRegistry")>()),
   pinToggleAction: () => ({ label: "pin" }),
   statusToggleAction: (status?: string) =>
     status === "archived"
@@ -173,15 +180,15 @@ const controls = {
   onArchive: vi.fn(),
   onTogglePin: vi.fn(),
   onShowOptions: vi.fn(),
-  registry: { onRowOpen: vi.fn(), onRowClose: vi.fn(), closeOpenRow: vi.fn() },
+  registry: createSwipeRowRegistry(),
 };
-function render(id: string) {
+function render(id: string, status: RemoteSession['status'] = "active") {
   act(() =>
     root.render(
       <SwipeableSessionRow
         {...controls}
         testID="swipe"
-        session={{ id, status: "active" } as RemoteSession}
+        session={{ id, status } as RemoteSession}
       >
         row
       </SwipeableSessionRow>,
@@ -200,6 +207,9 @@ beforeEach(() => {
   runtime.rowWidth = 400;
   runtime.translation.value = 0;
   runtime.styles = [];
+  runtime.pendingOnRN = null;
+  controls.registry = createSwipeRowRegistry();
+  vi.spyOn(controls.registry, "onRowClose");
   runtime.reactions.clear();
   runtime.holdDisclosure.mockImplementation(() => runtime.holdRelease);
   host = document.createElement("div");
@@ -430,6 +440,7 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
   });
   it("releases disclosure hold on cancel, partial open, or unmount, and handles right full-swipe without double close", () => {
     render("a");
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
     drag(-160);
     expect(runtime.holdDisclosure).toHaveBeenCalledExactlyOnceWith(true);
     act(() => runtime.props?.onSwipeableWillClose?.("right" as never));
@@ -439,6 +450,7 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     runtime.holdDisclosure.mockClear();
     runtime.holdRelease.mockClear();
     drag(0);
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
     drag(-160);
     expect(runtime.holdDisclosure).toHaveBeenCalledOnce();
     drag(-148);
@@ -456,10 +468,34 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     runtime.holdDisclosure.mockClear();
     runtime.holdRelease.mockClear();
     drag(0);
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
     drag(-160);
     expect(runtime.holdDisclosure).toHaveBeenCalledOnce();
     act(() => root.unmount());
     expect(runtime.holdRelease).toHaveBeenCalledOnce();
+  });
+
+  it.each(["commit", "unmount"])("ignores a queued panel extension after %s", (end) => {
+    render("a");
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    const queued: Array<() => void> = [];
+    runtime.pendingOnRN = queued;
+    drag(-160);
+    expect(queued).toHaveLength(1);
+    if (end === "unmount") act(() => root.unmount());
+    else act(() => runtime.props?.onSwipeableFullSwipe?.("left" as never));
+    act(() => queued.forEach((dispatch) => dispatch()));
+    expect(runtime.holdDisclosure).not.toHaveBeenCalled();
+  });
+
+  it("closes the committed swipe when an archived row stays mounted", () => {
+    render("a");
+    act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+    act(() => runtime.props?.onSwipeableFullSwipe?.("left" as never));
+    expect(runtime.close).not.toHaveBeenCalled();
+    render("a", "archived");
+    expect(runtime.close).toHaveBeenCalledOnce();
+    expect(controls.registry.closeOpenRow()).toBe(false);
   });
 });
 

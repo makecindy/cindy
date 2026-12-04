@@ -22,6 +22,7 @@ interface BoundaryProps {
   renderLeftActions(progress: object, translation: BoundaryTranslation): ReactNode;
   renderRightActions?: (progress: object, translation: BoundaryTranslation) => ReactNode;
   onSwipeableOpenStartDrag(direction?: 'left' | 'right'): void;
+  onSwipeableCloseStartDrag(direction?: 'left' | 'right'): void;
   onSwipeableWillClose?: (direction?: 'left' | 'right') => void;
   onSwipeableClose(): void;
   onSwipeableWillOpen(direction: 'left' | 'right'): void;
@@ -132,7 +133,7 @@ let root: Root;
 let host: HTMLDivElement;
 const controls = {
   onMarkRead: vi.fn(), onArchive: vi.fn(), onTogglePin: vi.fn(), onShowOptions: vi.fn(),
-  registry: { onRowOpen: vi.fn(), onRowClose: vi.fn(), closeOpenRow: vi.fn() },
+  registry: createSwipeRowRegistry(),
 };
 function render(id = 'row') {
   act(() => root.render(createElement(SwipeableSessionRow, {
@@ -141,6 +142,8 @@ function render(id = 'row') {
 }
 beforeEach(() => {
   vi.clearAllMocks(); runtime.release = 0; runtime.width = 400; runtime.rowWidth = 400; runtime.freezeAnimations = false; runtime.listeners.clear();
+  controls.registry = createSwipeRowRegistry();
+  vi.spyOn(controls.registry, 'onRowClose');
   runtime.holdDisclosure.mockImplementation(() => runtime.holdRelease);
   host = document.createElement('div'); root = createRoot(host);
 });
@@ -268,9 +271,14 @@ describe('classic swipe row lifecycle', () => {
     act(() => runtime.props.onSwipeableWillOpen('right'));
     expect(order).toEqual(['archive', 'release-hold']);
 
-    // Cancel after extending past panel also releases the hold.
     runtime.holdDisclosure.mockClear();
     runtime.holdRelease.mockClear();
+    act(() => {
+      for (const listener of runtime.listeners.values()) listener({ value: -200 });
+    });
+    expect(runtime.holdDisclosure).not.toHaveBeenCalled();
+
+    act(() => runtime.props.onSwipeableCloseStartDrag('right'));
     act(() => {
       for (const listener of runtime.listeners.values()) listener({ value: -160 });
     });

@@ -414,8 +414,10 @@ export function useSessionListActions(options?: {
       hapticOnSuccess?: HapticKind;
       onApplied?: () => void;
       onSettled?: (succeeded: boolean) => void;
+      closeRow?: (() => void) | null;
     } = {},
   ) => {
+    const closeRow = options.closeRow === undefined ? swipeRegistry.captureSessionRowClose(session.id) : options.closeRow;
     const haptic = createSwipeHapticReceipt(options.hapticOnSuccess);
     if (action === 'restore') {
       const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
@@ -427,11 +429,11 @@ export function useSessionListActions(options?: {
         const undone = applyOfflineInboxAction(session, 'undo-complete');
         if (undone) {
           void undone.then((succeeded) => {
-            swipeRegistry.closeOpenRow();
+            closeRow?.();
             if (succeeded) haptic.fireOnce();
           });
         } else {
-          swipeRegistry.closeOpenRow();
+          closeRow?.();
         }
         return;
       }
@@ -446,7 +448,7 @@ export function useSessionListActions(options?: {
         : null;
     const settleAndAdvance = (succeeded: boolean) => {
       options.onSettled?.(succeeded);
-      if (!succeeded || action === 'restore') swipeRegistry.closeOpenRow();
+      if (!succeeded || action === 'restore') closeRow?.();
       if (succeeded) haptic.fireOnce();
       if (succeeded) advance?.commit();
       else advance?.cancel();
@@ -854,6 +856,7 @@ export function useSessionListActions(options?: {
   // Committed rows disappear in place (never bouncing back to 0 like a canceled swipe); only
   // failures or still-waiting rows close back.
   const completeSession = useCallback((session: RemoteSession) => {
+    const closeRow = swipeRegistry.captureSessionRowClose(session.id);
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
     const haptic = createSwipeHapticReceipt('commit');
     const finishComplete = (succeeded: boolean) => {
@@ -893,11 +896,11 @@ export function useSessionListActions(options?: {
       const queued = applyOfflineInboxAction(session, 'complete');
       if (queued) {
         void queued.then((succeeded) => {
-          if (!succeeded) swipeRegistry.closeOpenRow();
+          if (!succeeded) closeRow?.();
           finishComplete(succeeded);
         });
       } else {
-        swipeRegistry.closeOpenRow();
+        closeRow?.();
         finishComplete(false);
       }
       return;
@@ -906,7 +909,7 @@ export function useSessionListActions(options?: {
       const endPreview = beginInboxPreview();
       void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true }).then((succeeded) => {
         endPreview(succeeded);
-        if (!succeeded || staysInCurrentListOnRead) swipeRegistry.closeOpenRow();
+        if (!succeeded || staysInCurrentListOnRead) closeRow?.();
         finishComplete(succeeded);
       });
       return;
@@ -928,7 +931,7 @@ export function useSessionListActions(options?: {
             if (names.length > 0) {
               void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true }).then((succeeded) => {
                 endPreview(succeeded);
-                if (!succeeded || staysInCurrentListOnRead) swipeRegistry.closeOpenRow();
+                if (!succeeded || staysInCurrentListOnRead) closeRow?.();
                 finishComplete(succeeded);
               });
               return;
@@ -938,6 +941,7 @@ export function useSessionListActions(options?: {
               inboxComplete: true,
               advance,
               hapticOnSuccess: 'commit',
+              closeRow: closeRow ?? null,
               onApplied: () => endPreview(true),
               onSettled: (succeeded) => endPreview(succeeded),
             });
@@ -948,6 +952,7 @@ export function useSessionListActions(options?: {
               inboxComplete: true,
               advance,
               hapticOnSuccess: 'commit',
+              closeRow: closeRow ?? null,
               onApplied: () => endPreview(true),
               onSettled: (succeeded) => endPreview(succeeded),
             });

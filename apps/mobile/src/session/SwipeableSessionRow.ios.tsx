@@ -217,10 +217,13 @@ function SwipeableSessionRowInner({
   const translationRef = useRef<SharedValue<number> | null>(null);
   const leftFullSwipeCommitted = useSharedValue(false);
   const disclosureReleaseRef = useRef<(() => void) | null>(null);
+  const dragActiveRef = useRef(false);
   const previousRowKeyRef = useRef(rowKey);
+  const previousStatusRef = useRef(session.status);
   const previousHideRightActionsRef = useRef(hideRightActions);
 
   const releaseDisclosureHold = useCallback(() => {
+    dragActiveRef.current = false;
     const release = disclosureReleaseRef.current;
     if (!release) return;
     disclosureReleaseRef.current = null;
@@ -233,6 +236,14 @@ function SwipeableSessionRowInner({
       committed.value = false;
     }, leftFullSwipeCommitted);
   }, [leftFullSwipeCommitted]);
+
+  useEffect(() => {
+    const previousStatus = previousStatusRef.current;
+    previousStatusRef.current = session.status;
+    if (previousRowKeyRef.current === rowKey && previousStatus !== 'archived' && session.status === 'archived') {
+      registry.captureSessionRowClose(session.id, rowKey)?.();
+    }
+  }, [registry, rowKey, session.id, session.status]);
 
   // Project child windowing reuses a small pool of native swipe rows. When a
   // slot starts representing another session, clear the previous gesture
@@ -269,9 +280,10 @@ function SwipeableSessionRowInner({
   );
 
   const close = useCallback(() => {
+    releaseDisclosureHold();
     resetFullSwipeLock();
     methodsRef.current?.close();
-  }, [resetFullSwipeLock]);
+  }, [releaseDisclosureHold, resetFullSwipeLock]);
 
   const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
 
@@ -313,7 +325,7 @@ function SwipeableSessionRowInner({
   });
 
   const acquireDisclosureHold = useCallback(() => {
-    if (disclosureReleaseRef.current || gestureInputs.current.hideRightActions) return;
+    if (!dragActiveRef.current || disclosureReleaseRef.current || gestureInputs.current.hideRightActions) return;
     disclosureReleaseRef.current = gestureInputs.current.holdDisclosure(true);
   }, []);
 
@@ -326,11 +338,13 @@ function SwipeableSessionRowInner({
 
   const handleOpenStartDrag = useCallback(
     () => {
-      const { registry, rowKey } = gestureInputs.current;
+      if (!methodsRef.current) return;
+      dragActiveRef.current = true;
+      const { registry, rowKey, session } = gestureInputs.current;
       if (wallpaper !== 'none') setSwipingRow(rowKey);
       // 不在 10pt 起拖时预热列表过渡(避免短滑展开按钮触发全列表重渲染);
       // 只有左滑拉过 148pt 面板宽进入全滑区间时,才由 onExtendPastPanel 挂上保活。
-      registry.onRowOpen(rowKey, close);
+      registry.onRowOpen(rowKey, close, session.id);
     },
     [close, wallpaper],
   );
@@ -520,6 +534,7 @@ function SwipeableSessionRowInner({
       fullSwipeRightExit="close"
       fullSwipeRightThreshold={fullSwipeThreshold}
       onSwipeableClose={handleClose}
+      onSwipeableCloseStartDrag={handleOpenStartDrag}
       onSwipeableFullSwipe={handleFullSwipe}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
       onSwipeableWillClose={handleWillClose}

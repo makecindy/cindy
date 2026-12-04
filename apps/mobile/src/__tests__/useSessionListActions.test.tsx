@@ -1212,7 +1212,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       return null;
     }
     act(() => root.render(createElement(Probe)));
-    actions.swipeRegistry.onRowOpen('row:pinned-done', closeRow);
+    actions.swipeRegistry.onRowOpen('row:pinned-done', closeRow, 'pinned-done');
 
     act(() => {
       actions.sessionSwipeControls.onComplete?.(pinnedTask);
@@ -1241,7 +1241,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       attention: true,
     });
     expect(remoteSessionStore.getSessionLiveActivity('pinned-done')?.attention).toBe(true);
-    actions.swipeRegistry.onRowOpen('row:pinned-done', closeRow);
+    actions.swipeRegistry.onRowOpen('row:pinned-done', closeRow, 'pinned-done');
     act(() => {
       actions.sessionSwipeControls.onComplete?.(pinnedTask);
     });
@@ -1284,7 +1284,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       return null;
     }
     act(() => root.render(createElement(Probe)));
-    actions.swipeRegistry.onRowOpen('row:lead-done', closeRow);
+    actions.swipeRegistry.onRowOpen('row:lead-done', closeRow, 'lead-done');
 
     act(() => {
       actions.sessionSwipeControls.onComplete?.(leadTask);
@@ -1341,7 +1341,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       return null;
     }
     act(() => root.render(createElement(Probe)));
-    actions.swipeRegistry.onRowOpen('row:auto-echo-done', closeRow);
+    actions.swipeRegistry.onRowOpen('row:auto-echo-done', closeRow, 'auto-echo-done');
 
     act(() => {
       actions.sessionSwipeControls.onComplete?.(autoTask);
@@ -1407,14 +1407,14 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     }
     act(() => root.render(createElement(Probe)));
 
-    actions.swipeRegistry.onRowOpen('row:snoozed-pinned', closeSnoozed);
+    actions.swipeRegistry.onRowOpen('row:snoozed-pinned', closeSnoozed, 'snoozed-pinned');
     act(() => {
       actions.sessionSwipeControls.onComplete?.(snoozedPinned);
     });
     expect(remoteSessionStore.getInboxCompletePreviewIds().has('snoozed-pinned')).toBe(false);
     await vi.waitFor(() => expect(closeSnoozed).toHaveBeenCalledOnce());
 
-    actions.swipeRegistry.onRowOpen('row:waiting-lead', closeLead);
+    actions.swipeRegistry.onRowOpen('row:waiting-lead', closeLead, 'waiting-lead');
     act(() => {
       actions.sessionSwipeControls.onComplete?.(waitingLead);
     });
@@ -1450,7 +1450,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       return null;
     }
     act(() => root.render(createElement(Probe)));
-    actions.swipeRegistry.onRowOpen('row:confirm-cancel', closeRow);
+    actions.swipeRegistry.onRowOpen('row:confirm-cancel', closeRow, 'confirm-cancel');
 
     act(() => {
       actions.sessionSwipeControls.onArchive(confirmTask);
@@ -1458,5 +1458,25 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
 
     await vi.waitFor(() => expect(closeRow).toHaveBeenCalledOnce());
     expect(remoteSessionStore.getSessions().some((s) => s.id === 'confirm-cancel')).toBe(true);
+  });
+
+  it('does not close a newer swipe while a restore request settles', async () => {
+    const archived = { ...task, status: 'archived' } as RemoteSession;
+    const closeRestoring = vi.fn();
+    const closeOther = vi.fn();
+    const reply = Promise.withResolvers<RemoteSession>();
+    mocks.invoke.mockImplementation(async (_host, channel) => (
+      channel === 'local-db:sessions:patch-meta' ? reply.promise : []
+    ));
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', archived);
+    mount();
+    actions.swipeRegistry.onRowOpen('restoring', closeRestoring, archived.id);
+    await act(async () => actions.sessionSwipeControls.onArchive(archived));
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', expect.anything(), expect.anything());
+    actions.swipeRegistry.onRowClose('restoring');
+    actions.swipeRegistry.onRowOpen('other', closeOther, 'another-session');
+    await act(async () => reply.resolve({ ...archived, status: 'active' }));
+    expect(closeOther).not.toHaveBeenCalled();
+    expect(actions.swipeRegistry.closeOpenRow()).toBe(true);
   });
 });

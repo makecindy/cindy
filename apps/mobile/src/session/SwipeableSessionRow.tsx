@@ -165,17 +165,20 @@ function SwipeableSessionRowInner({
   const armedRef = useRef(false);
   const armedProgress = useRef(new Animated.Value(0)).current;
   const disclosureReleaseRef = useRef<(() => void) | null>(null);
+  const dragActiveRef = useRef(false);
   const previousRowKeyRef = useRef(rowKey);
+  const previousStatusRef = useRef(session.status);
   const previousHideRightActionsRef = useRef(hideRightActions);
   const [mountedActionRowKey, setMountedActionRowKey] = useState<string | null>(null);
   const actionsMounted = mountedActionRowKey === rowKey;
 
   const acquireDisclosureHold = useCallback(() => {
-    if (disclosureReleaseRef.current || hideRightActions) return;
+    if (!dragActiveRef.current || disclosureReleaseRef.current || hideRightActions) return;
     disclosureReleaseRef.current = holdDisclosure(true);
   }, [hideRightActions, holdDisclosure]);
 
   const releaseDisclosureHold = useCallback(() => {
+    dragActiveRef.current = false;
     const release = disclosureReleaseRef.current;
     if (!release) return;
     disclosureReleaseRef.current = null;
@@ -187,6 +190,14 @@ function SwipeableSessionRowInner({
     armedProgress.stopAnimation();
     armedProgress.setValue(0);
   }, [armedProgress]);
+
+  useEffect(() => {
+    const previousStatus = previousStatusRef.current;
+    previousStatusRef.current = session.status;
+    if (previousRowKeyRef.current === rowKey && previousStatus !== 'archived' && session.status === 'archived') {
+      registry.captureSessionRowClose(session.id, rowKey)?.();
+    }
+  }, [registry, rowKey, session.id, session.status]);
 
   // Project child windowing reuses a small pool of native swipe rows. When a
   // slot starts representing another session, clear the previous gesture
@@ -221,10 +232,13 @@ function SwipeableSessionRowInner({
   }, [armedProgress, registry, releaseDisclosureHold, rowKey]);
 
   const close = useCallback(() => {
+    releaseDisclosureHold();
     methodsRef.current?.close();
-  }, []);
+  }, [releaseDisclosureHold]);
 
   const handleOpenStartDrag = useCallback(() => {
+    if (!methodsRef.current) return;
+    dragActiveRef.current = true;
     stopActionAnimation();
     // The fixed shells are measured on the initial row mount. Only the one active
     // row pays for both action trees, which also keeps direction reversal during
@@ -232,8 +246,8 @@ function SwipeableSessionRowInner({
     // 不在刚起拖时预热列表过渡,只有左滑拉过 148pt 面板宽进入全滑区间时才在
     // handleTranslationValue 里挂上保活,避免短滑展开按钮触发全列表重渲染。
     setMountedActionRowKey(rowKey);
-    registry.onRowOpen(rowKey, close);
-  }, [close, registry, rowKey, stopActionAnimation]);
+    registry.onRowOpen(rowKey, close, session.id);
+  }, [close, registry, rowKey, session.id, stopActionAnimation]);
 
   const handleWillClose = useCallback(() => {
     releaseDisclosureHold();
@@ -410,6 +424,7 @@ function SwipeableSessionRowInner({
       childrenContainerStyle={{ backgroundColor: colors.surface }}
       containerStyle={{ backgroundColor: colors.surface }}
       onSwipeableClose={handleClose}
+      onSwipeableCloseStartDrag={handleOpenStartDrag}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
       onSwipeableWillClose={handleWillClose}
       onSwipeableWillOpen={handleWillOpen}
