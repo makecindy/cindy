@@ -592,13 +592,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ) {
           continue;
         }
-        // Preserve disk origin if another handle already persisted `op.directoryScope`, and
-        // clear any `unverified` suspension on `op.directoryScope` because a live confirmed
-        // reply for `op.directoryScope` arrived after the omission.
-        const existingScope = entry.scopes.find((s) => s.scope === op.directoryScope);
-        if (existingScope) {
-          existingScope.unverified = false;
-        } else {
+        // Preserve disk origin AND any `unverified` suspension if `op.directoryScope` is already
+        // present: a queued `attach_scope` (such as a superseded `preserveExistingInterfaces`
+        // reply queued during `read_failed`) cannot prove it arrived after another handle's
+        // omission/isolation. Only a fresh non-superseded `upsertDeviceProfile` for the same scope
+        // clears `unverifiedDirectoryScopes`.
+        if (!entry.scopes.some((s) => s.scope === op.directoryScope)) {
           entry.scopes.push({ scope: op.directoryScope, origin: op.opId, token: op.scopeToken });
         }
         continue;
@@ -917,13 +916,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         diskFileSignature: loaded.fileSignature,
       }).accounts[scopeKey]?.[id];
       if (uncappedExisting) {
-        const scopeAlreadyVerified =
-          !directoryScope
-          || (
-            uncappedExisting.directoryScopes?.includes(directoryScope) === true
-            && !uncappedExisting.unverifiedDirectoryScopes?.includes(directoryScope)
-          );
-        if (scopeAlreadyVerified) {
+        if (!directoryScope || uncappedExisting.directoryScopes?.includes(directoryScope)) {
           if (!pendingPersist) {
             return { outcome: 'preserved', persisted: true, interfacesPersisted: false };
           }
@@ -941,7 +934,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           scopeToken: randomUUID(),
           scopeKey,
           deviceId: id,
-          directoryScope: directoryScope!,
+          directoryScope,
           expectedFingerprint: recordVersionFingerprint(uncappedExisting),
         });
         const merged = applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature });
@@ -1341,10 +1334,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       diskFileSignature: loaded.fileSignature,
     }).accounts[scopeKey]?.[id];
     if (!uncappedExisting) return false;
-    if (
-      uncappedExisting.directoryScopes?.includes(directoryScope)
-      && !uncappedExisting.unverifiedDirectoryScopes?.includes(directoryScope)
-    ) {
+    if (uncappedExisting.directoryScopes?.includes(directoryScope)) {
       return !pendingPersist
         ? false
         : writeData(applyPendingOps(loaded.data, { diskFileSignature: loaded.fileSignature })).persisted;

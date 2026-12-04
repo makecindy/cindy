@@ -5102,4 +5102,139 @@ describe('WolService & WolRegistryStore', () => {
     expect(wakeAfter.packetsSent).toBe(1);
     expect(restartedPackets).toHaveLength(1);
   });
+
+  // Regression (PR #15380): an older superseded `preserveExistingInterfaces` profile reply queued
+  // as `attach_scope` during `read_failed` on Handle A MUST NOT clear a newer
+  // `unverifiedDirectoryScopes` isolation persisted by Handle B when Handle A replays on recovery.
+  // Only a genuinely new non-superseded same-scope profile update clears `unverifiedDirectoryScopes`.
+  // Coverage gap: prior tests did not interleave a `read_failed` `attach_scope` on Handle A with
+  // Handle B persisting `unverifiedDirectoryScopes` before Handle A flushed.
+  // Minimal failing input: seed `peer-ooo-unverified` (`'official'`); Handle A queues
+  // `preserveExistingInterfaces: true` (`'official'`) during `statSync EIO`; Handle B omits
+  // `peer-ooo-unverified` during cold-start `statSync EIO` and flushes `unverifiedDirectoryScopes`;
+  // Handle A recovers & flushes -> wake MUST still reject with `WOL_TARGET_UNKNOWN` and 0 packets.
+  // Tier: unit.
+  it('does not let a queued superseded attach_scope clear a newer unverifiedDirectoryScopes isolation written by another handle', async () => {
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const offlineTarget: WolAccountDevice = {
+      deviceId: 'peer-ooo-unverified',
+      online: false,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+
+    const seeder = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(
+      seeder.upsertDevice(
+        'global:user-1',
+        'peer-ooo-unverified',
+        [{ mac: 'A4:83:E7:55:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    // 1. Handle A encounters `statSync EIO` while processing a superseded (`preserveExistingInterfaces`)
+    //    `'official'` profile reply, queueing an unpersisted `attach_scope('official')`.
+    let failStatOnA = true;
+    const hA = makeHarness({
+      devices: [selfRow, offlineTarget],
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (failStatOnA) throw Object.assign(new Error('handle A statSync EIO'), { code: 'EIO' });
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+    });
+    expect(
+      hA.registryStore.upsertDeviceProfile(
+        'global:user-1',
+        'peer-ooo-unverified',
+        [{ mac: 'A4:83:E7:55:00:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official', preserveExistingInterfaces: true },
+      ),
+    ).toMatchObject({ outcome: 'read_failed', persisted: false, interfacesPersisted: false });
+
+    // 2. Handle B later processes an `'official'` omission (cold-start `statSync EIO` -> recovery)
+    //    and persists `unverifiedDirectoryScopes: ['official']` on disk.
+    let failStatOnB = true;
+    const handleB = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (failStatOnB) throw Object.assign(new Error('handle B statSync EIO'), { code: 'EIO' });
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+    });
+    expect(
+      handleB.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+        tagRegisteredMembers: true,
+      }),
+    ).toEqual({ removedIds: [], persisted: false, errorCode: 'EIO' });
+    failStatOnB = false;
+    expect(handleB.flushPendingChanges()).toEqual({ persisted: true });
+    expect(handleB.getDevice('global:user-1', 'peer-ooo-unverified')?.unverifiedDirectoryScopes).toEqual(['official']);
+
+    // 3. Handle A recovers and flushes its older queued `attach_scope('official')`, and also
+    //    processes a clean-read superseded `preserveExistingInterfaces: true` call: NEITHER may
+    //    clear Handle B's newer `unverifiedDirectoryScopes: ['official']`.
+    failStatOnA = false;
+    expect(hA.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    expect(
+      hA.registryStore.upsertDeviceProfile(
+        'global:user-1',
+        'peer-ooo-unverified',
+        [{ mac: 'A4:83:E7:55:00:00', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official', preserveExistingInterfaces: true },
+      ),
+    ).toMatchObject({ outcome: 'preserved', persisted: true, interfacesPersisted: false });
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    const afterReplay = freshReader.getDevice('global:user-1', 'peer-ooo-unverified');
+    expect(afterReplay).toMatchObject({
+      directoryScopes: ['official'],
+      unverifiedDirectoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:55:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+    expect(isWolRecordWakeable(afterReplay)).toBe(false);
+    await expect(
+      hA.service.handleRemoteRequest(
+        { op: 'wake', targetDeviceId: 'peer-ooo-unverified' },
+        'phone-1',
+        { controllerPlatform: 'ios', isMobileController: true },
+      ),
+    ).rejects.toThrow(/\[WOL_TARGET_UNKNOWN\]/);
+    expect(hA.sentPackets).toHaveLength(0);
+
+    // 4. Only a genuine fresh non-superseded `'official'` profile reply restores wakeability.
+    expect(
+      hA.registryStore.upsertDeviceProfile(
+        'global:user-1',
+        'peer-ooo-unverified',
+        [{ mac: 'A4:83:E7:55:00:02', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toMatchObject({ outcome: 'updated', persisted: true, interfacesPersisted: true });
+    expect(freshReader.getDevice('global:user-1', 'peer-ooo-unverified')?.unverifiedDirectoryScopes).toBeUndefined();
+    const wakeReply = await hA.service.handleRemoteRequest(
+      { op: 'wake', targetDeviceId: 'peer-ooo-unverified' },
+      'phone-1',
+      { controllerPlatform: 'ios', isMobileController: true },
+    ) as { packetsSent: number };
+    expect(wakeReply.packetsSent).toBe(1);
+    expect(hA.sentPackets).toHaveLength(1);
+  });
 });
