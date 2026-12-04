@@ -3039,13 +3039,16 @@ export class AgentInputCoordinator {
     if (state.queueEditLocks.includes(item.clientId)) return 'editing';
     const active = state.activeTurn?.item;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId) as Partial<Session> | null | undefined;
+    const samePermission = (a: string | undefined, b: string | undefined) =>
+      a === b || (isSharedPermissionMode(a) && equivalentPermissionModes(a).some(mode => mode === b));
     if (active && (item.model !== active.model || item.effort !== active.effort
-      || item.permissionMode !== active.permissionMode || item.workingDir !== active.workingDir
+      || !samePermission(item.permissionMode, active.permissionMode)
+      || !samePermission(item.createOpts.permissionMode, active.createOpts.permissionMode) || item.workingDir !== active.workingDir
       // A first turn receives its SDK resume identity during execution. It is
       // an identity, not a model/permission choice made by the sender.
       || !isDeepStrictEqual(
-        { ...item.createOpts, resumeSessionId: undefined },
-        { ...active.createOpts, resumeSessionId: undefined },
+        { ...item.createOpts, resumeSessionId: undefined, permissionMode: undefined },
+        { ...active.createOpts, resumeSessionId: undefined, permissionMode: undefined },
       )
       || !isDeepStrictEqual(item.vendorOptions, active.vendorOptions))) return 'settings';
 

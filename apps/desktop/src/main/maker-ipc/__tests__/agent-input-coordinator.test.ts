@@ -9866,6 +9866,29 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['one', 'two'])).toEqual({ steered: 2, remaining: 0 });
   });
 
+  // Unit: shared ask/default aliases are equivalent, but other permission
+  // levels are not. A live turn and three rows exercise preview and execute.
+  it.each([['ask', 'default'], ['default', 'ask']] as const)('batch steering accepts equivalent permission modes %s / %s', async (activeMode, queuedMode) => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'batch-permission-alias';
+    const item = (id: string, mode: string) => {
+      const row = makeItem(id, id, { permissionMode: mode });
+      row.createOpts.permissionMode = mode;
+      return row;
+    };
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, item('first', activeMode));
+    await flush();
+    h.coordinator.enqueue(sid, item('one', queuedMode));
+    h.coordinator.enqueue(sid, item('different', 'acceptEdits'));
+    h.coordinator.enqueue(sid, item('two', activeMode));
+    await flush();
+    const preview = await h.coordinator.previewQueueSteer(sid);
+    expect(preview.rows.map(row => row.reason)).toEqual([null, 'settings', null]);
+    expect(await h.coordinator.executeQueueSteer(sid, preview.token!, ['one', 'two'])).toEqual({ steered: 2, remaining: 0 });
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual(['different']);
+  });
+
   // Real picker regression: same-engine renderer sends intentionally keep
   // the live model in the input; the host-owned deferred choice distinguishes B.
   // Unit tier; three queued inputs are the smallest user-visible reproduction.
