@@ -1786,7 +1786,7 @@ it('lists my other computer’s shared plugin provider under my shared providers
     expect(sharePage.getAttribute('data-provider')).toBe(agy.providerId);
     expect(sharePage.getAttribute('data-device')).toBe('mac-b');
     expect(sharePage.getAttribute('data-device-name')).toBe('XDMacS');
-    expect(within(sharePage).getByText('Antigravity')).toBeTruthy();
+    expect(within(sharePage).getByText('Google Gemini')).toBeTruthy();
     expect(remoteManageCalls).toContainEqual(expect.objectContaining({
       action: 'remote-manage',
       deviceId: 'mac-b',
@@ -1898,6 +1898,10 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
  */
 describe('opening the providers page on Smart routing', () => {
   const ROUTE = { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] };
+  beforeEach(() => {
+    Object.assign(window.electronAPI, { modelGroups: { decisions: vi.fn(async () => []) } });
+  });
+
   function renderPage(search: string, onRoutingChange = vi.fn()) {
     const view = render(<MemoryRouter initialEntries={[`/settings${search}`]}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
     return { onRoutingChange, view };
@@ -1916,7 +1920,7 @@ describe('opening the providers page on Smart routing', () => {
     expect(onRoutingChange).toHaveBeenCalledWith(true);
 
     // 点击左栏供应商即使在父组件 routing 还没翻成 true 时也能立即退出智能路由。
-    const firstProvider = within(list).getAllByRole('button')[0]!;
+    const firstProvider = within(list).getByRole('button', { name: 'settings.providers.xd.title' });
     fireEvent.click(firstProvider);
     expect(onRoutingChange).toHaveBeenCalledWith(false);
     expect(routingEntry.getAttribute('aria-current')).toBeNull();
@@ -1969,7 +1973,7 @@ describe('opening the providers page on Smart routing', () => {
     const config = { routes: [], sourceRoutes: [ROUTE] };
     const retry = Promise.withResolvers<typeof config>();
     const getRoutes = vi.fn().mockRejectedValueOnce(new Error('routes unavailable')).mockReturnValue(retry.promise);
-    Object.assign(window.electronAPI, { modelGroups: { get: getRoutes, decisions: vi.fn(async () => []) } });
+    Object.assign(window.electronAPI.modelGroups, { get: getRoutes });
 
     const first = renderPage('?tab=providers');
     const firstList = screen.getByTestId('provider-list-scroll');

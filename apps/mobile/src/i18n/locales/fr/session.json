@@ -314,6 +314,7 @@
     "rateHistory": "Historique de la vitesse de génération",
     "outputTotal": "Sortie",
     "observedPeak": "Pic",
+    "thinkingShare": "Raisonnement",
     "tokenRateUnit": "tok/s",
     "tokenRateDescription": "Dernier intervalle de génération. Hors outils et attentes.",
     "networkReconnecting": "Reconnexion…",
