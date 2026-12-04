@@ -1997,10 +1997,14 @@ export class CodexAgent extends BaseAgent {
   private hosts = new Map<string, AppServerHost>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
-  private inFlightMemoryLoads = new Set<Promise<unknown>>();
+  private inFlightMemoryPreps = new Set<Promise<unknown>>();
 
-  private resolveMemoryScopeKeyForStart(workingDir: string, remoteHostId?: string): Promise<string> {
-    return resolveMemoryScopeKey(workingDir, remoteHostId);
+  private resolveMemoryScopeKeyForStart(
+    workingDir: string,
+    remoteHostId?: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return resolveMemoryScopeKey(workingDir, remoteHostId, signal ? { signal } : undefined);
   }
 
   /** Project the host's durable task status through Codex's own storage API. */
@@ -3943,7 +3947,7 @@ assertRouteCurrent();
       const startup = {
         signal, threadDispatched: false, retriedResume,
         cleanup: undefined as (() => Promise<void>) | undefined,
-        cancelMemoryPrep: undefined as (() => void) | undefined,
+        cancelMemoryPrep: undefined as (() => Promise<void>) | undefined,
         threadCleanup: undefined as (() => Promise<boolean>) | undefined,
         whenThreadReleased: undefined as (() => Promise<void>) | undefined,
         customContext: undefined as (() => Promise<void>) | undefined,
@@ -3954,7 +3958,7 @@ assertRouteCurrent();
           startup.customContext = cleanup ?? undefined;
         }, startup);
       } catch (error) {
-        startup.cancelMemoryPrep?.();
+        await startup.cancelMemoryPrep?.();
         const retryCleanup = async (): Promise<void> => {
           if (startup.customContext) {
             try { await startup.threadCleanup?.(); }
@@ -4010,7 +4014,7 @@ assertRouteCurrent();
     opts: StartSessionOptions,
     registerFailedCustomContextStartupCleanup: (cleanup: (() => Promise<void>) | null) => void,
     startup: { signal: AbortSignal; threadDispatched: boolean; retriedResume: boolean; cleanup?: () => Promise<void>;
-      cancelMemoryPrep?: () => void;
+      cancelMemoryPrep?: () => Promise<void>;
       threadCleanup?: () => Promise<boolean>; whenThreadReleased?: () => Promise<void>; customContext?: () => Promise<void> },
   ): Promise<AgentSessionHandle> {
     // scope 带完整 s:<sessionId> 前缀 → host logger 落盘时提取 business sessionId,
@@ -4103,67 +4107,93 @@ assertRouteCurrent();
     // git rev-parse 与 MEMORY.md 读盘与 codex app-server 冷启动并行重叠，到拼装
     // developerInstructions / thread/start 前再汇合。
     let memoryScopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
-    let memoryPrepCancelled = false;
-    startup.cancelMemoryPrep = () => {
-      memoryPrepCancelled = true;
+    const memoryPrepAbort = new AbortController();
+    const abortMemoryPrep = () => {
+      if (!memoryPrepAbort.signal.aborted) memoryPrepAbort.abort();
     };
-    const memoryPrepPromise: Promise<{
+    let scopeProbePromise: Promise<unknown> | null = null;
+    startup.cancelMemoryPrep = async () => {
+      abortMemoryPrep();
+      // Wait for any in-flight git scope probe to exit after abort before
+      // startSession() returns to Maker, so Windows worktree cleanup cannot
+      // race with `git -C <workdir>` still holding the directory handle.
+      if (scopeProbePromise) {
+        await scopeProbePromise.catch(() => undefined);
+      }
+    };
+    let memoryPrepPromise: Promise<{
       scopeKey: string;
       rules: string;
       index: string;
       flushController: MemoryFlushController | null;
-    }> | null = makerMemoryEnabled && makerMemory
-      ? (async () => {
-          let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
-          if (!opts.makerMemoryScopeKey) {
-            try {
-              scopeKey = await this.resolveMemoryScopeKeyForStart(opts.workingDir, opts.remoteHostId);
-            } catch (e) {
-              log.warn('maker memory scope resolution failed at session start (falling back to workdir)', {
-                error: String(e),
-              });
-            }
+    }> | null = null;
+    if (makerMemoryEnabled && makerMemory) {
+      if (startup.signal.aborted) {
+        abortMemoryPrep();
+      } else {
+        startup.signal.addEventListener('abort', abortMemoryPrep, { once: true });
+      }
+      const prepPromise = (async () => {
+        let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+        if (!opts.makerMemoryScopeKey) {
+          const probe = this.resolveMemoryScopeKeyForStart(
+            opts.workingDir,
+            opts.remoteHostId,
+            memoryPrepAbort.signal,
+          );
+          scopeProbePromise = probe;
+          try {
+            scopeKey = await probe;
+          } catch (e) {
+            log.warn('maker memory scope resolution failed at session start (falling back to workdir)', {
+              error: String(e),
+            });
+          } finally {
+            if (scopeProbePromise === probe) scopeProbePromise = null;
           }
-          // Abort before touching MakerMemoryManager if startup already failed or
-          // CodexAgent.dispose() cancelled this startup, so Maker.shutdown() cannot
-          // race with a late SQLite store open after MakerMemoryManager.dispose().
-          if (memoryPrepCancelled || startup.signal.aborted) {
-            return { scopeKey, rules: '', index: '', flushController: null };
-          }
-          // This per-session injection flag must not mutate the shared manager.
-          // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
-          const loadPromise = loadMemoryContext({
+        }
+        // Abort before touching MakerMemoryManager if startup already failed or
+        // CodexAgent.dispose() cancelled this startup, so Maker.shutdown() cannot
+        // race with a late SQLite store open after MakerMemoryManager.dispose().
+        if (memoryPrepAbort.signal.aborted || startup.signal.aborted) {
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+        // This per-session injection flag must not mutate the shared manager.
+        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
+        try {
+          const memoryContext = await loadMemoryContext({
             manager: makerMemory, scopeKey, hosted: !!hosted,
             snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
           });
-          this.inFlightMemoryLoads.add(loadPromise);
-          try {
-            const memoryContext = await loadPromise;
-            const flushController = new MemoryFlushController({
-              logger: log.child('memory-flush'),
-              workdir: scopeKey,
-              agentKind: 'codex',
-            });
-            log.debug('maker memory loaded for session', {
-              rulesBytes: memoryContext.rules.length,
-              indexBytes: memoryContext.index.length,
-            });
-            return {
-              scopeKey,
-              rules: memoryContext.rules,
-              index: memoryContext.index,
-              flushController,
-            };
-          } catch (e) {
-            log.warn('maker memory load failed at session start (skipping injection)', {
-              error: String(e),
-            });
-            return { scopeKey, rules: '', index: '', flushController: null };
-          } finally {
-            this.inFlightMemoryLoads.delete(loadPromise);
-          }
-        })()
-      : null;
+          const flushController = new MemoryFlushController({
+            logger: log.child('memory-flush'),
+            workdir: scopeKey,
+            agentKind: 'codex',
+          });
+          log.debug('maker memory loaded for session', {
+            rulesBytes: memoryContext.rules.length,
+            indexBytes: memoryContext.index.length,
+          });
+          return {
+            scopeKey,
+            rules: memoryContext.rules,
+            index: memoryContext.index,
+            flushController,
+          };
+        } catch (e) {
+          log.warn('maker memory load failed at session start (skipping injection)', {
+            error: String(e),
+          });
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+      })();
+      this.inFlightMemoryPreps.add(prepPromise);
+      void prepPromise.finally(() => {
+        startup.signal.removeEventListener('abort', abortMemoryPrep);
+        this.inFlightMemoryPreps.delete(prepPromise);
+      });
+      memoryPrepPromise = prepPromise;
+    }
 
     const eventQueue: AsyncQueue<AgentEvent> = createAsyncQueue<AgentEvent>();
     // Reviewer context only: the agent's public text and tool calls, in the order the user sees them.
@@ -17416,11 +17446,10 @@ assertRouteCurrent();
   async dispose(): Promise<void> {
     this.routeResolutionAbort.abort(new Error('Codex route selection cancelled by dispose'));
     this.routeResolutionAbort = new AbortController();
-    // Drain any in-flight loadMemoryContext() calls started before abort above so
-    // Maker.shutdown() never runs MakerMemoryManager.dispose() while a background
-    // startup is still opening a SQLite store. Pending scope probes see
-    // startup.signal.aborted and exit before calling getStore().
-    const memoryLoadSettlement = Promise.allSettled(Array.from(this.inFlightMemoryLoads));
+    // Drain any in-flight memory preparation (git scope probes aborted above
+    // and already-started loadMemoryContext() calls) so neither Windows
+    // worktree teardown nor MakerMemoryManager.dispose() races with them.
+    const memoryPrepSettlement = Promise.allSettled(Array.from(this.inFlightMemoryPreps));
     const skillDiscoveryRetirement = Promise.allSettled(Array.from(this.skillDiscoveryHosts, async (host) => {
       await host.retire('CodexAgent.dispose()', { throwOnTransportError: true });
       this.skillDiscoveryHosts.delete(host);
@@ -17488,7 +17517,7 @@ assertRouteCurrent();
     // 防止用户中途切 CODEX_HOME (改 auth / 重登) 后这边还拿着老路径。
     this.codexHome = null;
     await skillDiscoveryRetirement;
-    await memoryLoadSettlement;
+    await memoryPrepSettlement;
     if (retirements.length > 0) {
       // 并发 shutdown — 互不依赖, 一起更快收完。失败不阻断其他。
       await Promise.allSettled(retirements);

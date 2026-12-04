@@ -39028,14 +39028,16 @@ describe('Codex startup memory preparation overlap', () => {
     }
   });
 
-  // Startup perf regression: when host startup fails or dispose() runs before git scope
-  // resolution finishes, the late scope completion must not open MakerMemoryManager.getStore()
-  // after shutdown. Unit tier.
+  // Startup perf regression (PR #15451 Greptile P1 + Codex P2): when host startup fails or
+  // dispose() runs before git scope resolution finishes, CodexAgent must abort the scope probe's
+  // signal, wait for the probe to settle before startSession()/dispose() returns (so Windows
+  // worktree cleanup never races with git -C <workdir>), and never open MakerMemoryManager. Unit tier.
   it.each(['early-host-failure', 'dispose'] as const)(
-    'skips opening the memory store if scope resolution completes after %s',
+    'aborts and drains scope resolution and skips opening the memory store after %s',
     async (trigger) => {
       let resolveScope!: (scopeKey: string) => void;
       const scopeGate = new Promise<string>((resolve) => { resolveScope = resolve; });
+      let receivedSignal: AbortSignal | undefined;
       const getStore = vi.fn(async () => ({ async getIndex() { return ''; } }));
       const agent = new CodexAgent(
         createDeps(
@@ -39046,7 +39048,10 @@ describe('Codex startup memory preparation overlap', () => {
         ),
       );
       Object.defineProperty(agent, 'resolveMemoryScopeKeyForStart', {
-        value: () => scopeGate,
+        value: (_workingDir: string, _remoteHostId?: string, signal?: AbortSignal) => {
+          receivedSignal = signal;
+          return scopeGate;
+        },
       });
       const host = installFakeHost(agent);
       let markEnsureStarted!: () => void;
@@ -39066,15 +39071,38 @@ describe('Codex startup memory preparation overlap', () => {
           workingDir: '/repo',
         });
         if (trigger === 'early-host-failure') {
-          await expect(startPromise).rejects.toThrow('app-server failed to start');
+          let startSettled = false;
+          const handledStart = startPromise.then(
+            () => { startSettled = true; },
+            (err) => { startSettled = true; return err; },
+          );
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(receivedSignal?.aborted).toBe(true);
+          // startSession() must wait for the aborted git scope probe to exit before rejecting.
+          expect(startSettled).toBe(false);
+          resolveScope('/repo');
+          const err = await handledStart;
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toContain('app-server failed to start');
           await agent.dispose();
         } else {
           await ensureStartedReached;
-          const disposePromise = agent.dispose();
-          await expect(startPromise).rejects.toThrow();
+          let disposeSettled = false;
+          const disposePromise = agent.dispose().then(() => { disposeSettled = true; });
+          let startSettled = false;
+          const handledStart = startPromise.then(
+            () => { startSettled = true; },
+            (err) => { startSettled = true; return err; },
+          );
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(receivedSignal?.aborted).toBe(true);
+          // Neither dispose() nor startSession() may return while the aborted scope probe is still pending.
+          expect(disposeSettled).toBe(false);
+          expect(startSettled).toBe(false);
+          resolveScope('/repo');
           await disposePromise;
+          expect(await handledStart).toBeInstanceOf(Error);
         }
-        resolveScope('/repo');
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(getStore).not.toHaveBeenCalled();
       } finally {
