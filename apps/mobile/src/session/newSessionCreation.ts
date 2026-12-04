@@ -1542,6 +1542,20 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       assertTaskOwnerCurrent(task);
       if (tasks.get(sessionId) !== task) return;
       if (routed) {
+        if (routed.draft !== task.draft) {
+          const record = getCurrentMobileOutboxRecords().find(record => record.deviceId === params.deviceId
+            && record.item.sessionId === sessionId && record.item.clientId === task.firstMessageClientId);
+          if (record?.creation && !record.creation.hostCreated) {
+            const { agentKind, providerId, model, effort, fastMode, pluginEngine, agentDeviceId } = routed.draft;
+            await mobileDurableOutbox.update(record, {
+              creation: { ...record.creation, draft: { ...record.creation.draft,
+                agentKind, providerId, model, effort, fastMode, pluginEngine, agentDeviceId,
+              } },
+            });
+            assertTaskOwnerCurrent(task);
+            if (tasks.get(sessionId) !== task) return;
+          }
+        }
         task.modelRouteResolved = true;
         task.modelRouteApplied = true;
         task.draft = routed.draft;

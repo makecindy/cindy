@@ -256,7 +256,7 @@ async function submit(options: {
   sendAccepted?: boolean;
   createRemote?: (id: string) => Promise<{ sessionId: string; workDir: string }>;
   probeRemote?: (id: string) => unknown;
-  copyAttachments?: () => Promise<never[]>;
+  copyAttachments?: () => Promise<AttachedFile[]>;
   leaveDuringPreflight?: boolean;
   worktreeSkillsAfterCollab?: AgentSkillCommand[];
   collab?: CollabDraft;
@@ -747,7 +747,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
   // route only opened after both resolved and navigated even after the user left.
   it('opens one task while create and attachments are pending, then sends the displayed message into it', async () => {
     let finishCreate!: (result: { sessionId: string; workDir: string }) => void;
-    let finishCopy!: (files: never[]) => void;
+    let finishCopy!: (files: AttachedFile[]) => void;
     let started!: (id: string) => void;
     const arrived = new Promise<string>(resolve => { started = resolve; });
     const navigate = vi.fn();
@@ -2242,6 +2242,29 @@ describe('local plugin engine merged source route submission', () => {
 // plugin worktree kind='worktree'), clear preview after acceptance, and restore
 // drafts cleanly when creation or first-message enqueue fails.
 describe('local ordinary task optimistic navigation and recovery', () => {
+  it.each(['/review', '  /review'])('hands off %j with attachments before navigating', async (message) => {
+    let finishCopy!: (files: AttachedFile[]) => void;
+    let copyStarted!: () => void;
+    const entered = new Promise<void>(resolve => { copyStarted = resolve; });
+    const navigate = vi.fn();
+    const file: AttachedFile = {
+      id: 'spec', name: 'spec.txt', path: '/spec.txt', ext: 'txt', size: 4, category: 'text', mimeType: 'text/plain',
+    };
+    const submission = submit({
+      message, files: [file], navigate,
+      copyAttachments: () => new Promise(resolve => { finishCopy = resolve; copyStarted(); }),
+    });
+    await entered;
+    expect(navigate).not.toHaveBeenCalled();
+    finishCopy([file]);
+    const result = await submission;
+    expect(result.errors).toEqual([]);
+    expect(result.setPending).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({ text: message, files: [file] }));
+    expect(result.setPending).toHaveBeenCalledBefore(navigate);
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('navigates immediately with kind=task while local create and attachment copy are pending', async () => {
     let finishCreate!: (row: Record<string, unknown>) => void;
     let finishCopy!: (files: AttachedFile[]) => void;
@@ -2250,7 +2273,7 @@ describe('local ordinary task optimistic navigation and recovery', () => {
     const navigate = vi.fn();
     const submission = submit({
       navigate,
-      copyAttachments: () => new Promise<never[]>((resolve) => { finishCopy = resolve as unknown as (files: AttachedFile[]) => void; }),
+      copyAttachments: () => new Promise(resolve => { finishCopy = resolve; }),
       createLocal: (body) => new Promise((resolve) => {
         finishCreate = resolve;
         createStarted();

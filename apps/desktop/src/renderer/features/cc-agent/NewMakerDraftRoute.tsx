@@ -7396,10 +7396,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               carryDraftFavoriteAnchorToSession(targetSessionId, persistedAgentKind, model, providerId);
             }
           };
+          const needsSlashHandoff = !isRoutedPluginEngine && (
+            /^\/(\S+)(?:\s+(.*))?$/s.test(message) ||
+            (capabilityAgentKind === 'pi' && !!leadingSlashInvocation(message))
+          );
           // 本机普通任务（无 writableDirs 恢复需求、未开协同）：先以 creationPreview 乐观切到
           // 会话页并展示首条消息与可编辑输入框，建任务、附件迁移、模型组绑定与首条入队在后台并发推进；
           // 建库前失败经 editAfterFailure 无损退回编辑页，建库后首条入队失败回填当前会话输入框。
-          if (effectiveWritableDirs.length === 0 && !shouldEnableCollab) {
+          if (effectiveWritableDirs.length === 0 && !shouldEnableCollab && !needsSlashHandoff) {
             const nowIso = new Date().toISOString();
             const firstMessageIdentity = { clientId: makeDraftSessionId(), createdAt: nowIso };
             const submittedDraft = {
@@ -7586,35 +7590,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (bindLocalGroupBeforeSend) {
               await prepareModelGroup(newSession.id);
               if (!isCurrentDataOwner()) return;
-            }
-            const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
-            const leading =
-              !slashMatch && !isRoutedPluginEngine && capabilityAgentKind === 'pi'
-                ? leadingSlashInvocation(message)
-                : undefined;
-            if (!isRoutedPluginEngine && (slashMatch || leading)) {
-              setPending(newSession.id, {
-                text: message,
-                builtInSkillIntent: currentBuiltInSkillIntent(),
-                files: rehydratedFiles,
-                mentions,
-                ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
-                ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
-                ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
-                ...(opts?.slashCommandRanges !== undefined
-                  ? { slashCommandRanges: opts.slashCommandRanges }
-                  : {}),
-              });
-              writePluginRouteNote(newSession.id);
-              if (newSession.id === sessionId) {
-                const pendingPreview = sessionsStore.getCreationPreview(sessionId);
-                if (pendingPreview) {
-                  sessionsStore.setCreationPreview({ ...pendingPreview, handedOff: true });
-                }
-              } else {
-                sessionsStore.clearCreationPreview(sessionId);
-              }
-              return;
             }
             const dispatchedMessage = isRoutedPluginEngine
               ? message
@@ -7813,12 +7788,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               await prepareModelGroup(newSession.id);
               if (!isCurrentDataOwner()) return;
             }
-            const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
-            const leading =
-              !slashMatch && !isRoutedPluginEngine && capabilityAgentKind === 'pi'
-                ? leadingSlashInvocation(message)
-                : undefined;
-            if (!isRoutedPluginEngine && (slashMatch || leading)) {
+            if (needsSlashHandoff) {
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),

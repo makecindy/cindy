@@ -333,7 +333,7 @@ import {
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useRunningIndicatorPreference } from '@/hooks/useRunningIndicatorPreference';
 import * as sessionService from '@/lib/sessionService';
-import { emitAutoTitlePreviewCleared, emitRefresh } from '@/lib/sessionsBus';
+import { emitRefresh } from '@/lib/sessionsBus';
 import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { toast } from '@/lib/toast';
@@ -471,7 +471,7 @@ import {
   resolveComposerBackgroundWork,
   resolveComposerRuntimeStatus,
 } from './lib/queuedInputStatus';
-import { clearSessionStarting, getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
+import { getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { resolveRunningIndicatorPhase } from './lib/runningIndicatorPhase';
 import { RunningIndicator } from './RunningIndicator';
 import { RunningText, runningTextClass, useSparkleAccent } from './RunningStatusText';
@@ -6170,19 +6170,14 @@ function CCAgentSessionContent({
       // 内存里没有 pending:可能本来就没有,也可能上次协同等待期间 app 被关掉了。
       restoreRecoverableHandoff('message');
       if (creationPreview?.handedOff) {
-        if (localCreationPreview) {
-          sessionsStore.clearCreationPreview(sessionId);
-        } else {
-          remoteProjectsStore.clearPendingFirstSend(sessionId);
-          remoteProjectsStore.clearPendingTitlePreview(sessionId);
-          remoteProjectsStore.clearCreationPreview(sessionId);
-        }
+        remoteProjectsStore.clearPendingFirstSend(sessionId);
+        remoteProjectsStore.clearPendingTitlePreview(sessionId);
+        remoteProjectsStore.clearCreationPreview(sessionId);
       }
       return;
     }
     pendingConsumedRef.current = true;
-    const previewStoreForHandoff = localCreationPreview ? sessionsStore : remoteProjectsStore;
-    if (creationPreview) previewStoreForHandoff.setCreationPreview({ ...creationPreview, dispatching: true });
+    if (creationPreview) remoteProjectsStore.setCreationPreview({ ...creationPreview, dispatching: true });
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let sentFirstMessage = false;
@@ -6346,24 +6341,16 @@ function CCAgentSessionContent({
       } finally {
         if (holdComposer) setRemoteHandoffPreparing(false);
         if (creationPreview?.handedOff && isDataOwnerGenerationCurrent(handoffOwner)) {
-          if (localCreationPreview) {
-            if (!sentFirstMessage) {
-              emitAutoTitlePreviewCleared(sessionId);
-              clearSessionStarting(sessionId);
-            }
-            sessionsStore.clearCreationPreview(sessionId);
-          } else {
-            if (!sentFirstMessage) {
-              remoteProjectsStore.clearPendingTitlePreview(sessionId);
-              remoteProjectsStore.clearPendingFirstSend(sessionId);
-            }
-            remoteProjectsStore.clearCreationPreview(sessionId);
+          if (!sentFirstMessage) {
+            remoteProjectsStore.clearPendingTitlePreview(sessionId);
+            remoteProjectsStore.clearPendingFirstSend(sessionId);
           }
+          remoteProjectsStore.clearCreationPreview(sessionId);
         }
       }
     })();
   }, [
-    awaitingCreation, creationPreview, historyLoaded, localCreationPreview,
+    awaitingCreation, creationPreview, historyLoaded,
     maybeDispatchDesktopSlashCommand,
     restoreRecoverableHandoff,
     requestFollowLatest,

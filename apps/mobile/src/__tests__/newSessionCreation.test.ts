@@ -1984,6 +1984,42 @@ describe('newSessionCreation pipeline', () => {
   //   失败后调用 retryNewSessionCreation。
   // - tier：unit（进程内 fake，毫秒级）。
   describe('deferred model route resolution inside creation pipeline', () => {
+    it('keeps the routed model and the original workspace in a durable draft after create fails', async () => {
+      const bytes = new Map<string, string>();
+      const outbox = createDurableOutbox({
+        getAllKeys: async () => [...bytes.keys()],
+        getItem: async key => bytes.get(key) ?? null,
+        setItem: async (key, value) => { bytes.set(key, value); },
+        removeItem: async key => { bytes.delete(key); },
+      });
+      const original = recoveryOutboxRecord('s1');
+      const savedDraft = { ...DRAFT, workingDir: '/original', agentDeviceId: 'old-agent' };
+      const record = { ...original, accountId: getMobileAuthOwner().accountKey,
+        state: 'queued' as const, creation: { ...original.creation!, draft: savedDraft } };
+      await outbox.activate(record.accountId);
+      await outbox.add(record);
+      editOutbox.records.mockImplementation(() => [...outbox.getSnapshot()]);
+      editOutbox.update.mockImplementation(async (entry, patch) => { await outbox.update(entry, patch); });
+      const routedDraft: NewSessionDraft = { ...DRAFT, workingDir: '/runtime', agentKind: 'codex',
+        model: 'routed-model', providerId: 'routed-provider', effort: 'high' };
+      const maker = makeMaker({ createSession: vi.fn(async () => {
+        expect(outbox.getSnapshot()[0].creation?.draft.model).toBe('routed-model');
+        throw new Error('[MODEL_UNAVAILABLE] unavailable');
+      }) });
+      startNewSessionCreation(makeParams('s1', maker, { firstMessageClientId: record.item.clientId,
+        resolveModelRoute: async () => ({ draft: routedDraft }) }));
+      await flushPipeline();
+      const onReady = vi.fn();
+      await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+      expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+      expect(outbox.getSnapshot()[0].creation).toMatchObject({ editReady: true, draft: {
+        workingDir: '/original', firstMessage: savedDraft.firstMessage, agentKind: 'codex',
+        providerId: 'routed-provider', model: 'routed-model', effort: 'high',
+      } });
+      expect(outbox.getSnapshot()[0].creation?.draft.agentDeviceId).toBeUndefined();
+      expect(getNewSessionCreationTask('s1')?.error).toBe('[MODEL_UNAVAILABLE] unavailable');
+    });
+
     it('resolves model route after openLink and before auth/create, and reuses the routed draft on retry', async () => {
       const order: string[] = [];
       let failCreateOnce = true;
