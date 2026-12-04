@@ -229,11 +229,15 @@ export function resolvePluginModelPrices(
     let hits: PluginModelPriceQuote[] = [];
     // 同一份报价可能经多个 key 候选命中（如 `chatgpt/gpt-5.5`：宿主候选剥掉
     // `chatgpt/` 后命中 `gpt-5.5`，下一个 key `gpt-5.5` 又命中同一份）。聚合
-    // 按报价身份去重——插件不会看到重复项，按报价累加金额也不会重复计。
+    // 按报价身份去重——但身份必须含 providerId：裸名解析会聚合多个 provider
+    // 的报价，两家同价也不该互吞（插件需要知道自己的路由也有价）；同 provider
+    // 同签名的重复候选 key 才被合并（收集层已保证桶内同签名唯一）。seen 是
+    // entry 级的，modelId 在 entry 内恒定，不必进键。
     const seen = new Set<string>();
     const dedupe = (quotes: PluginModelPriceQuote[]) =>
       quotes.filter((quote) => {
-        const signature = priceSignatureOfProjection(quote);
+        const signature =
+          quote.providerId.toLowerCase() + '\u0000' + priceSignatureOfProjection(quote);
         if (seen.has(signature)) return false;
         seen.add(signature);
         return true;

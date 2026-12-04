@@ -1246,6 +1246,28 @@ describe('plugin model price quotes', () => {
     expect(entries['gpt-5.5']).toHaveLength(1);
   });
 
+  it('keeps identical tariffs from different providers on an unqualified lookup', async () => {
+    const f = fixture();
+    const withTwo = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+          { providerId: 'gateway-x', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['gpt-5.5'], 'quote', withTwo))
+        .quotes.map((entry: { model: string; quotes: Array<{ providerId: string }> }) => [entry.model, entry.quotes]),
+    );
+    // 两家同价：每家各留一条——插件需要知道自己的路由也有价；互吞会让
+    // 第二家的用户拿不到报价。同 provider 的重复候选 key 才合并。
+    expect(entries['gpt-5.5']).toHaveLength(2);
+    expect(entries['gpt-5.5'].map((quote: { providerId: string }) => quote.providerId).sort())
+      .toEqual(['gateway-x', 'openai']);
+  });
+
   it('keeps the engine dimension when engines carry different tariffs', async () => {
     const f = fixture();
     const split = {
