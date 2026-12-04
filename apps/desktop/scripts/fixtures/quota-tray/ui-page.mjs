@@ -10,6 +10,7 @@ export default {
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
     'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
+    devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -17,6 +18,7 @@ export default {
     if (ui.case === 'crowded') return checkCrowdedRow(page, ui);
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
+    if (ui.case === 'devices') return checkDevices(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -258,4 +260,31 @@ async function checkCapacityPlans(page, ui) {
   await page.locator('.source').nth(1).click();
   await page.locator('.detail-segments').waitFor();
   await ui.capture('detail-antigravity');
+}
+
+/**
+ * Device button (2026-12-05): the remote-control strip left the overview for a header button that
+ * opens every device of the account, as the Swift panel's device chip does. Online rows show,
+ * offline ones wait behind their heading, and the settings row still reaches remote control.
+ */
+async function checkDevices(page, ui) {
+  const button = page.getByRole('button', { name: await ui.t('menubar.ui.devicesTitle'), exact: true });
+  if ((await button.innerText()).trim() !== '3') throw new Error('Device button does not count the 3 other online devices');
+  if (await button.getAttribute('data-controlled') !== 'true') throw new Error('Device button lost the remote-control dot');
+  await ui.capture('devices-header', { locator: page.locator('header') });
+  await button.click();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  const rows = page.locator('.device-row');
+  if (await rows.count() !== 4) throw new Error(`Expected 4 online devices before opening Offline, got ${await rows.count()}`);
+  await rows.first().getByText(await ui.t('menubar.ui.deviceThisComputer'), { exact: true }).waitFor();
+  await rows.nth(1).getByText(await ui.t('menubar.ui.deviceControlling'), { exact: true }).waitFor();
+  const offline = page.locator('.devices-toggle');
+  await offline.click();
+  if (await offline.getAttribute('aria-expanded') !== 'true' || await rows.count() !== 6) throw new Error('Offline devices did not unfold');
+  await ui.capture('devices');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.devicesRemoteSettings') }).click();
+  if (await page.locator('html').getAttribute('data-opened-remote-settings') !== 'true') throw new Error('Remote control settings did not open');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
+  await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
+  if (!await button.isVisible()) throw new Error('Overview did not return from the devices page');
 }

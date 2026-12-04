@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage } from '../../../shared/menubarQuota';
+import { providerShareHostPeer } from '@cindy/device-link';
+import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage, type MenubarView } from '../../../shared/menubarQuota';
+import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { emptyMenubarInputs } from '../collect';
 import * as subscriptions from '../../device-link/subscriptions';
 import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland';
@@ -668,6 +670,10 @@ it('masks companion names and message bodies in privacy mode', async () => {
   service.stop();
 });
 
+/** Who the last published view says is controlling this computer, as its device rows name them. */
+const controllingNames = () => (mocks.publish.mock.lastCall?.[0] as MenubarView | undefined)?.devices
+  ?.filter(row => row.controlling).map(row => row.name);
+
 // Unit regression: dev builds forced the native indicator on with no controllers.
 // Existing coverage only used packaged builds; exercise the published state in both modes.
 it.each([true, false])('lights only for active controllers and clears on exit (packaged=%s)', async (isPackaged) => {
@@ -681,27 +687,71 @@ it.each([true, false])('lights only for active controllers and clears on exit (p
   subscriptions.subscribe('phone', ['session:chat']);
   subscriptions.updateControllerMetadata('phone', 'Dash’s iPhone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true, remoteControllerNames: ['Dash’s iPhone'] }));
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true }));
+  expect(controllingNames()).toEqual(['Dash’s iPhone']);
   subscriptions.updateControllerMetadata('phone', 'Travel iPhone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remoteControllerNames: ['Travel iPhone'] }));
+  expect(controllingNames()).toEqual(['Travel iPhone']);
   mocks.onHelperMessage?.({ type: 'open-remote-control-settings' });
   expect(mocks.openRemoteSettings).toHaveBeenCalledOnce();
   mocks.publish.mockClear();
   subscriptions.subscribe('mac', ['*']);
   subscriptions.updateControllerMetadata('mac', 'MacBook Air');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remoteControllerNames: ['Travel iPhone', 'MacBook Air'] }));
+  expect(controllingNames()).toEqual(['MacBook Air', 'Travel iPhone']);
   subscriptions.clearController('phone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true, remoteControllerNames: ['MacBook Air'] }));
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true }));
+  expect(controllingNames()).toEqual(['MacBook Air']);
   mocks.publish.mockClear();
   service.refreshControlState();
   expect(mocks.publish).not.toHaveBeenCalled();
   subscriptions.clearController('mac');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: false, remoteControllerNames: [] }));
+  // No directory was read and nothing controls this computer: no device chip.
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: false, devices: [] }));
   service.stop();
+});
+
+// 2026-12-05 owner request (the remote-control strip leaves the overview for a header device chip),
+// unit: real QuotaPanelController -> overview -> device directory. The chip and its page list the
+// account's devices from the directory the overview already reads for shared quota, so they add no
+// server read; another person's share device stays out, and Hide personal information names each
+// device by its kind. Minimal input: this computer, a phone, an offline PC and a share host.
+it('lists the account devices from the directory the overview already reads', async () => {
+  overview = new QuotaOverviewService();
+  mocks.deviceLink = true;
+  const device = (deviceId: string, name: string, extra: Partial<DeviceLinkDeviceView> = {}): DeviceLinkDeviceView => ({
+    deviceId, name, platform: 'darwin', appVersion: null, lastSeenAt: null, online: true, busy: false,
+    remoteControlEnabled: true, controlEnabled: true, isSelf: false, ...extra,
+  });
+  mocks.listDevices.mockResolvedValue({ devices: [
+    device('pc', 'Office PC', { platform: 'win32', online: false, lastSeenAt: new Date(Date.now() - 3_600_000).toISOString() }),
+    device(providerShareHostPeer('share-one', 'host'), 'Friend’s Mac'),
+    device('phone', 'Dash’s iPhone', { platform: 'ios', deviceInfo: { modelLabel: 'iPhone 17' } }),
+    device('self', 'Studio', { isSelf: true }),
+  ] });
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    await deps.readRemoteSubscriptions?.();
+    return emptyMenubarInputs(Date.now(), 'Fixture');
+  });
+  const published: MenubarView[] = [];
+  const panel = new QuotaPanelController({ publish: view => published.push(view), open() {} }, { openNewTask() {}, overview });
+  panel.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(published.at(-1)?.devices).toEqual([
+    expect.objectContaining({ id: 'self', name: 'Studio', isSelf: true, system: 'macOS' }),
+    expect.objectContaining({ id: 'phone', name: 'Dash’s iPhone', kind: 'phone', system: 'iOS', online: true }),
+    expect.objectContaining({ id: 'pc', name: 'Office PC', system: 'Windows', online: false, lastSeenAtMs: Date.now() - 3_600_000 }),
+  ]);
+  panel.handle({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(published.at(-1)?.devices?.map(row => row.name)).toEqual([
+    'menubar.ui.deviceThisComputer', 'menubar.ui.devicePhone', 'menubar.ui.deviceComputer',
+  ]);
+  expect(JSON.stringify(published.at(-1))).not.toMatch(/Studio|iPhone|Office PC/);
+  expect(mocks.listDevices).toHaveBeenCalledTimes(1);
+  panel.stop();
 });
 function clearQuota() {
   mocks.quota = null; mocks.revision++;

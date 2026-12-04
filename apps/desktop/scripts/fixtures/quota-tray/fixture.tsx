@@ -150,6 +150,16 @@ mountPage({
             value: 26_221.17, tokens: 0, running: false, startedAtMs: null, idleStatus: '', meta: '' },
         ];
       }
+      // The header's device button and its page: this computer under remote control, two more
+      // online, two offline (folded away until opened).
+      view.devices = [
+        { id: 'self', name: 'Studio MacBook Pro', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: true, controlling: false, lastSeenAtMs: null },
+        { id: 'air', name: 'MacBook Air', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: false, controlling: true, lastSeenAtMs: null },
+        { id: 'phone', name: 'iPhone', kind: 'phone', system: 'iOS', online: true, busy: false, isSelf: false, controlling: false, lastSeenAtMs: null },
+        { id: 'server', name: 'Build server', kind: 'computer', system: 'Linux', online: true, busy: true, isSelf: false, controlling: false, lastSeenAtMs: null },
+        { id: 'office', name: 'Office PC', kind: 'computer', system: 'Windows', online: false, busy: false, isSelf: false, controlling: false, lastSeenAtMs: now - 3 * 3_600_000 },
+        { id: 'ipad', name: 'iPad', kind: 'tablet', system: 'iPadOS', online: false, busy: false, isSelf: false, controlling: false, lastSeenAtMs: now - 2 * 86_400_000 },
+      ];
       view.activities = Array.from({ length: 8 }, (_, i) => ({
         sessionId: 'preview-' + i, title: 'Review task ' + (i + 1), logoSvg: familyLogo('codex'),
         companion: false, attention: unread, phase: 'needs-interaction', preview: 'Review the latest changes',
@@ -182,7 +192,7 @@ mountPage({
       subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
       refresh: () => listener?.(build()), openApp: () => {},
       openSession: id => { document.documentElement.dataset.openedSession = id; }, detailAction: () => {},
-      openProviderSettings: () => {}, openRemoteControlSettings: () => {},
+      openProviderSettings: () => {}, openRemoteControlSettings: () => { document.documentElement.dataset.openedRemoteSettings = 'true'; },
       resize: height => { document.documentElement.dataset.quotaNaturalHeight = String(height); },
       updateSettings: patch => { settings = { ...settings, ...patch }; listener?.(build()); },
     };
