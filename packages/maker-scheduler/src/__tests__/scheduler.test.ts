@@ -10631,12 +10631,13 @@ describe('resident lifecycle (持续运行)', () => {
     // 拉起钩子收到中止；放掉照常执行（执行体尚未就绪 → 空放）。
     expect(ensureSignals[0]!.aborted).toBe(true);
     expect(order).toEqual(['release']);
-    // 迟到的钩子随后完成：执行体启动了，但任务已暂停，不得再触发。
+    // 迟到的钩子随后完成：执行体启动了但已无人认领，drain 就地放掉（r6）；
+    // 任务已暂停，不得再触发。
     releaseEnsure1();
     await clock.advance(60_000);
     await h.scheduler.tick();
     expect(fires).toBe(0);
-    expect(order).toEqual(['release']);
+    expect(order).toEqual(['release', 'release']);
   });
 
   it('持续运行 review r2 P1-2：ensure 超时后条目仍在，编辑仍能中止迟到的钩子', async () => {
@@ -11732,6 +11733,118 @@ describe('resident lifecycle (持续运行)', () => {
       residentExecutorHolders: Map<string, unknown>;
     }).residentExecutorHolders;
     expect(holders.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r6 守卫：输掉中止竞态的 ensure 迟到成功，孤儿执行体被就地放掉', async () => {
+    const clock = new FakeClock();
+    let releaseCalls = 0;
+    let ensureCall = 0;
+    let resolveEnsure!: () => void;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: () => {
+        ensureCall += 1;
+        if (ensureCall === 1) return Promise.resolve(); // create 的启动拉起即刻成功
+        // runNow 的拉起挂着不返回且无视 abort signal：Codex 场景的迟到成功
+        return new Promise<void>((resolve) => {
+          resolveEnsure = resolve;
+        });
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const pending = h.scheduler.runNow(s.id);
+    await yieldUntil(() => typeof resolveEnsure === 'function'); // 拉起已在飞
+    await h.scheduler.pause(s.id); // abort → race 判负；放掉 create 建立的持有
+    expect(releaseCalls).toBe(1);
+    resolveEnsure(); // 钩子无视 signal，迟到成功
+    await pending;
+    await yieldUntil(() => releaseCalls >= 2); // 迟到的成功无人认领 → 就地放掉
+    expect(releaseCalls).toBe(2);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it('r6 守卫：pause 写库失败后恢复缓存行并按旧配置补拉执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    vi.spyOn(h.storage, 'update').mockRejectedValueOnce(new Error('db down'));
+    await expect(h.scheduler.pause(s.id)).rejects.toThrow('db down');
+    // 库行仍 active：恢复缓存行 + 补拉执行体（与 update 回滚补拉同族）。
+    await yieldUntil(() => ensureCalls >= 1);
+    expect(releaseCalls).toBe(1); // 拆除路径已放掉过一次
+    const cached = (h.scheduler as unknown as {
+      activeSchedules: Map<string, { status: string }>;
+    }).activeSchedules;
+    expect(cached.get(s.id)?.status).toBe('active');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    // 恢复后任务继续投递。
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(2);
+    await h.scheduler.stop();
+  });
+
+  it('r6 守卫：delete 写库失败后恢复缓存行并按旧配置补拉执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(1);
+    ensureCalls = 0;
+    releaseCalls = 0;
+    vi.spyOn(h.storage, 'delete').mockRejectedValueOnce(new Error('db down'));
+    await expect(h.scheduler.delete(s.id)).rejects.toThrow('db down');
+    await yieldUntil(() => ensureCalls >= 1);
+    expect(releaseCalls).toBe(1);
+    const cached = (h.scheduler as unknown as {
+      activeSchedules: Map<string, { status: string }>;
+    }).activeSchedules;
+    expect(cached.get(s.id)?.status).toBe('active');
+    const fences = (h.scheduler as unknown as {
+      residentTeardownFences: Map<string, number>;
+    }).residentTeardownFences;
+    expect(fences.size).toBe(0);
+    // 恢复后任务继续投递。
+    await tickOnce(h, clock);
+    expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
   });
 });

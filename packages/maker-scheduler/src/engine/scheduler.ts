@@ -1140,10 +1140,11 @@ export class Scheduler extends EventEmitter {
       throw await abortPromise;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let hookPromise: ReturnType<typeof ensure> | undefined;
     try {
       // 条目挂在钩子自身的 settle 上而非 race 上：race 超时后钩子还在跑，
       // 此时编辑/删除仍要能经 abortResidentEnsure 中止它（review r2 P1-2）。
-      const hookPromise = ensure({
+      hookPromise = ensure({
         schedule,
         config,
         signal: controller.signal,
@@ -1163,6 +1164,21 @@ export class Scheduler extends EventEmitter {
       // 覆盖手动强投在非 active 行上建立的持有。
       this.residentExecutorHolders.set(id, schedule);
       return ensured;
+    } catch (err) {
+      // race 已判负（中止/超时）：钩子可能无视 signal 迟到成功，留下一个新就绪
+      // 却无人认领的执行体——持有登记只发生在 race 胜出路径（review r6 Codex P2）。
+      // 迟到的成功此刻若既无持有、也无在飞拉起即将认领（它胜出后会登记持有），
+      // 就地放掉，不留孤儿；有在飞拉起时放行，避免跟新持有打架。
+      if (hookPromise) {
+        void hookPromise.catch(() => {}).then(() => {
+          settle();
+          if (this.residentExecutorHolders.has(id)) return;
+          const pending = this.residentEnsureControllers.get(id);
+          if (pending && pending.size > 0) return;
+          void this.releaseResidentExecutorQuiet(schedule);
+        });
+      }
+      throw err;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -3894,7 +3910,22 @@ export class Scheduler extends EventEmitter {
       await this.abortInflightAndWait(id, collectExemptRunIds(opts));
       // 停用放掉执行体（spec「停用与恢复」）；放不掉的由监督器兜底。
       if (fenced) await this.releaseResidentExecutorQuiet(schedule);
-      const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
+      let updated: Schedule | null | undefined;
+      try {
+        updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
+      } catch (err) {
+        // 摘出调度表+放掉执行体之后写库失败：库行仍 active，恢复缓存行并按旧
+        // 配置补拉执行体——回滚的是「这次暂停」，不是「已放掉」这个事实
+        // （review r6 Codex P2，同 update 回滚补拉的家族规则：拆除路径写库
+        // 失败必须恢复缓存行与执行体，review r4 Codex P2-D）。
+        if (fenced) {
+          this.activeSchedules.set(id, schedule);
+          void this.ensureResidentExecutorQuiet(schedule, {
+            budgetMs: resolveResidentConfig(schedule.residentConfig).startTimeoutMs,
+          });
+        }
+        throw err;
+      }
       if (!updated) throw new Error(`Schedule not found: ${id}`);
       // pause 是**排期语义**的改动(用户改主意了,这条任务不再按原排期跑),这一版不再是
       // 任何一次补排写下的排期 —— 作废该任务名下的补排收据。
@@ -4050,7 +4081,20 @@ export class Scheduler extends EventEmitter {
       await this.releaseResidentExecutorQuiet(schedule);
     }
     try {
-      await this.storage.delete(id);
+      try {
+        await this.storage.delete(id);
+      } catch (err) {
+        // 摘出调度表+放掉执行体之后删除失败：库行仍 active，恢复缓存行并按旧
+        // 配置补拉执行体，任务继续按原排期跑（review r6 Codex P2，同 pause/
+        // update 的家族规则：拆除路径写库失败必须恢复缓存行与执行体）。
+        if (fenced) {
+          this.activeSchedules.set(id, schedule);
+          void this.ensureResidentExecutorQuiet(schedule, {
+            budgetMs: resolveResidentConfig(schedule.residentConfig).startTimeoutMs,
+          });
+        }
+        throw err;
+      }
       this.invalidScheduleIds.delete(id);
       const deferralCleared = this.consecutiveDeferrals.delete(id);
       this.pendingReplans.delete(id);
