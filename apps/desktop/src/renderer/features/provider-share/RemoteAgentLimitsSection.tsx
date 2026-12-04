@@ -1,29 +1,48 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
+  isGuestHomeRetentionDays,
   isRemoteAgentLimits,
   isRemoteAgentLimitsPatch,
+  REMOTE_AGENT_GUEST_RETENTION_DAYS_MAX,
+  REMOTE_AGENT_GUEST_RETENTION_DISABLED_DAYS,
   REMOTE_AGENT_IDLE_MINUTES_MAX,
   REMOTE_AGENT_LIMIT_MAX,
+  type RemoteAgentLimits,
   type RemoteAgentLimitsView,
 } from '../../../shared/remoteAgentLimits';
 import { providerManagementErrorKey, providerShareManagementCommand } from '../provider-group/providerManagement';
 import { SETTINGS_SECTION_TITLE_CLASS } from '@/components/ui/settings-rows';
 import { ResetGroupButton } from '@/components/ui/reset-buttons';
 
-type LimitKey = 'perDevice' | 'total' | 'idleMinutes';
+type NumericLimitKey = 'perDevice' | 'total' | 'idleMinutes';
+interface LimitsDraft {
+  perDevice?: string;
+  total?: string;
+  idleMinutes?: string;
+  guestHomeRetentionEnabled?: boolean;
+  guestHomeRetentionDays?: string;
+}
 
 /** 各供应商管理页共用同一份提供方额度与闲置收回时长；只展示提供方自己的占用合计。 */
-export function RemoteAgentLimitsSection({ deviceId }: { deviceId?: string }) {
+export function RemoteAgentLimitsSection({
+  deviceId,
+  remoteInvocationEnabled = true,
+}: {
+  deviceId?: string;
+  remoteInvocationEnabled?: boolean;
+}) {
   const { t } = useTranslation();
+  const retentionCheckboxId = useId();
   const [view, setView] = useState<RemoteAgentLimitsView | null>(null);
-  const [draft, setDraft] = useState<Partial<Record<LimitKey, string>> | null>(null);
+  const [draft, setDraft] = useState<LimitsDraft | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -56,23 +75,39 @@ export function RemoteAgentLimitsSection({ deviceId }: { deviceId?: string }) {
     return () => { sequence.current += 1; reading.current = null; window.clearInterval(timer); };
   }, [load]);
 
-  // 远程管理旧版电脑时它的设置里没有闲置收回：不显示这一项，也不提交(旧版会拒绝不认识的字段)。
+  // 远程管理旧版电脑时它的设置里没有闲置收回或按时间淘汰：不显示这一项，也不提交(旧版会拒绝不认识的字段)。
   const idleSupported = typeof view?.value.idleMinutes === 'number';
-  const keys: LimitKey[] = idleSupported ? ['perDevice', 'total', 'idleMinutes'] : ['perDevice', 'total'];
-  const values: Record<LimitKey, string> = {
-    perDevice: String(view?.value.perDevice ?? ''),
-    total: String(view?.value.total ?? ''),
-    idleMinutes: String(view?.value.idleMinutes ?? ''),
-    ...draft,
+  const retentionSupported = typeof view?.value.guestHomeRetentionEnabled === 'boolean'
+    && typeof view?.value.guestHomeRetentionDays === 'number';
+  const showRetention = remoteInvocationEnabled && retentionSupported;
+  const numericKeys: NumericLimitKey[] = idleSupported ? ['perDevice', 'total', 'idleMinutes'] : ['perDevice', 'total'];
+  const values: Record<NumericLimitKey, string> = {
+    perDevice: draft?.perDevice ?? String(view?.value.perDevice ?? ''),
+    total: draft?.total ?? String(view?.value.total ?? ''),
+    idleMinutes: draft?.idleMinutes ?? String(view?.value.idleMinutes ?? ''),
   };
-  const limits: Record<LimitKey, number> = {
+  const limits: Record<NumericLimitKey, number> = {
     perDevice: Number(values.perDevice), total: Number(values.total), idleMinutes: Number(values.idleMinutes),
   };
+  const retentionEnabled = draft?.guestHomeRetentionEnabled ?? view?.value.guestHomeRetentionEnabled ?? false;
+  const retentionDaysText = draft?.guestHomeRetentionDays
+    ?? String(view?.value.guestHomeRetentionDays ?? REMOTE_AGENT_GUEST_RETENTION_DISABLED_DAYS);
+  const retentionDays = retentionDaysText.trim() === '' ? Number.NaN : Number(retentionDaysText);
   const countsValid = isRemoteAgentLimits({ perDevice: limits.perDevice, total: limits.total });
   const idleValid = !idleSupported || (values.idleMinutes.trim() !== '' && isRemoteAgentLimitsPatch({ idleMinutes: limits.idleMinutes }));
-  const valid = countsValid && idleValid;
-  const changed = view && keys.some(key =>
-    draft?.[key] !== undefined && (limits[key] !== view.value[key] || !view.customizedKeys.includes(key)));
+  const retentionValid = !showRetention || (retentionEnabled
+    ? isGuestHomeRetentionDays(retentionDays)
+    : retentionDays === REMOTE_AGENT_GUEST_RETENTION_DISABLED_DAYS || isGuestHomeRetentionDays(retentionDays));
+  const valid = countsValid && idleValid && retentionValid;
+  const numericChanged = Boolean(view && numericKeys.some(key =>
+    draft?.[key] !== undefined && (limits[key] !== view.value[key] || !view.customizedKeys.includes(key))));
+  const retentionChanged = Boolean(view && showRetention && (
+    (draft?.guestHomeRetentionEnabled !== undefined
+      && (retentionEnabled !== view.value.guestHomeRetentionEnabled || !view.customizedKeys.includes('guestHomeRetentionEnabled')))
+    || (draft?.guestHomeRetentionDays !== undefined
+      && (retentionDays !== view.value.guestHomeRetentionDays || !view.customizedKeys.includes('guestHomeRetentionDays')))
+  ));
+  const changed = numericChanged || retentionChanged;
 
   const save = async (reset: boolean) => {
     if (saving.current || (!reset && !valid)) return;
@@ -81,10 +116,18 @@ export function RemoteAgentLimitsSection({ deviceId }: { deviceId?: string }) {
     const seq = ++sequence.current;
     const owner = getDataOwnerGeneration();
     try {
+      const patch: Partial<RemoteAgentLimits> = {};
+      if (!reset) {
+        for (const key of numericKeys) {
+          if (draft?.[key] !== undefined) patch[key] = limits[key];
+        }
+        if (showRetention) {
+          if (draft?.guestHomeRetentionEnabled !== undefined) patch.guestHomeRetentionEnabled = retentionEnabled;
+          if (draft?.guestHomeRetentionDays !== undefined) patch.guestHomeRetentionDays = retentionDays;
+        }
+      }
       const next = await providerShareManagementCommand(reset
-        ? { action: 'reset-run-limits' } : { action: 'set-run-limits', limits: Object.fromEntries(
-          keys.filter(key => draft?.[key] !== undefined).map(key => [key, limits[key]]),
-        ) }, deviceId);
+        ? { action: 'reset-run-limits' } : { action: 'set-run-limits', limits: patch }, deviceId);
       if (seq !== sequence.current || !isDataOwnerGenerationCurrent(owner)) return;
       setView(next);
       setDraft(null);
@@ -132,6 +175,53 @@ export function RemoteAgentLimitsSection({ deviceId }: { deviceId?: string }) {
                   disabled={busy || Boolean(errorKey)} value={values.idleMinutes} data-testid="remote-agent-limit-idleMinutes"
                   onChange={value => setDraft(previous => ({ ...previous, idleMinutes: value }))} />}
               </FormField>
+            </div>
+          )}
+          {showRetention && (
+            <div className="flex flex-col gap-2 pt-1">
+              <label
+                htmlFor={retentionCheckboxId}
+                className="inline-flex min-h-6 cursor-pointer items-center gap-2 text-13 font-medium text-[var(--settings-section-title)]"
+              >
+                <Checkbox
+                  id={retentionCheckboxId}
+                  data-testid="remote-agent-limit-guestHomeRetentionEnabled"
+                  checked={retentionEnabled}
+                  disabled={busy || Boolean(errorKey)}
+                  onChange={event => {
+                    const checked = event.target.checked;
+                    setDraft(previous => ({
+                      ...previous,
+                      guestHomeRetentionEnabled: checked,
+                      ...(checked ? {} : { guestHomeRetentionDays: String(REMOTE_AGENT_GUEST_RETENTION_DISABLED_DAYS) }),
+                    }));
+                  }}
+                />
+                <span>{t('providerShare.runLimits.guestHomeRetentionEnabled')}</span>
+              </label>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField
+                  label={t('providerShare.runLimits.guestHomeRetentionDays')}
+                  hint={t('providerShare.runLimits.guestHomeRetentionHint')}
+                  error={retentionEnabled && !isGuestHomeRetentionDays(retentionDays)
+                    ? t('providerShare.runLimits.guestHomeRetentionInvalid', { max: REMOTE_AGENT_GUEST_RETENTION_DAYS_MAX })
+                    : undefined}
+                >
+                  {control => (
+                    <Input
+                      {...control}
+                      type="number"
+                      min={retentionEnabled ? 1 : REMOTE_AGENT_GUEST_RETENTION_DISABLED_DAYS}
+                      max={REMOTE_AGENT_GUEST_RETENTION_DAYS_MAX}
+                      step={1}
+                      disabled={busy || Boolean(errorKey) || !retentionEnabled}
+                      value={retentionDaysText}
+                      data-testid="remote-agent-limit-guestHomeRetentionDays"
+                      onChange={value => setDraft(previous => ({ ...previous, guestHomeRetentionDays: value }))}
+                    />
+                  )}
+                </FormField>
+              </div>
             </div>
           )}
           <p className="text-12 leading-[1.5] text-[var(--settings-section-desc)]">{t('providerShare.runLimits.applyHint')}</p>

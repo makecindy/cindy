@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 3,
+  "id": "forge-simulation-example",
+  "name": "Forge simulation example",
+  "version": "1.0.0",
+  "minCindyVersion": "0.1.0",
+  "entry": "../main.js",
+  "subscribe": { "topics": ["turn", "turn"] }
+}

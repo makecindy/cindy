@@ -103,6 +103,16 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
           throwIpcError('PERMISSION_DENIED', `model "${model}" requires paid access`);
         }
         if (
+          !chargedToShareHost
+          && verdict.kind === 'reject'
+          && verdict.reason === 'upstream-application-required'
+        ) {
+          throwIpcError(
+            'PERMISSION_DENIED',
+            describeModelRouteRejection(verdict.reason, model, getSessionProvider(session.id)),
+          );
+        }
+        if (
           verdict.kind === 'reject'
           && verdict.reason === 'explicit-source-unavailable'
           && !providerOnOtherDevice

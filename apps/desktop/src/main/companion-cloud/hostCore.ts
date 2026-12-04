@@ -291,11 +291,13 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       // The companion follows this computer's default model (companionCapabilitiesPatch).
       fence.assertCurrent();
       const patch = companionCapabilitiesPatch(value);
-      if (Object.keys(patch).length || value.gender) {
-        await input.updateProfile({ id: botId, capabilities: patch, ...(value.gender ? { gender: value.gender } : {}) }, undefined, undefined, { assertCurrent: fence.assertCurrent });
-      }
-      // No 'model' notice any more: the companion is not losing a model it could have kept, it follows the default.
       const notices: CompanionArrivalNotice[] = [];
+      if (Object.keys(patch).length || value.gender) {
+        await input.updateProfile({ id: botId, capabilities: patch, ...(value.gender ? { gender: value.gender } : {}) }, undefined, undefined, {
+          assertCurrent: fence.assertCurrent,
+          onMissingDefaultModel: () => { notices.push('model_setup'); },
+        });
+      }
       return notices;
     },
     writeSystemPrompt: async (botId, text, fence) => {

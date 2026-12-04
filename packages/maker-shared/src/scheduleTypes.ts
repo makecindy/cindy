@@ -141,6 +141,18 @@ export interface RemoteSchedule {
   lastFinishedAt?: RemoteTimestamp;
   nextFireAt?: RemoteTimestamp;
   expireAt?: RemoteTimestamp;
+  /**
+   * Opt-in tunnel list projection marker (`maker:schedule:list` with `{ summaryOnly: true }`).
+   * When true, heavy fields (`prompt`, `preRunHook`, execution/model/notify config) were omitted
+   * before tunnel serialization; callers must hydrate via `maker:schedule:get(id)` before editing
+   * or showing full configuration. Older hosts omit this flag and return full schedules.
+   */
+  summaryOnly?: true;
+}
+
+export interface RemoteScheduleListOptions {
+  sessionBindings?: boolean;
+  summaryOnly?: boolean;
 }
 
 export interface RemoteScheduleRun {
@@ -157,7 +169,16 @@ export interface RemoteScheduleRun {
   /** Lightweight host projection of preRunHookResult.missingPlugin. */
   missingPlugin?: unknown;
   prCheckDiagnosis?: unknown;
-  preRunHookResult?: { decision?: string; checkSucceeded?: boolean; stderr?: string; prCheckDiagnosis?: unknown; missingPlugin?: unknown };
+  /** Lightweight host projection of preRunHookResult.transientQuiet (24h quiet window). */
+  preRunTransientQuiet?: true;
+  preRunHookResult?: {
+    decision?: string;
+    checkSucceeded?: boolean;
+    transientQuiet?: boolean;
+    stderr?: string;
+    prCheckDiagnosis?: unknown;
+    missingPlugin?: unknown;
+  };
   resultText?: string;
   costUsd?: number;
   estimatedValueUsd?: number;

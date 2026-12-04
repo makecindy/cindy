@@ -35,7 +35,7 @@ import {
   DAILY_SOFT_LIMIT_FACTOR,
   formatCompactMoney,
   formatCompactTokens,
-  formatModelShort,
+  formatItemizedUsageModelLabel,
   formatTurnCostMoney,
   formatTurnCostUsd,
 } from '@/lib/usageFormat';
@@ -139,11 +139,13 @@ import {
   buildZhipuUsageCard,
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
+  buildBailianPersonalUsageCard,
   type UsageCardAccount,
 } from './usageCardModel';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import {
   getProviderAccountUsageDashboardUrlView,
+  isBailianPersonalProviderView,
   hasDeepSeekOfficialRouteView,
   isZhipuCodingPlanProviderView,
 } from '@/lib/providerAccountUsageView';
@@ -156,6 +158,8 @@ import {
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
+import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
+import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import {
   sessionAccountCodexPayload,
   sessionAccountDisplay,
@@ -691,7 +695,7 @@ function toQuotaHoverCardTurnUsage(
     ...(details.perModelCost
       ? {
           perModelCost: details.perModelCost.map((entry) => ({
-            model: formatModelShort(entry.model),
+            model: formatItemizedUsageModelLabel(entry.model),
             costText: formatTurnCostMoney(entry.money),
           })),
         }
@@ -911,6 +915,11 @@ interface TodaySpendChipProps {
    * 缺省 = 任务所在电脑:本机任务读本机,deviceLinkDeviceId 非空时读被控端。
    */
   usageAccount?: UsageAccountLocation;
+  /**
+   * 任务选的是一条路由、或一个有几个账号的本机供应商时，它成员的混合余额(由任务视图读好交进来，
+   * features/model-groups/TaskMixedBalance.tsx)：给了就写平均余额，不写任务此刻落在的那一个账号。
+   */
+  mixedBalance?: RouteBalance | null;
 }
 
 export function TodaySpendChip({
@@ -925,8 +934,10 @@ export function TodaySpendChip({
   remoteHostId,
   deviceLinkDeviceId,
   usageAccount = TASK_USAGE_ACCOUNT,
+  mixedBalance = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
+  const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
   const formatterLocale = i18n.resolvedLanguage ?? i18n.language;
   // 账号余量从哪台电脑读:Agent 在任务所在电脑时就是那台(本机,或 deviceLinkDeviceId 的被控端);
   // 远程 Agent 在另一台电脑时是那台(经 device-link 读它的镜像,与模型选择器同一份)。
@@ -1116,7 +1127,6 @@ export function TodaySpendChip({
     !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
   const usesKimiCodingForm = !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
   const usesOpenCodeGoForm = !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
-  const usesProviderAccountUsageForm = usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   // 会话所在引擎 → 查询用 runtime：同一供应商各引擎可用不同账户的独立密钥，
   // 余额/配额必须对准当前会话实际路由的账户（vendorKey 缺省 = 默认路由，不传）。
   const providerAccountAgent: AgentKind | undefined =
@@ -1127,6 +1137,8 @@ export function TodaySpendChip({
         : vendorKey === 'pi'
           ? 'pi'
           : undefined;
+  const usesBailianPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesProviderAccountUsageForm = usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
@@ -1554,6 +1566,8 @@ export function TodaySpendChip({
           ? t('todaySpend.openClaudeUsage')
           : usesKimiCodingForm
             ? t('providerAccountUsage.kimi.usage')
+            : usesBailianPersonalForm
+              ? t('providerAccountUsage.bailian.dashboard')
             : usesDeepSeekAccountForm
             ? t('providerAccountUsage.openDashboard')
             : usesZhipuCodingPlanForm
@@ -1567,7 +1581,16 @@ export function TodaySpendChip({
 
   // 当前形态下 chip 展示的限额窗口段 (Codex 订阅 / Claude 订阅 / 智谱 Coding Plan 共用结构);
   // 其它形态为空数组, 两个 rollup slot 空转。
-  const chipWindows: ChipWindowSegment[] = usesKimiCodingForm
+  const bailianWindow = providerAccountSnapshot?.kind === 'bailian-personal-quota'
+    && (providerAccountSnapshot.resetsAt === null || providerAccountSnapshot.resetsAt > windowLabelNowMs) ? providerAccountSnapshot : null;
+  const bailianChipWindow = providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale
+    ? null
+    : bailianWindow;
+  const chipWindows: ChipWindowSegment[] = usesBailianPersonalForm && bailianChipWindow
+    ? [{ key: 'bailian-monthly', label: t('providerAccountUsage.kimi.limit_month_total'),
+        remainingPercent: 100 - bailianChipWindow.usedPercent, resetsAtMs: bailianChipWindow.resetsAt,
+        resetPending: false, level: quotaLevelFromUsed(bailianChipWindow.usedPercent) }]
+    : usesKimiCodingForm
     ? (providerAccountSnapshot?.kind === 'kimi-coding-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
       ? providerAccountSnapshot.windows.slice(0, 2).map(w => ({
         key: w.id,
@@ -1871,7 +1894,9 @@ export function TodaySpendChip({
     // SSH 远程(remoteHostId)没有账号快照镜像,只显示价值估算;device-link 远程的
     // accountUsage / xai / claude 快照均已在上方切到被控端镜像,与本机同一套卡片渲染。
     if (!remoteHostId) {
-      account = usesKimiCodingForm
+      account = usesBailianPersonalForm
+        ? buildBailianPersonalUsageCard(bailianWindow, t)
+        : usesKimiCodingForm
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
         : usesOpenCodeGoForm
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
@@ -1899,9 +1924,9 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesKimiCodingForm || usesOpenCodeGoForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        account.emptyText = t(`providerAccountUsage.${usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
       }
       if (
         !usesProviderAccountUsageForm &&
@@ -2004,7 +2029,17 @@ export function TodaySpendChip({
       : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
   }
 
+  if (mixed) {
+    // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
+    // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
+    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t), ...(sessionSegment ? [sessionSegment] : [])]);
+    account = account.windows.length > 0 || account.identity
+      ? { ...account, title: t('modelGroups.balance.current') }
+      : { windows: [] };
+  }
+
   if (
+    !mixed &&
     !account.emptyText &&
     !account.windows.length &&
     !quotaCardSessionUsage &&
@@ -2015,7 +2050,7 @@ export function TodaySpendChip({
 
   // Claude warnings are attached to their own window or explicit rejection
   // segment. Neither the separators nor the task value inherit an alert color.
-  const chipAlertingFallback = usesXaiQuotaForm
+  const chipAlertingFallback = !mixed && usesXaiQuotaForm
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
@@ -2144,6 +2179,8 @@ export function TodaySpendChip({
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
           <QuotaHoverCard
+            header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={windowLabelNowMs} /> : undefined}
+            sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
             account={codexQuotaReadFailed || remoteCodexRefresh.failed ? {
               ...account,
               refreshFailure: liveRemoteCodex

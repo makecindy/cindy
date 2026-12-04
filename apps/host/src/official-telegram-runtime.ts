@@ -34,6 +34,7 @@ import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoff
 import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { assertTaskNotBusyForArchive } from '../../desktop/src/main/localDb/archiveBusyGuard.js';
 import type { createInputQueue } from './agent/input-queue.mjs';
 import type { createHostTaskRestore } from './agent/task-restore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
@@ -50,15 +51,16 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   touchUserSendInDb: HookSessionRunnerPorts['touchUserSendInDb'];
   emitSessionCreated: HookSessionRunnerPorts['emitSessionCreated'];
   restoreArchivedSession: ReturnType<typeof createHostTaskRestore>['restoreArchivedSessionForSend'];
+  isBusyForArchive(id: string): boolean;
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
   subscribeProjectsChanged?(notify: () => void): () => void;
 }
 
 export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntimePorts) {
-  const localLog = createLogger('host:official-telegram-dispatch');
+  const localLog = createLogger('host:official-hook-dispatch');
   // The relay receives protocol outcomes. Channel text and credentials stay out of diagnostics.
-  const log = { info() {}, warn() { localLog.warn('Official Telegram dispatch operation failed'); } };
+  const log = { info() {}, warn() { localLog.warn('Official hook dispatch operation failed'); } };
   const assertCurrent = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
     ports.assertWritable();
@@ -89,8 +91,11 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
     listAgentModels: listHookAgentModels,
     assemble: store => {
       const currentStore = () => {
-        try { assertCurrent(); return store.get().telegramEnabled || store.get().feishuEnabled ? store : null; }
-        catch { return null; }
+        try {
+          assertCurrent();
+          const config = store.get();
+          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled ? store : null;
+        } catch { return null; }
       };
       const workspaceSync = createProjectWorkspaceSync({
         getStore: currentStore,
@@ -107,13 +112,19 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         dispatcher: createHookDispatcher({
           getConnection: id => {
             if (!ports.isCurrent()) return null;
-            const feishu = id.endsWith(':feishu');
-            if (!feishu && !id.endsWith(':telegram')) return null;
             const config = store.get();
+            let channel: { name: string; url: string; enabled: boolean };
+            if (id.endsWith(':discord')) {
+              channel = { name: 'Discord', url: ports.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
+            } else if (id.endsWith(':feishu')) {
+              channel = { name: 'Feishu', url: ports.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
+            } else if (id.endsWith(':telegram')) {
+              channel = { name: 'Telegram', url: ports.getTelegramUrl(), enabled: config.telegramEnabled };
+            } else {
+              return null;
+            }
             return {
-              id, name: `${BRAND_NAME} ${feishu ? 'Feishu' : 'Telegram'}`,
-              url: feishu ? ports.getFeishuUrl?.() ?? '' : ports.getTelegramUrl(),
-              enabled: feishu ? config.feishuEnabled : config.telegramEnabled,
+              id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
               workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
               retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
                 name => !Object.hasOwn(config.workspaces, name),
@@ -170,7 +181,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             locale: i18n.getResolvedMainLocale,
             translate: i18n.t,
           }),
-          async prepareWorktree(workingDir) {
+          async prepareWorktree(workingDir, options) {
             assertCurrent();
             const worktree = ports.worktree?.();
             if (!worktree) return { ok: false, message: 'Worktree support is unavailable' };
@@ -185,8 +196,9 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               getForSession, listAll, resolveCommit: revParseCommit, resolveFreshSource: resolveFreshSourceBranch,
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
               createId: randomUUID,
-              createWorktree: request => worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed }),
-            }, undefined, workingDir);
+              createWorktree: (request, createOptions) =>
+                worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, assertWriteAllowed }),
+            }, undefined, workingDir, options?.signal ? { signal: options.signal } : undefined);
             if (!prepared.ok) return { ok: false, message: prepared.message };
             return {
               ok: true, sessionId: prepared.sessionId, path: prepared.meta.path,
@@ -201,7 +213,12 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             rootDir: dialogueWorkspaceRootDir, rootDirs: dialogueWorkspaceRoots,
             async allocateDir(id) { assertCurrent(); return ensureDialogueWorkspaceDir(id, Date.now()); },
           },
-          buildContextPrefix: payload => { assertCurrent(); return buildGroupContextPrefix(payload); },
+          buildContextPrefix: payload => {
+            assertCurrent();
+            return buildGroupContextPrefix(payload, false, {
+              ownerName: connection.ownerDisplayName(payload.externalKey),
+            });
+          },
           collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
             warn: log.warn,
             resolveGroupHistoryImageFile: request => resolveGroupHistoryImageFile({
@@ -209,6 +226,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             }, request),
           }, ...args),
           telegramCommandMenus: () => buildOfficialBotCommandMenus((key, locale) => i18n.t(key, locale)),
+          resolveOwnerDisplayName: (_connectionId, externalKey) => connection.ownerDisplayName(externalKey),
+          getLocale: i18n.getResolvedMainLocale,
           abortSession: async id => { await ports.input.stop(id, { keepQueue: true, pauseQueue: true }); },
           stopSessionExplicitly: async id => {
             assertCurrent();
@@ -217,6 +236,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           restoreArchivedSession: (id, options) => ports.restoreArchivedSession(id, { ...options, assertAdmitted: assertCurrent }),
           async archiveSessionRow(id) {
             assertCurrent();
+            assertTaskNotBusyForArchive(id, ports.isBusyForArchive);
             await ports.owner.client.tx('sessions.setStatus', { sessionIds: [id], status: 'archived' });
             if (ports.isCurrent()) ports.publish({ type: 'session_changed', action: 'update', sessionId: id, patch: { status: 'archived' } });
           },

@@ -185,6 +185,50 @@ const ENV_HTTP_KEYS = ['HTTP_PROXY', 'http_proxy'] as const;
 const ENV_ALL_KEYS = ['ALL_PROXY', 'all_proxy'] as const;
 const ENV_NO_PROXY_KEYS = ['NO_PROXY', 'no_proxy'] as const;
 
+/**
+ * 标记 Cindy 自己拉起的 cli-proxy-bridge 临时本地代理地址。
+ *
+ * 子进程树（Claude CLI / Pi / 插件引擎）可能把临时代理变量带进常驻终端（如 Ghostty /
+ * Terminal.app）或重启出的新 Cindy 进程。旧 Cindy 退出后端口关闭，新 Cindy 若把这份
+ * 继承来的 HTTPS_PROXY 当成用户显式代理，所有出站 HTTPS/WSS 都会因 ECONNREFUSED 断网。
+ * 只有与该标记匹配的 `http://127.0.0.1:<port>` 代理才被视为 Cindy 自身残留并忽略/剥离；
+ * 用户配置的外部或本地代理（不带该标记，或值已改成别的地址）始终原样保留。
+ */
+export const CINDY_CLI_PROXY_BRIDGE_ENV_KEY = 'CINDY_CLI_PROXY_BRIDGE_URL';
+
+const BRIDGE_STRIPPABLE_PROXY_KEYS = new Set(['https_proxy', 'http_proxy', 'all_proxy']);
+
+function normalizeLoopbackBridgeUrl(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || !parsed.port) return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    if (parsed.pathname !== '' && parsed.pathname !== '/') return null;
+    return `http://127.0.0.1:${parsed.port}`;
+  } catch {
+    return null;
+  }
+}
+
+function readCliProxyBridgeUrl(env: NodeJS.ProcessEnv): string | null {
+  const direct = normalizeLoopbackBridgeUrl(env[CINDY_CLI_PROXY_BRIDGE_ENV_KEY]);
+  if (direct) return direct;
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === CINDY_CLI_PROXY_BRIDGE_ENV_KEY) {
+      const normalized = normalizeLoopbackBridgeUrl(env[key]);
+      if (normalized) return normalized;
+    }
+  }
+  return null;
+}
+
+function isInheritedCliProxyBridgeValue(value: string | undefined, bridgeUrl: string | null): boolean {
+  return bridgeUrl !== null && normalizeLoopbackBridgeUrl(value) === bridgeUrl;
+}
+
 function firstEnvValue(env: NodeJS.ProcessEnv, keys: readonly string[]): string | null {
   for (const key of keys) {
     const value = env[key];
@@ -193,9 +237,56 @@ function firstEnvValue(env: NodeJS.ProcessEnv, keys: readonly string[]): string 
   return null;
 }
 
+function firstProxyEnvValue(
+  env: NodeJS.ProcessEnv,
+  keys: readonly string[],
+  bridgeUrl: string | null,
+): string | null {
+  for (const key of keys) {
+    const value = env[key];
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    if (isInheritedCliProxyBridgeValue(trimmed, bridgeUrl)) continue;
+    return trimmed;
+  }
+  return null;
+}
+
+/**
+ * 剥离继承自旧 Cindy 进程的 cli-proxy-bridge 代理环境变量（原地修改 `env`）。
+ *
+ * 仅删除与合法 `CINDY_CLI_PROXY_BRIDGE_URL`（`http://127.0.0.1:<port>`）匹配的
+ * `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`（大小写不敏感）以及标记键本身；用户改写过的
+ * 代理变量和 `NO_PROXY`/`no_proxy` 一律保留。
+ */
+export function stripInheritedCliProxyBridgeEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  const bridgeUrl = readCliProxyBridgeUrl(env);
+  const stripped: string[] = [];
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === CINDY_CLI_PROXY_BRIDGE_ENV_KEY) {
+      if (env[key] !== undefined) {
+        delete env[key];
+        stripped.push(key);
+      }
+      continue;
+    }
+    if (
+      bridgeUrl
+      && BRIDGE_STRIPPABLE_PROXY_KEYS.has(key.toLowerCase())
+      && isInheritedCliProxyBridgeValue(env[key], bridgeUrl)
+    ) {
+      delete env[key];
+      stripped.push(key);
+    }
+  }
+  return stripped;
+}
+
 /** 宿主是否配置了任何代理环境变量(用于「env 有配置就以 env 为准」的分层判断)。 */
 export function hasProxyEnvConfig(env: NodeJS.ProcessEnv = process.env): boolean {
-  return firstEnvValue(env, [...ENV_HTTPS_KEYS, ...ENV_HTTP_KEYS, ...ENV_ALL_KEYS]) !== null;
+  const bridgeUrl = readCliProxyBridgeUrl(env);
+  return firstProxyEnvValue(env, [...ENV_HTTPS_KEYS, ...ENV_HTTP_KEYS, ...ENV_ALL_KEYS], bridgeUrl) !== null;
 }
 
 /**
@@ -263,8 +354,9 @@ export function createEnvOutboundProxyResolver(
     const port = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
     const noProxy = firstEnvValue(env, ENV_NO_PROXY_KEYS);
     if (noProxy && noProxyMatches(noProxy, u.hostname, port)) return null;
+    const bridgeUrl = readCliProxyBridgeUrl(env);
     const primary = u.protocol === 'https:' ? ENV_HTTPS_KEYS : ENV_HTTP_KEYS;
-    return firstEnvValue(env, primary) ?? firstEnvValue(env, ENV_ALL_KEYS);
+    return firstProxyEnvValue(env, primary, bridgeUrl) ?? firstProxyEnvValue(env, ENV_ALL_KEYS, bridgeUrl);
   };
 }
 

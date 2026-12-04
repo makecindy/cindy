@@ -37,7 +37,7 @@ const SHARED_SOURCES = [
 ];
 /** Same number font as the menu bar panel and the phone widgets. */
 const FONTS = ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf'];
-const LOCALIZATIONS = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT'];
+const LOCALIZATIONS = ['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT', 'id'];
 
 function log(message) {
   console.log(`[desktop-widgets] ${message}`);

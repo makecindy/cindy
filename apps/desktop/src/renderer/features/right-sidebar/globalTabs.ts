@@ -93,6 +93,11 @@ export interface GlobalTabsSnapshot {
   placedInstanceIds: string[];
   /** 上次是弹在独立窗口里的实例:左侧栏入口点开时直接进窗口。 */
   windowInstanceIds: string[];
+  /**
+   * 上次在侧栏里是最大化看的实例:它的页签(任务页或全局页)再成为侧栏当前页签时自动最大化。
+   * 只记用户亲手点的最大化 / 还原;折叠、切走聊天页等自动退出不改它。
+   */
+  maximizedInstanceIds: string[];
 }
 
 const EMPTY: GlobalTabsSnapshot = Object.freeze({
@@ -100,6 +105,7 @@ const EMPTY: GlobalTabsSnapshot = Object.freeze({
   dismissedInstanceIds: [],
   placedInstanceIds: [],
   windowInstanceIds: [],
+  maximizedInstanceIds: [],
 }) as GlobalTabsSnapshot;
 
 function stringList(raw: unknown): string[] {
@@ -153,6 +159,7 @@ export function sanitizeGlobalTabsSnapshot(raw: unknown): GlobalTabsSnapshot {
     dismissedInstanceIds: stringList(raw.dismissedInstanceIds),
     placedInstanceIds: stringList(raw.placedInstanceIds),
     windowInstanceIds: stringList(raw.windowInstanceIds),
+    maximizedInstanceIds: stringList(raw.maximizedInstanceIds),
   };
 }
 
@@ -221,7 +228,8 @@ function persist(next: GlobalTabsSnapshot): void {
       next.tabs.length === 0 &&
       next.dismissedInstanceIds.length === 0 &&
       next.placedInstanceIds.length === 0 &&
-      next.windowInstanceIds.length === 0
+      next.windowInstanceIds.length === 0 &&
+      next.maximizedInstanceIds.length === 0
     ) {
       window.localStorage.removeItem(key);
     } else {
@@ -374,12 +382,37 @@ export function isPluginWindowPlacement(instanceId: string): boolean {
   return getGlobalTabsSnapshot().windowInstanceIds.includes(instanceId);
 }
 
-/** 用户是否放置过这个插件(拖到别的边 / 弹过窗口 / 已套过默认边):有记忆才给「恢复默认位置」。 */
+/** 记住 / 忘记「这个插件上次在侧栏里是最大化看的」。只由用户亲手最大化 / 还原调用。 */
+export function rememberPluginMaximized(instanceId: string, maximized: boolean): void {
+  const current = freshSnapshot();
+  const has = current.maximizedInstanceIds.includes(instanceId);
+  if (has === maximized) return;
+  persist({
+    ...current,
+    maximizedInstanceIds: maximized
+      ? [...current.maximizedInstanceIds, instanceId]
+      : current.maximizedInstanceIds.filter((id) => id !== instanceId),
+  });
+}
+
+export function isPluginMaximizedPlacement(instanceId: string): boolean {
+  return getGlobalTabsSnapshot().maximizedInstanceIds.includes(instanceId);
+}
+
+/** 承载插件页面的页签(任务页 plugin-task / 全局页 plugin-view)对应的插件实例;其它页签为 null。 */
+export function pluginInstanceIdOfTab(tab: TabState | null | undefined): string | null {
+  if (!tab || (tab.kind !== 'plugin-task' && tab.kind !== 'plugin-view')) return null;
+  const state = tab.state as { instanceId?: unknown } | null;
+  return typeof state?.instanceId === 'string' && state.instanceId ? state.instanceId : null;
+}
+
+/** 用户是否放置过这个插件(拖到别的边 / 弹过窗口 / 最大化过 / 已套过默认边):有记忆才给「恢复默认位置」。 */
 export function hasPluginPlacementMemory(instanceId: string): boolean {
   const current = getGlobalTabsSnapshot();
   const tabId = globalTabIdForInstance(instanceId);
   return (
     current.windowInstanceIds.includes(instanceId) ||
+    current.maximizedInstanceIds.includes(instanceId) ||
     current.placedInstanceIds.includes(instanceId) ||
     tabId in getTabGroupAssignments()
   );
@@ -409,6 +442,7 @@ export function resetPluginPlacement(instanceId: string, ghost?: InstalledGhost)
     ...current,
     placedInstanceIds: placed,
     windowInstanceIds: current.windowInstanceIds.filter((id) => id !== instanceId),
+    maximizedInstanceIds: current.maximizedInstanceIds.filter((id) => id !== instanceId),
   });
 }
 
@@ -495,6 +529,7 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
   let dismissed = current.dismissedInstanceIds.filter((id) => installed.has(id));
   let placed = current.placedInstanceIds.filter((id) => installed.has(id));
   const windowed = current.windowInstanceIds.filter((id) => installed.has(id));
+  const maximized = current.maximizedInstanceIds.filter((id) => installed.has(id));
   const present = new Set(tabs.map((tab) => (tab.state as PluginViewTabState).instanceId));
   let legacyMinimized: Set<string> | undefined;
   for (const [instanceId, ghost] of installed) {
@@ -522,14 +557,15 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
     tabs.every((tab, index) => tab === current.tabs[index]) &&
     dismissed.length === current.dismissedInstanceIds.length &&
     placed.length === current.placedInstanceIds.length &&
-    windowed.length === current.windowInstanceIds.length
+    windowed.length === current.windowInstanceIds.length &&
+    maximized.length === current.maximizedInstanceIds.length
   ) {
     return;
   }
   if (activeGlobalTabId && !tabs.some((tab) => tab.id === activeGlobalTabId)) {
     activeGlobalTabId = null;
   }
-  // 卸载的实例:页签与全部记忆(组归属 / 默认边 / 窗口)一起清。
+  // 卸载的实例:页签与全部记忆(组归属 / 默认边 / 窗口 / 最大化)一起清。
   for (const id of current.placedInstanceIds) {
     if (!installed.has(id)) clearTabGroup(globalTabIdForInstance(id));
   }
@@ -539,6 +575,7 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
     dismissedInstanceIds: dismissed,
     placedInstanceIds: placed,
     windowInstanceIds: windowed,
+    maximizedInstanceIds: maximized,
   });
 }
 

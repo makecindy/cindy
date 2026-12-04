@@ -12,13 +12,13 @@ import { coordinationModelPrefix, type BotTaskCoordination } from './botTaskCoor
  */
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
-import { isSharedTaskPeer, type InputDeliveryProjection } from '@cindy/device-link';
+import { isSharedTaskPeer, type InputDeliveryProjection, type UnsentInput } from '@cindy/device-link';
 
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { SharedTaskAuthor } from '@cindy/maker-shared';
 import type { MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin, MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@cindy/maker-shared/mention-ref';
 import {
   formatAnnotationRegion,
@@ -237,6 +237,11 @@ export interface AutoResumeInfo {
    * 旧端忽略该字段，显示成「重新连接中」。
    */
   groupSwitchPending?: AutoResumeGroupSwitch;
+  /**
+   * 只出现在进行中等待行：已收到对端供应商重启通知，静默等待其恢复并自动重试。
+   * 旧端忽略该字段，退回既有的「重新连接中 attempt/maxAttempts」。
+   */
+  providerRestarting?: true;
 }
 
 export interface AutoResumeGroupSwitch {
@@ -305,6 +310,8 @@ export interface RecoveryCheckpoint {
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
 export interface AgentInputQueuedMessage {
+  /** Absolute start deadline of a session delivery, preserved across queue restore. */
+  expiresAtMs?: number;
   /** A recovered direct agent message retains the original turn's lack of account authority. */
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
@@ -322,6 +329,12 @@ export interface AgentInputQueuedMessage {
   clientId: string;
   /** Opt-in: a cancelled delivery ID must never become a fresh enqueue on reconnect. */
   durableDelivery?: true;
+  /**
+   * 用户设置的停点: 这一条及其之后的排队消息不再自动派发(queue-head-held),
+   * 当前轮照常执行完。队列里至多一条,由 coordinator 的 hold/release 原子维护;
+   * 随队列快照持久化,旧快照没有该字段即视为未挂起。
+   */
+  held?: true;
   /** Host-owned merged delivery identities survive edits without granting recovery. */
   mergedDeliveryClientIds?: string[];
   /** Main-only persistence fence retained by edits; never grants automatic recovery. */
@@ -549,6 +562,8 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
 
 export interface AgentInputProjection extends InputDeliveryProjection {
   sessionId: string;
+  /** Owner-only rows which cannot dispatch without an explicit retry. */
+  unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
   /** Recent explicit withdrawals. Older hosts omit this field. */
   withdrawnQueueClientIds?: string[];
   /** Snapshot order within a coordinator lifetime. Dispatch ownership is omitted until queue restore succeeds. */
@@ -764,7 +779,7 @@ export function canEditQueuedMessage(
     && origin !== 'orca' && origin !== 'scheduler' && origin !== 'session'
     && !entry.sourcePlugin?.pluginId
     && !entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX)
-    && !isAnsweredAsyncQuestionClientId(entry.clientId);
+    && !isHiddenPendingQueueClientId(entry.clientId);
 }
 
 export function updateQueuedMessageText(

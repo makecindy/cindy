@@ -2,13 +2,15 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
 const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: vi.fn() }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Brain', 'Camera', 'Clock3', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'Settings2', 'Sparkles'].map(key => [key, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'Clock3', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles'].map(key => [key, () => null])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: h.account }) }));
+vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: () => 'Remote reason' }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 vi.mock('@/device-link/remoteResources', async original => ({ ...await original<object>(), invokeRemoteResourceAction: (...args: unknown[]) => h.invoke(...args) }));
 vi.mock('@/components/AppText', () => ({ Text: 'span', TextInput: 'input' }));
@@ -37,6 +39,7 @@ vi.mock('@/session/CompanionImportSheet', async () => {
   } };
 });
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: (v: string) => JSON.parse(v || '[]'), CompanionModelChain: (p: any) => { h.model = p; if (!p.single) h.primary = p; return null; }, CompanionModelPicker: (p: any) => { h.picker = p; return null; } }));
+vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
 import { CompanionProfileSheet, CompanionCreateSheet } from '@/session/CompanionProfileSheet';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy' }, links: [], revision: 'v1' };
@@ -235,15 +238,37 @@ it('reopens the host link on refresh and keeps the unsaved draft', async () => {
   expect(h.view.dirty).toBe(true);
 });
 
-it('leaves a deleted teammate only after the native sheet closes', async () => {
+// Unit: a Host response retires the resource before the settings sheet can close.
+it('dismisses after a successful delete and passes the Host receipt to the list', async () => {
   await render();
+  h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
   await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
-  expect(h.view.deleted).toBe(true);
-  expect(h.deleted).not.toHaveBeenCalled();
-  await act(async () => h.view.onClose());
   expect(h.close).toHaveBeenCalledOnce();
+  expect(h.deleted).not.toHaveBeenCalled();
   await act(async () => h.view.onClosed());
   expect(h.deleted).toHaveBeenCalledOnce();
+  const { Alert } = await import('react-native');
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('Buddy deleted');
+});
+
+// #14197 P3: the settings submit handler must distinguish a refusal from a lost reply.
+// The previous test checked distinct reasons under the same title. Each row supplies one
+// actual invoke failure and checks the native alert title, reason, and next step (unit).
+it.each([
+  ['changed buddy', new Error('[PRECONDITION_FAILED] the buddy changed'), 'deleteFailed', 'Remote reason'],
+  ['wrong name', new Error('[INVALID_PARAMS] the full buddy name is required'), 'deleteFailed', 'Remote reason'],
+  ['unknown result', new Error('[REMOTE_RESULT_UNKNOWN] the receipt was lost'), 'deleteUnconfirmed', 'devices.companionProfile.deleteReceiptMissing'],
+  ['in-flight timeout', Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'the receipt was lost'), { inFlight: true }),
+    'deleteUnconfirmed', 'devices.companionProfile.deleteReceiptMissing'],
+])('explains %s without leaving or retrying', async (_scenario, error, title, reason) => {
+  await render();
+  h.invoke.mockRejectedValueOnce(error);
+  await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
+  const { Alert } = await import('react-native');
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(`devices.companionProfile.${title}`,
+    `${reason}\n\ndevices.companionProfile.deleteCheckList`);
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.close).not.toHaveBeenCalled();
 });
 
 const memoryForm = { id: 'memory', values: { memory: true, userContext: 'Prefers tea' }, action: { id: 'memory-grant', label: 'Save', fields: [{ id: 'memory', label: 'Remember', kind: 'toggle' }, { id: 'userContext', label: 'About me', kind: 'multiline' }] } };
@@ -401,4 +426,18 @@ it('opens the original IM task on its computer after the settings sheet closes',
   await act(async () => h.view.onClosed());
   expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'channel-original', deviceId: 'host' } });
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('opens per-buddy wallpaper settings after dismissing the sheet without requiring the host', async () => {
+  await render();
+  expect(h.view.wallpaperValue).toBe('settings.appearance.wallpaper.followApp');
+  expect(typeof h.view.onOpenWallpaper).toBe('function');
+  await act(async () => h.view.onOpenWallpaper());
+  expect(h.close).toHaveBeenCalledOnce();
+  expect(h.push).not.toHaveBeenCalled();
+  await act(async () => h.view.onClosed());
+  expect(h.push).toHaveBeenCalledWith({
+    pathname: '/settings/wallpaper',
+    params: { companionKey: 'remote:host:bot', companionName: 'Cindy' },
+  });
 });

@@ -13,6 +13,7 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createOutboxMessageLeases, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
+import { newSessionAttachment } from './fixtures/newSession';
 
 const recoveryStorage = vi.hoisted(() => new Map<string, string>());
 const persistCancelledDraft = vi.hoisted(() => vi.fn(async () => {}));
@@ -50,11 +51,13 @@ vi.mock('expo-crypto', () => ({
 import {
   completeNewSessionDurableEdit,
   findNewSessionEditDraft,
+  findFailedCreationForEditor,
   appendNewSessionEditComposer,
   dismissNewSessionCreation,
   dismissRecoveredPrecreatedSession,
   drainStashedNewSessionDraft,
   getNewSessionCreationTask,
+  cancelPendingAttachmentCreation,
   hasPendingHostDialogueCreation,
   prepareNewSessionCreationForEdit,
   retryNewSessionCreation,
@@ -181,6 +184,77 @@ async function flushPipeline(): Promise<void> {
 }
 
 describe('newSessionCreation pipeline', () => {
+  // P1-3: the phone renders the first picture before any host create. A late file
+  // result after leaving the conversation, changing account or target must not enqueue.
+  it.each(['complete', 'retry', 'leave', 'account', 'target'] as const)(
+    'owns the visible first attachment through %s', async outcome => {
+      const maker = makeMaker();
+      const sessionId = `upload-${outcome}`;
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      let activeTarget = true;
+      params.isCurrentOwner = () => activeTarget;
+      let finish!: () => void;
+      const gate = new Promise<void>(resolve => { finish = resolve; });
+      const preview = buildOutboxItem({ sessionId, clientId: 'first-photo', text: DRAFT.firstMessage,
+        readyAttachments: [], permissionModeAtSend: 'ask',
+        claimedUploads: [{ localId: 'photo', kind: 'image', previewUri: 'file:///picker.jpg', failed: false }] });
+      const photo = newSessionAttachment({ name: 'picker.jpg', path: 'cindy-peer-attach://retained-photo', mimeType: 'image/jpeg' });
+      let attempts = 0;
+      const entry = { preview, createRequest: { written: false, cancelled: false }, releaseEditor: vi.fn(), prepare: async () => {
+        await gate;
+        if (++attempts === 1 && outcome === 'retry') throw new Error('upload interrupted');
+        return { ...params, attachments: [photo] };
+      } };
+      startNewSessionCreation({ ...params, attachmentEntry: entry });
+      expect(getNewSessionCreationTask(sessionId)).toMatchObject({ status: 'running',
+        attachmentPreview: { text: DRAFT.firstMessage, slotMeta: [{ previewUri: 'file:///picker.jpg' }] } });
+      expect(maker.createSession).not.toHaveBeenCalled();
+      if (outcome === 'leave') cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      if (outcome === 'account') setMobileAuthOwner('another-account');
+      if (outcome === 'target') activeTarget = false;
+      finish();
+      await flushPipeline();
+      if (outcome === 'retry') {
+        expect(getNewSessionCreationTask(sessionId)?.error).toBe('upload interrupted');
+        retryNewSessionCreation(sessionId);
+        retryNewSessionCreation(sessionId);
+        await flushPipeline();
+      }
+      const delivered = outcome === 'complete' || outcome === 'retry';
+      expect(maker.createSession).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        const message = maker.input.enqueue.mock.calls[0]![1];
+        expect(message).toMatchObject({ clientId: 'first-photo', files: [photo] });
+        expect(JSON.parse(message.persistedContent)).toMatchObject({ images: [{ url: photo.path, originalName: photo.name }] });
+      }
+    });
+
+  // P1-3 / unit: uploading-only cancellation misses a create waiting on the wire, and a lost
+  // receipt after leaving must never spawn another task. Only a proven host task gets the first message.
+  it.each(['queued', 'written-missing', 'written-accepted'] as const)(
+    'reconciles a create after the user leaves while it is %s', async outcome => {
+      const sessionId = `leave-${outcome}`;
+      const createRequest = { written: outcome !== 'queued', cancelled: false };
+      let loseReply!: (error: Error) => void;
+      const pendingCreate = new Promise<never>((_, reject) => { loseReply = reject; });
+      const maker = makeMaker({ createSession: vi.fn(() => pendingCreate) });
+      if (outcome === 'written-accepted') maker.getSession.mockResolvedValue({ id: sessionId, workingDir: '/repo' });
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      startNewSessionCreation({ ...params, attachmentEntry: {
+        preview: recoveryOutboxRecord(sessionId).item, createRequest, releaseEditor: vi.fn(), prepare: async () => params,
+      } });
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      expect(createRequest.cancelled).toBe(true);
+      loseReply(new Error('INVOKE_TIMEOUT'));
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(outcome === 'written-accepted' ? 1 : 0);
+      expect(getNewSessionCreationTask(sessionId)).toBeNull();
+    });
+
   // Unit: a durable handoff must wake delivery on completion, without scanning on UI-only progress.
   it('publishes creation progress to the screen and completion to the outbox', async () => {
     const params = makeParams('wake-first', makeMaker());
@@ -803,6 +877,8 @@ describe('newSessionCreation pipeline', () => {
     startNewSessionCreation(makeParams('s1', maker));
     const row = remoteSessionStore.getSessions().find((s) => s.id === 's1');
     expect(row?.pendingLocalCreation).toBe(true);
+    expect(row?.creationPreviewOnly).toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's1')).toBe(false);
     expect(row?.workingDir).toBe('/repo');
     expect(row?.title).toBe('hello world');
     const projection = remoteSessionStore.getInputProjection('s1');
@@ -827,7 +903,10 @@ describe('newSessionCreation pipeline', () => {
     expect(shouldBlockSessionSync('s2')).toBe(false);
     // fresh getSession 失败(makeMaker 默认抛 NOT_FOUND)时权威覆盖没发生,管线
     // 收口前必须主动清 pendingLocalCreation 禁发标(codex P2)。
-    expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.pendingLocalCreation).toBe(false);
+    const confirmed = remoteSessionStore.getSessions().find((s) => s.id === 's2');
+    expect(confirmed?.pendingLocalCreation).toBe(false);
+    expect(confirmed?.creationPreviewOnly).not.toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's2')).toBe(true);
     // 没拿到权威行时乐观行仍须标明是普通任务,任务入口才不会在管线收口后切成「正在读取任务」。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.source).toBeNull();
     // 入队成功只解禁,标题预览要等到权威标题离开哨兵才让位。
@@ -1166,6 +1245,9 @@ describe('newSessionCreation pipeline', () => {
     const task = getNewSessionCreationTask('s4');
     expect(task?.status).toBe('create-failed');
     expect(shouldBlockSessionSync('s4')).toBe(true);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's4')).toBe(false);
+    expect(findFailedCreationForEditor('dev-1', task?.draft.workingDir)?.sessionId).toBe('s4');
+    expect(findFailedCreationForEditor('other-device')).toBeUndefined();
     // 重试(同 id 幂等):这次放行。
     maker.createSession.mockImplementation(async (opts: { id?: string }) => ({ sessionId: opts.id }));
     retryNewSessionCreation('s4');
@@ -1186,6 +1268,7 @@ describe('newSessionCreation pipeline', () => {
     expect(remoteSessionStore.getInputProjection('s5').pendingQueue).toHaveLength(0);
     // 会话已建成:同步不再被挡(会话页可正常拉权威数据)。
     expect(shouldBlockSessionSync('s5')).toBe(false);
+    expect(remoteSessionStore.getHomeSessions().some(s => s.id === 's5')).toBe(true);
     // 禁发标同步清除:用户要用 composer 重发回填草稿,不能被 pendingLocalCreation
     // 卡到 load 成功才解禁(codex P2)。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's5')?.pendingLocalCreation).toBe(false);
@@ -1887,6 +1970,196 @@ describe('newSessionCreation pipeline', () => {
       await flushPipeline();
       expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
       expect(handoffFirstMessage.mock.calls[0]).toHaveLength(1);
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 startNewSessionCreation + retryNewSessionCreation 验证 resolveModelRoute
+  //   在 openLink/subscribe 之后、confirmUnauthenticated/revalidateDraftAfterAuth/createSession 之前运行，
+  //   应用选路后的草稿与回调，且 create-failed 重试时不重复选路。
+  // - Bug／规则依据：把模型组/合并供应商选路从导航前移入后台管线，消除新建页冷链选路阻塞，同时保持
+  //   鉴权终检、createSession 和 onSessionCreated 使用最终路由且重试幂等。
+  // - 现有覆盖缺口：原有单测未覆盖 resolveModelRoute 阶段顺序、参数替换与重试复用。
+  // - 最小失败输入：1) 带 resolveModelRoute 的新建流程切换 agentKind/providerId/model；2) 首次 createSession
+  //   失败后调用 retryNewSessionCreation。
+  // - tier：unit（进程内 fake，毫秒级）。
+  describe('deferred model route resolution inside creation pipeline', () => {
+    it('keeps the routed model and the original workspace in a durable draft after create fails', async () => {
+      const bytes = new Map<string, string>();
+      const outbox = createDurableOutbox({
+        getAllKeys: async () => [...bytes.keys()],
+        getItem: async key => bytes.get(key) ?? null,
+        setItem: async (key, value) => { bytes.set(key, value); },
+        removeItem: async key => { bytes.delete(key); },
+      });
+      const original = recoveryOutboxRecord('s1');
+      const savedDraft = { ...DRAFT, workingDir: '/original', agentDeviceId: 'old-agent' };
+      const record = { ...original, accountId: getMobileAuthOwner().accountKey,
+        state: 'queued' as const, creation: { ...original.creation!, draft: savedDraft } };
+      await outbox.activate(record.accountId);
+      await outbox.add(record);
+      editOutbox.records.mockImplementation(() => [...outbox.getSnapshot()]);
+      editOutbox.update.mockImplementation(async (entry, patch) => { await outbox.update(entry, patch); });
+      const routedDraft: NewSessionDraft = { ...DRAFT, workingDir: '/runtime', agentKind: 'codex',
+        model: 'routed-model', providerId: 'routed-provider', effort: 'high' };
+      const maker = makeMaker({ createSession: vi.fn(async () => {
+        expect(outbox.getSnapshot()[0].creation?.draft.model).toBe('routed-model');
+        throw new Error('[MODEL_UNAVAILABLE] unavailable');
+      }) });
+      startNewSessionCreation(makeParams('s1', maker, { firstMessageClientId: record.item.clientId,
+        resolveModelRoute: async () => ({ draft: routedDraft }) }));
+      await flushPipeline();
+      const onReady = vi.fn();
+      await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+      expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+      expect(outbox.getSnapshot()[0].creation).toMatchObject({ editReady: true, draft: {
+        workingDir: '/original', firstMessage: savedDraft.firstMessage, agentKind: 'codex',
+        providerId: 'routed-provider', model: 'routed-model', effort: 'high',
+      } });
+      expect(outbox.getSnapshot()[0].creation?.draft.agentDeviceId).toBeUndefined();
+      expect(getNewSessionCreationTask('s1')?.error).toBe('[MODEL_UNAVAILABLE] unavailable');
+    });
+
+    it('resolves model route after openLink and before auth/create, and reuses the routed draft on retry', async () => {
+      const order: string[] = [];
+      let failCreateOnce = true;
+      const maker = makeMaker({
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          order.push(`create:${String(opts.agentKind)}:${String(opts.providerId)}:${String(opts.model)}`);
+          if (failCreateOnce) {
+            failCreateOnce = false;
+            throw new Error('INVALID_PARAMS: temporary create failure');
+          }
+          return { sessionId: String(opts.id), workingDir: '/repo' };
+        }),
+      });
+      const routedDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+        effort: 'high',
+      };
+      const routedConfirm = vi.fn(async () => {
+        order.push('routedConfirm');
+        return { unauthenticated: false, fresh: { providers: [] } };
+      });
+      const routedRevalidate = vi.fn(async () => {
+        order.push('routedRevalidate');
+        return null;
+      });
+      const routedOnCreated = vi.fn(async (id: string) => {
+        order.push(`routedOnCreated:${id}`);
+      });
+      const baseConfirm = vi.fn(async () => {
+        order.push('baseConfirm');
+        return { unauthenticated: false, fresh: null };
+      });
+      const resolveModelRoute = vi.fn(async (baseDraft: NewSessionDraft) => {
+        order.push(`resolveRoute:${baseDraft.agentKind}`);
+        return {
+          draft: routedDraft,
+          confirmUnauthenticated: routedConfirm,
+          revalidateDraftAfterAuth: routedRevalidate,
+          authGateHint: 'codex-auth-hint',
+          onSessionCreated: routedOnCreated,
+        };
+      });
+      const params = makeParams('deferred-route-1', maker, {
+        confirmUnauthenticated: baseConfirm,
+        resolveModelRoute,
+      });
+      const origOpenLink = params.transport.openLink;
+      params.transport.openLink = vi.fn(async (deviceId: string) => {
+        order.push('openLink');
+        return origOpenLink(deviceId);
+      });
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-1')?.status).toBe('create-failed');
+      expect(baseConfirm).not.toHaveBeenCalled();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      expect(order).toEqual([
+        'openLink',
+        'resolveRoute:claude-code',
+        'routedConfirm',
+        'routedRevalidate',
+        'create:codex:openai-official:gpt-5.4',
+      ]);
+
+      // Retry should reuse the resolved route without calling resolveModelRoute again.
+      retryNewSessionCreation('deferred-route-1');
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-1')).toBeNull();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-1');
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
+      expect(order.slice(5)).toEqual([
+        'openLink',
+        'routedConfirm',
+        'routedRevalidate',
+        'create:codex:openai-official:gpt-5.4',
+        'routedOnCreated:deferred-route-1',
+      ]);
+    });
+
+    it('writes routed fields back to remoteSessionStore when getSession fails and retries null transient route resolution', async () => {
+      let failCreateOnce = true;
+      let routeCalls = 0;
+      const maker = makeMaker({
+        createSession: vi.fn(async (opts: Record<string, unknown>) => {
+          if (failCreateOnce) {
+            failCreateOnce = false;
+            throw new Error('INVALID_PARAMS: transient failure during route outage');
+          }
+          return { sessionId: String(opts.id), workingDir: '/repo' };
+        }),
+        getSession: vi.fn(async () => {
+          throw new Error('timeout reading authoritative session');
+        }),
+      });
+      const routedDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+        effort: 'high',
+      };
+      const routedOnCreated = vi.fn(async () => undefined);
+      const resolveModelRoute = vi.fn(async () => {
+        routeCalls += 1;
+        // First attempt simulates resolveHostModelGroup returning null on link blip.
+        if (routeCalls === 1) return null;
+        return {
+          draft: routedDraft,
+          confirmUnauthenticated: async () => ({ unauthenticated: false, fresh: null }),
+          revalidateDraftAfterAuth: async () => null,
+          onSessionCreated: routedOnCreated,
+        };
+      });
+      const params = makeParams('deferred-route-fallback', maker, {
+        resolveModelRoute,
+      });
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-fallback')?.status).toBe('create-failed');
+      expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+
+      retryNewSessionCreation('deferred-route-fallback');
+      await flushPipeline();
+
+      expect(getNewSessionCreationTask('deferred-route-fallback')).toBeNull();
+      expect(resolveModelRoute).toHaveBeenCalledTimes(2);
+      expect(routedOnCreated).toHaveBeenCalledWith('deferred-route-fallback');
+      const stored = remoteSessionStore.getSessions().find((s) => s.id === 'deferred-route-fallback');
+      expect(stored).toMatchObject({
+        agentKind: 'codex',
+        providerId: 'openai-official',
+        model: 'gpt-5.4',
+      });
     });
   });
 });

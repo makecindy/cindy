@@ -22,8 +22,10 @@ import { remoteSessionStore, useSessionPendingInteractions } from './remoteSessi
 import type { PendingInteraction } from './types';
 
 /** Owned-session prompts stay outside the collapsible execution progress. */
-export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, activity, online, executionStatus, stopping, executionId, inputClientId, groupId, startedAt, workStep, revealWaiting = true, footer, onError }: {
+export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, activity, online, executionStatus, stopping, executionId, inputClientId, groupId, startedAt, workStep, revealWaiting = true, autoExpand = true, footer, onError }: {
   deviceId: string;
+  /** Only the newest of my teammates' runs opens by itself; the others stay one line until tapped. */
+  autoExpand?: boolean;
   avatar: ReactNode;
   executionId?: string;
   inputClientId?: string;
@@ -69,7 +71,9 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
   return <View style={styles.row} testID="botGroup.speaking" accessibilityLabel={`${identity.name}, ${waiting ? t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: identity.name }) : label}`}>
     {avatar}
     <View style={styles.body}>
-      <TeammateProcess id={`group-process:${executionId ?? lane}`} running
+      {/* Another member's teammate has nothing to open here: one status line (bot-group-chat.md「群里显示什么」第 3 条). */}
+      <TeammateProcess id={`group-process:${executionId ?? lane}`} running autoExpand={autoExpand}
+        expandable={!!lane || !!workStep}
         title={`${identity.name} · ${stateLabel}`}
         titleContent={<Text style={styles.processName}>{identity.name}</Text>}
         titleAccessory={<Text numberOfLines={1} style={styles.processState}>{stateLabel}</Text>}>

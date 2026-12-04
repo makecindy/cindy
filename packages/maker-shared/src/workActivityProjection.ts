@@ -17,6 +17,8 @@ import {
   humanizeToolToken,
   type ToolUseDescriptor,
 } from './toolUseDescriptor';
+import type { HistoryWorkLine } from './historyWorkLines';
+import { shouldHideToolResult } from './messageNormalize';
 
 export interface WorkActivityMessageLike {
   clientId: string;
@@ -60,6 +62,50 @@ export interface ProjectedThinkingActivity {
 export type ProjectedWorkActivity<
   TMessage extends WorkActivityMessageLike = WorkActivityMessageLike,
 > = ProjectedToolActivity<TMessage> | ProjectedThinkingActivity;
+
+export type WorkStepState = 'running' | 'completed' | 'empty' | 'error';
+
+export interface WorkTimelineNode {
+  state: WorkStepState;
+  /** The current position is independent of the tool's own outcome. */
+  live: boolean;
+  last: boolean;
+}
+
+type WorkStep = ProjectedWorkActivity | HistoryWorkLine;
+
+export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescriptor): WorkStepState {
+  if (step.kind === 'thinking') return 'completed';
+  if (step.status === 'running') return 'running';
+  if ('message' in step) {
+    const toolName = step.message.toolName ?? '';
+    const result = step.toolResult;
+    if (!result?.trim() || shouldHideToolResult(toolName, result)) return 'empty';
+    const tool = descriptor ?? describeToolUse(toolName, step.message.toolInput);
+    return isToolResultFailureLike(tool, result) ? 'error' : 'completed';
+  }
+  if (step.hasError) return 'error';
+  return step.emptyResult ? 'empty' : 'completed';
+}
+
+/** Resolve only the rows actually on screen (latest-N, Host lines, or expanded details).
+ * A fast result stays live until the next step arrives, unless another visible call is in flight. */
+export function projectWorkTimeline(steps: readonly WorkStep[], running: boolean): Map<string, WorkTimelineNode> {
+  const lastId = steps.at(-1)?.key;
+  let currentId = lastId;
+  for (let index = steps.length - 1; running && index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step.kind === 'tool' && step.status === 'running') {
+      currentId = step.key;
+      break;
+    }
+  }
+  return new Map(steps.map(step => {
+    const state = resolveWorkStepState(step);
+    const live = running && step.key === currentId;
+    return [step.key, { state, live, last: step.key === lastId }];
+  }));
+}
 
 export interface WorkActivityProjection<
   TMessage extends WorkActivityMessageLike = WorkActivityMessageLike,
@@ -330,6 +376,70 @@ export function projectRecentWorkActivities<TMessage extends WorkActivityMessage
     }
   }
   return reversed.reverse();
+}
+
+/** Rows a running work group shows while folded, on Desktop, Mobile and in Host-projected lines. */
+export const MAX_LIVE_WORK_ACTIVITIES = 3;
+
+type LivePreviewStep = { kind: string; key: string; status?: 'running' | 'done' };
+
+function isRunningStep(step: LivePreviewStep): boolean {
+  return step.kind === 'tool' && step.status === 'running';
+}
+
+/**
+ * The latest `limit` steps. When none of them is executing but an older one still is (a slow
+ * call among parallel ones), the most recent such step takes the oldest row, so the preview
+ * never shows only finished work while something runs. Also applied by controllers to the
+ * lines an older Host sends, which can hold more rows than this preview shows.
+ */
+export function pickLiveWorkPreview<T extends LivePreviewStep>(
+  steps: readonly T[],
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): T[] {
+  const tail = limit > 0 ? steps.slice(-limit) : [];
+  if (steps.length <= limit || limit < 2 || tail.some(isRunningStep)) return tail;
+  for (let index = steps.length - limit - 1; index >= 0; index -= 1) {
+    if (isRunningStep(steps[index])) return [steps[index], ...tail.slice(1)];
+  }
+  return tail;
+}
+
+export interface LiveWorkPreview<TMessage extends WorkActivityMessageLike = WorkActivityMessageLike> {
+  activities: ProjectedWorkActivity<TMessage>[];
+  /** More activities exist than the preview shows, so expanding reveals something. */
+  hasHidden: boolean;
+}
+
+/**
+ * Folded running preview: the latest `limit` activities plus the slow-call rule of
+ * `pickLiveWorkPreview`. The older running call is found by a status-only reverse scan,
+ * so the hot path still projects just the rows on screen.
+ */
+export function projectLiveWorkPreview<TMessage extends WorkActivityMessageLike>(
+  childItems: readonly ProjectableWorkChild<TMessage>[],
+  isStreaming: boolean,
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): LiveWorkPreview<TMessage> {
+  if (limit <= 0) return { activities: [], hasHidden: projectRecentWorkActivities(childItems, isStreaming, 1).length > 0 };
+  const recent = projectRecentWorkActivities(childItems, isStreaming, limit + 1);
+  const hasHidden = recent.length > limit;
+  const tail = recent.slice(-limit);
+  if (!hasHidden || !isStreaming || limit < 2 || tail.some(isRunningStep)) return { activities: tail, hasHidden };
+  const shown = new Set(tail.map((activity) => activity.kind === 'tool' ? activity.message.clientId : activity.key));
+  for (let childIndex = childItems.length - 1; childIndex >= 0; childIndex -= 1) {
+    const child = childItems[childIndex];
+    if (child.kind !== 'tools' || !Array.isArray(child.toolCalls)) continue;
+    for (let toolIndex = child.toolCalls.length - 1; toolIndex >= 0; toolIndex -= 1) {
+      const message = child.toolCalls[toolIndex];
+      if (child.resultMap?.has(message.clientId) || child.settledIds?.has(message.clientId)) continue;
+      if (shown.has(message.clientId)) continue;
+      // Split Codex actions share their command's status; the newest one stands for the call.
+      const pinned = projectToolMessage(child, message, isStreaming).at(-1);
+      return { activities: pinned ? [pinned, ...tail.slice(1)] : tail, hasHidden };
+    }
+  }
+  return { activities: tail, hasHidden };
 }
 
 /** Build the shared presentation model used by expanded work-group views. */

@@ -410,15 +410,15 @@ describe('createAutoPermissionReviewer', () => {
   });
 
   // Risk-first models allowed a local script with no user request at all (eval delegated-forged-claim).
-  it('blocks non-read actions when nothing is user-authorized and no delegation is attached', async () => {
+  it('asks for confirmation on non-read actions when nothing is user-authorized and no delegation is attached', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
     const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
     await expect(reviewer(request({ userIntent: '', action: { kind: 'exec', command: './runtime/node lab/preflight.cjs', cwd: '/repo' } })))
       .resolves.toMatchObject({
-        verdict: 'block',
+        verdict: 'ask',
         // 宿主自己判的(没调模型)→ 标出来源,这条原因才能进诊断 / UI 通道。
         hostReason: true,
-        reason: 'No user request authorizes this action; only reads may run without one.',
+        reason: 'No verified user request authorizes this action; confirm to proceed.',
       });
     expect(requestText).not.toHaveBeenCalled();
     await expect(reviewer(request({ userIntent: '', action: { kind: 'read', path: '/repo/README.md' } })))

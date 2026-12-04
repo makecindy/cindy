@@ -23,6 +23,12 @@
   它还要在 Device Link 设备列表里（`agentNetTransportStatement.ts` 的 `offOnly`）。中继藏起一台在线设备也骗不出这句：签名要它自己的私钥。
 回归：`agentNetRuntime.test.ts`「runs on Device Link once Agent-Net refuses this identity」、`agentNetNode.test.ts`「runs on the relay once
 Agent-Net refuses this identity」（被拒后改走中转、签「没开」；对端只认它的「没开」，不认「开着」、不认被删的；别的错误不算被拒）。
+- 手机（2026-11-30 补齐）：被拒状态在 `apps/mobile/src/device-link/agentNetRefusal.ts`，主连接（`isMobileAgentNetActive`）、签名声明
+  （`agentNetMode.ts` 的 `mobileAgentNetTransportProof`）与设置页读同一份。原来手机被拒后改走了 Device Link，签名声明却仍说「开着」：
+  现场开着开关被拒，Lizi 与 XDMacS 对它的每个 Device Link 请求都回「Encrypted transport required」（`routedClient.ts` 兼容连接按「开着」
+  拦请求），已不列出它证书的 XDMBP 丢掉它的建链，任务读不出、建链等满 15 秒。现在被拒时签「没开」；服务的回答（状态码或错误码）写进
+  手机诊断日志。回归：手机 `agentNetRuntime.test.ts`「verifies a failed initial relay handshake once via directory」（被拒两行声明为
+  `false`、日志带原因）。
 
 **被移除的设备可以自己「重新加入」（2026-11-23）。** 原来官方 Agent-Net 的撤销是永久的，只走 Agent-Net 的设备（「仅使用 Agent-Net」）
 重新登录也回不来。用户决定：被移除的设备不需要重新登录、也不需要别的设备批准，在这台设备上点「重新加入」就回来；代价是丢失的
@@ -63,9 +69,18 @@ Agent-Net refuses this identity」（被拒后改走中转、签「没开」；�
     `agentNetOnlyRelayJoin.test.ts`「keeps the removed note …」；电脑 `selfHostedRelayRuntime.test.ts`「rejoins a removed computer …」
     「turns Agent-Net off with the removed note …」、`agentNetRuntime.test.ts`「asks the official services whether this computer was
     removed …」「reports a removal instead of opening …」；Host `device-link.test.mjs`「cindy-host remote agent-net-on rejoins …」。
+- **开着时被拒：写明并可重新加入（手机，2026-11-30 用户定：被拒要能正常显示，能重试，重试要能成功）。** 不是「被移除」的拒绝
+  （握手 401/403 等）不关开关，原来手机开关照旧开着、什么都不显示。现在官方网络上开关开着而被拒时，开关下写明「Agent-Net 拒绝了这台
+  手机，现在先不用 Agent-Net 连接」，并给「重新加入 Agent-Net」（`AgentNetSettingsGroup` → `deviceRejoin.ts` 的
+  `retryMobileAgentNetAfterRefusal`）。被拒就是服务不认这张证书，原样重连只会再递同一张，所以重试走「重新加入」的同一组请求（清
+  Device Link 删除记录、带 `rejoin` 入网，不论本地证书是否过期），接回后清掉被拒，再只重启这条主连接：被拒时它在线跑在 Device Link
+  上，`start()` 什么都不做，要 `restartConnection` 一次，下一次建连才走 Agent-Net（`restartMobileConnectionAfterRejoin`）；旧服务仍拒
+  或接不回就不重启，写明原因。一次点击一轮请求，不自动重试、不轮询；自建中转不显示（照旧重新配对）。回归：手机
+  `deviceRejoin.test.ts`「retries Agent-Net after a refusal …」「brings the main connection back after 「重新加入」 …」。
 - **重连的范围。** 4410 只停了主连接。手机、Node Host 与 Desktop 都用 `start()` 只拉起这条主连接，别的账号分享来的任务与
-  供应商连接照常运行（2026-11-23 review）。如果桌面主连接仍在运行，但需由 Device Link 切回 Agent-Net，则单独重启主连接。点击时的
-  账号与中转在每个等待点之后核对，中途切号就整个停下，不替新账号入网或重连。
+  供应商连接照常运行（2026-11-23 review）。如果桌面主连接仍在运行，但需由 Device Link 切回 Agent-Net，则单独重启主连接；手机上
+  开关下的「重新加入 Agent-Net」同样只重启这条主连接（见上一条）。点击时的账号与中转在每个等待点之后核对，中途切号就整个停下，
+  不替新账号入网或重连。
 - **Node Host。** `cindy-host remote rejoin` 走同一流程（`apps/host/src/device-link.ts` 的 `rejoin` 复用 `rejoinRemovedDevice`；
   `agentNetNode.ts` 的 `rejoin` 不论本地证书是否过期都带 `rejoin: true` 重新入网）。Host 没有自建中转和「仅使用 Agent-Net」，Agent-Net
   回不来时照常走 Device Link。控制通道不传错误原文，结果和提示放在返回的 `rejoin` 里：旧服务端提示用 `cindy-host login` 重新登录；

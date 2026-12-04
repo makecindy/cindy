@@ -1,0 +1,1 @@
+插件控制点手册补充跨 Harness 模型请求与统一大载荷契约：`will-model-request`（`payload` 阶段）现支持本机 Pi、Claude Code 与 Codex，超 1 MiB 自动外置为 `__cindy_retained__:<token>` 占位符并在返回后逐字节还原；`host.call('lifecycle', 'original', ...)` 统一服务两类控制点并按账号、安装批准与当前任务选中插件守门；两类控制点均支持 `onFailure: 'skip-optimization'`。

@@ -53,6 +53,7 @@ export { FILE_PEER_RUNTIME_SOURCE } from "./filePeerRuntimeSource.js";
 export * from "./sharedTask.js";
 export * from "./sharedTaskApi.js";
 export * from "./sharedTaskListPoller.js";
+export * from "./remoteDisabledCooldown.js";
 export * from "./sharedTaskInvitation.js";
 export * from "./sharedTaskProbe.js";
 export * from "./providerShareApi.js";
@@ -100,6 +101,9 @@ export * from "./machineStatus.js";
 export * from "./agentNetSwitch.js";
 export * from "./sshAccess.js";
 export * from "./peerAppUpdate.js";
+export * from "./deviceRemoteSettings.js";
 export * from "./pluginPages.js";
+export * from "./voiceCall.js";
+export { remoteVoiceExitIntent } from "./voiceExitIntent.js";
 
 export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef } from './stallDiagnostics.js';

@@ -1,9 +1,11 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
+import type { HistoryReadingTail } from '@cindy/maker-shared/message-window';
 import { groupWorkRuns, isCompletedAssistantMessage, type RenderItem } from './messageWorkGroups';
 
 export interface MessageRenderProjection {
   items: RenderItem[];
   singleResultMap: Map<string, string>;
+  readingTail?: HistoryReadingTail;
 }
 
 function sameFieldsExcept<T extends object>(previous: T, next: T, ignored: keyof T): boolean {
@@ -133,7 +135,7 @@ export function createStreamingMessageProjection() {
             ...item,
             message: item.message === before ? after : { ...item.message, content: after.content },
           };
-          result = { items, singleResultMap: previous.result.singleResultMap };
+          result = { ...previous.result, items };
         }
       }
     }

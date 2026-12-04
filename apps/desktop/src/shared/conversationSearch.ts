@@ -36,6 +36,10 @@ export type ConversationSearchAgentFilter = 'all' | ConversationSearchAgentKind;
 export type ConversationSearchLastActivityFilter = 'all' | '1d' | '3d' | '7d' | '30d';
 
 export interface ConversationSearchFilters {
+  /** Local search only. An empty list still includes individually pinned tasks. */
+  pinnedProjectKeys?: string[];
+  /** Restrict directory searches to project members before ranking on the host. */
+  projectTasksOnly?: boolean;
   pluginSource?: import('@cindy/maker-shared/conversation-search').ConversationSearchPluginSource;
   status?: ConversationSearchStatusFilter;
   agentKind?: ConversationSearchAgentFilter;

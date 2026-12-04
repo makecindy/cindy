@@ -255,6 +255,38 @@ function pending(kind: string, requestId?: string, persistId?: string): PendingI
   };
 }
 
+// Android stall regression (Lycidas 2026-11: ~35 sessions:activity pushes per 30 s, each
+// notifying every store subscriber). Entry: applyRemotePush. A burst of running steps must
+// notify once within the window; a push that needs the user must notify at once.
+// Minimal failure: three running steps -> three notifications. Tier: unit, fake timers.
+it('coalesces running step pushes and still notifies interaction phases immediately', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1')]);
+    const notify = vi.fn();
+    const off = remoteSessionStore.subscribe(notify);
+    for (const detail of ['Reading a', 'Reading b', 'Editing c']) {
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's1', phase: 'running', compactDetail: detail,
+      });
+    }
+    expect(remoteSessionStore.getSessionLiveActivity('s1')?.compactDetail).toBe('Editing c');
+    expect(notify).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(notify).toHaveBeenCalledTimes(1);
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1', phase: 'needs-interaction', interactionKind: 'permission',
+    });
+    expect(notify).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(notify).toHaveBeenCalledTimes(2);
+    off();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('remoteSessionStore', () => {
   beforeEach(() => remoteSessionStore.clear());
 
@@ -1559,12 +1591,12 @@ describe('remoteSessionStore', () => {
       notify.mockClear();
 
       pushMakerText('s1', 'persist-1', ' second', false);
-      vi.advanceTimersByTime(40);
+      vi.advanceTimersByTime(20);
       pushMakerText('s1', 'persist-1', ' third', false);
       expect(remoteSessionStore.getMessages('s1')[0]?.content).toBe('first');
       expect(notify).not.toHaveBeenCalled();
 
-      vi.advanceTimersByTime(24);
+      vi.advanceTimersByTime(12);
       expect(remoteSessionStore.getMessages('s1')[0]?.content).toBe('first second third');
       expect(notify).toHaveBeenCalledTimes(1);
     } finally {

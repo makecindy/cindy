@@ -357,6 +357,14 @@ export function isRowPaymentRequired(row: UnionModelRow): boolean {
   return row.avail.some((agent) => row.byAgent[agent]?.availability === 'requires_payment');
 }
 
+/** 锁定行里由组织供应商上游要求本人申请的那一类(BYOK v3)：同样锁定，只是文案不谈付费。 */
+function isRowUpstreamApplicationRequired(row: UnionModelRow): boolean {
+  return row.avail.some((agent) => {
+    const model = row.byAgent[agent];
+    return model?.availability === 'requires_payment' && !!model.upstreamAccess;
+  });
+}
+
 /** 付费锁定优先于本地停用偏好：命中时任何批量恢复都不得改写该行的历史 override。 */
 export function hasPaymentRequiredDisabledRow(
   rows: readonly UnionModelRow[],
@@ -1229,7 +1237,8 @@ export function UnifiedModelList({
           </Tip>
         )}
         <span className="min-w-0 flex-1" />
-        {paymentRequired && (
+        {/* 上游申请没有设置页内的入口(申请链接在模型选择器的提示里)，不显示悬停解锁提示。 */}
+        {paymentRequired && !isRowUpstreamApplicationRequired(row) && (
           <span
             data-payment-required-unlock
             className="invisible shrink-0 select-none text-11 font-medium text-[var(--text-secondary)] group-hover:visible group-focus-within:visible"
@@ -1239,7 +1248,11 @@ export function UnifiedModelList({
         )}
         {paymentRequired && (
           <Badge data-payment-required-badge icon={<Lock size={11} />}>
-            {t('settings.providers.models.paymentRequired')}
+            {t(
+              isRowUpstreamApplicationRequired(row)
+                ? 'settings.providers.models.upstreamApplicationRequired'
+                : 'settings.providers.models.paymentRequired',
+            )}
           </Badge>
         )}
         {/* 事实列排在「付费」标记之后、紧贴行尾的两个控件，各行才对得齐列标题。
@@ -1654,7 +1667,11 @@ export function UnifiedModelList({
                           <span className="min-w-0 flex-1" />
                           {paymentRequired && (
                             <Badge data-payment-required-badge icon={<Lock size={11} />}>
-                              {t('settings.providers.models.paymentRequired')}
+                              {t(
+                                isRowUpstreamApplicationRequired(row)
+                                  ? 'settings.providers.models.upstreamApplicationRequired'
+                                  : 'settings.providers.models.paymentRequired',
+                              )}
                             </Badge>
                           )}
                           {!paymentRequired && (

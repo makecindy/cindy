@@ -5,6 +5,7 @@ import {
 import { createSlackHookStore, type SlackHookStore } from '../../desktop/src/main/hook-control/store.js';
 import { fetchOfficialGroupImage } from '../../desktop/src/main/hook-control/groupImageBridge.js';
 import { projectOfficialTelegramStatus } from '../../desktop/src/main/hook-control/officialTelegramStatus.js';
+import { resolveOfficialOwnerDisplayName } from '../../desktop/src/main/hook-control/providerRouting.js';
 import { retiredAliasPairs } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
 import { projectSharedOntoChannel, settleSharedProjectPrefs } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { createHookTransport, type HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
@@ -21,12 +22,14 @@ import type { TelegramHookView } from '../../desktop/src/shared/hookControlIpc.j
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
 import { createHostOfficialFeishuControl } from './official-feishu-control.js';
+import { createHostOfficialDiscordControl } from './official-discord-control.js';
 
 interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   'agents' | 'deviceInfo' | 'getAuthToken' | 'getTelegramUrl' |
   'listAgentModels' | 'refreshAuthToken'> {
   ownerRoot: string;
   getFeishuUrl?(): string;
+  getDiscordUrl?(): string;
   accountFingerprint: string;
   isCurrent(): boolean;
   assertWritable(): void;
@@ -40,6 +43,7 @@ const CONTROL_DEADLINE_MS = 30_000;
 export function createHostOfficialTelegramConnection(ports: OfficialTelegramConnectionPorts) {
   const logger = createLogger('host:official-telegram');
   const feishuLogger = createLogger('host:official-feishu');
+  const discordLogger = createLogger('host:official-discord');
   // Server diagnostics may contain provider responses or authorization material.
   const log = {
     info() {},
@@ -65,6 +69,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     for (const notify of observers) notify();
   };
   let feishu: ReturnType<typeof createHostOfficialFeishuControl> | undefined;
+  let discord: ReturnType<typeof createHostOfficialDiscordControl> | undefined;
   const manager = createHookControlManager({
     ...ports,
     ...ports.assemble?.(store),
@@ -73,12 +78,15 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     getXUrl: unavailable,
     getFeishuUrl: ports.getFeishuUrl ?? unavailable,
     explicitFeishuBinding: true,
-    getDiscordUrl: unavailable,
+    getDiscordUrl: ports.getDiscordUrl ?? unavailable,
+    explicitDiscordBinding: true,
     accountInitiallyActive: false,
     isAvailable: () => listening && ports.isCurrent(),
     createTransport: options => createHookTransport(options, { resolveOutboundAgent: createHostWebSocketAgent }),
     onProviderIdentityRejected(provider, failure) {
-      if (provider === 'feishu') {
+      if (provider === 'discord') {
+        discord?.rejectIdentity(failure);
+      } else if (provider === 'feishu') {
         feishu?.rejectIdentity(failure);
         feishuLogger.warn('Official Feishu device identity rejected', failure);
       } else if (provider === telegram) {
@@ -99,8 +107,9 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         settlePrefs({ before, server: view.prefs });
       } catch { log.warn(); }
     },
-    notifyStatus({ telegram: view }) {
+    notifyStatus({ telegram: view, discord: discordView }) {
       feishu?.notify();
+      discord?.notify(discordView);
       if (view.status === 'connected') identityRejection = null;
       const current = attempt;
       // The shared manager creates an optimistic pending row with no attempt
@@ -136,6 +145,10 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   feishu = createHostOfficialFeishuControl({
     manager, assertCurrent, isListening: () => listening, getUrl: ports.getFeishuUrl ?? unavailable,
     report: failure => feishuLogger.warn('Official Feishu admission failed', failure),
+  });
+  discord = createHostOfficialDiscordControl({
+    manager, assertCurrent, isListening: () => listening, getUrl: ports.getDiscordUrl ?? unavailable,
+    report: failure => discordLogger.warn('Official Discord admission failed', failure),
   });
   const snapshot = () => manager.snapshot().telegram;
 
@@ -320,7 +333,12 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       }
     },
     feishuControl: (action: string, value: unknown) => feishu!.control(action, value),
+    discordControl: (action: string, value: unknown) => discord!.control(action, value),
     status: () => projectOfficialTelegramStatus(snapshot()),
+    ownerDisplayName: (externalKey: string): string | null =>
+      listening && ports.isCurrent()
+        ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey)
+        : null,
     projectsChanged({ mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] }) {
       assertCurrent();
       try {
@@ -353,6 +371,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       try {
         const config = store.get();
         feishu?.prepareStart(Boolean(config.feishuBindingsCache?.length || config.feishuBindingCache));
+        discord?.prepareStart(Boolean(config.discordBindingCache));
         manager.activateAccount();
       } catch {
         listening = false;
@@ -363,6 +382,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     async pause() {
       listening = false;
       try { feishu?.stop(); } catch { log.warn(); }
+      try { discord?.stop(); } catch { log.warn(); }
       mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();
@@ -371,6 +391,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     close() {
       listening = false;
       try { feishu?.stop(); } catch { log.warn(); }
+      try { discord?.stop(); } catch { log.warn(); }
       mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();

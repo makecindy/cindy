@@ -9,7 +9,7 @@ import type {
   ConversationSearchSortBy,
   ConversationSearchStatusFilter,
 } from '../../../shared/conversationSearch.js';
-import { optionalEnum, requireObject, throwIpcError } from '../../utils/ipcValidate.js';
+import { optionalEnum, requireBoolean, requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
 const SORT_VALUES = ['relevance', 'activityDesc', 'activityAsc'] as const;
 const SEMANTIC_MODE_VALUES = ['hybrid', 'keyword'] as const;
@@ -91,6 +91,16 @@ function parseFilters(value: unknown): ConversationSearchFilters | undefined {
     | ConversationSearchLastActivityFilter
     | undefined;
 
+  const keys = body.pinnedProjectKeys;
+  if (body.projectTasksOnly !== undefined) {
+    filters.projectTasksOnly = requireBoolean(body.projectTasksOnly, 'filters.projectTasksOnly');
+  }
+  if (keys != null) {
+    if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string' && key.trim())) {
+      throwIpcError('INVALID_PARAMS', 'filters.pinnedProjectKeys must be an array of project keys');
+    }
+    filters.pinnedProjectKeys = keys;
+  }
   if (status) filters.status = status;
   if (agentKind) filters.agentKind = agentKind;
   if (lastActivity) filters.lastActivity = lastActivity;

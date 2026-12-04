@@ -1,5 +1,7 @@
 import { PROJECT_ARCHIVE_CHANNEL } from '../../shared/projectArchive.js';
-import { DL_HISTORY_QUERY_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { DL_HISTORY_QUERY_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { isBotDeletionReceipt } from '../localDb/ipc/botRemoteSettingsResource.js';
+import { TEAMMATES_REMOTE_COLLECTION_ID } from '../localDb/ipc/botRemoteResourceProjection.js';
 import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb/client/rpcAdmission.js';
 
 /**
@@ -114,7 +116,7 @@ function sessionIds(value: unknown): string[] {
 }
 
 /** Resolve channel-specific Bot IDs before checking generic Session references. */
-export async function assertRemoteBotInvocationAllowed(args: unknown[], channel = ''): Promise<void> {
+export async function assertRemoteBotInvocationAllowed(args: unknown[], channel = '', response?: unknown): Promise<void> {
   if (channel === 'local-db:bots:dm-thread:list' || channel === 'local-db:bots:dm-thread:ensure') {
     const body = record(args[0]);
     const botId = body?.botId;
@@ -205,9 +207,11 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
   for (const arg of args) {
     const row = record(arg);
     const ref = record(row?.ref) ?? record(row?.resourceRef);
-    if (ref?.kind === 'bot' && typeof ref.id === 'string' && await lookup(ref.id, 'bot') === 'hidden') {
-      throw new Error('[NOT_FOUND] Resource does not exist');
-    }
+    if (ref?.kind !== 'bot' || typeof ref.id !== 'string') continue;
+    // An authorized deletion can hide its own target before the receipt is sent.
+    if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL && ref.collectionId === TEAMMATES_REMOTE_COLLECTION_ID
+      && isBotDeletionReceipt(response, ref.id)) continue;
+    if (await lookup(ref.id, 'bot') === 'hidden') throw new Error('[NOT_FOUND] Resource does not exist');
   }
 }
 

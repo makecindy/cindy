@@ -112,6 +112,8 @@ describe('mobileHomeListCache', () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
     await cacheHomeListSnapshot(USER_ID, [
+      // A creation preview must never cold-start as an ordinary task.
+      makeSession('preview', 'dev-a', { creationPreviewOnly: true }),
       makeSession('s-a1', 'dev-a', { updatedAt: isoAt(3) }),
       makeSession('s-a2', 'dev-a', { updatedAt: isoAt(5) }),
       makeSession('s-b1', 'dev-b', { updatedAt: isoAt(4) }),
@@ -392,6 +394,28 @@ describe('mobileHomeListCache', () => {
     expect(store.has(__testing.storageKeyForUser(USER_ID))).toBe(false);
   });
 
+  // Unit, #14359: clearing storage while a row removal holds an old snapshot must win.
+  it('keeps storage empty when a clear overlaps removal of a missing session', async () => {
+    const { removeMissingHomeSession, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    await cacheHomeListSnapshot(USER_ID, [makeSession('missing', 'a'), makeSession('private', 'a')]);
+    let resume!: () => void;
+    const reading = new Promise<void>(started => {
+      vi.mocked(storage.getItem).mockImplementationOnce(key => new Promise(resolve => {
+        const snapshot = store.get(key) ?? null;
+        resume = () => resolve(snapshot);
+        started();
+      }));
+    });
+    const removal = removeMissingHomeSession(USER_ID, 'a', 'missing', () => true);
+    await reading;
+    const clear = clearCachedHomeListSnapshot();
+    await Promise.resolve();
+    resume();
+    await Promise.all([removal, clear]);
+    expect(store.size).toBe(0);
+  });
+
   it('scopes the cache per user: another account never reads a previous account snapshot', async () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
@@ -570,6 +594,33 @@ describe('cached Home display order', () => {
       expect(setItemSpy).toHaveBeenCalledTimes(2);
     } finally {
       setItemSpy.mockRestore();
+    }
+  });
+
+  it('reuses a splash-prefetched snapshot on first mount and drops it on logout', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      cacheHomeListSnapshot,
+      clearCachedHomeListSnapshot,
+      getCachedHomeListState,
+      prefetchCachedHomeListState,
+    } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Warm' })]);
+    const getItemSpy = vi.spyOn(AsyncStorage, 'getItem');
+    try {
+      prefetchCachedHomeListState(USER_ID);
+      prefetchCachedHomeListState(USER_ID);
+      const restored = await getCachedHomeListState(USER_ID);
+      expect(restored.devices[0]?.sessions[0]?.title).toBe('Warm');
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+      prefetchCachedHomeListState(USER_ID);
+      await clearCachedHomeListSnapshot();
+      const afterLogout = await getCachedHomeListState(USER_ID);
+      expect(afterLogout.devices).toEqual([]);
+    } finally {
+      getItemSpy.mockRestore();
     }
   });
 });

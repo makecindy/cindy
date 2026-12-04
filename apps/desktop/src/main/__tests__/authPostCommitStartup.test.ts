@@ -445,4 +445,170 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     await Promise.resolve();
     expect(run.task).not.toHaveBeenCalled();
   });
+
+  // Unit: cold-start splash racing auth teardown/commit used to construct Maker
+  // while dataOwnerId was null (pending boundary), stamping hostToolCaller with
+  // { dataOwnerId: null, ownerGeneration: 0 }. After commit, refreshHostToolProviderOwner
+  // rejected null -> cloud owner and left every plugin host.call stuck on HOST_NOT_READY.
+  // Existing tests never ran the production commit boundary hook, splash eager guard,
+  // and post-commit task together against a pending signed-out -> cloud startup race.
+  it.each([
+    { name: 'splash runs during pending teardown before owner commit', strayPreCommitMaker: false, configuredBeforeCommit: true },
+    { name: 'stray pre-commit Maker is discarded by commit boundary hook', strayPreCommitMaker: true, configuredBeforeCommit: true },
+    { name: 'owner commits before Maker IPC configuration finishes', strayPreCommitMaker: false, configuredBeforeCommit: false },
+  ])('recovers plugin Host tools across cold-start owner commit races: $name', async (scenario) => {
+    const normalizedBootstrap = bootstrap.replace(/\r\n/g, '\n');
+    const commitHookStart = normalizedBootstrap.indexOf('setAppSessionCommitBoundaryHook(() => {');
+    const commitHookCode = transpileModule(
+      normalizedBootstrap.slice(commitHookStart, normalizedBootstrap.indexOf('\n});', commitHookStart) + 4),
+      { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText;
+    const configuredStart = normalizedBootstrap.indexOf('function markMakerProviderRefreshConfigured(): void {');
+    const configuredEnd = normalizedBootstrap.indexOf('\n}\n', configuredStart) + 3;
+    const configuredCode = transpileModule(
+      `${normalizedBootstrap.slice(configuredStart, configuredEnd)}\nreturn markMakerProviderRefreshConfigured;`,
+      { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText;
+    const splashEagerStart = normalizedBootstrap.indexOf('if (!isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId !== null) {');
+    const splashEagerEnd = normalizedBootstrap.indexOf('\n      }', splashEagerStart) + 8;
+    const splashEagerCode = transpileModule(
+      `return async () => {\n${normalizedBootstrap.slice(splashEagerStart, splashEagerEnd)}\n};`,
+      { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText;
+
+    const signedOut: DataOwnerPushStamp = { dataOwnerId: null, ownerGeneration: 0 };
+    const cloudOwner: DataOwnerPushStamp = { dataOwnerId: 'owner-cloud', ownerGeneration: 1 };
+    let owner: DataOwnerPushStamp = signedOut;
+    let pending = true;
+    let maker: object | null = null;
+    let makerProviderRefreshConfigured = false;
+    let commitBoundaryHook: (() => void) | null = null;
+    let stableTask!: StableOwnerPostCommitTask;
+
+    const scheduleResult = { content: [{ type: 'text' as const, text: '{"ok":true,"data":[]}' }] };
+    const runtime = {
+      describe: () => ({ name: 'schedule_list', category: 'scheduler' }),
+      call: vi.fn(async () => scheduleResult),
+      close: vi.fn(async () => {}),
+    };
+    const getMakerCore = vi.fn(() => {
+      if (!maker) {
+        hostTools.setHostToolProviders(
+          [{ name: 'cindy_scheduler', toClaudeSdkConfig: () => null, toHostTools: () => runtime }],
+          owner,
+        );
+        maker = {};
+      }
+      return maker;
+    });
+    const resetMaker = vi.fn(() => {
+      maker = null;
+      hostTools.clearHostToolProviders();
+    });
+
+    const noop = () => {};
+    new Function(
+      'setAppSessionCommitBoundaryHook', 'notifyPluginIdleOwnerChanged', 'cancelLocalAgentConfirmations',
+      'cancelClaudeCliLogin', 'clearAllSessionAttention', 'remoteDesktopViewerWindows', 'deviceTerminalWindows',
+      'cloudLoginWindowLifecycle', 'sidebarTabWindowsController', 'clearSecondaryWindowPrewarmTimer',
+      'destroySecondaryWindowSpare', 'clearOwnerScopedSessionRuntimeSelection', 'getMakerIfReady', 'resetMaker',
+      commitHookCode,
+    )(
+      (hook: () => void) => { commitBoundaryHook = hook; },
+      noop, noop, noop, noop,
+      { reset: noop }, { reset: noop }, { reset: noop }, { destroyAllWindows: noop },
+      noop, noop, noop, () => maker, resetMaker,
+    );
+
+    const markConfigured = new Function(
+      'setConfigured', 'getMakerIfReady', 'isAppSessionBoundaryPending', 'getActiveAppSession',
+      'getMakerCore', 'ownerBackgroundLog', 'startPendingAccountProviderReadiness',
+      'shouldFirePendingReadinessStart', 'shouldKeepPendingReadinessStart',
+      `let makerProviderRefreshConfigured = false;
+       const fn = (() => { ${configuredCode} })();
+       return () => { fn(); setConfigured(makerProviderRefreshConfigured); };`,
+    )(
+      (value: boolean) => { makerProviderRefreshConfigured = value; },
+      () => maker, () => pending, () => owner, getMakerCore,
+      { warn: vi.fn() }, null, () => false, () => false,
+    ) as () => void;
+
+    const runSplashEagerWarmup = new Function(
+      'isAppSessionBoundaryPending', 'getActiveAppSession', 'getMakerCore', 'waitForInitialCustomMcpRefresh',
+      splashEagerCode,
+    )(() => pending, () => owner, getMakerCore, async () => {}) as () => Promise<void>;
+
+    const runStableTask = async () => {
+      const deps = {
+        authManager: { setStableOwnerPostCommitTask: (callback: StableOwnerPostCommitTask) => { stableTask = callback; } },
+        isAppSessionBoundaryPending: () => pending,
+        activeOwnerScopeKey: () => `cloud:${owner.dataOwnerId}:${owner.ownerGeneration}`,
+        getActiveAppSession: () => owner,
+        getActiveDataOwnerPushStamp: () => owner,
+        getMakerIfReady: () => maker,
+        get makerProviderRefreshConfigured() { return makerProviderRefreshConfigured; },
+        getMakerCore,
+        ownerBackgroundLog: { warn: vi.fn() },
+        refreshHostToolProviderOwner: hostTools.refreshHostToolProviderOwner,
+        scheduleNativeHistoryBackupCleanup: noop,
+        builtinPostCommitStep: { run: async () => 'deferred' as const },
+      };
+      new Function(...Object.keys(deps), stableTaskCode)(...Object.values(deps));
+      await stableTask({
+        reason: 'owner-commit',
+        scopeKey: `cloud:${owner.dataOwnerId}:${owner.ownerGeneration}`,
+        dataOwnerId: owner.dataOwnerId,
+      });
+    };
+
+    try {
+      // 1. Splash runs during the pending signed-out startup boundary.
+      if (scenario.configuredBeforeCommit) {
+        await runSplashEagerWarmup();
+        expect(getMakerCore).not.toHaveBeenCalled();
+        markConfigured();
+        expect(getMakerCore).not.toHaveBeenCalled();
+      }
+      if (scenario.strayPreCommitMaker) {
+        // Simulate an unexpected pre-commit Maker constructed with dataOwnerId=null.
+        getMakerCore();
+        expect(hostTools.createHostToolRuntime('cindy_scheduler', { ...cloudOwner, kind: 'plugin', pluginId: 'cindy-github' })).toBeNull();
+      }
+
+      // 2. Owner commits signed-out -> cloud (fires commit boundary hook synchronously).
+      commitBoundaryHook!();
+      owner = cloudOwner;
+      pending = false;
+      if (scenario.strayPreCommitMaker) {
+        expect(resetMaker).toHaveBeenCalledTimes(1);
+        expect(maker).toBeNull();
+      }
+
+      // 3. Post-commit startup runs.
+      await runStableTask();
+      if (!scenario.configuredBeforeCommit) {
+        expect(getMakerCore).not.toHaveBeenCalled();
+        markConfigured();
+      }
+
+      // 4. Plugin host.call('cindy_scheduler', ...) succeeds for the committed owner
+      //    and rejects the stale signed-out stamp.
+      const activeRuntime = hostTools.createHostToolRuntime('cindy_scheduler', {
+        ...cloudOwner, kind: 'plugin', pluginId: 'cindy-github',
+      });
+      expect(activeRuntime).not.toBeNull();
+      expect(await activeRuntime!.call('schedule_list')).toEqual(scheduleResult);
+      expect(hostTools.createHostToolRuntime('cindy_scheduler', {
+        ...signedOut, kind: 'plugin', pluginId: 'cindy-github',
+      })).toBeNull();
+
+      // 5. Resetting Maker clears Host-tool providers cleanly.
+      resetMaker();
+      expect(hostTools.createHostToolRuntime('cindy_scheduler', {
+        ...cloudOwner, kind: 'plugin', pluginId: 'cindy-github',
+      })).toBeNull();
+    } finally {
+      hostTools.clearHostToolProviders();
+    }
+  });
 });

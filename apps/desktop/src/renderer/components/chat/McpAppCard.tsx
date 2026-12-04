@@ -22,7 +22,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
-import { desktopMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
+import { desktopMcpAppHeights, desktopSidebarMcpAppHeights } from '@/lib/mcpAppMeasuredHeights';
 import { createLogger } from '@/lib/logger';
 import { Spinner } from '@/components/ui/spinner';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
@@ -43,7 +43,7 @@ const appFailureCodes = new Set([
   'MCP_APP_VIEW_LIMIT', 'MCP_APP_SESSION_UNAVAILABLE', 'MCP_APP_OWNER_CHANGED',
   'MCP_APP_OWNER_ONLY', 'MCP_APP_OWNER_UNAVAILABLE', 'MCP_APP_CONNECTION_CLOSED',
   'MCP_APP_CONNECTION_LIMIT', 'MCP_APP_INVALID_POLL', 'MCP_APP_CHANNEL_NOT_ALLOWED',
-  'MCP_PLUGIN_UNAVAILABLE', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED',
+  'MCP_APP_INVALID_CSP_DOMAIN', 'MCP_PLUGIN_UNAVAILABLE', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED',
   'CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_FOUND', 'UNKNOWN_CHANNEL', 'NOT_FOUND',
 ]);
 const MCP_APP_DEFAULT_HEIGHT = 320;
@@ -117,11 +117,63 @@ function logAppFailure(error: unknown, phase: 'open' | 'sandbox' | 'initialize' 
   })();
 }
 
-function hostContext(locale: string, element: HTMLElement, fixed = false): Record<string, unknown> {
-  const style = getComputedStyle(document.documentElement);
+let cachedHostClassName: string | undefined;
+let cachedHostDataTheme: string | undefined;
+let cachedHostStyleCssText: string | undefined;
+let cachedThemeVarsText: string | undefined;
+let cachedHostStyleVariables: Record<string, string> | undefined;
+
+function readHostStyleVariables(root: HTMLElement): Record<string, string> {
+  const className = root.className;
+  const dataTheme = root.dataset.theme ?? '';
+  const cssText = root.style.cssText;
+  const themeVarsText = document.getElementById('theme-vars')?.textContent ?? '';
+  if (
+    cachedHostStyleVariables &&
+    cachedHostClassName === className &&
+    cachedHostDataTheme === dataTheme &&
+    cachedHostStyleCssText === cssText &&
+    cachedThemeVarsText === themeVarsText
+  ) {
+    return cachedHostStyleVariables;
+  }
+  const style = getComputedStyle(root);
   const variable = (name: string) => style.getPropertyValue(name).trim();
+  const variables: Record<string, string> = {
+    '--color-background-primary': variable('--surface'),
+    '--color-background-secondary': variable('--surface-elevated'),
+    '--color-background-tertiary': variable('--surface-hover'),
+    '--color-text-primary': variable('--text-primary'),
+    '--color-text-secondary': variable('--text-secondary'),
+    '--color-text-tertiary': variable('--text-tertiary'),
+    '--color-border-primary': variable('--border-default'),
+    '--color-border-secondary': variable('--border-subtle'),
+    '--color-text-danger': variable('--error-fg'),
+    '--color-text-warning': variable('--warning-fg'),
+    '--font-sans': variable('--font-sans') || style.fontFamily,
+    '--font-mono': variable('--font-mono'),
+    '--border-radius-md': '8px',
+  };
+  cachedHostClassName = className;
+  cachedHostDataTheme = dataTheme;
+  cachedHostStyleCssText = cssText;
+  cachedThemeVarsText = themeVarsText;
+  cachedHostStyleVariables = variables;
+  return variables;
+}
+
+function invalidateHostStyleVariablesCache(): void {
+  cachedHostClassName = undefined;
+  cachedHostDataTheme = undefined;
+  cachedHostStyleCssText = undefined;
+  cachedThemeVarsText = undefined;
+  cachedHostStyleVariables = undefined;
+}
+
+function hostContext(locale: string, element: HTMLElement, fixed = false): Record<string, unknown> {
+  const root = document.documentElement;
   return {
-    theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+    theme: root.classList.contains('dark') ? 'dark' : 'light',
     locale,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     platform: 'desktop',
@@ -132,21 +184,7 @@ function hostContext(locale: string, element: HTMLElement, fixed = false): Recor
     },
     ...(!fixed || element.clientWidth > 0 && element.clientHeight > 0 ? { containerDimensions: { width: Math.round(element.clientWidth), ...(fixed ? { height: Math.round(element.clientHeight) } : { maxHeight: MCP_APP_MAX_HEIGHT }) } } : {}),
     styles: {
-      variables: {
-        '--color-background-primary': variable('--surface'),
-        '--color-background-secondary': variable('--surface-elevated'),
-        '--color-background-tertiary': variable('--surface-hover'),
-        '--color-text-primary': variable('--text-primary'),
-        '--color-text-secondary': variable('--text-secondary'),
-        '--color-text-tertiary': variable('--text-tertiary'),
-        '--color-border-primary': variable('--border-default'),
-        '--color-border-secondary': variable('--border-subtle'),
-        '--color-text-danger': variable('--error-fg'),
-        '--color-text-warning': variable('--warning-fg'),
-        '--font-sans': variable('--font-sans') || style.fontFamily,
-        '--font-mono': variable('--font-mono'),
-        '--border-radius-md': '8px',
-      },
+      variables: readHostStyleVariables(root),
     },
   };
 }
@@ -220,14 +258,18 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const root = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<McpAppController | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
+  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
   const [loading, setLoading] = useState(true);
   const heights = desktopMcpAppHeights;
   const heightKey = JSON.stringify([deviceId ?? null, sessionId, clientId]);
   const rememberLayout = !source && sizing === 'content' && chrome === 'card';
+  const sidebarSection = sizing === 'sidebar-section';
+  const sidebarHeights = sidebarSection ? desktopSidebarMcpAppHeights : undefined;
+  const sidebarHeightKey = sidebarSection
+    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement])
+    : undefined;
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
-  const sidebarSection = sizing === 'sidebar-section';
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
   const [border, setBorder] = useState(true);
@@ -248,13 +290,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
 
   useLayoutEffect(() => {
     if (fixed) return;
+    if (sidebarHeightKey) { setHeight(sidebarHeights?.get(sidebarHeightKey)); return; }
     if (!rememberLayout) { setHeight(undefined); return; }
     // The session sets its column width in a parent layout effect, after the
     // card's effect. Read the settled width and apply the height before paint.
     return afterCardLayout(() => {
       if (root.current) setHeight(heights.get(heightKey, root.current.clientWidth));
     });
-  }, [heightKey, heights, rememberLayout, fixed]);
+  }, [heightKey, heights, rememberLayout, fixed, sidebarHeights, sidebarHeightKey]);
 
   useEffect(() => {
     // A failed View collapses; observe the card so its retry stays visible.
@@ -329,6 +372,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         clearTimeout(heightFallbackTimer);
         if (rememberLayout && visibleRef.current && measuredWidth > 0 && measuredWidth === element.clientWidth)
           heights.remember(heightKey, measuredWidth, height);
+        if (sidebarHeightKey && visibleRef.current) sidebarHeights?.remember(sidebarHeightKey, height);
       }
       setHeight(height);
     };
@@ -405,6 +449,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         setLoading(false);
         if (isPageSession && /MCP_APP_PLUGIN_DISABLED/.test(String(error))) setError('mcpApps.sessionDisabled');
         else if (isPageSession && /MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) setError('mcpApps.sessionUninstalled');
+        else if (/\bMCP_APP_INVALID_CSP_DOMAIN\b/.test(String(error))) setError('mcpApps.invalidCspDomain');
         else setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : (plugin || isPageSession) && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpAppFailureKey(error));
         setMode('inline');
         dispose();
@@ -607,6 +652,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         phase = 'sandbox';
         localViewId = document.viewId;
         setBorder(document.prefersBorder);
+        // Compute backdrop BEFORE inserting the iframe so getComputedStyle reads
+        // the clean pre-mutation tree rather than forcing a synchronous style
+        // recalculation right after appendChild(frame).
+        const initialBackdrop = findMcpAppBackdropColor(element);
         frame = window.document.createElement('iframe');
         frame.title = appTitle;
         frame.addEventListener('load', () => {
@@ -623,9 +672,9 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-write 'none'",
         );
         frame.style.cssText = 'width:100%;height:100%;display:block;border:0;opacity:0;pointer-events:none';
+        frame.style.backgroundColor = initialBackdrop;
         frame.src = `cindy-mcp-app://${localViewId}/sandbox?scheme=${readHostColorScheme()}`;
         element.appendChild(frame);
-        paintFrameBackdrop();
         maxTimer = setTimeout(reveal, 1_500);
       })
       .catch((error) => {
@@ -634,6 +683,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     // Same-mode theme switches change only data-theme and the token stylesheet,
     // so watch the full host theme surface, as plugin panels do.
     const stopThemeObserver = observeHostTheme(() => {
+      invalidateHostStyleVariablesCache();
       syncSandboxScheme();
       paintFrameBackdrop();
       update();
@@ -694,7 +744,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         });
     }
     return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout]);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;

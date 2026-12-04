@@ -437,7 +437,7 @@ describe('ProvidersSection — 双栏管理', () => {
       models: { codex: [
         makeModel('gpt-test', 'Named Model Brand', 'codex'),
         makeModel('gpt-inferred', 'Inferred Model Brand'),
-        makeModel('meta/test', 'Model Brand Initial'),
+        makeModel('voyage/test', 'Model Brand Initial'),
         makeModel('test-model', 'Supplier Fallback'),
       ] },
     };
@@ -448,7 +448,7 @@ describe('ProvidersSection — 双栏管理', () => {
       return <MemoryRouter>
         <section aria-label="Settings"><ProvidersSection /></section>
         <section aria-label="Picker">
-          <ModelSelectorContent modelId="test-model" currentProviderId={value.id} vendorKey="codex"
+          <ModelSelectorContent purpose="chat" modelId="test-model" currentProviderId={value.id} vendorKey="codex"
             effort="high" remoteAgent={undefined} providersOverride={[value]} onModelChange={() => {}} onEffortChange={() => {}} />
         </section>
       </MemoryRouter>;
@@ -496,7 +496,7 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(marks(uploaded, `img[src="${picture}"]`)).toEqual(spectrum);
     expect(marks(uploaded, 'path[fill^="url("]')).toEqual([]);
     expect(modelMarks(uploaded)).toEqual(originalModelMarks);
-    expect(uploaded.initialSetting?.firstElementChild?.textContent).toBe('M');
+    expect(uploaded.initialSetting?.firstElementChild?.textContent).toBe('V');
   });
 
   it('batches a saved Hinoki refresh before waiting and preserves manual models', async () => {

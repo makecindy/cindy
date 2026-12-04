@@ -9,7 +9,6 @@ import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.j
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
-import { readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
@@ -197,7 +196,6 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     } : null,
     parseOrcaRemoteLead,
     isMobileControllerInvoke: () => mobile,
-    readDeviceLinkModelSelectionOrigin,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
       : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },

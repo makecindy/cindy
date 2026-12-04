@@ -203,7 +203,9 @@ describe('useFeishuBot', () => {
     expect(second.result.current.ownerOpenId).toBe('ou_new_owner');
   });
 
-  it('hydrates and saves the selected Lark service', async () => {
+  // Unit: settings accepted a non-hex App ID that the Lark SDK cannot connect.
+  // Exercise the save hook and verify the existing validation feedback before IPC.
+  it('rejects an invalid App ID before saving the selected Lark service', async () => {
     const { api } = installFeishuApi();
     api.getState.mockResolvedValueOnce({
       status: 'idle',
@@ -220,15 +222,22 @@ describe('useFeishuBot', () => {
     await waitFor(() => expect(hook.result.current.service).toBe('lark'));
     expect(hook.result.current.hasLoadedState).toBe(true);
     act(() => {
-      hook.result.current.setAppId('cli_1234567890');
+      hook.result.current.setAppId('cli_0123456789AbCdEz');
       hook.result.current.setAppSecret('sec_test');
     });
+    await act(async () => {
+      expect(await hook.result.current.save()).toBe(false);
+    });
+    expect(hook.result.current.validationError).toBe('logic.validation.feishuAppIdFormat');
+    expect(api.save).not.toHaveBeenCalled();
+
+    act(() => hook.result.current.setAppId('cli_0123456789AbCdEf'));
     await act(async () => {
       await hook.result.current.save();
     });
 
-    expect(api.save).toHaveBeenCalledWith({
-      appId: 'cli_1234567890',
+    expect(api.save).toHaveBeenCalledExactlyOnceWith({
+      appId: 'cli_0123456789AbCdEf',
       appSecret: 'sec_test',
       service: 'lark',
     });

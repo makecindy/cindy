@@ -63,11 +63,13 @@ export interface ConversationSearchProjectTarget {
 export type ConversationSearchOrigin =
   | {
       kind: 'local';
+      pinnedProjectKeys?: string[];
       sessionIds: string[] | null;
       workingDirs?: string[] | null;
     }
   | {
       kind: 'remote';
+      projectTasksOnly?: boolean;
       deviceId: string;
       deviceName: string | null;
       connected: boolean;
@@ -308,6 +310,7 @@ export function mergeConversationSearchFanout(
 export function searchCachedSessionsByTitle(
   sessions: readonly Session[],
   request: ConversationSearchRequest,
+  projectTasksOnly = false,
 ): ConversationSearchResponse {
   const query = request.query.trim();
   if (!query) return emptyConversationSearchResponse('');
@@ -331,6 +334,7 @@ export function searchCachedSessionsByTitle(
   sessions.forEach((session, index) => {
     // The mirror includes companion chat metadata; ordinary search must not expose it.
     if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || isOrcaWorkerSession(session)) return;
+    if (projectTasksOnly && session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return;
     if (allowed && !allowed.has(session.id)) return;
     if (!matchesPluginSessionSource(session, filters.pluginSource)) return;
     if (!matchesWorkingDirSet(sessionTaskProjectDirectory(session), workingDirs)) return;
@@ -395,6 +399,10 @@ export function requestForOrigin(
     semanticMode: origin.kind === 'remote' ? 'keyword' : request.semanticMode,
     filters: {
       ...request.filters,
+      ...(origin.kind === 'remote' && origin.projectTasksOnly && { projectTasksOnly: true }),
+      ...(origin.kind === 'local' && origin.pinnedProjectKeys && {
+        pinnedProjectKeys: origin.pinnedProjectKeys,
+      }),
       sessionIds: origin.sessionIds,
       workingDirs: origin.workingDirs ?? null,
     },
@@ -422,15 +430,19 @@ export function filterResultsByWorkingDirs(
 export function filterResultsByRequestFilters(
   response: ConversationSearchResponse,
   request: Pick<ConversationSearchRequest, 'filters'>,
+  projectTasksOnly = false,
 ): ConversationSearchResponse {
   const filters = request.filters ?? {};
   const allowedDirs = normalizeWorkingDirSet(filters.workingDirs);
+  const allowedIds = filters.sessionIds && new Set(filters.sessionIds);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all');
   const status = filters.status ?? 'all';
   const agentKind = filters.agentKind ?? 'all';
   return {
     ...response,
     results: response.results.filter((item) => {
+      if (projectTasksOnly && item.session.workspaceKind === 'dialogue' && !item.session.taskProjectDir) return false;
+      if (allowedIds && !allowedIds.has(item.session.id)) return false;
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
       if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
       if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;

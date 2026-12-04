@@ -725,4 +725,48 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     await firePromise;
     expect(notifiedRun(notifier).resultText).toBe('自动续 turn 的最终结果');
   });
+
+  // Upstream overload errors must persist with the locale-independent [UPSTREAM_OVERLOADED]
+  // envelope instead of IM-localized prose, while non-overload errors (such as bare "PR #529")
+  // continue through terminalErrorText untouched.
+  it.each([
+    [
+      'upstream-overload reason',
+      { message: 'Selected model is at capacity. Please try a different model.', reason: 'upstream-overload' },
+      '[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.',
+    ],
+    [
+      'HTTP 529 status without text',
+      { message: '', errorStatus: 529 },
+      '[UPSTREAM_OVERLOADED] HTTP 529 overloaded_error',
+    ],
+    [
+      'acp-overloaded reason',
+      { message: 'Upstream busy', reason: 'acp-overloaded' },
+      '[UPSTREAM_OVERLOADED] Upstream busy',
+    ],
+    [
+      'codex serverOverloaded tag',
+      { message: 'Service unavailable', codexErrorInfo: 'serverOverloaded' },
+      '[UPSTREAM_OVERLOADED] Service unavailable',
+    ],
+  ])('persists structured [UPSTREAM_OVERLOADED] for %s instead of IM localized copy', async (_label, data, expected) => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
+    h.emit({ type: 'error', data });
+    await expect(fire).rejects.toThrow(expected);
+    expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: expected });
+  });
+
+  it('does not misclassify non-overload errors containing bare 529 as [UPSTREAM_OVERLOADED]', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
+    h.emit({ type: 'error', data: 'PR #529 failed' });
+    await expect(fire).rejects.toThrow('PR #529 failed');
+    expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: 'PR #529 failed' });
+  });
 });

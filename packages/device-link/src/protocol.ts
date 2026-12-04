@@ -309,5 +309,7 @@ export interface DeviceView {
   online: boolean;
   busy: boolean;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/servers. */
+  remoteDesktopEnabled?: boolean;
   isSelf: boolean;
 }

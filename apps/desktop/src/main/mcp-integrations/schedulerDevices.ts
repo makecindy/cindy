@@ -123,6 +123,9 @@ export function createSchedulerRemoteDeps(deps: {
         const needsWebhook = input?.webhookTrigger !== undefined;
         // Plugin events are handed over on the target computer itself: no account or receiver needed there.
         const pluginEvents = (input?.webhookTrigger as { source?: { preset?: unknown } } | null | undefined)?.source?.preset === 'plugin';
+        // 设 maxRuns 要对方能存：旧端 normalizeWebhookTrigger 会静默丢掉未知字段，导致熔断上限失效。清除(null)不需要。
+        const webhookMaxRuns = (input?.webhookTrigger as { maxRuns?: unknown } | null | undefined)?.maxRuns;
+        const needsWebhookMaxRuns = webhookMaxRuns !== undefined && webhookMaxRuns !== null;
         // 设模式要对方能存：旧端会丢掉未知字段后照样报成功，任务静默按具体模型运行。清除(null)不需要。
         const needsModelGroup = typeof input?.modelGroup === 'string' && input.modelGroup.trim() !== '';
         const needsModelSelection = patch?.modelAgentKind != null;
@@ -143,6 +146,7 @@ export function createSchedulerRemoteDeps(deps: {
             supportsSchedulePrTrigger?: boolean;
             supportsScheduleWebhookTrigger?: boolean;
             supportsSchedulePluginEventTrigger?: boolean;
+            supportsScheduleWebhookMaxRuns?: boolean;
             supportsScheduleModelGroup?: boolean;
           } | null : null;
           if (requestsDesktopNotification && !capabilities.ok) {
@@ -177,6 +181,9 @@ export function createSchedulerRemoteDeps(deps: {
           }
           if (pluginEvents && supported?.supportsSchedulePluginEventTrigger !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持插件事件触发，请先更新目标电脑' };
+          }
+          if (needsWebhookMaxRuns && supported?.supportsScheduleWebhookMaxRuns !== true) {
+            return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持事件触发次数上限，请先更新目标电脑' };
           }
           if (needsModelGroup && supported?.supportsScheduleModelGroup !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化选择模型组，请先更新目标电脑' };

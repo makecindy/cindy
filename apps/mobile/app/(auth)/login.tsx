@@ -2,7 +2,7 @@ import type { ViewInstance } from 'react-native';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { resolveLoginGroupPlacement } from '@/auth/loginGroupPlacement';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { hasNativeLoginButtons, LoginNativeButton } from '@/components/LoginNativeButton';
@@ -29,6 +29,7 @@ import {
 import { AuthApiError, isValidEmail } from '@cindy/auth-client';
 import { authErrorText, getAuthLocale, loginText } from '@/auth/loginMessages';
 import { isQrScanSupported } from '@/auth/qrScanSupport';
+import { takePendingQrLoginIntent, usePendingQrLoginIntent } from '@/auth/qrLoginIntent';
 import { canResumePendingConsent, makeConsentStamp, type ConsentStamp } from '@/auth/consentGate';
 import { acceptPrivacyConsent } from '@/analytics/analyticsConsentStore';
 import { initMobileTapdb } from '@/analytics/mobileTapdb';
@@ -106,6 +107,7 @@ import { fontWeight, iconSize, iconStroke, lineHeight, loginPalettes, loginSizes
  */
 export interface LoginScreenProps {
   additionalAccount?: boolean;
+  closeOnQrCancel?: boolean;
   onClose?: () => void;
 }
 
@@ -121,6 +123,7 @@ function socialProviderName(channel: string): string {
 
 export function LoginScreen({
   additionalAccount = false,
+  closeOnQrCancel = false,
   onClose,
 }: LoginScreenProps = {}) {
   // 订阅语言变化:本屏文案走 loginText()(非响应式),useTranslation 保证
@@ -194,7 +197,15 @@ export function LoginScreen({
      手机端无游客登录(远程连接客户端必须有账号,产品拍板 2026-07-24)。
      pending 动作只存本组件(不进 AuthContext 状态机;仓规 9)。 ── */
   const [consentAccepted, setConsentAccepted] = useState(false);
-  const [consentDialogOpen, setConsentDialogOpen] = useState(false);
+  const [manualConsentDialogOpen, setConsentDialogOpen] = useState(false);
+  const pendingQrLogin = usePendingQrLoginIntent();
+  const focused = useIsFocused();
+  const qrConsentId = !manualConsentDialogOpen && focused && !additionalAccount &&
+    auth.initialized && !auth.recoveringSession && !auth.isAuthenticated && !auth.isBusy &&
+    !realmConfirmation && !auth.captchaChallenge && pendingQrLogin?.payload
+    ? pendingQrLogin.id
+    : undefined;
+  const consentDialogOpen = manualConsentDialogOpen || qrConsentId !== undefined;
   // pending 带开门时刻快照(stamp),同意时复验防陈旧续接(codex 审查 P1;consentGate 单测覆盖)
   const pendingConsentAction = useRef<{
     action: () => void;
@@ -254,10 +265,20 @@ export function LoginScreen({
     pendingConsentAction.current = null;
     setConsentDialogOpen(false);
   };
+  const agreeQrConsent = () => {
+    if (qrConsentId === undefined) return;
+    const intent = takePendingQrLoginIntent(qrConsentId);
+    if (!intent?.payload) return;
+    agreeConsent();
+    void auth.beginQrLogin(intent.payload);
+  };
+  const dismissQrConsent = () => {
+    if (qrConsentId !== undefined) takePendingQrLoginIntent(qrConsentId);
+  };
   // 弹窗打开期间登录上下文漂移(认证完成/步骤切换)→ 自动收窗弃 pending,
   // 避免用户对着一个已失效来源视图的弹窗做决定
   useEffect(() => {
-    if (!consentDialogOpen) return;
+    if (!manualConsentDialogOpen) return;
     const pending = pendingConsentAction.current;
     const current = makeConsentStamp(
       auth.loginState?.step,
@@ -273,7 +294,7 @@ export function LoginScreen({
     }
   }, [
     additionalAccount,
-    consentDialogOpen,
+    manualConsentDialogOpen,
     auth.isAuthenticated,
     auth.isBusy,
     auth.loginState?.step,
@@ -439,6 +460,7 @@ export function LoginScreen({
     setIdentifierFormatError(null);
     void auth.dispatchLoginAction({ type: 'reset' });
   };
+  const cancelQr = closeOnQrCancel && onClose ? onClose : reset;
 
   // 返回按钮改为面板内左上角(figma §4.6 @(20,20)):首屏(identifier)无返回;
   // SSO 组织标识 子视图退回首屏输入;其余步骤(选方式/验证码/选身份/绑定)整体重置。
@@ -452,9 +474,11 @@ export function LoginScreen({
             setSsoOrgMode(false);
           }
         : null
-      : step && step !== 'browser-redirect' && step !== 'completed'
-        ? reset
-        : null;
+      : step === 'qr-region-switch'
+        ? cancelQr
+        : step && step !== 'browser-redirect' && step !== 'completed'
+          ? reset
+          : null;
 
   const error = authErrorText(auth.authError);
   const errorNode = error ? (
@@ -1201,7 +1225,7 @@ export function LoginScreen({
         />
         <LoginPrimaryButton
           label={loginText('cancel')}
-          onPress={reset}
+          onPress={cancelQr}
           testID="login.qrWaitingCancel"
         />
         {errorNode}
@@ -1233,7 +1257,7 @@ export function LoginScreen({
         <LoginMethodRow
           disabled={disabled}
           icon="back"
-          onPress={reset}
+          onPress={cancelQr}
           subtitle={loginText('qrRegionStayDesc')}
           testID="login.qrRegionStay"
           title={loginText('qrRegionStay')}
@@ -1370,11 +1394,11 @@ export function LoginScreen({
   const foldedLogin = loginWindow.regions.some(r => r.kind === 'division');
   const scrollForKeyboard = foldedLogin || (stage.mode === 'compact-wide' && stage.viewportHeight < 480
     && (!keyboard.visible || (keyboard.rect != null && keyboard.rect.width >= loginWindow.width * 0.95)));
-  // consent PR:identifier 主视图下方多出协议行(行底 622 超出组高 560 共 62 设计px)。
-  // 流程底边全步骤恒取 622(含协议行的最低内容):一防步骤切换时 lift 释放产生
-  // 整组纵向跳变(规则 7,codex 审查 P1),二让下方外层/内层容器 bounds 恒包住
-  // 协议行——RN(尤其 Android)对父 bounds 外子节点不派发触摸,协议行必须在界内。
-  const flowBottomDesignPx = loginSizes.flowHeight + LOGIN_CONSENT_ROW.bottomOverflow;
+  // consent PR:identifier 主视图下方多出协议行(视觉底 622、居中触摸区底 648 超出组高 560 共 88 设计px)。
+  // 流程底边全步骤恒取 648(含协议行完整触摸区):一防步骤切换时 lift 释放产生
+  // 整组纵向跳变(规则 7,codex 审查 P1),二让下方外层/ScrollView/内层容器 bounds 恒包住
+  // 协议行下半触摸区——RN(ScrollView clipsToBounds / Android)对父 bounds 外子节点不派发触摸。
+  const flowBottomDesignPx = loginSizes.flowHeight + LOGIN_CONSENT_ROW.hitBottomOverflow;
   const { x: groupLeftPx, y: groupTopPx, height: groupVisibleHeight, scale: groupScale } = resolveLoginGroupPlacement(
     loginWindow, stage, flowBottomDesignPx,
     scrollForKeyboard && keyboard.visible && keyboard.rect && keyboard.rect.width >= loginWindow.width * 0.95
@@ -1491,11 +1515,12 @@ export function LoginScreen({
       keyboardShiftPx={keyboardShift}
       testID="login.screen"
     >
-      {/* 渲染为 null,仅把状态栏样式写进本屏 screen options。iOS 专用:
-          Android 由舞台内组件式 StatusBar 控制,不走 RNS 双轨 */}
+      {/* 渲染为 null,仅把状态栏样式写进本屏 screen options。iOS 走 VC-based 通道；
+          Android 同步写入 RNS ScreenWindowTraits，避免浅色首启门或从全屏页返回时被
+          ScreenWindowTraits 回退成默认 light 白字。 */}
       {!additionalAccount ? <SystemNavigationBack available={!!backAction} disabled={auth.isBusy}
         label={loginText('back')} onPress={() => backAction?.()} /> : null}
-      {Platform.OS === 'ios' ? (
+      {Platform.OS === 'ios' || Platform.OS === 'android' ? (
         <Stack.Screen options={loginStatusBarOptions} />
       ) : null}
 
@@ -1608,8 +1633,8 @@ export function LoginScreen({
           body={loginText('consentDialogBody')}
           agreeLabel={loginText('consentAgree')}
           disagreeLabel={loginText('consentDisagree')}
-          onAgree={agreeConsent}
-          onDisagree={dismissConsent}
+          onAgree={qrConsentId === undefined ? agreeConsent : agreeQrConsent}
+          onDisagree={qrConsentId === undefined ? dismissConsent : dismissQrConsent}
           onOpenTerms={() => openLegalLink('terms')}
           onOpenPrivacy={() => openLegalLink('privacy')}
         />

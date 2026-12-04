@@ -70,6 +70,39 @@ describe('shouldRefreshForPresence · 必须重拉', () => {
     ).toBe(true);
   });
 
+  // 测试价值：经真实 shouldRefreshForPresence 入口验证对端切换可选 remoteDesktopEnabled 时触发目录刷新，
+  // 且未携带该字段（旧服/旧端）或值未变时不触发多余刷新。tier: unit。
+  it('对端可选 remoteDesktopEnabled 翻转时重拉，缺省或未变时跳过', () => {
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence({ remoteDesktopEnabled: true }),
+        'ready',
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshForPresence(
+        [view()],
+        presence({ remoteDesktopEnabled: false }),
+        'ready',
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence({ remoteDesktopEnabled: false }),
+        'ready',
+      ),
+    ).toBe(false);
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence(),
+        'ready',
+      ),
+    ).toBe(false);
+  });
+
   it('对端 platform 由 null 变成具体值 —— 决定移动端过滤,漏了会让手机留在切换栏', () => {
     expect(shouldRefreshForPresence([view({ platform: null })], presence({ platform: 'ios' }), 'ready')).toBe(
       true,

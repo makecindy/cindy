@@ -14,6 +14,7 @@
 
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../shared/opencodeGoUsage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -29,6 +30,7 @@ import {
 } from '../../shared/providerAccountUsage';
 import {
   hasDeepSeekOfficialRouteView,
+  isBailianPersonalProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
 
@@ -123,12 +125,15 @@ export function useProviderAccountUsage(
   const [revision, setRevision] = useState(0);
   const kimi = isKimiCodingProviderView(provider, agent);
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
+  const commandCode = isCommandCodeProviderView(provider, agent);
+  const bailian = !deviceId && !reader && isBailianPersonalProviderView(provider, agent);
   const structuredQuota = kimi || opencodeGo;
+  const watchProviderChanges = structuredQuota || bailian || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -244,15 +249,17 @@ export function useProviderAccountUsage(
   }, [lifecycle, queryIdentity]);
 
   useEffect(() => {
-    if (!structuredQuota) return;
+    if (!watchProviderChanges) return;
     const changed = () => {
       lifecycle.liveRefreshes.clear();
       requestId.current += 1;
       setRevision(value => value + 1);
     };
     if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
-    return window.electronAPI.maker.onProvidersChanged?.(changed);
-  }, [structuredQuota, deviceId, lifecycle, owner]);
+    const stop = window.electronAPI.maker.onProvidersChanged?.(changed);
+    const stopBailian = bailian ? window.electronAPI.maker.onBailianQuotaChanged?.(changed) : undefined;
+    return () => { stop?.(); stopBailian?.(); };
+  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian]);
 
   useEffect(() => {
     if (!supported || !active) return;

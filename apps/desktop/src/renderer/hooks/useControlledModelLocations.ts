@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
   REMOTE_CATALOG_FRESH_MS,
   isProviderAccessDeniedError,
   isSharedTaskPeer,
@@ -32,9 +34,14 @@ import {
   getCachedControlledDeviceCapabilityTargets,
 } from './useAgentCapabilities';
 import {
+  DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   evictControlledPluginEngines,
   evictRemotePluginEngines,
+  hasActiveControlledPluginEnginePicker,
+  isPluginEngineWindowVisible,
+  notifyRemotePluginEnginesChanged,
   refreshControlledPluginEngines,
+  subscribePluginEnginePickerDemand,
 } from './usePluginEngines';
 import { refreshControlledAvailableAgents } from './useAvailableAgents';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -169,6 +176,14 @@ function createEntry(
   let lastConfirmedAt = 0;
   let completeLocations: ControlledModelLocation[] = [];
   let sourceIds = new Set<string>();
+  const pendingPluginSources = new Map<string, number>();
+  let pendingPluginSourceGen = 0;
+  let pendingPluginFullGen = 0;
+  let lastResolvedPluginFullGen = 0;
+  let pendingPluginFullCoveredSources = new Set<string>();
+  let pendingPluginRevalidateTimer: ReturnType<typeof setTimeout> | null = null;
+  const hasPendingPluginRevalidate = (): boolean =>
+    pendingPluginFullGen > lastResolvedPluginFullGen || pendingPluginSources.size > 0;
   const presenceStates = new Map<string, string>();
   let recoveredCatalogs: ReadonlySet<string> | undefined;
   let current: ControlledModelLocation[] | undefined = EMPTY_LOCATIONS;
@@ -197,6 +212,15 @@ function createEntry(
     lastConfirmedAt = 0;
     completeLocations = [];
     sourceIds = new Set();
+    pendingPluginSources.clear();
+    pendingPluginSourceGen = 0;
+    pendingPluginFullGen = 0;
+    lastResolvedPluginFullGen = 0;
+    pendingPluginFullCoveredSources = new Set();
+    if (pendingPluginRevalidateTimer !== null) {
+      clearTimeout(pendingPluginRevalidateTimer);
+      pendingPluginRevalidateTimer = null;
+    }
     presenceStates.clear();
     recoveredCatalogs = undefined;
     current = EMPTY_LOCATIONS;
@@ -215,6 +239,10 @@ function createEntry(
     if (subscribers.size === 0 || activeRequest !== null || !available || !isDataOwnerGenerationCurrent(owner)) return;
     const request = ++revision;
     activeRequest = request;
+    const pendingFullGenAtStart = pendingPluginFullGen;
+    const pendingFullCoveredAtStart = new Set(pendingPluginFullCoveredSources);
+    const pendingSourceGenAtStart = pendingPluginSourceGen;
+    const pendingSourcesAtStart = new Map(pendingPluginSources);
     const isCurrent = (): boolean =>
       subscribers.size > 0 && request === revision && isDataOwnerGenerationCurrent(owner);
     try {
@@ -299,6 +327,28 @@ function createEntry(
         }
       }
       refreshControlledPluginEngines(deviceId, sourceIds);
+      const resolvedFull = pendingFullGenAtStart > lastResolvedPluginFullGen;
+      if (resolvedFull) {
+        lastResolvedPluginFullGen = pendingFullGenAtStart;
+        if (pendingPluginFullGen === pendingFullGenAtStart) {
+          pendingPluginFullCoveredSources.clear();
+        }
+        // Only invalidate newly discovered sources not already covered when the unscoped `{}` push arrived.
+        for (const sourceId of sourceIds) {
+          if (pendingFullCoveredAtStart.has(sourceId)) continue;
+          const route = modelCatalogKey(sourceId, deviceId);
+          if (route) notifyRemotePluginEnginesChanged(route);
+        }
+      }
+      if (pendingSourcesAtStart.size > 0) {
+        for (const [sourceId, gen] of pendingSourcesAtStart) {
+          if (pendingPluginSources.get(sourceId) === gen) pendingPluginSources.delete(sourceId);
+          if (!resolvedFull && sourceIds.has(sourceId)) {
+            const route = modelCatalogKey(sourceId, deviceId);
+            if (route) notifyRemotePluginEnginesChanged(route);
+          }
+        }
+      }
     } catch (error) {
       if (!isCurrent()) return;
       const code = extractIpcError(error)?.code;
@@ -323,9 +373,55 @@ function createEntry(
           const next = queuedRequest;
           queuedRequest = null;
           void refresh(next);
+        } else if (
+          hasPendingPluginRevalidate()
+          && (pendingPluginFullGen > pendingFullGenAtStart || pendingPluginSourceGen > pendingSourceGenAtStart)
+        ) {
+          // Only reschedule automatically when a newer invalidation arrived while this request
+          // was in flight; a failed read keeps pending state for the next trigger without looping.
+          schedulePendingPluginRevalidate();
         }
       }
     }
+  };
+
+  const clearPendingPluginRevalidateTimer = (): void => {
+    if (pendingPluginRevalidateTimer !== null) {
+      clearTimeout(pendingPluginRevalidateTimer);
+      pendingPluginRevalidateTimer = null;
+    }
+  };
+
+  const schedulePendingPluginRevalidate = (): void => {
+    if (
+      !hasPendingPluginRevalidate()
+      || !available
+      || subscribers.size === 0
+      || !isDataOwnerGenerationCurrent(owner)
+      || !isPluginEngineWindowVisible()
+      || !hasActiveControlledPluginEnginePicker(deviceId)
+    ) {
+      return;
+    }
+    if (pendingPluginRevalidateTimer !== null) return;
+    pendingPluginRevalidateTimer = setTimeout(() => {
+      pendingPluginRevalidateTimer = null;
+      if (
+        !hasPendingPluginRevalidate()
+        || !available
+        || subscribers.size === 0
+        || !isDataOwnerGenerationCurrent(owner)
+        || !isPluginEngineWindowVisible()
+        || !hasActiveControlledPluginEnginePicker(deviceId)
+      ) {
+        return;
+      }
+      // Do not enqueue into `queuedRequest` while another locations read is in flight: `finally`
+      // will re-check current visibility and picker demand via `schedulePendingPluginRevalidate()`
+      // once the active request settles.
+      if (activeRequest !== null) return;
+      revalidate();
+    }, DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
   };
 
   const revalidate = (refreshCachedRoutes: RefreshRequest['refreshCachedRoutes'] = 'none'): void => {
@@ -413,6 +509,37 @@ function createEntry(
         && (event.deviceId === deviceId || sourceIds.has(event.deviceId))
       ) {
         reload(true);
+      } else if (
+        event.channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+        && event.deviceId === deviceId
+      ) {
+        const sourceDeviceId = event.payload && typeof event.payload === 'object'
+          && typeof (event.payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string'
+          ? (event.payload as { sourceDeviceId: string }).sourceDeviceId
+          : null;
+        if (sourceDeviceId) {
+          if (sourceIds.has(sourceDeviceId)) {
+            const route = modelCatalogKey(sourceDeviceId, deviceId);
+            if (route) notifyRemotePluginEnginesChanged(route);
+          } else if (sourceDeviceId !== deviceId) {
+            pendingPluginSources.set(sourceDeviceId, ++pendingPluginSourceGen);
+            schedulePendingPluginRevalidate();
+          }
+        } else {
+          for (const sourceId of sourceIds) {
+            const route = modelCatalogKey(sourceId, deviceId);
+            if (route) notifyRemotePluginEnginesChanged(route);
+          }
+          pendingPluginFullCoveredSources = new Set(sourceIds);
+          pendingPluginFullGen += 1;
+          schedulePendingPluginRevalidate();
+        }
+      } else if (
+        event.channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+        && sourceIds.has(event.deviceId)
+      ) {
+        const route = modelCatalogKey(event.deviceId, deviceId);
+        if (route) notifyRemotePluginEnginesChanged(route);
       }
     });
     // Stay synchronized when another path (e.g. PROVIDER_GROUP_IPC.CHANGED via
@@ -449,10 +576,43 @@ function createEntry(
       if (!isDataOwnerGenerationCurrent(owner) || selfDeviceIds.size === 0) return;
       if (!supported || [...selfDeviceIds.keys()].some((id) => sourceIds.has(id))) reload(true);
     };
+    const projectLocalRemoteEngines = (list: readonly unknown[]): string => JSON.stringify(
+      list.map((item) => {
+        if (!item || typeof item !== 'object') return item;
+        const { reportedModelDetails: _localOnly, ...remoteVisible } = item as Record<string, unknown>;
+        return remoteVisible;
+      }),
+    );
+    let lastLocalRemoteProjection: string | undefined;
+    void window.electronAPI?.maker?.listPluginEngines?.()
+      .then((list) => {
+        if (lastLocalRemoteProjection === undefined && Array.isArray(list)) {
+          lastLocalRemoteProjection = projectLocalRemoteEngines(list);
+        }
+      })
+      .catch(() => undefined);
+    const reloadLocalPluginEngines = (list?: readonly unknown[]): void => {
+      if (!isDataOwnerGenerationCurrent(owner) || selfDeviceIds.size === 0) return;
+      if (Array.isArray(list)) {
+        const nextProjection = projectLocalRemoteEngines(list);
+        if (lastLocalRemoteProjection !== undefined && nextProjection === lastLocalRemoteProjection) return;
+        lastLocalRemoteProjection = nextProjection;
+      }
+      for (const selfId of selfDeviceIds.keys()) {
+        if (!sourceIds.has(selfId)) continue;
+        const route = modelCatalogKey(selfId, deviceId);
+        if (route) notifyRemotePluginEnginesChanged(route);
+      }
+    };
     const offProviders = window.electronAPI?.maker?.onProvidersChanged?.(reloadLocalSource);
     const offAgents = window.electronAPI?.maker?.onAgentsChanged?.(reloadLocalSource);
+    const offPluginEngines = window.electronAPI?.maker?.onPluginEnginesChanged?.(reloadLocalPluginEngines);
+    const offPickerDemand = subscribePluginEnginePickerDemand(() => {
+      if (hasPendingPluginRevalidate()) schedulePendingPluginRevalidate();
+    });
     const revalidateOnFocus = (): void => {
       if (!available || !isDataOwnerGenerationCurrent(owner)) return;
+      if (hasPendingPluginRevalidate()) schedulePendingPluginRevalidate();
       // Keep healthy cached locations and routed catalogs across focus transitions;
       // revalidate quietly after the shared freshness window to retire removed sources.
       if (hasResolved && lastConfirmedAt > 0 && Date.now() - lastConfirmedAt < REMOTE_CATALOG_FRESH_MS) return;
@@ -460,6 +620,7 @@ function createEntry(
     };
     window.addEventListener('focus', revalidateOnFocus);
     detachListeners = () => {
+      clearPendingPluginRevalidateTimer();
       offStatus?.();
       offPresence?.();
       offReset?.();
@@ -468,6 +629,8 @@ function createEntry(
       offRoutedInvalidation();
       offProviders?.();
       offAgents?.();
+      offPluginEngines?.();
+      offPickerDemand();
       window.removeEventListener('focus', revalidateOnFocus);
       detachListeners = null;
     };

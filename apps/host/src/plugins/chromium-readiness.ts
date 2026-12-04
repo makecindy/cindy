@@ -29,11 +29,11 @@ interface ChromiumProbeDeps {
 
 const startFailed: HostChromiumReadiness = {
   available: false, code: 'CHROMIUM_START_FAILED',
-  message: 'Chromium could not start with its sandbox enabled.',
+  message: 'Chromium could not start with its sandbox enabled. Restart the Host after fixing it.',
 };
 const versionMismatch: HostChromiumReadiness = {
   available: false, code: 'CHROMIUM_VERSION_MISMATCH',
-  message: 'Chromium does not match this Host release. Ask an administrator to update it.',
+  message: 'Chromium does not match this Host release. Ask an administrator to update it. Restart the Host after fixing it.',
 };
 
 export function resolveHostChromiumExecutable(packaged: boolean, bundled: string | null): string | null {
@@ -94,11 +94,11 @@ export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: Chr
       const names = [...new Set(libraries.filter(name => name.length <= 128 && libraryName.test(name)))].sort().slice(0, 32);
       if (names.length) return {
         available: false, code: 'CHROMIUM_SYSTEM_LIBRARIES_MISSING', missingLibraries: names,
-        message: `Chromium is missing system libraries: ${names.join(', ')}.`,
+        message: `Chromium is missing system libraries: ${names.join(', ')}. Restart the Host after fixing it.`,
       };
       if (error instanceof Error && /No usable sandbox/i.test(error.message) && await restricted().catch(() => false)) return {
         available: false, code: 'CHROMIUM_APPARMOR_USERNS_RESTRICTED',
-        message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces.',
+        message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces. Restart the Host after fixing it.',
       };
       return startFailed;
     }

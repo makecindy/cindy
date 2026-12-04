@@ -413,14 +413,17 @@ function keepUnchangedProfiles(previous: BotProfile[], next: BotProfile[]): BotP
 function projectGlobalModelChain(): void {
   if (!globalModelChainCache) return;
   const chain = getEffectiveBotModelChain();
-  const primary = chain[0] ?? { model: '', providerId: null, effort: '', fastMode: false };
+  const primary = chain[0];
+  const scalar = primary
+    ? (({ modelGroup: _group, ...rest }) => rest)(primary)
+    : { model: '', providerId: null, effort: '', fastMode: false };
   profiles = keepUnchangedProfiles(profiles, profiles.map((bot) =>
     bot.capabilities.modelChainOverride === null
       ? {
           ...bot,
           capabilities: {
             ...bot.capabilities,
-            ...primary,
+            ...scalar,
             modelOverride: null,
             modelChain: chain,
             modelChainOverride: null,

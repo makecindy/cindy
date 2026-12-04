@@ -1,3 +1,5 @@
+import { usePointerNavigationFocus } from './usePointerNavigationFocus';
+import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionSnoozeAction, useSessionSnooze } from './SessionSnoozeAction';
@@ -52,6 +54,7 @@ import { SessionTooltip } from './SessionTooltip';
 import {
   DropdownMenu,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -89,6 +92,8 @@ import { SessionOriginMark } from './SessionOriginMark';
 import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
 import { SessionShareExportDialog } from './SessionShareExportDialog';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
+import { canQueueOfflineSessionArchive } from '../lib/offlineSessionArchive';
+import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import {
   getSidebarNewWindowShortcutKey,
   isSidebarNewWindowActivation,
@@ -269,7 +274,8 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
 
 export interface SessionItemProps {
   inboxMode?: boolean;
-  /** 收件箱模式下的置顶区沿用收件箱行显示规则，但不显示稍后处理和完成按钮。 */
+  inboxRemoteRank?: number;
+  /** 收件箱模式下的置顶区与进行中分区沿用收件箱行显示规则，但不显示稍后处理和完成按钮。 */
   hideInboxActions?: boolean;
   /** Shared guests retain navigation and the leave-sharing menu, without owner actions or selection. */
   navigationOnly?: boolean;
@@ -277,6 +283,8 @@ export interface SessionItemProps {
   sharedTaskRole?: 'owned' | 'joined';
   session: Session;
   isActive: boolean;
+  /** Actual chat destination; rail highlighting can also represent a file view. */
+  isNavigationActive?: boolean;
   /** F-SB-7: Whether this session's agent is currently running. */
   isRunning: boolean;
   /** /ctr 接管中: 左侧 vendor icon 切换为 RadioTower 表"被远程接管"。 */
@@ -347,9 +355,11 @@ export function hasSessionSelectionModifier(modifiers?: SessionClickModifiers): 
 export const SessionItem = withSidebarNavigation<SessionItemProps>(function SessionItem({
   navigate,
   inboxMode = false,
+  inboxRemoteRank,
   hideInboxActions = false,
   session,
   isActive,
+  isNavigationActive = isActive,
   isRunning,
   isAttached = false,
   hasAttentionNotification,
@@ -445,7 +455,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // 被控端灵动岛 relay 的活动镜像驱动(remoteSessionActivityStore,按行精准订阅;本地
   // 会话恒 undefined 零开销)。镜像只保留活跃态与未读终态,映射与本地五档同一张色表。
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
-  const remoteSchedule = useRemoteSessionScheduleInfo(session.id);
+  const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
   const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
   const pendingIssueConfirm = useSidebarIssueConfirm(
     session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,
@@ -457,18 +467,17 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     title: session.title,
     recordStatus: session.status,
     liveActivity: resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity),
-    attentionKind,
+    attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
     isUrgentFromContext:
-      isUrgentFromContext ||
+      (inboxRemoteRank === undefined && isUrgentFromContext) ||
       remoteSchedule?.hasUnreadFailedRun === true ||
       worktreeCreation?.status === 'failed',
     isRunning: session.deviceLinkDeviceId
-      ? remoteActivity?.phase === 'running'
+      ? remoteActivity?.phase === 'running' || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
-    hasAttentionNotification:
-      hasAttentionNotification ||
-      orcaWorkerAttentionKind !== undefined ||
-      remoteSchedule?.hasUnreadRun === true,
+    hasAttentionNotification: inboxRemoteRank === undefined
+      ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true
+      : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
   // 队列里还有没派发的消息 → 会话不是空闲：气泡已经标「排队中」，
@@ -485,9 +494,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     ? (session.deviceLinkConnectionStatus ?? 'connected')
     : null;
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
-  const tagMenu = (
+  const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
       session={session}
+      shortcut={shortcut}
       onMore={() => {
         setTagEditorOpen(true);
         setMenuPos(null);
@@ -589,9 +599,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     Boolean(session.deviceLinkDeviceId) &&
     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
     isRemoteSessionWriteBlocked(session);
-  const canUndoOfflineComplete =
-    isArchived && canOfflineInboxQueue && offlineInboxIntent?.kind === 'complete';
-  const canQuickArchive = !navigationOnly && !isArchived && !isEmpty && !remoteWritesBlocked;
+  // Explicit archive of an offline computer's task is queued and replayed on reconnect.
+  const canQueueOfflineArchive = !navigationOnly && canQueueOfflineSessionArchive(session);
+  const pendingOfflineArchive = isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
+  const canQuickArchive =
+    !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
     inboxMode && !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
 
@@ -612,8 +624,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // (亮出 Confirm 胶囊后再点一下 / 打开菜单后再点条目),在那一刻先发出去,
   // 执行时命中缓存即可。TTL 与去重都在 worktreeRemovalWarning 里。
   const prefetchRemovalPreflight = useCallback(() => {
+    // The offline computer cannot answer; replay runs the real preflight on reconnect.
+    if (remoteWritesBlocked) return;
     prefetchDirtyWorktreeForRemoval(session.id, session.deviceLinkDeviceId);
-  }, [session.id, session.deviceLinkDeviceId]);
+  }, [remoteWritesBlocked, session.id, session.deviceLinkDeviceId]);
 
   // 行容器 ref:在 isActive 切到 true 时把当前行滚进 viewport。
   //
@@ -628,6 +642,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   //      也不会触发。这种"用户明确想再看一眼"的语义由调用方通过
   //      imperative 路径(querySelector + scrollIntoNearestView)补一刀
   const rowRef = useRef<HTMLDivElement>(null);
+  const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
+    usePointerNavigationFocus(rowRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
 
   // ── Double-click rename ──
@@ -658,6 +674,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const handleClick = useCallback(
     (e: ReactMouseEvent<HTMLDivElement>) => {
       if (isEditing) return;
+      trackPointerNavigation(e);
       onClick(session.id, {
         shiftKey: e.shiftKey,
         metaKey: e.metaKey,
@@ -666,7 +683,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         button: e.button,
       });
     },
-    [isEditing, onClick, session.id],
+    [isEditing, onClick, session.id, trackPointerNavigation],
   );
 
   const handleAuxClick = useCallback(
@@ -789,20 +806,20 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   }, [displayTitle, remoteWritesBlocked, t]);
 
   const handleArchiveSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked && !canQueueOfflineArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onAction(session.id, 'archive');
-  }, [remoteWritesBlocked, session.id, onAction, t]);
+  }, [canQueueOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
 
   const handleUnarchiveSelect = useCallback(() => {
-    if (remoteWritesBlocked && !canUndoOfflineComplete) {
+    if (remoteWritesBlocked && !pendingOfflineArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onAction(session.id, 'unarchive');
-  }, [canUndoOfflineComplete, remoteWritesBlocked, session.id, onAction, t]);
+  }, [pendingOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
 
   const handleDeleteSelect = useCallback(() => {
     if (remoteWritesBlocked) {
@@ -873,9 +890,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // 单项「复制任务链接」:直接复制 cindy://session/<id> 深链(可粘贴到聊天里
   // 渲染成会话 chip)。原「复制会话 ID」二级菜单(深度链接 / 仅 ID / Agent)已按
   // 产品决策收敛为这一项;不自带分隔线,分组由各使用点决定,避免菜单被切得过碎。
-  const copySessionIdSubmenu = (
+  const renderCopySessionIdSubmenu = (copyShortcut: string | undefined) => (
     <DropdownMenuItem onSelect={() => void handleCopyDeepLinkSelect()} className={MENU_ITEM_CLASS}>
       {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
+      {copyShortcut ? <DropdownMenuShortcut aria-hidden>{copyShortcut}</DropdownMenuShortcut> : null}
     </DropdownMenuItem>
   );
   const canMoveToProject =
@@ -913,7 +931,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   ) : null;
 
   const canSnooze = inboxMode && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
-  const showUnarchiveAction = isArchived && (!remoteWritesBlocked || canUndoOfflineComplete);
+  const showUnarchiveAction = isArchived && (!remoteWritesBlocked || pendingOfflineArchive);
   const showCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const showArchiveAction = canQuickArchive && !inboxMode;
   const hasHoverActions =
@@ -1046,6 +1064,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         }
       }}
       onClick={handleClick}
+      onBlur={cancelPointerNavigation}
       onAuxClick={handleAuxClick}
       onDoubleClick={handleDoubleClick}
       onKeyDown={(e) => {
@@ -1056,6 +1075,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         // PR #658 给 automation 会话行加 Edit/Run 后 P2 review 显性化。
         if (e.target !== e.currentTarget) return;
         if (!isEditing && (e.key === 'Enter' || e.key === ' ')) {
+          cancelPointerNavigation();
           e.preventDefault();
           onClick(session.id, {
             shiftKey: e.shiftKey,
@@ -1407,13 +1427,18 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           </DropdownMenuTrigger>
           <SessionTaskMenu key={`${session.deviceLinkDeviceId ?? ''}:${session.id}`}
             snoozeAction={inboxMode && !hideInboxActions && !navigationOnly ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
+            allowUnarchiveWhenWriteBlocked={pendingOfflineArchive}
+            allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => rowRef.current?.focus()}
             onRename={handleRenameSelect} onPin={handlePinSelect}
             onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
             onOpenInNewWindow={handleOpenInNewWindowSelect}
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
-            move={moveToProjectSubmenu} tags={tagMenu} copy={copySessionIdSubmenu} exportShare={exportShareMenuItem}
+            showActiveTaskShortcuts={isActive}
+            archiveShortcutEnabled={!inboxMode}
+            move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>
       )}
@@ -1445,7 +1470,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       sessionId={session.id}
       prRefs={prRefs}
       isAutomationSession={showAutomationTooltip}
-      hoverText={session.source === 'plugin-page' ? session.pluginPageHoverText : undefined}
+      hoverText={
+        session.source === 'plugin-page'
+          ? session.pluginPageHoverText
+          : pendingOfflineArchive && !inboxMode
+            ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
+            : undefined
+      }
       controlledOpen={rowTooltipOpen}
       onOpenChange={setRowTooltipOpen}
     >

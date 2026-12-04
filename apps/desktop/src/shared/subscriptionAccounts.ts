@@ -4,6 +4,13 @@ import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
 
 export const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+/** Fixed reasons carried by SUBSCRIPTION_ACCOUNT_FAILED for local plugin sign-ins. */
+export const pluginLoginErrorKeys = new Map([
+  ['timeout', 'subscriptionAccounts.pluginLoginTimeout'],
+  ['login_in_progress', 'subscriptionAccounts.pluginLoginBusy'],
+  ['login_unsupported', 'subscriptionAccounts.pluginLoginUnsupported'],
+  ['login_invalid_secret', 'subscriptionAccounts.pluginLoginInvalidSecret'],
+]);
 export const SUBSCRIPTION_ACCOUNTS_CHANGED = 'subscription-accounts:changed';
 /** Appended to legacy remote quota queries when the caller needs the CLI default account itself. */
 export const DEFAULT_ACCOUNT_USAGE_SCOPE = 'default-subscription-account';
@@ -156,6 +163,8 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   apiKey?: { connectionId: string; checks: NonNullable<OpenAiGroupAccount['checks']> };
   /** Owner-only verified account/workspace digest, for duplicate quota presentation. */
   accountKey?: string;
+  /** Optional owner-chosen display label for this account; never replaces `identity`. */
+  label?: string;
   legacy?: boolean;
   identity?: string;
   plan?: string;
@@ -192,6 +201,8 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  /** Active failure/limit cooldowns by normalized cooling scope (`''` = account-wide, else `claude:<family>` / `model:<id>`) → expiry ms. Older hosts omit it. */
+  coolingScopes?: Record<string, number>;
 }
 export interface SubscriptionPoolView {
   /**
@@ -244,8 +255,9 @@ export type SubscriptionAccountCommand =
   /**
    * 2026-11-13: sign in another account as a separate provider (the wizard's default). Older hosts
    * reject the action instead of adding the account to the built-in provider.
+   * 2026-12-03: also accepted for multi-account plugin engines (with optional `methodId` / `secret`).
    */
-  | { action: 'create'; providerId: SubscriptionProvider; loginKey: string }
+  | { action: 'create'; providerId: string; loginKey: string; methodId?: string; secret?: string }
   /** 2026-11-13: move one account to another provider of the same kind, or out on its own (`target: null`). */
   | { action: 'place'; providerId: string; accountId: string; target: string | null }
   /** 2026-11-13: move every account of a provider into another provider of the same kind. */
@@ -272,6 +284,8 @@ export type SubscriptionAccountCommand =
       /** null clears the setting: unlimited concurrency. */
       limit?: number | null;
       weight?: number;
+      /** null clears the custom display label and restores the default account identity. */
+      label?: string | null;
     };
 
 /**

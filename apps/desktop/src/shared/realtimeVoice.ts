@@ -1,13 +1,31 @@
 import type { AgentKind } from '@cindy/model-providers';
+import type { CindyRealtimePerMinuteEstimate } from '@cindy/maker-shared';
 import { GLM_REALTIME_FLASH } from './glmRealtimeDiscovery.js';
 import { alibabaSystemVoices } from './alibabaSpeechVoices.js';
 import { normalizeSpeechVoiceId, type SpeechVoice } from './voiceConversation.js';
 
 export const CINDY_REALTIME_MODEL_ID = 'cindy/realtime';
+export const CINDY_REALTIME_PRO_MODEL_ID = 'cindy/realtime-pro';
 export const CINDY_TRANSCRIPTION_MODEL_ID = 'cindy/transcription';
+
+export function isCindyRealtimeAlias(modelId: string): boolean {
+  return modelId === CINDY_REALTIME_MODEL_ID || modelId === CINDY_REALTIME_PRO_MODEL_ID;
+}
 export const COMPATIBLE_REALTIME_PROTOCOLS = ['openai-realtime', 'qwen-audio-realtime'] as const;
-const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime'] as const;
+const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime', 'gemini-live'] as const;
 export type RealtimeProtocol = (typeof REALTIME_PROTOCOLS)[number];
+export type GeminiLiveThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+/** OpenAI Realtime GA native `audio.output.speed` bounds (0.25–1.5). */
+export const OPENAI_REALTIME_SPEED_RANGE = { min: 0.25, max: 1.5 } as const;
+/** Slightly brisk default output speed for OpenAI Realtime conversational calls. */
+export const DEFAULT_OPENAI_REALTIME_SPEED = 1.1;
+
+export function realtimeSpeedRange(
+  protocol: RealtimeProtocol,
+): { readonly min: number; readonly max: number } | null {
+  return protocol === 'openai-realtime' ? OPENAI_REALTIME_SPEED_RANGE : null;
+}
+
 export type RealtimeVoiceSelection = {
   mode: 'realtime';
   providerId: string;
@@ -15,6 +33,8 @@ export type RealtimeVoiceSelection = {
   modelId: string;
   voice: string;
   protocol: RealtimeProtocol;
+  /** Optional OpenAI Realtime native `audio.output.speed` (0.25–1.5). */
+  speed?: number;
 };
 export type RealtimeVoiceModel = {
   id: string;
@@ -27,6 +47,8 @@ export type RealtimeVoiceModel = {
   pickerVisible?: boolean;
   systemVoices?: SpeechVoice[];
   hasCustomVoiceCatalog?: boolean;
+  /** Live per-minute cost estimate derived from Gateway pricing when available. */
+  estimatedPerMinute?: CindyRealtimePerMinuteEstimate;
 };
 export type RealtimePlaybackPosition = { itemId: string; playedMs: number };
 export type RealtimeVoiceEvent =
@@ -34,7 +56,9 @@ export type RealtimeVoiceEvent =
   | { type: 'realtime-interrupt'; throughResponse: number }
   | { type: 'realtime-thinking' }
   | { type: 'realtime-input-start'; itemId: string }
-  | { type: 'realtime-utterance'; itemId: string; text: string; question: boolean };
+  | { type: 'realtime-utterance'; itemId: string; text: string; question: boolean }
+  | { type: 'realtime-reconnecting'; attempt: number; maxAttempts: number }
+  | { type: 'realtime-reconnected' };
 
 export function normalizeRealtimeVoiceSelection(
   value: unknown,
@@ -45,6 +69,19 @@ export function normalizeRealtimeVoiceSelection(
     typeof s === 'string' && !!s.trim() && s.length <= 256;
   const voice = normalizeSpeechVoiceId(v.voice);
   const gateway = v.providerId === 'xd';
+  const speed = v.speed;
+  const speedRange = REALTIME_PROTOCOLS.includes(v.protocol!)
+    ? realtimeSpeedRange(v.protocol!)
+    : null;
+  if (
+    speed !== undefined &&
+    (!speedRange ||
+      typeof speed !== 'number' ||
+      !Number.isFinite(speed) ||
+      speed < speedRange.min ||
+      speed > speedRange.max)
+  )
+    return;
   if (
     v.mode !== 'realtime' ||
     !bounded(v.providerId) ||
@@ -63,6 +100,7 @@ export function normalizeRealtimeVoiceSelection(
     modelId: v.modelId.trim(),
     voice,
     protocol: v.protocol!,
+    ...(speed !== undefined ? { speed: Math.round(speed * 100) / 100 } : {}),
   };
 }
 
@@ -89,6 +127,9 @@ export function realtimeSystemVoices(protocol: RealtimeProtocol, modelId: string
   }
   if (protocol === 'glm-realtime')
     return ['tongtong', 'female-tianmei', 'male-qn-daxuesheng', 'male-qn-jingying', 'lovely_girl', 'female-shaonv']
+      .map(id => ({ id, name: id }));
+  if (protocol === 'gemini-live')
+    return ['Puck', 'Aoede', 'Kore', 'Zephyr', 'Charon', 'Fenrir', 'Leda', 'Orus', 'Sulafat', 'Achernar']
       .map(id => ({ id, name: id }));
   if (!isQwenRealtimeModel(modelId)) return [];
   if (modelId.startsWith('qwen-audio-3.1-')) {
@@ -117,11 +158,48 @@ export function isOpenAiConversationalRealtimeModel(
   return OPENAI_CONVERSATIONAL_REALTIME_RE.test(id);
 }
 
+const GEMINI_CONVERSATIONAL_LIVE_RE =
+  /^gemini-[a-z0-9.-]*(?:-live(?:-[a-z0-9.-]+)?|-native-audio(?:-[a-z0-9.-]+)?)$/i;
+
+export function isGeminiConversationalLiveModel(
+  modelId: string,
+  allowNamespace = false,
+): boolean {
+  let id = modelId.trim();
+  if (id.startsWith('models/')) id = id.slice('models/'.length);
+  if (allowNamespace && id.startsWith('google/')) id = id.slice('google/'.length);
+  return (
+    GEMINI_CONVERSATIONAL_LIVE_RE.test(id) &&
+    !/(?:^|-)(?:translate|transcribe|whisper|asr)(?:$|-)/i.test(id)
+  );
+}
+
+/**
+ * Default thinking level for Gemini Live models.
+ * `gemini-4-live` and `gemini-3.1-flash-live-preview` support `MINIMAL` (best latency/cost
+ * balance while retaining full tool-orchestration accuracy), whereas `gemini-3.8-live`
+ * rejects `thinkingLevel` (`1007: Thinking level is not supported for this model.`).
+ */
+export function defaultGeminiLiveThinkingLevel(
+  modelId: string,
+): GeminiLiveThinkingLevel | undefined {
+  const id = modelId.trim().replace(/^models\//, '').toLowerCase();
+  if (/^gemini-3\.8-live(?:$|(?!-extended-thinking))/.test(id)) return undefined;
+  if (/^gemini-2\./.test(id)) return undefined;
+  return 'MINIMAL';
+}
+
 /** An official route fixes the protocol. The Token Plan scope is independent. */
 export function officialRealtimeProtocol(base: URL, modelId: string): RealtimeProtocol | undefined {
   if (base.protocol !== 'https:' || base.port) return;
   if (base.hostname === 'api.openai.com') {
     return isOpenAiConversationalRealtimeModel(modelId) ? 'openai-realtime' : undefined;
+  }
+  if (
+    base.hostname === 'generativelanguage.googleapis.com' &&
+    /^\/(?:v1(?:beta|alpha)(?:\/openai)?)?\/?$/.test(base.pathname)
+  ) {
+    return isGeminiConversationalLiveModel(modelId) ? 'gemini-live' : undefined;
   }
   if (base.hostname === 'open.bigmodel.cn' && /^\/api\/paas\/v4\/?$/.test(base.pathname))
     return modelId === GLM_REALTIME_FLASH ? 'glm-realtime' : undefined;

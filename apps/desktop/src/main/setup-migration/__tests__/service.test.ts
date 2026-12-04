@@ -216,19 +216,149 @@ describe('setup migration service', () => {
 
   // Rule: first-run-guide.md §2 (when the guide is shown). Gap: the once-only decision and its
   // two paths had no caller-level coverage. Tier: unit, through the service entry.
-  it('shows the guide once on a new computer and leads with migration when another computer has something to bring', async () => {
-    const { service, state } = harness();
-    expect(await service.firstRunGuide()).toEqual({ show: true, migration: true, legacyMigrated: false });
+  it('shows the guide once on a new computer, caches the probed snapshot for immediate preview, and leads with migration', async () => {
+    const { service, remote, state } = harness();
+    const first = await service.firstRunGuide();
+    expect(first).toMatchObject({
+      show: true,
+      migration: true,
+      legacyMigrated: false,
+      hasOtherDesktops: true,
+      recommendedSource: {
+        deviceId: 'dev-old',
+        name: 'Mac mini',
+        platform: 'darwin',
+        skills: 1,
+      },
+    });
     expect(state().suggestionDismissed).toBe(true);
+    expect(remote).toHaveBeenCalledTimes(2); // caps + snapshot
+
+    // Immediate preview reuses the 60s single-use cached snapshot instead of hitting remote twice.
+    const cachedPlan = await service.preview('dev-old', 1);
+    expect(cachedPlan.source.deviceId).toBe('dev-old');
+    expect(remote).toHaveBeenCalledTimes(2);
+
+    // Second preview (cache consumed) or forceRefresh re-fetches remotely.
+    await service.preview('dev-old', 1);
+    expect(remote).toHaveBeenCalledTimes(4);
+
+    // One-time gate stays consumed.
     expect(await service.firstRunGuide()).toEqual({ show: false, migration: false, legacyMigrated: false });
   });
 
-  it('shows the guide without migration when no other computer has anything to bring', async () => {
-    const { service } = harness({
+  it('evicts a cached snapshot when forceRefresh is requested', async () => {
+    const { service, remote } = harness();
+    await service.firstRunGuide();
+    expect(remote).toHaveBeenCalledTimes(2);
+    // forceRefresh must bypass AND evict the cached snapshot so a later preview also fetches fresh data.
+    await service.preview('dev-old', 1, { forceRefresh: true });
+    expect(remote).toHaveBeenCalledTimes(4);
+    await service.preview('dev-old', 1);
+    expect(remote).toHaveBeenCalledTimes(6);
+  });
+
+  it('does not treat online-but-empty desktops as unreachable or set pendingMigrationOffer', async () => {
+    const { service, state } = harness({
+      listDevices: async () => [device(), device({ deviceId: 'self', isSelf: true })],
       invokeRemote: async (_deviceId, request) =>
         request.action === 'caps' ? { setupSnapshot: 1 } : snapshot({ settings: [{ id: 'appearance', values: { theme: 'dark' } }] }),
     });
-    expect(await service.firstRunGuide()).toEqual({ show: true, migration: false, legacyMigrated: false });
+    const result = await service.firstRunGuide();
+    expect(result).toEqual({ show: true, migration: false, legacyMigrated: false });
+    expect(state().pendingMigrationOffer).toBe(false);
+  });
+
+  it.each([
+    ['dev-old', 'Old name', true],
+    ['another-device', 'Mac mini', false],
+    [undefined, 'Mac mini', false],
+  ] as const)('merges the prior checklist only for the same device ID (%s, %s)', async (sourceDeviceId, sourceName, sameSource) => {
+    const { service, state } = harness({
+      invokeRemote: async (_deviceId, request) =>
+        request.action === 'caps'
+          ? { setupSnapshot: 1 }
+          : snapshot({
+              skills: [{ name: 'deploy', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true }],
+              hints: { builtinKeys: ['gemini'], imChannels: ['telegram'], sshHostCount: 0 },
+            }),
+    });
+    // Seed Run 1's persisted state with a provider-sign-in item from Run 1 and a manual done tick.
+    state().lastRun = {
+      sourceDeviceId,
+      sourceName,
+      finishedAt: 1,
+      checklist: [
+        { id: 'provider-sign-in:custom-oauth', kind: 'provider-sign-in', label: 'Custom OAuth', ref: 'custom-oauth' },
+        { id: 'im-channel:telegram', kind: 'im-channel', label: 'telegram', ref: 'telegram', done: true },
+        { id: 'skill-manual:deploy', kind: 'skill-manual', label: 'deploy', ref: 'deploy' },
+      ],
+    };
+    const plan = await service.preview('dev-old', 7);
+    const result = await service.apply({ planId: plan.planId, keys: ['skill:deploy'], approvedPluginKeys: [] }, 7, async () => true, () => {});
+    // Unfinished provider-sign-in from Run 1 is preserved; manual done tick on telegram is preserved;
+    // skill-manual:deploy is cleared because skill:deploy succeeded on retry.
+    expect(result.checklist.some((item) => item.id === 'provider-sign-in:custom-oauth')).toBe(sameSource);
+    expect(!!result.checklist.find((item) => item.id === 'im-channel:telegram')?.done).toBe(sameSource);
+    expect(result.checklist.find((item) => item.id === 'skill-manual:deploy')).toBeUndefined();
+    expect(state().lastRun?.sourceDeviceId).toBe('dev-old');
+    expect(await service.state()).not.toHaveProperty('lastRun.sourceDeviceId');
+  });
+
+  it('records pendingMigrationOffer when all other desktops are unreachable and supports recheck, pendingOnly, and dismiss', async () => {
+    let online = false;
+    const { service, state } = harness({
+      listDevices: async () => [
+        device({ online, remoteControlEnabled: online }),
+        device({ deviceId: 'self', isSelf: true }),
+      ],
+    });
+    const initial = await service.firstRunGuide();
+    expect(initial).toMatchObject({
+      show: true,
+      migration: false,
+      hasOtherDesktops: true,
+    });
+    expect(initial.recommendedSource).toBeUndefined();
+    expect(initial.otherDesktops?.[0]?.unavailable).toBe('offline');
+    expect(state().pendingMigrationOffer).toBe(true);
+    expect((await service.state()).pendingMigrationOffer).toBe(true);
+
+    // While still offline, pendingOnly stays quiet and keeps pendingMigrationOffer armed.
+    expect(await service.firstRunGuide({ pendingOnly: true })).toEqual({
+      show: false,
+      migration: false,
+      legacyMigrated: false,
+    });
+    expect(state().pendingMigrationOffer).toBe(true);
+
+    // Once the old computer comes online, recheck finds it without prematurely clearing pendingMigrationOffer.
+    online = true;
+    const rechecked = await service.firstRunGuide({ recheck: true });
+    expect(rechecked).toMatchObject({
+      show: true,
+      migration: true,
+      hasOtherDesktops: true,
+      recommendedSource: { deviceId: 'dev-old', name: 'Mac mini', skills: 1 },
+    });
+    expect(state().pendingMigrationOffer).toBe(true);
+
+    // pendingOnly surfaces the deferred offer while pendingMigrationOffer is still true.
+    const deferred = await service.firstRunGuide({ pendingOnly: true });
+    expect(deferred).toMatchObject({
+      show: true,
+      migration: true,
+      recommendedSource: { deviceId: 'dev-old', name: 'Mac mini' },
+    });
+
+    // Dismissing pending-offer permanently clears the deferred reminder.
+    await service.dismiss({ kind: 'pending-offer' });
+    expect(state().pendingMigrationOffer).toBe(false);
+    expect(await service.firstRunGuide({ pendingOnly: true })).toEqual({
+      show: false,
+      migration: false,
+      legacyMigrated: false,
+    });
   });
 
   it('stays hidden on a computer that is already set up, unless earlier-version data was just brought over', async () => {
@@ -310,5 +440,38 @@ describe('MCP copy evidence through the service state boundary', () => {
     expect((await service.state()).lastRun?.checklist.map((item) => !!item.done)).toEqual([true, false]);
     expect(live).toHaveBeenCalledTimes(1);
     expect(live.mock.calls[0][0]).toMatchObject({ ref: 'unknown' });
+  });
+
+  it('allocates one checklist checker per state() pass and skips it when every item is already done', async () => {
+    const state: PersistedSetupMigrationState = {
+      suggestionDismissed: false,
+      lastRun: {
+        sourceName: 'Old',
+        finishedAt: 1,
+        checklist: [
+          { id: 'skill-manual:a', kind: 'skill-manual', label: 'a', ref: 'a' },
+          { id: 'skill-manual:b', kind: 'skill-manual', label: 'b', ref: 'b' },
+          { id: 'skill-manual:done', kind: 'skill-manual', label: 'done', ref: 'done', done: true },
+        ],
+      },
+    };
+    const scan = vi.fn(async () => new Set(['a']));
+    const createChecklistDoneChecker = vi.fn(() => {
+      let cached: Promise<Set<string>> | null = null;
+      return async (item: { ref?: string }) => (await (cached ??= scan())).has(item.ref ?? '');
+    });
+    const { service } = harness({ readState: () => state, createChecklistDoneChecker });
+
+    const first = await service.state();
+    expect(first.lastRun?.checklist.map((item) => !!item.done)).toEqual([true, false, true]);
+    expect(createChecklistDoneChecker).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(1);
+
+    // When all items are already persisted done, no checker or scan runs.
+    state.lastRun!.checklist = state.lastRun!.checklist.map((item) => ({ ...item, done: true }));
+    const second = await service.state();
+    expect(second.lastRun?.checklist.every((item) => item.done)).toBe(true);
+    expect(createChecklistDoneChecker).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(1);
   });
 });

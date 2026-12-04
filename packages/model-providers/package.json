@@ -13,13 +13,15 @@
     "./pi-thinking-levels": "./src/piThinkingLevels.mjs",
     "./sections": "./src/sections.ts",
     "./branding": "./src/providerBranding.ts",
+    "./model-brand": "./src/modelBrand.ts",
     "./registry": "./src/registry.ts",
     "./types": "./src/types.ts",
     "./provider-identity": "./src/provider-identity.ts",
     "./effort-resolution": "./src/effortResolution.ts",
     "./model-list": "./src/modelList.ts",
     "./classification": "./src/classification.ts",
-    "./invocation": "./src/invocation.ts"
+    "./invocation": "./src/invocation.ts",
+    "./remote-models": "./src/remoteModels.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

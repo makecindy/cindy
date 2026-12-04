@@ -28,6 +28,8 @@ import { useTheme, iconSize } from '@/theme';
 type SessionOptionsProps = {
   session?: RemoteSession | null;
   inboxMode?: boolean;
+  allowAiRename?: boolean;
+  allowFork?: boolean;
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
   onOpenSharing?(): void;
@@ -138,6 +140,8 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
 function SessionOptionsExpoSheet({
   session,
   inboxMode = false,
+  allowAiRename,
+  allowFork,
   onAction,
   onMove,
   onOpenSharing,
@@ -155,7 +159,7 @@ function SessionOptionsExpoSheet({
   useEffect(() => {
     if (!visible) setTagsExpanded(false);
   }, [visible]);
-  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork);
   const regular = menu.filter(
     (item) => !item.destructive && item.action !== 'archive' && item.action !== 'restore',
   );

@@ -19,11 +19,16 @@ export function setSessionRouteLockImplementation(lock: SessionRouteLock | null)
 }
 
 export function withSessionRouteLock<T>(
-  sessionId: string, task: () => Promise<T>, signal?: AbortSignal,
+  sessionId: string,
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+  getStage?: () => string | undefined,
 ): Promise<T> {
-  if (!signal) return routeLock(sessionId, task);
+  if (!signal) {
+    return getStage ? routeLock(sessionId, task, getStage) : routeLock(sessionId, task);
+  }
   signal.throwIfAborted();
-  return routeLock(sessionId, task, undefined, signal);
+  return routeLock(sessionId, task, getStage, signal);
 }
 
 /** Acquire a batch in stable order so reversed overlapping batches cannot deadlock. */

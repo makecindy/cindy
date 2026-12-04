@@ -1,0 +1,194 @@
+{
+  "title": "自動化",
+  "create": "新規",
+  "computer": "コンピュータ",
+  "allComputers": "すべてのコンピュータ",
+  "offline": "オフライン",
+  "searchPlaceholder": "自動化を検索",
+  "partialLoadError": "{{devices}} から自動化を読み込めませんでした。",
+  "projectManagedHint": "リポジトリのプロジェクト設定で管理されています。コンピュータ上の設定ファイルで編集してください。",
+  "a11y": {
+    "chooseComputer": "コンピュータで絞り込み",
+    "toggleSchedule": "自動化 {{name}} を切り替え",
+    "clearSearch": "検索をクリア"
+  },
+  "filters": {
+    "all": "すべて",
+    "active": "アクティブ",
+    "paused": "一時停止"
+  },
+  "actions": {
+    "runNow": "今すぐ実行",
+    "pause": "一時停止",
+    "resume": "再開",
+    "edit": "編集",
+    "delete": "削除",
+    "cancel": "キャンセル",
+    "retry": "再試行",
+    "markAllRead": "すべて既読にする"
+  },
+  "delete": {
+    "title": "「{{name}}」を削除しますか？"
+  },
+  "empty": {
+    "noComputerTitle": "接続されたコンピュータがありません",
+    "noComputerCopy": "リモート操作が有効なコンピュータを接続すると自動化を管理できます。",
+    "connectComputer": "コンピュータを管理",
+    "offlineTitle": "コンピュータがオフラインです",
+    "offlineCopy": "コンピュータがオンラインになると自動化を表示・管理できます。",
+    "noneTitle": "自動化はまだありません",
+    "noneCopy": "スケジュールまたは手動実行の自動化を作成してタスクを自動実行できます。",
+    "filteredTitle": "一致する自動化がありません",
+    "filteredCopy": "検索条件やフィルターを変更してみてください。",
+    "clearFilters": "フィルターを解除"
+  },
+  "detail": {
+    "selectPrompt": "自動化を選択すると詳細と実行履歴が表示されます。",
+    "linkedTask": "関連タスク",
+    "configuration": "設定",
+    "runs": "最近の実行",
+    "noRuns": "実行履歴はまだありません。",
+    "unread": "未読",
+    "expandPrompt": "全文を表示",
+    "collapsePrompt": "折りたたむ",
+    "loadMoreRuns": "さらに履歴を読み込む",
+    "loadConfigError": "自動化の詳細設定を読み込めませんでした。もう一度お試しください。"
+  },
+  "form": {
+    "createTitle": "新規自動化",
+    "editTitle": "自動化を編集",
+    "computer": "実行先コンピュータ",
+    "basics": "基本情報",
+    "name": "名前",
+    "namePlaceholder": "例：毎朝の PR チェック",
+    "prompt": "指示内容",
+    "promptPlaceholder": "自動化で実行する内容を入力",
+    "scriptModeHint": "この自動化はコンピュータ上のスクリプトを実行します。指示内容は任意です。",
+    "schedule": "スケジュール",
+    "presets": {
+      "daily": "毎日",
+      "weekdays": "平日",
+      "interval": "間隔",
+      "manual": "手動",
+      "custom": "カスタム"
+    },
+    "time": "時刻（24時間）",
+    "intervalChip": "{{count}}分",
+    "intervalMinutes": "実行間隔（分）",
+    "cron": "Cron 式",
+    "timezone": "タイムゾーン",
+    "manualHint": "手動で「今すぐ実行」を押したときのみ実行されます。",
+    "workspace": "ワークスペース",
+    "workspaceDialogue": "対話",
+    "workspaceProject": "プロジェクトフォルダ",
+    "workingDir": "コンピュータ上のフォルダパス",
+    "workingDirPlaceholder": "/path/to/project",
+    "options": "動作設定",
+    "persistentSession": "同じタスクを再利用する",
+    "silentWhenIdle": "変化がないときは静かに完了",
+    "optionsHint": "同じタスクを再利用すると履歴を引き継ぎます。変化なし静音モードは不要な通知を減らします。",
+    "save": "変更を保存",
+    "create": "自動化を作成",
+    "saving": "保存中…",
+    "selectComputerRequired": "オンラインのコンピュータを選択してください。",
+    "invalidTime": "HH:MM 形式で有効な時刻を入力してください。",
+    "selectTime": "実行時刻",
+    "selectInterval": "繰り返し間隔",
+    "hourLabel": "{{value}} 時",
+    "minuteLabel": "{{value}} 分",
+    "intervalHourChip": "{{count}} 時間"
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "この自動化によって作成されたタスクはありません。",
+      "sessions": "この自動化は {{count}} 件のタスクを作成しました。既存のタスクは残ります。",
+      "withInflight": "{{sessions}} {{count}} 件の実行が進行中です。"
+    },
+    "duration": {
+      "days": "{{count}}日",
+      "hours": "{{count}}時間",
+      "minutes": "{{count}}分",
+      "minutesSeconds": "{{minutes}}分 {{seconds}}秒",
+      "seconds": "{{count}}秒"
+    },
+    "pause": {
+      "title": "「{{name}}」を一時停止しますか？",
+      "detail": "{{count}} 件の実行が進行中です。一時停止するとこれらを停止し、今後の実行を止めます。",
+      "preview": "実行中：{{count}} 件"
+    },
+    "relative": {
+      "justNow": "たった今",
+      "minutesAgo": "{{count}}分前",
+      "hoursAgo": "{{count}}時間前",
+      "daysAgo": "{{count}}日前"
+    },
+    "run": {
+      "canRestart": "再実行可能",
+      "delete": "削除",
+      "duration": "所要時間 {{duration}}",
+      "durationUnknown": "所要時間不明",
+      "markRead": "既読",
+      "noSession": "タスク未作成",
+      "open": "開く",
+      "restart": "再実行",
+      "runningFor": "実行中 {{duration}}",
+      "session": "タスク {{id}}",
+      "unknownTime": "時刻不明",
+      "status": {
+        "running": "実行中",
+        "success": "成功",
+        "failed": "失敗",
+        "aborted": "中止",
+        "interrupted": "中断",
+        "skipped": "スキップ"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "対話",
+      "every": "{{duration}}ごと",
+      "imminent": "まもなく実行",
+      "lastRun": "前回 {{relative}}",
+      "manual": "手動実行",
+      "nextRun": "{{duration}}後",
+      "noDirectory": "フォルダ未設定",
+      "once": "1回限り",
+      "paused": "一時停止",
+      "recurring": "定期実行",
+      "waitingFirstRun": "初回実行待ち",
+      "webhook": "Webhook",
+      "status": {
+        "active": "アクティブ",
+        "paused": "一時停止",
+        "expired": "完了"
+      },
+      "session": {
+        "bound": "関連タスク",
+        "boundWithId": "{{id}} に関連付け",
+        "fresh": "新規タスク",
+        "persistent": "継続タスク",
+        "persistentDetail": "初回実行後に同じタスクを再利用",
+        "persistentWithId": "継続 {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "関連付けるタスクを選択してください。",
+      "cron": "Cron 式を入力してください。",
+      "effort": "推論強度は次のいずれかを指定してください：{{values}}",
+      "intervalPositiveInteger": "分の整数を入力してください。",
+      "intervalUnsupported": "対応している分の間隔を選択してください。",
+      "name": "名前を入力してください。",
+      "preRunHookTimeout": "チェックのタイムアウトは正の整数（ミリ秒）で指定してください。",
+      "prompt": "指示内容を入力してください。",
+      "templateParameter": "テンプレート値を入力してください：{{label}}",
+      "timezone": "タイムゾーンを入力してください。",
+      "workingDir": "プロジェクトフォルダのパスを入力してください。"
+    }
+  },
+  "syncingDevices": "{{devices}} を同期中…",
+  "loadMoreItems": "{{total}} 件中 {{shown}} 件を表示 · さらに読み込む",
+  "computerStatus": {
+    "syncing": "同期中…",
+    "failed": "読み込みに失敗しました",
+    "count": "{{count}} 件の自動化"
+  }
+}

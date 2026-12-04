@@ -18,6 +18,7 @@ import type {
   ConversationSearchStatusFilter,
 } from '../../shared/conversationSearch.js';
 import { conversationSearchTitle } from '../../shared/conversationSearch.js';
+import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import type { SessionSource } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir.js';
 import { getDbClient } from './client/current.js';
@@ -58,7 +59,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 type SessionRow = Pick<typeof sessions.$inferSelect,
   | 'id' | 'title' | 'workingDir' | 'projectDir' | 'workspaceKind' | 'remoteHostId'
   | 'agentKind' | 'status' | 'source' | 'orcaRole' | 'parentSessionId'
-  | 'userSendAt' | 'updatedAt' | 'createdAt'
+  | 'userSendAt' | 'updatedAt' | 'createdAt' | 'pinnedAt'
 > & {
   companionJson: string | null;
   pluginSessionJson: string | null;
@@ -136,7 +137,18 @@ export async function searchConversations(
   const sourceCandidates = Array.isArray(pluginSource) ? candidates.filter(row =>
     matchesPluginSessionSource({ source: row.source, pluginSession: readSearchPluginSource(row) }, pluginSource),
   ) : candidates;
-  const sessionRows = applyWorkingDirFilter(sourceCandidates, filters.workingDirs);
+  let sessionRows = applyWorkingDirFilter(sourceCandidates, filters.workingDirs, request.filters?.projectTasksOnly);
+  if (request.filters?.pinnedProjectKeys) {
+    const pinned = new Set(request.filters.pinnedProjectKeys);
+    sessionRows = sessionRows.filter(row => {
+      const taskDir = parseHistoryCompanion(row.companionJson)?.taskProjectDir;
+      const dir = normalizeWorkingDirForGrouping(taskDir ?? row.projectDir ?? row.workingDir);
+      const key = dir && (row.workspaceKind === 'project' || taskDir)
+        ? projectKeyComparisonKey(projectIdentityKey(row.remoteHostId ? 'remote' : 'local', dir, row.remoteHostId), process.platform)
+        : null;
+      return row.pinnedAt != null || (key != null && pinned.has(key));
+    });
+  }
   if (sessionRows.length === 0) {
     return {
       query,
@@ -423,11 +435,15 @@ function normalizeWorkingDirs(value: ConversationSearchFilters['workingDirs']): 
 function applyWorkingDirFilter(
   rows: SessionRow[],
   workingDirs: string[] | null,
+  projectTasksOnly = false,
 ): SessionRow[] {
-  if (workingDirs == null) return rows;
-  const allowed = new Set(workingDirs.map((dir) => normalizeWorkingDirForComparison(dir)));
+  if (workingDirs == null && !projectTasksOnly) return rows;
+  const allowed = workingDirs && new Set(workingDirs.map((dir) => normalizeWorkingDirForComparison(dir)));
   return rows.filter((row) => {
-    const key = normalizeWorkingDirForComparison(parseHistoryCompanion(row.companionJson)?.taskProjectDir ?? row.projectDir ?? row.workingDir);
+    const taskDir = parseHistoryCompanion(row.companionJson)?.taskProjectDir;
+    if (projectTasksOnly && row.workspaceKind === 'dialogue' && !taskDir) return false;
+    if (!allowed) return true;
+    const key = normalizeWorkingDirForComparison(taskDir ?? row.projectDir ?? row.workingDir);
     return key != null && allowed.has(key);
   });
 }
@@ -462,6 +478,7 @@ async function listSearchableSessions(
       projectDir: sessions.projectDir,
       workspaceKind: sessions.workspaceKind,
       remoteHostId: sessions.remoteHostId,
+      pinnedAt: sessions.pinnedAt,
       agentKind: sessions.agentKind,
       status: sessions.status,
       source: sessions.source,
