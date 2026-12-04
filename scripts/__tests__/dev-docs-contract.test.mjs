@@ -13,6 +13,9 @@ import {
 	ruleProblems,
 	rulesForFiles,
 } from "../rule-index.mjs";
+import { classifyCiChanges } from "../ci-changes.mjs";
+import { DESKTOP_VITEST_UNIT_INCLUDE } from "../ci-desktop-related.mjs";
+import { readAllFiles } from "../test-workspaces.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const CANONICAL_DOCS = [
@@ -339,27 +342,38 @@ function assertCompleteShardMatrix(job) {
 	assert.match(job, /^      fail-fast: false$/m);
 }
 
-test("client CI keeps the complete sharded unit gate on Windows", () => {
+test("client CI keeps the complete sharded and targeted unit gates on Windows", () => {
 	const workflow = readText(".github/workflows/ci.yml");
 	const changes = workflowJob(workflow, "changes");
 	assert.ok(changes, "client CI must define the lightweight change classifier");
 	assert.match(changes, /^        run: node scripts\/ci-changes\.mjs$/m);
+	assert.match(changes, /sparse-checkout-cone-mode:\s*false/);
 	assert.doesNotMatch(changes, /fetch-depth:\s*0/);
 
 	const shards = workflowJob(workflow, "windows-unit-shards");
 	assert.ok(shards, "client CI must define Windows desktop unit shards");
 	assert.match(shards, /^    needs: changes$/m);
-	assert.match(shards, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(
+		shards,
+		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'full' \|\| needs\.changes\.outputs\.desktop_unit_mode == 'scoped'$/m,
+	);
 	assert.match(shards, /^    runs-on: windows-latest$/m);
 	assertCompleteShardMatrix(shards);
-	assert.match(shards, /^        run: pnpm run test:workspaces --tier unit --workspace desktop$/m);
+	assert.match(shards, /^        run: pnpm run test:desktop:ci$/m);
 	assert.doesNotMatch(shards, /pnpm test:unit(?:\s|$)/);
 	assert.doesNotMatch(shards, /pnpm test:runner/);
+
+	const targeted = workflowJob(workflow, "windows-desktop-targeted");
+	assert.ok(targeted, "client CI must define Windows targeted desktop unit tests");
+	assert.match(targeted, /^    needs: changes$/m);
+	assert.match(targeted, /^    if: needs\.changes\.outputs\.desktop_unit_mode == 'targeted'$/m);
+	assert.match(targeted, /^    runs-on: windows-latest$/m);
+	assert.match(targeted, /^        run: pnpm run test:desktop:ci -- --mode targeted$/m);
 
 	const mobileUnit = workflowJob(workflow, "windows-mobile-unit");
 	assert.ok(mobileUnit, "client CI must define Windows mobile unit tests");
 	assert.match(mobileUnit, /^    needs: changes$/m);
-	assert.match(mobileUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(mobileUnit, /^    if: needs\.changes\.outputs\.mobile_unit == 'true'$/m);
 	assert.match(mobileUnit, /^    runs-on: windows-latest$/m);
 	assertCompleteShardMatrix(mobileUnit);
 	assert.match(mobileUnit, /^        run: pnpm run test:workspaces --tier unit --workspace mobile$/m);
@@ -367,26 +381,29 @@ test("client CI keeps the complete sharded unit gate on Windows", () => {
 	const packagesUnit = workflowJob(workflow, "windows-packages-unit");
 	assert.ok(packagesUnit, "client CI must define Windows package unit tests");
 	assert.match(packagesUnit, /^    needs: changes$/m);
-	assert.match(packagesUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(packagesUnit, /^    if: needs\.changes\.outputs\.packages_unit == 'true'$/m);
 	assert.match(packagesUnit, /^    runs-on: windows-latest$/m);
-	assert.match(packagesUnit, /^        run: pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile$/m);
+	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --workspace \$env:PACKAGES_WORKSPACES/);
+	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile/);
 
 	// One-off Windows checks run once, in parallel, outside the shard critical path.
 	const runnerChecks = workflowJob(workflow, "windows-runner-checks");
-	assert.ok(runnerChecks, "client CI must run Windows runner self-tests once");
+	assert.ok(runnerChecks, "client CI must run Windows runner/DB checks once");
 	assert.match(runnerChecks, /^    needs: changes$/m);
-	assert.match(runnerChecks, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(runnerChecks, /^    if: needs\.changes\.outputs\.windows_runner_checks == 'true'$/m);
 	assert.match(runnerChecks, /^    runs-on: windows-latest$/m);
 	assert.doesNotMatch(runnerChecks, /^    strategy:/m);
 	assert.equal([...runnerChecks.matchAll(/^        run: pnpm test:runner$/gm)].length, 1);
 	assert.match(runnerChecks, /botCanonicalSession\.test\.ts/);
 	assert.match(runnerChecks, /^        run: pnpm --dir apps\/desktop exec vitest run src\/main\/maker-ipc\/__tests__\/botGroupWorkDir\.git-integration\.test\.ts --maxWorkers=1$/m);
 	// Database safety gate: Linux skips the bundled sqlite-vec replay. Keep the
-	// conditional real-upgrade job on a supported runner behind the required check.
+	// conditional real-upgrade job on a supported runner behind the required check,
+	// using shallow base-SHA fetch instead of full-history clone.
 	assert.match(runnerChecks, /^          lfs: true$/m);
-	assert.match(runnerChecks, /^          fetch-depth: 0$/m);
-	assert.match(runnerChecks, /^        id: database-changes\n        run: node scripts\/ci-database-tests\.mjs detect$/m);
-	assert.match(runnerChecks, /^        if: steps\.database-changes\.outputs\.required == 'true'\n        run: node scripts\/ci-database-tests\.mjs run$/m);
+	assert.doesNotMatch(runnerChecks, /^          fetch-depth: 0$/m);
+	assert.match(runnerChecks, /^      - name: Fetch comparison base commit$/m);
+	assert.match(runnerChecks, /^        id: database-changes\r?\n        run: node scripts\/ci-database-tests\.mjs detect$/m);
+	assert.match(runnerChecks, /^        if: needs\.changes\.outputs\.database_maybe == 'true' && steps\.database-changes\.outputs\.required == 'true'\r?\n        run: node scripts\/ci-database-tests\.mjs run$/m);
 	assert.doesNotMatch(runnerChecks, /continue-on-error:/);
 	const events = workflow.slice(workflow.indexOf('\non:'), workflow.indexOf('\npermissions:'));
 	for (const event of ['pull_request', 'merge_group', 'push', 'workflow_dispatch']) {
@@ -399,34 +416,60 @@ test("client CI keeps the complete sharded unit gate on Windows", () => {
 	assert.ok(gate, "client CI must preserve the stable Windows unit check");
 	assert.match(gate, /^    name: Windows unit tests$/m);
 	assert.match(gate, /^    if: \$\{\{ always\(\) \}\}$/m);
-	for (const dep of ["changes", "windows-unit-shards", "windows-mobile-unit", "windows-packages-unit", "windows-runner-checks"]) {
+	for (const dep of [
+		"changes",
+		"windows-unit-shards",
+		"windows-desktop-targeted",
+		"windows-mobile-unit",
+		"windows-packages-unit",
+		"windows-runner-checks",
+	]) {
 		assert.match(gate, new RegExp(`^      - ${dep}$`, "m"));
 	}
 	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
 	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
 	assert.match(gate, /true:success\|false:skipped/);
+	assert.match(gate, /full:success:skipped\|scoped:success:skipped/);
+	assert.match(gate, /targeted:skipped:success/);
+	assert.match(gate, /none:skipped:skipped/);
 });
 
-test("client CI runs Linux checks and complete unit shards in parallel behind stable verify", () => {
+test("client CI runs Linux checks, guards, runner tests, and unit suites in parallel behind stable verify", () => {
 	const workflow = readText(".github/workflows/ci.yml");
+	const rootPackage = readJson("package.json");
+	assert.match(rootPackage.scripts["test:runner:contracts"], /scripts\/__tests__\/dev-docs-contract\.test\.mjs/);
+	assert.equal(rootPackage.scripts["test:desktop:ci"], "node scripts/ci-desktop-related.mjs");
+
 	const checks = workflowJob(workflow, "verify-checks");
-	assert.ok(checks, "client CI must define independent Linux verification checks");
-	assert.doesNotMatch(checks, /^    (?:needs|if):/m);
-	assert.match(checks, /^        run: pnpm test:runner$/m);
-	assert.match(
-		checks,
-		/^      - name: Run Desktop and Mobile source-contract guards\r?\n        run: pnpm test:guard$/m,
-	);
+	assert.ok(checks, "client CI must define Linux verification checks");
+	assert.match(checks, /^    needs: changes$/m);
+	assert.doesNotMatch(checks, /^    if:/m);
+	assert.doesNotMatch(checks, /^          fetch-depth: 0$/m);
+	assert.match(checks, /^      - name: Fetch comparison base commit$/m);
+	assert.match(checks, /^        run: pnpm test:runner:contracts$/m);
 	// engineering-conventions.md §3.2 performance budget is only binding while CI
 	// blocks on the hygiene ratchet; without this step the baseline stops mattering.
 	assert.match(checks, /^      - name: Check unit test hygiene\r?\n        run: pnpm check:test-hygiene$/m);
 	assert.doesNotMatch(checks, /node scripts\/test-workspaces\.mjs --tier unit/);
 
+	const guards = workflowJob(workflow, "verify-guards");
+	assert.ok(guards, "client CI must run source-contract guards in parallel");
+	assert.match(guards, /^    needs: changes$/m);
+	assert.match(guards, /^    if: needs\.changes\.outputs\.verify_guards == 'true'$/m);
+	assert.match(guards, /pnpm run test:workspaces --tier guard --workspace "\$GUARD_WORKSPACES"/);
+	assert.match(guards, /pnpm test:guard/);
+
+	const runnerTests = workflowJob(workflow, "linux-runner-tests");
+	assert.ok(runnerTests, "client CI must run full Linux test runner self-tests when scripts/infra change");
+	assert.match(runnerTests, /^    needs: changes$/m);
+	assert.match(runnerTests, /^    if: needs\.changes\.outputs\.runner_full == 'true'$/m);
+	assert.match(runnerTests, /^        run: pnpm test:runner$/m);
+
 	// Typecheck runs in three parallel jobs (Desktop main, Desktop renderer, Mobile) behind verify.
 	const tcMain = workflowJob(workflow, "typecheck-desktop-main");
 	assert.ok(tcMain, "client CI must run Desktop main typecheck in parallel");
 	assert.match(tcMain, /^    needs: changes$/m);
-	assert.match(tcMain, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(tcMain, /^    if: needs\.changes\.outputs\.desktop_main_typecheck == 'true'$/m);
 	assert.match(tcMain, /node scripts\/check-typecheck-shards\.mjs/);
 	// Every desktop source file must stay in some shard (the guard), and every main-side
 	// shard must actually run; the heap ceiling lives only in typecheck-shard.mjs.
@@ -437,7 +480,7 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	const tcRenderer = workflowJob(workflow, "typecheck-desktop-renderer");
 	assert.ok(tcRenderer, "client CI must run Desktop renderer typecheck in parallel");
 	assert.match(tcRenderer, /^    needs: changes$/m);
-	assert.match(tcRenderer, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(tcRenderer, /^    if: needs\.changes\.outputs\.desktop_renderer_typecheck == 'true'$/m);
 	assert.match(tcRenderer, /node scripts\/check-typecheck-shards\.mjs/);
 	assert.match(tcRenderer, /^          node scripts\/typecheck-shard\.mjs tsconfig\.renderer\.json$/m);
 	assert.doesNotMatch(tcRenderer, /max-old-space-size/);
@@ -445,29 +488,39 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	const tcMobile = workflowJob(workflow, "typecheck-mobile");
 	assert.ok(tcMobile, "client CI must run Mobile typecheck in parallel");
 	assert.match(tcMobile, /^    needs: changes$/m);
-	assert.match(tcMobile, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(tcMobile, /^    if: needs\.changes\.outputs\.mobile_typecheck == 'true'$/m);
 	assert.match(tcMobile, /^        run: pnpm mobile:typecheck$/m);
 
 	const shards = workflowJob(workflow, "linux-unit-shards");
 	assert.ok(shards, "client CI must define Linux desktop unit shards");
 	assert.match(shards, /^    needs: changes$/m);
-	assert.match(shards, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(
+		shards,
+		/^    if: needs\.changes\.outputs\.desktop_unit_mode == 'full' \|\| needs\.changes\.outputs\.desktop_unit_mode == 'scoped'$/m,
+	);
 	assert.match(shards, /^    runs-on: ubuntu-latest$/m);
 	assertCompleteShardMatrix(shards);
-	assert.match(shards, /^        run: pnpm run test:workspaces --tier unit --workspace desktop$/m);
+	assert.match(shards, /^        run: pnpm run test:desktop:ci$/m);
 	assert.doesNotMatch(shards, /pnpm test:(?:unit|runner)/);
+
+	const targeted = workflowJob(workflow, "linux-desktop-targeted");
+	assert.ok(targeted, "client CI must define Linux targeted desktop unit tests");
+	assert.match(targeted, /^    needs: changes$/m);
+	assert.match(targeted, /^    if: needs\.changes\.outputs\.desktop_unit_mode == 'targeted'$/m);
+	assert.match(targeted, /^        run: pnpm run test:desktop:ci -- --mode targeted$/m);
 
 	const mobileUnit = workflowJob(workflow, "linux-mobile-unit");
 	assert.ok(mobileUnit, "client CI must define Linux mobile unit tests");
 	assert.match(mobileUnit, /^    needs: changes$/m);
-	assert.match(mobileUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(mobileUnit, /^    if: needs\.changes\.outputs\.mobile_unit == 'true'$/m);
 	assert.match(mobileUnit, /^        run: pnpm run test:workspaces --tier unit --workspace mobile$/m);
 
 	const packagesUnit = workflowJob(workflow, "linux-packages-unit");
 	assert.ok(packagesUnit, "client CI must define Linux package unit tests");
 	assert.match(packagesUnit, /^    needs: changes$/m);
-	assert.match(packagesUnit, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
-	assert.match(packagesUnit, /^        run: pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile$/m);
+	assert.match(packagesUnit, /^    if: needs\.changes\.outputs\.packages_unit == 'true'$/m);
+	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --workspace "\$PACKAGES_WORKSPACES"/);
+	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile/);
 	assert.equal([...packagesUnit.matchAll(/--tier integration --workspace @cindy\/maker-pi-manager/g)].length, 1);
 
 	const gate = workflowJob(workflow, "verify");
@@ -477,10 +530,13 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	for (const dep of [
 		"changes",
 		"verify-checks",
+		"verify-guards",
+		"linux-runner-tests",
 		"typecheck-desktop-main",
 		"typecheck-desktop-renderer",
 		"typecheck-mobile",
 		"linux-unit-shards",
+		"linux-desktop-targeted",
 		"linux-mobile-unit",
 		"linux-packages-unit",
 		"host-regressions",
@@ -490,10 +546,182 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
 	assert.match(gate, /^          test "\$CHANGES_RESULT" = "success"$/m);
 	assert.match(gate, /true:success\|false:skipped/);
+	assert.match(gate, /full:success:skipped\|scoped:success:skipped/);
+	assert.match(gate, /targeted:skipped:success/);
+	assert.match(gate, /none:skipped:skipped/);
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
 	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest'/m);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：scripts/ci-changes.mjs 与 scripts/ci-desktop-related.mjs——保证
+//   Desktop/Mobile/Host 之间所有真实的跨端相对路径引用都被 classifyCiChanges 捕获，且
+//   ci-desktop-related.mjs 的单测匹配模式与 apps/desktop/vitest.config.ts 保持完全一致。
+// - Bug／规则依据：解耦 Mobile/Desktop/Host CI 后，若未来有 PR 新增跨端相对引用却未登记，
+//   CI 可能漏跑消费端测试；该契约测试在每个 PR 的 test:runner:contracts 中自动兜底拦住。
+// - 现有覆盖缺口：此前无静态契约校验跨端相对路径引用是否被 CI 分类器覆盖。
+// - 最小失败输入：在 apps/mobile 新增对 apps/desktop 未登记路径的 import，或改动
+//   apps/desktop/vitest.config.ts 的 desktopTestInclude 而未同步 ci-desktop-related.mjs。
+// - tier：runner（ROOT_SOURCE_CONTRACTS 跨文件源码契约，随每个 PR 执行）。
+test("cross-app relative references stay covered by ci-changes and Desktop Vitest include stays in sync", () => {
+	// 1. Lock DESKTOP_VITEST_UNIT_INCLUDE against apps/desktop/vitest.config.ts.
+	const vitestConfig = readText("apps/desktop/vitest.config.ts");
+	const includeBlock = vitestConfig.match(/const desktopTestInclude = \[([\s\S]*?)\];/)?.[1];
+	assert.ok(includeBlock, "apps/desktop/vitest.config.ts must define desktopTestInclude");
+	const configuredPatterns = [...includeBlock.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]);
+	assert.deepEqual(
+		[...DESKTOP_VITEST_UNIT_INCLUDE],
+		configuredPatterns,
+		"DESKTOP_VITEST_UNIT_INCLUDE in scripts/ci-desktop-related.mjs drifted from apps/desktop/vitest.config.ts",
+	);
+
+	// 2. Scan real cross-app relative references across apps/desktop, apps/mobile, apps/host.
+	const JS_TS_RE = /\.[cm]?[jt]sx?$/;
+	const isInspectableFile = (file) =>
+		(JS_TS_RE.test(file) && !file.endsWith(".d.ts")) ||
+		/(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/.test(file);
+	const collectAppFiles = (appDir) =>
+		readAllFiles(path.join(ROOT, appDir))
+			.map((file) => `${appDir}/${file}`)
+			.filter(isInspectableFile);
+
+	const extractCrossAppTargets = (sourceFile, sourceText, targetPrefix) => {
+		const targets = new Set();
+		const dir = path.posix.dirname(sourceFile);
+		// Match quoted relative specifiers or explicit repo-root app paths in code statements
+		// (imports, requires, URL(), path.join/resolve, tsconfig includes).
+		for (const line of sourceText.split(/\r?\n/)) {
+			const trimmed = line.trim();
+			if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
+				continue;
+			}
+			for (const match of line.matchAll(/['"]((?:\.\.\/)+[^'"\r\n]+)['"]/g)) {
+				const raw = match[1].replace(/[?#].*$/, "");
+				const resolved = path.posix.normalize(path.posix.join(dir, raw));
+				if (resolved.startsWith(targetPrefix)) {
+					targets.add(resolved);
+				}
+			}
+			const escaped = targetPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			for (const match of line.matchAll(new RegExp(`['"](${escaped}[^'"\\r\\n]+)['"]`, "g"))) {
+				const raw = match[1].replace(/[?#].*$/, "");
+				// Trailing-slash prefix constants (e.g. UI_PATH_PREFIXES in cindyMakeContribution.ts)
+				// are path matchers, not cross-app file imports or reads.
+				if (raw.endsWith("/")) continue;
+				const resolved = path.posix.normalize(raw);
+				if (resolved.startsWith(targetPrefix)) {
+					targets.add(resolved);
+				}
+			}
+		}
+		return [...targets];
+	};
+
+	const normalizeTargetForClassification = (target) => {
+		const abs = path.join(ROOT, ...target.split("/"));
+		if (fs.existsSync(abs)) {
+			if (fs.statSync(abs).isDirectory()) return `${target}/index.ts`;
+			return target;
+		}
+		// Resolve TypeScript ESM `.js` specifiers and extensionless module specifiers to real files.
+		const stem = target.replace(/\.(?:[cm]?js|jsx)$/, "");
+		for (const ext of [".ts", ".tsx", ".mts", ".js", ".mjs", ".json"]) {
+			if (fs.existsSync(path.join(ROOT, ...`${stem}${ext}`.split("/")))) {
+				return `${stem}${ext}`;
+			}
+		}
+		return `${stem}.ts`;
+	};
+
+	const uncovered = [];
+
+	// Single pass over apps/desktop: check both Desktop -> Mobile references and
+	// Desktop main -> renderer non-test imports (transitively consumed by Host).
+	for (const file of collectAppFiles("apps/desktop")) {
+		const isMainNonTest =
+			file.startsWith("apps/desktop/src/main/") &&
+			!file.includes("/__tests__/") &&
+			!/\.(?:test|spec)\./.test(file);
+		const text = readText(file);
+		if (text.includes("mobile")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/mobile/")) {
+				const probe = normalizeTargetForClassification(target);
+				if (classifyCiChanges([probe]).desktop_unit_mode === "none") {
+					uncovered.push(`desktop file ${file} references ${target} (probe ${probe}) without triggering desktop`);
+				}
+			}
+		}
+		if (isMainNonTest && text.includes("renderer/")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
+				// Skip built bundle index.html paths (dist/renderer/main_window/index.html).
+				if (target.includes("${")) continue;
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).host) {
+					uncovered.push(`desktop main file ${file} references ${target} (probe ${probe}) without triggering host`);
+				}
+			}
+		}
+	}
+
+	// Single pass over apps/mobile: check both Mobile -> Desktop and Mobile -> Host references.
+	for (const file of collectAppFiles("apps/mobile")) {
+		const text = readText(file);
+		if (text.includes("desktop")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/desktop/")) {
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).mobile_unit) {
+					uncovered.push(`mobile file ${file} references ${target} (probe ${probe}) without triggering mobile`);
+				}
+			}
+		}
+		if (text.includes("host")) {
+			for (const target of extractCrossAppTargets(file, text, "apps/host/")) {
+				const probe = normalizeTargetForClassification(target);
+				if (!classifyCiChanges([probe]).mobile_unit) {
+					uncovered.push(`mobile file ${file} references ${target} (probe ${probe}) without triggering mobile`);
+				}
+			}
+		}
+	}
+
+	// Host -> Desktop renderer direct references.
+	for (const file of collectAppFiles("apps/host")) {
+		const text = readText(file);
+		if (!text.includes("renderer")) continue;
+		for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
+			const probe = normalizeTargetForClassification(target);
+			if (!classifyCiChanges([probe]).host) {
+				uncovered.push(`host file ${file} references ${target} (probe ${probe}) without triggering host`);
+			}
+		}
+	}
+
+	// Remote Daemon -> Desktop direct references.
+	if (fs.existsSync(path.join(ROOT, "apps/remote-daemon"))) {
+		for (const file of collectAppFiles("apps/remote-daemon")) {
+			const text = readText(file);
+			if (!text.includes("desktop")) continue;
+			for (const target of extractCrossAppTargets(file, text, "apps/desktop/")) {
+				const probe = normalizeTargetForClassification(target);
+				const c = classifyCiChanges([probe]);
+				const runsRemoteDaemon =
+					c.packages_unit &&
+					(c.packages_workspaces === "" ||
+						c.packages_workspaces.split(",").includes("apps/remote-daemon"));
+				if (!runsRemoteDaemon) {
+					uncovered.push(`remote-daemon file ${file} references ${target} (probe ${probe}) without triggering apps/remote-daemon`);
+				}
+			}
+		}
+	}
+
+	assert.deepEqual(
+		uncovered,
+		[],
+		`Uncovered cross-app references found (register them in scripts/ci-changes.mjs):\n${uncovered.join("\n")}`,
+	);
 });
 
 // ── 规则索引（docs/dev-rules/development-workflow.md §4「规则文档声明何时要读」）──
