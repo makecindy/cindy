@@ -1310,7 +1310,7 @@ export async function updateMessageContent(
   sessionId: string,
   clientId: string,
   content: unknown,
-  autoReviewAnswer?: { text: string; acceptedAt: number },
+  autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   finalSnapshot?: { isCurrent: () => boolean },
 ): Promise<Message | null> {
   const ownerScope = captureOwnerBroadcastScope();

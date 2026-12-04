@@ -314,6 +314,7 @@
     "rateHistory": "생성 속도 추이",
     "outputTotal": "누적 출력",
     "observedPeak": "최고",
+    "thinkingShare": "추론 비중",
     "tokenRateUnit": "tok/s",
     "tokenRateDescription": "최근 생성 구간의 속도. 도구 실행과 대기는 제외합니다.",
     "networkReconnecting": "다시 연결하는 중…",

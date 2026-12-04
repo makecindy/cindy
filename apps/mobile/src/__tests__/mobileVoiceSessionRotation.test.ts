@@ -24,54 +24,12 @@ import {
   createMobileCindyVoiceCredential,
 } from '@/session/mobileCindyVoiceSession';
 import { MobileVolcengineSaucAsrProvider } from '@/session/mobileRealtimeAsrProvider';
-import { applyMobileVoiceRefinementUndoToDraft } from '@/session/useMobileVoiceRefinementUndo';
 
-// 测试价值：验证移动端润色还原原文纯逻辑、服务端 maxSessionMs 感知以及 MobileVolcengineSaucAsrProvider 先建后拆轮换与 429 回退。
-// 依据：语音输入优化 ⑤⑧ 要求移动端同样支持 180s 前主动无感切流与轻量“还原原文”能力。
-// 缺口：既有移动单测未覆盖 applyMobileVoiceRefinementUndoToDraft、maxSessionMs() 与移动端 SAUC rotateSession()。
-// 最小输入：草稿区间替换、带 maxSessionMs 的会话响应与假 WebSocket 工厂双连接切换。
+// 测试价值：验证移动端服务端 maxSessionMs 感知以及 MobileVolcengineSaucAsrProvider 先建后拆轮换与 429 回退。
+// 依据：语音输入优化 ⑤ 要求移动端同样支持 180s 前主动无感切流。
+// 缺口：既有移动单测未覆盖 maxSessionMs() 与移动端 SAUC rotateSession()。
+// 最小输入：带 maxSessionMs 的会话响应与假 WebSocket 工厂双连接切换。
 // tier: unit，纯内存执行，无原生模块或外部网络依赖。
-describe('applyMobileVoiceRefinementUndoToDraft', () => {
-  it('restores raw ASR text in place while preserving surrounding draft text', () => {
-    const result = applyMobileVoiceRefinementUndoToDraft('前缀：使用 Cloud Code。后缀', {
-      draft: '前缀：使用 Cloud Code。后缀',
-      rawTranscriptText: '呃使用 cloud code',
-      refinedText: '使用 Cloud Code。',
-      start: 3,
-      end: 17,
-    });
-
-    expect(result).toEqual({
-      nextDraft: '前缀：呃使用 cloud code后缀',
-      nextStart: 3,
-      nextEnd: 17,
-      replacement: {
-        start: 3,
-        end: 17,
-        text: '呃使用 cloud code',
-      },
-    });
-  });
-
-  it('refuses to overwrite when the user already edited the refined span or when raw equals refined', () => {
-    expect(applyMobileVoiceRefinementUndoToDraft('用户已经改过了', {
-      draft: '使用 Cloud Code。',
-      rawTranscriptText: '使用 cloud code',
-      refinedText: '使用 Cloud Code。',
-      start: 0,
-      end: 14,
-    })).toBeNull();
-
-    expect(applyMobileVoiceRefinementUndoToDraft('原样文本', {
-      draft: '原样文本',
-      rawTranscriptText: '原样文本',
-      refinedText: '原样文本',
-      start: 0,
-      end: 4,
-    })).toBeNull();
-  });
-});
-
 describe('MobileCindyVoiceRunContext.maxSessionMs', () => {
   it('defaults to 180s and adopts server-reported maxSessionMs', async () => {
     const apiFetch = vi.fn(async () => ({

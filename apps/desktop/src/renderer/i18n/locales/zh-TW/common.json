@@ -4729,7 +4729,22 @@
         },
         "retryPlugin": "重試",
         "officialModelPlugins": "官方模型插件",
-        "moreLocal": "更多本機服務"
+        "moreLocal": "更多本機服務",
+        "googleGeminiSubscription": {
+          "subtitle": "透過官方 Antigravity 插件連線 Google Gemini 訂閱，無需 API key。",
+          "preparing": "正在準備 Antigravity 插件…",
+          "enabling": "正在啟用 Antigravity 插件…",
+          "installing": "正在安裝 Antigravity 插件…",
+          "awaitingConsent": "請在確認視窗中允許安裝 Antigravity 插件。",
+          "cancelledNote": "安裝 Antigravity 插件後即可連線 Google Gemini 訂閱。",
+          "installAction": "安裝 Antigravity 插件",
+          "detecting": "正在偵測 Google Gemini 執行環境…",
+          "connectedHeading": "已連線的 Google 帳號",
+          "signInWithGoogle": "使用 Google 帳號登入",
+          "addAnotherAccount": "登入其他 Google 帳號",
+          "signingInHint": "請在開啟的瀏覽器視窗中完成 Google 登入。",
+          "cliSetupHint": "在下方安裝本機 Antigravity CLI 後，將自動進入 Google 登入。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -11689,7 +11704,6 @@
     "historyForwardUnavailable": "沒有下一個任務",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "還原",
     "close": "關閉",
     "menuItems": {
@@ -17077,6 +17091,7 @@
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一則提問：{{preview}}",
     "askUserQuestion": {
+      "recommended": "推薦",
       "unanswered": "未回答",
       "withdrawn": "無需再回答",
       "withdrawnDraft": "這個問題已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作為補充傳送。",
@@ -18022,6 +18037,7 @@
       "botSentNamed": "由夥伴「{{name}}」傳送",
       "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的話題裡傳送",
       "groupRequestSent": "來自群「{{group}}」· {{name}}",
+      "groupViewChat": "檢視群聊",
       "orcaFromLead": "來自 Lead 的訊息",
       "orcaFromWorker": "來自 Worker 的訊息",
       "orcaFromWorkerBatch": "系統回傳的 {{count}} 條 Worker 結果",
@@ -25197,8 +25213,11 @@
       "detached": "已解除智慧路由託管，保留目前模型",
       "autoTab": "自動",
       "routeDefault": "路由預設",
-      "taskEffortHint": "僅對目前任務生效，路由「{{name}}」預設不變",
-      "draftEffortHint": "僅對這個新任務生效，路由「{{name}}」預設不變"
+      "taskEffortHint": "僅目前任務",
+      "draftEffortHint": "僅此次任務",
+      "routeSettings": "智慧路由設定",
+      "customEffort": "自訂",
+      "restoreCustomEffort": "恢復自訂"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
@@ -25263,8 +25282,7 @@
       "moreStrategies": "更多選法",
       "retiredStrategies": "不再提供",
       "effort": "推理強度",
-      "effortUnset": "不指定",
-      "effortHint": "選中的模型不支援這一檔時，按它的預設檔執行。",
+      "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",

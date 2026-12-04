@@ -34,7 +34,7 @@ import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLab
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
 import { usageModelResolver } from '../usage/usageModelCatalog.js';
-import { ANTIGRAVITY_LOGO, familyLogo, MENUBAR_CINDY_LOGO, monogramLogo, providerLogo } from './logos.js';
+import { ANTIGRAVITY_LOGO, familyLogo, logoForKind, MENUBAR_CINDY_LOGO, monogramLogo, providerLogo } from './logos.js';
 import {
   topModels,
   type MenubarBalanceInput,
@@ -1242,7 +1242,7 @@ export function pluginEngineSource(
     providerId: engine.providerId,
     family: 'plugin',
     logoSvg: isAntigravityEngine(engine)
-      ? ANTIGRAVITY_LOGO : monogramLogo(engine.name),
+      ? logoForKind('google', engine.name) : monogramLogo(engine.name),
     brand: engine.name,
     account: null,
     plan: null,

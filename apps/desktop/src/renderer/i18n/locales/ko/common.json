@@ -4729,7 +4729,22 @@
         },
         "retryPlugin": "다시 시도",
         "officialModelPlugins": "공식 모델 플러그인",
-        "moreLocal": "기타 로컬 서버"
+        "moreLocal": "기타 로컬 서버",
+        "googleGeminiSubscription": {
+          "subtitle": "공식 Antigravity 플러그인으로 Google Gemini 구독에 연결합니다(API key 불필요).",
+          "preparing": "Antigravity 플러그인을 준비하고 있습니다…",
+          "enabling": "Antigravity 플러그인을 활성화하고 있습니다…",
+          "installing": "Antigravity 플러그인을 설치하고 있습니다…",
+          "awaitingConsent": "확인 창에서 Antigravity 플러그인 설치를 허용하세요.",
+          "cancelledNote": "Google Gemini 구독을 연결하려면 Antigravity 플러그인을 설치하세요.",
+          "installAction": "Antigravity 플러그인 설치",
+          "detecting": "Google Gemini 실행 환경을 확인하고 있습니다…",
+          "connectedHeading": "연결된 Google 계정",
+          "signInWithGoogle": "Google 계정으로 로그인",
+          "addAnotherAccount": "다른 Google 계정으로 로그인",
+          "signingInHint": "열린 브라우저 창에서 Google 로그인을 완료하세요.",
+          "cliSetupHint": "아래에서 로컬 Antigravity CLI를 설치하면 자동으로 Google 로그인으로 넘어갑니다."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -11689,7 +11704,6 @@
     "historyForwardUnavailable": "다음 세션이 없습니다",
     "minimize": "최소화",
     "maximize": "최대화",
-
     "restore": "복원",
     "close": "닫기",
     "menuItems": {
@@ -17078,6 +17092,7 @@
     "prevMessageJump": "이전 질문으로 이동: {{preview}}",
     "sessionLoading": "세션 불러오는 중",
     "askUserQuestion": {
+      "recommended": "추천",
       "unanswered": "답변 없음",
       "withdrawn": "더 이상 답변이 필요하지 않습니다",
       "withdrawnDraft": "이 질문에 더 이상 답변할 필요가 없습니다.\n{{reason}}\n초안은 보관되며 추가 정보로 보낼 수 있습니다.",
@@ -18023,6 +18038,7 @@
       "botSentNamed": "동반자 \"{{name}}\"에서 보냄",
       "groupThreadSent": "\"{{name}}\" 님이 그룹 채팅 \"{{group}}\"의 스레드에서 보냄",
       "groupRequestSent": "그룹 \"{{group}}\"에서 · {{name}}",
+      "groupViewChat": "그룹 채팅 보기",
       "orcaFromLead": "Lead에서 온 메시지",
       "orcaFromWorker": "Worker에서 온 메시지",
       "orcaFromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
@@ -25198,8 +25214,11 @@
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "자동",
       "routeDefault": "경로 기본",
-      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
-      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
+      "taskEffortHint": "이 작업만",
+      "draftEffortHint": "이 작업만",
+      "routeSettings": "라우팅 설정",
+      "customEffort": "사용자 지정",
+      "restoreCustomEffort": "사용자 지정으로 복원"
     },
     "why": {
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",
@@ -25264,8 +25283,7 @@
       "moreStrategies": "기타 방식",
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
-      "effortUnset": "지정 안 함",
-      "effortHint": "선택된 모델이 이 단계를 지원하지 않으면 해당 모델의 기본값으로 실행합니다.",
+      "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
       "weightHint": "비율대로 배분할 때 숫자가 클수록 새 작업을 더 많이 받습니다. 1–1000.",

@@ -4729,7 +4729,22 @@
         },
         "retryPlugin": "再試",
         "officialModelPlugins": "官方模型法器",
-        "moreLocal": "更多此機服務"
+        "moreLocal": "更多此機服務",
+        "googleGeminiSubscription": {
+          "subtitle": "藉官方 Antigravity 法器以通 Google Gemini 訂閱，無須 API key。",
+          "preparing": "方備 Antigravity 法器…",
+          "enabling": "方啟 Antigravity 法器…",
+          "installing": "方裝 Antigravity 法器…",
+          "awaitingConsent": "請於確認視窗准許安裝 Antigravity 法器。",
+          "cancelledNote": "既裝 Antigravity 法器，即得通 Google Gemini 訂閱。",
+          "installAction": "安裝 Antigravity 法器",
+          "detecting": "方察 Google Gemini 運行之境…",
+          "connectedHeading": "已通之 Google 名籍",
+          "signInWithGoogle": "以 Google 名籍登入",
+          "addAnotherAccount": "登入他個 Google 名籍",
+          "signingInHint": "請於所啟瀏覽器視窗竟 Google 登入。",
+          "cliSetupHint": "於下安裝本機 Antigravity CLI 後，將自進 Google 登入。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -11689,7 +11704,6 @@
     "historyForwardUnavailable": "無後一差事",
     "minimize": "斂之",
     "maximize": "展盡",
-
     "restore": "復原",
     "close": "闔",
     "menuItems": {
@@ -17069,6 +17083,7 @@
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一問：{{preview}}",
     "askUserQuestion": {
+      "recommended": "所薦",
       "unanswered": "未答",
       "withdrawn": "無須再答",
       "withdrawnDraft": "此問無須再答。\n{{reason}}\n草稿尚存，可另作補充傳送。",
@@ -18014,6 +18029,7 @@
       "botSentNamed": "同伴「{{name}}」所遣",
       "groupThreadSent": "「{{name}}」於群聊「{{group}}」之話題所遣",
       "groupRequestSent": "自群「{{group}}」· {{name}}",
+      "groupViewChat": "觀群議",
       "orcaFromLead": "Lead 之訊",
       "orcaFromWorker": "Worker 之訊",
       "orcaFromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
@@ -25198,8 +25214,11 @@
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "自動",
       "routeDefault": "路定",
-      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
-      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
+      "taskEffortHint": "僅此務",
+      "draftEffortHint": "僅此務",
+      "routeSettings": "路由之設",
+      "customEffort": "自定",
+      "restoreCustomEffort": "復歸自定"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
@@ -25264,8 +25283,7 @@
       "moreStrategies": "他法",
       "retiredStrategies": "今已不設",
       "effort": "思之深淺",
-      "effortUnset": "不指定",
-      "effortHint": "所擇模型不支此檔時，依其常例而行。",
+      "effortHint": "未別設之源皆從此檔；所擇模型不支此檔時，自動就近配檔而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
