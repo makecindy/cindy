@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 
 import { shellQuotePath } from '../hookCommandCore';
@@ -619,7 +619,7 @@ describe('installHookScript(统一安装通道:script/description 双模式 + �
   });
 });
 
-describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
+describe('运行时探测:缺少 Node 时保留原脚本', () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), 'xdmaker-hookruntime-'));
@@ -628,19 +628,15 @@ describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('description 模式:hasSystemNode=false → xdt-node 前缀命令', async () => {
-    const result = await installHookScript(
-      {
-        maker: null,
-        fallbackDir: path.join(dir, 'fb'),
-        requestText: async () => utilitySuccess('```js\nprocess.exit(0)\n```'),
-        hasSystemNode: async () => false,
-      },
-      { description: 'always run', scheduleName: 'X Y', workingDir: dir },
-    );
-    expect(result.command).toBe(`xdt-node ${shellQuote(result.filePath)}`);
-    // 自测走执行器的 xdt-node 解析(测试环境 execPath 即 node),照样能跑
-    expect(result.test.exitCode).toBe(0);
+  it('rejects generation before requesting a model or writing a script when Node is missing', async () => {
+    const requestText = vi.fn();
+    const fallbackDir = path.join(dir, 'fb');
+    await expect(installHookScript(
+      { maker: null, fallbackDir, requestText, hasSystemNode: async () => false },
+      { description: 'always run' },
+    )).rejects.toThrow('Node.js is required');
+    expect(requestText).not.toHaveBeenCalled();
+    expect(existsSync(fallbackDir)).toBe(false);
   });
 
   it('script 模式:hasSystemNode=true → 维持 node 前缀', async () => {
@@ -655,12 +651,12 @@ describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
     expect(result.command).toBe(`node ${shellQuote(result.filePath)}`);
   });
 
-  it('修改流识别 xdt-node 前缀命令并覆写同一路径', async () => {
+  it('preserves the original legacy script when Node is missing', async () => {
     const scriptDir = path.join(dir, 'scripts', 'schedule-checks');
     mkdirSync(scriptDir, { recursive: true });
     const old = path.join(scriptDir, 'x-y.mjs');
     writeFileSync(old, 'process.exit(0)\n', 'utf8');
-    const result = await installHookScript(
+    await expect(installHookScript(
       {
         maker: null,
         fallbackDir: path.join(dir, 'fb'),
@@ -672,8 +668,7 @@ describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
         workingDir: dir,
         currentCommand: 'xdt-node scripts/schedule-checks/x-y.mjs',
       },
-    );
-    expect(result.filePath).toBe(old);
-    expect(readFileSync(old, 'utf8')).toBe('process.exit(2)\n');
+    )).rejects.toThrow('Node.js is required');
+    expect(readFileSync(old, 'utf8')).toBe('process.exit(0)\n');
   });
 });

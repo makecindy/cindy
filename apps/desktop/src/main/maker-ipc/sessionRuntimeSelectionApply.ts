@@ -1158,10 +1158,18 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         agentKind: AgentKind,
         routeModelId: string,
         pid: string | null,
-      ): number | null => resolveConfiguredContextWindow(
-        getActiveCatalog(), agentKind, pid, routeModelId, sessionContextWindowBudget,
-        ownerWindowRebuild ? 'required' : undefined,
-      );
+        verification = ownerWindowRebuild ? 'required' as const : undefined,
+      ): number | null => {
+        // Created Claude subscriptions can publish account-specific model metadata.
+        // Use the route's projected models, which the picker and admission just read.
+        const subscription = agentKind === 'claude-code' && pid
+          ? runtimeProviders.find(provider => provider.id === pid && provider.subscriptionPool === 'anthropic')
+          : undefined;
+        return resolveConfiguredContextWindow(
+          subscription ? { providers: [subscription] } : getActiveCatalog(),
+          agentKind, pid, routeModelId, sessionContextWindowBudget, verification,
+        );
+      };
       if (runtimeAgentKind && (runtimeRouteChanged || piConfigurationRefresh || confirmedContextWindow !== undefined)) {
         const resolveRouteWindow = (_agentKind: string, modelId: string, pid: string | null) =>
           // SSH Codex 路由用上游新增的 SSH provider 快照解析（那边保持上游语义、不跟任务预算走）；
@@ -1221,6 +1229,16 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokensKnown,
           contextTokens,
         );
+        // Rebuilding Pi can retire the live source. A preview marked as a rebuild
+        // cannot prove its target capacity using a task budget or a display fallback.
+        if (localWindowRebuild && runtimeAgentKind === 'pi' && runtimeRouteChanged && piPreview?.action === 'rebuild' &&
+            runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
+            resolveConfiguredContextWindow(getActiveCatalog(), 'pi', targetRouteProviderId,
+              model, sessionContextWindowBudget, 'required') === null) {
+          if (rehydratedColdPiRuntime) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));
+          throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
+            'Pi cannot rebuild this task with an unverified target context window');
+        }
         ownerPiFinalWindow = ownerWindowRebuild && runtimeAgentKind === 'pi' &&
           !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection;
         const windowGateFailure = ownerWindowRebuild && runtimeAgentKind !== 'codex' &&
@@ -1301,8 +1319,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           try {
             preparation = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
               contextWindow: targetContextWindow!,
-              verifiedHandoffWindow: runtimeAgentKind ? resolveConfiguredContextWindow(
-                getActiveCatalog(), runtimeAgentKind, targetRouteProviderId, model, sessionContextWindowBudget, 'required',
+              verifiedHandoffWindow: runtimeAgentKind ? resolveWindowForRoute(
+                runtimeAgentKind, model, targetRouteProviderId, 'required',
               ) : null,
               nextInputChars: internalOptions.nextInputChars,
               recheckTargetPressure: true,

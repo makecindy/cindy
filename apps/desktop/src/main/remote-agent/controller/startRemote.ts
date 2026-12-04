@@ -903,7 +903,7 @@ async function prepareAndStartRemoteAgentSession(
         cwd: workspace.workingDir,
         workspace,
         authorize: (action) => executor.check(action),
-        confirm: (action: ExecutorAction) => executor.confirm(action),
+        confirm: (...args) => executor.confirm(...args),
         push: async (frames) => {
           await active?.push(frames);
         },
@@ -1295,6 +1295,7 @@ async function prepareAndStartRemoteAgentSession(
         else void disposeLocal();
       },
       // Codex 经执行环境在本机起的进程还在跑(对方看不到)：拉取时告诉对方，免得被当成闲置收回。
+      walkApproval: () => isCurrent() ? relay?.walkApproval() : undefined,
       holdsRemote: () => isCurrent() && relay?.busy() === true,
       canRecoverAuthorization: () => isCurrent() && opened && (deps.canRecoverAuthorization?.() ?? false),
       recoverAuthorization: async (options) => {

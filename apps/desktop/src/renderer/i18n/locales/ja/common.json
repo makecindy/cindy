@@ -961,6 +961,11 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Node.js をインストールし、実行ファイルのディレクトリを Cindy の起動時の PATH に追加してください。Cindy を再起動して事前チェックを再生成してください。",
+    "title": "次の自動化には Node.js が必要です",
+    "repair": "Cindy の PATH に node がありません。必要なら Node.js をインストールし、端末で node -p process.execPath を実行してください。各自動化の xdt-node だけを引用符付きの絶対パスに置き換え、引数は保持してください。事前チェックをテストして保存します。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",
@@ -1741,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "プラグインエンジン"
     },
     "usage": {
       "recordedSpend": "記録済みの支出 {{amount}}",
@@ -1813,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "プラグインエンジン"
       },
       "dailyAverage": "1 日平均",
       "paid": "支払額",
@@ -7835,7 +7842,9 @@
         "updateAria": "「{{name}}」の更新を確認・管理",
         "offlineReason": "デバイスがオフラインです",
         "controlOffReason": "「これを操作」がオフです",
-        "notReadyReason": "現在の状態では利用できません"
+        "notReadyReason": "現在の状態では利用できません",
+        "menuAria": "「{{name}}」のその他の操作",
+        "deleteOnlineReason": "デバイスがオフラインになると削除できます"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",

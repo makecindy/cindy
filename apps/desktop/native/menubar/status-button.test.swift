@@ -113,6 +113,15 @@ enum StatusButtonTests {
     check(listed.map(\.name) == ["Claude", "Gemini", "GPT"], "token-only models listed after valued ones")
     print("PASS: usage model list keeps token-only models")
 
+    // Integration: the production chart accessor must accept snapshots with three slots,
+    // and account for the fifth token slot and separate estimate on new snapshots.
+    let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))
+    let plugin = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0,0,40],"acpEstimate":4,"acpMissingPrice":true}"#.utf8))
+    precondition(old.usage(at: 4, money: false) == 0 && old.usage(at: 4, money: true) == 0)
+    precondition(plugin.usage(at: 4, money: false) == 40 && plugin.usage(at: 4, money: true) == 4)
+    precondition(plugin.acpMissingPrice == true)
+    print("PASS: legacy and plugin usage chart amounts")
+
     // Pooled providers (docs/design-rules/macos-menu-bar-quota.md, "Pooled providers"): main
     // marks which accounts share a provider row; the helper decides which lines that makes.
     // Entry: the JSON main sends, decoded as in production, then `QuotaRow.build`. Nothing else

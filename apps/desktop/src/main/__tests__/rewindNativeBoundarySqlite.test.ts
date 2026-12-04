@@ -269,6 +269,30 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
   });
 
+  // Orca batch 1d: the normal preceding user target must drop that user turn
+  // plus one native report turn, not one per DB row. Prior SQL tests only
+  // cover single user rows. Minimum: one ordinary user + two reports (unit).
+  it.each([false, true])('counts an Orca report batch as one native turn when rewinding an earlier user message (head deleted=%s)', async headDeleted => {
+    insertSession();
+    insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
+    insertMessage({ id: 'target-result', role: 'assistant', createdAt: 2000, agentMeta: oldAnchorMeta });
+    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn', origin: { kind: 'orca' } };
+    insertMessage({ id: 'report-a', role: 'user', createdAt: 3000,
+      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify(marker),
+      ...(headDeleted ? { rewindAt: 3500 } : {}) });
+    insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
+      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify(marker) });
+    insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
+    // Legacy controllers or direct tool actions cannot target a batch member.
+    for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
+      await expect(commitRewindAtMessage('sess-1', id)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+    }
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    await commitRewindAtMessage('sess-1', 'target');
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', expect.objectContaining({ tailTurnsToDrop: 2 }));
+    expect(txMock).toHaveBeenCalledWith('rewind.commit', expect.objectContaining({ targetClientId: 'target' }));
+  });
+
   it('treats the first user turn after a pre-turn engine switch and route notice card as native thread start', async () => {
     insertSession();
     insertMessage({
