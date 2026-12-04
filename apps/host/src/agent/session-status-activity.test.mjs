@@ -477,6 +477,22 @@ test('Host session activity tracker suppresses silenced completions and holds re
     assert.equal(emitted.at(-1)?.sessionId, 's-internal');
     assert.equal(emitted.at(-1)?.phase, 'completed');
     assert.equal(emitted.at(-1)?.attention, false);
+
+    // 6. Non-scheduler turn-level silent completion (`agentMeta.silentCompletion` + `quietArchivePending`)
+    // suppresses attention and holds relay in running until archive or `releaseSilentTurnHold`.
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-turn-silent', event: { type: 'status', data: { isRunning: true } } });
+    const countBeforeTurnSilentDone = emitted.length;
+    tracker.handleEvent({
+      sessionId: 's-turn-silent',
+      event: { type: 'done', data: {}, agentMeta: { silentCompletion: true, quietArchivePending: true } },
+    });
+    assert.equal(emitted.slice(countBeforeTurnSilentDone).some(p => p.sessionId === 's-turn-silent' && p.attention === true), false);
+    assert.equal(emitted.slice(countBeforeTurnSilentDone).some(p => p.sessionId === 's-turn-silent' && p.phase === 'completed'), false);
+    tracker.releaseSilentTurnHold('s-turn-silent');
+    assert.equal(emitted.at(-1)?.sessionId, 's-turn-silent');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
   } finally {
     setSilencedRunProbe(null);
     tracker.dispose();
