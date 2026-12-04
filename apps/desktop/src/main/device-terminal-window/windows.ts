@@ -4,7 +4,7 @@
  *
  * - Lifecycle: the auxiliary window baseline (resource-usage-window/controller.ts), shaped like the remote desktop
  *   viewer: one window per device plus at most one unbound, hidden spare. Opening the same device again focuses its
- *   window; closing a window ends its SSH session and hides the window for reuse. The spare is only kept while some
+ *   window; closing a window ends its SSH session and hides the window for reuse, or releases it when a spare waits. The spare is only kept while some
  *   device has a ready alias, so people who never use SSH do not pay for a hidden renderer.
  * - Authority: the main window asks with a device id only. Main reads the alias from the SSH access controller (the
  *   same ready state the device panel uses to show `ssh <alias>`), validates it and spawns OpenSSH with it as the only
@@ -270,9 +270,18 @@ export class DeviceTerminalWindows {
     this.publish(entry);
   }
 
-  /** Closing ends the session; the hidden window waits unbound for the next device. */
+  /**
+   * Closing ends the session. One hidden, unbound window is kept for the next device; when another one already waits,
+   * this window is released instead, so closing several devices' terminals leaves a single hidden window.
+   */
   private close(entry: Entry, win: BrowserWindow): void {
     if (win.isDestroyed()) return;
+    if ([...this.entries].some((other) => other !== entry && !other.target)) {
+      this.endSession(entry);
+      this.entries.delete(entry);
+      entry.controller.dispose();
+      return;
+    }
     entry.controller.close(win.webContents);
     this.endSession(entry);
     entry.target = null;

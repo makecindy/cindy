@@ -19,6 +19,8 @@ const fixture = vi.hoisted(() => ({
   aliases: new Map<string, string>(),
   spawns: [] as any[],
   canUseDeviceLink: true,
+  /** Whether some device has a ready alias for the background spare (off: no spare is prepared). */
+  prewarm: true,
 }));
 
 vi.mock('electron', () => ({
@@ -38,7 +40,7 @@ vi.mock('../../i18n.desktop', () => ({ t: (s: string) => s }));
 vi.mock('../../device-link/index', () => ({ getSelfDeviceId: () => 'self' }));
 vi.mock('../../ssh-access/ipc.desktop', () => ({
   readyDeviceSshAlias: async (deviceId: string) => fixture.aliases.get(deviceId) ?? null,
-  hasReadyDeviceSshAlias: async () => fixture.aliases.size > 0,
+  hasReadyDeviceSshAlias: async () => fixture.prewarm && fixture.aliases.size > 0,
 }));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},
@@ -150,6 +152,7 @@ afterEach(() => {
   fixture.aliases.clear();
   fixture.spawns = [];
   fixture.canUseDeviceLink = true;
+  fixture.prewarm = true;
 });
 
 it('opens only for the app window and only for a device whose ssh alias is ready', async () => {
@@ -205,36 +208,67 @@ it('runs OpenSSH with the alias as its only argument and keeps each window to it
   expect(pushed(macWin, DEVICE_TERMINAL.DATA)).toEqual([]);
 });
 
-it('focuses the open window for the same device and reuses a closed one for the next device', async () => {
+it('focuses the open window for the same device, keeps one hidden window for reuse and releases the rest', async () => {
   setup();
   fixture.aliases.set('cloud', 'cindy-singapore');
   fixture.aliases.set('mac', 'cindy-mac');
+  const live = () => fixture.windows.filter((w) => !w.isDestroyed());
   await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
   const win = fixture.windows[0];
   call(DEVICE_TERMINAL.READY, win);
   call(DEVICE_TERMINAL.PRESENTED, win);
   const first = call(DEVICE_TERMINAL.STATE, win);
   await call(DEVICE_TERMINAL.START, win, first.generation, 80, 24);
+  // A ready alias keeps one hidden, unbound spare in the background.
+  await vi.waitFor(() => expect(live()).toHaveLength(2));
+  const spare = fixture.windows[1];
 
   await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud (renamed)' });
-  // The background spare from the first open stays hidden; the device keeps its window and session.
+  // The device keeps its window and session.
   expect(fixture.windows.filter((w) => w.isVisible())).toEqual([win]);
   expect(call(DEVICE_TERMINAL.STATE, win)).toMatchObject({ generation: first.generation, target: { name: 'Cloud (renamed)' } });
   expect(fixture.spawns[0].pty.killed).toBe(false);
 
-  // Closing ends the ssh process and hides the window, unbound.
+  // Closing ends the ssh process. A spare already waits, so this window is released, not kept hidden.
   win.emit('close', { preventDefault: () => {} });
   expect(fixture.spawns[0].pty.killed).toBe(true);
-  expect(win.isVisible()).toBe(false);
-  expect(call(DEVICE_TERMINAL.STATE, win).target).toBeNull();
+  expect(win.isDestroyed()).toBe(true);
   fire(DEVICE_TERMINAL.WRITE, win, first.generation, 'late\r');
   expect(fixture.spawns[0].pty.written).toEqual([]);
 
-  const windowsBefore = fixture.windows.length;
+  // The next device takes the spare (a new spare is prepared behind it).
   await manager!.open(mainSender, { deviceId: 'mac', name: 'Mac' });
-  expect(fixture.windows.length).toBe(windowsBefore);
-  const bound = fixture.windows.find((w) => call(DEVICE_TERMINAL.STATE, w).target?.deviceId === 'mac');
-  expect(bound?.isVisible()).toBe(true);
+  expect(call(DEVICE_TERMINAL.STATE, spare).target).toMatchObject({ deviceId: 'mac' });
+  call(DEVICE_TERMINAL.READY, spare);
+  call(DEVICE_TERMINAL.PRESENTED, spare);
+  expect(spare.isVisible()).toBe(true);
+
+  // Taking the spare prepared a new one, so this window is released too: one hidden, unbound window remains.
+  await vi.waitFor(() => expect(live()).toHaveLength(2));
+  spare.emit('close', { preventDefault: () => {} });
+  expect(spare.isDestroyed()).toBe(true);
+  expect(live()).toHaveLength(1);
+  expect(live()[0].isVisible()).toBe(false);
+  expect(call(DEVICE_TERMINAL.STATE, live()[0]).target).toBeNull();
+});
+
+it('hides a closed window for reuse when no spare waits', async () => {
+  setup();
+  fixture.prewarm = false;
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  fixture.aliases.set('mac', 'cindy-mac');
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  call(DEVICE_TERMINAL.READY, win);
+  call(DEVICE_TERMINAL.PRESENTED, win);
+  win.emit('close', { preventDefault: () => {} });
+  expect(win.isDestroyed()).toBe(false);
+  expect(win.isVisible()).toBe(false);
+  expect(call(DEVICE_TERMINAL.STATE, win).target).toBeNull();
+  await manager!.open(mainSender, { deviceId: 'mac', name: 'Mac' });
+  expect(fixture.windows).toEqual([win]);
+  expect(call(DEVICE_TERMINAL.STATE, win).target).toMatchObject({ deviceId: 'mac' });
+  expect(win.isVisible()).toBe(true);
 });
 
 it.each([
