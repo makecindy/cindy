@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { stageProviderOrderClear } from '../maker-host/provider-order-store.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { knownRouteStrategy, type RouteStrategy } from '../../shared/routeStrategy.js';
@@ -368,9 +369,11 @@ export async function writeProviderStrategy(providerId: string, strategy: RouteS
  */
 export async function deleteCreatedSubscriptionProvider(providerId: string): Promise<void> {
   const owner = activeOwnerScopeKey();
+  let restoreOrder: (() => boolean) | undefined;
   await file.updateAtomic(({ value }) => {
     assertOwner(owner);
     if (!value.providers?.[providerId]) return {};
+    restoreOrder = stageProviderOrderClear(providerId);
     const providers = { ...value.providers };
     delete providers[providerId];
     const strategies = { ...(value.strategies ?? {}) };
@@ -384,6 +387,11 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
       accounts,
       accountNames: Object.keys(accountNames).length > 0 ? accountNames : undefined,
     };
+  }).catch(error => {
+    if (restoreOrder && !restoreOrder()) {
+      throw new Error('Subscription provider order could not be restored', { cause: error });
+    }
+    throw error;
   });
 }
 
