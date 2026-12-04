@@ -127,24 +127,58 @@ async function areAnchorsCurrent(anchors: readonly AnchorIdentity[]): Promise<bo
 }
 
 /**
+ * 拿不到稳定身份（ino=0，部分 Windows 网络盘）的普通目录：withWin32TransientRetry 在这类锚点上
+ * 不重试，没有退避窗口；清理守卫只要求它仍是普通目录（未被换成 junction/symlink），不误拒存量卷。
+ */
+async function isInoLessPlainDir(anchorPath: string): Promise<boolean> {
+  try {
+    const st = await fs.promises.lstat(anchorPath, { bigint: true });
+    return st.ino === 0n && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function isStillPlainDir(anchorPath: string): Promise<boolean> {
+  try {
+    const st = await fs.promises.lstat(anchorPath, { bigint: true });
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 退避重试之后的清理（删除临时文件、把临时文件归位）沿旧路径执行前用的目录链守卫：
  * 在首次尝试前调用，记下 anchorPaths 每一项的身份；返回的函数复验它们仍是同一对象。
  * 退避窗口内任一级目录被换成 junction/symlink 时返回 false，调用方应保留残片而不是删除。
  * 非 win32 不退避、不读取身份，恒为 true。win32 上任一项锚定不了（如 lstat 短暂报 EPERM）时
  * fail-closed、恒为 false：之后的重试会独立重新锚定，可能成功并进入退避，此时无法证明清理路径
- * 仍在库内，调用方保留残片（由 tmp 清扫回收），不沿旧路径删除。
+ * 仍在库内，调用方保留残片（由 tmp 清扫回收），不沿旧路径删除。ino=0 的普通目录例外：
+ * 重试在这类锚点上同样锚定不了、不会退避，只复验它仍是普通目录，正常清理照旧。
  */
 export async function captureWin32RetryAnchors(
   anchorPaths: readonly string[],
 ): Promise<() => Promise<boolean>> {
   if (process.platform !== 'win32') return async () => true;
   const anchors: AnchorIdentity[] = [];
+  const inoLessDirs: string[] = [];
   for (const anchorPath of new Set(anchorPaths)) {
     const identity = await readAnchorIdentity(anchorPath);
-    if (identity === null) return async () => false;
-    anchors.push(identity);
+    if (identity !== null) {
+      anchors.push(identity);
+      continue;
+    }
+    if (!(await isInoLessPlainDir(anchorPath))) return async () => false;
+    inoLessDirs.push(anchorPath);
   }
-  return () => areAnchorsCurrent(anchors);
+  return async () => {
+    if (!(await areAnchorsCurrent(anchors))) return false;
+    for (const dir of inoLessDirs) {
+      if (!(await isStillPlainDir(dir))) return false;
+    }
+    return true;
+  };
 }
 
 /**

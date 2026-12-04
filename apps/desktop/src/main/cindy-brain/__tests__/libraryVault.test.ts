@@ -2852,6 +2852,72 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('outside-original');
     });
 
+    it('win32 writeCommit 重试耗尽归位保留流后、下次提交前暂存目录连同暂存文件被移到库外并接回时，不再消费暂存路径', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/seed.txt', content: 'seed' });
+      const begin = await vault.writeBegin({ path: 'docs/item.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const target = path.join(libraryRoot, 'docs', 'item.bin');
+      const tmpDir = path.join(libraryRoot, '.cindy-library', 'tmp');
+      const outside = path.join(tmpRoot, 'outside-tmp');
+      const outsideTwin = path.join(outside, `${begin.streamId}.stream`);
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let secondCall = false;
+      let secondPublishAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          if (secondCall) {
+            secondPublishAttempts += 1;
+            // 第二次发布等待期间，库外原暂存位置出现同名文件。
+            if (!fs.existsSync(outsideTwin)) await fs.promises.writeFile(outsideTwin, 'outside-new');
+          }
+          throw errno('EBUSY', 'publishing locked');
+        }
+        await realRename(src, dst);
+      });
+      // 首次提交耗尽重试，待发布文件归位回暂存路径，保留流供重试。
+      const first = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(first).toMatchObject({ ok: false, retryable: true });
+
+      // 两次提交之间：暂存目录连同暂存文件被移到库外，原路径接回指向库外的链接（文件身份不变）。
+      await realRename(tmpDir, outside);
+      await fs.promises.symlink(outside, tmpDir, 'junction');
+
+      secondCall = true;
+      const second = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(second).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      expect(secondPublishAttempts).toBe(0);
+      expect(await fs.promises.readFile(outsideTwin, 'utf8')).toBe('hello');
+    });
+
+    it('win32 ino=0 卷上未遇锁的分块写取消与 ifNotExists 写入照旧回收暂存残片（存量兼容）', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/seed.txt', content: 'seed' });
+      const realLstat = fs.promises.lstat.bind(fs.promises) as (p: fs.PathLike, o?: fs.StatOptions) => Promise<fs.Stats | fs.BigIntStats>;
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, opts?: fs.StatOptions) => {
+        const st = await realLstat(p, opts);
+        // 只把目录读成 ino=0（目录链锚点路径）；文件身份已有 ino=0 兼容分支。
+        if (!opts?.bigint || !st.isDirectory()) return st;
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: 0n });
+      }) as typeof fs.promises.lstat);
+
+      const begin = await vault.writeBegin({ path: 'docs/item.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'he' });
+      expect(await vault.writeAbort({ streamId: begin.streamId })).toMatchObject({ ok: true });
+      expect(await vault.write({ path: 'docs/once.txt', content: 'once', ifNotExists: true })).toMatchObject({ ok: true });
+
+      const tmpDir = path.join(libraryRoot, '.cindy-library', 'tmp');
+      expect(await fs.promises.readdir(tmpDir)).toEqual([]);
+    });
+
     it('win32 write 清理锚点首次读取短暂失败、重试锚定成功后进入退避时，退避期间临时目录被换也不删库外同名文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');

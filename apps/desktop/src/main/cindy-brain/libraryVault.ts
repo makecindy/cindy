@@ -1731,6 +1731,13 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return checkpoint;
       }
+      // 暂存目录链在 writeBegin 时已锚定：上次提交保留流后、或本次检查点等待期间，暂存目录若被换成
+      // 库外链接，后续搬运与归位都会落到库外；只撤销内存流、保留残片，不再消费暂存路径。
+      if (!(await stream.isChainCurrent())) {
+        await this.abortStreamUnlocked(stream.streamId, { keepFile: true }).catch(() => {});
+        this.deps.log?.warn('library writeCommit aborted: stream directory chain replaced');
+        return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
+      }
       // 暂存文件身份在 writeBegin/writeChunk 时已记下：用量检查点退避、两次提交之间等任何等待后，
       // 磁盘上的必须仍是收字节的那个文件，否则摘要不对应磁盘字节。
       if (!matchesStagedIdentity(await this.lstatTargetBigInt(stream.tmpAbs), stream.stagedIdentity)) {
@@ -1851,7 +1858,7 @@ export class LibraryVault {
               await abortStreamAfterRetry();
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
             }
-            if (!(await isPublishChainCurrent())) {
+            if (!(await isPublishChainCurrent()) || !(await stream.isChainCurrent())) {
               await abortStreamAfterRetry();
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
             }
