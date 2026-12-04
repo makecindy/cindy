@@ -1156,11 +1156,17 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
           rootPublicKey: enrolled.rootPublicKey,
           signingPrivateKey: enrolled.signingPrivateKey,
           transportPrivateKey: enrolled.transportPrivateKey,
-          ...(allowsLegacy && relay.credential
+          ...(allowsLegacy && relay.credential && relay.ownerPublicKey && relay.signingSeed
             ? {
                 fallbackWsUrl: wsUrl(),
                 fallbackAuthorizationScheme: 'CindyRelay',
                 fallbackAccessToken: relay.credential,
+                fallbackRelayIdentity: {
+                  relayId: relay.relayId,
+                  deviceId: relay.deviceId,
+                  ownerPublicKey: relay.ownerPublicKey,
+                  signingSeed: relay.signingSeed,
+                },
               }
             : {}),
         };

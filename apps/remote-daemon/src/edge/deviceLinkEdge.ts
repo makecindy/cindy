@@ -15,6 +15,7 @@ import {
   type InvokePayload,
   type LinkClosePayload,
   type LinkOpenPayload,
+  type WsLike,
 } from '@cindy/device-link';
 import type { DeviceLinkTransportMode } from '../protocol.js';
 import type { RemoteDaemonServer } from './daemonServer.js';
@@ -78,6 +79,7 @@ export class DeviceLinkEdge {
   constructor(options: DeviceLinkEdgeOptions) {
     this.daemon = options.daemon;
     const deviceName = options.deviceName ?? os.hostname();
+    const relaySockets = new WeakSet<WsLike>();
 
     const createWebSocket: DeviceLinkClientOptions['createWebSocket'] = async (url, headers) => {
       this.activeAgentNetSocket = null;
@@ -107,17 +109,18 @@ export class DeviceLinkEdge {
         }
       }
       this.activeTransport = 'relay-ws';
-      if (options.createWebSocket) {
-        return options.createWebSocket(url, headers);
-      }
-      return new WebSocket(url, { headers }) as unknown as WebSocket;
+      const socket = options.createWebSocket
+        ? await options.createWebSocket(url, headers)
+        : new WebSocket(url, { headers });
+      relaySockets.add(socket);
+      return socket;
     };
 
     this.client = new DeviceLinkClient({
       getWsUrl: options.getWsUrl,
       getToken: options.getToken,
       authorizationScheme: options.authorizationScheme,
-      frameAuth: options.frameAuth,
+      frameAuth: (socket) => socket && relaySockets.has(socket) ? options.frameAuth?.(socket) ?? null : null,
       getHello: () => {
         const settings = this.daemon.getSettings();
         return {

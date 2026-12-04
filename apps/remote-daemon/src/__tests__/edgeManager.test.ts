@@ -28,10 +28,15 @@ import {
 } from '@cindy/agent-net-protocol';
 import { publicBytes } from '@cindy/agent-net-relay';
 import {
+  createRelaySigningKey,
+  issueRelayDeviceCert,
   PROTOCOL_VERSION,
+  RELAY_AUTH_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
+  RelayFrameAuthenticator,
   type Envelope,
 } from '@cindy/device-link';
+import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import {
@@ -362,6 +367,59 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(edgeManager.issue).toBe('device-removed');
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
     expect(credStore.clears).toBeGreaterThan(clearsBefore4410);
+  });
+
+  it('authenticates self-hosted WebSocket frames when Agent-Net falls back', async () => {
+    relay = await createTestRelay();
+    const credStore = createMemoryCredentialStore();
+    const owner = createRelaySigningKey(nodeRelayAuthCrypto);
+    const device = createRelaySigningKey(nodeRelayAuthCrypto);
+    const viewer = createRelaySigningKey(nodeRelayAuthCrypto);
+    const relayId = 'test-relay';
+    const deviceId = 'daemon-edge-1';
+    const viewerId = 'test-viewer';
+    const cert = issueRelayDeviceCert(nodeRelayAuthCrypto, owner.seed, {
+      relayId, deviceId, publicKey: device.publicKey, role: 'member', issuedAt: Date.now(),
+    });
+    const peer = new RelayFrameAuthenticator({
+      crypto: nodeRelayAuthCrypto, relayId, deviceId: viewerId, seed: viewer.seed, ownerPublicKey: owner.publicKey,
+    });
+    peer.setCertificates([cert]);
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ certs: [cert] }));
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-signed-fallback'),
+      version: '0.1.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon, credentialStore: credStore.store, fetchImpl, openAgentNetSocket: async () => null,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const hello = relay.nextFrame((frame) => frame.kind === 'hello');
+    await edgeManager.applyConfig({
+      ...createSignedAgentNetConfig({ relayUrl: relay.httpBase }),
+      fallbackWsUrl: relay.url,
+      fallbackAuthorizationScheme: 'CindyRelay',
+      fallbackAccessToken: 'test-relay-credential',
+      fallbackRelayIdentity: { relayId, deviceId, signingSeed: device.seed, ownerPublicKey: owner.publicKey },
+    });
+    await hello;
+    await vi.waitFor(() => expect(daemon?.getStatus().deviceLinkConnected).toBe(true));
+    const outbound = relay.nextFrame((frame) => frame.dst === viewerId);
+    edgeManager.sendPush(viewerId, REMOTE_DESKTOP_CHANNEL, { event: 'test' });
+    const frame = await outbound;
+
+    expect(relay.authHeaders).toEqual(['CindyRelay test-relay-credential']);
+    expect(fetchImpl).toHaveBeenCalledWith(expect.stringContaining('/relay/certs'), expect.objectContaining({
+      headers: { Authorization: 'CindyRelay test-relay-credential' },
+    }));
+    expect(frame.payload).toMatchObject({ channel: RELAY_AUTH_CHANNEL });
+    expect(peer.verify({ ...frame, src: deviceId })).toBe('ok');
+    expect(credStore.stored).not.toHaveProperty('fallbackRelayIdentity');
+    expect(credStore.stored).not.toHaveProperty('fallbackAccessToken');
   });
 
   it('persists only revocable self-hosted / agent-net credentials, rejects tampered/expired certs, and restores from store', async () => {

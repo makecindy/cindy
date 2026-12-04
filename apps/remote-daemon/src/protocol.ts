@@ -95,6 +95,7 @@ export type RemoteDaemonEdgeConfig =
       /** Optional fallback relay WS URL when Agent-Net is unreachable. */
       fallbackWsUrl?: string;
       fallbackAuthorizationScheme?: 'Bearer' | 'CindyRelay';
+      fallbackRelayIdentity?: { relayId: string; deviceId: string; ownerPublicKey: string; signingSeed: string };
       /** Memory-only short-lived fallback token; never persisted to disk. */
       fallbackAccessToken?: string;
       fallbackExpiresAt?: number;

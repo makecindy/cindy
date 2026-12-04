@@ -12,7 +12,9 @@ import {
 } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import {
+  decodeBase64Url,
   fetchRelayCertificates,
+  isRelayPublicKey,
   RelayFrameAuthenticator,
   type DeviceLinkClientOptions,
   type DeviceLinkFrameAuth,
@@ -299,6 +301,17 @@ export class RemoteDaemonEdgeManager {
       const rootPublicKey = assertNonEmptyString(raw.rootPublicKey, 'rootPublicKey');
       const signingPrivateKey = assertNonEmptyString(raw.signingPrivateKey, 'signingPrivateKey');
       const transportPrivateKey = assertNonEmptyString(raw.transportPrivateKey, 'transportPrivateKey');
+      const candidate = raw.fallbackRelayIdentity;
+      const fallbackRelayIdentity = raw.fallbackAuthorizationScheme === 'CindyRelay' && candidate &&
+        isRelayPublicKey(candidate.ownerPublicKey) && typeof candidate.signingSeed === 'string' &&
+        decodeBase64Url(candidate.signingSeed)?.length === 32
+        ? {
+            relayId: assertNonEmptyString(candidate.relayId, 'fallbackRelayIdentity.relayId'),
+            deviceId: assertNonEmptyString(candidate.deviceId, 'fallbackRelayIdentity.deviceId'),
+            ownerPublicKey: candidate.ownerPublicKey,
+            signingSeed: candidate.signingSeed,
+          }
+        : undefined;
       const normalized: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }> = {
         mode: 'agent-net',
         deviceName,
@@ -319,6 +332,7 @@ export class RemoteDaemonEdgeManager {
         ...(typeof raw.fallbackExpiresAt === 'number' && Number.isFinite(raw.fallbackExpiresAt)
           ? { fallbackExpiresAt: raw.fallbackExpiresAt }
           : {}),
+        ...(fallbackRelayIdentity ? { fallbackRelayIdentity } : {}),
       };
       // Validate cryptographic certificate and expiry eagerly (fail-closed).
       buildAgentNetIdentity(normalized, this.now());
@@ -368,7 +382,11 @@ export class RemoteDaemonEdgeManager {
       this.activeConfig.relayUrl === next.relayUrl &&
       this.activeConfig.deviceName === next.deviceName &&
       this.activeConfig.certificate.serial === next.certificate.serial &&
-      this.activeConfig.fallbackWsUrl === next.fallbackWsUrl
+      this.activeConfig.fallbackWsUrl === next.fallbackWsUrl &&
+      this.activeConfig.fallbackAuthorizationScheme === next.fallbackAuthorizationScheme &&
+      isDeepStrictEqual(this.activeConfig.fallbackRelayIdentity, next.fallbackRelayIdentity) &&
+      (next.fallbackAuthorizationScheme !== 'CindyRelay' ||
+        this.activeConfig.fallbackAccessToken === next.fallbackAccessToken)
     ) {
       this.activeConfig = next;
       return;
@@ -458,11 +476,21 @@ export class RemoteDaemonEdgeManager {
       undefined,
       { fetch: this.fetchImpl },
     );
+    const signedFallback = config.fallbackAuthorizationScheme === 'CindyRelay';
+    const fallbackIdentity = signedFallback && config.fallbackWsUrl && config.fallbackAccessToken && config.fallbackRelayIdentity
+      ? {
+          ...config.fallbackRelayIdentity,
+          baseUrl: config.relayUrl,
+          credential: config.fallbackAccessToken,
+        }
+      : null;
+    let frameAuth: DeviceLinkFrameAuth | null = null;
 
     return new DeviceLinkEdge({
       daemon: this.daemon,
       deviceName: config.deviceName,
       authorizationScheme: config.fallbackAuthorizationScheme ?? 'Bearer',
+      ...(fallbackIdentity ? { frameAuth: () => frameAuth ??= this.createSelfHostedFrameAuth(fallbackIdentity) } : {}),
       getWsUrl: () => config.fallbackWsUrl ?? config.relayUrl.replace(/^http/i, 'ws'),
       getToken: async () => {
         const cur = this.activeConfig;
@@ -477,7 +505,7 @@ export class RemoteDaemonEdgeManager {
         return 'agent-net-local-node';
       },
       agentNet: {
-        fallbackToRelayWs: Boolean(config.fallbackWsUrl),
+        fallbackToRelayWs: Boolean(config.fallbackWsUrl) && (!signedFallback || Boolean(fallbackIdentity)),
         openSocket: async () => {
           const cur = this.activeConfig;
           if (!cur || cur.mode !== 'agent-net' || cur.certificate.expiresAt <= this.now()) {
@@ -498,7 +526,8 @@ export class RemoteDaemonEdgeManager {
   }
 
   private createSelfHostedFrameAuth(
-    config: Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }>,
+    config: Pick<Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }>,
+      'relayId' | 'deviceId' | 'ownerPublicKey' | 'signingSeed' | 'baseUrl' | 'credential'>,
   ): DeviceLinkFrameAuth | null {
     if (!config.signingSeed || !config.ownerPublicKey) return null;
     let lastRefreshAt = 0;
