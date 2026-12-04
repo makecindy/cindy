@@ -1652,12 +1652,24 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
     }
     // A Setext underline must belong to an existing paragraph in the same
     // physical quote/list containers; an isolated '=' is ordinary text.
-    const html = content.match(/^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i);
-    const blockTag = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$)/i.test(content);
+    let column = 0;
+    let offset = 0;
+    while (column < containerIndent && offset < line[0].length) {
+      column += line[0][offset++] === "\t" ? 4 - column % 4 : 1;
+    }
+    // Expand container indentation, but retain real tag/attribute whitespace.
+    const htmlContent = line[0].slice(offset).replace(/\r?\n$/, "");
+    const html = htmlContent.match(/^ {0,3}<(script|pre|style|textarea)(?=[\s>]|$)/i);
+    const blockTag = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?= |\/?>|$)/i.test(htmlContent);
+    const tagContent = htmlContent.replace(/^ {0,3}/, "");
     MARKDOWN_HTML_TOKEN.lastIndex = 0;
-    const tag = /^ {0,3}<\/?[a-z]/i.test(content) ? MARKDOWN_HTML_TOKEN.exec(content.trim()) : null;
+    const tag = /^ {0,3}<\/?[a-z][\w-]*(?=[ \t/>])/i.test(htmlContent) ? MARKDOWN_HTML_TOKEN.exec(tagContent) : null;
     // Complete non-block tags start HTML blocks only outside a paragraph.
-    const completeTag = tag?.[0] === content.trim() && (!previous?.content.trim() ||
+    // Their block grammar has stricter whitespace/name limits than inline HTML;
+    // whitespace inside quoted attribute values remains literal content.
+    const tagLayout = tag?.[0].replace(/"[^"]*"|'[^']*'/g, "") ?? "";
+    const completeTag = tag && /^[ \t]*$/.test(tagContent.slice(tag[0].length)) &&
+      !(tag[0].startsWith("</") ? /[^\S \t]/ : /[^\S ]/).test(tagLayout) && (!previous?.content.trim() ||
       previous.block || previous.indentedCode || startsList || quoteDepth > previous.quoteDepth);
     const htmlCloser = html ? new RegExp(`</${html[1]}>`, "i")
       : /^ {0,3}<!--/.test(content) ? /-->/
@@ -1706,11 +1718,6 @@ function scanMarkdownBlocks(text: string, definitions?: MarkdownBlocks["opaque"]
           quoteDepth, listDepth: lists.length };
       }
       if (!definitions && !closer && !fence) {
-        let column = 0;
-        let offset = 0;
-        while (column < containerIndent && offset < line[0].length) {
-          column += line[0][offset++] === "\t" ? 4 - column % 4 : 1;
-        }
         // Retain newly entered container markers in the enclosing view: a
         // nested quote/list cannot supply the parent's optional title. Its
         // own definition may still start at the actual content offset.
