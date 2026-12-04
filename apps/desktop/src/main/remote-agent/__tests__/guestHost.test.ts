@@ -71,6 +71,7 @@ function makeHost(
     /** 会话是否正在运行一轮(缺省不提供，同旧 Agent)。 */
     isTurnRunning?: (input: HostedStartInput) => boolean;
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
+    pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
   } = {},
 ) {
@@ -136,6 +137,7 @@ function makeHost(
     ...(options.recordOwnerUsage ? { recordOwnerUsage: options.recordOwnerUsage } : {}),
     ...(bindGuestProviderRoute ? { bindGuestProviderRoute } : {}),
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
+    ...(options.pluginEngines ? { pluginEngines: options.pluginEngines } : {}),
     captureOwner: () => 'owner',
     isOwnerCurrent: () => options.ownerCurrent?.() ?? true,
     runsRoot,
@@ -1147,6 +1149,149 @@ describe('guest provider access and usage', () => {
     expect(recordOwnerUsage).toHaveBeenCalledWith(OWNER, usage, 'task-2');
     expect(host.activeControllers().sort()).toEqual([GUEST, OWNER].sort());
     host.dispose();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createRemoteAgentHost 的真实 open/poll 往返；同账号另一台电脑远程调用本机插件引擎
+  //   (ACP)完成一轮后，本机按使用方用量账本(recordOwnerUsage)记入该轮轮次与 token，供分享/用量页合并进「你」；
+  //   受邀者仍走 recordGuestUsage，且插件引擎继续不进入企业直连上报(companyExecutionReporting)。
+  // - Bug／规则依据：docs/product-rules/provider-groups.md §7（自己 = 本机 + 同账号其他电脑经这个供应商的用量总和）；
+  //   runHost.ts meterRunUsage 遗留了 `kind === 'acp' && trust !== 'guest'` 早退，导致同账号跨电脑使用 Antigravity 等
+  //   插件引擎的用量被主控端与执行端两头跳过。
+  // - 现有覆盖缺口：上方用例仅测内置引擎(claude-code)，roundtrip.test.ts 仅断言受邀者(guest)插件引擎用量。
+  // - 最小失败输入：OWNER 控制端以 agentKind 'acp' + providerId 'acp-plugin:…' 打开会话并收到带 usage 的 done 事件。
+  // - tier：unit（进程内 fake handle，与本文件其余用例同级隔离）。
+  it('meters same-account and guest plugin engine turns into owner and guest ledgers without company reporting', async () => {
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const done = {
+      type: 'done',
+      source: 'acp',
+      data: {
+        type: 'acp/prompt_end',
+        usageModel: 'gemini-4-neon',
+        usage: { inputTokens: 11516, outputTokens: 27, cacheReadTokens: 9459, cacheCreationTokens: 0 },
+      },
+    } as unknown as AgentEvent;
+    const recordGuestUsage = vi.fn();
+    const recordOwnerUsage = vi.fn();
+    const companyTurnUsage = vi.fn();
+    installExecutionReporting({
+      available: () => true,
+      direct: () => true,
+      issue: async () => null,
+      challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }),
+      redeem: async () => ({ receipt: RUN_2, record: companyTurnUsage }),
+    });
+    const makeAcpHandle = (input: Parameters<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['pluginEngines']>['start']>[0]): AgentSessionHandle => {
+      const queued: AgentEvent[] = [done];
+      return {
+        id: `acp-${input.hostSessionId}`,
+        agentKind: 'acp',
+        model: input.options.model,
+        async send() {},
+        async steer() {},
+        async abort() {},
+        async close() {},
+        events: () => ({
+          [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+            next: () => queued.length > 0
+              ? Promise.resolve({ value: queued.shift()!, done: false })
+              : new Promise<IteratorResult<AgentEvent>>(() => undefined),
+          }),
+        }),
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        setInteractionResolver() {},
+      };
+    };
+    const host = makeHost([], {
+      recordGuestUsage,
+      recordOwnerUsage,
+      pluginEngines: {
+        canUse: () => true,
+        isOffered: (id) => id === providerId,
+        start: async (input) => {
+          for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+            const response = await fetch(`${input.tunnel.url}/mcp/cindy_exec`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+            });
+            await response.arrayBuffer();
+          }
+          return makeAcpHandle(input);
+        },
+      },
+    });
+    try {
+      await host.handle(GUEST, {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'acp',
+        payload: { json: openPayload('task-guest-acp', { options: { model: 'gemini-4-neon', providerId } }) },
+      });
+      await host.handle(OWNER, {
+        op: 'open',
+        runId: RUN_2,
+        agentKind: 'acp',
+        payload: { json: openPayload('task-owner-acp', { options: { model: 'gemini-4-neon', providerId } }) },
+      });
+      const replied = new Set<string>();
+      await vi.waitFor(async () => {
+        const polls = await Promise.all([
+          host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }),
+          host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_2, cursor: 0 }], waitMs: 0 }),
+        ]) as Array<{ runs: Array<{ runId: string; data?: string }> }>;
+        const logs: string[] = [];
+        for (const [index, poll] of polls.entries()) {
+          const controller = index === 0 ? GUEST : OWNER;
+          const runId = index === 0 ? RUN_1 : RUN_2;
+          const raw = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+          logs.push(raw);
+          for (const line of raw.split('\n').filter(Boolean)) {
+            const entry = JSON.parse(line) as { t?: string; requestId?: string; request?: { path?: string } };
+            if (entry.t === 'request' && entry.requestId && !replied.has(entry.requestId)) {
+              replied.add(entry.requestId);
+              const isExec = entry.request?.path === '/mcp/cindy_exec';
+              await host.handle(controller, {
+                op: 'reply',
+                runId,
+                requestId: entry.requestId,
+                payload: {
+                  json: isExec
+                    ? { type: 'http', status: 200, headers: [['content-type', 'application/json']], body: b64(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} })) }
+                    : { type: 'http', status: 404, headers: [] },
+                },
+              });
+            }
+          }
+        }
+        for (const raw of logs) {
+          expect(raw).toContain('"t":"event","event":{"type":"done"');
+        }
+      }, { timeout: 10_000 });
+      const usage = {
+        kind: 'acp',
+        providerId,
+        memberKey: 'local',
+        samples: [{
+          model: 'gemini-4-neon',
+          turns: 1,
+          inputTokens: 11516,
+          outputTokens: 27,
+          cacheReadTokens: 9459,
+          cacheCreateTokens: 0,
+          sdkCostUsd: 0,
+        }],
+      };
+      expect(recordGuestUsage).toHaveBeenCalledTimes(1);
+      expect(recordGuestUsage).toHaveBeenCalledWith(GUEST, usage, 'task-guest-acp');
+      expect(recordOwnerUsage).toHaveBeenCalledTimes(1);
+      expect(recordOwnerUsage).toHaveBeenCalledWith(OWNER, usage, 'task-owner-acp');
+      expect(companyTurnUsage).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      installExecutionReporting(undefined);
+    }
   });
 
   it('does not record a late turn after the account changed', async () => {
