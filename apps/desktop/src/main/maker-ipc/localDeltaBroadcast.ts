@@ -60,6 +60,8 @@ function sameAgentMetaRouting(
  *   account/owner boundary invalidation so buffered deltas never cross account boundaries.
  * - Any non-delta `maker:event`, `local-db:messages:*` write, or session clear/delete
  *   flushes or discards the session's pending delta synchronously before sending.
+ * - A single message deletion only discards that row's pending delta; other messages
+ *   in the same session are flushed first so newer output is not lost.
  */
 export class LocalMakerDeltaBatcher {
   private readonly pending = new Map<string, PendingLocalDeltaBroadcast>();
@@ -268,6 +270,20 @@ export class LocalMakerDeltaBatcher {
     }
   }
 
+  /**
+   * Deleting one row must not swallow a newer message's buffered delta: flush other
+   * identities and drop only the rows being deleted.
+   */
+  discardMessages(sessionId: string, messageIds: ReadonlySet<string>): void {
+    const entry = this.pending.get(sessionId);
+    if (!entry) return;
+    if (entry.persistId && messageIds.has(entry.persistId)) {
+      this.discardSession(sessionId);
+      return;
+    }
+    this.flushSession(sessionId);
+  }
+
   clearAll(): void {
     this.pending.clear();
     if (this.timer) {
@@ -285,6 +301,13 @@ export function flushLocalDeltaBroadcastForSession(sessionId: string): void {
 
 export function discardLocalDeltaBroadcastForSession(sessionId: string): void {
   localMakerDeltaBatcher.discardSession(sessionId);
+}
+
+export function discardLocalDeltaBroadcastForMessages(
+  sessionId: string,
+  messageIds: readonly string[],
+): void {
+  localMakerDeltaBatcher.discardMessages(sessionId, new Set(messageIds));
 }
 
 export function clearAllLocalDeltaBroadcasts(): void {

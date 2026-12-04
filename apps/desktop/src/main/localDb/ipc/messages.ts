@@ -77,6 +77,7 @@ import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botR
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
 import { selectMakerBroadcastTargets } from '../../maker-ipc/broadcastTargets';
 import {
+  discardLocalDeltaBroadcastForMessages,
   discardLocalDeltaBroadcastForSession,
   flushLocalDeltaBroadcastForSession,
 } from '../../maker-ipc/localDeltaBroadcast';
@@ -1137,7 +1138,10 @@ export function broadcastMessageDeleted(
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
   }
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
-  discardLocalDeltaBroadcastForSession(payload.sessionId);
+  discardLocalDeltaBroadcastForMessages(
+    payload.sessionId,
+    payload.clientIds ?? [payload.clientId],
+  );
   for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (hasCapturedScope) win.webContents.send('local-db:messages:deleted', payload, ownerStamp);

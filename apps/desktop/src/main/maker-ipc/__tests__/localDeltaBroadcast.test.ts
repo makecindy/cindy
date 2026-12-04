@@ -180,4 +180,32 @@ describe('LocalMakerDeltaBatcher', () => {
 
     expect(sent).toHaveLength(0);
   });
+
+  it('keeps another message’s buffered delta and drops only the deleted row', () => {
+    vi.useFakeTimers();
+    const batcher = new LocalMakerDeltaBatcher();
+    const sent: Array<{ persistId?: string; event: { data: { text: string } } }> = [];
+    const scope = makeScope('owner-a');
+    const enqueue = (persistId: string, text: string) => batcher.tryCoalesce({
+      payload: {
+        sessionId: 'sess-delete',
+        persistId,
+        event: { type: 'text', data: { text, isFinal: false } },
+      },
+      ownerStamp: scope.ownerStamp,
+      ownerScope: scope as never,
+      send: (payload) => sent.push(payload as (typeof sent)[number]),
+      isOwnerScopeCurrent: () => true,
+    });
+
+    enqueue('p-new', 'new output');
+    batcher.discardMessages('sess-delete', new Set(['p-old']));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].persistId).toBe('p-new');
+    expect(sent[0].event.data.text).toBe('new output');
+
+    enqueue('p-old', 'stale');
+    batcher.discardMessages('sess-delete', new Set(['p-old']));
+    expect(sent).toHaveLength(1);
+  });
 });
