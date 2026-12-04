@@ -183,12 +183,12 @@ struct MBModelUsage: Decodable, Equatable {
 }
 
 extension MBModelUsage {
-  /// The usage page's model list: valued models first, then models with tokens only. Plugin
-  /// engines record tokens without a value (and another currency's value is not converted), so a
-  /// value-only filter hid models the user did use; they show "—" in the value column instead.
+  /// The usage page's model list: ranked by tokens first (since subscription users care about
+  /// real usage volume across all harnesses, including unpriced ACP models), falling back to
+  /// money for 0-token fee rows such as media generation.
   static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
-    Array(models.filter { $0.money > 0 || $0.tokens > 0 }
-      .sorted { $0.money != $1.money ? $0.money > $1.money : $0.tokens > $1.tokens }
+    Array(models.filter { $0.tokens > 0 || $0.money > 0 }
+      .sorted { $0.tokens != $1.tokens ? $0.tokens > $1.tokens : $0.money > $1.money }
       .prefix(limit))
   }
 }
@@ -214,11 +214,45 @@ struct MBDaily: Decodable, Equatable {
   let acpEstimate: Double?
   let acpMissingPrice: Bool?
 
+  init(money: [Double], paid: Double, tokens: [Double], acpEstimate: Double? = nil, acpMissingPrice: Bool? = nil) {
+    self.money = money
+    self.paid = paid
+    self.tokens = tokens
+    self.acpEstimate = acpEstimate
+    self.acpMissingPrice = acpMissingPrice
+  }
+
   func usage(at index: Int, money showMoney: Bool) -> Double {
     if showMoney && index == 4 { return acpEstimate ?? 0 }
     let values = showMoney ? money : tokens
     return values.indices.contains(index) ? values[index] : 0
   }
+
+  func tokenAt(_ index: Int) -> Double { index < tokens.count ? tokens[index] : 0 }
+  var totalTokens: Double { tokens.reduce(0, +) }
+  var acpTokens: Double { tokenAt(4) }
+}
+
+/// Largest-remainder integer percentages so displayed shares sum to 100% instead of 99%/101%.
+func roundedSharePercents(_ values: [Double]) -> [Int] {
+  let clamped = values.map { max(0, $0.isFinite ? $0 : 0) }
+  let total = clamped.reduce(0, +)
+  guard total > 0 else { return Array(repeating: 0, count: clamped.count) }
+  let exact = clamped.map { $0 / total * 100 }
+  var floors = exact.map { Int($0.rounded(.down)) }
+  var remainder = max(0, 100 - floors.reduce(0, +))
+  let ranked = exact.enumerated().sorted { lhs, rhs in
+    let dl = lhs.element - Double(floors[lhs.offset])
+    let dr = rhs.element - Double(floors[rhs.offset])
+    if dl != dr { return dl > dr }
+    if lhs.element != rhs.element { return lhs.element > rhs.element }
+    return lhs.offset < rhs.offset
+  }
+  for item in ranked where remainder > 0 {
+    floors[item.offset] += 1
+    remainder -= 1
+  }
+  return floors
 }
 
 struct MBScopeData: Decodable, Equatable {
@@ -424,7 +458,7 @@ enum Palette {
   static var claude3: Color { shared("claude3", Color(nsColor: hex(0xF2C9B6))) }
   static var codex: Color { shared("codex", Color(nsColor: hex(0x7A9DFF))) }
   static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
-  static var acp: Color { dynamic(hex(0x7C3AED), hex(0xA78BFA)) }
+  static var acp: Color { shared("acp", dynamic(hex(0x7C3AED), hex(0xA78BFA))) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
 
   static func named(_ name: String?) -> Color {
@@ -459,6 +493,8 @@ enum Palette {
     switch harness {
     case "claude-code": return claude
     case "pi": return pi
+    case "acp": return acp
+    case "auxiliary": return ink3
     default: return codex
     }
   }
@@ -489,11 +525,13 @@ enum Fmt {
   }
 
   static func tokens(_ value: Double) -> String {
-    let millions = value / 1_000_000
-    if millions >= 1000 { return String(format: "%.1fB", millions / 1000) }
-    if millions >= 1 { return "\(Int(millions.rounded()))M" }
-    if value >= 1000 { return "\(Int((value / 1000).rounded()))K" }
-    return "\(Int(max(0, value).rounded()))"
+    let safe = max(0, value.isFinite ? value : 0)
+    if safe >= 999_500_000 { return String(format: "%.1fB", safe / 1_000_000_000) }
+    if safe >= 99_950_000 { return "\(Int((safe / 1_000_000).rounded()))M" }
+    if safe >= 999_500 { return String(format: "%.1fM", safe / 1_000_000) }
+    if safe >= 99_950 { return "\(Int((safe / 1_000).rounded()))K" }
+    if safe >= 999.5 { return String(format: "%.1fK", safe / 1_000) }
+    return "\(Int(safe.rounded()))"
   }
 
   static func grouped(_ value: Double) -> String {
@@ -3018,8 +3056,8 @@ struct MoreRow: View {
 
 // MARK: - Spend
 
-/// The last 30 days in one line: the daily shape, what was paid and what the subscriptions
-/// were worth. Opens the usage page, which has the chart and the breakdown.
+/// The last 30 days in one line: the daily token shape, token total, and recorded spend (when > 0).
+/// Opens the usage page, which has the chart and the breakdown.
 struct SpendRow: View {
   @ObservedObject var store: MenubarStore
   let view: MBView
@@ -3028,7 +3066,7 @@ struct SpendRow: View {
   var body: some View {
     let scope = view.settings.scope
     let data = view.usage.scopes[scope] ?? view.usage.scopes["all"]
-    let values = (data?.daily ?? []).suffix(30).map { $0.money.reduce(0, +) }
+    let values = (data?.daily ?? []).suffix(30).map { $0.totalTokens }
     // Older main sends only the two lines of the former card.
     let line = data?.monthLine ?? (data?.monthSummary ?? []).joined(separator: " · ")
     Button {
@@ -3098,6 +3136,15 @@ struct UsagePoint: Identifiable {
 /// Harness stacking order, bottom to top: Codex, Claude Code, Pi.
 let harnessOrder: [(index: Int, key: String)] = [(1, "codex"), (0, "claude-code"), (2, "pi")]
 let usageMoneyOrder = harnessOrder + [(index: 4, key: "acp")]
+let usageTokenOrder = usageMoneyOrder + [(index: 3, key: "auxiliary")]
+
+func harnessTokenTotals(_ daily: [MBDaily]) -> [(key: String, value: Double)] {
+  usageTokenOrder.compactMap { harness in
+    let value = daily.reduce(0) { $0 + $1.tokenAt(harness.index) }
+    if (harness.index == 3 || harness.index == 4) && value <= 0 { return nil }
+    return (key: harness.key, value: value)
+  }
+}
 
 struct UsageChart: View {
   let days: [String]
@@ -3110,7 +3157,7 @@ struct UsageChart: View {
     let count = min(days.count, daily.count)
     let dates = days.suffix(count).map(Fmt.day)
     let rows = Array(daily.suffix(count))
-    let chartOrder = money ? usageMoneyOrder : usageMoneyOrder + [(index: 3, key: "auxiliary")]
+    let chartOrder = money ? usageMoneyOrder : usageTokenOrder
     let points = chartOrder.flatMap { harness in
       (0..<count).map { i in
         UsagePoint(
@@ -3612,8 +3659,8 @@ struct UsagePage: View {
     let range = store.usageRange
     let days = Array(view.usage.days.suffix(range))
     let daily = Array((data?.daily ?? []).suffix(range))
-    let byHarness = harnessTotals(daily)
-    let total = byHarness.reduce(0, +)
+    let byHarness = harnessTokenTotals(daily)
+    let totalTokens = daily.reduce(0) { $0 + $1.totalTokens }
     VStack(spacing: 0) {
       header
         .background(GeometryReader { g in
@@ -3625,14 +3672,14 @@ struct UsagePage: View {
       // Only the body scrolls, so back and the range switch stay in reach on long task lists.
       TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
         VStack(alignment: .leading, spacing: 0) {
-          summary(days: days, daily: daily, total: total)
+          summary(days: days, daily: daily, totalTokens: totalTokens)
             .padding(.horizontal, 18)
-          UsageChart(days: days, daily: daily, money: true, selection: $selection)
+          UsageChart(days: days, daily: daily, money: false, selection: $selection)
             .frame(height: store.short ? 84 : 100)
             .padding(EdgeInsets(top: 12, leading: 18, bottom: 0, trailing: 18))
           dateRange(days: days)
             .padding(EdgeInsets(top: 4, leading: 18, bottom: 0, trailing: 18))
-          harnessSplit(byHarness: byHarness, total: total)
+          harnessSplit(items: byHarness)
             .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
           let plans = view.usage.plans ?? []
           let effectiveList: UsageList = store.usageList == .plans && plans.isEmpty ? .models : store.usageList
@@ -3708,24 +3755,38 @@ struct UsagePage: View {
     .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
   }
 
-  /// The total, or the hovered day's amount and its harness split.
+  /// The total tokens, or the hovered day's token total and its harness split.
   @ViewBuilder
-  private func summary(days: [String], daily: [MBDaily], total: Double) -> some View {
+  private func summary(days: [String], daily: [MBDaily], totalTokens: Double) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       if let selection, selection < daily.count {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
-        bigNumber(Fmt.money(usageMoneyOrder.reduce(0) { $0 + row.usage(at: $1.index, money: true) }))
+        bigTokenNumber(Fmt.tokens(row.totalTokens))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = usageMoneyOrder.filter { row.usage(at: $0.index, money: true) > 0 }
+        let present = harnessTokenTotals([row]).filter { $0.value > 0 }
         caption(present.isEmpty
-          ? store.s("noUsage")
-          : present.map { "\(store.s("harness." + $0.key)) \(Fmt.money(row.usage(at: $0.index, money: true)))" }.joined(separator: " · "))
+          ? (row.totalTokens > 0 ? "\(Fmt.tokens(row.totalTokens)) \(store.s("tokenUnit"))" : store.s("noUsage"))
+          : present.map { "\(harnessName($0.key)) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
       } else {
-        bigNumber(Fmt.money(total))
-        caption(store.s("wideCaptionMoney", ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
-        caption(stats(daily: daily, total: total))
+        bigTokenNumber(Fmt.tokens(totalTokens))
+        let hasTokenCaption = store.strings["wideCaptionTokens"] != nil
+          || store.strings["wideCaptionTokens_other"] != nil
+          || store.strings["wideCaptionTokens_one"] != nil
+        let captionKey = hasTokenCaption ? "wideCaptionTokens" : "wideCaptionMoney"
+        caption(store.s(captionKey, ["n": String(store.usageRange)]) + " · " + store.s(scope == "local" ? "scopeLocal" : "scopeAll"))
+        caption(stats(daily: daily, totalTokens: totalTokens))
       }
+    }
+  }
+
+  private func bigTokenNumber(_ text: String) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 5) {
+      bigNumber(text)
+      Text(store.s("tokenUnit"))
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
     }
   }
 
@@ -3748,54 +3809,68 @@ struct UsagePage: View {
       .truncationMode(.tail)
   }
 
-  private func stats(daily: [MBDaily], total: Double) -> String {
+  private func stats(daily: [MBDaily], totalTokens: Double) -> String {
     let range = Double(max(1, store.usageRange))
     let paid = daily.reduce(0) { $0 + $1.paid }
-    let tokens = daily.reduce(0) { $0 + $1.tokens.reduce(0, +) }
-    return [
-      "\(store.s("dailyAverage")) \(Fmt.money(total / range))",
-      "\(store.s("paid")) \(Fmt.money(paid))",
-      "\(Fmt.tokens(tokens)) \(store.s("tokenUnit"))",
-    ].joined(separator: " · ")
-  }
-
-  private func harnessTotals(_ daily: [MBDaily]) -> [Double] {
-    var totals = [0.0, 0.0, 0.0, 0.0, 0.0]
-    for day in daily {
-      for harness in usageMoneyOrder { totals[harness.index] += day.usage(at: harness.index, money: true) }
+    var parts = ["\(store.s("dailyAverage")) \(Fmt.tokens(totalTokens / range)) \(store.s("tokenUnit"))"]
+    if paid > 0 {
+      parts.append("\(store.s("paid")) \(Fmt.money(paid))")
     }
-    return totals
+    return parts.joined(separator: " · ")
   }
 
-  /// One thin bar with the value and share of each harness.
+  /// One thin bar and harness token shares: 3 columns in one row, or a two-column grid with extra categories.
   @ViewBuilder
-  private func harnessSplit(byHarness: [Double], total: Double) -> some View {
-    let order = byHarness[4] > 0 ? usageMoneyOrder : harnessOrder
+  private func harnessSplit(items: [(key: String, value: Double)]) -> some View {
+    let shares = roundedSharePercents(items.map(\.value))
     VStack(alignment: .leading, spacing: 8) {
-      HarnessBar(values: order.map { ($0.key, byHarness[$0.index]) })
+      HarnessBar(values: items.map { ($0.key, $0.value) })
         .frame(height: 4)
-      HStack(alignment: .top, spacing: 0) {
-        ForEach(Array(order.enumerated()), id: \.element.index) { position, harness in
-          if position > 0 { Spacer(minLength: 10) }
-          VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 5) {
-              Circle().fill(Palette.harness(harness.key)).frame(width: 6, height: 6)
-              Text(store.s("harness." + harness.key)).lineLimit(1)
-              Text("\(Int((byHarness[harness.index] / max(total, 0.0001) * 100).rounded()))%")
-                .foregroundStyle(Palette.ink3)
-            }
-            .font(.system(size: 10.5))
-            .foregroundStyle(Palette.ink2)
-            Text(Fmt.money(byHarness[harness.index]))
-              .font(NumFont.font(16))
-              .padding(.leading, 11)
+      if items.count <= 3 {
+        HStack(alignment: .top, spacing: 0) {
+          ForEach(Array(items.enumerated()), id: \.element.key) { position, item in
+            if position > 0 { Spacer(minLength: 10) }
+            harnessCell(key: item.key, share: shares[position], tokens: item.value)
+              .fixedSize()
           }
-          .monospacedDigit()
-          .fixedSize(horizontal: order.count == 3, vertical: true)
+        }
+      } else {
+        LazyVGrid(
+          columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+          alignment: .leading,
+          spacing: 8
+        ) {
+          ForEach(Array(items.enumerated()), id: \.element.key) { position, item in
+            harnessCell(key: item.key, share: shares[position], tokens: item.value)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
       }
     }
     .accessibilityElement(children: .combine)
+  }
+
+  private func harnessName(_ key: String) -> String {
+    if let localized = store.strings["harness." + key], !localized.isEmpty { return localized }
+    return key == "acp" ? "ACP" : key.uppercased()
+  }
+
+  private func harnessCell(key: String, share: Int, tokens: Double) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      HStack(spacing: 5) {
+        Circle().fill(Palette.harness(key)).frame(width: 6, height: 6)
+        Text(harnessName(key)).lineLimit(1)
+        Text("\(share)%")
+          .foregroundStyle(Palette.ink3)
+          .fixedSize()
+      }
+      .font(.system(size: 10.5))
+      .foregroundStyle(Palette.ink2)
+      Text(Fmt.tokens(tokens))
+        .font(NumFont.font(16))
+        .padding(.leading, 11)
+    }
+    .monospacedDigit()
   }
 
   /// First day on the left, "Today" on the right; hovering the chart names the exact day.
@@ -3832,7 +3907,7 @@ struct UsagePage: View {
           .lineLimit(1)
           .truncationMode(.tail)
           .frame(maxWidth: .infinity, alignment: .leading)
-          Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
+          Text(model.tokens > 0 ? Fmt.tokens(model.tokens) : (model.money > 0 ? Fmt.money(model.money) : "—")).fontWeight(.semibold)
         }
         .font(.system(size: 12))
         .monospacedDigit()
@@ -3876,13 +3951,13 @@ struct UsagePage: View {
   }
 
   private var taskList: some View {
-    let tasks = view.tasks.sorted { $0.value > $1.value }
+    let tasks = view.tasks.sorted { $0.tokens != $1.tokens ? $0.tokens > $1.tokens : $0.value > $1.value }
     return VStack(spacing: 0) {
       if tasks.isEmpty {
         emptyRow(store.s("noTasksToday"))
       }
       ForEach(tasks) { task in
-        UsageTaskRow(task: task, runningLabel: store.s("running")) {
+        UsageTaskRow(task: task, runningLabel: store.s("running"), tokenUnit: store.s("tokenUnit")) {
           controller.emitAndClose(["type": "open-session", "sessionId": task.sessionId])
         }
       }
@@ -3970,9 +4045,24 @@ struct UsagePlanRow: View {
 struct UsageTaskRow: View {
   let task: MBTask
   let runningLabel: String
+  let tokenUnit: String
   let action: () -> Void
   @State private var hovering = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var showsTokens: Bool {
+    task.tokens > 0 || task.value <= 0
+  }
+
+  private var metricText: String {
+    showsTokens
+      ? Fmt.tokens(task.tokens)
+      : Fmt.money(task.value, symbol: Fmt.taskSymbol)
+  }
+
+  private var accessibilityMetric: String {
+    showsTokens ? "\(metricText) \(tokenUnit)" : metricText
+  }
 
   var body: some View {
     Button(action: action) {
@@ -3990,7 +4080,7 @@ struct UsageTaskRow: View {
           Circle().fill(Palette.harness(task.harness)).frame(width: 6, height: 6)
         }
         Text(task.title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-        Text(Fmt.money(task.value, symbol: Fmt.taskSymbol)).fontWeight(.semibold)
+        Text(metricText).fontWeight(.semibold)
       }
       .font(.system(size: 12))
       .monospacedDigit()
@@ -4003,8 +4093,8 @@ struct UsageTaskRow: View {
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
     .help(task.title)
     .accessibilityLabel(task.running
-      ? "\(task.title), \(runningLabel), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))"
-      : "\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
+      ? "\(task.title), \(runningLabel), \(accessibilityMetric)"
+      : "\(task.title), \(accessibilityMetric)")
   }
 }
 

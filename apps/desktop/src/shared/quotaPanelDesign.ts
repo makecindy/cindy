@@ -43,6 +43,7 @@ export const QUOTA_PANEL_DESIGN = {
     codex: ['#7a9dff', '#7a9dff'],
     codex2: ['#7a9dff73', '#7a9dff66'],
     pi: ['#14b8a6', '#2dd4bf'],
+    acp: ['#7c3aed', '#a78bfa'],
   },
 };
 export type QuotaPanelDesign = typeof QUOTA_PANEL_DESIGN;

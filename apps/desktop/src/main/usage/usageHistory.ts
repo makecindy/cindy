@@ -70,9 +70,11 @@ export {
 import { currentLedgerCurrency } from './ledgerCurrency.js';
 import {
   addCompatibleRegionalMoney,
+  convertMoneyForDisplay,
   normalizeRegionalMoney,
   USD_TO_CNY_FIXED_RATE,
   type MoneyCurrency,
+  type MoneyEstimateReason,
   type RegionalMoney,
   zeroUsageMoney,
 } from '../../shared/regionalMoney.js';
@@ -94,7 +96,8 @@ const MODEL_WINDOW_DAYS = 30;
 // v4:恢复 CN usage 的 CNY 账本口径，并让订阅 USD 估值按 6.7 投影到 CNY。
 // v6：重算每日展示投影，避免迁移前的 USD 历史继续沿用已归零的旧缓存。
 // v10：重算曾将独立目录模型按推理档位、日期或版本后缀合并的展示聚合。
-const DISK_CACHE_VERSION = 10;
+// v11：聚合展示把异币种金额按固定汇率换算到当前展示币种，并合并同模型跨币种拆分行，作废旧截断缓存。
+const DISK_CACHE_VERSION = 11;
 const DISK_CACHE_FILE = 'usage-history.json';
 /** 后台刷新完成后, renderer 的短轮询能拿到 fresh payload, 避免 stale 状态自循环。 */
 const MEMORY_FRESH_MS = 10_000;
@@ -709,21 +712,20 @@ export async function readUsageHistoryWith(
     kind: 'value-estimate',
     estimateReasons: ['subscription-value'],
   });
-  const keepCompatibleMoney = (money: RegionalMoney): RegionalMoney => {
-    return money.currency === ledgerCurrency ? money : { ...money, amount: 0, currency: ledgerCurrency };
-  };
+  const toDisplayMoney = (money: RegionalMoney): RegionalMoney =>
+    convertMoneyForDisplay(money, ledgerCurrency);
   const addOrZero = (
     values: RegionalMoney[],
     kind: 'actual-cost' | 'value-estimate' = 'actual-cost',
   ): RegionalMoney =>
     addCompatibleRegionalMoney(
-      values.filter(value => value.currency === ledgerCurrency),
+      values.map(toDisplayMoney),
       ledgerCurrency,
     ) ?? (kind === 'actual-cost' ? zeroActual() : zeroEstimate());
   // 日账按币种拆开取回，折叠推迟到这里 —— 与上面等 pricing 是同一个理由：折叠依赖账本
   // 币种，而它要等报价快照恢复才确定。若在 getAllSpendDays 内部折叠，冷启动时会先按
   // 兜底币种把本账号那一行丢掉，等到这里再怎么等也拿不回来。
-  // 与 model 行选择同一币种，日总额、模型分段和小组件保持一致。
+  // 异币种金额在读侧按固定汇率换算到目标展示币种，不改写原始账本，也不再静默归零。
   const allDays = spendDayRows.map((row) => ({
     day: row.day,
     money: addOrZero(row.monies),
@@ -734,9 +736,9 @@ export async function readUsageHistoryWith(
 
   const allModelRows = pricedModels.map((row) => ({
     ...row,
-    money: keepCompatibleMoney(row.money),
-    acpHasEstimate: row.agentKind === 'acp' && row.money.kind === 'value-estimate' && row.money.currency === ledgerCurrency,
-    acpMissingPrice: row.agentKind === 'acp' && (row.acpMissingPrice === true || row.money.kind !== 'value-estimate' || row.money.currency !== ledgerCurrency),
+    money: toDisplayMoney(row.money),
+    acpHasEstimate: row.agentKind === 'acp' && row.money.kind === 'value-estimate',
+    acpMissingPrice: row.agentKind === 'acp' && (row.acpMissingPrice === true || row.money.kind !== 'value-estimate'),
   }));
   const modelRows = modelCutoff === null
     ? allModelRows
@@ -843,30 +845,100 @@ export async function readUsageHistoryWith(
   const models = [...byKey.values()];
 
   // 每日 × 模型明细 (30 天窗口) — 堆叠柱状图分段。金额口径与 models 一致:
-  // Claude 实报 $, Codex 行按价格表折算 (无价格 → 0, 该模型只出现在图例 token 行)。
-  const modelDaily: UsageHistoryModelDay[] = modelRows.map((row) => {
+  // 合并同一天、同一 agent 与模型键下的多币种行（例如历史拆分写入的 CNY token 行与 USD 估值行），
+  // 保持「每键一行」，避免模型明细重复或按单价折算任务价值时 token 与金额分离。
+  const modelDailyBuckets = new Map<string, {
+    day: string;
+    agentKind: UsageHistoryModel['agentKind'];
+    identity: ReturnType<typeof resolveModel>;
+    source?: string;
+    providerId?: string;
+    engineName?: string;
+    requestCount?: number;
+    apiMonies: RegionalMoney[];
+    estimateMonies: RegionalMoney[];
+    acpHasEstimate: boolean;
+    acpMissingPrice: boolean;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheCreateTokens: number;
+  }>();
+  for (const row of modelRows) {
     const agentKind = usageAgentKind(row.agentKind);
-    const apiMoney = row.money.kind === 'actual-cost' ? row.money : zeroActual();
-    const subscriptionEstimateMoney = (row.acpHasEstimate || (agentKind !== 'acp' && isSubscriptionUsageModel(row.model))) && row.money.kind === 'value-estimate'
-      ? row.money : zeroEstimate();
+    const identity = resolveModel(row.model);
+    const bucketKey = [row.day, agentKind, row.model, row.source ?? '', row.providerId ?? ''].join('\u0000');
+    let bucket = modelDailyBuckets.get(bucketKey);
+    if (!bucket) {
+      bucket = {
+        day: row.day,
+        agentKind,
+        identity,
+        source: row.source,
+        providerId: row.providerId,
+        engineName: row.engineName,
+        requestCount: row.requestCount,
+        apiMonies: [],
+        estimateMonies: [],
+        acpHasEstimate: false,
+        acpMissingPrice: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+      };
+      modelDailyBuckets.set(bucketKey, bucket);
+    } else {
+      if (row.engineName && !bucket.engineName) bucket.engineName = row.engineName;
+      if (row.requestCount !== undefined) {
+        bucket.requestCount = (bucket.requestCount ?? 0) + row.requestCount;
+      }
+    }
+    if (row.money.kind === 'actual-cost' && row.money.amount > 0) {
+      bucket.apiMonies.push(row.money);
+    }
+    const isEstimateRow =
+      (row.acpHasEstimate || (agentKind !== 'acp' && isSubscriptionUsageModel(row.model))) &&
+      row.money.kind === 'value-estimate';
+    if (isEstimateRow && (row.money.amount > 0 || row.acpHasEstimate)) {
+      bucket.estimateMonies.push(row.money);
+    }
+    if (row.acpHasEstimate) bucket.acpHasEstimate = true;
+    if (row.acpMissingPrice) bucket.acpMissingPrice = true;
+    bucket.inputTokens += row.inputTokens;
+    bucket.outputTokens += row.outputTokens;
+    bucket.cacheReadTokens += row.cacheReadTokens;
+    bucket.cacheCreateTokens += row.cacheCreateTokens;
+  }
+  const modelDaily: UsageHistoryModelDay[] = [...modelDailyBuckets.values()].map((bucket) => {
+    const apiMoney = bucket.apiMonies.length > 0 ? addOrZero(bucket.apiMonies, 'actual-cost') : zeroActual();
+    const nonZeroEstimates = bucket.estimateMonies.filter((value) => value.amount > 0);
+    const subscriptionEstimateMoney =
+      nonZeroEstimates.length > 0
+        ? addOrZero(nonZeroEstimates, 'value-estimate')
+        : bucket.estimateMonies.length > 0
+          ? addOrZero(bucket.estimateMonies, 'value-estimate')
+          : zeroEstimate();
     const money = apiMoney.amount > 0 ? apiMoney : subscriptionEstimateMoney;
     return {
-      ...(agentKind === 'acp' ? { acpHasEstimate: row.acpHasEstimate, acpMissingPrice: Boolean(row.acpMissingPrice) } : {}),
-      day: row.day,
-      agentKind,
-      requestCount: row.requestCount,
-      source: row.source,
-      providerId: row.providerId,
-      ...(row.engineName && { engineName: row.engineName }),
-      ...resolveModel(row.model),
+      ...(bucket.agentKind === 'acp'
+        ? { acpHasEstimate: bucket.acpHasEstimate, acpMissingPrice: bucket.acpMissingPrice }
+        : {}),
+      day: bucket.day,
+      agentKind: bucket.agentKind,
+      requestCount: bucket.requestCount,
+      source: bucket.source,
+      providerId: bucket.providerId,
+      ...(bucket.engineName && { engineName: bucket.engineName }),
+      ...bucket.identity,
       money,
       apiMoney,
       subscriptionEstimateMoney,
-      tokens: row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheCreateTokens,
-      inputTokens: row.inputTokens,
-      outputTokens: row.outputTokens,
-      cacheReadTokens: row.cacheReadTokens,
-      cacheCreateTokens: row.cacheCreateTokens,
+      tokens: bucket.inputTokens + bucket.outputTokens + bucket.cacheReadTokens + bucket.cacheCreateTokens,
+      inputTokens: bucket.inputTokens,
+      outputTokens: bucket.outputTokens,
+      cacheReadTokens: bucket.cacheReadTokens,
+      cacheCreateTokens: bucket.cacheCreateTokens,
     };
   });
   // 可比金额 (实报或估算) 降序; 无金额的 token-only 行排最后 (按 token 量降序)
@@ -928,12 +1000,22 @@ export async function readUsageHistoryWith(
     activeDayMin,
     anomalyMinToday,
   });
-  const trailing7Approximate = allDays.some(
+  const trailing7ApproxRows = allDays.filter(
     (row) =>
       row.day >= shiftDayKey(todayKey, -7) &&
       row.day < todayKey &&
       row.money.approximate,
   );
+  const trailing7Approximate = trailing7ApproxRows.length > 0;
+  const trailing7Reasons: MoneyEstimateReason[] = trailing7Approximate
+    ? [
+        ...new Set<MoneyEstimateReason>(
+          trailing7ApproxRows.flatMap(
+            (row): MoneyEstimateReason[] => row.money.estimateReasons ?? ['legacy-usd'],
+          ),
+        ),
+      ]
+    : [];
   const today =
     allDays.find((row) => row.day === todayKey && row.money.currency === ledgerCurrency)?.money ??
     zeroActual();
@@ -966,8 +1048,8 @@ export async function readUsageHistoryWith(
               currency: ledgerCurrency,
               approximate: trailing7Approximate,
               kind: 'actual-cost',
-              ...(trailing7Approximate
-                ? { estimateReasons: ['legacy-usd'] }
+              ...(trailing7Reasons.length > 0
+                ? { estimateReasons: trailing7Reasons }
                 : {}),
             },
     },

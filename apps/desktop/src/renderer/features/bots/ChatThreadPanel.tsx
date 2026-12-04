@@ -5,8 +5,8 @@ import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 /**
- * 话题（Thread）面板：与主时间线同一套消息行（BotGroupTimelineItem）与密度规则——根消息、
- * 「N 条回复」分隔、回复按作者五分钟合并；有新回复且读者在底部时跟到底。
+ * 话题（Thread）面板：复用 `BotGroupTimelineItem` 的 `presentation="thread"` 无气泡讨论流——原消息与
+ * 各方回复均去外层气泡并铺满窄栏宽度、「N 条回复」分隔、回复按作者五分钟合并；有新回复且读者在底部时跟到底。
  *
  * 读取：可见时读一次，可见期间本群推送触发重读；同一时刻只有一个读取在飞，期间的推送合并成一次
  * 补读。回复用群聊同一个输入框的话题模式（BotGroupComposer `mode="thread"`），发出即乐观插入，
@@ -741,9 +741,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     return () => observer.disconnect();
   }, [pinToBottom]);
 
-  const renderRow = (message: BotGroupTimelineMessage, continued: boolean, inlineDate = false) => {
-    const member = message.authorBotId ? memberById.get(message.authorBotId) : undefined;
-    const authorName = (member && !member.assistant && message.authorKind !== 'system' ? botGroupMemberDisplayName(member) : '') || message.authorName || member?.name || '';
+  const renderRow = (message: BotGroupTimelineMessage, continued: boolean, inlineDate = false, isRoot = false) => {
+    const isSelf = message.authorKind === 'user' && message.isSelf !== false;
+    const member = (message.authorBotId ? memberById.get(message.authorBotId) : undefined)
+      ?? (isSelf ? members.find(candidate => candidate.isSelf === true) : undefined);
+    const authorName = (member && !member.assistant && message.authorKind !== 'system' ? botGroupMemberDisplayName(member) : '')
+      || message.authorName
+      || member?.name
+      || (isSelf ? t('bots.dmThread.you') : '');
     const isOtherHuman = message.authorKind === 'user' && message.isSelf === false;
     const owned = isOtherHuman ? botGroupOwnedBotNames(member, members).join(separator) : '';
     const shared = message.id !== root?.id && !message.pending ? sharedState(message.id) : null;
@@ -753,13 +758,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
     return (
       <BotGroupTimelineItem
+        firstRow={isRoot}
+        presentation="thread"
         pluginUi={pluginUi}
         message={message}
         continued={continued}
         inlineDate={inlineDate}
         timelineDay={inlineDate ? timelineDay : undefined}
         authorName={authorName}
-        avatar={{ name: authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
+        avatar={member ? { name: authorName, avatar: member.avatar ?? null, avatarUrl: member.avatarUrl, avatarColor: member.avatarColor ?? null } : undefined}
         ownerOf={owned || undefined}
         department={isOtherHuman ? member?.department ?? undefined : undefined}
         departmentPath={isOtherHuman ? member?.departmentPath ?? undefined : undefined}
@@ -850,7 +857,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={focus} onLocated={onLocated}
               renderItem={itemIndex => {
                 if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">
-                  {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true)}</Fragment>)}
+                  {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)}
                 </ThreadPanelRoot>;
                 if (hasMore && itemIndex === 1) return <div className="mt-2"><Button variant="secondary" size="sm" onClick={() => void read(pageBefore ?? replies[0]?.sequence)}>{t('bots.groupChat.timeline.loadEarlier')}</Button></div>;
                 const index = itemIndex - 1 - Number(hasMore);

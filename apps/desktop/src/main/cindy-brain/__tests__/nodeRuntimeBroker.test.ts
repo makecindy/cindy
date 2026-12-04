@@ -3834,6 +3834,53 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
+  // #14989, unit: stop before fork has no transport/child to carry attribution.
+  // A later stop must not overwrite the cause of an already cancelled opening.
+  it.each([undefined, 'plugin-update'] as const)('preserves first stop cause while the proxy is pending (%s)', async reason => {
+    let ready!: (url: string) => void;
+    const prepareLocalHarnessProxy = vi.fn()
+      .mockReturnValueOnce(new Promise<string>(resolve => { ready = resolve; }))
+      .mockRejectedValueOnce(new Error('fixture proxy preparation failed'));
+    const spawnChildProcess = vi.fn();
+    const ghost = harnessGhost();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, prepareLocalHarnessProxy, spawnChildProcess });
+    const updateMessage = 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
+    try {
+      const starting = broker.spawnHarness('node-ghost', 'dsh').catch((error: unknown) => error);
+      await broker.stopAndWait('node-ghost', reason);
+      broker.stop('node-ghost', reason ? undefined : 'plugin-update');
+      // A newly arriving opening reports the current gate, not the older opening's first stop.
+      if (reason) await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.not.toThrow(updateMessage);
+      else await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow(updateMessage);
+      broker.resumeHarnesses('node-ghost');
+      ready('http://127.0.0.1:8080');
+      const failure = await starting;
+      expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+      if (reason) expect((failure as Error).message).toBe(updateMessage);
+      else expect((failure as Error).message).toContain('changed');
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('fixture proxy preparation failed');
+      expect(spawnChildProcess).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  // #14989, unit: exit before the spawn handshake also precedes ACP transport creation.
+  it.each(['update', 'ordinary-first', 'failed-update'] as const)('preserves pre-transport handshake stop attribution (%s)', async mode => {
+    const { broker, spawned } = setupHarness(harnessGhost(), false);
+    try {
+      const starting = broker.spawnHarness('node-ghost', 'dsh').catch((error: unknown) => error);
+      if (mode === 'failed-update') vi.spyOn(spawned[0]!.proc, 'kill').mockReturnValue(false);
+      if (mode === 'ordinary-first') broker.stop('node-ghost');
+      const stopping = broker.stopAndWait('node-ghost', 'plugin-update');
+      if (mode === 'failed-update') spawned[0]!.proc.emit('exit', 0, null);
+      await stopping;
+      const failure = await starting;
+      expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+      const updateMessage = 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
+      if (mode === 'update') expect((failure as Error).message).toBe(updateMessage);
+      else expect((failure as Error).message).not.toBe(updateMessage);
+    } finally { broker.destroyAll(); }
+  });
+
   // Unit: broker-only logging checks missed ACP's independent exit diagnostic.
   // A split synthetic secret followed by exit must stay opaque in both Host logs;
   // default diagnostics and ACP business output retain their existing behavior.
@@ -4013,6 +4060,44 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(spawned).toHaveLength(2);
       broker.resumeHarnesses('node-ghost');
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
+    } finally { broker.destroyAll(); }
+  });
+
+  // #14989 · unit: broker -> actual ACP transport close payload. Previous stop tests did not
+  // distinguish update intent from an ordinary stop, nor stale context on a replacement process.
+  // Minimal input: an engine stopped for update, followed by a newly spawned engine stopped normally.
+  it('binds update stop context to the stopped engine process, not its replacement', async () => {
+    const { broker } = setupHarness(harnessGhost());
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh');
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('update-fixture')).onClose(closed);
+      await broker.stopAndWait('node-ghost', 'plugin-update');
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'plugin-update' }));
+      broker.resumeHarnesses('node-ghost');
+      const next = await broker.spawnHarness('node-ghost', 'dsh');
+      const nextClosed = vi.fn();
+      createAcpProcessTransport(next, createConsoleLogger('update-fixture')).onClose(nextClosed);
+      await broker.stopAndWait('node-ghost');
+      expect(nextClosed).toHaveBeenCalledWith({ reason: 'peer-exited', detail: 'exit null SIGTERM' });
+    } finally { broker.destroyAll(); }
+  });
+
+  // #14989 · unit: an unsuccessful update signal cannot explain a later independent exit.
+  it.each(['false', 'throw'] as const)('does not attribute an exit to a %s update kill', async (failure) => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh');
+      vi.spyOn(proc, 'kill').mockImplementationOnce(() => {
+        if (failure === 'throw') throw new Error('fixture kill rejected');
+        return false;
+      });
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('update-fixture')).onClose(closed);
+      const stopping = broker.stopAndWait('node-ghost', 'plugin-update');
+      spawned[0]!.proc.emit('exit', 0, null);
+      await stopping;
+      expect(closed).toHaveBeenCalledWith({ reason: 'peer-exited', detail: 'exit 0' });
     } finally { broker.destroyAll(); }
   });
 

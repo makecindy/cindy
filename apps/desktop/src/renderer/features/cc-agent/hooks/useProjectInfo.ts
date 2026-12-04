@@ -14,7 +14,9 @@ async function refresh() {
   const currentRevision = ++revision;
   const owner = getDataOwnerGeneration();
   try {
-    const next = await window.electronAPI.localDb.projectAliases.snapshot();
+    const projectAliases = window.electronAPI?.localDb?.projectAliases;
+    if (!projectAliases) return;
+    const next = await projectAliases.snapshot();
     if (currentRevision !== revision || !isDataOwnerGenerationCurrent(owner)) return;
     snapshot = next;
     listeners.forEach((fn) => fn());
@@ -25,10 +27,13 @@ async function refresh() {
 function subscribe(fn: () => void) {
   listeners.add(fn);
   if (listeners.size === 1) {
-    unsubscribe = window.electronAPI.localDb.projectAliases.onChanged(() => {
+    const projectAliases = window.electronAPI?.localDb?.projectAliases;
+    if (projectAliases) {
+      unsubscribe = projectAliases.onChanged(() => {
+        void refresh();
+      });
       void refresh();
-    });
-    void refresh();
+    }
   }
   return () => {
     listeners.delete(fn);
@@ -40,15 +45,21 @@ function subscribe(fn: () => void) {
     }
   };
 }
+const NOOP_SUBSCRIBE = () => () => {};
+
 export function useProjectInfo(deviceId: string | null) {
-  const local = useSyncExternalStore(subscribe, () =>
-    snapshot?.ownerStamp?.dataOwnerId === getDataOwnerGeneration().dataOwnerId
-      ? snapshot
-      : undefined,
+  const local = useSyncExternalStore(
+    deviceId ? NOOP_SUBSCRIBE : subscribe,
+    () =>
+      deviceId
+        ? undefined
+        : snapshot?.ownerStamp?.dataOwnerId === getDataOwnerGeneration().dataOwnerId
+          ? snapshot
+          : undefined,
   );
   const remote = useSyncExternalStore(
-    remoteProjectAliases.subscribe,
-    remoteProjectAliases.getSnapshot,
+    deviceId ? remoteProjectAliases.subscribe : NOOP_SUBSCRIBE,
+    () => (deviceId ? remoteProjectAliases.getSnapshot().get(deviceId) : undefined),
   );
-  return deviceId ? remote.get(deviceId) : local;
+  return deviceId ? remote : local;
 }

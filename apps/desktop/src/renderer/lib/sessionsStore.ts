@@ -846,6 +846,11 @@ export const sessionsStore = {
     };
   },
 
+  /** 原始桶是否达到查询上限（不含乐观创建预览）；满桶可能还有更早的任务。 */
+  isAtLimit(filter: ListStatusFilter): boolean {
+    return (cache.get(filter)?.length ?? 0) >= DEFAULT_LIMIT;
+  },
+
   /** 当前桶快照；null 表示该桶尚未加载过（hook 据此判定 isLoading 初值）。 */
   getByFilter(filter: ListStatusFilter): Session[] | null {
     const rows = cache.get(filter);
