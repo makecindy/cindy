@@ -3623,6 +3623,7 @@ it.each([
   { nextWorkspace: 'original-workspace', expected: 'ready' },
 ])('keeps Codex slot capacity only for the same verified workspace ($expected)', async ({ nextWorkspace, expected }) => {
   h.pools.openai = { strategy: 'expiring', accounts: [account('second')] };
+  h.login.mockClear();
   let workspace = 'original-workspace';
   let usedPercent = 20;
   const now = Date.now();
@@ -3648,6 +3649,41 @@ it.each([
   h.login.mockImplementationOnce(async () => { workspace = nextWorkspace; usedPercent = 5; });
   await runSubscriptionAccountCommand({
     providerId: 'openai', action: 'login', accountId: 'second', loginKey: 'capacity-relogin',
+  });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe(expected);
+});
+
+it.each([
+  { nextWorkspace: 'another-workspace', expected: 'warming' },
+  { nextWorkspace: 'original-workspace', expected: 'ready' },
+])('applies the same verified-workspace rule to the native default Codex slot ($expected)', async ({ nextWorkspace, expected }) => {
+  h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+  h.login.mockClear();
+  let workspace = 'original-workspace';
+  let usedPercent = 20;
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 86_400;
+  h.tokens.mockImplementation(async () => ({ chatgptAccountId: workspace, canDispatch: () => true }));
+  h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+    limitId: 'codex', updatedAt: Date.now(), primary: null,
+    secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+  } } } }));
+  await readSubscriptionPool('openai');
+
+  const store = getSubscriptionCapacityStore();
+  const accountScopeKey = codexCapacityAccountKey('default');
+  const poolKey = 'weekly';
+  store.clearAccount(accountScopeKey);
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent: 0, atMs: now - 2_000,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  store.recordTurn({ accountScopeKey, poolKey, usd: 10, tokens: 100_000, cacheReadTokens: 0, atMs: now - 1_000 });
+  store.observeQuota({ accountScopeKey, poolKey, usedPercent, atMs: now,
+    resetsAtMs: resetsAt * 1_000, windowMinutes: 10_080 });
+  expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe('ready');
+
+  h.login.mockImplementationOnce(async () => { workspace = nextWorkspace; usedPercent = 5; });
+  await runSubscriptionAccountCommand({
+    providerId: 'openai', action: 'login', accountId: 'default', loginKey: 'capacity-relogin-default',
   });
   expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe(expected);
 });

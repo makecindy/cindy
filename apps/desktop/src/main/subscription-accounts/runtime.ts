@@ -1350,7 +1350,7 @@ async function snapshot(
           const restored = restoreUsage(provider, confirmed, savedUsage, fingerprint);
           current = afterRestore !== beforeRestore ? afterRestore ?? restored : restored;
         }
-        if (id !== 'default' && fingerprint && previousFingerprint !== fingerprint
+        if (fingerprint && previousFingerprint !== fingerprint
           && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id);
         const sameAccount = (previous: AccountSnapshot | undefined) => previous?.auth.identity === auth.identity
           && (provider !== 'openai' || (!!accountKey && previous?.accountKey === accountKey));
