@@ -2119,6 +2119,65 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     }
   });
 
+  it.each(['retry', 'fresh'])('routes results after two undrained Stops when the third input is %s', async thirdUuid => {
+    const { handle, stream, events, fakeQueries } = await startSessionWithStream();
+    try {
+      const send = (messageUuid: string) => handle.send({ type: 'user', content: 'retry request' }, { messageUuid });
+      await send('retry');
+      await handle.abort();
+      await send('retry');
+      await handle.abort();
+      await send(thirdUuid);
+      expect(fakeQueries).toHaveLength(1);
+      if (thirdUuid === 'retry') {
+        stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'retry' });
+        stream.emit({ ...interruptedTurnResult(), user_message_uuids: ['retry'] });
+        stream.emit(taskProgress('barrier', 'local_bash'));
+        await waitFor(() => taskEvents(events).length > 0, 'read past both late results');
+        expect(handle.isTurnRunning?.()).toBe(true);
+        expect(events.filter(isProductTerminal)).toHaveLength(0);
+        return;
+      }
+      stream.emit({ ...interruptedTurnResult(), user_message_uuid: thirdUuid, result: 'Upstream unavailable' });
+      await waitFor(() => events.some(event => event.type === 'done'), 'third input settled');
+      expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+        isTerminal: true, message: expect.stringContaining('Upstream unavailable'),
+      });
+      expect(handle.isTurnRunning?.()).toBe(false);
+      stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'retry' });
+      stream.emit({ ...interruptedTurnResult(), user_message_uuids: ['retry'] });
+      stream.emit(taskProgress('barrier', 'local_bash'));
+      await waitFor(() => taskEvents(events).length > 0, 'read stale results after the fresh failure');
+      expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+      expect(events.filter(event => event.type === 'done')).toHaveLength(1);
+    } finally {
+      stream.end();
+      await handle.close();
+    }
+  });
+
+  it('does not publish a delayed interruption as the current failure when the retry result arrives first', async () => {
+    const { handle, stream, events } = await startSessionWithStream();
+    try {
+      const send = () => handle.send({ type: 'user', content: 'retry' }, { messageUuid: 'shared' });
+      await send();
+      await handle.abort();
+      await send();
+      await handle.abort();
+      await send();
+      for (const result of ['Current upstream failure', 'First delayed interruption', 'Second delayed interruption']) {
+        stream.emit({ ...interruptedTurnResult(), user_message_uuid: 'shared', result });
+      }
+      stream.emit(taskProgress('barrier', 'local_bash'));
+      await waitFor(() => taskEvents(events).length > 0, 'read past all three results');
+      expect(events.filter(isProductTerminal)).toHaveLength(0);
+      expect(handle.isTurnRunning?.()).toBe(true);
+    } finally {
+      stream.end();
+      await handle.close();
+    }
+  });
+
   it('keeps the wake latch across task_updated patches that omit task_type', async () => {
     const { handle, stream, events, fakeQuery } = await startSessionWithStream();
 

@@ -3539,6 +3539,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       nextRequestPriceVariant: 'standard',
     };
     const runtimeState: RuntimeState = newRuntimeState();
+    const unsettledInterruptedUuids = new Map<string, 'interrupted' | 'reused'>();
+    let rawInputMessageUuid: string | undefined;
     const beginNewTurn = (
       priceVariant: 'standard' | 'priority' = mutableFastMode ? 'priority' : 'standard',
       inputMessageUuid?: string,
@@ -3565,9 +3567,18 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
       // 代际前进: 迟到的被打断 result 据此被 translator 识别为已被本 send 接管。
+      if (turnState.interruptRequested && turnState.interruptGeneration === turnState.generation &&
+          rawInputMessageUuid && !unsettledInterruptedUuids.has(rawInputMessageUuid)) {
+        unsettledInterruptedUuids.set(rawInputMessageUuid, 'interrupted');
+      }
       turnState.generation += 1;
-      turnState.inputMessageUuid = turnState.interruptRequested && turnState.inputMessageUuid === inputMessageUuid
-        ? undefined : inputMessageUuid;
+      rawInputMessageUuid = inputMessageUuid;
+      if (inputMessageUuid && unsettledInterruptedUuids.has(inputMessageUuid)) {
+        unsettledInterruptedUuids.set(inputMessageUuid, 'reused');
+        turnState.inputMessageUuid = undefined;
+      } else {
+        turnState.inputMessageUuid = inputMessageUuid;
+      }
       // interruptRequested **刻意不在这里清**: watchdog / tool-loop guard 先置
       // turnInFlight=false 再 q.interrupt(), 用户立刻 send 会让 beginNewTurn 抢在
       // 被打断的 ResultMessage(error_during_execution) drain 之前执行 —— 在此清掉
@@ -6179,6 +6190,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       // q 换代: 上一代 q 的 pending interrupted result 不可能从新 q drain 出来,
       // 残留的 interruptRequested 会错误抑制新 q 首个真实 is_error 终态 —— 兜底清。
       turnState.interruptRequested = false;
+      unsettledInterruptedUuids.clear();
+      rawInputMessageUuid = undefined;
       continuationCancellationGeneration = null;
       lastSteerTurnGeneration = null;
       unconsumedSteeredMessageUuids = [];
@@ -6214,6 +6227,22 @@ export class ClaudeCodeAgent extends BaseAgent {
               !(canceledBridgeQueries.has(currentQ) && isTerminalTaskNotification)
             ) {
               continue;
+            }
+            if (rawMsg?.type === 'result' && unsettledInterruptedUuids.size > 0) {
+              const receipts = new Set(Array.isArray(rawMsg.user_message_uuids) ? rawMsg.user_message_uuids : []);
+              if (rawMsg.user_message_uuid) receipts.add(rawMsg.user_message_uuid);
+              if (!turnState.inputMessageUuid || !receipts.has(turnState.inputMessageUuid)) {
+                const stale = [...receipts].filter(uuid => unsettledInterruptedUuids.has(uuid));
+                if (stale.length > 0) {
+                  if (stale.length === 1 && unsettledInterruptedUuids.get(stale[0]) === 'interrupted') {
+                    unsettledInterruptedUuids.delete(stale[0]);
+                  }
+                  if (!unsettledInterruptedUuids.size && turnState.generation !== turnState.interruptGeneration) {
+                    turnState.interruptRequested = false;
+                  }
+                  continue;
+                }
+              }
             }
             if (activeBridgeKind !== null && queuedBridgeTurns === 0) {
               log.debug('bridge follow-up turn started — clearing bridge rewind resume point', {
@@ -8211,6 +8240,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       async close() {
         if (closed) return;
+        unsettledInterruptedUuids.clear();
         runtimeState.settledProxyUsage = undefined;
         // Closing/dead sessions settle through Session status (or their queued
         // terminal event), never through the successful task-stop path.
