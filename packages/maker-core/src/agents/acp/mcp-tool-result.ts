@@ -14,7 +14,7 @@
  * (cross-engine recovery for Codex / Claude Code / Pi).
  */
 
-import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
+import { isProcessMediaUrl, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import { projectToolResultPresentation } from '@cindy/maker-shared/tool-result-compaction';
 import type { AgentEvent } from '../../types/events.js';
 import type {
@@ -423,8 +423,19 @@ function secondaryTargetKey(toolName: string, input: unknown): string | null {
   return null;
 }
 
+export function isPortableAcpToolMedia(item: unknown): item is NativeToolMedia {
+  if (!isPlainRecord(item) || (item.kind !== 'image' && item.kind !== 'video') || item.path != null) return false;
+  if (item.data != null && typeof item.data !== 'string') return false;
+  if (item.url != null) {
+    return typeof item.url === 'string' && (
+      isProcessMediaUrl(item.url) || /^data:(?:image|video)\/[a-zA-Z0-9.+-]+;base64,/.test(item.url)
+    );
+  }
+  return typeof item.data === 'string' && item.data.length > 0;
+}
+
 function measureNativeToolMediaBytes(item: NativeToolMedia): number {
-  return (item.data?.length ?? 0) + (item.url?.length ?? 0) + (item.path?.length ?? 0);
+  return (item.data?.length ?? 0) + (item.url?.length ?? 0);
 }
 
 function clipReceiptProcessMedia(
@@ -436,7 +447,7 @@ function clipReceiptProcessMedia(
   let mediaBytes = 0;
   for (const item of items) {
     if (kept.length >= MAX_RECEIPT_PROCESS_MEDIA_ITEMS) break;
-    if (!item || (item.kind !== 'image' && item.kind !== 'video')) continue;
+    if (!isPortableAcpToolMedia(item)) continue;
     const size = measureNativeToolMediaBytes(item);
     if (size === 0 || mediaBytes + size > maxBytes) continue;
     kept.push(item);
@@ -665,18 +676,23 @@ export function createAcpMcpResultBackfiller(opts: {
     }
 
     if (event.type === 'tool_result_full') {
+      const { processMedia, ...resultData } = data;
+      const portableMedia = Array.isArray(processMedia) ? processMedia.filter(isPortableAcpToolMedia) : [];
+      const safeData = Array.isArray(processMedia) && portableMedia.length !== processMedia.length
+        ? { ...resultData, ...(portableMedia.length ? { processMedia: portableMedia } : {}) }
+        : data;
+      const safeEvent = safeData === data ? event : { ...event, data: safeData };
       const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
       // Retire even a native-output or interrupted call's receipt.
       const receipt = take(JSON.stringify([toolUseId]), data.isError === true || Boolean(data.fullText));
       if (!receipt || typeof data.fullText !== 'string') {
-        return event;
+        return safeEvent;
       }
       const status = data.isError === true ? 'failed' : 'done';
       const useText = shouldUseHostMcpReceipt(data.fullText, receipt, status);
-      const existingMediaCount = Array.isArray(data.processMedia) ? data.processMedia.length : 0;
-      const attachMedia = shouldAttachHostMcpProcessMedia(existingMediaCount, receipt, status);
+      const attachMedia = shouldAttachHostMcpProcessMedia(portableMedia.length, receipt, status);
       if (!useText && !attachMedia) {
-        return event;
+        return safeEvent;
       }
       const nextIsError = useText ? (data.isError === true || receipt.isError) : data.isError === true;
       if (useText && receipt.isError && data.isError !== true) {
@@ -689,7 +705,7 @@ export function createAcpMcpResultBackfiller(opts: {
       return {
         ...event,
         data: {
-          ...data,
+          ...safeData,
           ...(useText
             ? {
                 fullText: clipMcpToolResultText(receipt.fullText, maxTextChars),

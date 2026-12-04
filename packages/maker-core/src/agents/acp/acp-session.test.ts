@@ -3524,6 +3524,46 @@ describe('AcpAgent (the acp engine)', () => {
       processMedia: [{ kind: 'image', data: 'b'.repeat(16), mimeType: 'image/png' }],
     });
   });
+
+  it('does not forward filesystem references as ACP step attachments or let them mask inline media', () => {
+    const fileUrl = 'file:///test-fixtures/remote-screenshot.png';
+    const inlineBlock = { type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' };
+    const inlineMedia = { kind: 'image' as const, data: inlineBlock.data, mimeType: inlineBlock.mimeType };
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-portable-media' });
+    const nativeEvents = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'native-file-reference',
+      name: 'screenshot',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'resource_link', uri: fileUrl, mimeType: 'image/png' } }],
+      rawOutput: { content: [inlineBlock] },
+    });
+    expect(nativeEvents.find((event) => event.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'native-file-reference', fullText: fileUrl, isError: false, processMedia: [inlineMedia],
+    });
+
+    const input = { ghost_id: 'cindy-simulator', tool: 'screenshot' };
+    const bucket = createMcpToolResultBucket();
+    const mapEvent = createAcpMcpResultBackfiller({ takeMcpToolResult: bucket.take, serverNames: ['cindy'] });
+    const fileMedia = { kind: 'image' as const, url: fileUrl };
+    const pathMedia = { kind: 'image' as const, path: '/test-fixtures/remote-screenshot.png' };
+    bucket.record({
+      serverName: 'cindy', toolName: 'ghost_call', input, fullText: '', isError: false,
+      processMedia: [fileMedia, inlineMedia],
+    });
+    mapEvent({ type: 'tool_use', data: { toolUseId: 'remote-file-reference', toolName: 'mcp__cindy__ghost_call', input } });
+    expect(mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'remote-file-reference', fullText: fileUrl, isError: false, processMedia: [fileMedia, pathMedia] },
+    }).data).toEqual({
+      toolUseId: 'remote-file-reference', fullText: fileUrl, isError: false, processMedia: [inlineMedia],
+    });
+
+    expect(mapEvent({
+      type: 'tool_result_full',
+      data: { toolUseId: 'remote-no-receipt', fullText: fileUrl, isError: false, processMedia: [fileMedia, pathMedia] },
+    }).data).toEqual({ toolUseId: 'remote-no-receipt', fullText: fileUrl, isError: false });
+  });
 });
 
 // 测试价值

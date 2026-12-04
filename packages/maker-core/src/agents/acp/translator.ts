@@ -34,6 +34,7 @@ import type { AgentEvent } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
+  isPortableAcpToolMedia,
   parseAcpMcpToolName,
   shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
@@ -125,11 +126,10 @@ export function collectAcpToolProcessMedia(
       blocks.push(item);
     }
   }
-  const fromContent = collectNativeToolMedia(blocks);
+  const fromContent = collectNativeToolMedia(blocks).filter(isPortableAcpToolMedia);
   if (fromContent.length > 0) return fromContent;
-  if (Array.isArray(rawOutput)) return collectNativeToolMedia(rawOutput);
-  const rawRecord = asRecord(rawOutput);
-  return Array.isArray(rawRecord.content) ? collectNativeToolMedia(rawRecord.content) : [];
+  const rawBlocks = Array.isArray(rawOutput) ? rawOutput : asRecord(rawOutput).content;
+  return collectNativeToolMedia(rawBlocks).filter(isPortableAcpToolMedia);
 }
 
 /** Renders ACP tool call content (text, diffs, terminal refs) as the detail-panel text. */
