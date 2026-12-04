@@ -128,7 +128,6 @@ type MobileVoiceControllerOptions = {
     refinedText: string;
     start: number;
     end: number;
-    revertHistoryToRaw?: () => void;
   }) => void;
   onTimelineEvent?: (event: VoiceTimelineEvent) => void;
   /**
@@ -511,10 +510,7 @@ export function createMobileVoiceControllerSession(
         if (nextState === 'done' && pendingPreRefinedSubmission) {
           const pending = pendingPreRefinedSubmission;
           pendingPreRefinedSubmission = null;
-          options.onRefinementApplied?.({
-            ...pending,
-            revertHistoryToRaw: () => updateSubmittedHistory(pending.rawTranscriptText),
-          });
+          options.onRefinementApplied?.(pending);
         }
         if (nextState === 'done' || nextState === 'error') {
           doneWaiters.splice(0).forEach((resolve) => resolve());
@@ -557,14 +553,12 @@ export function createMobileVoiceControllerSession(
         if (applied) {
           updateSubmittedHistory(refinedText);
           if (voiceInsertion && submittedTextForLearning) {
-            const rawForUndo = submittedTextForLearning;
             options.onRefinementApplied?.({
               draft: latestDraft,
-              rawTranscriptText: rawForUndo,
+              rawTranscriptText: submittedTextForLearning,
               refinedText,
               start: voiceInsertion.start,
               end: voiceInsertion.end,
-              revertHistoryToRaw: () => updateSubmittedHistory(rawForUndo),
             });
           }
         }

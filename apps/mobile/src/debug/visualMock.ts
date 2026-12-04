@@ -220,6 +220,22 @@ const renamedDevices = new Map<string, string>();
 let workerRoles: Array<{ role: string; [key: string]: unknown }> = [
   { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
 ];
+// 模拟电脑上的 Worktree / 分支同步 / Checkout / 最近目录状态，用于 --mock 验收。
+let mockCurrentBranch = 'main';
+let mockBranchBehind = 2;
+let mockCheckoutDirtyFiles = [
+  'apps/mobile/src/session/WorktreeBranchSheet.tsx',
+  'apps/mobile/src/session/ProjectSettingsSheet.tsx',
+];
+let mockCheckoutStashes: Array<{ id: string; branch: string }> = [];
+let mockLastReceipt: { id: string; from: string; to: string; strategy: 'carry' | 'stash'; hadChanges: boolean } | null = null;
+const mockRestoredWorktreeSessions = new Set<string>();
+let mockRecentWorkdirs: Array<{ path: string; lastUsedAt: string; exists: boolean }> = [
+  { path: '/Users/demo/Projects/orbit-garden-zh', lastUsedAt: ISO_NOW, exists: true },
+  { path: '/Users/demo/Projects/cindy-demo', lastUsedAt: ISO_NOW, exists: true },
+  { path: '/Users/demo/Projects/design-system', lastUsedAt: ISO_NOW, exists: true },
+  { path: '/Users/demo/Projects/archived-prototype', lastUsedAt: ISO_NOW, exists: false },
+];
 
 // Extra computers belong to the management screen and its detail route only.
 const managementSamples = [
@@ -479,7 +495,7 @@ function resolveVisualMockGitRoot(rawCwd: string): string | null {
   return matched;
 }
 const visualForkReceipts = new Map<string, { fingerprint: string; receipt: ForkReceipt<RemoteSession> }>();
-const visualForkedSessions = new Map<string, RemoteSession>();
+const visualForkedSessions = new Map<string, { session: RemoteSession; messages: RemoteMessage[] }>();
 let visualForkSeq = 0;
 
 function forkVisualSession(
@@ -488,7 +504,11 @@ function forkVisualSession(
   target?: ForkTarget,
 ): RemoteSession {
   const source = visualMockSession(sourceSessionId);
+  const history = visualMockMessages(sourceSessionId);
+  const anchor = messageClientId ? history.findIndex(row => row.clientId === messageClientId) : history.length - 1;
+  if (messageClientId && anchor < 0) throw new DeviceLinkError('NOT_FOUND', 'Fork message not found');
   const id = `visual-fork-${++visualForkSeq}`;
+  const messages = history.slice(0, anchor + 1).map((row, index) => ({ ...row, id: `${id}:${index}`, sessionId: id }));
   const nowIso = new Date().toISOString();
   const agentKind: RemoteSession['agentKind'] = target
     ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
@@ -498,6 +518,7 @@ function forkVisualSession(
     id,
     title: `Fork of ${source.title}`,
     parentSessionId: source.id,
+    _count: { messages: messages.length },
     ...(messageClientId ? { forkedAtMessageId: messageClientId } : {}),
     agentKind,
     ...(target?.model ? { model: target.model } : {}),
@@ -508,7 +529,7 @@ function forkVisualSession(
     createdAt: nowIso,
     updatedAt: nowIso,
   };
-  visualForkedSessions.set(id, forked);
+  visualForkedSessions.set(id, { session: forked, messages });
   return forked;
 }
 
@@ -976,6 +997,9 @@ async function visualMockInvoke<T = unknown>(
         projectKey = `local:${baseDir}`;
         recordVisualCreatedDir(baseDir);
         if (request.repositoryUrl) visualMockGitRoots.add(normalizeVisualPosixPath(baseDir));
+        if (!mockRecentWorkdirs.some((row) => row.path === baseDir)) {
+          mockRecentWorkdirs = [{ path: baseDir, lastUsedAt: ISO_NOW, exists: true }, ...mockRecentWorkdirs];
+        }
       }
       if ('name' in changes) {
         if (typeof changes.name !== 'string' || changes.name.trim().length > 80) throw new Error('Invalid name');
@@ -1241,8 +1265,9 @@ async function visualMockInvoke<T = unknown>(
         isInsideWorktree: normalized.includes('/.cindy-worktrees/'),
         gitInstalled: true,
         repoRoot,
-        currentBranch: 'main',
+        currentBranch: mockCurrentBranch,
         supportsRecoveryKeyDiscard: true,
+        supportsCheckout: true,
       } as T;
     }
     case 'worktree:list-branches': {
@@ -1252,7 +1277,11 @@ async function visualMockInvoke<T = unknown>(
           code: 'NOT_GIT_REPO',
         });
       }
-      return { branches: ['main', 'feat/mobile-worktree', 'release/mobile'], current: 'main' } as T;
+      return {
+        branches: ['main', 'feat/mobile-worktree', 'release/mobile'],
+        current: mockCurrentBranch,
+        remoteDefaultBranch: 'refs/remotes/origin/main',
+      } as T;
     }
     case 'worktree:suggest-name':
       return { name: `demo-worktree-${++visualWorktreeSuggestSeq}` } as T;
@@ -1294,8 +1323,13 @@ async function visualMockInvoke<T = unknown>(
     case 'worktree:discard-precreated':
     case 'worktree:cancel-precreated':
       return { discarded: true, branchDeleted: true } as T;
-    case 'worktree:removal-preview':
-      return { hasWorktree: false, dirty: false } as T;
+    case 'worktree:removal-preview': {
+      const sid = String(args[0] ?? '');
+      return {
+        hasWorktree: sid === 'ui-mock-showcase-review-zh',
+        dirty: sid === 'ui-mock-showcase-review-zh',
+      } as T;
+    }
     case 'maker:list-plugin-engines':
       return visualPickerPluginEngines() as T;
     case 'maker:get-plugin-engine-usage':
@@ -1474,6 +1508,156 @@ async function visualMockInvoke<T = unknown>(
       workerRoles = kind === 'remember' ? [entry, ...rest] : rest;
       return { ok: true } as T;
     }
+    case 'worktree:branch-sync-status': {
+      const req = (args[0] ?? {}) as { branch?: string };
+      const branch = req.branch || mockCurrentBranch;
+      const remoteOnly = branch.startsWith('refs/remotes/');
+      const cleanName = branch.replace(/^refs\/remotes\/origin\//, '');
+      return {
+        branch,
+        remote: 'origin',
+        remoteBranch: cleanName,
+        remoteRef: `refs/remotes/origin/${cleanName}`,
+        remoteOnly,
+        ahead: 0,
+        behind: mockBranchBehind,
+        dirtyFiles: branch === mockCurrentBranch ? mockCheckoutDirtyFiles.length : 0,
+        checkoutPath: branch === mockCurrentBranch ? '/Users/demo/Projects/orbit-garden-zh' : undefined,
+      } as T;
+    }
+    case 'worktree:sync-branch': {
+      const req = (args[0] ?? {}) as { branch?: string };
+      const branch = req.branch || mockCurrentBranch;
+      const updated = mockBranchBehind;
+      mockBranchBehind = 0;
+      const cleanName = branch.replace(/^refs\/remotes\/origin\//, '');
+      return {
+        updated,
+        status: {
+          branch,
+          remote: 'origin',
+          remoteBranch: cleanName,
+          remoteRef: `refs/remotes/origin/${cleanName}`,
+          remoteOnly: branch.startsWith('refs/remotes/'),
+          ahead: 0,
+          behind: 0,
+          dirtyFiles: branch === mockCurrentBranch ? mockCheckoutDirtyFiles.length : 0,
+          checkoutPath: branch === mockCurrentBranch ? '/Users/demo/Projects/orbit-garden-zh' : undefined,
+        },
+      } as T;
+    }
+    case 'worktree:checkout': {
+      const req = (args[0] ?? {}) as {
+        action: 'status' | 'switch' | 'undo' | 'restore' | 'result';
+        branch?: string;
+        strategy?: 'carry' | 'stash';
+        stashId?: string;
+        operationId?: string;
+      };
+      if (req.action !== 'status' && !/^[a-f0-9-]{36}$/.test(String(req.operationId ?? ''))) {
+        throw new Error('INVALID_PARAMS: Invalid operation');
+      }
+      const buildStatus = () => ({
+        current: mockCurrentBranch,
+        head: 'a1b2c3d',
+        files: [...mockCheckoutDirtyFiles],
+        fileDetails: {
+          'apps/mobile/src/session/WorktreeBranchSheet.tsx': { added: 42, removed: 6 },
+          'apps/mobile/src/session/ProjectSettingsSheet.tsx': { added: 28, removed: 2 },
+        },
+        fingerprint: `${mockCurrentBranch}:${mockCheckoutDirtyFiles.length}`,
+        sessions: [{ id: 'ui-mock-showcase-review-zh', name: '代码审查演示', running: false }],
+        occupied: [],
+        carryAllowed: true,
+        stashes: [...mockCheckoutStashes],
+      });
+      if (req.action === 'switch' && req.branch) {
+        const from = mockCurrentBranch;
+        const to = req.branch.replace(/^refs\/remotes\/origin\//, '');
+        const hadChanges = mockCheckoutDirtyFiles.length > 0;
+        const strategy = req.strategy ?? 'carry';
+        if (hadChanges && strategy === 'stash') {
+          mockCheckoutStashes = [
+            { id: `stash-${Date.now()}`, branch: from },
+            ...mockCheckoutStashes,
+          ];
+          mockCheckoutDirtyFiles = [];
+        }
+        mockCurrentBranch = to;
+        mockLastReceipt = { id: `rcpt-${Date.now()}`, from, to, strategy, hadChanges };
+        return {
+          status: buildStatus(),
+          receipt: {
+            ...mockLastReceipt,
+            sessions: [{ id: 'ui-mock-showcase-review-zh', name: '代码审查演示', running: false }],
+          },
+        } as T;
+      }
+      if (req.action === 'undo' && mockLastReceipt) {
+        mockCurrentBranch = mockLastReceipt.from;
+        mockLastReceipt = null;
+        return { status: buildStatus(), undoApplied: true } as T;
+      }
+      if (req.action === 'restore' && req.stashId) {
+        mockCheckoutStashes = mockCheckoutStashes.filter((s) => s.id !== req.stashId);
+        return { status: buildStatus() } as T;
+      }
+      return { status: buildStatus() } as T;
+    }
+    case 'worktree:restore-status': {
+      const sid = String(args[0] ?? '');
+      if (sid === 'ui-mock-showcase-review-zh' && !mockRestoredWorktreeSessions.has(sid)) {
+        return {
+          state: 'restorable',
+          worktreePath: '/Users/demo/Projects/orbit-garden-zh/.cindy-worktrees/review-branch',
+          hasSnapshot: true,
+        } as T;
+      }
+      return { state: 'no-worktree' } as T;
+    }
+    case 'worktree:restore-for-session': {
+      const sid = String(args[0] ?? '');
+      mockRestoredWorktreeSessions.add(sid);
+      return { ok: true, snapshotApplied: true } as T;
+    }
+    case 'local-db:recent-workdirs:list':
+      return [...mockRecentWorkdirs] as T;
+    case 'local-db:recent-workdirs:remove': {
+      const targetPath = String((args[0] as { path?: string } | undefined)?.path ?? '');
+      mockRecentWorkdirs = mockRecentWorkdirs.filter((row) => row.path !== targetPath);
+      return { removed: true } as T;
+    }
+    case 'local-db:sessions:project-archive': {
+      const req = (args[0] ?? {}) as {
+        operation: 'preview' | 'apply';
+        directory: string;
+        action: 'archive' | 'unarchive';
+        sessionId?: string;
+      };
+      const all = visualMockSessions('all');
+      const targetStatus = req.action === 'archive' ? 'active' : 'archived';
+      const matching = all.filter(
+        (s) => s.workspaceKind === 'project' && s.workingDir === req.directory && s.status === targetStatus,
+      );
+      if (req.operation === 'preview') {
+        return matching.map((s) => ({
+          id: s.id,
+          blocked: req.action === 'archive' && s.pinnedAt ? 'pinned' : null,
+          hasWorktree: Boolean(s.worktreePath),
+        })) as T;
+      }
+      if (req.operation === 'apply' && req.sessionId) {
+        const target = matching.find((s) => s.id === req.sessionId);
+        if (!target) return 'changed' as T;
+        if (req.action === 'archive' && target.pinnedAt) return 'pinned' as T;
+        taskMetaOverrides.set(target.id, {
+          ...taskMetaOverrides.get(target.id),
+          status: req.action === 'archive' ? 'archived' : 'active',
+        });
+        return 'updated' as T;
+      }
+      return 'changed' as T;
+    }
     default:
       return {} as T;
   }
@@ -1613,7 +1797,7 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   const catalogBase = getUiMockRows().sessions.map(catalogSession);
   const richBase = catalogBase.find(session => session.id === 'ui-mock-rich-answer')!;
   const allSessions = [
-    ...[...visualForkedSessions.values()].reverse(),
+    ...[...visualForkedSessions.values()].reverse().map(fork => fork.session),
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
     { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
@@ -1657,6 +1841,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
     // runtime overlays running/queued state. No extra task titles or private data.
     ...(row.id === 'visual-automation-running' ? { source: 'bot', companion: { id: 'cindy-default', role: 'routine' } } : {}),
     ...(row.id === 'ui-mock-long-title' ? { source: 'bot', companion: { id: 'visual-bot-lizi', role: 'channel', channel: 'telegram' } } : {}),
+    ...(row.id === 'ui-mock-showcase-review-zh' ? { worktreePath: '/Users/demo/Projects/orbit-garden-zh/.cindy-worktrees/review-branch' } : {}),
     pinnedAt: row.pinnedAt === null ? null : iso(row.pinnedAt),
     userSendAt: iso(row.userSendAt),
     createdAt: iso(row.createdAt),
@@ -1669,7 +1854,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
 }
 
 function visualMockSession(id: string): RemoteSession {
-  const forked = visualForkedSessions.get(id);
+  const forked = visualForkedSessions.get(id)?.session;
   if (forked) return { ...forked, ...taskMetaOverrides.get(id) };
   if (id === outboxConfirmationSession || id === outboxFailureSession || id === outboxRetrySession) {
     return { ...visualMockSession('ui-mock-rich-answer'), id,
@@ -1720,9 +1905,7 @@ function sessionFromShared(
 
 function visualMockMessages(sessionId: string): RemoteMessage[] {
   const forked = visualForkedSessions.get(sessionId);
-  if (forked?.parentSessionId) {
-    return visualMockMessages(forked.parentSessionId).map((msg) => ({ ...msg, sessionId }));
-  }
+  if (forked) return forked.messages;
   if (sessionId === 'visual-teammate-handoff') {
     const target = 'ui-mock-showcase-feedback-zh';
     const title = '试玩反馈整理';

@@ -33,7 +33,12 @@ describe('writable directory grant wiring', () => {
     // An unsent task already opened from this draft keeps its id when the user comes back.
     expect(draft).toContain('const localDraftSessionIdRef = useRef(provisionalDraftTaskIdForCurrentOwner() ?? makeDraftSessionId())');
     expect(draft).toContain('writableGrantScope={localDraftSessionIdRef.current}');
-    expect(draft).toContain('const sessionId = localDraftSessionIdRef.current');
+    const localCreateIds = [...draft.matchAll(/const sessionId = prepareProvisionalDraftForSend\(([^;]+)\);/g)];
+    expect(localCreateIds).toHaveLength(2);
+    for (const [, args] of localCreateIds) {
+      expect(args).toContain('id: localDraftSessionIdRef.current,');
+      expect(args).toContain('writableDirs: effectiveWritableDirs,');
+    }
     expect(draft).toContain('goalSessionId = localDraftSessionIdRef.current');
   });
 

@@ -367,7 +367,9 @@
     "projectActions": {
       "newTask": "新開差事",
       "allTasks": "諸差事",
-      "search": "尋"
+      "search": "尋",
+      "archiveAll": "悉歸檔諸任務",
+      "unarchiveAll": "悉復歸檔諸任務"
     },
     "taskSuggestions": {
       "connected": "機已連線",
@@ -583,7 +585,7 @@
             "body": "當親為者皆已理畢，出戶行行，沐日之光。"
           },
           "moon": {
-            "title": "可安寢矣",
+            "title": "且享片時清靜",
             "body": "暫無待君之務，新果既至，復見於此。"
           },
           "sprout": {
@@ -721,6 +723,32 @@
       "nextRunDays": "{{count}} 日後行",
       "imminent": "將行",
       "stopped": "已止"
+    },
+    "projectArchive": {
+      "manageSection": "專案治事",
+      "projectTitle": "盡封存「{{name}}」諸差事乎？",
+      "archiveTitle": "盡數歸檔？",
+      "unarchiveTitle": "盡解封存",
+      "archiveConfirm": "盡封存",
+      "unarchiveConfirm": "盡解封存",
+      "archiveDescription": "將歸檔「{{name}}」下 {{count}} 項，歸檔後自列表隱去。",
+      "archiveDescriptionWithSkip": "將歸檔「{{name}}」下 {{count}} 項，{{skip}}仍留原處。",
+      "unarchiveDescription": "將復此案下 {{count}} 個已封存之差事。復後將自“已封存”錄除去，歸於“活躍”錄。",
+      "skipRunning": "{{count}} 個方行",
+      "skipPinned": "{{count}} 個已置頂",
+      "skipAttached": "{{count}} 繫於群聊",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "中有 {{count}} 處 worktree 尚有未呈之改，歸檔前將存其快照。",
+      "allPinnedOrRunning": "此案下差事皆已置頂或方行，無可封存者",
+      "allPinned": "此案下差事皆已置頂，不封存",
+      "allRunning": "此案下差事皆方行，請先止之再封存",
+      "archiveEmpty": "此案下無可封存之差事",
+      "unarchiveEmpty": "此案下無可解封存之差事",
+      "archivePartialFailure": "已封存 {{ok}} 個，{{fail}} 個未成，請再試",
+      "unarchivePartialFailure": "已復 {{ok}} 個，{{fail}} 個未成，請再試",
+      "previewFailed": "查專案任務未成，請復試。",
+      "unsupported": "此機 Cindy 未具整專案歸檔之能，請先更新。",
+      "skippedNotice": "已略過{{skip}}之差事"
     }
   },
   "detail": {
@@ -1027,7 +1055,7 @@
   "companionImport": {
     "title": "納同伴",
     "entry": "自他 Agent 納之",
-    "description": "擇欲自 Hermes 或 OpenClaw 攜來之物。",
+    "description": "擇自 Hermes、OpenClaw 或 Grok Bot 攜入之物。",
     "empty": "遍尋此機，未見已安裝之 Agent。",
     "personality": "性情與行事之習",
     "memory": "關乎君之記憶",
@@ -1091,7 +1119,12 @@
     "bots": "訊之機器人",
     "botsNote": "納後，{{source}} 中此等機器人將停用，由同伴接掌。",
     "sourceDisabled": "原已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "grokBotExportInvalid": "未識有效之 Grok Bot 匯出文。請錄全篇 JSON 復語，或擇 .json / .zip 檔。",
+    "grokBotExportSecrets": "匯出文中疑含密鑰令牌，已拒納。請去秘辛而復出之。",
+    "grokBotReviewNote": "未勾之憶與常課暫不徑錄，既立之後，由茲同伴與君核其脈絡而後定。",
+    "grokBotPausedNote": "徑入之常課初皆暫止，請先停 Grok Bot 舊課而後啟。",
+    "loading": "方尋此機已安裝之 Agent…"
   },
   "glance": {
     "open": "{{name}}之近況",

@@ -16,6 +16,8 @@ import {
   reconcileDeviceIdentities,
 } from './deviceIdentityStore';
 import { MAX_DEVICE_NAME_LENGTH } from './deviceName';
+import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
+import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
 
 type ApiFetch = <T>(path: string, options: ApiFetchOptions) => Promise<T>;
 const DEVICE_TIMEOUT_MS = 8_000;
@@ -256,6 +258,9 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
     const owner = lifetime.owner;
     const isCurrent = () => lifetime.active && isMobileAuthOwnerCurrent(owner);
     if (!isCurrent() || !target || savingRef.current) return false;
+    const route = getSelfHostedRelayRouteGeneration();
+    const agentNetGeneration = getMobileAgentNetPreferences().generation;
+    const accountDirectory = getActiveSelfHostedRelay() === null && !mobileAgentNetRequiresEncryption();
     savingRef.current = true;
     setDeleteSaving(true);
     setDeleteError(null);
@@ -275,6 +280,10 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         current.filter((device) => device.deviceId !== target.deviceId),
       );
       remoteSessionStore.removeDevice(target.deviceId);
+      if (accountDirectory && getSelfHostedRelayRouteGeneration() === route
+        && getMobileAgentNetPreferences().generation === agentNetGeneration) {
+        remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
+      }
       remoteSessionStore.setDeviceIdentity(
         remoteSessionStore
           .getDeviceIdentity()

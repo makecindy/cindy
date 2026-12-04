@@ -45,6 +45,8 @@ export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from '.
 export {
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpProtocolVersionError,
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,
@@ -82,6 +84,7 @@ export {
   isLeadingSlashCommand,
   renderPluginEngineCapabilityBriefing,
   type PluginEngineBriefingSkill,
+  type PluginEngineDirectoryGrantFormatOptions,
   type PluginEngineWireMessage,
 } from './briefing.js';
 export {
@@ -94,6 +97,7 @@ export {
   hasHostPresentationTokens,
   parseAcpMcpToolName,
   preservesHostPresentationTokens,
+  shouldAttachHostMcpProcessMedia,
   shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,
   type McpToolResultBucket,

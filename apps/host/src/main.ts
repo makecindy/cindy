@@ -242,6 +242,7 @@ import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/m
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { setSessionActivityProvisioningLookup } from '../../desktop/src/main/maker-ipc/sessionActivityProjection.js';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
@@ -1256,6 +1257,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    hostVersion: layout.version,
+    catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
+    hasScheduler: hostTools.hasScheduler,
     onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
       eventHub.publish({
@@ -1493,7 +1497,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       getManagedSkills: pluginGateway.managedSkills,
       resolveProviderRoute: createProviderRouteResolver({
         catalog: () => listProviders({ gateway, ownerId }),
-        store: await createCredentialStore({ userDataDir: dataDir }),
+        store: credentials,
         ownerId,
       }),
       binaryPath: claudeBinary,
@@ -2007,11 +2011,21 @@ const hostScheduler = createHostScheduler({
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
     hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+    flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
     publish: (id, archivedAt) => eventHub.publish({
       type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
       patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
         snoozedAt: null, snoozedUntil: null },
     }),
+    publishDeleted: id => eventHub.publish({
+      type: 'session_changed', action: 'update', sessionId: id, status: 'deleted',
+      patch: { status: 'deleted', archivedAt: null, snoozedAt: null, snoozedUntil: null },
+    }),
+    afterDeleteUnused: async id => {
+      await inputQueue.disposeSession(id, { deleted: true }).catch(() => undefined);
+      runtimeSelection.clearIntent(id);
+      forgetProvisionalSession(id);
+    },
   },
   schedulerQueue: inputQueue.schedulerQueue,
   agents: () => agentGraph?.agents ?? [],
@@ -2518,8 +2532,7 @@ const serverDeps = {
       isBusyForArchive: isHostTaskBusyForArchive,
       restoreTaskToActive: taskRestore.restoreTaskToActive,
       publish: event => eventHub.publish(event),
-      setModel: (sessionId, model, providerId, revision, selection) =>
-        runtimeSelection.setModel(sessionId, model, providerId, revision, selection),
+      setModel: (...args) => runtimeSelection.setModel(...args),
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),
@@ -3218,6 +3231,7 @@ function startDeviceLink(): void {
         });
       },
     });
+    setSessionActivityProvisioningLookup(hostWorktreeProvisioning.getSnapshot);
     void hostWorktreeProvisioning.reconcileForCurrentOwner().catch(error =>
       hostLog.warn('worktree provisioning reconcile failed', { error }));
   }
@@ -3525,14 +3539,21 @@ function startDeviceLink(): void {
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
     isBusyForProjectArchive: isHostTaskBusyForArchive,
-    sessionInTurn: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
-      || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
-    closeRuntimeSession: id => {
+    sessionInTurn: (id, options) => inputQueue.isTurnRecovering(id) || (
+      !(options?.excludeSettling && inputQueue.isTurnSettling(id))
+      && (inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true)
+    ),
+    hasPendingInteraction: id => interactionBroker.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
+      || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
+    closeRuntimeSession: (id, rawOpts) => {
       const owner = activeOwnerScopeKey();
+      const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null
+        && (rawOpts as { onlyIfIdle?: unknown }).onlyIfIdle === true;
       return withSendToSessionLock(id, async () => {
         const held = inputQueue.profileHoldReason();
         if (held) throw holdError(held);
         if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('[NOT_FOUND] Host account changed');
+        if (onlyIfIdle && isHostTaskBusyForArchive(id)) return;
         await agentGraph?.maker.closeSession(id);
         interactions.detach(id, 'session_closed');
       });
@@ -3645,7 +3666,10 @@ server.listen(PORT, '127.0.0.1', () => {
         // A newly signed-in preview has credentials but no database yet. Resolve
         // the authenticated membership before creating its first owner database;
         // never invent an owner or copy the running desktop's account files.
-        const state = await readAdoptedSessionState({ userDataDir: resolveHostDataDir() });
+        const state = await readAdoptedSessionState({
+          userDataDir: resolveHostDataDir(),
+          keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+        });
         account = { authenticated: false, realm: state.realm };
         if (state.authenticated) initialUser = await resolveAccountUser();
         if (!initialUser) {

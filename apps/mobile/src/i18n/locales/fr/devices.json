@@ -370,7 +370,9 @@
     "projectActions": {
       "newTask": "Nouvelle tâche",
       "allTasks": "Toutes les tâches",
-      "search": "Rechercher"
+      "search": "Rechercher",
+      "archiveAll": "Archiver toutes les tâches",
+      "unarchiveAll": "Restaurer toutes les tâches archivées"
     },
     "taskSuggestions": {
       "connected": "Ordinateur connecté",
@@ -586,7 +588,7 @@
             "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
           },
           "moon": {
-            "title": "Reposez-vous l’esprit tranquille",
+            "title": "Profitez d’un moment de calme",
             "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
           },
           "sprout": {
@@ -725,6 +727,32 @@
       "nextRunDays": "Exécution dans {{count}} j",
       "imminent": "Exécution imminente",
       "stopped": "Arrêtée"
+    },
+    "projectArchive": {
+      "manageSection": "Gestion du projet",
+      "projectTitle": "Archiver toutes les tâches du projet « {{name}} » ?",
+      "archiveTitle": "Archiver toutes les tâches ?",
+      "unarchiveTitle": "Restaurer toutes les sessions archivées",
+      "archiveConfirm": "Tout archiver",
+      "unarchiveConfirm": "Tout restaurer",
+      "archiveDescription": "Archiver {{count}} tâches dans « {{name}} ».",
+      "archiveDescriptionWithSkip": "Archiver {{count}} tâches dans « {{name}} » ({{skip}} conservées).",
+      "unarchiveDescription": "Restaurer {{count}} sessions archivées de ce projet ? Elles quitteront la liste Archivées et reviendront dans Actives.",
+      "skipRunning": "{{count}} en cours d'exécution",
+      "skipPinned": "{{count}} épinglées",
+      "skipAttached": "{{count}} liées à la messagerie",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) contiennent des modifications non validées qui seront sauvegardées avant archivage.",
+      "allPinnedOrRunning": "Toutes les sessions de ce projet sont épinglées ou en cours d'exécution, rien à archiver",
+      "allPinned": "Toutes les sessions de ce projet sont épinglées, aucune ne sera archivée",
+      "allRunning": "Toutes les sessions de ce projet sont en cours d'exécution, arrêtez-les avant de les archiver",
+      "archiveEmpty": "Aucune session à archiver dans ce projet",
+      "unarchiveEmpty": "Aucune session archivée à restaurer dans ce projet",
+      "archivePartialFailure": "{{ok}} archivées, {{fail}} en échec, veuillez réessayer",
+      "unarchivePartialFailure": "{{ok}} restaurées, {{fail}} en échec, veuillez réessayer",
+      "previewFailed": "Impossible de charger les tâches du projet. Veuillez réessayer.",
+      "unsupported": "Cet ordinateur nécessite une version plus récente de Cindy pour archiver tout un projet.",
+      "skippedNotice": "{{skip}} sessions ignorées"
     }
   },
   "detail": {
@@ -1035,7 +1063,7 @@
   "companionImport": {
     "title": "Importer un ami",
     "entry": "Importer un Agent",
-    "description": "Choisissez ce que vous souhaitez reprendre de Hermes ou OpenClaw.",
+    "description": "Choisissez ce que vous souhaitez importer depuis Hermes, OpenClaw ou Grok Bot.",
     "empty": "Aucun Agent installé n'a été trouvé sur cet ordinateur.",
     "personality": "Personnalité et habitudes",
     "memory": "Mémoires",
@@ -1099,7 +1127,12 @@
     "bots": "Bots de messagerie",
     "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
     "sourceDisabled": "Déjà désactivé",
-    "botOwner": "ID du propriétaire {{id}}"
+    "botOwner": "ID du propriétaire {{id}}",
+    "grokBotExportInvalid": "Impossible de lire un export Grok Bot valide. Copiez la réponse JSON complète du Bot ou choisissez un fichier (.json / .zip).",
+    "grokBotExportSecrets": "Cet export semble contenir des clés ou des jetons et a été bloqué. Supprimez les données sensibles puis exportez à nouveau.",
+    "grokBotReviewNote": "Les souvenirs et automatisations non cochés ne sont pas enregistrés aveuglément : votre nouvel ami vous aidera à les trier et adapter dans le chat.",
+    "grokBotPausedNote": "Les automatisations importées directement démarrent en pause. Désactivez les originales dans Grok Bot avant de les activer ici.",
+    "loading": "Recherche des Agents installés…"
   },
   "glance": {
     "open": "{{name}} en un coup d'œil",

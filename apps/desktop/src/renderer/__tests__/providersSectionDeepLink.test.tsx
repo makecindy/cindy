@@ -18,6 +18,8 @@ import { providersSettings } from '../components/settings/ProvidersSection.setti
 import { SettingsEscapeHarness } from '../components/settings/__tests__/SettingsEscapeHarness';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
+import { AUXILIARY_MODEL_SETTINGS_DEFAULTS } from '../../shared/auxiliaryModelSettings';
+import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../shared/subagentModelSettings';
 import type { SubscriptionPoolView } from '../../shared/subscriptionAccounts';
 
 const {
@@ -33,7 +35,7 @@ const {
   routingState,
 } = vi.hoisted(() => ({
   // 智能路由的配置：默认还没读到(与没有 modelGroups 接口时一样)，个别用例改它。
-  routingState: { loaded: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
+  routingState: { useReal: false, loaded: false, loadFailed: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
   wizardSpy: vi.fn(),
   wizardPropsSpy: vi.fn(),
   providersState: { providers: [] as unknown[], order: [] as string[] },
@@ -112,10 +114,6 @@ vi.mock('@/lib/customProviders', () => ({
   updateCustomProvider: vi.fn(),
 }));
 
-vi.mock('@/lib/providerModels', () => ({
-  providerMonogram: () => 'X',
-}));
-
 vi.mock('@/lib/providerSubtitle', () => ({
   customProviderSubtitleForDisplay: () => '',
   providerSubtitleForDisplay: () => 'subtitle',
@@ -176,10 +174,16 @@ vi.mock('@/components/settings/OllamaProviderDetail', () => ({ OllamaProviderDet
 
 // Other computers of this account; empty unless a test opts in (the real list needs device-link presence).
 const controllableDevices = vi.hoisted(() => ({ value: [] as Array<{ deviceId: string; name: string; platform: string | null }> }));
-vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>(),
-  useModelGroups: () => routingState,
-}));
+vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>();
+  return {
+    ...real,
+    useModelGroups: (enabled = true, options?: Parameters<typeof real.useModelGroups>[1]) => {
+      const result = real.useModelGroups(routingState.useReal && enabled, options);
+      return routingState.useReal ? result : routingState;
+    },
+  };
+});
 
 vi.mock('@/hooks/useControllableDevices', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/useControllableDevices')>(),
@@ -224,7 +228,9 @@ function renderAt(search: string) {
 }
 
 beforeEach(() => {
+  routingState.useReal = false;
   routingState.loaded = false;
+  routingState.loadFailed = false;
   routingState.config = { routes: [] };
   providerRefetch.mockReset().mockResolvedValue(undefined);
   vi.mocked(useProviderSubscriptionCard).mockReset().mockReturnValue(null);
@@ -1778,7 +1784,7 @@ it('lists my other computer’s shared plugin provider under my shared providers
     expect(sharePage.getAttribute('data-provider')).toBe(agy.providerId);
     expect(sharePage.getAttribute('data-device')).toBe('mac-b');
     expect(sharePage.getAttribute('data-device-name')).toBe('XDMacS');
-    expect(within(sharePage).getByText('Antigravity')).toBeTruthy();
+    expect(within(sharePage).getByText('Google Gemini')).toBeTruthy();
     expect(remoteManageCalls).toContainEqual(expect.objectContaining({
       action: 'remote-manage',
       deviceId: 'mac-b',
@@ -1890,16 +1896,79 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
  */
 describe('opening the providers page on Smart routing', () => {
   const ROUTE = { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] };
+  beforeEach(() => {
+    Object.assign(window.electronAPI, { modelGroups: { decisions: vi.fn(async () => []) } });
+    Object.assign(window.electronAPI.maker, {
+      subagentModelSettingsGet: vi.fn(async () => ({
+        ...SUBAGENT_MODEL_SETTINGS_DEFAULTS,
+        defaults: SUBAGENT_MODEL_SETTINGS_DEFAULTS,
+        isCustomized: false,
+        customizedKeys: [],
+      })),
+      auxiliaryModelSettingsGet: vi.fn(async () => ({
+        ...AUXILIARY_MODEL_SETTINGS_DEFAULTS,
+        defaults: AUXILIARY_MODEL_SETTINGS_DEFAULTS,
+        isCustomized: false,
+        customizedKeys: [],
+        options: [],
+      })),
+      auxiliaryModelHealthGet: vi.fn(async () => ({ status: 'ok' })),
+    });
+  });
+
   function renderPage(search: string, onRoutingChange = vi.fn()) {
     const view = render(<MemoryRouter initialEntries={[`/settings${search}`]}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
     return { onRoutingChange, view };
   }
 
-  it('opens on Smart routing when it has a route', async () => {
+  it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');
+    const routingEntry = await screen.findByRole('button', { name: 'modelGroups.title' });
+    expect(routingEntry.getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('provider-routing-pane')).toBeTruthy();
+    const list = screen.getByTestId('provider-list-scroll');
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+    await waitFor(() => expect(onRoutingChange).toHaveBeenCalledTimes(1));
+    expect(onRoutingChange).toHaveBeenCalledWith(true);
+
+    // Wait for the lazy model settings to appear before leaving Smart routing.
+    expect(await screen.findByRole('region', { name: 'settings.sections.subagentModels' })).toBeTruthy();
+
+    // 点击左栏供应商即使在父组件 routing 还没翻成 true 时也能立即退出智能路由。
+    const firstProvider = within(list).getByRole('button', { name: 'settings.providers.xd.title' });
+    fireEvent.click(firstProvider);
+    expect(onRoutingChange).toHaveBeenCalledWith(false);
+    expect(routingEntry.getAttribute('aria-current')).toBeNull();
+  });
+
+  it('hides the first provider while waiting for routes, then lands directly on Smart routing or falls back on load failure', async () => {
+    const { onRoutingChange, view } = renderPage('?tab=providers');
+    const list = await screen.findByTestId('provider-list-scroll');
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+    expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
+
+    routingState.loaded = true;
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    view.rerender(<MemoryRouter initialEntries={['/settings?tab=providers']}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
     await waitFor(() => expect(onRoutingChange).toHaveBeenCalledWith(true));
+    expect(screen.queryByTestId('provider-routing-loading')).toBeNull();
+    expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('provider-routing-pane')).toBeTruthy();
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+
+    view.unmount();
+
+    // 读取路由失败时不能卡在加载态，需回退到供应商列表。
+    routingState.loaded = false;
+    routingState.loadFailed = true;
+    routingState.config = { routes: [] };
+    const failed = renderPage('?tab=providers');
+    const failedList = await screen.findByTestId('provider-list-scroll');
+    await waitFor(() => expect(screen.queryByTestId('provider-routing-loading')).toBeNull());
+    expect(failedList.querySelector('[aria-current="true"]')).not.toBeNull();
+    expect(failed.onRoutingChange).not.toHaveBeenCalledWith(true);
   });
 
   it('stays on the providers when Smart routing is empty, only holds hidden routes, or the page was opened for a target', async () => {
@@ -1914,6 +1983,31 @@ describe('opening the providers page on Smart routing', () => {
     expect(hidden.onRoutingChange).not.toHaveBeenCalledWith(true);
     expect(onlyHidden.onRoutingChange).not.toHaveBeenCalledWith(true);
     expect(targeted.onRoutingChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it('waits for Smart routing again after a failed read and opens it when the next read succeeds', async () => {
+    routingState.useReal = true;
+    const config = { routes: [], sourceRoutes: [ROUTE] };
+    const retry = Promise.withResolvers<typeof config>();
+    const getRoutes = vi.fn().mockRejectedValueOnce(new Error('routes unavailable')).mockReturnValue(retry.promise);
+    Object.assign(window.electronAPI.modelGroups, { get: getRoutes });
+
+    const first = renderPage('?tab=providers');
+    const firstList = screen.getByTestId('provider-list-scroll');
+    await waitFor(() => expect(firstList.querySelector('[aria-current="true"]')).not.toBeNull());
+    expect(first.onRoutingChange).not.toHaveBeenCalled();
+    first.view.unmount();
+
+    const second = renderPage('?tab=providers');
+    expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
+    expect(screen.getByTestId('provider-list-scroll').querySelector('[aria-current="true"]')).toBeNull();
+    // Count the failed read and retry before the mounted settings start their own reads.
+    await waitFor(() => expect(getRoutes).toHaveBeenCalledTimes(2));
+    await act(async () => retry.resolve(config));
+    expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
+    expect(second.onRoutingChange).toHaveBeenCalledWith(true);
+    // Exercise the real lazy page's preload effect before the test cleans up.
+    await waitFor(() => expect(window.electronAPI.modelGroups.decisions).toHaveBeenCalled());
   });
 
   it('leaves the user where they are when they acted before the routes were read', async () => {
