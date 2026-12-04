@@ -69,13 +69,17 @@ export function LoginBrandStage() {
   const showStartupArtwork = !handoff.startSignals?.splashExitCompleted || handoff.brandExiting;
   const orgSplash = showStartupArtwork ? readInitialDesktopOrgSplash() : null;
   const [customSplashError, setCustomSplashError] = useState(false);
+  const themedSplashSrc = isDark ? orgSplash?.darkSrc : orgSplash?.lightSrc;
+  const fallbackSplashSrc = isDark ? orgSplash?.lightSrc : orgSplash?.darkSrc;
   const customSplashSrc =
     orgSplash && !customSplashError && handoff.brandLayout === 'splash'
-      ? (isDark ? (orgSplash.darkSrc ?? orgSplash.lightSrc) : (orgSplash.lightSrc ?? orgSplash.darkSrc))
+      ? (themedSplashSrc ?? fallbackSplashSrc)
       : null;
   const customSplashBg =
     orgSplash && customSplashSrc
-      ? (isDark ? (orgSplash.bgDark ?? LOGIN_COLORS.bgBase) : (orgSplash.bgLight ?? LOGIN_COLORS.bgBase))
+      ? ((isDark ? orgSplash.bgDark : orgSplash.bgLight)
+        ?? (!themedSplashSrc ? (isDark ? orgSplash.bgLight : orgSplash.bgDark) : null)
+        ?? LOGIN_COLORS.bgBase)
       : LOGIN_COLORS.bgBase;
   const wordmarkSrc = isDark ? wordmarkDarkPng : wordmarkPng;
   const wordmarkSrcSet = isDark

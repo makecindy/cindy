@@ -107,6 +107,23 @@ describe('LoginBrandStage custom enterprise splash', () => {
     expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
   });
 
+  // Unit regression for PR #15452: render a single-theme image with only its own
+  // background, or an explicit receiving-theme background that must win.
+  it.each([
+    { dark: true, missing: { darkSrc: null, bgDark: null }, expected: 'rgb(250, 249, 245)' },
+    { dark: false, missing: { lightSrc: null, bgLight: null }, expected: 'rgb(16, 16, 20)' },
+    { dark: true, missing: { darkSrc: null, bgDark: '#111111' }, expected: 'rgb(17, 17, 17)' },
+  ])('selects the background for a fallback image ($dark, $expected)', ({ dark, missing, expected }) => {
+    darkState.isDark = dark;
+    window.electronAPI = {
+      authGetOrgSplashSync: () => ({ ...SAMPLE_SPLASH, ...missing }),
+    } as typeof window.electronAPI;
+    render(<LoginBrandStage />);
+    expect(screen.getByTestId('org-splash-artwork').getAttribute('src'))
+      .toBe(dark ? SAMPLE_SPLASH.lightSrc : SAMPLE_SPLASH.darkSrc);
+    expect(screen.getByTestId('login-brand-bg').style.backgroundColor).toBe(expected);
+  });
+
   it('reverts to default Cindy brand canvas on login layout', () => {
     (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI = {
       authGetOrgSplashSync: () => SAMPLE_SPLASH,
