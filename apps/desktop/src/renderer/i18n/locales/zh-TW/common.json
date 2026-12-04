@@ -970,6 +970,7 @@
     "hint": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · C 複製顏色 · Esc 結束",
     "hintWithLast": "按一下選取視窗或元素，拖曳框選 · 滾輪切換範圍 · 空白鍵選取整個視窗 · R 上次區域 · C 複製顏色 · Esc 結束",
     "copy": "複製",
+    "composerEntry": "截圖…",
     "cancel": "結束截圖",
     "captureFailed": "無法擷取螢幕",
     "permission": {
@@ -1008,6 +1009,7 @@
     },
     "ai": {
       "ask": "問 {{appName}}",
+      "attach": "加入輸入框",
       "translate": "翻譯",
       "explain": "解釋",
       "extract": "擷取文字"
@@ -1581,6 +1583,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "verdict": {
+      "none": "餘量都用完了",
+      "unread": "還沒讀到餘量",
+      "empty": "還沒有帶餘量的帳號",
+      "low": "{{n}} 個帳號快見底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 個帳號用完了",
+      "fineOne": "{{name}} 餘量充足",
+      "fineBoth": "兩個帳號餘量都充足",
+      "fineAll": "{{n}} 個帳號餘量都充足",
+      "count": "{{n}} 個帳號"
+    },
+    "pool": {
+      "lowAll": "都快見底",
+      "low": "{{n}} 個快見底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 個已用完",
+      "nextReset": "最早重置"
+    },
     "cell": {
       "payg": "按量",
       "plan": "訂閱",
@@ -1730,7 +1751,8 @@
       "deviceSynced": "{{name}}（同步到 {{date}}）",
       "deviceNotSynced": "{{name}}（還沒同步）",
       "deviceJoiner": " + ",
-      "allDevices": "所有裝置 = {{list}}。"
+      "allDevices": "所有裝置 = {{list}}。",
+      "spendLine": "已記錄支出 {{spent}} · 訂閱估值 {{value}}"
     },
     "manage": {
       "balance": "餘額 · 不會自動回滿",
@@ -1822,7 +1844,11 @@
       "showSource": "在選單裡顯示 {{name}}",
       "reorderHint": "拖動，或用操作選單調整順序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "needsInput_other": "{{n}} 個任務等你確認",
+      "unreadCount_other": "{{n}} 個未讀",
+      "moreRunning": "+{{n}} 個執行中",
+      "runningCount_other": "{{n}} 個執行中"
     }
   },
   "settings": {
@@ -1857,7 +1883,7 @@
       "usage": "用量歷史",
       "personalization": "個性化",
       "apiKeys": "工具金鑰",
-      "voiceInput": "語音輸入",
+      "voiceInput": "語音",
       "shortcuts": "鍵盤快捷鍵",
       "agentIsland": "動態島",
       "import": "任務匯入",
@@ -1900,7 +1926,7 @@
       "linkOpen": "開啟連結",
       "streamFade": "回覆動效",
       "compatMode": "小技巧",
-      "voiceInput": "語音輸入",
+      "voiceInput": "語音",
       "import": "任務匯入",
       "providers": "模型供應商",
       "remote": "遠端機器",
@@ -3138,8 +3164,8 @@
       "hideKey": "隱藏金鑰"
     },
     "voiceInput": {
-      "title": "語音輸入",
-      "description": "設定識別語言、麥克風、快捷鍵、語音潤色和語音輸入時靜音。",
+      "title": "語音",
+      "description": "設定全域語音對話、共用辨識能力（麥克風、語言、聲紋、詞典）與語音聽寫偏好。",
       "saveFailed": "語音輸入設定儲存失敗：{{message}}",
       "sections": {
         "serviceSource": "服務來源",
@@ -3148,7 +3174,11 @@
         "preferences": "偏好",
         "usageData": "用量",
         "speakerFilter": "聲紋過濾",
-        "offlineAsr": "離線辨識"
+        "offlineAsr": "離線辨識",
+        "conversation": "語音對話",
+        "shared": "共用辨識與音訊",
+        "dictionary": "個人語音詞典",
+        "dictation": "語音聽寫"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3303,7 +3333,7 @@
       },
       "interactionSound": {
         "label": "互動提示音",
-        "hint": "語音輸入開始和結束時播放短提示音。",
+        "hint": "在語音輸入起訖，以及語音通話開始、斷線與重新連線時播放短提示音。",
         "ariaLabel": "切換互動提示音"
       },
       "fastActivation": {
@@ -3332,7 +3362,7 @@
         },
         "dictionary": {
           "label": "自訂詞典",
-          "hint": "寫入常用人名、產品名、術語或容易識別錯的詞，潤色時會優先參考。",
+          "hint": "寫入常用人名、產品名、術語或容易辨識錯的詞，語音對話與聽寫潤飾時都會優先參考。",
           "ariaLabel": "自訂詞典",
           "autoLearning": {
             "label": "自動學習",
@@ -3565,6 +3595,41 @@
             "unavailable": "暫時無法取得辨識模型，請稍後重試。"
           }
         }
+      },
+      "conversation": {
+        "caption": "適用於所有一般任務對話的語音模式與訊息朗讀；夥伴預設繼承此處設定，並可單獨覆蓋對話方式或音色。",
+        "mode": {
+          "label": "預設對話方式",
+          "hint": "即時語音為全雙工低延遲直連；語音合成沿用目前任務的對話模型與 TTS 朗讀。",
+          "realtime": "即時語音",
+          "speech": "語音合成"
+        },
+        "realtimeModel": {
+          "label": "即時語音模型",
+          "hint": "用於全雙工即時語音對話。"
+        },
+        "speechModel": {
+          "label": "語音合成模型",
+          "hint": "用於語音合成對話與訊息朗讀。"
+        },
+        "voice": {
+          "label": "預設音色",
+          "hint": "可在下拉選單中直接試聽音色。"
+        },
+        "sentencePlayback": {
+          "label": "語音合成逐句朗讀"
+        },
+        "openingGreeting": {
+          "label": "開場白問候",
+          "hint": "入場提示音結束後，由 AI 說一句簡短開場白，提示已就緒可以開始說話。"
+        },
+        "byok": {
+          "label": "管理模型供應商（BYOK）"
+        },
+        "secondarySpeechTitle": "備用：語音合成與訊息朗讀設定",
+        "secondarySpeechHint": "用於訊息朗讀，以及單獨切至語音合成模式的夥伴。",
+        "secondaryRealtimeTitle": "備用：即時語音模型與音色",
+        "secondaryRealtimeHint": "供單獨切至即時語音模式的夥伴使用。"
       }
     },
     "sessionImport": {
@@ -4419,6 +4484,7 @@
           "engines": "引擎支援",
           "enginesHint": "相容模式由 Cindy 在本機轉換請求，預設關閉，可依需要開啟。",
           "engineUnsupported": "不支援",
+          "searchModelUnavailable": "此模型需要在 Chat Completions 請求中使用 web_search_options。Cindy 的對話引擎目前無法傳送此參數。",
           "engineNotConfigured": "尚未設定",
           "engineNoFast": "無 Fast",
           "vision": {
@@ -4664,7 +4730,22 @@
         },
         "retryPlugin": "重試",
         "officialModelPlugins": "官方模型插件",
-        "moreLocal": "更多本機服務"
+        "moreLocal": "更多本機服務",
+        "googleGeminiSubscription": {
+          "subtitle": "透過官方 Antigravity 插件連線 Google Gemini 訂閱，無需 API key。",
+          "preparing": "正在準備 Antigravity 插件…",
+          "enabling": "正在啟用 Antigravity 插件…",
+          "installing": "正在安裝 Antigravity 插件…",
+          "awaitingConsent": "請在確認視窗中允許安裝 Antigravity 插件。",
+          "cancelledNote": "安裝 Antigravity 插件後即可連線 Google Gemini 訂閱。",
+          "installAction": "安裝 Antigravity 插件",
+          "detecting": "正在偵測 Google Gemini 執行環境…",
+          "connectedHeading": "已連線的 Google 帳號",
+          "signInWithGoogle": "使用 Google 帳號登入",
+          "addAnotherAccount": "登入其他 Google 帳號",
+          "signingInHint": "請在開啟的瀏覽器視窗中完成 Google 登入。",
+          "cliSetupHint": "在下方安裝本機 Antigravity CLI 後，將自動進入 Google 登入。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7773,7 +7854,7 @@
         "hostNote": "請在該電腦上透過套件管理員或命令列更新 Cindy 背景服務；如需更新 Pi 核心，請前往遠端設定。",
         "openRemoteSettings": "開啟遠端設定",
         "availableNote": "可從 {{current}} 更新至 {{target}}。立即更新會在該裝置下載安裝檔並重啟 Cindy。",
-        "busyHint": "該裝置目前有執行中的任務或背景工作，立即更新將會中斷。",
+        "busyHint": "該裝置目前有正在進行的任務或背景工作，立即更新會暫時中斷它們。對話任務可在更新完成後點擊「繼續任務」恢復。",
         "downloadingNote": "正在該裝置下載 {{version}}，下載完成後將自動重啟。可關閉視窗在背景等待。",
         "relaunchingNote": "正在重啟以套用 {{version}}，期間連線會短暫中斷。",
         "upToDateNote": "目前已安裝 {{version}}，已是該裝置更新通道的最新版本。",
@@ -7786,7 +7867,13 @@
         "legacyPolicyNote": "將該裝置更新至較新版本的 Cindy 後，即可在此直接設定閒置自動更新與更新時段。",
         "policySaveFailed": "無法儲存該裝置的自動更新設定",
         "installNow": "立即更新至 {{version}}",
-        "done": "完成"
+        "done": "完成",
+        "activityIdle": "目前沒有正在進行的任務，可直接更新。",
+        "activityTasksOnly_one": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
+        "activityTasksOnly_other": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
+        "activityTasksAndBackground_one": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
+        "activityTasksAndBackground_other": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
+        "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、生成或排程任務正在執行，重啟會直接中止它們。"
       }
     },
     "imBot": {
@@ -10014,6 +10101,7 @@
         "deleteDone": "作品資料已移入回收站",
         "deleteFailed": "刪除失敗",
         "pickFailed": "所選位置不可用",
+        "noFileIdentity": "此磁碟不提供檔案身分資訊，作品庫無法在這裡可靠讀寫；請選擇本機硬碟上的目錄（NTFS / APFS）",
         "installLocationLabel": "作品庫儲存位置",
         "installLocationDefault": "預設（Cindy 管理的位置）",
         "installLocationPickedPrefix": "已選擇：",
@@ -10209,7 +10297,27 @@
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
         "downloadsValue": "{{value}} 次下載",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。"
+        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。",
+        "author": {
+          "title": "活躍裝置",
+          "average": "近 7 天日平均",
+          "caption": "按 UTC 日曆日統計。同一裝置可出現在多個分項。總數每日只計每台裝置一次。",
+          "kind": "分項",
+          "below_minimum": "少於 5",
+          "suppressed": "已隱藏",
+          "unavailable": "暫無資料",
+          "kinds": {
+            "total": "總數",
+            "tool": "工具呼叫",
+            "execution": "執行",
+            "main-view": "插件頁面",
+            "panel": "側欄面板",
+            "task-view": "任務頁面",
+            "card-action": "卡片操作",
+            "control-point": "控制點",
+            "engine-turn": "引擎回合"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新的處理結果",
@@ -10864,9 +10972,11 @@
     "indicator": {
       "tooltipOnline": "狀態 · {{count}} 台裝置在線",
       "tooltipNone": "狀態 · 目前沒有其他裝置在線",
-      "tooltipControllingOne": "{{name}} 正在連線至本機",
-      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在連線至本機",
-      "tooltipManage": "點擊開啟裝置管理"
+      "tooltipManage": "點擊開啟裝置管理",
+      "tooltipViewingOne": "{{name}} 正在檢視本機任務",
+      "tooltipViewingMany": "{{name}} 等 {{count}} 台正在檢視本機任務",
+      "tooltipExecutingOne": "{{name}} 正在本機執行任務",
+      "tooltipExecutingMany": "{{name}} 等 {{count}} 台正在本機執行任務"
     },
     "newDeviceNotice": {
       "title": "新裝置已連線",
@@ -10901,15 +11011,19 @@
         "connected": "已連線",
         "revoked": "已撤銷存取",
         "remoteControlOff": "未開遠控",
-        "controllingThisMac": "連入本機",
         "newBadge": "新裝置",
-        "controllingBadge": "連入本機"
+        "viewingThisMac": "檢視本機",
+        "viewingBadge": "檢視中",
+        "executingThisMac": "本機執行中",
+        "executingBadge": "本機執行中"
       },
       "drawer": {
         "ariaLabel": "裝置詳情：{{name}}",
         "close": "關閉詳情",
         "status": "狀態",
-        "permissions": "存取權限"
+        "permissions": "存取權限",
+        "viewingThisMac": "正在檢視本機任務",
+        "executingThisMac": "正在本機執行任務"
       },
       "thisDeviceTitle": "本機設定",
       "thisDeviceDisabledHint": "開啟上方「允許同帳號裝置控制本機」後，即可繼續設定本機的遠端桌面與 SSH 存取。",
@@ -11186,7 +11300,14 @@
     "confirm": "繼續",
     "migrating": "正在遷移資料，請稍候…",
     "failedTitle": "遷移未完成",
-    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}，下次登入時會自動重試。"
+    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}，下次登入時會自動重試。",
+    "continueUsing": "繼續使用",
+    "stage": {
+      "db": "正在遷移資料庫…",
+      "media": "正在遷移媒體檔案…",
+      "dialogues": "正在遷移歷史對話…",
+      "browser": "正在遷移瀏覽器登入狀態…"
+    }
   },
   "splash": {
     "tips": {
@@ -11605,7 +11726,6 @@
     "historyForwardUnavailable": "沒有下一個任務",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "還原",
     "close": "關閉",
     "menuItems": {
@@ -13369,6 +13489,7 @@
         "threadRecent": "話題裡最近的訊息",
         "threadNew": "話題裡的新訊息",
         "replyingTo": "回覆「{{name}}」：{{text}}",
+        "filesUnavailable": "部分連結指向資料夾、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "這台電腦上沒有選定的模型，這次改用 {{model}} 回覆。",
         "modelFallbackUnnamed": "這台電腦上沒有選定的模型，這次改用本機可用的模型回覆。",
@@ -14308,11 +14429,15 @@
         "add": "新增即時語音模型",
         "off": "使用語音合成",
         "proTitle": "即時語音 Pro",
-        "proCostHint": "進階方案（Pro）提供更強的口語理解與指令遵循能力，單價高於標準方案，費用依實際用量由個人或企業額度承擔。",
+        "standardCostHint": "標準方案回應快、費用較低，通常約 {{price}} / 分鐘（依實際 token 用量計費，隨對話密度與時長浮動）。",
+        "proCostHint": "進階方案（Pro）口語理解與指令遵循更強，通常約 {{price}} / 分鐘（依實際 token 用量計費，單價高於標準方案，隨對話密度與時長浮動）。",
+        "standardOptionHint": "通常約 {{price}} / 分鐘 · 標準方案，回應快、依實際用量計費",
+        "proOptionHint": "通常約 {{price}} / 分鐘 · 進階方案，理解與指令遵循更強、依實際用量計費",
         "byokHint": "亦支援自備 OpenAI、阿里雲百煉、智譜 GLM 或相容的 API 中轉服務的 API Key。",
         "manageByok": "自備 API Key"
       },
       "openConversation": "開啟對話",
+      "dragFloatingBar": "拖曳調整位置，連按兩下重設",
       "inCallWith": "正在與 {{name}} 通話",
       "showDetails": "展開通話記錄",
       "hideDetails": "收起通話記錄",
@@ -14332,6 +14457,9 @@
       },
       "settingsTitle": "語音",
       "openSettings": "語音設定",
+      "expand": "展開",
+      "collapse": "收合",
+      "tapForMoreHint": "點此查看通話記錄與設定",
       "startConversation": "開始語音對話",
       "settingsHint": "使用語音合成通話時，通話與訊息朗讀共用下方的模型和音色。",
       "previewNeedsChat": "與夥伴開始對話後可試聽。",
@@ -14428,6 +14556,20 @@
       "callHistoryTitle": "語音通話",
       "you": "你",
       "companion": "夥伴",
+      "companionOverride": {
+        "globalSummaryTitle": "目前全域語音設定",
+        "globalUnconfigured": "尚未設定可用語音模型",
+        "openGlobalSettings": "修改全域語音設定",
+        "modeLabel": "對話方式",
+        "modeHint": "預設跟隨全域設定；如需讓該夥伴單獨使用即時語音或語音合成，可在此覆蓋。",
+        "followGlobalMode": "跟隨全域（{{mode}}）",
+        "voiceLabel": "夥伴音色",
+        "followGlobalVoice": "跟隨全域（{{voice}}）",
+        "voiceFallbackNotice": "該夥伴先前儲存的自訂音色與目前全域模型不相容，已自動回退為全域音色，你可以重新選擇音色。",
+        "modeModelUnavailable": "目前所選對話方式尚未設定可用模型，請先於全域語音設定中設定模型。",
+        "resetToGlobal": "恢復跟隨全域",
+        "footerHint": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於「設定 → 語音」管理。"
+      },
       "callInProgress": "通話中",
       "callSendFailed": "傳送失敗，原話已保留。",
       "handoff": {
@@ -14440,7 +14582,15 @@
       "taskFromCall": "來自通話的工作",
       "viewTaskProgress": "查看進度",
       "liveDraft": "正在辨識",
-      "questionDraft": "待確認"
+      "questionDraft": "待確認",
+      "refreshModels": "重新整理語音模型",
+      "protocols": {
+        "openai": "OpenAI 語音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 語音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新回覆",
@@ -16963,6 +17113,7 @@
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一則提問：{{preview}}",
     "askUserQuestion": {
+      "recommended": "推薦",
       "unanswered": "未回答",
       "withdrawn": "無需再回答",
       "withdrawnDraft": "這個問題已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作為補充傳送。",
@@ -17733,7 +17884,7 @@
         }
       },
       "compact": {
-        "savedTokens": "節省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手動壓縮",
         "auto": "自動壓縮",
         "aria": "對話已壓縮"
@@ -17908,6 +18059,7 @@
       "botSentNamed": "由夥伴「{{name}}」傳送",
       "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的話題裡傳送",
       "groupRequestSent": "來自群「{{group}}」· {{name}}",
+      "groupViewChat": "檢視群聊",
       "orcaFromLead": "來自 Lead 的訊息",
       "orcaFromWorker": "來自 Worker 的訊息",
       "orcaFromWorkerBatch": "系統回傳的 {{count}} 條 Worker 結果",
@@ -24012,6 +24164,12 @@
     "presetReference": "資料"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "允許傳送檔案到 Slack",
+    "slackAccess": "允許在 {{team}} 工作區傳送檔案。",
+    "slackDm": "指定私訊",
+    "slackChannel": "指定頻道",
+    "slackSendThread": "授權後，會在 {{team}} 工作區的{{target}}討論串中回覆並附上 {{file}}。",
+    "slackSend": "授權後會將 {{file}} 傳送到 {{team}} 工作區的 {{target}}。",
     "title": "授權插件登入",
     "description": "在這台裝置開啟 {{host}}，為執行此任務的插件授權。憑證保存在發起授權的裝置上。"
   },
@@ -24309,7 +24467,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
       "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
       "partialSections": "那台電腦上有部分內容這次沒能讀取（{{sections}}），下面只列出讀到的內容。",
-      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）"
+      "skillLocalTransfer": "將從「{{name}}」加密傳輸到這台電腦（需在那台電腦確認）",
+      "expandDetails": "展開詳情",
+      "collapseDetails": "收起詳情"
     },
     "permissions": {
       "title": "確認插件權限",
@@ -24317,13 +24477,15 @@
       "description_other": "下面 {{count}} 個插件安裝後會取得這些權限。確認後會一起安裝。",
       "pluginTitle": "{{name}} · 版本 {{version}}",
       "confirm_one": "允許並安裝 {{count}} 個插件",
-      "confirm_other": "允許並安裝 {{count}} 個插件"
+      "confirm_other": "允許並安裝 {{count}} 個插件",
+      "skipAll": "略過插件並繼續"
     },
     "running": {
       "progress": "正在遷移：已完成 {{completed}} / {{total}}",
       "label": "正在遷移…",
       "confirm": "請在「{{name}}」上點「允許」。",
-      "confirmCode": "兩台電腦顯示的驗證碼應一致："
+      "confirmCode": "兩台電腦顯示的驗證碼應一致：",
+      "confirmRemaining": "剩餘 {{time}}"
     },
     "done": {
       "summary_one": "已從「{{name}}」遷移 {{count}} 項",
@@ -24336,7 +24498,9 @@
       "checklistDescription": "這份清單之後也可以在「設定 → 通用」中查看。",
       "restartHint": "部分設定在重新開啟 Cindy 後生效。",
       "finish": "完成",
-      "finishReload": "完成並重新整理介面"
+      "finishReload": "完成並重新整理介面",
+      "retryFailed_one": "重試失敗項目（{{count}} 項）",
+      "retryFailed_other": "重試失敗項目（{{count}} 項）"
     },
     "failure": {
       "generic": "未能遷移（{{code}}）",
@@ -24455,6 +24619,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "已完成 {{count}} 項",
+      "completedGroup_other": "已完成 {{count}} 項",
+      "android-automation": {
+        "title": "開啟 Android 裝置自動化",
+        "detail": "需要在這台電腦上設定 ADB 並授權 Android 裝置",
+        "action": "前往開啟"
       }
     },
     "settingsGroups": {
@@ -24594,7 +24765,8 @@
     "legacy": {
       "title": "舊版本的資料已經帶過來了",
       "body": "歷史任務、媒體檔案和 Agent 瀏覽器的登入狀態已遷到新版本，可以接著用。",
-      "note": "已授權的第三方金鑰與憑證不隨資料遷移，需要在設定中重新授權或填寫。"
+      "note": "已授權的第三方金鑰與憑證不隨資料遷移，需要在設定中重新授權或填寫。",
+      "openSettings": "前往設定檢查憑證"
     },
     "intro": {
       "lead": "Cindy 是助你心想事成的 AI 助手。",
@@ -24619,7 +24791,28 @@
       "manualBody": "在另一台電腦上用過 Cindy 的話，遷移助理可以把它的插件、技能、設定和連線複製到這台電腦。",
       "done": "已從「{{name}}」遷移",
       "from": "舊電腦",
-      "to": "這台電腦"
+      "to": "這台電腦",
+      "readyBody": "偵測到你帳號下的「{{name}}」已經設定好了。遷移助理可以把它的設定複製到這台電腦；金鑰只在你在那台電腦上點「允許」後複製。",
+      "unavailableBody": "你帳號下還有其他電腦，但目前離線或未開啟遠端連線。在舊電腦上開啟 Cindy 後可重新偵測，或直接開啟遷移助理。",
+      "startFrom": "從「{{name}}」遷移",
+      "chooseOther": "選擇其他電腦",
+      "recheck": "重新偵測",
+      "finishChecklist_one": "依次完成剩餘 {{count}} 項",
+      "finishChecklist_other": "依次完成剩餘 {{count}} 項",
+      "summary": {
+        "plugins_one": "{{count}} 個插件",
+        "plugins_other": "{{count}} 個插件",
+        "skills_one": "{{count}} 個技能",
+        "skills_other": "{{count}} 個技能",
+        "providers_one": "{{count}} 個供應商",
+        "providers_other": "{{count}} 個供應商",
+        "mcpServers_one": "{{count}} 個 MCP",
+        "mcpServers_other": "{{count}} 個 MCP",
+        "sshHosts_one": "{{count}} 台 SSH 伺服器",
+        "sshHosts_other": "{{count}} 台 SSH 伺服器",
+        "settings_one": "{{count}} 組設定",
+        "settings_other": "{{count}} 組設定"
+      }
     },
     "models": {
       "title": "給 Cindy 接上模型",
@@ -24679,6 +24872,12 @@
     "settings": {
       "title": "開始引導",
       "description": "重新查看認識 Cindy、從舊電腦遷移、連線模型和匯入已有內容的引導。",
+      "open": "開啟引導"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」已就緒，可將設定遷移到這台電腦。",
+      "generic": "完成這台電腦的入門設定。",
+      "migrate": "開始遷移",
       "open": "開啟引導"
     }
   },
@@ -25042,8 +25241,11 @@
       "detached": "已解除智慧路由託管，保留目前模型",
       "autoTab": "自動",
       "routeDefault": "路由預設",
-      "taskEffortHint": "僅對目前任務生效，路由「{{name}}」預設不變",
-      "draftEffortHint": "僅對這個新任務生效，路由「{{name}}」預設不變"
+      "taskEffortHint": "僅目前任務",
+      "draftEffortHint": "僅此次任務",
+      "routeSettings": "智慧路由設定",
+      "customEffort": "自訂",
+      "restoreCustomEffort": "恢復自訂"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
@@ -25108,10 +25310,13 @@
       "moreStrategies": "更多選法",
       "retiredStrategies": "不再提供",
       "effort": "推理強度",
-      "effortUnset": "不指定",
-      "effortHint": "選中的模型不支援這一檔時，按它的預設檔執行。",
+      "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
+      "invalidKey": "金鑰失效",
+      "temporarilyUnavailable": "暫時無法使用",
+      "billingRecovery": "餘額不足，測試連線成功後恢復",
+      "quotaResetTime": "配額用完，{{time}} 重設",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
@@ -25356,7 +25561,12 @@
     "sourceShort_blank": "空白專案",
     "sourceShort_existing": "現有資料夾",
     "sourceShort_repository": "儲存庫匯入",
-    "automaticMain": "主目錄 · 自動建立",
+    "folderExists": "已有同名資料夾",
+    "pathOccupied": "這個名稱已被使用",
+    "useExistingFolder": "使用現有資料夾",
+    "createNamedFolder": "新增 {{name}}",
+    "checkLocationFailed": "無法檢查目標位置，請重試。",
+    "automaticMain": "預計位置。若資料夾已存在，Cindy 會在名稱後依序加上 -2、-3 等編號。",
     "source_local": "本機資料夾",
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",

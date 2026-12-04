@@ -51,6 +51,7 @@ import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
 import { useAnyGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
+import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
@@ -286,7 +287,8 @@ function SidebarNavigationMoreMenu({
                 onSelect={() => {
                   const openDetails = openDetailsRef.current;
                   openDetailsRef.current = false;
-                  navigate(openDetails ? `/settings?tab=ghosts&ghost=${ghostId}` : `/apps/${ghostId}`);
+                  if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
+                  else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
                 }}
                 className="group/more-app gap-2.5"
               >

@@ -148,6 +148,7 @@ import { readInstalledGhostManual } from '../cindy-brain/ghostManual.js';
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
 import { FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, scaffoldGhostDir } from '../cindy-brain/forge.js';
+import { readForgeSimulationInstall, simulateForgePlugin } from '../cindy-brain/forgeSimulation.js';
 
 import {
   completeForgePackStaging,
@@ -3421,6 +3422,31 @@ function getCindyGhostsMcpDeps(
         };
       }
     },
+    ...(pluginDevices && !pageCall ? {
+      async forgeSimulate(request: Parameters<NonNullable<CindyGhostsMcpDeps['forgeSimulate']>>[0], signal: AbortSignal) {
+        const owner = getActiveAppSession();
+        const context = resolveSessionContext();
+        if (!owner.dataOwnerId || isAppSessionBoundaryPending() || !context?.sessionId ||
+            !context.sessionInstanceId || context.remoteHostId || context.hostCaller) {
+          return { ok: false, errorCode: 'SIMULATION_PERMISSION_DENIED', message: '请在当前账号拥有的本机任务中运行 Forge 模拟。' };
+        }
+        const ownerKey = activeOwnerScopeKey();
+        // Same live account/input boundary used by plugin management, with no
+        // lookup of messages, task settings or other data for the fixture.
+        const assertCaller = pluginDevices.captureCaller(context);
+        return simulateForgePlugin(request, {
+          isCurrent: () => {
+            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerKey) return false;
+            try { assertCaller(); return true; }
+            catch { return false; }
+          },
+          readInstall: id => {
+            const ghost = readForgeSimulationInstall(getGhostManager(), id);
+            return ghost && isGhostAvailableForActiveSession(id) ? ghost : null;
+          },
+        }, signal);
+      },
+    } : {}),
     async forgePublish({ token, audienceHint }): Promise<CindyForgePublishResult> {
       const boundaryPending = isAppSessionBoundaryPending();
       const consumed = consumeForgePackForPublish(getForgePackStagingController(), {

@@ -44,6 +44,31 @@ const VALID_PRESET = {
   },
 };
 
+describe('StepFun presets', () => {
+  it.each([
+    ['stepfun', 'https://api.stepfun.com', 'https://api.stepfun.com/v1/models'],
+    ['stepfun-plan-cn', 'https://api.stepfun.com/step_plan', undefined],
+  ])('keeps the %s Pi Messages route and Step 5 reasoning choices after catalog parsing',
+    (id, baseUrl, modelsUrl) => {
+      const preset = BUNDLED_CATALOG.presets?.find(candidate => candidate.id === id);
+      expect(preset?.regionHint).toBe('cn');
+      expect(Object.keys(preset?.runtimes ?? {})).toEqual(['claude-code', 'pi']);
+      expect(preset?.runtimes['claude-code']?.baseUrl).toBe(baseUrl);
+      expect(preset?.runtimes['claude-code']?.models[0]).not.toHaveProperty('reasoningEfforts');
+      expect(preset?.runtimes.pi).toMatchObject({
+        baseUrl,
+        wireProtocol: 'anthropic-messages',
+        models: [{
+          id: 'step-5',
+          reasoning: true,
+          reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        }],
+      });
+      expect(preset?.runtimes.pi?.modelsUrl).toBe(modelsUrl);
+    },
+  );
+});
+
 describe('sanitizePresets', () => {
   it('materializes the legacy Pi Messages protocol only for the exact Claude endpoint', () => {
     const legacy = {

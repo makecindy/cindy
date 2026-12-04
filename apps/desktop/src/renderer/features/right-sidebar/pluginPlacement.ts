@@ -13,6 +13,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 
 import type { InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -127,6 +128,7 @@ export async function openPluginInSidebar(
   }
   const tab = addGlobalPluginTab(instanceId, { ghost, view });
   if (!tab) return;
+  const activation = capturePluginViewIntent(instanceId, 'panel');
   await returnPluginTabFromWindow(tab.id);
   if (
     !isDataOwnerGenerationCurrent(ownerGen) ||
@@ -137,6 +139,7 @@ export async function openPluginInSidebar(
   rememberPluginWindowPlacement(instanceId, false);
   setActiveGlobalTabId(tab.id);
   if (getTabGroup(tab.id) === 'right') requestRightSidebarVisibility('open');
+  acceptPluginViewIntent(activation, ghost);
 }
 
 /** 弹到独立窗口(已弹出则聚焦那扇窗口)。只在主窗口可用:弹出请求只接受主窗 sender。 */
@@ -154,7 +157,10 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   if (isSidebarTabWindow() || !openApi) {
     bumpPlacementIntent(instanceId);
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
-    if (tab) setActiveGlobalTabId(tab.id);
+    if (!tab) return;
+    const activation = capturePluginViewIntent(instanceId, 'panel');
+    setActiveGlobalTabId(tab.id);
+    acceptPluginViewIntent(activation, ghost);
     return;
   }
   const existing = findGlobalTabByInstance(instanceId);
@@ -162,8 +168,12 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
     bumpPlacementIntent(instanceId);
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
     if (!tab) return;
+    const activation = capturePluginViewIntent(instanceId, 'panel');
     rememberPluginWindowPlacement(instanceId, true);
-    void api.focus(tab.id).catch((err) => log.warn('focus plugin window failed', { err }));
+    void api
+      .focus(tab.id)
+      .then(() => acceptPluginViewIntent(activation, ghost))
+      .catch((err) => log.warn('focus plugin window failed', { err }));
     return;
   }
   const activePopoutSeq = inFlightPopoutSeq.get(instanceId);
@@ -172,20 +182,24 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   }
 
   const intentSeq = bumpPlacementIntent(instanceId);
+  const activation = capturePluginViewIntent(instanceId, 'panel');
   const openWindow = (tabId: string) => {
     void openApi({
       tabId,
       sessionId: null,
       context: { workdir: null, remoteHostId: null },
       handoff: null,
-    }).catch((err) => {
-      // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
-      log.warn('pop out plugin view failed', { instanceId, err });
-      if (isPlacementIntentCurrent(instanceId, intentSeq)) {
-        rememberPluginWindowPlacement(instanceId, false);
-        setActiveGlobalTabId(tabId);
-      }
-    });
+    })
+      .then(() => acceptPluginViewIntent(activation, ghost))
+      .catch((err) => {
+        // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
+        log.warn('pop out plugin view failed', { instanceId, err });
+        if (isPlacementIntentCurrent(instanceId, intentSeq)) {
+          rememberPluginWindowPlacement(instanceId, false);
+          setActiveGlobalTabId(tabId);
+          acceptPluginViewIntent(activation, ghost);
+        }
+      });
   };
 
   const tabIdsToDetach = existing ? [existing.id] : [];
@@ -253,12 +267,15 @@ export async function resetPluginPlacementAndReturn(ghost: InstalledGhost): Prom
 export function focusExistingPluginTab(ghost: InstalledGhost, view: PluginViewKind = 'main'): boolean {
   const existing = existingPluginViewTab(ghost, view);
   if (!existing) return false;
+  const activation = capturePluginViewIntent(installedGhostStoragePart(ghost), 'panel');
   if (isTabPoppedOut(existing.id)) {
-    void window.electronAPI?.sidebarTabWindow?.focus(existing.id).catch(() => undefined);
+    void window.electronAPI?.sidebarTabWindow?.focus(existing.id)
+      .then(() => acceptPluginViewIntent(activation, ghost)).catch(() => undefined);
     return true;
   }
   setActiveGlobalTabId(existing.id);
   if (getTabGroup(existing.id) === 'right') requestRightSidebarVisibility('open');
+  acceptPluginViewIntent(activation, ghost);
   return true;
 }
 

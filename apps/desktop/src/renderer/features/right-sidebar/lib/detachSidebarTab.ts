@@ -14,6 +14,7 @@ import {
   hasGhostPanelsForDetach,
   prepareGhostPanelsForDetach,
 } from '@/cindy-brain/ghostPanelDetach';
+import { topicKeyForTab } from '@/features/bots/botGroupSidebarSession';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
@@ -90,11 +91,13 @@ export function detachRightSidebarTab(options: DetachRightSidebarTabOptions): vo
     if (!currentTab || isTabPoppedOut(tabId)) return;
     // 窗口真的建出来之后才释放主窗里的浏览器 webview / 标记终端已分离:
     // 开窗失败(main 抛错)时页面状态原样留在侧栏,不被销毁重载。
+    const topicKey = topicKeyForTab(currentTab, sessionId);
     void openTabWindow({
       tabId,
       sessionId,
       context,
       handoff: getTabSnapshot(sessionId),
+      ...(topicKey ? { topicKey } : {}),
       ...target,
     })
       .then(() => {

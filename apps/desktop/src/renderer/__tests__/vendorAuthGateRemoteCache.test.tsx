@@ -25,8 +25,10 @@ vi.mock('@/hooks/useVendorReadiness', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/hooks/useVendorReadiness')>();
   return {
     ...actual,
-    useVendorReadiness: (vendor: 'cc' | 'codex' | 'pi') =>
-      realReadiness ? actual.useVendorReadiness(vendor) : { revalidate },
+    useVendorReadiness: (
+      vendor: 'cc' | 'codex' | 'pi',
+      options?: { eager?: boolean; trackState?: boolean },
+    ) => (realReadiness ? actual.useVendorReadiness(vendor, options) : { revalidate }),
   };
 });
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -38,6 +40,11 @@ vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
 }));
 
 import { useVendorAuthGate } from '@/hooks/useVendorAuthGate';
+import {
+  beginProvidersRefresh,
+  commitProvidersSnapshot,
+  __testing as providersSnapshotTesting,
+} from '@/lib/providersSnapshotStore';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { createControlledModelCatalogReader } from '../../main/maker-ipc/controlledModelCatalog';
 
@@ -70,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   realReadiness = false;
+  providersSnapshotTesting.reset();
   vi.unstubAllGlobals();
   invoke.mockClear();
   confirm.mockClear();
@@ -237,16 +245,20 @@ describe('useVendorAuthGate 本机恢复引导', () => {
 describe('useVendorAuthGate 本机运行时轴', () => {
   // PR #9983 Greptile P1 / unit: an offline install may lack local Claude Code.
   // SSH tasks run the remote runtime, so only local tasks may be blocked by it.
+  // Also verifies useVendorAuthGate does not eagerly probe 3x on mount and uses
+  // binaryOnly status + local providers snapshot reuse on the send hot path.
   it('SSH 任务不被本机缺失的 Claude Code 拦截，本机任务引导到关于页', async () => {
     realReadiness = true;
     const getStatus = vi.fn(async () => ({ binaryReady: false, authReady: true }));
+    const listProviders = vi.fn(async () => ({ providers: [provider({})] }));
     vi.stubGlobal('electronAPI', {
       deviceLink: { invoke },
-      maker: { agent: { getStatus }, listProviders: async () => ({ providers: [provider({})] }) },
+      maker: { agent: { getStatus }, listProviders },
     });
     const { result } = renderHook(() => useVendorAuthGate());
-    await vi.waitFor(() => expect(getStatus).toHaveBeenCalledTimes(3));
-    getStatus.mockClear();
+    // Mounting the gate must not fan out eager mount IPCs.
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(listProviders).not.toHaveBeenCalled();
 
     await expect(result.current.checkAndConfirm('cc', { remoteHostId: 'ssh-host' }))
       .resolves.toEqual({ proceed: true });
@@ -254,9 +266,46 @@ describe('useVendorAuthGate 本机运行时轴', () => {
     expect(confirm).not.toHaveBeenCalled();
 
     await expect(result.current.checkAndConfirm('cc')).resolves.toEqual({ proceed: false });
-    expect(getStatus).toHaveBeenCalledExactlyOnceWith('claude-code');
+    expect(getStatus).toHaveBeenCalledExactlyOnceWith('claude-code', { binaryOnly: true });
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'logic.confirm.ccBinaryMissingTitle' }));
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
+  });
+
+  // Unit regression: reuse live local providersSnapshotStore when it already confirms
+  // a connected source (avoiding heavy maker:provider:list on every send), while still
+  // live-probing when the snapshot is missing or unauthenticated.
+  it('本机快照已就绪时复用来源并仅做 binaryOnly 检查，快照未就绪时仍实时探测', async () => {
+    realReadiness = true;
+    const getStatus = vi.fn(async () => ({ binaryReady: true, authReady: false }));
+    const listProviders = vi.fn(async () => ({ providers: [provider({})] }));
+    vi.stubGlobal('electronAPI', {
+      deviceLink: { invoke },
+      maker: { agent: { getStatus }, listProviders },
+    });
+
+    const token = beginProvidersRefresh();
+    commitProvidersSnapshot(token, {
+      dataOwnerId: null,
+      ownerGeneration: 0,
+      providers: [provider({})],
+      providerOrder: ['p'],
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    await expect(result.current.checkAndConfirm('cc')).resolves.toEqual({ proceed: true });
+    expect(getStatus).toHaveBeenCalledExactlyOnceWith('claude-code', { binaryOnly: true });
+    expect(listProviders).not.toHaveBeenCalled();
+
+    // Unauthenticated cached snapshot must still live-probe so a newly connected source is never blocked.
+    const staleToken = beginProvidersRefresh();
+    commitProvidersSnapshot(staleToken, {
+      dataOwnerId: null,
+      ownerGeneration: 0,
+      providers: [provider({ connected: false })],
+      providerOrder: ['p'],
+    });
+    await expect(result.current.checkAndConfirm('cc')).resolves.toEqual({ proceed: true });
+    expect(listProviders).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
   });
 });
 

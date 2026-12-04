@@ -388,6 +388,7 @@ export interface RemoteDesktopControllerDirectory {
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
   notifyRemoteDesktopEnabled?(enabled: boolean): void;
+  notifyRemoteDesktopSessionChanged?(state: { peer: string; controlling: boolean } | null): void;
 }
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 // The privacy masks replace the overlay for as long as they are requested.
@@ -397,6 +398,9 @@ function syncControlledOverlay(): void {
   const displayId = remoteDesktop.displayId;
   // A new lease decides again in its own offer.
   if (!state) x11LocalCapture = false;
+  controllerDirectory?.notifyRemoteDesktopSessionChanged?.(
+    state && !liveSession ? { peer: state.peer, controlling: state.controlling } : null,
+  );
   // A phone using a plugin screen controls nothing on this desktop.
   controlledOverlay.update(
     (supportsNativePrivacyScreen() || x11LocalCapture) &&

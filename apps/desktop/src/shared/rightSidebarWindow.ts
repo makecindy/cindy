@@ -9,6 +9,7 @@ import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
 import type { ConversationSearchJump } from './conversationSearchJump.js';
 import type { DataOwnerPushStamp } from './dataOwnerPush.js';
+import type { PluginViewUsageActivation } from './pluginUsage.js';
 
 /** Internal preview intent derived from the authorized plugin push. */
 export interface RsbPluginPreview {
@@ -59,6 +60,8 @@ export type RsbWindowCommand =
       resourceViewId?: string;
       resourceInput?: Record<string, unknown>;
       resourceWorkingDir?: string;
+      /** Verifiable Host event, consumed only by the renderer that accepts the tab. */
+      usageActivation?: PluginViewUsageActivation;
       /** Main 从路由请求写入的来源；缺省为被动，仅用于保留选中与焦点语义。 */
       userInitiated?: boolean;
     }

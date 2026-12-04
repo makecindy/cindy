@@ -87,6 +87,7 @@ import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
+import { runTaskActionRequest } from './taskActionAuthorization.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -281,10 +282,10 @@ function isClosingOrClosedSession(sess: MakerSendTransactionSession | null | und
   return sess.hasStartedClosing?.() === true || sess.getStatus?.() === 'closed';
 }
 
-function isSessionClosingOrClosedError(err: unknown): boolean {
+function isSessionUnavailableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  return code === 'SESSION_CLOSING' || code === 'SESSION_CLOSED';
+  return code === 'SESSION_CLOSING' || code === 'SESSION_CLOSED' || code === 'SESSION_ERROR';
 }
 
 export interface MakerSendTransactionSession {
@@ -759,6 +760,12 @@ export function containsManagedAttachment(value: unknown): boolean {
  * accepted=false，让调用方按未派发状态回滚。不要新增“先 emit error 再静默
  * return”的路径，除非同步更新 queue / bubble / DB / dispatch 状态协议。
  */
+function stoppedSubscriptionAdmission(error: unknown) {
+  if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
+}
+
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
   async function loadExtraDirsIfNeeded(
     sessionId: string,
@@ -988,11 +995,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.closeSession(sessionId);
         // Rebuild the SDK handle with the repaired cwd and current MCP options.
         createOpts.preserveStartupStoppedError = true;
+        // Rebuilding the receiver is Host runtime work, not another mutation by
+        // the sender's admitting turn. Account/startup fences remain inside
+        // bootstrap; the queued input keeps its own per-message delivery guard.
         const {
           session: newSess,
           didInjectOrcaInstructions,
           didInjectProjectContext,
-        } = await deps.bootstrapSession(createOpts);
+        } = await runTaskActionRequest(() => deps.bootstrapSession(createOpts));
         await deps.markOrcaRoleIfNeeded(newSess.id, createOpts.orcaRole);
         deps.log.info('send: rehydrate active session', {
           sessionId,
@@ -1014,10 +1024,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
       }
       // Let the input coordinator own verified group quota waits; generic host
@@ -1125,11 +1135,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     assertStartupCurrent?.();
     try {
       createOpts.preserveStartupStoppedError = true;
+      // A queued receiver may also need its first runtime after the sender rolled over.
       const {
         session: lazySess,
         didInjectOrcaInstructions,
         didInjectProjectContext,
-      } = await (recovery
+      } = await runTaskActionRequest(() => recovery
         ? deps.bootstrapSession(createOpts, assertStartupCurrent, recovery)
         : assertStartupCurrent ? deps.bootstrapSession(createOpts, assertStartupCurrent) : deps.bootstrapSession(createOpts));
       await deps.markOrcaRoleIfNeeded(lazySess.id, createOpts.orcaRole);
@@ -1154,10 +1165,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
       }
       // Same boundary as rehydrate: preserve the branded error and its reset data.
@@ -1407,6 +1418,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           dispatchProductTurn,
           undefined,
           retryHandoff,
+          true,
         );
       }
       await deps.ensureRemoteReadyForSessionStart({ session: sess, createOpts });
@@ -1601,6 +1613,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // exists; otherwise the pre-accept cleanup would delete the only media
       // reference still used by the transcript.
       let userMessagePersisted = !!recovery;
+      let providerDispatchStarted = false;
       let sendAccepted = false;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
@@ -2359,6 +2372,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 userPromptPreviewClientId ?? undefined,
               );
             }
+            providerDispatchStarted = true;
           },
         })));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
@@ -2438,9 +2452,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           !closingRetry &&
           Boolean(createOpts) &&
           !userMessagePersisted &&
+          !providerDispatchStarted &&
+          !sendEvidence?.handedToTransport &&
+          sendEvidence?.failure?.kind !== 'unconfirmed' &&
           !sendAccepted &&
           !requestedSendOpts.signal?.aborted &&
-          isSessionClosingOrClosedError(err) &&
+          isSessionUnavailableError(err) &&
           (!latestSession ||
             latestSession !== sess ||
             isClosingOrClosedSession(latestSession) ||

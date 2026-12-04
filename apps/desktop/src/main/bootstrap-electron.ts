@@ -771,6 +771,7 @@ import { sidebarWindowExpansion } from './sidebarWindowExpansion';
 import { registerSidebarWindowExpansionIpc } from './sidebarWindowExpansionIpc';
 import { registerWindowMaximizedStateIpc } from './windowMaximizedStateIpc';
 import { WindowManualDragController } from './windowManualDrag';
+import { registerWindowManualDragIpc } from './windowManualDragIpc';
 import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './windowsTaskbarNative';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
@@ -796,6 +797,7 @@ import {
   handleDeviceLinkSystemSuspend,
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
+  notifyRemoteDesktopSessionChanged,
   remoteBackgroundInvoke,
   revokeController,
 } from './device-link';
@@ -854,7 +856,13 @@ import {
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
 import { reconcileSavepointRefsForDeletedSessions } from './git-snapshot/savepointCleanup';
 // session-git-pr-context: 会话分支感知 + PR 关联状态 IPC
-import { registerGitContextIpc, disposeGitContext, refreshSchedulePr, readPrMergedAt } from './git-context';
+import {
+  disposeGitContext,
+  readCachedPrMergedAt,
+  readPrMergedAt,
+  refreshSchedulePr,
+  registerGitContextIpc,
+} from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
@@ -1392,6 +1400,7 @@ import {
   waitForGhostMutations,
   getGhostBrowserExtensionSlot,
   screenGhostControlPoint,
+  recordAcceptedPluginUsage,
   resolveGhostControlPointPlugin,
   diagnoseScheduleHookPluginForActiveOwner,
   getActiveOwnerPluginSkillProjection,
@@ -1887,6 +1896,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     const scheduler = await startScheduler({
       refreshSchedulePr,
       readPrMergedAt,
+      readCachedPrMergedAt,
       maker,
       getDb: () => getDbClient().drizzle,
       getMainWindow: () => mainWindowRef,
@@ -1894,6 +1904,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       logger: createSchedulerLogger('scheduler-host'),
       ...automationGitBaselineHooks,
       screenControlPoint: screenGhostControlPoint,
+      onPluginControlApplied: (pluginId, source) => recordAcceptedPluginUsage(pluginId, 'control-point', source),
       resolvePreRunPlugin: (pluginId) => resolveGhostControlPointPlugin('will-schedule-run', pluginId),
       diagnosePreRunHookFailure: (command) =>
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
@@ -6964,7 +6975,7 @@ const registerIpcHandlers = () => {
     }
   });
   // 手动窗口拖拽:no-drag 元素(会话标题文字等,需要同时响应双击)按住移动
-  // 时由 renderer 发起,main 用光标位置驱动窗口跟随;pointerup 后 stop。
+  // 时由 renderer 发起,Windows 交给系统移动循环，其余路径跟随光标直到 stop。
   // 详见 windowManualDrag.ts 头注释。
   let nativeWindowDrag: Awaited<ReturnType<typeof loadWindowsTaskbarNative>> | null = null;
   if (process.platform === 'win32') {
@@ -6979,26 +6990,14 @@ const registerIpcHandlers = () => {
       const native = nativeWindowDrag;
       const handle = win.getNativeWindowHandle?.();
       if (!native || !handle) return null;
+      if (native.startWindowDrag(handle)) return 'system';
       const offset = native.windowDragOffset(handle);
       return () => native.moveWindowAtCursor(handle, offset.x, offset.y);
     } : undefined, (error: unknown) => {
       windowDragLog.warn('Windows native window drag initialization failed; using DIP bounds fallback', error);
     });
 
-  // start / stop 都严格绑定 sender 窗口,解析不到(窗口销毁中)直接忽略,
-  // 不 fallback 主窗:多窗口下副窗的延迟消息若落到主窗上,start 会让主窗
-  // 意外粘附光标并误停他窗的合法拖拽,stop 会误停主窗拖拽。已销毁窗口的
-  // 拖拽由 controller 的 isDestroyed 巡检自停,无需兜底。
-  ipcMain.on('window-drag-move-start', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
-    windowManualDrag.start(win);
-  });
-  ipcMain.on('window-drag-move-stop', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
-    windowManualDrag.stop(win);
-  });
+  registerWindowManualDragIpc(windowManualDrag);
   // 关闭语义按窗口区分:
   //  - 主窗(Windows): 走 win.close() 触发 close handler,由 handler 决定托盘隐藏或退出。
   //  - 主窗(或解析不到 sender 的兜底,Windows 之外): 自定义 X 语义是"退出 app",
@@ -7954,6 +7953,7 @@ const registerIpcHandlers = () => {
         readPiActivityForBanner: () =>
           hasActivePiSubagentRuns(path.join(app.getPath('userData'), 'pi-agent-home'), { hostPid: process.pid }),
         describeTurns: () => describeRelaunchTurns(() => listInTurnSessionIds(getMakerIfReady())),
+        listInTurnSessionIds: () => listInTurnSessionIds(getMakerIfReady()),
       });
       // Client mode returned above and never reaches the runtime assembly.
       // Only warm up Maker here when a stable owner is already committed.
@@ -11904,6 +11904,7 @@ app.on('ready', async () => {
       name: getControllerName,
       revoke: revokeController,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
+      notifyRemoteDesktopSessionChanged,
     },
     getLiveScreenHost,
   );

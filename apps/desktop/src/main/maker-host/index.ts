@@ -5,7 +5,7 @@ import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
 import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
 import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.js';
-import { refreshInstalledPluginApps } from '../cindy-brain/index.js';
+import { observePluginEngineTurn, refreshInstalledPluginApps } from '../cindy-brain/index.js';
 import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
@@ -282,7 +282,10 @@ import {
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
-import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
+import {
+  clearPluginEngineBackgroundActivity,
+  noteExecutorBackgroundCommandWork,
+} from './claude-session-background-activity.js';
 import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
@@ -473,7 +476,7 @@ type RemoteCcQuery = Awaited<
 
 let _maker: Maker | null = null;
 setPluginModelPickerAgentProvider(() => _maker?.listAvailableAgents() ?? []);
-setPluginRouteAgentStatusProvider(async (agent) => _maker?.getAgentStatus(agent as AgentKind));
+setPluginRouteAgentStatusProvider(async (agent) => _maker?.getAgentStatus(agent as AgentKind, { binaryOnly: true }));
 let remoteWorkerBridge: ReturnType<typeof createOrcaRemoteWorkerBridge> | null = null;
 let workerBridgeProvider: ReturnType<typeof createOrcaWorkerBridgeMcpProvider> | null = null;
 
@@ -1104,6 +1107,7 @@ export function getMaker(): Maker {
     });
 
     const makerMemoryProviderDeps = {
+      beginProjectImportWait: (id: string) => _maker?.getSession(id)?.beginProjectImportWait(),
       runtimeCapabilities: async (context: import('@cindy/mcps').LiziMcpSessionContext, query: AgentCapabilityQuery) => {
         const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
         if (!session || (context.sessionInstanceId && session.instanceId !== context.sessionInstanceId))
@@ -2653,6 +2657,8 @@ export function getMaker(): Maker {
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
         // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
         backgroundCommandWork: noteExecutorBackgroundCommandWork,
+        // 远程插件引擎连接释放旧远端进程(重启/闲置收回/让出名额)时清空旧运行实例遗留的后台活动态。
+        onRemotePluginEngineReset: clearPluginEngineBackgroundActivity,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
@@ -2990,6 +2996,7 @@ export function getMaker(): Maker {
     // once a plugin provides one; the built-in engines are untouched either way.
     installPluginEngines({
       maker: _maker,
+      observeEngineTurn: observePluginEngineTurn,
       logger: desktopMakerLogger,
       appVersion: app.getVersion(),
       mcpProviders: piMcpProviders,

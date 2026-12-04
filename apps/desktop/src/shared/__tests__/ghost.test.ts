@@ -2474,6 +2474,14 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
       expect(installed.manifest.subscribe?.defaultOn).toBeUndefined();
       expect(ghostPermissionItems(installed.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
     }
+    const legacy = withSub({ defaultOn: false });
+    for (const read of [validateInstalledGhostManifest, validateStoredGhostManifest]) {
+      const result = read(legacy);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.manifest.subscribe).toBeUndefined();
+      expect(read(withSub({})).ok).toBe(false);
+    }
+    expect(validateGhostManifest(legacy).ok).toBe(false);
     const valid = validateInstalledGhostManifest(withSub({ hooks, defaultOn: true }));
     expect(valid.ok).toBe(true);
     if (valid.ok) expect(valid.manifest.subscribe).toEqual({ hooks, defaultOn: true });

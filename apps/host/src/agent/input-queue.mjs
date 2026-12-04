@@ -388,6 +388,7 @@ export function createInputQueue(deps) {
       coordinator: () => coordinator,
       history: id => executor.autoResumeHistory(id),
       getSession: id => deps.getMaker()?.getSession(id),
+      closeSessionForRebuild: id => executor.closeRuntime(id),
       createDbMessage: (id, input, options) => deps.persistMessage?.(id, input, options),
       onTakeoverReleased: (id, reason) => releaseResumeOrigin(id, reason),
       onSuppressedErrorSurfaced: (id, detail) => {
@@ -1612,6 +1613,7 @@ export function createInputQueue(deps) {
         const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
       },
+      flushQueueSnapshots: id => flushed(id).catch(() => undefined),
     };
     api.sendAppMessage = createAppMessageSender({
       queueOnly: true, owner: deps.getOwner,

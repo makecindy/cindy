@@ -155,6 +155,43 @@ describe('asset preparation boundaries', () => {
     await expect(adapter.ensureGlobalCodexAssets()).rejects.toThrow('unreadable');
   });
 
+  // Startup perf regression: Codex skills/rules prep and plugins bridge touch disjoint paths
+  // and must start concurrently while keeping skill-catalog failures higher priority. Unit tier.
+  it('runs Codex skills and plugins preparation concurrently and prioritizes skill failures', async () => {
+    let releaseSkills!: () => void;
+    let releasePlugins!: () => void;
+    let skillsStarted = false;
+    let pluginsStartedWhileSkillsPending = false;
+    const skills = vi.fn(
+      () => new Promise<boolean>((resolve) => {
+        skillsStarted = true;
+        releaseSkills = () => resolve(true);
+      }),
+    );
+    state.bridge.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        pluginsStartedWhileSkillsPending = skillsStarted;
+        releasePlugins = () => resolve({ warnings: [], routingFailures: [] });
+      }),
+    );
+    const adapter = Object.assign(Object.create(DesktopCodexAuthAdapter.prototype), {
+      pendingAssetsPrep: new PreparationCache(0),
+      runEnsureGlobalCodexSkills: skills,
+    }) as DesktopCodexAuthAdapter;
+    Object.defineProperty(adapter, 'codexHome', { value: 'unused-test-home' });
+
+    const pending = adapter.ensureGlobalCodexAssets();
+    await Promise.resolve();
+    expect(pluginsStartedWhileSkillsPending).toBe(true);
+    releasePlugins();
+    releaseSkills();
+    await pending;
+
+    skills.mockRejectedValueOnce(new Error('catalog-failed'));
+    state.bridge.mockResolvedValueOnce({ warnings: [], routingFailures: ['revoked'] });
+    await expect(adapter.ensureGlobalCodexAssets()).rejects.toThrow('catalog-failed');
+  });
+
   it('does not reuse a completion across owner generations or an in-progress boundary', async () => {
     // The preparation moved into sharedGlobalSkillsPreparationCore.ts (shared with the Host); count
     // its runs through the shared-link step it always reaches, on the real adapter entry.
