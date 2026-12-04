@@ -518,14 +518,14 @@ export interface ContextOverflowRolloverDeps {
   findLatestRebuildMeta(
     sessionId: string,
   ): Promise<{ reason?: string; sourceUserClientId?: string | null } | null>;
-  /** 本会话引擎能派发的命令名；重放命令时不再前置说明（读失败返回 undefined 即旧行为）。 */
-  readSessionCommandNames?(sessionId: string): Promise<readonly string[] | undefined>;
   getLiveSession(sessionId: string): {
     readonly instanceId?: string;
     getTurnGeneration?(): number;
     isTurnRunning(): boolean;
     listBackgroundTasks?(): ReadonlyArray<unknown>;
     getUsageSnapshot?(): { contextTokens: number; contextWindow: number; needsRollover?: boolean };
+    /** Claude 会话能派发的命令名；重放命令时不再前置说明。 */
+    readSessionCommandNames?(): Promise<readonly string[] | undefined> | undefined;
   } | null | undefined;
   /**
    * The task's runtime whatever its engine, a plugin engine's included (getLiveSession reads only
@@ -978,7 +978,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       // 时才读；读失败按「不知道」降级，与派发侧的占位规则保持一致。
       const replayLeadsWithSlash = extractPlainText(plan.sourceUserContent).trimStart().startsWith('/');
       const sessionCommandNames = replayLeadsWithSlash
-        ? await deps.readSessionCommandNames?.(sessionId).catch(() => undefined)
+        ? await Promise.resolve(live?.readSessionCommandNames?.()).catch(() => undefined)
         : undefined;
       signal?.throwIfAborted();
       if (runtime) await deps.closeSession(sessionId);

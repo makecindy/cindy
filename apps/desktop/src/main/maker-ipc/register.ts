@@ -24062,9 +24062,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     findLatestUser: findLatestUserMessageForRebuild,
     findLatestRebuildMeta: findLatestContextRebuildMeta,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
-    // 溢出重放同样是「消息开头」:命令轮不前置说明,否则重放过去命令还是普通文本。
-    readSessionCommandNames: async (sessionId) =>
-      maker.getSession(sessionId)?.readSessionCommandNames?.(),
     // Account handoffs retire a plugin engine task's runtime too (plugin-engine-accounts/failover.ts).
     getRuntimeSession: (sessionId) => maker.getSession(sessionId),
     rehydrateColdPiRuntimeForWindowVerification,
