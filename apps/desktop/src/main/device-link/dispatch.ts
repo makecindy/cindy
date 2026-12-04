@@ -126,6 +126,7 @@ import {
   remoteTerminalErrorCode,
   type RemoteTerminalCloseReason,
   type RemoteTerminalPushPayload,
+  type OutboundSendGuard,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
@@ -1769,6 +1770,7 @@ function invalidateRemoteTerminalAuthorization(): void {
       });
     }
   }
+  activeClient?.scrubUnauthorizedPending?.();
 }
 /**
  * 这台对这个控制端的请求去重记忆是哪一份：进程重启、整体清空（登出、关远程控制）、对它的清空（永久关链、撤权）都会变。Agent-Net
@@ -3501,9 +3503,13 @@ function sendPushBestEffort(
   ownerStamp?: PushOwnerStamp,
   isCurrent?: () => boolean,
 ): void {
+  const sendGuard: OutboundSendGuard | undefined =
+    channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL && isCurrent
+      ? { isAuthorized: isCurrent }
+      : undefined;
   sendBotCheckedPush(dst, channel, payload,
     (projected) => {
-      if (!isCurrent || isCurrent()) sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp);
+      if (!isCurrent || isCurrent()) sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp, sendGuard);
     },
     (error) => reportPushFailure(dst, channel, error));
 }
@@ -3513,6 +3519,7 @@ function sendPushBestEffortAuthorized(
   channel: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  sendGuard?: OutboundSendGuard,
 ): void {
   if (!activeClient) return;
   const sessionId = readPushSessionId(payload);
@@ -3537,7 +3544,8 @@ function sendPushBestEffortAuthorized(
     : channel === MAKER_PUSH.INPUT_PROJECTION && !controllerSupportsUnsentInputs(dst)
       ? withoutUnsentInputs(payload) : payload;
   try {
-    if (ownerStamp === undefined) activeClient.sendPush(dst, channel, outgoing);
+    if (sendGuard !== undefined) activeClient.sendPush(dst, channel, outgoing, ownerStamp, sendGuard);
+    else if (ownerStamp === undefined) activeClient.sendPush(dst, channel, outgoing);
     else activeClient.sendPush(dst, channel, outgoing, ownerStamp);
     // Telemetry reads "pushed" only where a frame was actually handed to the link.
     observeRemoteSendPush(channel, payload);
@@ -5064,18 +5072,27 @@ function trySendInvokeResult(
   // 开关撤销和关后重开都使旧投影失效；关系仍有效不代表可继续发送旧额度。
   if (isProviderSharePeer(src) && channel === PROVIDER_SHARE_INSIGHTS_CHANNEL && result.ok
     && !providerShareAccess?.insightsCurrent?.(src, result.result)) result = PROVIDER_SHARE_ACCESS_FAILURE;
-  // 专用远程终端开关关闭（或关后重开进入新代次）时，禁止发送旧代次产出的终端输出回包。
+  // 专用远程终端开关关闭（或关后重开进入新代次）时，禁止发送旧代次产出的终端输出回包；
+  // 同时把授权守卫带进底层可靠出站队列，防止已入队未上网/待重发的帧在关后重开时继续写出。
+  let terminalSendGuard: OutboundSendGuard | undefined;
   if (
     channel === DL_REMOTE_TERMINAL_CHANNEL &&
     result.ok &&
-    isRemoteTerminalOutputBearingReply(extractRemoteTerminalOp(channel, args), result) &&
-    !isRemoteTerminalAuthCurrent(remoteTerminalAuthEpochAtCapture)
+    isRemoteTerminalOutputBearingReply(extractRemoteTerminalOp(channel, args), result)
   ) {
-    result = REMOTE_TERMINAL_DISABLED_RESULT;
+    if (!isRemoteTerminalAuthCurrent(remoteTerminalAuthEpochAtCapture)) {
+      result = REMOTE_TERMINAL_DISABLED_RESULT;
+    } else {
+      terminalSendGuard = {
+        isAuthorized: () => isRemoteTerminalAuthCurrent(remoteTerminalAuthEpochAtCapture),
+        revokedPayload: REMOTE_TERMINAL_DISABLED_RESULT,
+      };
+    }
   }
   let candidate = result;
   try {
-    client.sendInvokeResult(src, requestId, candidate);
+    if (terminalSendGuard) client.sendInvokeResult(src, requestId, candidate, terminalSendGuard);
+    else client.sendInvokeResult(src, requestId, candidate);
     return { sent: true, result: candidate };
   } catch (err) {
     const code = err instanceof DeviceLinkError ? err.code : 'INTERNAL';

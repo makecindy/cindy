@@ -635,4 +635,110 @@ describe('Remote terminal channel admission', () => {
     expect(queued).toBeDefined();
     expect(JSON.stringify(queued)).not.toContain('BACKPRESSURE_SECRET_42');
   });
+
+  it('passes pre-wire OutboundSendGuard to transport for output-bearing terminal replies/pushes and scrubs pending queue on revoke', async () => {
+    const capturedInvokeGuards: Array<{
+      requestId: string;
+      guard?: { isAuthorized: () => boolean; revokedPayload?: InvokeResultPayload };
+    }> = [];
+    const capturedPushGuards: Array<{
+      eventType: string;
+      guard?: { isAuthorized: () => boolean };
+    }> = [];
+    const scrubUnauthorizedPending = vi.fn();
+
+    const fakeClient = {
+      getStatus: () => 'online',
+      hasAcceptedLink: () => true,
+      hasActiveLink: () => true,
+      canSendPush: () => true,
+      scrubUnauthorizedPending,
+      sendInvokeResult: vi.fn(
+        (
+          _dst: string,
+          requestId: string,
+          _result: InvokeResultPayload,
+          guard?: { isAuthorized: () => boolean; revokedPayload?: InvokeResultPayload },
+        ) => {
+          capturedInvokeGuards.push({ requestId, guard });
+        },
+      ),
+      sendPush: vi.fn(
+        (
+          _dst: string,
+          _channel: string,
+          payload: unknown,
+          _ownerStamp?: unknown,
+          guard?: { isAuthorized: () => boolean },
+        ) => {
+          const evType = (payload as RemoteTerminalPushPayload)?.event?.type ?? 'unknown';
+          capturedPushGuards.push({ eventType: evType, guard });
+        },
+      ),
+    };
+    __testing.setActiveClient(fakeClient as unknown as Parameters<typeof __testing.setActiveClient>[0]);
+
+    let capturedSendPush: ((ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => void) | null = null;
+    state.remoteTerminal!.handleInvoke.mockImplementation(async (_src, req, sendPush) => {
+      const op = (req as { op: string }).op;
+      if (op === 'open') {
+        capturedSendPush = sendPush;
+        return { version: 1, sessionId: 'term_12345678', generation: 'g1', shellId: 'zsh', shellDisplayName: 'zsh', pid: 1, cwd: '/tmp', cols: 80, rows: 24, cursor: 0, status: 'running', exit: null, reattached: false };
+      }
+      if (op === 'read') {
+        return { version: 1, sessionId: 'term_12345678', generation: 'g1', chunks: [{ seq: 1, data: 'OUT' }], cursor: 1, hasMore: false, resetRequired: false, truncated: false, droppedBytes: 0, exit: null };
+      }
+      return { ok: true };
+    });
+
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-open-guard', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'open' }],
+    });
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-read-guard', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
+    });
+    await __testing.handleInvoke(fakeClient as never, 'phone', 'req-write-guard', {
+      channel: DL_REMOTE_TERMINAL_CHANNEL,
+      args: [{ op: 'write', sessionId: 'term_12345678', data: 'ls\r' }],
+    });
+
+    const readGuard = capturedInvokeGuards.find((g) => g.requestId === 'req-read-guard')?.guard;
+    const writeGuard = capturedInvokeGuards.find((g) => g.requestId === 'req-write-guard')?.guard;
+    expect(readGuard).toBeDefined();
+    expect(readGuard!.isAuthorized()).toBe(true);
+    expect(readGuard!.revokedPayload).toMatchObject({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: expect.stringContaining('REMOTE_TERMINAL_DISABLED') },
+    });
+    // Non-output-bearing write reply stays unguarded so write dedup/ack is unaffected.
+    expect(writeGuard).toBeUndefined();
+
+    capturedSendPush!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
+      sessionId: 'term_12345678',
+      generation: 'g1',
+      event: { type: 'data', seq: 1, chunk: 'LIVE' },
+    });
+    capturedSendPush!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
+      sessionId: 'term_12345678',
+      generation: 'g1',
+      event: { type: 'closed', reason: 'disabled' },
+    });
+
+    const dataPushGuard = capturedPushGuards.find((g) => g.eventType === 'data')?.guard;
+    const closedPushGuard = capturedPushGuards.find((g) => g.eventType === 'closed')?.guard;
+    expect(dataPushGuard).toBeDefined();
+    expect(dataPushGuard!.isAuthorized()).toBe(true);
+    expect(closedPushGuard).toBeUndefined();
+
+    // Toggle OFF then immediately BACK ON: captured guards stay permanently invalid & transport scrub runs.
+    state.settings.remoteTerminalEnabled = false;
+    invalidateRemoteTerminalAuthorization();
+    state.settings.remoteTerminalEnabled = true;
+
+    expect(scrubUnauthorizedPending).toHaveBeenCalledTimes(1);
+    expect(readGuard!.isAuthorized()).toBe(false);
+    expect(dataPushGuard!.isAuthorized()).toBe(false);
+  });
 });

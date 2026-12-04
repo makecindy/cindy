@@ -18,6 +18,7 @@ import {
   type DeviceLinkReplacedEvent,
   type DeviceLinkStatus,
   type InboundFrameHandler,
+  type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
 import {
@@ -566,10 +567,15 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.invoke(dst, payload, timeoutMs, options) ?? super.invoke(dst, payload, timeoutMs, options);
   }
 
-  override sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  override sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+  ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload);
-    else super.sendInvokeResult(dst, requestId, payload);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard);
+    else super.sendInvokeResult(dst, requestId, payload, sendGuard);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
@@ -577,9 +583,21 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
   }
 
-  override sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  override sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+  ): void {
     const connection = this.routed(dst);
-    if (connection) connection.sendPush(dst, channel, payload, ownerStamp);
-    else super.sendPush(dst, channel, payload, ownerStamp);
+    if (connection) connection.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+    else super.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+  }
+
+  override scrubUnauthorizedPending(): void {
+    super.scrubUnauthorizedPending();
+    this.crossAccount?.scrubUnauthorizedPending();
+    this.legacy?.scrubUnauthorizedPending();
   }
 }

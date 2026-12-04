@@ -271,12 +271,15 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);
     },
-    sendInvokeResult: (dst, requestId, payload) =>
-      (links.ownsRequest(dst, requestId) ? links.sendInvokeResult(dst, requestId, payload) : target.sendInvokeResult(dst, requestId, payload)),
+    sendInvokeResult: (dst, requestId, payload, sendGuard) =>
+      (links.ownsRequest(dst, requestId)
+        ? links.sendInvokeResult(dst, requestId, payload, sendGuard)
+        : target.sendInvokeResult(dst, requestId, payload, sendGuard)),
     // 不需要链路的同账号请求与同步（允许被控请求、插件同步、词典）：有会话就走会话，否则照旧 Device Link 的无链路推送。
-    sendPush: (dst, channel, payload, ownerStamp) =>
+    sendPush: (dst, channel, payload, ownerStamp, sendGuard) =>
       (links.ownsInbound(dst) || (isSessionUnlinkedPushChannel(channel) && links.available(dst))
-        ? links.sendPush(dst, channel, payload, ownerStamp) : target.sendPush(dst, channel, payload, ownerStamp)),
+        ? links.sendPush(dst, channel, payload, ownerStamp, sendGuard)
+        : target.sendPush(dst, channel, payload, ownerStamp, sendGuard)),
   };
   const merged: Pick<PeerLinks, PeerLinkMergedMethod> = {
     onFrame: (cb: (env: Envelope) => unknown) => both(

@@ -16675,4 +16675,162 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  it('replaces queued reliable invoke-result and push payloads on sendGuard revocation across toggle OFF->ON without stalling sequence numbers', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop-host', {
+      pingIntervalMs: 60_000,
+      transportRetryIntervalMs: 500,
+    });
+    const phone = makeRelayClient(relay, 'mobile-ctrl', {
+      pingIntervalMs: 60_000,
+      transportRetryIntervalMs: 500,
+    });
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+    const phonePushes: Array<{ channel: string; payload: unknown }> = [];
+    const seenHostInvokes: Envelope[] = [];
+    const wireFrames: string[] = [];
+
+    host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke') {
+        seenHostInvokes.push(env);
+      }
+    });
+    phone.onFrame((env) => {
+      if (env.kind === 'push') {
+        const p = env.payload as { channel?: string; payload?: unknown };
+        if (typeof p?.channel === 'string') {
+          phonePushes.push({ channel: p.channel, payload: p.payload });
+        }
+      }
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+
+      const opening = phone.openLink('desktop-host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1',
+      });
+      await pump();
+      await opening;
+
+      // Capture wire frames from host -> phone and temporarily hold ACKs from phone -> host
+      // so the host's receive window fills and subsequent guarded frames stay unsent in peer.pending.
+      const heldAcks: Array<() => void> = [];
+      let holdPhoneAcks = true;
+      const origRoute = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((senderId, ws, env) => {
+        if (senderId === 'desktop-host') {
+          wireFrames.push(JSON.stringify(env));
+        }
+        if (holdPhoneAcks && senderId === 'mobile-ctrl' && parseTransportAck(env) !== null) {
+          heldAcks.push(() => origRoute(senderId, ws, env));
+          return;
+        }
+        origRoute(senderId, ws, env);
+      });
+
+      // Phone sends a remote terminal read invoke; host receives it.
+      const readPromise = phone.invoke('desktop-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
+      });
+      await pump();
+      const readReq = seenHostInvokes.find((env) => env.kind === 'invoke')!;
+      expect(readReq).toBeDefined();
+
+      // Fill the reliable receive window (32 un-ACKed messages) so the next reliable enqueue
+      // is accepted into peer.pending without writing a single byte to the wire.
+      for (let i = 0; i < 32; i += 1) {
+        host.sendPush('mobile-ctrl', 'maker:event', { filler: i });
+      }
+      await pump();
+
+      let terminalEnabled = true;
+      let authEpoch = 1;
+      const capturedEpoch = authEpoch;
+      const isAuthCurrent = () => terminalEnabled && authEpoch === capturedEpoch;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+
+      // Enqueue output-bearing read reply & terminal data push while receive window is full.
+      host.sendInvokeResult(
+        'mobile-ctrl',
+        readReq.id!,
+        {
+          ok: true,
+          result: {
+            chunks: [{ seq: 1, data: 'RELIABLE_WINDOW_SECRET_REPLY' }],
+          },
+        },
+        { isAuthorized: isAuthCurrent, revokedPayload },
+      );
+      host.sendPush(
+        'mobile-ctrl',
+        'device-link:remote-terminal:event',
+        {
+          sessionId: 'term_12345678',
+          generation: 'g1',
+          event: { type: 'data', seq: 2, chunk: 'RELIABLE_WINDOW_SECRET_PUSH' },
+        },
+        undefined,
+        { isAuthorized: isAuthCurrent },
+      );
+
+      // Neither secret frame has hit the wire because the receive window is full.
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_REPLY');
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_PUSH');
+
+      // Toggle OFF (increment epoch) and immediately toggle BACK ON before ACKs drain.
+      terminalEnabled = false;
+      authEpoch += 1;
+      // Enqueue unguarded closed(disabled) notification AFTER the revoked frames.
+      host.sendPush('mobile-ctrl', 'device-link:remote-terminal:event', {
+        sessionId: 'term_12345678',
+        generation: 'g1',
+        event: { type: 'closed', reason: 'disabled' },
+      });
+      terminalEnabled = true;
+
+      // Release ACKs so receive window opens and host transmits the queued reliable sequence.
+      holdPhoneAcks = false;
+      for (const release of heldAcks.splice(0)) release();
+      await pump();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pump();
+
+      // Secrets from the revoked epoch must NEVER have been written onto the wire.
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_REPLY');
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_PUSH');
+
+      // Controller receives the sanitized disabled error and the subsequent closed(disabled) push.
+      await expect(readPromise).resolves.toEqual(revokedPayload);
+      expect(
+        phonePushes.some(
+          (p) =>
+            p.channel === 'device-link:remote-terminal:event' &&
+            (p.payload as { event?: { type?: string; reason?: string } })?.event?.type === 'closed' &&
+            (p.payload as { event?: { reason?: string } })?.event?.reason === 'disabled',
+        ),
+      ).toBe(true);
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
 });

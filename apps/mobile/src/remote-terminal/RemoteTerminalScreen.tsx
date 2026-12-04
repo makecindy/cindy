@@ -169,8 +169,13 @@ export default function RemoteTerminalScreen() {
 
   const sessionIdRef = useRef<string | null>(null);
   const generationRef = useRef<string | null>(null);
+  /** Highest contiguous output seq applied to `bufferRef`; never skips across an unfilled gap. */
   const lastSeqRef = useRef<number>(0);
   const replayingRef = useRef<boolean>(false);
+  /** True while a detected gap, failed/incomplete replay, or pre-exit tail still awaits `read` catch-up. */
+  const gapPendingRef = useRef<boolean>(false);
+  /** Observed process exit held until output catch-up reaches the host's final cursor. */
+  const pendingExitRef = useRef<RemoteTerminalExitInfo | null>(null);
   const bufferedEventsRef = useRef<RemoteTerminalPushPayload[]>([]);
   const draftRef = useRef<string>('');
   const mountedRef = useRef(true);
@@ -194,9 +199,48 @@ export default function RemoteTerminalScreen() {
     setDraft(next);
   }, []);
 
+  const resetStreamSyncState = useCallback(() => {
+    replayingRef.current = false;
+    gapPendingRef.current = false;
+    pendingExitRef.current = null;
+    bufferedEventsRef.current = [];
+  }, []);
+
+  const bufferPushEvent = useCallback((payload: RemoteTerminalPushPayload) => {
+    if (bufferedEventsRef.current.length < MAX_BUFFERED_PUSH_EVENTS) {
+      bufferedEventsRef.current.push(payload);
+    } else {
+      setHostTruncated(true);
+    }
+  }, []);
+
+  const applyClosedEvent = useCallback(
+    (reason: RemoteTerminalCloseReason) => {
+      sessionIdRef.current = null;
+      generationRef.current = null;
+      resetStreamSyncState();
+      setCloseReason(reason);
+      if (reason === 'disabled') {
+        setErrorKind('disabled');
+        setPhase('error');
+      } else if (reason === 'revoked') {
+        setErrorKind('revoked');
+        setPhase('error');
+      } else {
+        setPhase('disconnected');
+      }
+    },
+    [resetStreamSyncState],
+  );
+
   const catchUpOutput = useCallback(
-    async (sid: string, generation: string, fromCursor: number) => {
+    async (
+      sid: string,
+      generation: string,
+      fromCursor: number,
+    ): Promise<{ completed: boolean; sawHostExit: boolean }> => {
       let cursor = fromCursor;
+      let sawHostExit = false;
       for (let round = 0; round < MAX_REPLAY_PAGES; round += 1) {
         const raw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
           { op: 'read', sessionId: sid, cursor, generation },
@@ -208,7 +252,7 @@ export default function RemoteTerminalScreen() {
           sessionIdRef.current !== sid ||
           generationRef.current !== generation
         ) {
-          return;
+          return { completed: false, sawHostExit };
         }
         if (reply.resetRequired) {
           bufferRef.current.clear();
@@ -220,30 +264,34 @@ export default function RemoteTerminalScreen() {
           bufferRef.current.append(chunk.data);
           lastSeqRef.current = Math.max(lastSeqRef.current, chunk.seq);
         }
+        // Advance contiguous cursor to host reply.cursor (covers resetRequired skips or empty chunks).
+        lastSeqRef.current = Math.max(lastSeqRef.current, reply.cursor);
         const prevCursor = cursor;
         cursor = reply.cursor;
         flushSnapshot();
         if (reply.exit) {
-          setExitInfo(reply.exit);
-          setPhase('exited');
+          pendingExitRef.current = reply.exit;
+          sawHostExit = true;
         }
-        if (!reply.hasMore) break;
-        if (reply.chunks.length === 0 && reply.cursor <= prevCursor) break;
+        if (!reply.hasMore) return { completed: true, sawHostExit };
+        if (reply.chunks.length === 0 && reply.cursor <= prevCursor) {
+          return { completed: false, sawHostExit };
+        }
       }
+      return { completed: false, sawHostExit };
     },
     [deviceId, flushSnapshot, invoke],
   );
 
-  const applyPushPayloadRef = useRef<(payload: RemoteTerminalPushPayload, fromDrain?: boolean) => void>(
-    () => undefined,
-  );
-
   const catchUpAndDrain = useCallback(
-    async (sid: string, generation: string, fromCursor: number, expectedAttempt?: number) => {
+    async (sid: string, generation: string, expectedAttempt?: number) => {
       if (replayingRef.current) return;
       replayingRef.current = true;
+      let outcome = { completed: false, sawHostExit: false };
       try {
-        await catchUpOutput(sid, generation, fromCursor);
+        outcome = await catchUpOutput(sid, generation, lastSeqRef.current);
+      } catch {
+        outcome = { completed: false, sawHostExit: false };
       } finally {
         const stillActive =
           mountedRef.current &&
@@ -251,47 +299,119 @@ export default function RemoteTerminalScreen() {
           sessionIdRef.current === sid &&
           generationRef.current === generation;
         replayingRef.current = false;
-        const queued = bufferedEventsRef.current.splice(0);
-        if (stillActive) {
-          for (const queuedEvent of queued) {
-            applyPushPayloadRef.current(queuedEvent, true);
+
+        if (!stillActive) {
+          bufferedEventsRef.current = [];
+          return;
+        }
+
+        // A terminal `closed` push always takes precedence even when catch-up fails.
+        const closedEvent = bufferedEventsRef.current.find(
+          (item): item is RemoteTerminalPushPayload & { event: { type: 'closed'; reason: RemoteTerminalCloseReason } } =>
+            item.event.type === 'closed',
+        );
+        if (closedEvent) {
+          applyClosedEvent(closedEvent.event.reason);
+          return;
+        }
+
+        if (!outcome.completed) {
+          // Keep the gap open and preserve buffered future frames so the next heartbeat or
+          // reconnect retries `read` from `lastSeqRef.current` without losing missing output.
+          gapPendingRef.current = true;
+          return;
+        }
+
+        let needAnotherCatchUp = false;
+        while (bufferedEventsRef.current.length > 0) {
+          const next = bufferedEventsRef.current[0]!;
+          const ev = next.event;
+          if (ev.type === 'closed') {
+            bufferedEventsRef.current.shift();
+            applyClosedEvent(ev.reason);
+            return;
           }
+          if (ev.type === 'exit') {
+            bufferedEventsRef.current.shift();
+            pendingExitRef.current = ev.exit;
+            const exitNeedsTailRead =
+              ev.cursor !== undefined
+                ? ev.cursor > lastSeqRef.current
+                : !outcome.sawHostExit;
+            if (exitNeedsTailRead) {
+              needAnotherCatchUp = true;
+              break;
+            }
+            continue;
+          }
+          const items = remoteTerminalPushDataChunks(ev);
+          const firstSeq = items[0]?.seq ?? ev.seq;
+          if (firstSeq > lastSeqRef.current + 1) {
+            // Another gap opened while replaying; stop draining and keep remaining frames buffered.
+            needAnotherCatchUp = true;
+            break;
+          }
+          bufferedEventsRef.current.shift();
+          if (ev.truncated) setHostTruncated(true);
+          let appended = false;
+          for (const item of items) {
+            if (item.seq <= lastSeqRef.current) continue;
+            if (item.data.length > 0) {
+              bufferRef.current.append(item.data);
+              appended = true;
+            }
+            lastSeqRef.current = Math.max(lastSeqRef.current, item.seq);
+          }
+          if (items.length === 0 && ev.seq > lastSeqRef.current) {
+            lastSeqRef.current = ev.seq;
+          }
+          if (appended) flushSnapshot();
+        }
+
+        if (needAnotherCatchUp) {
+          gapPendingRef.current = true;
+          void catchUpAndDrain(sid, generation, expectedAttempt);
+          return;
+        }
+
+        gapPendingRef.current = false;
+        if (pendingExitRef.current) {
+          const finalExit = pendingExitRef.current;
+          pendingExitRef.current = null;
+          setExitInfo(finalExit);
+          setPhase('exited');
         }
       }
     },
-    [catchUpOutput],
+    [applyClosedEvent, catchUpOutput, flushSnapshot],
   );
 
   const applyPushPayload = useCallback(
-    (payload: RemoteTerminalPushPayload, fromDrain = false) => {
+    (payload: RemoteTerminalPushPayload) => {
       if (!mountedRef.current) return;
       if (!sessionIdRef.current || payload.sessionId !== sessionIdRef.current) return;
       if (generationRef.current && payload.generation !== generationRef.current) return;
 
       const ev = payload.event;
+      if (ev.type === 'closed') {
+        applyClosedEvent(ev.reason);
+        return;
+      }
+
+      if (replayingRef.current || gapPendingRef.current) {
+        bufferPushEvent(payload);
+        return;
+      }
+
       if (ev.type === 'data') {
         const items = remoteTerminalPushDataChunks(ev);
         const firstSeq = items[0]?.seq ?? ev.seq;
-        // Detect silent push drops after a brief relay blip: hold this frame and
-        // catch up the missing seq range from the host ring buffer before applying it.
-        if (
-          !fromDrain &&
-          !ev.truncated &&
-          lastSeqRef.current > 0 &&
-          firstSeq > lastSeqRef.current + 1 &&
-          sessionIdRef.current &&
-          generationRef.current
-        ) {
-          if (bufferedEventsRef.current.length < MAX_BUFFERED_PUSH_EVENTS) {
-            bufferedEventsRef.current.push(payload);
-          } else {
-            setHostTruncated(true);
-          }
-          void catchUpAndDrain(
-            sessionIdRef.current,
-            generationRef.current,
-            lastSeqRef.current,
-          ).catch(() => undefined);
+        // Detect any silent push drop — including loss of the very first frame (lastSeq === 0,
+        // firstSeq >= 2): hold this frame and catch up from the last contiguous seq before applying.
+        if (firstSeq > lastSeqRef.current + 1 && sessionIdRef.current && generationRef.current) {
+          gapPendingRef.current = true;
+          bufferPushEvent(payload);
+          void catchUpAndDrain(sessionIdRef.current, generationRef.current);
           return;
         }
         if (ev.truncated) setHostTruncated(true);
@@ -312,31 +432,24 @@ export default function RemoteTerminalScreen() {
         }
         return;
       }
+
       if (ev.type === 'exit') {
-        setExitInfo(ev.exit);
-        setPhase('exited');
-        return;
-      }
-      if (ev.type === 'closed') {
-        sessionIdRef.current = null;
-        generationRef.current = null;
-        replayingRef.current = false;
-        bufferedEventsRef.current = [];
-        setCloseReason(ev.reason);
-        if (ev.reason === 'disabled') {
-          setErrorKind('disabled');
-          setPhase('error');
-        } else if (ev.reason === 'revoked') {
-          setErrorKind('revoked');
-          setPhase('error');
-        } else {
-          setPhase('disconnected');
+        if (ev.cursor !== undefined && ev.cursor <= lastSeqRef.current) {
+          setExitInfo(ev.exit);
+          setPhase('exited');
+          return;
+        }
+        // Final frames emitted right before process exit may have been lost in transit;
+        // catch up to the host's final cursor before finalizing `exited`.
+        pendingExitRef.current = ev.exit;
+        gapPendingRef.current = true;
+        if (sessionIdRef.current && generationRef.current) {
+          void catchUpAndDrain(sessionIdRef.current, generationRef.current);
         }
       }
     },
-    [catchUpAndDrain, flushSnapshot],
+    [applyClosedEvent, bufferPushEvent, catchUpAndDrain, flushSnapshot],
   );
-  applyPushPayloadRef.current = applyPushPayload;
 
   const closeCurrentSession = useCallback(
     async (explicit = false) => {
@@ -344,8 +457,7 @@ export default function RemoteTerminalScreen() {
       sessionIdRef.current = null;
       generationRef.current = null;
       lastSeqRef.current = 0;
-      replayingRef.current = false;
-      bufferedEventsRef.current = [];
+      resetStreamSyncState();
       draftRef.current = '';
       if (mountedRef.current) {
         setDraft('');
@@ -364,7 +476,7 @@ export default function RemoteTerminalScreen() {
         setPhase('disconnected');
       }
     },
-    [deviceId, invoke],
+    [deviceId, invoke, resetStreamSyncState],
   );
 
   const connectOrReattach = useCallback(
@@ -375,8 +487,7 @@ export default function RemoteTerminalScreen() {
         return;
       }
       const attempt = ++connectAttemptRef.current;
-      replayingRef.current = false;
-      bufferedEventsRef.current = [];
+      resetStreamSyncState();
       setPhase('connecting');
       setErrorKind(null);
       setCloseReason(null);
@@ -434,7 +545,7 @@ export default function RemoteTerminalScreen() {
         // Hold live push events until reconnect replay drains so live frames cannot
         // advance lastSeqRef past un-replayed history.
         if (needsCatchUp) {
-          replayingRef.current = true;
+          gapPendingRef.current = true;
           bufferedEventsRef.current = [];
         }
 
@@ -442,7 +553,6 @@ export default function RemoteTerminalScreen() {
         generationRef.current = opened.generation;
         setShellLabel(opened.shellDisplayName);
         setCwdLabel(opened.cwd);
-        setExitInfo(opened.exit);
 
         if (!keepBuffer) {
           bufferRef.current.resetAll();
@@ -451,23 +561,27 @@ export default function RemoteTerminalScreen() {
           flushSnapshot();
         }
 
-        setPhase(opened.status === 'exited' ? 'exited' : 'running');
+        if (opened.status === 'exited' && !needsCatchUp) {
+          pendingExitRef.current = null;
+          setExitInfo(opened.exit);
+          setPhase('exited');
+        } else {
+          pendingExitRef.current = opened.status === 'exited' ? opened.exit : null;
+          setExitInfo(null);
+          setPhase('running');
+        }
 
         if (needsCatchUp) {
-          // `replayingRef` was armed synchronously before binding sessionIdRef; reset before
-          // entering catchUpAndDrain so it owns the replay lifecycle and buffered drain.
-          replayingRef.current = false;
-          await catchUpAndDrain(opened.sessionId, opened.generation, startCursor, attempt);
+          await catchUpAndDrain(opened.sessionId, opened.generation, attempt);
         }
       } catch (err) {
-        replayingRef.current = false;
-        bufferedEventsRef.current = [];
+        resetStreamSyncState();
         if (!mountedRef.current || connectAttemptRef.current !== attempt) return;
         setErrorKind(classifyRemoteTerminalError(err));
         setPhase('error');
       }
     },
-    [catchUpAndDrain, deviceId, flushSnapshot, initialCwd, invoke],
+    [catchUpAndDrain, deviceId, flushSnapshot, initialCwd, invoke, resetStreamSyncState],
   );
 
   // Initial connect and cleanup on unmount.
@@ -490,16 +604,6 @@ export default function RemoteTerminalScreen() {
     const offEvent = subscribeRemoteTerminalEvent(
       (srcDeviceId: string, payload: RemoteTerminalPushPayload) => {
         if (srcDeviceId !== deviceId) return;
-        if (!sessionIdRef.current || payload.sessionId !== sessionIdRef.current) return;
-        if (generationRef.current && payload.generation !== generationRef.current) return;
-        if (replayingRef.current) {
-          if (bufferedEventsRef.current.length < MAX_BUFFERED_PUSH_EVENTS) {
-            bufferedEventsRef.current.push(payload);
-          } else {
-            setHostTruncated(true);
-          }
-          return;
-        }
         applyPushPayload(payload);
       },
     );
@@ -527,11 +631,7 @@ export default function RemoteTerminalScreen() {
       return;
     }
     if (prev !== 'online' && phase === 'running' && generationRef.current && !replayingRef.current) {
-      void catchUpAndDrain(
-        sessionIdRef.current,
-        generationRef.current,
-        lastSeqRef.current,
-      ).catch(() => undefined);
+      void catchUpAndDrain(sessionIdRef.current, generationRef.current);
     }
   }, [catchUpAndDrain, closeReason, connectOrReattach, linkStatus, phase]);
 
@@ -556,15 +656,24 @@ export default function RemoteTerminalScreen() {
             return;
           }
           const reply = parseRemoteTerminalPingReply(raw);
-          if (
-            reply?.cursor !== undefined &&
-            reply.cursor > lastSeqRef.current &&
-            !replayingRef.current
-          ) {
-            void catchUpAndDrain(sentSid, sentGen, lastSeqRef.current).catch(() => undefined);
+          if (!reply) return;
+          if (reply.status === 'exited') {
+            pendingExitRef.current = reply.exit ?? { code: null, signal: null };
           }
-          if (reply?.status === 'exited') {
-            setExitInfo(reply.exit ?? { code: null, signal: null });
+          const needsCatchUp =
+            gapPendingRef.current ||
+            (reply.cursor !== undefined && reply.cursor > lastSeqRef.current);
+          if (needsCatchUp) {
+            gapPendingRef.current = true;
+            if (!replayingRef.current) {
+              void catchUpAndDrain(sentSid, sentGen);
+            }
+            return;
+          }
+          if (pendingExitRef.current && !replayingRef.current) {
+            const finalExit = pendingExitRef.current;
+            pendingExitRef.current = null;
+            setExitInfo(finalExit);
             setPhase('exited');
           }
         })
@@ -723,6 +832,7 @@ export default function RemoteTerminalScreen() {
       if (!mountedRef.current) return;
       const opened = parseRemoteTerminalOpenReply(raw);
       if (opened) {
+        resetStreamSyncState();
         generationRef.current = opened.generation;
         lastSeqRef.current = 0;
         bufferRef.current.resetAll();
@@ -730,6 +840,10 @@ export default function RemoteTerminalScreen() {
         flushSnapshot();
         setExitInfo(null);
         setPhase('running');
+        if (opened.cursor > 0) {
+          gapPendingRef.current = true;
+          await catchUpAndDrain(opened.sessionId, opened.generation);
+        }
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -738,7 +852,7 @@ export default function RemoteTerminalScreen() {
     } finally {
       if (mountedRef.current) setRestarting(false);
     }
-  }, [deviceId, flushSnapshot, invoke, restarting]);
+  }, [catchUpAndDrain, deviceId, flushSnapshot, invoke, resetStreamSyncState, restarting]);
 
   const statusDotColor = useMemo(() => {
     switch (phase) {

@@ -215,6 +215,8 @@ export type RemoteTerminalPushEvent =
   | {
       type: 'exit';
       exit: RemoteTerminalExitInfo;
+      /** Final monotonic output cursor produced by the host before process exit. */
+      cursor?: number;
     }
   | {
       type: 'closed';
@@ -578,10 +580,18 @@ export function parseRemoteTerminalPushPayload(raw: unknown): RemoteTerminalPush
     case 'exit': {
       const exit = parseExitInfo(ev.exit);
       if (!exit) return null;
+      const cursor =
+        typeof ev.cursor === 'number' && Number.isSafeInteger(ev.cursor) && ev.cursor >= 0
+          ? ev.cursor
+          : undefined;
       return {
         sessionId,
         generation: raw.generation,
-        event: { type: 'exit', exit },
+        event: {
+          type: 'exit',
+          exit,
+          ...(cursor !== undefined ? { cursor } : {}),
+        },
       };
     }
     case 'closed': {

@@ -686,7 +686,7 @@ export class RemoteTerminalHostService {
     this.safeSendPush(session, {
       sessionId: session.sessionId,
       generation: session.generation,
-      event: { type: 'exit', exit: { ...exit } },
+      event: { type: 'exit', exit: { ...exit }, cursor: session.seq },
     });
   }
 

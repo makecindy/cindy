@@ -204,7 +204,11 @@ describe('RemoteTerminalHostService', () => {
 
     // Exit & restart flow
     pty.__triggerExit({ exitCode: 0 });
-    expect(pushes[pushes.length - 1]!.event).toEqual({ type: 'exit', exit: { code: 0, signal: null } });
+    expect(pushes[pushes.length - 1]!.event).toEqual({
+      type: 'exit',
+      exit: { code: 0, signal: null },
+      cursor: 1,
+    });
 
     const restarted = (await service.handleInvoke(
       'phone-a',

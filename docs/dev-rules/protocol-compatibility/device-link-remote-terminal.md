@@ -28,7 +28,7 @@
 
 - **点对点定向推送**：不进入 `REMOTE_INVOKE_ALLOWLIST` 与 `PUSH_FORWARD_ALLOWLIST`，仅由 `dispatch.ts` 通过 `sendPushBestEffort(src, DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload)` 发给会话归属控制端，绝不广播给其他设备或访客。
 - **输出背压与截断**：被控端以 `40ms` 合并窗口、单帧上限 `8 KiB` 推送输出，待发队列上限 `32 KiB`、重连环形缓冲上限 `128 KiB`；刷屏超限时按 UTF-16 代理对安全边界丢弃较旧分片，并在事件中附带 `truncated: true` 与 `droppedBytes`。
-- **事件类型**：`data`（`seq`、`chunk`、合并多片时附带逐片序号 `chunks?: Array<{ seq, data }>`、`truncated?`、`droppedBytes?`）、`exit`（`code`、`signal`）、`closed`（`reason`）。
+- **事件类型**：`data`（`seq`、`chunk`、合并多片时附带逐片序号 `chunks?: Array<{ seq, data }>`、`truncated?`、`droppedBytes?`）、`exit`（`code`、`signal`、可选宿主最终游标 `cursor?`）、`closed`（`reason`）。
 - **日志与隐私边界**：两端均严禁将终端输入、输出或工作目录写入日志或日志上传链路；Desktop 侧使用独立 `remote-terminal` logger（不在 `sourceAllowlist.ts`），Mobile 侧在 `routeFrame` 中于 `recordDeviceLinkPush` 之前截获并分发该推送。
 
 ## 旧端降级与混用

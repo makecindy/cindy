@@ -485,7 +485,7 @@ describe('RemoteTerminalScreen', () => {
         listener('pc-1', {
           sessionId: 'term_12345678',
           generation: 'gen-1',
-          event: { type: 'exit', exit: { code: 0, signal: null } },
+          event: { type: 'exit', exit: { code: 0, signal: null }, cursor: 1 },
         });
       }
     });
@@ -846,7 +846,7 @@ describe('RemoteTerminalScreen', () => {
           listener('pc-1', {
             sessionId: 'term_ping_1',
             generation: 'gen-2',
-            event: { type: 'exit', exit: { code: 0, signal: null } },
+            event: { type: 'exit', exit: { code: 0, signal: null }, cursor: 0 },
           });
         }
       });
@@ -1030,6 +1030,160 @@ describe('RemoteTerminalScreen', () => {
       });
       await act(async () => {});
       expect(container.textContent).toContain('[1][2][3][4][5]');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers when the very first frame (seq 1) is lost at cursor 0, retries after transient read failure on next heartbeat, and catches up missing tail before finalizing exit', async () => {
+    vi.useFakeTimers();
+    try {
+      let readAttempts = 0;
+      let exitPhase = false;
+      mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+        const req = args[0] as { op: string; cursor?: number };
+        if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/Users/dev' };
+        if (req.op === 'open') {
+          return {
+            version: 1,
+            sessionId: 'term_edge_1',
+            generation: 'gen-1',
+            shellId: 'zsh',
+            shellDisplayName: 'zsh',
+            pid: 1009,
+            cwd: '/Users/dev',
+            cols: 80,
+            rows: 24,
+            cursor: 0,
+            status: 'running',
+            exit: null,
+            reattached: false,
+          };
+        }
+        if (req.op === 'read') {
+          readAttempts += 1;
+          // 1) First-frame loss recovery at cursor 0 -> returns seq 1.
+          if (req.cursor === 0) {
+            return {
+              version: 1,
+              sessionId: 'term_edge_1',
+              generation: 'gen-1',
+              chunks: [{ seq: 1, data: '[FIRST]' }],
+              cursor: 1,
+              hasMore: false,
+              resetRequired: false,
+              truncated: false,
+              droppedBytes: 0,
+              exit: null,
+            };
+          }
+          // 2) Gap after seq 2: first read fails transiently, heartbeat retry succeeds with seq 3.
+          if (req.cursor === 2) {
+            if (readAttempts === 2) {
+              throw new Error('transient relay timeout');
+            }
+            return {
+              version: 1,
+              sessionId: 'term_edge_1',
+              generation: 'gen-1',
+              chunks: [{ seq: 3, data: '[THREE]' }],
+              cursor: 3,
+              hasMore: false,
+              resetRequired: false,
+              truncated: false,
+              droppedBytes: 0,
+              exit: null,
+            };
+          }
+          // 3) Pre-exit final frame (seq 5) lost before exit push: first read fails, heartbeat retry catches up and delivers exit.
+          if (req.cursor === 4) {
+            if (readAttempts === 4) {
+              throw new Error('transient exit tail timeout');
+            }
+            return {
+              version: 1,
+              sessionId: 'term_edge_1',
+              generation: 'gen-1',
+              chunks: [{ seq: 5, data: '[FINAL]' }],
+              cursor: 5,
+              hasMore: false,
+              resetRequired: false,
+              truncated: false,
+              droppedBytes: 0,
+              exit: { code: 0, signal: null },
+            };
+          }
+        }
+        if (req.op === 'ping') {
+          return exitPhase
+            ? { ok: true, status: 'exited', exit: { code: 0, signal: null }, cursor: 5 }
+            : { ok: true, status: 'running', exit: null, cursor: 4 };
+        }
+        return { ok: true };
+      });
+
+      await act(async () => {
+        root.render(createElement(RemoteTerminalScreen));
+      });
+      await act(async () => {});
+
+      // Case 1: Frame #1 lost while contiguousSeq === 0; frame #2 arrives first.
+      await act(async () => {
+        for (const listener of mocks.eventListeners) {
+          listener('pc-1', {
+            sessionId: 'term_edge_1',
+            generation: 'gen-1',
+            event: { type: 'data', seq: 2, chunk: '[TWO]' },
+          });
+        }
+      });
+      await act(async () => {});
+      expect(container.textContent).toContain('[FIRST][TWO]');
+
+      // Case 2: Frame #3 lost, frame #4 arrives; initial read(cursor=2) fails transiently.
+      // Buffered [FOUR] must NOT be applied ahead of the gap so cursor stays at 2.
+      await act(async () => {
+        for (const listener of mocks.eventListeners) {
+          listener('pc-1', {
+            sessionId: 'term_edge_1',
+            generation: 'gen-1',
+            event: { type: 'data', seq: 4, chunk: '[FOUR]' },
+          });
+        }
+      });
+      await act(async () => {});
+      expect(container.textContent).not.toContain('[FOUR]');
+
+      // Next heartbeat retries read(cursor=2) -> recovers [THREE] and drains buffered [FOUR].
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await act(async () => {});
+      expect(container.textContent).toContain('[FIRST][TWO][THREE][FOUR]');
+
+      // Case 3: Final frame #5 lost before exit push (cursor=5); initial tail read(cursor=4) fails transiently.
+      // Screen must stay in running phase (no restart button yet) until heartbeat catches up seq 5!
+      exitPhase = true;
+      await act(async () => {
+        for (const listener of mocks.eventListeners) {
+          listener('pc-1', {
+            sessionId: 'term_edge_1',
+            generation: 'gen-1',
+            event: { type: 'exit', exit: { code: 0, signal: null }, cursor: 5 },
+          });
+        }
+      });
+      await act(async () => {});
+      expect(container.textContent).not.toContain('[FINAL]');
+      expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).toBeNull();
+
+      // Next heartbeat retries read(cursor=4) -> renders [FINAL] and only now transitions to exited.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await act(async () => {});
+      expect(container.textContent).toContain('[FIRST][TWO][THREE][FOUR][FINAL]');
+      expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
