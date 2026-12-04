@@ -13,11 +13,12 @@
  * - 现有覆盖缺口：`botWorkspaceRuntimePlan.test.ts` 的 fixture 是纯 `deps` 注入（没有真实目录，
  *   也没有会话行）；`botCanonicalSession.test.ts` 走 IPC 创建会话、fixture 是另一套
  *   `bot_profiles` / `bot_profile_versions` 表。两处都没有「工作区真实存在但 stat 失败」这条路径。
- * - 最小失败输入：伙伴工作区目录存在，`isDirectory` 抛 `EACCES`；修复前返回 `projectDir: null`
- *   并写入对话工作目录，现在这一轮失败、会话行保持原样。
+ * - 最小失败输入：伙伴工作区目录存在，`node:fs/promises` 的 `stat` 抛 `EACCES`（桩在 syscall 层，
+ *   `isExistingDirectory()` 本身真跑）；修复前返回 `projectDir: null` 并写入对话工作目录，
+ *   现在这一轮失败、会话行保持原样。
  * - tier：unit（进程内 `better-sqlite3` 内存库 + 真实临时目录，不触网、不起子进程）。
  * - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botProjectModeWorkspace.test.ts`
- *   → 3 条用例，墙钟 2.00s（用例本身 18ms，其余是模块收集）。
+ *   → 3 条用例，墙钟 2.13s（用例本身 19ms，其余是模块收集）。
  *
  * 为什么不并入 `botWorkspaceRuntimePlan.test.ts`（只有 3 条用例的新文件必须说明）：
  * 那个文件用 `/owner-root` 这种静态路径和纯函数 deps 断言「选哪个目录」，没有真实目录、
@@ -38,7 +39,22 @@ const h = vi.hoisted(() => ({
   owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
   boundary: false,
   dialogueRoot: '',
+  // Per-case syscall behaviour: the helper under test must run for real.
+  statFails: false,
 }));
+
+// Stub the syscall, not the helper: the regression is the error classification inside
+// `isExistingDirectory()`, so that function has to run for real.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      if (h.statFails) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return actual.stat(...args);
+    },
+  };
+});
 
 vi.mock('electron', () => ({ app: { getPath: () => '/legacy-user-data' } }));
 vi.mock('../../appSessionState.js', () => ({
@@ -64,17 +80,13 @@ vi.mock('../../mcp-integrations/projectManagementCore.js', () => ({ registeredTa
 import { privateBotWorkspace, prepareBotWorkspaceRuntime } from '../botWorkspaceRuntime.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 
-/** Every I/O failure a real workspace can hit that does not mean "there is no project". */
-const unreadable = async () => {
-  throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
-};
-
 describe('an unreadable project-mode workspace is not a missing one', () => {
   let ownerRoot: string;
   let workspace: string;
 
   beforeEach(async () => {
     const { drizzle } = await import('drizzle-orm/better-sqlite3');
+    h.statFails = false;
     ownerRoot = await mkdtemp(path.join(os.tmpdir(), 'cindy-bot-project-'));
     workspace = path.join(ownerRoot, 'bots', 'mimi', 'workspace');
     await mkdir(workspace, { recursive: true });
@@ -110,18 +122,19 @@ describe('an unreadable project-mode workspace is not a missing one', () => {
   });
 
   it('opening the teammate chat fails instead of moving it into a dialogue directory', async () => {
+    h.statFails = true;
+
     await expect(privateBotWorkspace('mimi', true, {
       ownerUserDataPath: () => ownerRoot,
-      isDirectory: unreadable,
     })).rejects.toThrow('EACCES');
   });
 
   it('leaves the session in place when the workspace cannot be read', async () => {
     const opts = { id: 'mimi-main', workingDir: '/dialogues/mimi-main', workspaceKind: 'dialogue' } as MakerSessionCreateOpts;
+    h.statFails = true;
 
     await expect(prepareBotWorkspaceRuntime(opts, {
       ownerUserDataPath: () => ownerRoot,
-      isDirectory: unreadable,
     })).rejects.toThrow('EACCES');
 
     // The session keeps its own workspace: no silent move into a dialogue directory.
