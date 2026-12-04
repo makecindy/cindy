@@ -84,6 +84,7 @@ function harness() {
     ghostGrantConfirmBridge: emptyBridge,
     getInputHandoffService: () => undefined,
     usageLimitAutoResume: { noteUserAction: vi.fn() },
+    networkRecoveryAutoResume: { noteUserAction: vi.fn() },
     pendingInteractionResolvers: entries,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),

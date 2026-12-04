@@ -5896,10 +5896,16 @@
     "composer": {
       "title": "訊息輸入",
       "sendShortcut": {
-        "label": "使用 {{shortcut}} 傳送",
+        "label": "傳送快速鍵",
         "hint": "按 Enter 傳送，Shift+Enter 換行。",
-        "ariaLabel": "使用 {{shortcut}} 傳送訊息",
-        "hintModifierEnter": "按 {{shortcut}} 傳送，Enter 換行。"
+        "hintSmart": "單行按 Enter 傳送；多行按 {{shortcut}} 傳送，Enter 換行。",
+        "ariaLabel": "傳送訊息快速鍵",
+        "hintModifierEnter": "按 {{shortcut}} 傳送，Enter 換行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "智慧",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "執行中傳送方式",
@@ -10333,6 +10339,42 @@
         "noProjects": "這台電腦還沒有可選專案。",
         "projectLoading": "正在讀取專案開關…",
         "projectReadFailed": "專案開關讀取失敗，請重試。"
+      },
+      "reviews": {
+        "tab": "評價",
+        "edit": "修改評價",
+        "noText": "目前沒有文字評論",
+        "moderationPending": "審核中 · 僅自己可見",
+        "moderationRejected": "未通過審核 · 僅自己可見",
+        "noPublicReviews": "目前沒有公開評價",
+        "title": "評分與評價",
+        "view": "查看評價",
+        "mine": "我的評價",
+        "all": "全部評價",
+        "reviewPlugin": "評價 {{name}}",
+        "rating": "評分",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "評價文字（選填）",
+        "submit": "提交評價",
+        "update": "更新評價",
+        "cancel": "取消",
+        "action": "評價",
+        "distribution": "評分分布",
+        "open": "評價插件",
+        "collapse": "收起評價",
+        "choosePlugin": "選擇要評價的插件",
+        "loading": "正在讀取評價…",
+        "loadFailed": "無法讀取或儲存評價。",
+        "notInstalled": "安裝此插件後即可評價。",
+        "more": "載入更多",
+        "count": "{{count}} 人評分",
+        "score": "{{value}} · {{count}} 人評分",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名使用者",
+        "noReviews": "尚無評價",
+        "publicName": "將以 {{name}} 公開",
+        "signIn": "登入後即可評價此插件。"
       },
       "usage": {
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
@@ -17384,6 +17426,9 @@
       "usageLimitAutoContinueTitle": "用量上限重置後，如果你還沒處理，這個任務會自動繼續",
       "usageLimitAutoContinueCancel": "取消",
       "usageLimitAutoContinueCancelTitle": "取消自動繼續，錯誤與重試仍保留",
+      "networkRecoveryAutoContinue": "網路恢復後自動繼續",
+      "networkRecoveryRemoteDeviceAutoContinue": "裝置重新連上後自動繼續",
+      "networkRecoveryAutoContinueTitle": "網路恢復後，若你尚未處理，此任務會自動繼續",
       "usageLimitReached": "模型帳號已達到用量上限",
       "usageLimitReachedWithReset": "模型帳號已達到用量上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoReset": "模型帳號已達到用量上限。請等待用量上限重置，或切換其他模型後再重試。",
@@ -17507,6 +17552,10 @@
       "later": "暫不繼續",
       "continueFailed_one": "有 {{count}} 個任務未能繼續，可以開啟任務後重試。",
       "continueFailed_other": "有 {{count}} 個任務未能繼續，可以開啟任務後重試。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自動繼續 {{count}} 個上次中斷的任務",
+      "waitingNetworkToast": "發現 {{count}} 個上次中斷的任務，將於網路恢復後自動繼續"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "暫時無法確認模型清單。已保留你選擇的模型，可重新整理模型清單後重試。",
@@ -17939,6 +17988,7 @@
         "labelFailed": "重新連線未成功",
         "labelNeutral": "重新連線",
         "labelUsageReset": "用量已恢復，已自動繼續",
+        "labelNetworkRecovered": "網路已恢復，已自動繼續",
         "detail": {
           "reason": "中斷原因",
           "attempt": "本次重試 {{attempt}}/{{total}}",
@@ -22511,7 +22561,8 @@
       "complete": "已完成",
       "budgetLimited": "已達上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服務繁忙"
+      "capacityLimited": "模型服務繁忙",
+      "networkWaiting": "等待網路恢復"
     },
     "turns": "{{used}} 輪",
     "turnsWithMax": "{{used}} / {{max}} 輪",
@@ -22538,6 +22589,7 @@
     "capacityRetryAt": "{{time}} 重試",
     "usageResumeNotice": "用量已恢復，繼續目標",
     "capacityRetryNotice": "模型服務繁忙，正在重試目標",
+    "networkResumeNotice": "網路已恢復，繼續推進目標",
     "complete": {
       "record": "目標已達成 · {{turns}} 輪 · 耗時 {{duration}}"
     },

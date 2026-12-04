@@ -492,7 +492,7 @@ import {
   shouldRevealOrcaWorkersAfterPaint,
   shouldRevealOrcaWorkersBeforeFirstPaint,
 } from './lib/orcaPassiveReveal';
-import { didOpenOrcaWorkersTab, revealOrcaWorkersWithRetry } from './lib/orcaWorkersRevealRetry';
+import { didOpenOrcaWorkersTab, revealOrcaWorkersWithRetry, withOrcaTabLifecycle } from './lib/orcaWorkersRevealRetry';
 import { nextCollabEnabledEdge, type CollabEnabledBaseline } from './lib/collabEnabledEdge';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -2098,6 +2098,7 @@ function CCAgentSessionContent({
     error,
     usageLimitRecovery,
     usageLimitWait,
+    networkRecoveryWait,
     cancelUsageLimitWait,
     errorIsRecoverable,
     errorRetryText,
@@ -3093,7 +3094,7 @@ function CCAgentSessionContent({
     agentKind: session?.agentKind,
     active: viewVisible && ownsHardwareTaskActions && !readOnly && !botChatIdentity
       && !isStreaming && !agentStatus.isRunning && !errorIsRecoverable
-      && !syntheticContinuationPending && !usageLimitWait && !activeReconnect,
+      && !syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect,
   });
   // 模型组(model-groups.md §6.1)：经路线建的本机任务撞了配额，横幅多给一个「换到下一个来源继续」。
   // 只在撞配额的横幅挂着时问一次；点了走输入框里选择器同一条换模型路径，换成了再走横幅原有的重试。
@@ -6947,6 +6948,7 @@ function CCAgentSessionContent({
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
                 usageLimitWait={usageLimitWait}
+                networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
                 modelGroupSwitch={modelGroupSwitch}
@@ -8165,7 +8167,13 @@ function CCAgentSessionContent({
         leadSessionId={collabSessionId ?? undefined}
         open={createWorkerOpen}
         onClose={() => setCreateWorkerOpen(false)}
-        onCreate={requestEnableCollab}
+        onCreate={form => {
+          if (!collabSessionId) return;
+          const owner = getDataOwnerGeneration();
+          return withOrcaTabLifecycle(collabSessionId, 'enable', async () => {
+            if (isDataOwnerGenerationCurrent(owner)) await requestEnableCollab(form);
+          });
+        }}
         title={t('orca.createWorker.enableCollabTitle')}
         description={t('orca.createWorker.enableCollabDescription')}
         submitLabel={t('orca.createWorker.enableCollabSubmit')}

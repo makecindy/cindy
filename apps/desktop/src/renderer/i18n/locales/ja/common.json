@@ -5931,10 +5931,16 @@
     "composer": {
       "title": "メッセージ入力",
       "sendShortcut": {
-        "label": "{{shortcut}}で送信",
+        "label": "送信ショートカット",
         "hint": "Enterで送信、Shift+Enterで改行します。",
-        "ariaLabel": "{{shortcut}}でメッセージを送信",
-        "hintModifierEnter": "{{shortcut}}で送信、Enterで改行します。"
+        "hintSmart": "1行のときはEnterで送信、複数行のときは{{shortcut}}で送信し、Enterで改行します。",
+        "ariaLabel": "メッセージ送信ショートカット",
+        "hintModifierEnter": "{{shortcut}}で送信、Enterで改行します。",
+        "options": {
+          "enter": "Enter",
+          "smart": "スマート",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "実行中の送信方法",
@@ -10333,6 +10339,42 @@
         "noProjects": "このコンピューターには選択できるプロジェクトがまだありません。",
         "projectLoading": "プロジェクト設定を読み込み中…",
         "projectReadFailed": "プロジェクト設定を読み込めませんでした。再試行してください。"
+      },
+      "reviews": {
+        "tab": "レビュー",
+        "edit": "レビューを編集",
+        "noText": "コメントはまだありません",
+        "moderationPending": "審査中 · 自分にのみ表示",
+        "moderationRejected": "審査を通過しませんでした · 自分にのみ表示",
+        "noPublicReviews": "公開されたレビューはまだありません",
+        "title": "評価とレビュー",
+        "view": "レビューを見る",
+        "mine": "自分のレビュー",
+        "all": "すべてのレビュー",
+        "reviewPlugin": "{{name}} を評価",
+        "rating": "評価",
+        "stars_one": "星{{count}}つ",
+        "stars_other": "星{{count}}つ",
+        "textOptional": "レビュー本文（任意）",
+        "submit": "レビューを投稿",
+        "update": "レビューを更新",
+        "cancel": "キャンセル",
+        "action": "レビュー",
+        "distribution": "評価の分布",
+        "open": "プラグインを評価",
+        "collapse": "レビューを閉じる",
+        "choosePlugin": "評価するプラグインを選択",
+        "loading": "レビューを読み込み中…",
+        "loadFailed": "レビューを読み込み、または保存できませんでした。",
+        "notInstalled": "このプラグインをインストールすると評価できます。",
+        "more": "さらに読み込む",
+        "count": "{{count}} 件の評価",
+        "score": "{{value}} · {{count}} 件の評価",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名ユーザー",
+        "noReviews": "まだレビューはありません",
+        "publicName": "{{name}} として公開されます",
+        "signIn": "ログインするとこのプラグインを評価できます。"
       },
       "usage": {
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
@@ -17385,6 +17427,9 @@
       "usageLimitAutoContinueTitle": "使用量の上限がリセットされるまでに操作がなければ、このタスクを自動で続行します",
       "usageLimitAutoContinueCancel": "キャンセル",
       "usageLimitAutoContinueCancelTitle": "自動続行をキャンセル（エラーと再試行は残ります）",
+      "networkRecoveryAutoContinue": "ネットワーク復旧後に自動で続行",
+      "networkRecoveryRemoteDeviceAutoContinue": "デバイス再接続後に自動で続行",
+      "networkRecoveryAutoContinueTitle": "ネットワークが復旧すると、未操作の場合はこのタスクを自動で続行します",
       "usageLimitReached": "モデルのアカウントは利用上限に達しました",
       "usageLimitReachedWithReset": "モデルのアカウントは利用上限に達しました。{{resetAt}} にリセットされる見込みです。",
       "usageLimitReachedNoReset": "モデルのアカウントは利用上限に達しました。上限のリセットを待つか、別のモデルに切り替えてから再試行してください。",
@@ -17508,6 +17553,10 @@
       "later": "後で",
       "continueFailed_one": "{{count}} 件のセッションを再開できませんでした。セッションを開いて再試行してください。",
       "continueFailed_other": "{{count}} 件のセッションを再開できませんでした。セッションを開いて再試行してください。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "前回中断された {{count}} 件のタスクを自動で続行しました",
+      "waitingNetworkToast": "前回中断された {{count}} 件のタスクを検出しました。ネットワーク復旧後に自動で続行します"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "モデル一覧を確認できませんでした。選択したモデルは保持されています。モデル一覧を更新して再試行してください。",
@@ -17940,6 +17989,7 @@
         "labelFailed": "再接続できませんでした",
         "labelNeutral": "再接続",
         "labelUsageReset": "使用量が回復したため自動で続行しました",
+        "labelNetworkRecovered": "ネットワークが復旧し、自動で続行しました",
         "detail": {
           "reason": "中断の理由",
           "attempt": "今回の再試行 {{attempt}}/{{total}}",
@@ -22511,7 +22561,8 @@
       "complete": "完了",
       "budgetLimited": "上限到達",
       "usageLimited": "利用上限",
-      "capacityLimited": "モデルサービスが混雑"
+      "capacityLimited": "モデルサービスが混雑",
+      "networkWaiting": "ネットワーク復旧待ち"
     },
     "turns": "{{used}} ターン",
     "turnsWithMax": "{{used}} / {{max}} ターン",
@@ -22538,6 +22589,7 @@
     "capacityRetryAt": "{{time}} に再試行",
     "usageResumeNotice": "利用枠が回復しました。目標を再開します",
     "capacityRetryNotice": "モデルサービスが混雑していました。目標を再試行します",
+    "networkResumeNotice": "ネットワークが復旧しました。目標を再開します",
     "complete": {
       "record": "目標達成 · {{turns}} ターン · {{duration}}"
     },
