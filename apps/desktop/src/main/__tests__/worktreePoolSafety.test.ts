@@ -507,4 +507,24 @@ describe('WorktreePool safety', () => {
     expect(storeMap.get(meta.sessionId)).toEqual(meta);
     expect(createWorktreeMock).toHaveBeenCalledWith(req);
   });
+
+  // Invariant: releaseWorktree is idempotent. Session close fires again on /clear,
+  // reconnect or a CLI crash, and recoverPool re-pools an archived run's worktree at
+  // startup before its close side effects run, so releasing the worktree already in the
+  // pool must leave it pooled, registered and on disk. Before the fix the second call took
+  // its own pool entry for a foreign one, recycled the directory, dropped the store
+  // registration and re-pooled the removed path (next acquire fell back to a full create).
+  it('keeps the pooled worktree when the same session is released twice', async () => {
+    const meta = makeMeta(baseRepo, 'previous', '2026-05-26T00:00:00.000Z');
+    fsSync.mkdirSync(meta.path, { recursive: true });
+    storeMap.set(meta.sessionId, meta);
+    expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
+    expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
+    expect(recyclePoolMock).not.toHaveBeenCalled();
+    expect(storeMap.get(meta.sessionId)).toEqual(meta);
+    gitExecMock.mockResolvedValue({ stdout: '', stderr: '' });
+    const result = await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo, sourceBranch: 'main', ephemeral: true });
+    expect(createWorktreeMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, meta: { path: meta.path, sessionId: 'next' } });
+  });
 });
