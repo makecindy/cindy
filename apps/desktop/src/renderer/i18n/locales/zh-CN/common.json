@@ -14068,6 +14068,7 @@
       "title": "创建伙伴",
       "generate": "生成伙伴",
       "modelRequired": "请在上方选择可用模型后继续。",
+      "remoteCreateUnconfirmed": "还未确认是否已在「{{device}}」创建。重试可打开同一位伙伴。",
       "modelFollowsDefault": "跟随伙伴默认模型。",
       "modelForThisBot": "此选择仅用于这位伙伴。",
       "duplicateName": "已有同名伙伴，换一个更容易分辨的名字吧。",

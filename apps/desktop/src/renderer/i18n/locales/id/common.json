@@ -14116,6 +14116,7 @@
       "title": "Buat Rekan",
       "generate": "Buat Rekan",
       "modelRequired": "Pilih model yang tersedia di atas untuk melanjutkan.",
+      "remoteCreateUnconfirmed": "Pembuatan di {{device}} belum terkonfirmasi. Coba lagi untuk membuka rekan yang sama.",
       "modelFollowsDefault": "Mengikuti model bawaan Rekan.",
       "modelForThisBot": "Pilihan ini hanya berlaku untuk Rekan ini.",
       "duplicateName": "Nama itu sudah dipakai. Pilih nama lain yang lebih mudah dibedakan.",

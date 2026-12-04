@@ -10,9 +10,15 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixtu
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate, i18n: { language: 'en' } }) }));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>(),
+  useDeviceLinkDeviceList: () => mocks.devices,
+}));
 
 const mocks = vi.hoisted(() => ({
+  devices: [] as Array<{ deviceId: string; name: string; online: boolean; controlEnabled: boolean; remoteControlEnabled: boolean }>,
   BotModelSelectionRequiredError: class extends Error {},
   addBotProfileAndWait: vi.fn(),
   generateDraft: vi.fn(),
@@ -126,6 +132,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 beforeEach(() => {
   setDataOwnerGeneration('fixture-owner');
+  mocks.devices = [];
   mocks.galleryPortrait.mockClear();
   mocks.defaultModel = 'cindy-selected-model';
   mocks.withDefaultBackup = false;
@@ -364,5 +371,86 @@ describe('name-only creation', () => {
     render(<BotRosterView />);
     expect(screen.getByRole('dialog', { name: 'bots.import.title' })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole('button', { name: 'bots.import.submit' })).toBeTruthy());
+  });
+});
+
+
+// Tier 1: submit the desktop creation form through the issuing host's one-use editor.
+// The local-only creation cases above do not cover target loss or an interrupted receipt.
+describe('creating on another computer', () => {
+  const peer = { deviceId: 'desk-b', name: 'Desk B', online: true, remoteControlEnabled: true, controlEnabled: true };
+  function open() {
+    mocks.devices = [{ ...peer }];
+    const view = render(<BotRosterView inline />);
+    const selector = screen.getByRole('combobox', { name: 'bots.cloud.homeLabel' });
+    expect(selector.textContent).toContain('bots.cloud.thisComputer');
+    fireEvent.keyDown(selector, { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: 'Desk B' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Writer' } });
+    return view;
+  }
+  it.each(['offline', 'revoked', 'removed'])('keeps the chosen computer when it becomes %s', async state => {
+    const view = open();
+    mocks.devices = state === 'removed' ? [] : [{ ...peer, online: state !== 'offline', controlEnabled: state !== 'revoked' }];
+    view.rerender(<BotRosterView inline />);
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.submit(button.closest('form')!);
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain(state === 'revoked' ? 'homeControlOff' : 'homeOffline');
+  });
+  const ref = { collectionId: 'teammates', kind: 'bot', id: 'create' };
+  const getEditor = (grant: string) => ({
+      ref, revision: '1', display: { title: 'Create' }, actions: [{ id: grant, label: 'Create' }],
+      blocks: [{ id: 'create', primitive: 'form', fallbackMarkdown: 'Create', data: { actionId: grant } }],
+    });
+
+  it.each([
+    ['DEVICE_LINK_ACCESS_REVOKED', 'homeControlOff'],
+    ['DEVICE_LINK_DEVICE_OFFLINE', 'homeOffline'],
+  ])('shows the host refusal %s without creating locally', async (code, reason) => {
+    const invoke = vi.fn();
+    const openLink = vi.fn().mockRejectedValue(new Error(`[${code}] unavailable`));
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(reason));
+    expect(openLink).toHaveBeenCalledWith('desk-b');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
+  it('opens the confirmed buddy on the selected host on first submission', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant'))
+      .mockResolvedValueOnce({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }] });
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk-b/bot_writer'));
+    expect(invoke.mock.calls.map(call => call[0])).toEqual(['desk-b', 'desk-b']);
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
+  it('reopens the same buddy on B after an interrupted creation receipt', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant-1')).mockRejectedValueOnce(new Error('Disconnected'))
+      .mockResolvedValueOnce(getEditor('grant-2')).mockResolvedValueOnce({
+        effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }],
+      });
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('remoteCreateUnconfirmed'));
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk-b/bot_writer'));
+    const sends = invoke.mock.calls.filter(([, channel]) => channel === 'maker:remote-resources:invoke');
+    expect(sends.map(([host, , [req]]) => [host, req.actionId])).toEqual([['desk-b', 'grant-1'], ['desk-b', 'grant-2']]);
+    expect(sends[0][2][0].input).toEqual({ name: 'Writer', avatarImageBase64: 'cG9ydHJhaXQ=', requestId: expect.any(String) });
+    expect(sends[1][2][0].input).toEqual(sends[0][2][0].input);
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
   });
 });
