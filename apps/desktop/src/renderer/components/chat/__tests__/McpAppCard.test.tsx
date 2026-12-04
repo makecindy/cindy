@@ -729,6 +729,72 @@ it('honors declared initialHeight, remembers measured height, and reports reveal
   }
 });
 
+// Dynamic popover items (e.g. composer.header dynamicItems) share a view and
+// declaration, differing by dynamic item / input discriminator. Switching from
+// item A to a slow-loading item B must not restore A's measured height. Tier: unit.
+it('partitions popover height cache by dynamic item discriminator even during slow loads', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const popover = (itemKey: string) => (
+    <McpAppCard sessionId="task-a" clientId="collection:view" title="Action"
+      chrome="panel" sizing="popover" composerPlacement='["actions",null]'
+      panelHeightDiscriminator={itemKey}
+      source={{ instanceId: 'collection', viewId: 'view' }} />
+  );
+  setDataOwnerGeneration('dynamic-popover-owner');
+  try {
+    // 1. Open dynamic item A and let it settle at 360px.
+    await act(async () => root.render(popover('{"value":"item-a"}')));
+    expect(height()).toBe('48px');
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    const controllerA = state.controllers.at(-1)!;
+    await act(async () => {
+      controllerA.message({ method: 'ui/notifications/initialized' });
+      controllerA.message({ method: 'ui/notifications/size-changed', params: { height: 360 } });
+    });
+    expect(height()).toBe('360px');
+
+    // 2. Switch to slow-loading dynamic item B: past the 250ms fallback delay, it must
+    // keep its own compact loading height (48px), never inheriting item A's 360px.
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('{"value":"item-b"}')));
+    expect(height()).toBe('48px');
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(height()).toBe('48px');
+    const controllerB = state.controllers.at(-1)!;
+    await act(async () => {
+      controllerB.message({ method: 'ui/notifications/initialized' });
+      controllerB.message({ method: 'ui/notifications/size-changed', params: { height: 140 } });
+    });
+    expect(height()).toBe('140px');
+
+    // 3. Reopening each item restores its own independently cached height.
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('{"value":"item-a"}')));
+    expect(height()).toBe('360px');
+    await act(async () => root.render(null));
+    await act(async () => root.render(popover('{"value":"item-b"}')));
+    expect(height()).toBe('140px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
+});
+
 // Regression for Windows reconnects: a pre-result size is a transient loading
 // layout and must not replace the remembered outer height or enter the cache.
 // Desktop history regression, unit: drop renderer modules but keep the profile storage.
