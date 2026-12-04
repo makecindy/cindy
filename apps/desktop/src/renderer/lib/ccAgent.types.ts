@@ -188,7 +188,8 @@ export interface CcMeta {
   delivery?: 'turn' | 'steer';
   /** Host-owned authorization evidence; IPC callers cannot mint or replace it. */
   autoReviewUserText?: string
-    | { text: string; acceptedAt: number }
+    | { text: string; acceptedAt: number; replyClientId?: string }
+    | { kind: 'pending' }
     | { kind: 'scheduled-continuation' }
     | AgentRequestReceipt;
 
@@ -412,8 +413,8 @@ export interface Session {
   fastMode: boolean | 'ultrafast';
   /** Host-only temporary route; absent on older Desktop/device-link peers. */
   runtimeGeneration?: number;
-  runtimeBaseline?: SessionRuntimeProfileProjection;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeBaseline?: SessionRuntimeProfileProjection | null;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host projection of the most recent committed route change; absent on older hosts or unchanged tasks. */
   runtimeLastRouteChange?: {

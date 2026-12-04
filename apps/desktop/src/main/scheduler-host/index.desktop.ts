@@ -11,7 +11,7 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
 import { getDbClient } from '../localDb/client/current';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
-import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
   resolveDefaultScheduleRoute,
   resolveRouteCopyCapabilities,
@@ -61,7 +61,12 @@ import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTe
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
 import { withQuietRunArchive } from './quietRunArchive.js';
-import { archiveQuietScheduledTarget, readScheduledTargetArchivedAt, readScheduledTargetStatus } from './quietRunArchive.desktop.js';
+import {
+  archiveQuietScheduledTarget,
+  deleteUnusedScheduledTask,
+  readScheduledTargetArchivedAt,
+  readScheduledTargetStatus,
+} from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
 import type { ScheduleRunner } from '@cindy/maker-scheduler';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
@@ -204,6 +209,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       isRunSilenced: (runId): boolean => getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false,
       isRunQuietFailure: (runId): boolean => getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false,
       archiveIfUntouched: archiveQuietScheduledTarget,
+      deleteUnusedIfUntouched: deleteUnusedScheduledTask,
       warn: (message, meta) => quietRunLog.warn(message, meta),
     },
   ),

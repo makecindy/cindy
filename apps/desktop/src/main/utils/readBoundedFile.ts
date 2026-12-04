@@ -45,7 +45,13 @@ export interface ReadBoundedFileOptions {
 type ReadBoundedFileNoFollowSyncOptions = Pick<
   ReadBoundedFileOptions,
   'noFollowFlag' | 'containWithin'
->;
+> & {
+  /**
+   * 可选同步缓冲提供器（例如可复用的 scratch buffer），仅限在下次读取前同步消费
+   * 返回切片的调用方使用；返回长度不足时自动回退为独立 Buffer.alloc(size)。
+   */
+  acquireBuffer?: (size: number) => Buffer;
+};
 
 export interface BoundedFileRead {
   bytes: Buffer;
@@ -362,7 +368,8 @@ export function readBoundedFileNoFollowSync(
       if (!verifyStillWithinRootSync(stat, filePath, options.containWithin)) return null;
     }
     const size = Number(stat.size);
-    const buffer = Buffer.alloc(size);
+    const acquired = options?.acquireBuffer?.(size);
+    const buffer = acquired && acquired.byteLength >= size ? acquired : Buffer.alloc(size);
     let offset = 0;
     while (offset < size) {
       const bytesRead = fs.readSync(fd, buffer, offset, size - offset, offset);

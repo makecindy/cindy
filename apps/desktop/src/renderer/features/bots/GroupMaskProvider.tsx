@@ -125,6 +125,8 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
     const send=async()=>{
       if(!alive.current || !isDataOwnerGenerationCurrent(owner) || generation!==authority.current || operations.current.get(retryKey)!==send) return;
       version.current++; setSaving(true);
+      let succeeded = false;
+      let progressed = false;
       try {
         for(;nextBatch<ids.length;nextBatch+=100){
           if(!alive.current || !isDataOwnerGenerationCurrent(owner) || generation!==authority.current) return;
@@ -132,7 +134,9 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
           const result=await window.electronAPI.maker.chatServer.mentions!({groupId,readIds:ids.slice(nextBatch,nextBatch+100),operationId});
           if(!result.ok) throw new Error(result.errorCode);
           operationId = undefined;
+          progressed = true;
         }
+        succeeded = true;
         if(alive.current && isDataOwnerGenerationCurrent(owner) && generation===authority.current && operations.current.get(retryKey)===send) {
           failed.current.delete(retryKey);
           setError(failed.current.size > 0);
@@ -140,7 +144,7 @@ function ServerMaskProvider({ groupId, children }: { groupId: string; children: 
           setMentions(previous=>previous.filter(m=>!ids.includes(m.messageId)));
         }
       }catch{if(alive.current && isDataOwnerGenerationCurrent(owner) && generation===authority.current && operations.current.get(retryKey)===send){setError(true);setReadFailed(true);failed.current.set(retryKey,send);}}
-      finally{if(alive.current){setSaving(false);void reload();}
+      finally{if(alive.current){setSaving(false);if(succeeded || progressed) void reload();}
         if(operations.current.get(retryKey)===send && !failed.current.has(retryKey)) operations.current.delete(retryKey);}
     };
     failed.current.delete(retryKey); operations.current.set(retryKey,send);

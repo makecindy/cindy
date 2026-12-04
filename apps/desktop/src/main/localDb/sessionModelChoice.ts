@@ -4,8 +4,10 @@ import { sanitizeModelGroupSelection, type ModelGroupDeferredChoice, type ModelG
 import { sanitizeModelGroupDeferredChoice, sanitizeTaskEffortLevel, type AppliedModelGroupBinding } from '../model-groups/sessionBindings.js';
 import { sanitizePendingRemoteModelChoice } from '../maker-ipc/pendingRemoteModelChoice.js';
 import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHandler.js';
+import type { ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { DbClient } from './client/DbClient.js';
+import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 import { sessions } from './schema.js';
 
 export type SessionModelChoice =
@@ -22,6 +24,8 @@ export interface StoredSessionModelChoice {
 export interface SessionModelChoiceCommit {
   expected: string;
   binding: AppliedModelGroupBinding | null;
+  scheduledBaseline?: string | null;
+  permissionMode?: ScheduledBaselinePermissionMode;
 }
 
 function encode(choice: SessionModelChoice, revision: string = randomUUID()): string {
@@ -78,6 +82,20 @@ export function landedModelChoice(commit: SessionModelChoiceCommit): string {
   return encode({ kind: 'applied', binding: commit.binding }, current.revision);
 }
 
+export function landedModelChoiceFields(commit: SessionModelChoiceCommit) {
+  return {
+    pendingModelChoice: landedModelChoice(commit),
+    scheduledModelBaseline: null,
+    ...(commit.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),
+  };
+}
+
+export function sessionChoiceCommitPredicate(sessionId: string, commit: SessionModelChoiceCommit) {
+  return and(sessionChoicePredicate(sessionId, commit.expected),
+    commit.scheduledBaseline === undefined ? undefined : commit.scheduledBaseline === null
+      ? isNull(sessions.scheduledModelBaseline) : eq(sessions.scheduledModelBaseline, commit.scheduledBaseline));
+}
+
 export function assertModelChoiceCurrent(updated: boolean): asserts updated {
   if (!updated) throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
 }
@@ -104,14 +122,37 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       const intent = choice.kind === 'manual' ? sanitizePendingRemoteModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
       const raw = encode(intent ? { kind: 'manual', intent } : choice);
-      const result = await db().drizzle.update(sessions).set({ pendingModelChoice: raw })
-        .where(sessionChoicePredicate(sessionId, expected)).run();
+      invalidateSessionGetFlight(sessionId);
+      let result: { changes: number };
+      try {
+        result = await db().drizzle.update(sessions).set({ pendingModelChoice: raw })
+          .where(sessionChoicePredicate(sessionId, expected)).run();
+      } finally {
+        invalidateSessionGetFlight(sessionId);
+      }
       assertModelChoiceCurrent(result.changes === 1);
       return raw;
     },
+    async commit(sessionId: string, commit: SessionModelChoiceCommit) {
+      invalidateSessionGetFlight(sessionId);
+      let result: { changes: number };
+      try {
+        result = await db().drizzle.update(sessions).set(landedModelChoiceFields(commit))
+          .where(sessionChoiceCommitPredicate(sessionId, commit)).run();
+      } finally {
+        invalidateSessionGetFlight(sessionId);
+      }
+      assertModelChoiceCurrent(result.changes === 1);
+    },
     async clear(sessionId: string, expected: string): Promise<boolean> {
-      const result = await db().drizzle.update(sessions).set({ pendingModelChoice: null })
-        .where(sessionChoicePredicate(sessionId, expected)).run();
+      invalidateSessionGetFlight(sessionId);
+      let result: { changes: number };
+      try {
+        result = await db().drizzle.update(sessions).set({ pendingModelChoice: null })
+          .where(sessionChoicePredicate(sessionId, expected)).run();
+      } finally {
+        invalidateSessionGetFlight(sessionId);
+      }
       return result.changes === 1;
     },
   };

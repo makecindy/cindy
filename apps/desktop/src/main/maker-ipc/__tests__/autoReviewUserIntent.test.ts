@@ -405,4 +405,109 @@ describe('restored Auto authorization', () => {
     );
     expect(intentText(intent)).not.toContain('Send the report');
   });
+
+  // Regression: answering an async clarifying question must preserve prior read-only task
+  // authorization across pending ask_user cards, paired same-ms card/user persistence, and
+  // subsequent explicit revocations.
+  it('preserves prior authorization across pending ask_user cards and keeps explicit revocations', async () => {
+    const initial = { ...user('帮我查数据库表结构，只读授权，不要写入。', 'u1'), createdAt: 1000 };
+    const hostPendingCard: AutoReviewHistoryMessage = {
+      clientId: 'ask-1',
+      role: 'ask_user',
+      content: { requestId: 'req-1', questions: [{ question: '查哪张表？' }], status: 'pending', answers: null },
+      createdAt: 2000,
+      agentMeta: { autoReviewUserText: { kind: 'pending' } },
+    };
+    const legacyPendingCard: AutoReviewHistoryMessage = {
+      clientId: 'ask-legacy',
+      role: 'ask_user',
+      content: { requestId: 'req-0', questions: [{ question: '旧问题？' }], status: 'pending', answers: null },
+      createdAt: 1500,
+      agentMeta: null,
+    };
+    const replyClientId = 'question-reply:answered:req-1:deadbeef';
+    const replyDisplay = '> 查哪张表？\n\nusers 表';
+
+    // During Turn 2 (send or steer), the ask_user row is still pending in DB: prior grant survives.
+    expect(
+      restoreAutoReviewUserIntent([initial, legacyPendingCard, hostPendingCard], {
+        clientId: replyClientId,
+        content: replyDisplay,
+        authoredText: replyDisplay,
+      }),
+    ).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。'],
+      currentUserMessage: replyDisplay,
+    });
+
+    const steered = await restoreAutoReviewSteerIntent(
+      replyDisplay,
+      { [AUTO_REVIEW_SOURCE_CONTENT]: replyDisplay },
+      async () => [initial, hostPendingCard],
+    );
+    expect(steered).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。'],
+      currentUserMessage: replyDisplay,
+    });
+
+    // After resolution, both ask_user (with replyClientId) and user row exist — even with the exact
+    // same millisecond timestamp, pairing prevents false ambiguity wipe and avoids duplicating the answer.
+    const resolvedCard: AutoReviewHistoryMessage = {
+      clientId: 'ask-1',
+      role: 'ask_user',
+      content: { requestId: 'req-1', questions: [{ question: '查哪张表？' }], status: 'answered', answers: { '查哪张表？': 'users 表' } },
+      createdAt: 2000,
+      agentMeta: {
+        autoReviewUserText: { text: 'Clarifications:\n- 查哪张表？ → users 表', acceptedAt: 5000, replyClientId },
+      },
+    };
+    const persistedReply: AutoReviewHistoryMessage = {
+      clientId: replyClientId,
+      role: 'user',
+      content: replyDisplay,
+      createdAt: 5000,
+      agentMeta: { delivery: 'turn', autoReviewUserText: replyDisplay },
+    };
+    expect(
+      restoreAutoReviewUserIntent([initial, resolvedCard, persistedReply], {
+        clientId: 'u3',
+        content: { text: '停止查表，撤销之前的授权。' },
+        authoredText: '停止查表，撤销之前的授权。',
+      }),
+    ).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。', replyDisplay],
+      currentUserMessage: '停止查表，撤销之前的授权。',
+    });
+
+    // Explicit revocation inside the clarifying answer itself stays authoritative.
+    const revokeReply = '> 可以写入吗？\n\n不行，撤销写入授权，只读分析。';
+    expect(
+      restoreAutoReviewUserIntent(
+        [{ ...user('可以修改代码并写表。', 'u-write'), createdAt: 1000 }, hostPendingCard],
+        { clientId: 'question-reply:answered:req-1:rev', content: revokeReply, authoredText: revokeReply },
+      ),
+    ).toEqual({
+      earlierUserMessages: ['可以修改代码并写表。'],
+      currentUserMessage: revokeReply,
+    });
+
+    // Safety: a non-empty card restriction must never be superseded by an empty user row.
+    const emptyReplyRow: AutoReviewHistoryMessage = {
+      ...persistedReply,
+      createdAt: 5001,
+      agentMeta: { delivery: 'turn', autoReviewUserText: '' },
+    };
+    const restrictedCard: AutoReviewHistoryMessage = {
+      ...resolvedCard,
+      agentMeta: {
+        autoReviewUserText: { text: 'Clarifications:\n- 范围 → 不要写入', acceptedAt: 5000, replyClientId },
+      },
+    };
+    expect(restoreAutoReviewUserIntent([initial, restrictedCard, emptyReplyRow])).toBe('');
+    // When the user row is not yet persisted, the resolved card restriction still applies.
+    expect(restoreAutoReviewUserIntent([initial, restrictedCard])).toEqual({
+      earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。'],
+      currentUserMessage: 'Clarifications:\n- 范围 → 不要写入',
+    });
+  });
 });

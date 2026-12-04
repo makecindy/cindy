@@ -54,6 +54,36 @@
       "lastSeen": "最近在线",
       "deviceId": "设备 ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "云主机",
+      "unknown": "电脑"
+    },
+    "connection": {
+      "direct": "E2EE 直连",
+      "relay": "E2EE 中继",
+      "deviceLink": "Device Link",
+      "offline": "离线",
+      "pending": "路径待确认"
+    },
+    "signal": {
+      "excellent": "极佳",
+      "good": "良好",
+      "fair": "一般",
+      "slow": "较慢",
+      "unavailable": "暂无延迟数据",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "对端 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "快捷操作",
     "infoSection": "设备信息",
     "manageSection": "管理",
@@ -997,7 +1027,7 @@
   "companionImport": {
     "title": "导入伙伴",
     "entry": "从其他 Agent 导入",
-    "description": "选择要从 Hermes 或 OpenClaw 带来的内容。",
+    "description": "选择要从 Hermes、OpenClaw 或 Grok Bot 带来的内容。",
     "empty": "这台电脑上没有找到已安装的 Agent。",
     "personality": "性格与做事习惯",
     "memory": "关于你的记忆",
@@ -1061,7 +1091,12 @@
     "bots": "消息机器人",
     "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
     "sourceDisabled": "原来已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "grokBotExportInvalid": "没有识别到有效的 Grok Bot 导出内容。请复制 Bot 的完整 JSON 回复，或选择导出文件（.json / .zip）。",
+    "grokBotExportSecrets": "导出内容包含密钥或令牌字段，已拒绝读取。请移除敏感信息后再重新导出。",
+    "grokBotReviewNote": "未勾选的记忆与自动化不会直接写入，创建后将交由这位伙伴陪你核对上下文再整理落地。",
+    "grokBotPausedNote": "直接导入的自动化默认暂停，请先在 Grok Bot 中关闭原任务后再启用。",
+    "loading": "正在查找已安装的 Agent…"
   },
   "glance": {
     "open": "{{name}}的近况",

@@ -1,10 +1,19 @@
+import { voiceModelKey } from '../../../shared/voiceConversation.js';
 import { expect, it } from 'vitest';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import {
   companionVoicePreference,
+  globalVoicePreference,
+  resolveEffectiveVoiceCallConfig,
+  updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
+  updateGlobalOpeningGreeting,
+  updateGlobalVoiceMode,
+  updateRealtimeVoicePreference,
   updateSentencePlaybackPreference,
 } from '../preferences.js';
+import type { RealtimeVoiceModel } from '../../../shared/realtimeVoice.js';
+import type { VoiceConversationModel } from '../../../shared/voiceConversation.js';
 const a = { providerId: 'a', agent: 'codex' as const, modelId: 'tts', voice: 'alloy', speed: 1.15 };
 const b = { ...a, providerId: 'b', voice: 'nova', speed: 0.8 };
 it('persists each companion independently, preserves legacy inheritance, and deletes only a reset override', () => {
@@ -44,6 +53,112 @@ it('persists each companion independently, preserves legacy inheritance, and del
     sentencePlayback: true,
   });
 });
+it('uses a DashScope realtime custom voice only on the route where it was selected', () => {
+  const original: RealtimeVoiceModel = {
+    id: 'qwen-audio-3.0-realtime-plus',
+    name: 'Qwen Realtime Plus',
+    providerId: 'dashscope',
+    providerName: 'DashScope',
+    agent: 'codex',
+    protocol: 'qwen-audio-realtime',
+    protocolLocked: true,
+    hasCustomVoiceCatalog: true,
+    systemVoices: [{ id: 'system-voice', name: 'System voice' }],
+  };
+  const switched = { ...original, id: 'qwen-audio-3.1-realtime-flash' };
+  const otherProvider = { ...original, providerId: 'other-dashscope' };
+  const override = {
+    realtimeVoice: 'clone-voice',
+    realtimeProtocol: 'qwen-audio-realtime' as const,
+    realtimeModelKey: voiceModelKey(original),
+  };
+  const fresh = normalizeVoiceInputSettings({});
+  const saved = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', override));
+  const resolve = (model: RealtimeVoiceModel, settings = saved) => resolveEffectiveVoiceCallConfig({
+    settings: {
+      ...settings,
+      defaultRealtimeSelection: {
+        mode: 'realtime', providerId: model.providerId, agent: model.agent, modelId: model.id,
+        protocol: 'qwen-audio-realtime', voice: 'global-voice',
+      },
+    },
+    botId: 'bot-1', realtimeModels: [model], speechModels: [],
+  });
+  const applies = { selection: { voice: 'clone-voice' }, voiceOverrideFallback: false };
+  const fallsBack = { selection: { voice: 'global-voice' }, voiceOverrideFallback: true };
+  expect(resolve(original)).toMatchObject(applies);
+  expect(resolve(switched)).toMatchObject(fallsBack);
+  expect(resolve(otherProvider)).toMatchObject(fallsBack);
+  expect(resolve({ ...original, hasCustomVoiceCatalog: false })).toMatchObject(fallsBack);
+  expect(resolve(original)).toMatchObject(applies);
+
+  const oldWrite = { realtimeVoice: override.realtimeVoice, realtimeProtocol: override.realtimeProtocol };
+  const unbound = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', oldWrite));
+  expect(resolve(original, unbound)).toMatchObject(fallsBack);
+  const unchangedVoice = normalizeVoiceInputSettings(updateCompanionVoiceOverride(saved, 'bot-1', oldWrite));
+  expect(resolve(original, unchangedVoice)).toMatchObject(applies);
+  expect(resolve(switched, unchangedVoice)).toMatchObject(fallsBack);
+
+  const systemVoice = normalizeVoiceInputSettings(updateCompanionVoiceOverride(saved, 'bot-1', {
+    ...override, realtimeVoice: 'system-voice',
+  }));
+  expect(resolve(switched, systemVoice)).toMatchObject({
+    selection: { voice: 'system-voice' }, voiceOverrideFallback: false,
+  });
+
+  const proxyA: RealtimeVoiceModel = {
+    id: 'rt-a', name: 'Proxy A', providerId: 'proxy-a', providerName: 'Proxy A',
+    agent: 'codex', protocol: 'openai-realtime', protocolLocked: false,
+  };
+  const proxyB: RealtimeVoiceModel = { ...proxyA, id: 'rt-b', providerId: 'proxy-b' };
+  const proxySaved = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', {
+    realtimeVoice: 'proxy-custom', realtimeProtocol: 'openai-realtime', realtimeModelKey: voiceModelKey(proxyA),
+  }));
+  const resolveProxy = (model: RealtimeVoiceModel, settings = proxySaved) => resolveEffectiveVoiceCallConfig({
+    settings: {
+      ...settings,
+      defaultRealtimeSelection: {
+        mode: 'realtime', providerId: model.providerId, agent: model.agent, modelId: model.id,
+        protocol: 'openai-realtime', voice: 'alloy',
+      },
+    },
+    botId: 'bot-1', realtimeModels: [model], speechModels: [],
+  });
+  expect(resolveProxy(proxyA)).toMatchObject({ selection: { voice: 'proxy-custom' }, voiceOverrideFallback: false });
+  expect(resolveProxy(proxyB)).toMatchObject({ selection: { voice: 'alloy' }, voiceOverrideFallback: true });
+  const proxySystem = normalizeVoiceInputSettings(updateCompanionVoiceOverride(fresh, 'bot-1', {
+    realtimeVoice: 'coral', realtimeProtocol: 'openai-realtime', realtimeModelKey: voiceModelKey(proxyA),
+  }));
+  expect(resolveProxy(proxyB, proxySystem)).toMatchObject({ selection: { voice: 'coral' }, voiceOverrideFallback: false });
+});
+
+it('applies a legacy full realtime write after the companion has a newer override', () => {
+  const model: RealtimeVoiceModel = {
+    id: 'gpt-realtime', name: 'Realtime', providerId: 'byok', providerName: 'BYOK', agent: 'codex',
+    protocol: 'openai-realtime', protocolLocked: true,
+  };
+  const selection = {
+    mode: 'realtime' as const, providerId: model.providerId, agent: model.agent, modelId: model.id,
+    protocol: 'openai-realtime' as const, voice: 'coral',
+  };
+  const settings = normalizeVoiceInputSettings({
+    companionVoiceOverrides: {
+      'bot-a': { mode: 'speech', realtimeVoice: 'marin' },
+      'bot-b': { mode: 'speech' },
+    },
+  });
+  const saved = normalizeVoiceInputSettings({
+    ...settings, ...updateRealtimeVoicePreference(settings, 'bot-a', selection),
+  });
+  expect(saved.companionVoiceOverrides).toEqual({ 'bot-b': { mode: 'speech' } });
+  expect(resolveEffectiveVoiceCallConfig({
+    settings: saved, botId: 'bot-a', realtimeModels: [model], speechModels: [],
+  })).toMatchObject({ mode: 'realtime', selection });
+  const reset = updateRealtimeVoicePreference(saved, 'bot-a', null);
+  expect(reset.realtimeSelections).toEqual({});
+  expect(reset.previousRealtimeSelections).toEqual({ 'bot-a': selection });
+});
+
 it('does not read prototype keys or retain malformed saved choices', () => {
   const settings = normalizeVoiceInputSettings({
     conversationSelections: { invalid: { modelId: 'tts', voice: '/' }, valid: a },
@@ -105,3 +220,196 @@ it.each(['qwen-tts', 'dashscope-tts'] as const)(
     expect(companionVoicePreference(reset, 'existing').selection).toEqual(b);
   },
 );
+
+it('defaults global mode to realtime, auto-falls back to speech only when unpinned, and enforces companion voice compatibility', () => {
+  const rtOpenAi: RealtimeVoiceModel = {
+    id: 'cindy/realtime',
+    name: 'Cindy Realtime',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    pickerVisible: true,
+  };
+  const rtGlm: RealtimeVoiceModel = {
+    id: 'glm-realtime-flash',
+    name: 'GLM Realtime',
+    providerId: 'zhipu',
+    providerName: 'Zhipu',
+    protocol: 'glm-realtime',
+    protocolLocked: true,
+    pickerVisible: true,
+  };
+  const speechModel: VoiceConversationModel = {
+    id: 'gpt-4o-mini-tts',
+    name: 'GPT-4o Mini TTS',
+    providerId: 'openai',
+    providerName: 'OpenAI',
+    agent: 'codex',
+    protocol: 'openai',
+    protocolLocked: true,
+    defaultVoice: 'alloy',
+  };
+
+  // Fresh settings default to realtime globally.
+  const fresh = normalizeVoiceInputSettings({});
+  expect(globalVoicePreference(fresh)).toMatchObject({
+    mode: 'realtime',
+    modeCustomized: false,
+    sentencePlayback: true,
+    customized: false,
+  });
+
+  // Unpinned global auto-falls back to speech when no realtime model is available.
+  const fallbackSpeech = resolveEffectiveVoiceCallConfig({
+    settings: fresh,
+    realtimeModels: [],
+    speechModels: [speechModel],
+  });
+  expect(fallbackSpeech.mode).toBe('speech');
+  expect(fallbackSpeech.selection).toMatchObject({ modelId: 'gpt-4o-mini-tts', voice: 'alloy' });
+
+  // Explicitly pinned realtime stays realtime even when realtime catalog is empty.
+  const pinnedRt = normalizeVoiceInputSettings({
+    ...fresh,
+    ...updateGlobalVoiceMode('realtime'),
+  });
+  const pinnedResult = resolveEffectiveVoiceCallConfig({
+    settings: pinnedRt,
+    realtimeModels: [],
+    speechModels: [speechModel],
+  });
+  expect(pinnedResult.mode).toBe('realtime');
+  expect(pinnedResult.selection).toBeNull();
+
+  const legacySpeech = normalizeVoiceInputSettings({
+    ...pinnedRt,
+    conversationSelections: { 'bot-1': { providerId: 'openai', agent: 'codex', modelId: speechModel.id, voice: 'coral' } },
+    conversationSentencePlayback: { 'bot-1': false, 'bot-2': false },
+  });
+  const resolve = (settings: typeof legacySpeech) => resolveEffectiveVoiceCallConfig({
+    settings, botId: 'bot-1', realtimeModels: [rtOpenAi], speechModels: [speechModel],
+  });
+  expect(resolve(legacySpeech)).toMatchObject({ mode: 'speech', sentencePlayback: false, selection: { voice: 'coral' } });
+  const resetPatch = updateCompanionVoiceOverride(legacySpeech, 'bot-1', null);
+  const reset = normalizeVoiceInputSettings({ ...legacySpeech, ...resetPatch });
+  expect(resolve(reset)).toMatchObject({ mode: 'realtime', sentencePlayback: true });
+  expect(reset.conversationSentencePlayback).toEqual({ 'bot-2': false });
+
+  // Companion override customizes voice cleanly; switching global protocol triggers compatibility fallback.
+  const withCompanionOverride = normalizeVoiceInputSettings(
+    updateCompanionVoiceOverride(fresh, 'bot-1', {
+      realtimeVoice: 'coral',
+      realtimeProtocol: 'openai-realtime',
+    }),
+  );
+  const matchingProtocol = resolveEffectiveVoiceCallConfig({
+    settings: withCompanionOverride,
+    botId: 'bot-1',
+    realtimeModels: [rtOpenAi],
+    speechModels: [speechModel],
+  });
+  expect(matchingProtocol.mode).toBe('realtime');
+  expect(matchingProtocol.realtimeSelection?.voice).toBe('coral');
+  expect(matchingProtocol.voiceOverrideFallback).toBeFalsy();
+
+  const switchedGlobalToGlm = normalizeVoiceInputSettings({
+    ...withCompanionOverride,
+    defaultRealtimeSelection: {
+      mode: 'realtime',
+      providerId: 'zhipu',
+      modelId: 'glm-realtime-flash',
+      protocol: 'glm-realtime',
+      voice: 'tongtong',
+    },
+  });
+  const incompatibleProtocol = resolveEffectiveVoiceCallConfig({
+    settings: switchedGlobalToGlm,
+    botId: 'bot-1',
+    realtimeModels: [rtGlm],
+    speechModels: [speechModel],
+  });
+  expect(incompatibleProtocol.realtimeSelection?.voice).toBe('tongtong');
+  expect(incompatibleProtocol.voiceOverrideFallback).toBe(true);
+});
+
+it('keeps a companion speech voice on its saved protocol and falls back when only the protocol changes', () => {
+  const model: VoiceConversationModel = {
+    id: 'custom-tts', name: 'Custom TTS', providerId: 'custom', providerName: 'Custom',
+    agent: 'codex', protocol: 'openai', protocolLocked: false,
+  };
+  const resolve = (protocol: 'openai' | 'elevenlabs', speechProtocol?: 'openai') =>
+    resolveEffectiveVoiceCallConfig({
+      botId: 'bot-1',
+      realtimeModels: [],
+      speechModels: [model],
+      settings: normalizeVoiceInputSettings({
+        voiceCallMode: 'speech',
+        conversationSelection: {
+          providerId: model.providerId, agent: model.agent, modelId: model.id, protocol,
+          voice: 'global-voice',
+        },
+        companionVoiceOverrides: {
+          'bot-1': { speechVoice: 'private-voice', speechModelKey: voiceModelKey(model), speechProtocol },
+        },
+      }),
+    });
+  expect(resolve('openai', 'openai')).toMatchObject({
+    speechSelection: { voice: 'private-voice' }, voiceOverrideFallback: false,
+  });
+  expect(resolve('elevenlabs', 'openai')).toMatchObject({
+    speechSelection: { voice: 'global-voice', protocol: 'elevenlabs' }, voiceOverrideFallback: true,
+  });
+  expect(resolve('elevenlabs')).toMatchObject({
+    speechSelection: { voice: 'global-voice' }, voiceOverrideFallback: true,
+  });
+});
+
+it('defaults openingGreeting on, stores explicit overrides only, and restores default on null', () => {
+  const base = normalizeVoiceInputSettings({});
+  expect(globalVoicePreference(base)).toMatchObject({
+    openingGreeting: true,
+    openingGreetingCustomized: false,
+    customized: false,
+  });
+
+  const disabled = normalizeVoiceInputSettings({
+    ...base,
+    ...updateGlobalOpeningGreeting(false),
+  });
+  expect(disabled.defaultOpeningGreetingOverride).toBe(false);
+  expect(globalVoicePreference(disabled)).toMatchObject({
+    openingGreeting: false,
+    openingGreetingCustomized: true,
+    customized: true,
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings: disabled,
+      realtimeModels: [],
+      speechModels: [],
+    }).openingGreeting,
+  ).toBe(false);
+
+  const explicitTrue = normalizeVoiceInputSettings({
+    ...disabled,
+    ...updateGlobalOpeningGreeting(true),
+  });
+  expect(explicitTrue.defaultOpeningGreetingOverride).toBe(true);
+  expect(globalVoicePreference(explicitTrue)).toMatchObject({
+    openingGreeting: true,
+    openingGreetingCustomized: true,
+    customized: true,
+  });
+
+  const restored = normalizeVoiceInputSettings({
+    ...explicitTrue,
+    ...updateGlobalOpeningGreeting(null),
+  });
+  expect('defaultOpeningGreetingOverride' in restored).toBe(false);
+  expect(globalVoicePreference(restored)).toMatchObject({
+    openingGreeting: true,
+    openingGreetingCustomized: false,
+    customized: false,
+  });
+});

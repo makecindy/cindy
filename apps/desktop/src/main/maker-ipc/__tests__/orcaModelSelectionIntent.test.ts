@@ -102,6 +102,10 @@ function landingSelectionAdapter(): string {
   return adapter;
 }
 applySelectionAdapter = landingSelectionAdapter();
+// The agent-device branch runs in the shared Desktop/Host picker before the local branch.
+source = ts.createSourceFile('agentDeviceRuntimeSelection.ts',
+  readFileSync(new URL('../agentDeviceRuntimeSelection.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+visit(source);
 // handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts. Walking it after register.ts
 // collects its branches in the order they had there (everything else stays before its old place).
 source = ts.createSourceFile('sessionRuntimeSelectionApply.ts',
@@ -600,6 +604,28 @@ describe('complete selection commit boundaries', () => {
     expect(profile.model).toBe(route === 'ordinary' ? owner.model : automatic.model);
     expect(baseline === null).toBe(route === 'ordinary');
     expect(recoverRenamedSessionModelOnSend).toHaveBeenCalledTimes(route === 'ordinary' ? 1 : 0);
+
+    // P1-1 regression: retry paths that call prepareUnhealthySessionForSend(id, retryOption)
+    // themselves under the lock pass skipPrepareUnhealthySession so the adapter does not run
+    // an unparameterized recovery first.
+    if (route === 'ordinary') {
+      const prepareSpy = vi.fn(async () => false);
+      const skipAdapter = compile(directSendAdapter, {
+        takeOverLocalAgentVisibleSession, scheduledModelScope: { restore: vi.fn(async () => {}), begin: vi.fn() },
+        acquireSendToSessionLock, agentSwitchPending: new Map(),
+        isUserPendingAgentSwitchIntent, reconcileBotModelRoute: vi.fn(),
+        applyPendingAgentSwitchIfIdle: vi.fn(), agentSwitchDeps: {},
+        recoverRenamedSessionModelOnSend: vi.fn(),
+        applyScheduledProfile: vi.fn(), prepareUnhealthySessionForSend: prepareSpy,
+        replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+        runDesktopModelGroupBeforeSend: vi.fn(async () => {}),
+      });
+      const skipDirectSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: skipAdapter });
+      const skipLease = await skipDirectSend('retry-task', undefined, undefined, undefined, { skipPrepareUnhealthySession: true });
+      if (typeof skipLease === 'function') skipLease();
+      else skipLease.release();
+      expect(prepareSpy).not.toHaveBeenCalled();
+    }
   });
 
   // Unit: execute the production direct-send adapter with the real send lock.
@@ -848,6 +874,8 @@ describe('Orca model-only picker intent admission', () => {
         projectPendingAgentSwitchIntent: (intent: unknown) => intent,
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
+        parseScheduledModelBaseline,
+        parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,
       };
       const compiled = ts.transpileModule(`return async () => { ${branch}; return applyLive(); };`,
@@ -916,12 +944,15 @@ describe('Orca model-only picker intent admission', () => {
     for (const expression of confirmationChecks) {
       const check = new Function('internalOptions', 'isDeviceLinkInvoke',
         'confirmedContextWindow', 'targetContextWindow', 'finalPiWindow',
-        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', `return ${expression};`);
+        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', 'unattendedWindowRebuild', `return ${expression};`);
       const applying = { source: 'user', applyingUserSelectionOnSend: true };
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false)).toBe(confirmed === 200000);
-      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false)).toBe(true);
-      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false)).toBe(false);
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false, false)).toBe(confirmed === 200000);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false)).toBe(false);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false)).toBe(true);
+      // A trusted saved automation route is accepted only on the local,
+      // non-Orca path; it is not a remote/IPC-confirmable window receipt.
+      expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true)).toBe(true);
     }
   });
 
