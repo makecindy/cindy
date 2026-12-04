@@ -1132,6 +1132,9 @@ const CONTROLLED_REREAD_MS = 15_000;
 /** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
 export const MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
 const pushNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** 待通知的恢复失效目标：同一轮里再恢复一次也只会多攒目标，不会多一次通知。 */
+const pendingResumeNotifyDeviceIds = new Set<string>();
+const pendingResumeNotifyHostIds = new Set<string>();
 const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /**
  * A read that answers an invalidation can still fail before Device Link finishes its 1.5s
@@ -1210,6 +1213,8 @@ function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
 function clearPushNotifyTimers(): void {
   for (const timer of pushNotifyTimers.values()) clearTimeout(timer);
   pushNotifyTimers.clear();
+  pendingResumeNotifyDeviceIds.clear();
+  pendingResumeNotifyHostIds.clear();
   for (const timer of trailingReadTimers.values()) clearTimeout(timer);
   trailingReadTimers.clear();
 }
@@ -1764,8 +1769,12 @@ export function setMobileAppForegroundForPluginEngines(
 }
 
 function invalidateKnownPluginEngineCataloguesForResume(): void {
+  // Bump every generation first, then notify once: per-key timers would deliver one store
+  // publication per historically cached device (and one more per controlled host) right after
+  // a resume, which is O(cached devices) synchronous re-renders for a single round of reads.
   for (const deviceId of new Set([...cache.keys(), ...inFlight.keys()])) {
-    invalidatePluginEnginesCache(deviceId);
+    pendingResumeNotifyDeviceIds.add(deviceId);
+    invalidatePluginEnginesCache(deviceId, { deferNotify: true });
   }
   // A read that started before the app backgrounded has no cache entry yet, so it is in
   // flight only: it needs the same marker, or its `finally` finds nothing to re-read and
@@ -1774,12 +1783,27 @@ function invalidateKnownPluginEngineCataloguesForResume(): void {
     try {
       const pair = JSON.parse(key) as unknown;
       if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
-        invalidateControlledPluginEnginesCache(pair[0], pair[1]);
+        pendingResumeNotifyHostIds.add(pair[0]);
+        invalidateControlledPluginEnginesCache(pair[0], pair[1], { deferNotify: true });
       }
     } catch {
       // ignore malformed key
     }
   }
+  if (pendingResumeNotifyDeviceIds.size === 0 && pendingResumeNotifyHostIds.size === 0) return;
+  scheduleCoalescedInvalidationNotify('resume', () => {
+    for (const deviceId of pendingResumeNotifyDeviceIds) {
+      deviceNotifyVersion.set(deviceId, (deviceNotifyVersion.get(deviceId) ?? 0) + 1);
+      const affectedHosts = pendingAffectedHostsBySource.get(deviceId);
+      pendingAffectedHostsBySource.delete(deviceId);
+      if (affectedHosts) for (const hostId of affectedHosts) pendingResumeNotifyHostIds.add(hostId);
+    }
+    for (const hostId of pendingResumeNotifyHostIds) {
+      controlledNotifyVersion.set(hostId, (controlledNotifyVersion.get(hostId) ?? 0) + 1);
+    }
+    pendingResumeNotifyDeviceIds.clear();
+    pendingResumeNotifyHostIds.clear();
+  });
 }
 
 function useMobileAppForeground(): boolean {
@@ -1833,7 +1857,7 @@ export function clearPluginEngineCache(): void {
  * Retains the last known list until re-read so UI labels/icons do not flicker, preserves the
  * 60s picker refresh cooldown, and coalesces rapid push bursts for only affected consumers.
  */
-export function invalidatePluginEnginesCache(deviceId: string): void {
+export function invalidatePluginEnginesCache(deviceId: string, options?: { deferNotify?: boolean }): void {
   if (!deviceId) return;
   deviceInvalidationGen.set(deviceId, (deviceInvalidationGen.get(deviceId) ?? 0) + 1);
   if (inFlight.has(deviceId)) rereadAfterInFlight.add(deviceId);
@@ -1860,6 +1884,7 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
       // ignore malformed key
     }
   }
+  if (options?.deferNotify) return;
   scheduleCoalescedInvalidationNotify(`device:${deviceId}`, () => {
     deviceNotifyVersion.set(deviceId, (deviceNotifyVersion.get(deviceId) ?? 0) + 1);
     const hosts = pendingAffectedHostsBySource.get(deviceId);
@@ -1873,7 +1898,11 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
 }
 
 /** Mark routed plugin-engine caches stale for a controlled task computer (scoped to one source when provided). */
-export function invalidateControlledPluginEnginesCache(controlledDeviceId: string, sourceDeviceId?: string): void {
+export function invalidateControlledPluginEnginesCache(
+  controlledDeviceId: string,
+  sourceDeviceId?: string,
+  options?: { deferNotify?: boolean },
+): void {
   if (!controlledDeviceId) return;
   if (sourceDeviceId) {
     const key = controlledPluginEngineCacheKey(controlledDeviceId, sourceDeviceId);
@@ -1891,9 +1920,11 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
         controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
       }
     }
-    scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
-      controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
-    });
+    if (!options?.deferNotify) {
+      scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
+        controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
+      });
+    }
     return;
   }
   controlledHostInvalidationGen.set(
@@ -1920,6 +1951,7 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
       // ignore malformed key
     }
   }
+  if (options?.deferNotify) return;
   scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
     controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
   });
