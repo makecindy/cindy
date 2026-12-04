@@ -14,7 +14,7 @@ import path from 'node:path';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import { GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker } from './nodeRuntimeBroker.js';
 import type { GhostNodeRuntimeBrokerDeps as SharedBrokerDeps, NodeWorkerProcess,
-  NodeWorkerStartupObservation, NodeWorkerStartupState } from './nodeRuntimeBroker.js';
+  NodeWorkerStartupObservation, NodeWorkerStartupState, ResolvePluginChildExtraEnv } from './nodeRuntimeBroker.js';
 export type { NodeWorkerProcess, NodeWorkerStartupObservation, NodeWorkerStartupState,
   NodeWorkerStartupStage, NodeRuntimeObservedMainWindowState, NodeRuntimeObservedScreenState,
   NodeRuntimeStartAttemptContext } from './nodeRuntimeBroker.js';
@@ -27,11 +27,10 @@ function desktopPluginEnvironment(
   ghostId: string,
   inheritEnv: boolean,
   harnessProxy?: string,
-  extraEnv?: Record<string, string>,
 ): NodeJS.ProcessEnv {
   const hostEnv: NodeJS.ProcessEnv = { ...process.env };
   stripInheritedCliProxyBridgeEnv(hostEnv);
-  const env = mergeMissingEnv(pluginNodeEnvironment(ghostId, hostEnv, inheritEnv), extraEnv);
+  const env = pluginNodeEnvironment(ghostId, hostEnv, inheritEnv);
   if (inheritEnv && (!harnessProxy || hasProxyEnvConfig(hostEnv))) return env;
   const endpoints: NodeJS.ProcessEnv = {};
   const exclusions: NodeJS.ProcessEnv = {};
@@ -86,10 +85,11 @@ export function createUtilityNodeWorkerProcess(
   childArgs?: string[],
   inheritEnv = false,
   harnessProxy?: string,
-  extraEnv?: Record<string, string>,
+  resolveExtraEnv?: ResolvePluginChildExtraEnv,
 ): NodeWorkerProcess {
   const isChild = childArgs !== undefined;
-  const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy, extraEnv);
+  const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy);
+  mergeMissingEnv(env, resolveExtraEnv?.(env));
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]
@@ -117,9 +117,9 @@ const defaultSpawnChildProcess = (
   args: string[],
   inheritEnv = false,
   harnessProxy?: string,
-  extraEnv?: Record<string, string>,
+  resolveExtraEnv?: ResolvePluginChildExtraEnv,
 ): NodeWorkerProcess =>
-  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, harnessProxy, extraEnv);
+  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, harnessProxy, resolveExtraEnv);
 
 // A harness may contact any destination. PAC selection belongs to each CONNECT,
 // and every explicit proxy stays under the existing plugin environment policy.

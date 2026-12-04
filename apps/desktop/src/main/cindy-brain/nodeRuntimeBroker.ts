@@ -170,6 +170,8 @@ export interface GhostNodeRuntimeDiagnosticsSnapshot {
   byGhost: Record<string, GhostNodePluginRuntimeDiagnostics>;
 }
 
+export type ResolvePluginChildExtraEnv = (baseEnv: NodeJS.ProcessEnv) => Record<string, string> | undefined;
+
 export interface GhostNodeRuntimeBrokerDeps {
   getGhost(id: string): InstalledGhost | null;
   /** 宿主要求这个实例暂不启动时返回原因(如换库后缓存没清掉、需要重启应用)。 */
@@ -211,15 +213,15 @@ export interface GhostNodeRuntimeBrokerDeps {
     args: string[],
     inheritEnv?: boolean,
     harnessProxy?: string,
-    extraEnv?: Record<string, string>,
+    resolveExtraEnv?: ResolvePluginChildExtraEnv,
   ) => NodeWorkerProcess;
   /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
   prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
   /**
    * Local ACP harness spawns only (skipped for remote/guest workspaces and non-harness workers).
-   * Returns extra env vars (e.g. toolchain thread caps) merged without overwriting existing keys.
+   * Resolves toolchain thread caps against the prepared child env without overwriting existing keys.
    */
-  resolveLocalHarnessExtraEnv?: () => Record<string, string> | undefined;
+  resolveLocalHarnessExtraEnv?: ResolvePluginChildExtraEnv;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
   /** Optional host activity timestamp hook for idle-time update cooldowns. */
   onActivity?(ghostId: string): void;
@@ -1676,20 +1678,23 @@ export class GhostNodeRuntimeBroker {
         ? this.deps.prepareLocalHarnessProxy?.() : undefined;
       const harnessProxy = pendingProxy ? await pendingProxy : undefined;
       if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
-      let extraEnv: Record<string, string> | undefined;
+      let resolveExtraEnv: ResolvePluginChildExtraEnv | undefined;
       if (isLocalWorkspace && this.deps.resolveLocalHarnessExtraEnv) {
-        try {
-          extraEnv = this.deps.resolveLocalHarnessExtraEnv();
-        } catch (error) {
-          this.deps.log?.warn('failed to resolve local harness extra env (ignored)', {
-            ghostId,
-            harnessId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        resolveExtraEnv = (baseEnv) => {
+          try {
+            return this.deps.resolveLocalHarnessExtraEnv?.(baseEnv);
+          } catch (error) {
+            this.deps.log?.warn('failed to resolve local harness extra env (ignored)', {
+              ghostId,
+              harnessId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return undefined;
+          }
+        };
       }
       proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-        ghost.manifest.node?.inheritEnv === true, harnessProxy, extraEnv);
+        ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv);
     } catch (error) {
       return reject(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
     }

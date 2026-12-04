@@ -6,7 +6,9 @@ import {
   adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment, type PluginNodeProcess,
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeProcessAdapter.js';
 import { createPluginControlPipe } from '../../../desktop/src/main/cindy-brain/nodeRuntimePipe.js';
-import { GhostNodeRuntimeBroker, type GhostNodeRuntimeBrokerDeps } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
+import {
+  GhostNodeRuntimeBroker, type GhostNodeRuntimeBrokerDeps, type ResolvePluginChildExtraEnv,
+} from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 import { toolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.js';
 
 /** The launcher supplies its prebuilt worker, not a plugin-selected program.
@@ -19,13 +21,14 @@ export function createNodePluginProcessFactory(workerEntry: string) {
     childArgs?: string[],
     inheritEnv = false,
     _harnessProxy?: string,
-    extraEnv?: Record<string, string>,
+    resolveExtraEnv?: ResolvePluginChildExtraEnv,
   ) => {
     // Declared child entries are ordinary Node programs: their real stdin and
     // natural exit must not be kept alive by the worker's private control pipe.
     if (childArgs !== undefined) {
+      const env = pluginNodeEnvironment(ghostId, process.env, inheritEnv);
       const child = spawn(process.execPath, [entryPath, ...childArgs], {
-        cwd: os.tmpdir(), env: mergeMissingEnv(pluginNodeEnvironment(ghostId, process.env, inheritEnv), extraEnv),
+        cwd: os.tmpdir(), env: mergeMissingEnv(env, resolveExtraEnv?.(env)),
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
       const events = new EventEmitter();

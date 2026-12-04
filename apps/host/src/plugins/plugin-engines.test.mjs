@@ -3,7 +3,8 @@
  * - 生产入口与可观察结果：
  *   1. Host 的插件运行时与 page handler（createGhostPageHandler + handleGhostHarnessesRequest +
  *      configurePluginHarnessRegistry + createHostNodeRuntimeBroker）处理 PUT/GET /harnesses，
- *      经真实 Node 子进程以 raw-stdio 模式（node-process.ts + createAcpProcessTransport）启动并通信。
+ *      经真实 Node 子进程以 raw-stdio 模式（node-process.ts + createAcpProcessTransport）启动并通信，
+ *      验证宿主已设 VITEST_MAX_FORKS 且不继承环境时本机仍收到限核值，远端不注入。
  *   2. createHostAgentGraph 在插件引擎注册表上线后自动注册 AcpAgent，注入 Host 的 MCP 桥、
  *      花名册与 listSessionSkills（含禁用 Skill 过滤），并在 disposePluginEngines 后退订。
  *   3. createHostPluginEngines 与 createHostDeviceLink 暴露 PLUGIN_ENGINES_INVOKE（list / refresh /
@@ -45,6 +46,7 @@ import {
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
 import { setRemoteBotSessionLookup } from '../../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
 import { createAcpProcessTransport } from '../../../desktop/src/main/maker-host/acp-transport.ts';
+import { computeToolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.ts';
 import { admitPluginEngineSession } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.ts';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.ts';
 import { setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
@@ -159,6 +161,12 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-harnesses' });
   configureAppDataDir(path.join(profile, 'app-data'));
+  const previousForks = process.env.VITEST_MAX_FORKS;
+  process.env.VITEST_MAX_FORKS = '12';
+  t.after(() => {
+    if (previousForks === undefined) delete process.env.VITEST_MAX_FORKS;
+    else process.env.VITEST_MAX_FORKS = previousForks;
+  });
 
   const pluginDir = path.join(profile, 'plugin-demo-acp');
   fs.mkdirSync(pluginDir, { recursive: true });
@@ -192,7 +200,8 @@ test('Host /harnesses endpoint, plugin harness registry, and raw-stdio spawnHarn
     readSecret: () => null,
     secretSaved: () => false,
     sendToGhost: () => {},
-    resolveLocalHarnessExtraEnv: () => ({ VITEST_MAX_FORKS: '3' }),
+    resolveLocalHarnessExtraEnv: (baseEnv = process.env) =>
+      computeToolchainThreadCapEnv({ capToolchainThreads: true, processPriority: 'low' }, baseEnv, 6),
     log: { info() {}, warn() {}, error() {} },
   });
   t.after(() => broker.destroyAll());
