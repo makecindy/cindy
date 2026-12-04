@@ -23,7 +23,9 @@ const fixture = vi.hoisted(() => ({
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   return {
-    View: ({ children }: { children: ReactNode }) => createElement('div', {}, children),
+    View: ({ children, accessibilityLabel }: { children: ReactNode; accessibilityLabel?: string }) => createElement('div', { 'aria-label': accessibilityLabel }, children),
+    Pressable: ({ children, onPress, disabled }: { children: ReactNode; onPress?: () => void; disabled?: boolean }) =>
+      createElement('button', { onClick: onPress, disabled }, children),
     ActivityIndicator: () => null,
     AppState: { addEventListener: (_event: string, listener: (state: string) => void) => {
       fixture.appStateListeners.add(listener);
@@ -34,21 +36,36 @@ vi.mock('react-native', async () => {
 });
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 vi.mock('@/components/MobilePrimitives', () => ({
-  MainWindowOptionButton: ({ label, selected, disabled, onPress }: { label: string; selected: boolean; disabled: boolean; onPress: () => void }) =>
-    <button role="tab" aria-selected={selected} disabled={disabled} onClick={onPress}>{label}</button>,
   StatusDot: () => null,
   MainWindowActionButton: ({ action }: { action: { label: string; disabled?: boolean; onPress: () => void } }) =>
     <button disabled={action.disabled} onClick={action.onPress}>{action.label}</button>,
 }));
-vi.mock('@/platform/chrome', () => ({
+vi.mock('lucide-react-native', () => ({ ChevronDown: () => null }));
+vi.mock('@/platform/chrome', async () => {
+  const { cloneElement, useState } = await import('react');
+  return {
+  usesNativePullDownMenu: () => true,
+  showActionMenu: vi.fn(),
+  NativePullDownMenu: ({ children, actions, disabled, onAction }: {
+    children: import('react').ReactElement<{ onPress?: () => void }>;
+    actions: { id: string; title: string; state: string }[];
+    disabled: boolean; onAction: (id: string) => void;
+  }) => {
+    const [open, setOpen] = useState(false);
+    return <div>{cloneElement(children, { onPress: () => setOpen(true) })}
+      {open && !disabled && actions.map(action => <button key={action.id} role="menuitemradio"
+        aria-checked={action.state === 'on'} onClick={() => { setOpen(false); onAction(action.id); }}>{action.title}</button>)}
+    </div>;
+  },
   NativeSwitch: ({ value, onValueChange, disabled }: { value: boolean; onValueChange: (value: boolean) => void; disabled?: boolean }) =>
     <input type="checkbox" checked={value} onChange={event => onValueChange(event.target.checked)} disabled={disabled} />,
-}));
+  };
+});
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: {} }),
   useThemedStyles: (factory: (colors: object) => unknown) => factory({}),
   fontWeight: { regular: '400', medium: '500' },
-  lineHeight: { body: 22, caption: 18, subtitle: 26 },
+  lineHeight: { body: 22, caption: 18, bodySmall: 20 },
 }));
 vi.mock('react-i18next', async () => {
   const { default: locale } = await import('@/i18n/locales/zh-CN/interaction.json');
@@ -167,6 +184,9 @@ describe('phone diagnostic consent card', () => {
     await mount();
     await click('upload');
     expect(button('upload').disabled).toBe(true);
+    expect(button('recent').disabled).toBe(true);
+    expect(container.textContent).toContain('interaction.phoneDiagnostics.uploading');
+    expect(container.textContent).not.toContain('interaction.phoneDiagnostics.estimateSize');
     await mount(2);
     expect(button('upload').disabled).toBe(true);
     await click('upload');
@@ -199,9 +219,11 @@ describe('phone diagnostic consent card', () => {
     try {
       await mount();
       if (range === 'all') {
-        expect(button('recent').getAttribute('aria-selected')).toBe('true');
-        await click('all');
-        expect(button('all').getAttribute('aria-selected')).toBe('true');
+        await click('recent');
+        const choices = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+        expect(choices[0].getAttribute('aria-checked')).toBe('true');
+        await act(async () => choices[1].click());
+        expect(button('all')).toBeDefined();
       }
       const action = range === 'opened' ? 'reproducedUpload' : 'upload';
       expect(button(action).disabled).toBe(false);
@@ -264,6 +286,8 @@ describe('phone diagnostic consent card', () => {
     await click('upload');
     expect(fixture.enqueue).not.toHaveBeenCalled();
     expect(fixture.resolve).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('interaction.phoneDiagnostics.failed');
+    expect(container.textContent).not.toContain('interaction.phoneDiagnostics.estimateSize');
     await click('retry');
     expect(fixture.upload).toHaveBeenCalledTimes(2);
     expect(fixture.enqueue).toHaveBeenCalledOnce();

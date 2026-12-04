@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, StyleSheet, View } from 'react-native';
+import { ChevronDown } from 'lucide-react-native';
 import type { File } from 'expo-file-system';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
@@ -10,10 +11,10 @@ import { buildQueuedTextMessage } from '@/session/inputProjection';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { PendingInteraction } from '@/session/types';
 import { Text } from '@/components/AppText';
-import { MainWindowActionButton, MainWindowOptionButton, StatusDot } from '@/components/MobilePrimitives';
-import { NativeSwitch } from '@/platform/chrome';
+import { MainWindowActionButton, StatusDot } from '@/components/MobilePrimitives';
+import { NativePullDownMenu, NativeSwitch, showActionMenu, usesNativePullDownMenu } from '@/platform/chrome';
 import { useTheme, useThemedStyles, fontWeight, lineHeight, type ThemeColors } from '@/theme';
-import { radius, spacing, typeScale } from '@/theme/tokens';
+import { iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
 import { DEBUG_FILE_BYTES, DEBUG_FILE_COUNT, DEBUG_RETENTION_MS, createDiagnosticUploadFile, compressMobileDebugRange } from '@/debug/mobileDebugFiles';
 import {
   diagnosticCardOpenedAt, diagnosticsEnabled, flushDiagnostics, hydrateDiagnostics,
@@ -181,64 +182,79 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
     }
   };
   const button = (title: string, action: 'enable' | 'upload' | 'declined', primary = false) => (
-    <MainWindowActionButton grow numberOfLines={0} action={{
+    <MainWindowActionButton density="compact" grow numberOfLines={0} action={{
       label: title, tone: primary ? 'primary' : 'secondary',
       disabled: busy || !ready || (action === 'upload' && !canUpload), onPress: () => void run(action),
     }} />
   );
   const primaryLabel = failedAction && failedAction !== 'declined' ? 'retry'
     : enabled || sent ? openedAt !== undefined && !sent ? 'reproducedUpload' : 'upload' : 'enable';
+  const recentLabel = t('interaction.phoneDiagnostics.recent');
+  const allLabel = t('interaction.phoneDiagnostics.all', { days: RETENTION_DAYS });
+  const rangeLabel = all ? allLabel : recentLabel;
+  const selectRange = (id: string) => {
+    if (busyRef.current) return;
+    if (id === 'recent' || id === 'all') setAll(id === 'all');
+  };
+  const status = busy ? t('interaction.phoneDiagnostics.' + phase)
+    : failedAction || (estimateFailed && openedAt === undefined) ? t('interaction.phoneDiagnostics.failed') : null;
+  const statusText = status ? <View style={styles.statusRow}>
+    {busy && <ActivityIndicator size="small" color={colors.textSecondary} />}
+    <Text numberOfLines={!enabled || openedAt !== undefined ? 2 : 1} style={[styles.description, styles.shrink]}>{status}</Text>
+  </View> : null;
+  const metaPrefix = t('interaction.phoneDiagnostics.metaPrefix');
+  const metaSuffix = t('interaction.phoneDiagnostics.metaSuffix');
+  const size = t('interaction.phoneDiagnostics.estimateSize', { size: estimatedKb ?? '…' });
   if (!requestId || !purpose || !computer) return null;
-  return <View style={styles.root}>
-    <Text style={styles.description}>{t('interaction.phoneDiagnostics.source', { computer })}</Text>
-    <Text style={styles.purpose}>{purpose}</Text>
-    {!ready ? <ActivityIndicator color={colors.textSecondary} /> : !enabled && !sent ? <>
-      <View style={styles.list}>
-        {[
-          t('interaction.phoneDiagnostics.recordingPrivacy'),
-          t('interaction.phoneDiagnostics.recordingRetention', { mb: MAX_BYTES / (1024 * 1024), days: RETENTION_DAYS }),
-          t('interaction.phoneDiagnostics.recordingBattery'),
-        ].map((detail, index) => <View key={index} style={styles.listRow}>
-          <Text style={styles.description}>•</Text>
-          <Text style={[styles.description, styles.flex]}>{detail}</Text>
-        </View>)}
+  return <View style={styles.root} testID="phoneDiagnostics.card">
+    <Text numberOfLines={2} style={styles.purpose}>{purpose}</Text>
+    <View accessible accessibilityLabel={metaPrefix + computer + metaSuffix} style={styles.meta}>
+      <Text numberOfLines={1} style={styles.description}>{metaPrefix}</Text>
+      <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.description, styles.shrink]}>{computer}</Text>
+      <Text numberOfLines={1} style={styles.description}>{metaSuffix}</Text>
+    </View>
+    {!ready ? <View style={styles.descriptionSlot}><ActivityIndicator color={colors.textSecondary} /></View> : !enabled && !sent ? <>
+      <View style={styles.descriptionSlot}>
+        {statusText ?? <Text numberOfLines={2} style={styles.description}>{t('interaction.phoneDiagnostics.recordingInfo', { mb: MAX_BYTES / (1024 * 1024), days: RETENTION_DAYS })}</Text>}
       </View>
       <View style={styles.option}>
-        <Text style={styles.optionLabel}>{t('interaction.phoneDiagnostics.autoClose')}</Text>
+        <Text style={[styles.optionLabel, styles.optionFlex]}>{t('interaction.phoneDiagnostics.autoClose')}</Text>
         <NativeSwitch disabled={busy} value={autoClose} onValueChange={setAutoClose}
           seedColor={colors.inputCaret} accessibilityLabel={t('interaction.phoneDiagnostics.autoClose')} />
       </View>
-    </> : <>
-      {openedAt !== undefined ? <>
-        <View style={styles.progress}>
-          <StatusDot tone="ready" />
-          <Text style={styles.description}>{t('interaction.phoneDiagnostics.recordingStarted')}</Text>
-        </View>
-        <View style={styles.list}>
-          <Text style={styles.description}>{t('interaction.phoneDiagnostics.reproduceStep')}</Text>
-          <Text style={styles.description}>{t('interaction.phoneDiagnostics.returnStep')}</Text>
-        </View>
-        <Text style={styles.description}>{t('interaction.phoneDiagnostics.uploadSinceInfo', { computer, size: estimatedKb ?? '…' })}</Text>
-      </> : <>
-        {!sent && <View style={styles.segments} accessibilityRole="tablist">
-          <MainWindowOptionButton accessibilityRole="tab" variant="segmented" density="compact"
-            label={t('interaction.phoneDiagnostics.recent')} selected={!all} disabled={busy}
-            style={styles.segment} onPress={() => setAll(false)} />
-          <MainWindowOptionButton accessibilityRole="tab" variant="segmented" density="compact"
-            label={t('interaction.phoneDiagnostics.all', { days: RETENTION_DAYS })} selected={all} disabled={busy}
-            style={styles.segment} onPress={() => setAll(true)} />
-        </View>}
-        <Text style={styles.description}>{t('interaction.phoneDiagnostics.uploadInfo', { computer, size: estimatedKb ?? '…' })}</Text>
-      </>}
-    </>}
-    {busy && <View style={styles.progress}>
-      <ActivityIndicator color={colors.textSecondary} /><Text style={styles.description}>{t('interaction.phoneDiagnostics.' + phase)}</Text>
+    </> : openedAt !== undefined ? <>
+      <View style={styles.statusRow}>
+        <StatusDot tone="ready" />
+        <Text numberOfLines={1} style={styles.description}>{t('interaction.phoneDiagnostics.recordingStatus', { size })}</Text>
+      </View>
+      <View style={styles.descriptionSlot}>
+        {statusText ?? <Text numberOfLines={2} style={styles.description}>{t('interaction.phoneDiagnostics.reproduceHint')}</Text>}
+      </View>
+    </> : <View style={styles.rangeRow}>
+      {!sent && <NativePullDownMenu accessibilityLabel={rangeLabel}
+        actions={[
+          { id: 'recent', title: recentLabel, state: all ? 'off' : 'on' },
+          { id: 'all', title: allLabel, state: all ? 'on' : 'off' },
+        ]}
+        disabled={busy} onAction={selectRange} style={styles.rangeMenu}>
+        <Pressable accessibilityRole="button" accessibilityLabel={rangeLabel} disabled={busy}
+          hitSlop={6} style={styles.rangeButton}
+          onPress={usesNativePullDownMenu() ? undefined : () => {
+            void showActionMenu({
+              cancelLabel: t('session.common.cancel'),
+              items: [{ key: 'recent', label: recentLabel }, { key: 'all', label: allLabel }],
+            }).then(result => { if (result.kind === 'action') selectRange(result.key); });
+          }}>
+          <Text numberOfLines={1} style={[styles.optionLabel, styles.shrink]}>{rangeLabel}</Text>
+          <ChevronDown size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textSecondary} />
+        </Pressable>
+      </NativePullDownMenu>}
+      {statusText ?? <Text numberOfLines={1} style={styles.size}>{size}</Text>}
     </View>}
-    {(failedAction || (estimateFailed && openedAt === undefined)) && <Text style={styles.description}>{t('interaction.phoneDiagnostics.failed')}</Text>}
     <View style={styles.actions}>
-      {!sent && button(t(failedAction === 'declined' ? 'interaction.phoneDiagnostics.retry' : enabled ? 'interaction.phoneDiagnostics.noUpload' : 'interaction.phoneDiagnostics.noThanks'), 'declined')}
+      {(!sent || busy) && button(t(failedAction === 'declined' ? 'interaction.phoneDiagnostics.retry' : enabled ? 'interaction.phoneDiagnostics.noUpload' : 'interaction.phoneDiagnostics.noThanks'), 'declined')}
       {enabled && !sent && openedAt === undefined && estimateFailed
-        ? <MainWindowActionButton grow action={{
+        ? <MainWindowActionButton density="compact" grow action={{
             label: t('interaction.phoneDiagnostics.retry'), tone: 'primary', disabled: busy,
             onPress: () => { setEstimate(null); retryEstimate(value => value + 1); },
           }} />
@@ -249,25 +265,31 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  root: { gap: spacing.sm, padding: spacing.md },
+  root: { gap: spacing.sm, paddingHorizontal: spacing.md },
   purpose: {
-    fontSize: typeScale.subtitle, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.medium,
+    fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium,
     color: colors.textPrimary,
   },
   description: {
     fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular,
     color: colors.textSecondary,
   },
-  flex: { flex: 1 },
-  list: { gap: spacing.xs },
-  listRow: { flexDirection: 'row', gap: spacing.xs },
-  segments: { flexDirection: 'row', backgroundColor: colors.surfaceChip, borderRadius: radius.pill, padding: spacing.xs },
-  segment: { flex: 1, minHeight: 44 },
+  meta: { flexDirection: 'row', alignItems: 'center' },
+  shrink: { flexShrink: 1, minWidth: 0 },
+  descriptionSlot: { minHeight: 36, justifyContent: 'center' },
   option: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   optionLabel: {
-    flex: 1, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium,
+    fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium,
     color: colors.textPrimary,
   },
-  progress: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  rangeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, minHeight: 32 },
+  rangeMenu: { flexShrink: 1, minWidth: 0 },
+  rangeButton: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: 32,
+    backgroundColor: colors.surfaceChip, borderRadius: radius.pill, paddingHorizontal: spacing.md,
+  },
+  optionFlex: { flex: 1 },
+  size: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textTertiary },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexShrink: 1 },
   actions: { flexDirection: 'row', gap: spacing.sm },
 });
