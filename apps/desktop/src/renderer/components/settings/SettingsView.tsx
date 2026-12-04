@@ -265,25 +265,28 @@ function SettingsViewContent() {
 
   const navigateToTab = useCallback(
     (tab: SettingsTab) => {
-      if (tab === activeTab && !piExtensionsPanelOpen && !isTabPending && !searchParams.has('plugin')) return;
+      const staysOnTab = tab === activeTab && !piExtensionsPanelOpen && !searchParams.has('plugin');
+      if (staysOnTab && !isTabPending) return;
       const next = new URLSearchParams(searchParams);
-      next.delete('openPanel');
-      next.delete('ghost');
-      next.delete('panel');
-      next.delete('imGroup');
-      next.delete('section');
-      next.delete('plugin');
-      next.delete('pluginView');
-      // providers 页深链参数(connect/wizard)与计费页深链参数(intent):切走 tab 即
-      // 作废,防再切回来被误消费。
-      next.delete('connect');
-      next.delete('wizard');
-      next.delete('intent');
-      next.delete('route');
-      if (tab === 'general') {
-        next.delete('tab');
-      } else {
-        next.set('tab', tab);
+      if (!staysOnTab) {
+        next.delete('openPanel');
+        next.delete('ghost');
+        next.delete('panel');
+        next.delete('imGroup');
+        next.delete('section');
+        next.delete('plugin');
+        next.delete('pluginView');
+        // providers 页深链参数(connect/wizard)与计费页深链参数(intent):切走 tab 即
+        // 作废,防再切回来被误消费。
+        next.delete('connect');
+        next.delete('wizard');
+        next.delete('intent');
+        next.delete('route');
+        if (tab === 'general') {
+          next.delete('tab');
+        } else {
+          next.set('tab', tab);
+        }
       }
       pendingTabRef.current = tab;
       startTransition(() => setSearchParams(next, { replace: true }));

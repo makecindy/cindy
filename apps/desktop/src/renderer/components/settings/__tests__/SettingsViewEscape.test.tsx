@@ -575,22 +575,26 @@ describe('SettingsView Escape', () => {
     expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
   });
 
-  it('stays on smart routing when canceling a pending tab switch via the Providers sidebar tab', async () => {
+  it('keeps the smart routing detail when the Providers sidebar tab cancels a pending switch away', async () => {
+    const routingDetail = '/settings?tab=model-groups&route=work-main';
     let resolveSlow!: () => void;
     slowSection.promise = new Promise<void>((resolve) => { resolveSlow = resolve; });
+    slowSection.attempts = 0;
     try {
-      renderSettings('/settings?tab=model-groups');
+      renderSettings(routingDetail);
       expect((await screen.findByTestId('providers-stub')).getAttribute('data-routing')).toBe('true');
 
       fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.appearance' }));
+      await waitFor(() => expect(slowSection.attempts).toBeGreaterThan(0));
+      expect(location()).toBe(routingDetail);
       fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
-
-      await waitFor(() => expect(location()).toBe('/settings?tab=model-groups'));
-      expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
     } finally {
       slowSection.promise = null;
       await act(async () => { resolveSlow(); });
     }
+
+    expect(location()).toBe(routingDetail);
+    expect(screen.getByTestId('providers-stub').getAttribute('data-routing')).toBe('true');
   });
 
   it('returns from the Pi extensions page to General before leaving Settings', async () => {
