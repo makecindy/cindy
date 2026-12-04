@@ -73,6 +73,7 @@ export function familyLogo(family: MenubarFamily): string {
   if (family === 'kimi') return providerLogo('kimi-coding', 'Kimi Code');
   if (family === 'codex') return logoForKind('openai', 'Codex');
   if (family === 'bailian-personal') return providerLogo('aliyun-bailian-token-plan-cn', 'Bailian Token Plan');
+  if (family === 'stepfun-plan') return providerLogo('stepfun-plan-cn', 'Step Plan');
   if (family === 'opencode-go') return providerLogo('opencode-go', 'OpenCode Go');
   if (family === 'plugin') return monogramLogo('P');
   return logoForKind('xai', 'Grok');

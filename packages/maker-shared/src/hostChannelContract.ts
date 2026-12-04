@@ -618,6 +618,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/ghosts/install-consent/resolve',
     body: ([requestId, confirmed]) => requestId && typeof requestId === 'object' ? requestId : ({ requestId, confirmed }),
   },
+  {
+    desktopChannel: 'update-relaunch:blocking-activity',
+    webPath: 'updateRelaunch.blockingActivity',
+    hostPath: '/api/relaunch/blocking-activity',
+    body: ([opts]) => (
+      opts && typeof opts === 'object' && !Array.isArray(opts) && (opts as { silent?: unknown }).silent === true
+        ? { silent: true }
+        : {}
+    ),
+    map: (response) => (response as { busy?: unknown } | null)?.busy !== false,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'update-relaunch:blocking-summary',
+    webPath: 'updateRelaunch.blockingSummary',
+    hostPath: '/api/relaunch/blocking-summary',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
 ];
 
 /** Transport stays with the caller: web uses its paired cookie, main its token. */

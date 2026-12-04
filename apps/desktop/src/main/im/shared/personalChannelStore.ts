@@ -40,6 +40,7 @@ export interface PersonalChannelChoice {
 interface StoredDocument {
   version: typeof VERSION;
   channels: Partial<Record<PersonalChannel, PersonalChannelChoice>>;
+  feishuCardGeneration?: number;
 }
 
 const EMPTY: PersonalChannelChoice = { projectDir: null, companionBotId: null };
@@ -64,6 +65,8 @@ function normalizeDocument(raw: unknown): StoredDocument {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('IM_PERSONAL_CHANNELS_CORRUPT');
   const channels = (raw as Record<string, unknown>).channels;
   const doc: StoredDocument = { version: VERSION, channels: {} };
+  const generation = (raw as Record<string, unknown>).feishuCardGeneration;
+  if (typeof generation === 'number' && Number.isSafeInteger(generation) && generation > 0) doc.feishuCardGeneration = generation;
   if (!channels || typeof channels !== 'object' || Array.isArray(channels)) return doc;
   for (const [channel, entry] of Object.entries(channels as Record<string, unknown>)) {
     if (!isPersonalChannel(channel)) continue;
@@ -110,6 +113,10 @@ function readDocument(rootPath?: string): StoredDocument {
     log.warn(`personal channel choices unavailable: ${err instanceof Error ? err.message : String(err)}`);
     return { version: VERSION, channels: {} };
   }
+}
+
+export function personalFeishuCardGeneration(): number {
+  return readDocument().feishuCardGeneration ?? 0;
 }
 
 export function readPersonalChannelChoice(channel: PersonalChannel, rootPath?: string): PersonalChannelChoice {
@@ -159,6 +166,7 @@ export function writePersonalChannelChoice(
   if (next.projectDir || next.companionBotId) channels[channel] = next;
   else delete channels[channel];
   cache = null;
-  atomicWriteFileSync(filePath(rootPath), `${JSON.stringify({ version: VERSION, channels }, null, 2)}\n`);
+  if (channel === 'feishu' && previous.companionBotId !== next.companionBotId) doc.feishuCardGeneration = (doc.feishuCardGeneration ?? 0) + 1;
+  atomicWriteFileSync(filePath(rootPath), `${JSON.stringify({ ...doc, channels }, null, 2)}\n`);
   return next;
 }

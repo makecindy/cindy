@@ -69,6 +69,11 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
+import {
+  observePluginEngineCapacityQuota,
+  onSubscriptionCapacityChanged,
+  readMenubarCapacityEstimates,
+} from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
@@ -460,6 +465,9 @@ export class QuotaOverviewService {
         this.balanceBackoff = null;
         this.scheduleRebuild(0);
       }),
+      onSubscriptionCapacityChanged(() => {
+        this.scheduleRebuild();
+      }),
       authManager.onAuthStateChange((state) => {
         if (!state.isAuthenticated) {
           this.balance = null;
@@ -671,10 +679,12 @@ export class QuotaOverviewService {
       listPluginEngines: () => listPluginEngineViews(),
       readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, forceProvider(providerId)),
       readLocalPluginAccountQuotaModels,
+      readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
       readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readBailianPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
+      readStepFunPlan: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readOpenCodeGo: (providerId) => readOpenCodeGoAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readZhipu: (providerId) => readZhipuCodingPlanAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
@@ -906,6 +916,7 @@ export class QuotaOverviewService {
         force ? readPluginHarnessUsage(key, undefined, { force: true }) : readPluginHarnessUsage(key),
       );
       if (getActiveAppSession().dataOwnerId !== ownerId) return null;
+      if (value) observePluginEngineCapacityQuota(key, 'default', value, Date.now());
       this.pluginUsage.set(key, { ownerId, value, readAtMs: Date.now() });
       return value;
     } catch (error) {

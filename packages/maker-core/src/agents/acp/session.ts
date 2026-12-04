@@ -30,6 +30,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
 } from '@cindy/maker-shared/error-redaction';
@@ -38,6 +39,8 @@ import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../.
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
+import { detectSupportedImageMime } from '../shared/image-compressor.js';
+import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
 import {
   annotatePermissionRequestForAutoReview,
@@ -694,6 +697,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? 'ask' : opts.permissionMode,
       opts.reviewMode ? false : opts.planMode,
     );
+    // Optional selections may tolerate an unsupported option, but never publish a
+    // session whose endpoint exited during startup (including an attributed update).
+    if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
     return session;
   } catch (error) {
     await connection.close().catch(() => {});
@@ -1060,7 +1066,7 @@ export class AcpSession {
     this.steeringOffered = init.init.steering;
     this.capabilitiesSnapshot = this.buildCapabilities();
     this.logger = init.options.logger;
-    this.readImage = init.options.readFile ?? ((path) => fsReadFile(path));
+    this.readImage = init.options.readFile ?? (async (path) => fsReadFile(await getDefaultImageResizer().process(path)));
     this.expandSlashInvocation = this.reviewMode ? undefined : init.options.expandSlashInvocation;
     this.cancelGraceMs = init.options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.onVendorOptionsChange = init.options.onVendorOptionsChange;
@@ -1500,6 +1506,9 @@ export class AcpSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.reviewMode) return;
+    if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
+      throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
+    }
     const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
     if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
@@ -1855,13 +1864,20 @@ export class AcpSession {
     this.lastNonPlanModeValue = option.currentValue;
   }
 
-  /** Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`). */
+  /**
+   * Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`).
+   * For Cindy's `auto` mode, an agent that does not declare its own `auto` mode falls back to its
+   * `default`/`ask` mode so it leaves `plan`/`acceptEdits` and delegates permission checks to Cindy Auto-Review.
+   */
   private async applyAgentMode(mode: PermissionMode): Promise<void> {
     const option = findModeOption(this.configOptions);
     const mappedModes = mapModeValues(option);
     const mapped = mappedModes.find((entry) => entry.mode === mode)
       ?? (mode === 'ask' ? mappedModes.find((entry) => entry.mode === 'default') : undefined)
-      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined);
+      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined)
+      ?? (mode === 'auto'
+        ? mappedModes.find((entry) => entry.mode === 'default') ?? mappedModes.find((entry) => entry.mode === 'ask')
+        : undefined);
     if (!option || !mapped || option.currentValue === mapped.value) return;
     if (mode === 'plan') this.rememberNonPlanMode();
     await this.setConfigValue(option.id, mapped.value);
@@ -1905,7 +1921,9 @@ export class AcpSession {
         this.logger?.debug('acp: stored effort not applied', { error: String(error) });
       }
     }
-    if (permissionMode) {
+    if (permissionMode === 'auto') {
+      await this.setPermissionMode(permissionMode);
+    } else if (permissionMode) {
       try {
         await this.applyAgentMode(permissionMode);
       } catch (error) {
@@ -2395,7 +2413,7 @@ export class AcpSession {
 
   private errorOutcome(error: unknown): AcpTurnOutcome {
     if (error instanceof AcpConnectionClosedError) {
-      return { error: 'The agent process ended unexpectedly.', reason: 'acp-agent-exited' };
+      return this.connectionClosedOutcome(error.info);
     }
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
@@ -3490,11 +3508,12 @@ export class AcpSession {
       case 'image': {
         const mimeType = block.mimeType ?? IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()];
         if (this.initializeResult.agentCapabilities.promptCapabilities.image && mimeType) {
-          const bytes = await this.readImage(block.path);
-          if (remainingImageBytes !== undefined && 4 * Math.ceil(bytes.byteLength / 3) > remainingImageBytes) {
+          const source = await this.readImage(block.path);
+          if (remainingImageBytes !== undefined && 4 * Math.ceil(source.byteLength / 3) > remainingImageBytes) {
             throw oversizedImagePrompt();
           }
-          return { type: 'image', data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), mimeType };
+          const bytes = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+          return { type: 'image', data: bytes.toString('base64'), mimeType: detectSupportedImageMime(bytes) ?? mimeType };
         }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(mimeType ? { mimeType } : {}) };
       }
@@ -3506,6 +3525,16 @@ export class AcpSession {
     }
   }
 
+  private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
+    return {
+      error: info.hostStopReason === 'plugin-update'
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
+        : 'The agent process ended unexpectedly.',
+      // Preserve accepted-turn continuation and source recovery classification.
+      reason: 'acp-agent-exited',
+    };
+  }
+
   private handleConnectionClosed(info: AcpTransportClosed): void {
     if (info.reason !== 'closed-by-client') {
       this.logger?.warn('acp: agent connection ended', { reason: info.reason, ...(info.detail ? { detail: info.detail } : {}) });
@@ -3515,7 +3544,7 @@ export class AcpSession {
     if (turn) {
       this.finishTurn(turn.token, info.reason === 'closed-by-client'
         ? { stopReason: 'cancelled' }
-        : { error: 'The agent process ended unexpectedly.', reason: 'acp-agent-exited' });
+        : this.connectionClosedOutcome(info));
     } else {
       // Work between turns ends with the connection: keep what the agent already wrote,
       // and mark calls it left running as interrupted.

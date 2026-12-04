@@ -801,6 +801,28 @@ describe('normalizeInputProjection usageLimitWait', () => {
   });
 });
 
+describe('normalizeInputProjection networkRecoveryWait', () => {
+  it('reads the wait with optional reason and treats legacy or malformed values as no wait', () => {
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 456, reason: 'network' },
+    }).networkRecoveryWait).toEqual({ expiresAt: 456, reason: 'network' });
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 789, reason: 'remote-device' },
+    }).networkRecoveryWait).toEqual({ expiresAt: 789, reason: 'remote-device' });
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 999, reason: 'unknown' },
+    }).networkRecoveryWait).toEqual({ expiresAt: 999 });
+    expect(normalizeInputProjection({ sessionId: 's1' }).networkRecoveryWait).toBeNull();
+    expect(normalizeInputProjection({
+      sessionId: 's1',
+      networkRecoveryWait: { expiresAt: 0 },
+    }).networkRecoveryWait).toBeNull();
+  });
+});
+
 describe('plugin engine steerUnsupported and acp skill queue handling', () => {
   it('preserves steerUnsupported in projection and disables the queue row steer action', () => {
     const queued = buildQueuedTextMessage(session({ agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh' }), 'follow up', new Date(), 'q-acp');

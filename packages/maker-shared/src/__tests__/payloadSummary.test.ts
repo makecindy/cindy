@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildAttachmentPayload,
@@ -8,6 +9,7 @@ import {
   buildPayloadToolDiff,
   buildTextPayload,
   extractPayloadToolResultMedia,
+  extractPayloadTurnEndCardIds,
   formatDiffPayload,
   formatDiffPayloadRows,
   formatDiffPayloadView,
@@ -15,12 +17,15 @@ import {
   formatPayloadToolUseSummary,
   isPayloadDesktopLocalMediaUrl,
   isPayloadDirectPreviewableUrl,
+  parseToolResultPayload,
   payloadMediaKindLabel,
   summarizeMessagePayloadBody,
   summarizeMessagePayloadPreview,
   summarizeMessagePayload,
   type PayloadToolDiffLike,
 } from '../payloadSummary';
+import { formatByteSize } from '../filePreview';
+import { formatToolResultCompactionBytes } from '../toolResultCompaction';
 
 describe('payloadSummary', () => {
   const diff: PayloadToolDiffLike = {
@@ -656,5 +661,121 @@ describe('payloadSummary', () => {
     expect(isPayloadDesktopLocalMediaUrl('cindy-media://blobs/aa11bb22.png')).toBe(true);
     expect(isPayloadDirectPreviewableUrl('cindy-media://blobs/aa11bb22.png')).toBe(false);
     expect(isPayloadDirectPreviewableUrl('data:image/png;base64,aaa')).toBe(true);
+  });
+
+  // Test value: parseToolResultPayload runs on every tool result when desktop
+  // builds ask-user context and when mobile normalizes a transcript. It now
+  // skips JSON.parse unless the first non-whitespace character is `{`, since
+  // plain-text tool output would otherwise throw (~10us each). Nothing else
+  // tested this parser directly. These cases fix the boundary: JSON objects
+  // led by RFC 8259 whitespace still parse; text, arrays and other JSON values
+  // stay null. Minimal failing input: "\n {...}". Tier: unit.
+  it('parses tool result objects led by JSON whitespace and rejects everything else', () => {
+    const envelope = { ok: true, result: { xdt_card_turn_end: true, xdt_card_id: 'card-1' } };
+    for (const text of [JSON.stringify(envelope), ` \t\r\n${JSON.stringify(envelope, null, 2)}\n`]) {
+      expect(parseToolResultPayload(text)).toMatchObject({ ok: true, xdt_card_id: 'card-1' });
+      expect(extractPayloadTurnEndCardIds(text)).toEqual(['card-1']);
+    }
+    for (const text of ['', '   ', 'Exit code 0\n{"ok":true}', '[{"ok":true}]', '"{}"', 'null', '\u00a0{"ok":true}', '{not json']) {
+      expect(parseToolResultPayload(text)).toBeNull();
+      expect(extractPayloadTurnEndCardIds(text)).toEqual([]);
+    }
+  });
+});
+
+/*
+ * 测试价值（fix 历史 → 性质）
+ * - 生产入口与可观察结果：聊天里内联图片的「· 1.0 MB」（summarizeMessagePayloadBody）、文件预览的
+ *   formatByteSize、工具结果压缩说明的 formatToolResultCompactionBytes，以及 Write/Edit 卡片的 +N/-N。
+ * - Bug 依据：d57c4de8f97 / 874d9d7028f（档位按未取整值选，1048575 B 显示成「1024 KB」，三处各修一次）；
+ *   1fadcc491cd（中间空行不计入 +N/-N）。
+ * - 现有覆盖缺口：相邻用例只钉 1048575 一个边界；这里对所有字节数断言：展示值 < 1024（最高档除外）、
+ *   换算回字节后误差 ≤ 5%、随字节数单调不减；行数等于「按换行切分、去掉结尾哨兵」的参考模型。
+ * - 回退验证（换入各 fix 的父版本，四条性质全部失败）：874d9d7028f 前 formatByteSize / 内联图片在
+ *   1048575 B 显示「1024.0 KB」「1024 KB」；d57c4de8f97 前 formatToolResultCompactionBytes 同一输入失败；
+ *   1fadcc491cd 前 Write 内容 `"\na"` 只计 +1。
+ * - tier：unit（纯函数，固定 seed）；单文件实测约 0.6 秒（内联图片性质构造 ≤2.8 MB 字符串，限 40 次）。
+ */
+describe('properties from fix history', () => {
+  const UNIT = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 } as Record<string, number>;
+  const parseLabel = (label: string) => {
+    const match = /^(\d+(?:\.\d+)?) (B|KB|MB|GB)$/.exec(label);
+    expect(match, label).not.toBeNull();
+    return { value: Number(match![1]), unit: match![2], bytes: Number(match![1]) * UNIT[match![2]] };
+  };
+  // 偏向各档边界附近：k·1024^u ± 小偏移。
+  const bytes = fc.oneof(
+    fc.integer({ min: 1, max: 4 * 1024 ** 3 }),
+    fc
+      .tuple(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 1, max: 1023 }), fc.integer({ min: -600, max: 600 }))
+      .map(([unit, k, delta]) => Math.max(1, k * 1024 ** unit + delta)),
+    fc.integer({ min: 1, max: 3 }).map((unit) => 1024 ** unit - 1),
+  );
+  const formatters: Array<[string, (n: number) => string, string]> = [
+    ['formatByteSize', formatByteSize, 'GB'],
+    ['formatToolResultCompactionBytes', formatToolResultCompactionBytes, 'GB'],
+  ];
+
+  it.each(formatters)('%s never shows a value the next unit owns, stays within 5%% and is monotonic', (_name, format, top) => {
+    fc.assert(
+      fc.property(bytes, bytes, (a, b) => {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        const low = parseLabel(format(lo));
+        const high = parseLabel(format(hi));
+        if (low.unit !== top) expect(low.value).toBeLessThan(1024);
+        expect(Math.abs(low.bytes - lo) / lo).toBeLessThanOrEqual(0.05);
+        expect(low.bytes).toBeLessThanOrEqual(high.bytes);
+      }),
+      { seed: 20261230, numRuns: 500 },
+    );
+  });
+
+  it('inline image payload sizes follow the same unit rule', () => {
+    // 只取 KB/MB 边界附近，base64 载荷保持在 ~2.8 MB 以内控制耗时。
+    const size = fc.oneof(
+      fc.integer({ min: 1, max: 4096 }),
+      fc.integer({ min: -400, max: 400 }).map((delta) => 1024 ** 2 + delta),
+      fc.integer({ min: 1, max: 2 * 1024 ** 2 }),
+    );
+    fc.assert(
+      fc.property(size, (n) => {
+        const b64 = 'A'.repeat(Math.ceil((n * 4) / 3));
+        const decoded = Math.floor((b64.length * 3) / 4);
+        const body = summarizeMessagePayloadBody(buildAttachmentPayload({
+          kind: 'image', name: 'x.png', previewable: true, uri: `data:image/png;base64,${b64}`,
+        }));
+        const label = /· ([\d.]+ (?:B|KB|MB))$/.exec(String((body as { bodyText?: string }).bodyText))?.[1];
+        const parsed = parseLabel(label ?? '');
+        if (parsed.unit !== 'MB') expect(parsed.value).toBeLessThan(1024);
+        expect(Math.abs(parsed.bytes - decoded) / decoded).toBeLessThanOrEqual(0.05);
+      }),
+      { seed: 20261231, numRuns: 40 },
+    );
+  });
+
+  it('Write / Edit / MultiEdit +N/-N equal the line count of the text, blank lines included', () => {
+    const text = fc
+      .array(fc.constantFrom('a', 'bb', '', ' ', '中文', '\t'), { maxLength: 12 })
+      .chain((lines) => fc.boolean().map((trailing) => (lines.length === 0 ? '' : lines.join('\n') + (trailing ? '\n' : ''))));
+    const reference = (value: string) => {
+      if (value === '') return 0;
+      const lines = value.split('\n');
+      return value.endsWith('\n') ? lines.length - 1 : lines.length;
+    };
+    fc.assert(
+      fc.property(text, text, fc.array(fc.tuple(text, text), { maxLength: 3 }), (before, after, edits) => {
+        const write = buildPayloadToolDiff('Write', { file_path: '/a.ts', content: after });
+        expect([write?.insertions, write?.deletions]).toEqual([reference(after), 0]);
+        const edit = buildPayloadToolDiff('Edit', { file_path: '/a.ts', old_string: before, new_string: after });
+        expect([edit?.insertions, edit?.deletions]).toEqual([reference(after), reference(before)]);
+        const multi = buildPayloadToolDiff('MultiEdit', {
+          file_path: '/a.ts',
+          edits: edits.map(([oldString, newString]) => ({ old_string: oldString, new_string: newString })),
+        });
+        expect(multi?.insertions).toBe(edits.reduce((sum, [, n]) => sum + reference(n), 0));
+        expect(multi?.deletions).toBe(edits.reduce((sum, [o]) => sum + reference(o), 0));
+      }),
+      { seed: 20261232, numRuns: 400 },
+    );
   });
 });

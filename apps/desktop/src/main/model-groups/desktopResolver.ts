@@ -417,7 +417,7 @@ function runningSessions(): ModelGroupRunningSession[] {
 }
 
 function accountDisplayLabel(label: string, index: number): string {
-  return label || (t('providerGroup.member.accountFallback' as never, { index: index + 1 } as never) as string);
+  return label || t('providerGroup.member.accountFallback').replaceAll('{{index}}', String(index + 1));
 }
 
 function readLocalAccounts(

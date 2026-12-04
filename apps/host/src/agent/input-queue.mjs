@@ -122,6 +122,8 @@ function composeInput(item, stored, handoff, remoteAssignment) {
   if (handoff) {
     // Only the in-process handoff adapter supplies this argument.
     result.autoReviewUserText = handoff.autoReviewUserText;
+    if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
+    if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     result.createOpts = {
@@ -348,17 +350,22 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot, orcaReportsStopped = false) {
+    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false) {
       const state = stateFor(id);
       // A held runtime being replaced must not publish its old queue over the
       // desktop's snapshot. Writes already in flight still have to settle.
       if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
+      state.queuePausedByUser = queuePausedByUser;
       const writing = state.writing.catch(() => {}).then(() => {
         if (state.deleted) return;
         assertCurrent();
-        return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped);
+        return queuePausedByUser
+          ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
+          : orcaReportsStopped
+            ? deps.persistQueueSnapshot?.(id, snapshot, true)
+            : deps.persistQueueSnapshot?.(id, snapshot);
       });
       state.writing = writing;
       void writing.catch(error => persistenceFailed(id, error));
@@ -937,6 +944,20 @@ export function createInputQueue(deps) {
         assertCurrent();
         return known?.has(clientId) ? 'recorded' : 'unknown';
       }),
+      async enqueueFeishuCard(id, item, check, feishuGuestScope, feishuCardReply) {
+        const target = await api.enqueue(id, item, {
+          feishuCard: true, feishuGuestScope, feishuCardReply,
+          autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
+          validateTarget: async () => {
+            const stored = await deps.readSession(id, { forHandoff: true, forFeishuCard: true });
+            check();
+            return stored ? { ok: true } : { ok: false, errorCode: 'CARD_TARGET_GONE' };
+          },
+          taskActionDeliveryGuard: async () => { check(); },
+          requireDurable: true,
+        });
+        if (!target?.ok) throw new Error('CARD_TARGET_GONE');
+      },
       async enqueueCompanion(id, item, assertHome) {
         if (getDeviceLinkInvokeContext()?.sharedTask)
           throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
@@ -1138,7 +1159,7 @@ export function createInputQueue(deps) {
           return api.projection(id);
         };
         const enqueue = async (state, routeSignal) => {
-          const readOptions = handoff ? { forHandoff: true } : ordinaryInput ? { forUserInput: true } : undefined;
+          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
           const candidate = claimsRemoteAssignment || assertCompanionInput ? await deps.readSession(id, readOptions) : undefined;
           const check = () => assertAdmitted(state);
           const checkCompanion = stored => {
@@ -1251,7 +1272,7 @@ export function createInputQueue(deps) {
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
-            if ((remoteAssignment || handoff?.companion || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
+            if ((remoteAssignment || handoff?.companion || handoff?.requireDurable || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
             if (routeSignal) wakeAfterRouteLock = true;
@@ -1616,6 +1637,7 @@ export function createInputQueue(deps) {
        * part of the turn that overflowed): the hold is not released before they end.
        */
       hasRunningTurns: () => [...states.keys()].some(id => executor.isRunning(id) || executor.isRecovering(id)),
+      listRunningTurnSessionIds: () => [...states.keys()].filter(id => executor.isRunning(id) || executor.isRecovering(id)),
       /** One scan of every idle-release watcher, for tests. */
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
       /**
@@ -1631,6 +1653,8 @@ export function createInputQueue(deps) {
       settleAndWake, retryTurnSettlement,
       canSettleTurnControls: () => !ownerStopping && !closing && profileHold === null,
       restoreOrcaReportQueue: id => command(id, () => {}),
+      ensureQueueRestored: id => command(id, () => {}),
+      resumeRestoredQueueForStartup: id => !ownerStopping && !closing && profileHold === null && coordinator.resumeRestoredQueueForStartup(id),
       async dispose(canRetryPersistence) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;

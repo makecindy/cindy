@@ -52,6 +52,9 @@ class IncomingShareSlot(
     // Java FileChannel.lock() throws OverlappingFileLockException if two threads in the
     // same JVM lock the same file simultaneously. Coordinate intra-process threads first.
     private val inProcessLocks = ConcurrentHashMap<String, ReentrantLock>()
+    // Serializes rejection tombstone updates across JS and IO threads. Always acquired
+    // after any slot lock (never before) so lock order is fixed.
+    private val rejectionLocks = ConcurrentHashMap<String, ReentrantLock>()
 
     fun forContext(context: Context): IncomingShareSlot {
       val appContext = context.applicationContext
@@ -78,6 +81,7 @@ class IncomingShareSlot(
       return JSONObject()
         .put("version", 1)
         .put("id", UUID.randomUUID().toString())
+        .put("createdAt", System.currentTimeMillis())
         .put("payloads", payloads)
         .toString()
     }
@@ -86,13 +90,23 @@ class IncomingShareSlot(
   private val lockFile: File
     get() = File(containerDir, LOCK_FILE_NAME)
 
-  private fun threadLock(): ReentrantLock {
-    val key = try {
-      lockFile.canonicalPath
-    } catch (_: IOException) {
-      lockFile.absolutePath
+  private fun lockKey(): String = try {
+    lockFile.canonicalPath
+  } catch (_: IOException) {
+    lockFile.absolutePath
+  }
+
+  private fun threadLock(): ReentrantLock =
+    inProcessLocks.computeIfAbsent(lockKey()) { ReentrantLock() }
+
+  private fun <T> withRejectionLock(operation: () -> T): T {
+    val lock = rejectionLocks.computeIfAbsent(lockKey()) { ReentrantLock() }
+    lock.lock()
+    return try {
+      operation()
+    } finally {
+      lock.unlock()
     }
-    return inProcessLocks.computeIfAbsent(key) { ReentrantLock() }
   }
 
   private fun <T> withLock(wait: Boolean, retryTimeoutMs: Long = 0L, operation: () -> T): T {
@@ -155,17 +169,37 @@ class IncomingShareSlot(
     }
   }
 
+  private fun currentRejection(): String? = withRejectionLock {
+    rejectionPrefs.getString(REJECTED_KEY)
+  }
+
+  private fun isRejected(expected: String): Boolean =
+    currentRejection() == expected
+
   private fun persistRejection(expected: String) {
-    if (!rejectionPrefs.putString(REJECTED_KEY, expected)) {
-      throw IOException("Failed to persist incoming share rejection")
+    withRejectionLock {
+      if (!rejectionPrefs.putString(REJECTED_KEY, expected)) {
+        throw IOException("Failed to persist incoming share rejection")
+      }
     }
   }
 
-  private fun removeRejection(rejected: String) {
+  private fun replaceRejection(current: String, next: String): Boolean = withRejectionLock {
+    if (rejectionPrefs.getString(REJECTED_KEY) != current) return@withRejectionLock false
+    if (!rejectionPrefs.putString(REJECTED_KEY, next)) {
+      throw IOException("Failed to persist incoming share rejection")
+    }
+    true
+  }
+
+  private fun removeRejection(rejected: String): Boolean = withRejectionLock {
+    val current = rejectionPrefs.getString(REJECTED_KEY) ?: return@withRejectionLock true
+    if (current != rejected) return@withRejectionLock false
     if (!rejectionPrefs.remove(REJECTED_KEY)) {
       rejectionPrefs.putString(REJECTED_KEY, rejected)
       throw IOException("Failed to clear incoming share rejection")
     }
+    true
   }
 
   private fun clearLocked(expected: String): Boolean {
@@ -188,14 +222,15 @@ class IncomingShareSlot(
 
   fun read(wait: Boolean): String? = withLock(wait = wait) {
     val snapshot = slotPrefs.getString(KEY)
-    var rejected = rejectionPrefs.getString(REJECTED_KEY) ?: return@withLock snapshot
+    var rejected = currentRejection() ?: return@withLock snapshot
     if (rejected.isEmpty() && snapshot != null) {
       // Pin the recovered bytes before cleanup so later, different shares remain eligible.
-      try {
-        persistRejection(snapshot)
+      val pinned = try {
+        replaceRejection("", snapshot)
       } catch (_: IOException) {
         return@withLock null
       }
+      if (!pinned) return@withLock null
       rejected = snapshot
     }
     if (snapshot != null && snapshot == rejected) {
@@ -206,11 +241,13 @@ class IncomingShareSlot(
         return@withLock null
       }
     }
-    try {
-      removeRejection(rejected)
+    val keptNewerFence = try {
+      !removeRejection(rejected)
     } catch (_: IOException) {
       // Leave marker in place so subsequent reads retry durable removal.
+      false
     }
+    if (keptNewerFence) return@withLock null
     if (snapshot == rejected) null else snapshot
   }
 
@@ -219,11 +256,21 @@ class IncomingShareSlot(
       clearLocked(expected)
     }
 
-  fun discard(expected: String, retryTimeoutMs: Long = 0L): Boolean {
+  fun discard(expected: String, wait: Boolean = false, retryTimeoutMs: Long = 0L): Boolean {
     // Persist the exact tombstone before touching the locked slot store.
     persistRejection(expected)
-    val cleared = clear(expected, wait = false, retryTimeoutMs = retryTimeoutMs)
-    // A false comparison means the old bytes are already absent or replaced; finish rejection.
+    val cleared = clear(expected, wait = wait, retryTimeoutMs = retryTimeoutMs)
+    // A false comparison means the old bytes are already absent or replaced; finish rejection
+    // only if no newer fence superseded it concurrently.
+    removeRejection(expected)
+    return cleared
+  }
+
+  fun completeDiscard(expected: String, wait: Boolean = true, retryTimeoutMs: Long = 0L): Boolean {
+    if (!isRejected(expected)) return false
+    val cleared = withLock(wait = wait, retryTimeoutMs = retryTimeoutMs) {
+      if (!isRejected(expected)) false else clearLocked(expected)
+    }
     removeRejection(expected)
     return cleared
   }
