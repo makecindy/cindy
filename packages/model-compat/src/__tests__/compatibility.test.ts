@@ -24,7 +24,8 @@ describe('request-owned Responses compatibility', () => {
     const search = { type: 'web_search', search_context_size: 'low' };
     const preview = { ...search, type: 'web_search_preview' };
     for (const restriction of [{ external_web_access: false }, { filters: { allowed_domains: ['example.org'] } }]) {
-      expect(() => normalizeProviderRequest({ tools: [{ ...search, ...restriction }] }, route)).toThrow(/restrictions/);
+      const restricted = { tools: [{ ...search, ...restriction }], tool_choice: { type: 'web_search' } };
+      expect(normalizeProviderRequest(restricted, route)).toBe(restricted);
     }
     for (const [choice, expected] of [
       [{ type: 'web_search' }, { type: 'web_search_preview' }],

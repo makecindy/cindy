@@ -2,9 +2,6 @@ import { isPlainObject } from '../object';
 
 function previewTool(tool: unknown): unknown {
   if (!isPlainObject(tool) || tool.type !== 'web_search') return tool;
-  if (tool.external_web_access === false || tool.filters != null) {
-    throw new Error('Agnes preview search cannot guarantee the requested web access restrictions');
-  }
   return { ...tool, type: 'web_search_preview' };
 }
 
@@ -17,6 +14,10 @@ function previewTools(tools: unknown): unknown {
  * Search output items in input history have a separate wire type. */
 export function normalizeAgnesResponsesSearch(body: Record<string, unknown>, upstreamBase: string): Record<string, unknown> {
   if (upstreamBase.replace(/\/+$/, '') !== 'https://apihub.agnes-ai.com/v1') return body;
+  // Keep the existing gateway negotiation for restricted searches. A preview
+  // declaration alone does not establish support for cache or domain limits.
+  if (body.tool_choice !== 'none' && Array.isArray(body.tools) && body.tools.some(tool =>
+    isPlainObject(tool) && tool.type === 'web_search' && (tool.external_web_access === false || tool.filters != null))) return body;
   const tools = previewTools(body.tools);
   let choice = body.tool_choice;
   if (isPlainObject(choice) && choice.type === 'allowed_tools') {

@@ -398,6 +398,11 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ model, input: history, tools: [ordinaryTool, { ...search, type: 'web_search_preview' }],
         tool_choice: { type: 'web_search_preview' } });
+      const plain = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ ...payload, input: 'hello', model, tool_choice: 'none', tools: [ordinaryTool, { ...search, filters: {} }] }) });
+      expect(await plain.text()).toContain('resp_ok');
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toMatchObject({ input: 'hello', tool_choice: 'none', tools: [ordinaryTool, { ...search, filters: {}, type: 'web_search_preview' }] });
     } finally {
       clearSessionProvider('session-search');
       if (frozen) await host.releaseCodexCustomContextProxy('agnes-frozen');
