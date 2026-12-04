@@ -305,11 +305,12 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
     }
     // Replaying another run's record (the PR job, or --vendors <build-info.json>): the new pins must be
     // the bytes that run tested, not whatever the same release tag serves now. npm versions are
-    // immutable, so the SDK is bound by its version and the lockfile integrity alone.
+    // immutable, so the SDK is bound by its version and the lockfile integrity alone. Components whose
+    // version did not change are compared too: another checkout can pin different bytes for the same tag.
     if (typeof target === 'object') {
-      for (const { kind, to } of changes.filter((c) => c.kind !== 'claude-sdk')) {
+      for (const kind of kinds.filter((k) => k !== 'claude-sdk')) {
         const mismatched = recordedAssetMismatches(readJson(PIN[kind]).runtimeAssets, target[kind]?.runtimeAssets);
-        if (mismatched.length) fail(`${kind} ${to}: upstream assets differ from the tested record (${mismatched.join(', ')})`);
+        if (mismatched.length) fail(`${kind} ${pinnedVersion(kind)}: pinned assets differ from the tested record (${mismatched.join(', ')})`);
       }
     }
     if (changes.length && !syncHeadlessProfiles()) fail('could not refreeze the Cindy Headless profile locks');
