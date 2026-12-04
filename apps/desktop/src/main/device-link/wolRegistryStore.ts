@@ -757,39 +757,96 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     // still seen and pruned; the 16-scope cap is enforced only when persisting `merged`.
     const uncappedData = applyPendingOps(loaded.data, { enforceScopeCap: false });
     const bucket = uncappedData.accounts[scopeKey];
-    if (!bucket) {
-      if (!pendingPersist) return { removedIds: [], persisted: true };
-      const persist = writeData(applyPendingOps(loaded.data));
-      return {
-        removedIds: [],
-        persisted: persist.persisted,
-        ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
-      };
-    }
     const removedIds: string[] = [];
     const prunedScopeIds: string[] = [];
     const newlyTaggedIds: string[] = [];
-    for (const [id, rec] of Object.entries(bucket)) {
-      if (registeredDeviceIds.has(id)) {
-        if (tagMembers && (!rec.directoryScopes || rec.directoryScopes.length === 0)) {
-          newlyTaggedIds.push(id);
+    if (bucket) {
+      for (const [id, rec] of Object.entries(bucket)) {
+        if (registeredDeviceIds.has(id)) {
+          if (tagMembers && (!rec.directoryScopes || rec.directoryScopes.length === 0)) {
+            newlyTaggedIds.push(id);
+          }
+          continue;
         }
-        continue;
-      }
-      // Preserve records outside this directory's coverage scope as well as legacy / unknown-source
-      // records (`directoryScopes === undefined`); explicit revocations use `removeDevice`.
-      if (!rec.directoryScopes || !rec.directoryScopes.includes(directoryScope)) continue;
-      prunedScopeIds.push(id);
-      if (rec.directoryScopes.length === 1) {
-        removedIds.push(id);
+        // Preserve records outside this directory's coverage scope as well as legacy / unknown-source
+        // records (`directoryScopes === undefined`); explicit revocations use `removeDevice`.
+        if (!rec.directoryScopes || !rec.directoryScopes.includes(directoryScope)) continue;
+        prunedScopeIds.push(id);
+        if (rec.directoryScopes.length === 1) {
+          removedIds.push(id);
+        }
       }
     }
-    if (prunedScopeIds.length === 0 && newlyTaggedIds.length === 0) {
-      if (!pendingPersist) return { removedIds: [], prunedScopeIds: [], persisted: true };
+
+    // Cancel stale queued `attach_scope` / `adopt_untagged_targets` ops for THIS account &
+    // `directoryScope` on devices omitted from this complete directory when the device is no longer
+    // on disk (e.g. deleted by another handle before being re-registered later) or when the pending
+    // attachment was the sole source of `directoryScope` on a multi-scope record. Cancelling only
+    // the stale pending op avoids ever attaching a revoked scope to a future re-registered record
+    // AND avoids pruning an independent scope later acquired by another handle.
+    let cancelledAnyPendingOp = false;
+    if (pendingOps.length > 0) {
+      const diskBucket = loaded.data.accounts[scopeKey];
+      const remainingOps: PendingRegistryOp[] = [];
+      for (const op of pendingOps) {
+        if (
+          op.kind === 'attach_scope'
+          && op.scopeKey === scopeKey
+          && op.directoryScope === directoryScope
+          && !registeredDeviceIds.has(op.deviceId)
+        ) {
+          const uncappedRec = bucket?.[op.deviceId];
+          const diskHasScope = diskBucket?.[op.deviceId]?.directoryScopes?.includes(directoryScope) === true;
+          const isSoleScopeOnDiskRecord =
+            Boolean(uncappedRec)
+            && uncappedRec!.directoryScopes?.length === 1
+            && uncappedRec!.directoryScopes[0] === directoryScope;
+          if (!uncappedRec || (!diskHasScope && !isSoleScopeOnDiskRecord)) {
+            cancelledAnyPendingOp = true;
+            continue;
+          }
+        }
+        if (
+          op.kind === 'adopt_untagged_targets'
+          && op.scopeKey === scopeKey
+          && op.directoryScope === directoryScope
+        ) {
+          const filteredIds = op.deviceIds.filter(
+            (id) => registeredDeviceIds.has(id) || Boolean(bucket?.[id]),
+          );
+          if (filteredIds.length !== op.deviceIds.length) {
+            cancelledAnyPendingOp = true;
+            if (filteredIds.length === 0) continue;
+            remainingOps.push({ ...op, deviceIds: filteredIds });
+            continue;
+          }
+        }
+        remainingOps.push(op);
+      }
+      if (cancelledAnyPendingOp) {
+        pendingOps.length = 0;
+        pendingOps.push(...remainingOps);
+      }
+    }
+
+    let pruneTargetsToEnqueue = prunedScopeIds;
+    if (cancelledAnyPendingOp && prunedScopeIds.length > 0) {
+      const afterCancelBucket = applyPendingOps(loaded.data, { enforceScopeCap: false }).accounts[scopeKey];
+      pruneTargetsToEnqueue = prunedScopeIds.filter(
+        (id) => afterCancelBucket?.[id]?.directoryScopes?.includes(directoryScope) === true,
+      );
+    }
+
+    if (pruneTargetsToEnqueue.length === 0 && newlyTaggedIds.length === 0) {
+      if (pendingOps.length === 0) {
+        clearPendingMutations();
+        return { removedIds, prunedScopeIds, persisted: true };
+      }
+      if (!pendingPersist) return { removedIds, prunedScopeIds, persisted: true };
       const persist = writeData(applyPendingOps(loaded.data));
       return {
-        removedIds: [],
-        prunedScopeIds: [],
+        removedIds,
+        prunedScopeIds,
         persisted: persist.persisted,
         ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
       };
@@ -802,12 +859,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         deviceIds: newlyTaggedIds,
       });
     }
-    if (prunedScopeIds.length > 0) {
+    if (pruneTargetsToEnqueue.length > 0) {
       enqueuePendingOp({
         kind: 'prune_scope_targets',
         scopeKey,
         directoryScope,
-        deviceIds: prunedScopeIds,
+        deviceIds: pruneTargetsToEnqueue,
       });
     }
     const merged = applyPendingOps(loaded.data);

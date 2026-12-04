@@ -3405,4 +3405,180 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:99:00:01', broadcastAddress: '10.0.9.255', subnetCidr: '10.0.9.0/24' }],
     });
   });
+
+  // Regression (PR #15380): when handle A queues an `attach_scope` that fails with `renameSync EIO`,
+  // handle B deletes that device (with other devices remaining in the account), and handle A then
+  // observes a complete directory omitting that device, handle A MUST cancel its earlier pending
+  // `attach_scope` directly so re-registering the same device ID via handle B under `'relay:b'`
+  // does NOT resurrect `'official'` on recovery—and independently re-acquiring `'official'` via
+  // handle B is NOT wrongly pruned either.
+  // Tier: unit.
+  it('cancels stale pending attach_scope on omitted devices during dual-handle renameSync EIO without resurrecting revoked scopes or pruning later independent ownership', () => {
+    let failRenameOnA = false;
+    const handleA = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameOnA) {
+            throw Object.assign(new Error('injected handle A renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const handleB = createWolRegistryStore({ getUserDataDir: () => tempDir });
+
+    // --- Part A: exact dual-handle delete -> official omit -> re-register under `'relay:b'` -> prune `'relay:b'` ---
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-keep',
+        [{ mac: 'A4:83:E7:AA:00:00', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn',
+        [{ mac: 'A4:83:E7:AA:00:01', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+        undefined,
+        { directoryScope: 'relay:seed' },
+      ),
+    ).toBe(true);
+
+    failRenameOnA = true;
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-reborn', 'official')).toBe(false);
+
+    // Handle B removes `peer-reborn` while `peer-keep` stays in the account.
+    expect(handleB.removeDevice('global:user-1', 'peer-reborn')).toEqual({ removed: true, persisted: true });
+
+    // Handle A receives complete `'official'` directory omitting `peer-reborn` -> cancels stale pending attach.
+    handleA.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac', 'peer-keep']), 'official', {
+      tagRegisteredMembers: true,
+    });
+
+    // Handle B re-registers `peer-reborn` under `'relay:b'`.
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn',
+        [{ mac: 'A4:83:E7:AA:00:02', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+        undefined,
+        { directoryScope: 'relay:b' },
+      ),
+    ).toBe(true);
+
+    // Handle A recovers & flushes -> independent reader MUST see ONLY `'relay:b'` (no resurrected `'official'`).
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader1 = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader1.getDevice('global:user-1', 'peer-reborn')).toMatchObject({
+      directoryScopes: ['relay:b'],
+      interfaces: [{ mac: 'A4:83:E7:AA:00:02', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+    });
+
+    // Pruning `'relay:b'` removes the record completely from disk.
+    expect(
+      handleB.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:b', {
+        tagRegisteredMembers: true,
+      }),
+    ).toMatchObject({ removedIds: ['peer-reborn'], persisted: true });
+    expect(freshReader1.getDevice('global:user-1', 'peer-reborn')).toBeNull();
+
+    // --- Part B: Handle A still has another pending op (forces actual disk flush on recovery) AND
+    //             Handle B independently re-acquires `'official'` on one of the re-registered devices ---
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-other-untagged', [
+        { mac: 'A4:83:E7:AA:00:10', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn-2',
+        [{ mac: 'A4:83:E7:AA:00:11', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+        undefined,
+        { directoryScope: 'relay:seed' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn-official',
+        [{ mac: 'A4:83:E7:AA:00:12', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+        undefined,
+        { directoryScope: 'relay:seed' },
+      ),
+    ).toBe(true);
+
+    failRenameOnA = true;
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-reborn-2', 'official')).toBe(false);
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-reborn-official', 'official')).toBe(false);
+    expect(
+      handleA.pruneUnregisteredDevices(
+        'global:user-1',
+        new Set(['proxy-mac', 'peer-keep', 'peer-other-untagged', 'peer-reborn-2', 'peer-reborn-official']),
+        'official',
+        { tagRegisteredMembers: true },
+      ).persisted,
+    ).toBe(false);
+
+    // Handle B deletes both devices; Handle A then sees complete `'official'` omitting both (still rename EIO).
+    expect(handleB.removeDevice('global:user-1', 'peer-reborn-2')).toEqual({ removed: true, persisted: true });
+    expect(handleB.removeDevice('global:user-1', 'peer-reborn-official')).toEqual({ removed: true, persisted: true });
+    expect(
+      handleA.pruneUnregisteredDevices(
+        'global:user-1',
+        new Set(['proxy-mac', 'peer-keep', 'peer-other-untagged']),
+        'official',
+        { tagRegisteredMembers: true },
+      ).persisted,
+    ).toBe(false);
+
+    // Handle B re-registers `peer-reborn-2` under `'relay:b'` AND independently registers `peer-reborn-official` under `'official'`.
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn-2',
+        [{ mac: 'A4:83:E7:AA:00:21', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+        undefined,
+        { directoryScope: 'relay:b' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn-official',
+        [{ mac: 'A4:83:E7:AA:00:22', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+        undefined,
+        { directoryScope: 'official' },
+      ),
+    ).toBe(true);
+
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const freshReader2 = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader2.getDevice('global:user-1', 'peer-other-untagged')?.directoryScopes).toEqual(['official']);
+    expect(freshReader2.getDevice('global:user-1', 'peer-reborn-2')).toMatchObject({
+      directoryScopes: ['relay:b'],
+      interfaces: [{ mac: 'A4:83:E7:AA:00:21', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+    });
+    expect(freshReader2.getDevice('global:user-1', 'peer-reborn-official')).toMatchObject({
+      directoryScopes: ['official'],
+      interfaces: [{ mac: 'A4:83:E7:AA:00:22', broadcastAddress: '10.0.10.255', subnetCidr: '10.0.10.0/24' }],
+    });
+
+    // Pruning `'relay:b'` removes `peer-reborn-2` completely while `peer-reborn-official` stays intact.
+    expect(
+      handleB.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'relay:b', {
+        tagRegisteredMembers: true,
+      }),
+    ).toMatchObject({ removedIds: ['peer-reborn-2'], persisted: true });
+    expect(freshReader2.getDevice('global:user-1', 'peer-reborn-2')).toBeNull();
+    expect(freshReader2.getDevice('global:user-1', 'peer-reborn-official')?.directoryScopes).toEqual(['official']);
+  });
 });
