@@ -788,4 +788,43 @@ describe("realtime voice AI harness helpers", () => {
       "I'm here—go ahead.",
     );
   });
+
+  it("retains up to 10 handoff prior turns, strips table/code noise for speech, and documents queue disambiguation & long-report headline rules", () => {
+    const turns = Array.from({ length: 12 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      text: `第 ${idx + 1} 轮讨论要点`,
+    }));
+    const handoffMsg = formatVoiceCallHandoffMessage({
+      original: "按前面拍板的推进",
+      recentTurns: turns,
+    });
+    expect(handoffMsg).not.toContain("第 2 轮讨论要点");
+    expect(handoffMsg).toContain("第 3 轮讨论要点");
+    expect(handoffMsg).toContain("第 12 轮讨论要点");
+
+    const rawReport = [
+      "## 汇总",
+      "| 模型 | 价格 |",
+      "| --- | ---: |",
+      "| GPT | $0.15 |",
+      "```json",
+      "x".repeat(360),
+      "```",
+      "查看 [报告](https://example.com/report)",
+    ].join("\n");
+    const sanitized = sanitizeVoiceCallResultForSpeech(rawReport);
+    expect(sanitized).not.toContain("| --- |");
+    expect(sanitized).toContain("[code block omitted for speech]");
+    expect(sanitized).not.toContain("https://example.com/report");
+    expect(sanitized).toContain("查看 报告");
+
+    const zhRules = nativeVoiceCallInstructions({
+      companionName: "Cindy",
+      locale: "zh-CN",
+      identity: "你是 Cindy。",
+    });
+    expect(zhRules).toContain("严禁用它提交新的插话指令");
+    expect(zhRules).toContain("先报总览、按需展开");
+    expect(zhRules).toContain("先起草给用户确认");
+  });
 });
