@@ -212,6 +212,7 @@ import {
 } from './context-mode-doctor-path.js';
 import { isDeterministicHostCompactFailure } from '../shared/auto-compact-controller.js';
 import { createAsyncQueue, type AsyncQueue } from '../shared/async-queue.js';
+import { pickTurnStartStatus, type OneShotState } from '../shared/turn-start-phrases.js';
 import { formatManagedImageReferences } from '../shared/managed-image-reference.js';
 import { resolveMcpToolTarget } from '../shared/mcp-tool-target.js';
 import { scanRemotePiSkills } from '../shared/remote-skill-scanner.js';
@@ -274,6 +275,8 @@ import {
   isFailedOrAbortedPiCompaction,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  pushPiTurnStartReset,
+  pushPiTurnStartStatus,
   rollbackPiHostAbortRequest,
   rollbackPiHostTurnStart,
   setPiTranslateModel,
@@ -2861,7 +2864,16 @@ export class PiAgent extends BaseAgent {
       if (providerId) {
         const native = nativeProviderForSource(providerId);
         const nativeModel = native ? resolveNativeModelId(native.id, model) : model;
-        return native?.models.some((candidate) => candidate.id === nativeModel) ? native.id : PI_PROVIDER_ID;
+        if (native) {
+          // An explicit source is not interchangeable with the gateway. In
+          // particular, a saved ChatGPT model missing from this account's Pi
+          // catalog must not become cindy/openai-responses on old-task startup.
+          if (!native.models.some((candidate) => candidate.id === nativeModel)) {
+            throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
+          }
+          return native.id;
+        }
+        return PI_PROVIDER_ID;
       }
       if (providerId === null) return PI_PROVIDER_ID;
       // 旧会话/旧客户端没有 providerId 时，只能按启动快照做兼容回退。每个 provider
@@ -4366,6 +4378,9 @@ export class PiAgent extends BaseAgent {
       };
     }
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
+    // turn-start 文案的 one-shot 展示计数 / 阶梯保底,与 Claude Code、Codex 用同一套抽样规则。
+    // 和 claude 一样放在 handle 级: 同一任务的多个 send 共享展示与保底进度。
+    const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
@@ -6141,6 +6156,9 @@ export class PiAgent extends BaseAgent {
         if (proxy) {
           spawnEnv.HTTPS_PROXY = proxy;
           spawnEnv.https_proxy = proxy;
+          // 与 @cindy/anthropic-compat-proxy 的 CINDY_CLI_PROXY_BRIDGE_ENV_KEY 同名；
+          // maker-core 不反向依赖该包，保持常量口径一致，避免临时桥泄漏给新 Cindy 实例。
+          spawnEnv.CINDY_CLI_PROXY_BRIDGE_URL = proxy;
         }
       }
       mergeLoopbackNoProxy(spawnEnv, remote ? nativeProviders : []);
@@ -6387,7 +6405,21 @@ export class PiAgent extends BaseAgent {
                 const live = this.subagentRunners.has(runId);
                 if (action === 'status') {
                   const message = this.subagentRunnerExitErrors.get(runId);
-                  if (message) throw new PiSubagentRunnerHostExitedError(message);
+                  if (message) {
+                    // A runner exits as soon as its terminal status is on disk. A caller that read
+                    // status.json just before that publication must re-read the real result, not be
+                    // told the run died: the exit notice only stands while no terminal record exists.
+                    const exited = (await listPiSubagentRuns(subagentRunRoot))
+                      .find((candidate) => candidate.runId === runId);
+                    if (
+                      exited
+                      && exited.runtimeOwnerId === subagentRuntimeOwnerId
+                      && isPiSubagentTerminal(exited.state)
+                    ) {
+                      return true;
+                    }
+                    throw new PiSubagentRunnerHostExitedError(message);
+                  }
                   if (live) return true;
                 }
                 if (action === 'terminate' && live) {
@@ -6535,7 +6567,7 @@ export class PiAgent extends BaseAgent {
             });
           });
         },
-        onExit: ({ code, signal }) => {
+        onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
           piProcessExited = true;
@@ -6558,7 +6590,8 @@ export class PiAgent extends BaseAgent {
             } : {
               type: 'error',
               data: {
-                message: `pi process exited unexpectedly (code=${code}, signal=${signal})`,
+                message: `pi process exited unexpectedly (code=${code}, signal=${signal})`
+                  + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
                 isTerminal: true,
                 usage,
               },
@@ -8406,20 +8439,44 @@ export class PiAgent extends BaseAgent {
       async send(message: UserMessage, sendOpts?: SendOptions): Promise<void> {
         let requestedPlanTurn = !reviewMode && (sendOpts?.planMode ?? armedPlanMode);
         rejectIfCancelled(sendOpts, 'send');
-        await waitForSessionRpcIdle();
-        updateRequestPrefs();
-        rejectIfCancelled(sendOpts, 'send');
-        if (closed || piProcessExited || proc.isClosed) {
-          throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
+        // 与 Claude Code / Codex 对齐: 一进 send 就推一条带昵称的 turn-start 文案。
+        // 否则从 send 到 pi 第一个事件之间状态条全黑,回来时又只给一句泛化的
+        // Working…,三套 harness 的用户体感不一致。pi 自己的事件一到就会覆盖它。
+        // 必须排在任何等待之前: RPC 链被别的宿主操作占着时也要立刻有反应;后面的
+        // 准备阶段更长(斜杠命令要等运行时目录采集/重试,上限 60s; 远程媒体要取内容;
+        // 宿主包命令要先路由并执行),等它们跑完再推用户看到的仍是空白。抽中 one-shot
+        // 引导也在这里推进展示次数,与 claude-code 的记账时机(取消守卫之后、派发之前)
+        // 一致; 准备阶段失败/取消由下面的 catch 收回。
+        const turnStartPick = pickTurnStartStatus(sendOpts?.userName, oneShotTipState);
+        if (turnStartPick.oneShotId) {
+          const pickedOneShotId = turnStartPick.oneShotId;
+          oneShotTipState.displayed.set(
+            pickedOneShotId,
+            (oneShotTipState.displayed.get(pickedOneShotId) ?? 0) + 1,
+          );
+          oneShotTipState.pity.delete(pickedOneShotId);
         }
-        if (sendOpts) handle.validateSendOptions?.(sendOpts);
+        pushPiTurnStartStatus(queue, ctx, turnStartPick.text);
         const expectedCompat = sendOpts?.[PI_CACHE_RECOVERY_EXPECTATION];
-        if (expectedCompat) {
-          const applied = readCacheCompatibility();
-          if (!sendOpts?.retryTranscriptUserEntryId || !applied?.applied || applied.routeKey !== expectedCompat.routeKey
-            || applied.providerId !== expectedCompat.providerId || applied.wireModelId !== expectedCompat.wireModelId) {
-            throw new TurnDispatchRejectedError('Pi cache compatibility was not applied to the expected route');
+        try {
+          await waitForSessionRpcIdle();
+          updateRequestPrefs();
+          rejectIfCancelled(sendOpts, 'send');
+          if (closed || piProcessExited || proc.isClosed) {
+            throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
           }
+          if (sendOpts) handle.validateSendOptions?.(sendOpts);
+          if (expectedCompat) {
+            const applied = readCacheCompatibility();
+            if (!sendOpts?.retryTranscriptUserEntryId || !applied?.applied || applied.routeKey !== expectedCompat.routeKey
+              || applied.providerId !== expectedCompat.providerId || applied.wireModelId !== expectedCompat.wireModelId) {
+              throw new TurnDispatchRejectedError('Pi cache compatibility was not applied to the expected route');
+            }
+          }
+        } catch (err) {
+          // 还没派发就失败:状态条必须收回,不能停在昵称文案上。
+          pushPiTurnStartReset(queue, ctx);
+          throw err;
         }
         // 本轮策略覆盖:无策略显式清 null,不继承上一轮渠道策略(§7.2.5);内部续跑
         // (plan 审批实施轮 / 自动继续)不经 send,仍读这份闭包值继承(§7.10)。
@@ -8769,15 +8826,18 @@ export class PiAgent extends BaseAgent {
               autoReviewDecisionCache.clear();
             }
           }
+          // 只有明确拒收才算「这一轮没投出去」: 请求已开始且结果未知时不收状态条,
+          // 那一路下面会改判成 unconfirmed, 留给 pi 事件自己收尾。
+          const dispatchRejected = err instanceof TurnDispatchRejectedError;
+          const dispatchAbortedEarly = !promptRequestStarted;
+          if (!providerAccepted && (dispatchRejected || dispatchAbortedEarly)) {
+            pushPiTurnStartReset(queue, ctx);
+          }
           // Before proc.request the turn is known not to have reached Pi. Once
           // request starts, a transport/write/envelope failure cannot prove
           // whether Pi accepted the prompt; only success:false is an explicit
           // rejection. Fence every other unknown result before Goal may resume.
-          if (
-            promptRequestStarted
-            && !providerAccepted
-            && !(err instanceof TurnDispatchRejectedError)
-          ) {
+          if (promptRequestStarted && !providerAccepted && !dispatchRejected) {
             const detail = err instanceof Error ? err.message : String(err);
             throw new TurnDispatchUnconfirmedError(
               `Pi did not confirm prompt acceptance: ${detail}`,
@@ -9700,15 +9760,17 @@ export class PiAgent extends BaseAgent {
       if (!fileOps) throw new Error('Pi remote Skill discovery requires remote file operations');
       return scanRemotePiSkills({ fileOps, workingDir: opts.workingDir });
     }
-    const [{ items, errors }, managedPackages] = await Promise.all([
-      scanPiCustomizations({
-        workingDirs: opts.workingDir ? [opts.workingDir] : [],
-      }),
+    const [{ items, errors }, managedPackages, managedSkills] = await Promise.all([
+      scanPiCustomizations(
+        { workingDirs: opts.workingDir ? [opts.workingDir] : [] },
+        { includeFiles: false },
+      ),
       opts.includeManagedPiPackages ? this.deps.resolvePiManagedPackageResources?.().catch(() => undefined) : undefined,
+      this.deps.getManagedSkills?.(),
     ]);
     const out: ListAgentSkillsResult = {
       skills: [
-        ...(await this.deps.getManagedSkills?.() ?? []).map(({ claudeCommandName: _command, ...skill }) =>
+        ...(managedSkills ?? []).map(({ claudeCommandName: _command, ...skill }) =>
           ({ ...skill, runtimeCommandName: `skill:${skill.name}` })),
         ...items
           .filter((it) => it.kind === 'skill' && it.enabled !== false)

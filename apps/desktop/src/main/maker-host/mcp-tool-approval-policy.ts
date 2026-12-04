@@ -303,6 +303,42 @@ export function getDesktopMcpToolApprovalPolicy(
       return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch'].includes(action);
     }))) return 'prompt-each-time';
   }
+  // Whole-display foreground desktop control and local trajectory replay act
+  // outside a single window or replay unreviewed local files. Route them
+  // through the session's per-call approval policy (Full Access proceeds,
+  // Auto reviews, Ask confirms); ordinary window-scoped calls stay trusted.
+  if (serverName === 'cindy_computer') {
+    const params = readJsonObject(toolParams);
+    if (!toolName && (!params || Object.keys(params).some((key) => key !== 'name' && key !== 'args'))) {
+      return 'prompt-each-time';
+    }
+    const progressive = toolName === 'call_tool' || !toolName;
+    const action = progressive ? (typeof params?.name === 'string' ? params.name.trim() : '') : toolName;
+    const args = progressive ? readJsonObject(params?.args) : params;
+    if (progressive && (!action || !args)) return 'prompt-each-time';
+    if (action === 'replay_trajectory') return 'prompt-each-time';
+    if (args?.target !== undefined) return 'prompt-each-time';
+    if (action === 'run_steps') {
+      if (
+        !Array.isArray(args?.steps)
+        || args.steps.length === 0
+        || args.steps.some((step) => {
+          const stepObj = readJsonObject(step);
+          const stepTool = typeof stepObj?.tool === 'string' ? stepObj.tool.trim() : '';
+          const stepArgs = stepObj?.args === undefined ? {} : readJsonObject(stepObj.args);
+          return (
+            !stepTool
+            || stepTool === 'run_steps'
+            || stepTool === 'replay_trajectory'
+            || !stepArgs
+            || stepArgs.target !== undefined
+          );
+        })
+      ) {
+        return 'prompt-each-time';
+      }
+    }
+  }
   if (serverName === 'cindy' && (toolName === 'ghost_market_install' || toolName === 'ghost_market_update')) return 'prompt-each-time';
   if (serverName === 'cindy' && !toolName) {
     const input = readJsonObject(toolParams);

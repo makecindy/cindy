@@ -207,7 +207,7 @@ describe('Worker project badge device boundary', () => {
     const current = worker({ agent: 'acp', providerId: 'acp-plugin:dsh-acp:dsh' });
     const { rerender } = render(toolbar(current));
     await waitFor(() => {
-      const icons = [...document.querySelectorAll('[data-plugin-icon]')];
+      const icons = [...document.querySelectorAll('img[alt=""]')];
       expect(icons.length).toBeGreaterThan(0);
       expect(icons.map((icon) => icon.getAttribute('src'))).toEqual(icons.map(() => REMOTE_ICON));
     });
@@ -221,7 +221,7 @@ describe('Worker project badge device boundary', () => {
       vi.useRealTimers();
     }
     const details = within(screen.getByRole('dialog', { name: 'transcriber' }));
-    expect(details.getByText('Remote DSH ·')).toBeTruthy();
+    expect(details.getByText('Remote DSH')).toBeTruthy();
     rerender(toolbar({ ...current, providerId: 'acp-plugin:uninstalled:engine' }));
     expect(details.getByText('orca.rolePill.status.running').parentElement?.textContent).toBe(
       'orca.rolePill.status.running',

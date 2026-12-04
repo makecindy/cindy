@@ -56,6 +56,12 @@ interface Props {
   open: boolean;
   writeBlocked: boolean;
   snoozeAction?: SnoozeAction;
+  /** 收件箱离线待同步队列允许对断线的同账号远端任务执行「稍后处理 / 取回」。 */
+  allowSnoozeWhenWriteBlocked?: boolean;
+  /** 离线待同步队列允许撤销本机暂存的离线「完成」或「归档」（取消归档）。 */
+  allowUnarchiveWhenWriteBlocked?: boolean;
+  /** 所属电脑离线时，「归档」记成离线待同步意图，上线后补做。 */
+  allowArchiveWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
   onRename: () => void;
@@ -104,6 +110,9 @@ function ActiveSessionTaskMenu({
   open,
   writeBlocked,
   snoozeAction,
+  allowSnoozeWhenWriteBlocked = false,
+  allowUnarchiveWhenWriteBlocked = false,
+  allowArchiveWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
   onRename,
@@ -239,7 +248,8 @@ function ActiveSessionTaskMenu({
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
-  const canSnooze = snoozeAction && !archived && !ownerActionsBlocked;
+  const canSnooze =
+    snoozeAction && !archived && (!ownerActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest));
   useEffect(() => {
     if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
   }, [canSnooze, dialog, setDialog]);
@@ -445,8 +455,8 @@ function ActiveSessionTaskMenu({
           <div className="shrink-0" data-task-menu-footer>
             {separator}
             {archived
-              ? item('unarchive', onUnarchive, ownerActionsBlocked)
-              : !empty && item('archived', onArchive, ownerActionsBlocked)}
+              ? item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
+              : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
             {item('delete', onDelete, ownerActionsBlocked)}
           </div>
         )}
