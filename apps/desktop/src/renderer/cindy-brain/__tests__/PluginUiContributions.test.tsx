@@ -565,6 +565,7 @@ const sidebarGhost: InstalledGhost = { enabled: true, dir: '/fixture',
 // Existing popover tests cannot cover a persistent sidebar section. Empty directory
 // must keep the original aside with no native IPC. Frame protocol is tested separately.
 it('keeps the sidebar view through collapse and releases it immediately on revocation', async () => {
+  setDataOwnerGeneration('sidebar-owner');
   const Sections = () => {
     const entries = readPluginUiEntries('sidebar.section');
     return <aside><span>Original sidebar</span>{entries.length > 0 && <PluginUiSidebarSections entries={entries} sessionId={null} />}</aside>;
@@ -620,19 +621,36 @@ it('restores each sidebar section on remount and waits for visibility to load it
       intersectionRatio: 1, isIntersecting: true, time: performance.now() }], {} as IntersectionObserver);
   });
   const summary = () => screen.getByRole('button', { name: 'Summary · Planner' });
+  const legacyKey = 'sidebar.pluginSection.expanded:planner:summary';
+  localStorage.setItem(legacyKey, 'true');
+  setDataOwnerGeneration('owner-a');
   const first = mount();
   showSidebar();
   expect(summary().getAttribute('aria-expanded')).toBe('false');
   expect(page.mounted).not.toHaveBeenCalled();
   fireEvent.click(summary());
   await screen.findByText('Local page');
+  act(() => setDataOwnerGeneration(null));
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByText('Local page')).toBeNull();
+
+  act(() => setDataOwnerGeneration('owner-b'));
+  showSidebar();
+  expect(summary().getAttribute('aria-expanded')).toBe('false');
+  expect(page.mounted).toHaveBeenCalledTimes(1);
+  fireEvent.click(summary());
+  await screen.findByText('Local page');
+  fireEvent.click(summary());
+  act(() => setDataOwnerGeneration('owner-a'));
+  expect(summary().getAttribute('aria-expanded')).toBe('true');
+  expect(screen.queryByText('Local page')).toBeNull();
   first.unmount();
 
   const second = mount();
   expect(summary().getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByRole('button', { name: 'Details · Planner' }).getAttribute('aria-expanded')).toBe('false');
   expect(screen.getByRole('button', { name: 'Summary · Second' }).getAttribute('aria-expanded')).toBe('false');
-  expect(page.mounted).toHaveBeenCalledTimes(1);
+  expect(page.mounted).toHaveBeenCalledTimes(2);
   showSidebar();
   await screen.findByText('Local page');
   fireEvent.click(summary());
@@ -641,7 +659,8 @@ it('restores each sidebar section on remount and waits for visibility to load it
   mount();
   showSidebar();
   expect(summary().getAttribute('aria-expanded')).toBe('false');
-  expect(page.mounted).toHaveBeenCalledTimes(2);
+  expect(page.mounted).toHaveBeenCalledTimes(3);
+  localStorage.removeItem(legacyKey);
 });
 
 // Unit: titlebar actions use the original native action IPC and disappear on revoke.
