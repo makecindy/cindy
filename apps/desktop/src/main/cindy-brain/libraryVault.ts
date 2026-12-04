@@ -505,6 +505,26 @@ function toLibraryFileIdentity(st: { dev: bigint; ino: bigint; size: bigint; isF
   return { dev: st.dev, ino: st.ino, size: st.size, isFile: () => st.isFile() };
 }
 
+type DatabaseFileIdentity = { exists: false } | { exists: true; isFile: boolean; dev: bigint; ino: bigint };
+
+async function readDatabaseFileIdentity(databasePath: string): Promise<DatabaseFileIdentity> {
+  try {
+    const st = await fs.promises.lstat(databasePath, { bigint: true });
+    return { exists: true, isFile: st.isFile(), dev: st.dev, ino: st.ino };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { exists: false };
+    throw err;
+  }
+}
+
+/** ino=0（部分网络盘拿不到稳定身份）时只比是否存在与类型，不误拒存量卷。 */
+function isSameDatabaseFile(before: DatabaseFileIdentity, after: DatabaseFileIdentity): boolean {
+  if (!before.exists || !after.exists) return before.exists === after.exists;
+  if (before.isFile !== after.isFile) return false;
+  return before.ino === 0n || (before.dev === after.dev && before.ino === after.ino);
+}
+
 type StagedIdentity = { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
 
 function toStagedIdentity(st: fs.BigIntStats): StagedIdentity {
@@ -2687,12 +2707,31 @@ export class LibraryVault {
         return this.tmpFailure(err, '无法读取 SQLite 用量基线');
       }
       const wasDirtyOnDisk = this.usageDirtyOnDisk;
+      // 检查点在 win32 上可能退避等待：目录链不变而数据库文件本体被原子替换（或原本不存在、被别人建出）时，
+      // 只比路径识别不了。等待前记下数据库文件的物理身份（不存在也记下），落盘后复验再交给 SQLite。
+      let databaseBefore: DatabaseFileIdentity;
+      try {
+        databaseBefore = await readDatabaseFileIdentity(databasePath);
+      } catch (err) {
+        return this.tmpFailure(err, '无法读取 SQLite 数据库文件身份');
+      }
       // SQLite 实际目标及其库内别名的目录链一并锚定：等待期间同路径重建普通目录时，路径字符串复验识别不了。
       const anchorTargets = relPath === undefined ? [databasePath] : [databasePath, path.join(this.root, relPath)];
       const checkpoint = await this.prepareUsageMutationUnlocked(assertCurrent, [], anchorTargets);
       if (checkpoint) return checkpoint;
       if (!wasDirtyOnDisk && relPath !== undefined && (await this.resolveDbTarget(relPath)) !== databasePath) {
         return fail('LIBRARY_UNAVAILABLE', 'Library 目录已变更，写入已中止');
+      }
+      if (!wasDirtyOnDisk) {
+        let databaseAfter: DatabaseFileIdentity;
+        try {
+          databaseAfter = await readDatabaseFileIdentity(databasePath);
+        } catch (err) {
+          return this.tmpFailure(err, '无法读取 SQLite 数据库文件身份');
+        }
+        if (!isSameDatabaseFile(databaseBefore, databaseAfter)) {
+          return fail('INTERNAL', 'SQLite 数据库文件在等待期间已变更，已中止');
+        }
       }
       for (const { key, target, size } of pending) this.sqliteUsage.set(key, { target, size });
       return null;
