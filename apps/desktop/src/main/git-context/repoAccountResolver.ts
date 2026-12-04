@@ -23,8 +23,11 @@ const DEFAULT_MISS_TTL_MS = 10 * 60_000;
 const MAX_TRACKED_REPOS = 200;
 
 export interface RepoAccountDeps {
-  /** 当前活跃账号(原 gh → 插件 PAT → GitHub App 的同一条链)。 */
-  readToken(): Promise<GhCliTokenReadResult>;
+  /**
+   * 当前活跃账号(原 gh → 插件 PAT → GitHub App 的同一条链);`source` 说明这份凭证来自哪一环,
+   * 没有它就分不清「被拒的是某个 gh 登录」还是「CLI 临时失败后的插件 PAT 回退」。
+   */
+  readToken(): Promise<(GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' })>;
   /** 本机登录的账号;`null` 表示这次探测没做成(不能当成「没有备用账号」)。 */
   listLogins(): Promise<GhCliLoginList | null>;
   readTokenForLogin(login: string): Promise<string | null>;
@@ -110,7 +113,11 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     if (!listed) return UNKNOWN_RECOVERY;
     // 刚被拒的就是活跃账号的凭证:按登录名跳过它,不必为一个已知要跳过的账号再 spawn 一次
     // `gh auth token`(钥匙串子进程带 3 秒超时)。列表没标 active 时退回读 token 再比对。
+    // 只有确实来自 gh 登录的凭证才能按登录名跳过:CLI 主凭证临时失败时 `readToken` 会回退成
+    // GitHub App / 插件 PAT,那份 token 没有 gh 登录身份,拿它认领 activeLogin 会把一个真正
+    // 能读仓库的账号白白跳过(回退凭证上不推断 gh 登录名)。
     const rejectedActiveLogin = active.ok && failedToken !== undefined && active.token === failedToken
+      && (active.source === undefined || active.source === 'gh-cli')
       ? listed.activeLogin
       : undefined;
     for (const login of listed.logins) {

@@ -43,6 +43,25 @@ describe('repoAccountResolver', () => {
     expect(repoAccess).toHaveBeenCalledTimes(1);
   });
 
+  it('回退凭证被拒时不认领 gh 活跃账号,该账号仍会被探测', async () => {
+    // 最小失败输入:gh CLI 主凭证临时失败,`readToken` 回退成插件 PAT(`source: 'plugin-pat'`),
+    // 而这份 PAT 正是刚被拒的 token;gh 列表里 activeLogin='me' 的凭证才读得到这个私有仓库。
+    // 把回退凭证当成 gh 活跃登录跳掉,recover 会空手而归并把仓库记成 10 分钟读不到。
+    const readTokenForLogin = vi.fn(async (login: string) =>
+      (login === 'me' ? 'me-token' : 'work-token'));
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: async () => ({ ok: true, token: 'pat-token', source: 'plugin-pat' }),
+        listLogins: async () => ({ logins: ['me', 'work'], complete: true, activeLogin: 'me' }),
+        readTokenForLogin,
+        repoAccess: async (token) => token === 'me-token',
+      }),
+    );
+
+    expect(await resolver.recover(PR, 'pat-token')).toEqual({ ok: true, token: 'me-token' });
+    expect(readTokenForLogin).toHaveBeenCalledWith('me');
+  });
+
   it('活跃账号重新能读时,按刚失败的 token 重新探测它', async () => {
     // 最小失败输入:B 先被记住;B 被撚权后,活跃账号 A 其实已经能读这个仓库了。
     // 若仍然无条件跳过活跃账号,recover 会空手而归并把仓库记成 10 分钟读不到。
