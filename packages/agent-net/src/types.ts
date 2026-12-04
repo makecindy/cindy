@@ -21,12 +21,19 @@ export interface PeerPathMetrics {
   webrtcRttMs?: number | null;
 }
 
+export interface PeerChannelSendGuard {
+  /** Checked synchronously right before handing bytes to the underlying native/WASM engine. */
+  isAuthorized(): boolean;
+  /** Framed replacement bytes (including 4-byte length prefix) if revoked, or null to drop. */
+  replacement: Uint8Array | null;
+}
+
 export interface RosterEntry { id: string; dial: unknown; }
 export interface PeerChannel {
   readonly remoteId: string;
   /** Bytes waiting for admission to the bounded core send buffer. */
   readonly bufferedAmount?: number;
-  send(bytes: Uint8Array): void;
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard): void;
   onData(handler: (bytes: Uint8Array) => void): void;
   onClose(handler: () => void): void;
   /** `bufferedAmount` went down because the core took queued bytes. Optional: channels without it never call back. */

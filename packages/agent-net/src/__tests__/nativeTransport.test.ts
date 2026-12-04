@@ -3,6 +3,14 @@ import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
+import {
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  DeviceLinkClient,
+  isTransportSkipPayload,
+  parseTransportPayload,
+  type Envelope,
+} from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativeTransport.js';
 import type { PeerChannel } from '../types.js';
@@ -1459,5 +1467,332 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
   } finally {
     await transport?.close();
     vi.useRealTimers();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：经正式加密 Device Link（DeviceLinkClient -> AgentNetSocket.sendGuarded -> NativeTransport binary-io），
+ *   终端 read 回包与 data 推送已被加密 socket 接纳并排入 NativeChannel.data、尚未提交原生引擎时，关闭再开启远程终端开关，
+ *   验证提交给原生引擎的流字节中不包含任何旧终端输出，旧 read 被原位替换为 REMOTE_TERMINAL_DISABLED、旧 data 变为 transport-skip，
+ *   而 write 回包与 closed(disabled) 通知完整送达。
+ * - Bug 依据：PR #15381 评审（#6183993461），帧离开 DeviceLinkClient.peer.pending 进入下层加密 socket 异步队列后，
+ *   旧实现无法在原生引擎提交前拦截。
+ * - 现有覆盖缺口：packages/device-link 单测仅使用同步内存 socket，不经过 AgentNetSocket 与 NativeTransport Outgoing 队列。
+ * - 最小失败输入：暂停原生引擎一次 binary-io 回合，在队列积压期间注入 read/data/write/closed 四帧，开关 OFF->ON 后放行。
+ * - tier：unit，使用真实 DeviceLinkClient、AgentNetSocket 与 NativeTransport，仅原生引擎口由确定性替身驱动。
+ */
+it('revokes queued remote-terminal frames inside encrypted AgentNetSocket + NativeTransport before native engine submission across toggle OFF->ON', async () => {
+  const host = generateIdentity('z-host');
+  const phone = generateIdentity('a-phone');
+  const { root, bootstrap } = createPrivateNetwork('remote terminal guard', host);
+  const phoneCert = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: bootstrap.ownerCertificate.subject,
+    identity: phone,
+    role: 'member',
+  });
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [
+      { certificate: phoneCert, name: 'Phone', online: true, remoteControlEnabled: true, capabilities: [] },
+    ],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+
+  const submittedStreamChunks: Uint8Array[] = [];
+  let holdNativeWriteGate = false;
+  let releaseGate: () => void = () => {};
+  let gateEntered: (() => void) | null = null;
+  const gateEnteredPromise = new Promise<void>((resolve) => { gateEntered = resolve; });
+  let nextStream = 0;
+  let dataStreamId = -1;
+
+  const linkOpenEnv: Envelope = {
+    v: PROTOCOL_VERSION,
+    kind: 'link-open',
+    id: 'open-1',
+    dst: host.deviceId,
+    payload: {
+      controllerName: 'Phone',
+      protocolVersion: 1,
+      appVersion: '1.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+    },
+  };
+  const openBytes = Buffer.from(JSON.stringify(linkOpenEnv), 'utf8');
+  const openPrefix = Buffer.alloc(4);
+  openPrefix.writeUInt32BE(openBytes.length, 0);
+  const inboundPayload = Buffer.concat([Buffer.from([0x44]), openPrefix, openBytes]);
+  let inboundPending: Uint8Array | null = inboundPayload;
+  let inboundArmed = false;
+
+  const buildPoll = () => {
+    const arrived = inboundArmed && inboundPending ? inboundPending : null;
+    if (arrived) inboundPending = null;
+    return {
+      value: {
+        packets: [],
+        connections: [{
+          id: 1,
+          established: true,
+          dead: false,
+          closedByPeer: false,
+          unacked: false,
+          remoteKey: phone.transportKey,
+          path: { link: 0 },
+          events: arrived ? [{ kind: 'open', stream: 71 }] : [],
+          data: arrived ? [{ stream: 71, len: arrived.length }] : [],
+          rttUs: 0,
+          sent: 0,
+          received: 0,
+          rotations: 0,
+        }],
+      },
+      payload: arrived ? [arrived] : [],
+    };
+  };
+
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      if (command.op === 'identity') {
+        return {
+          deviceId: host.deviceId,
+          transportKey: host.transportKey,
+          udpPort: null,
+          features: ['binary-io'],
+        } as T;
+      }
+      if (command.op === 'openStream') {
+        const id = ++nextStream;
+        if ((!command.priority || command.priority === 'normal') && dataStreamId === -1) dataStreamId = id;
+        return id as T;
+      }
+      if (command.op === 'dial') {
+        return 1 as T;
+      }
+      return undefined as T;
+    },
+    async io(input: Uint8Array) {
+      const headerLen = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+      const decoded = JSON.parse(Buffer.from(input.subarray(4, 4 + headerLen)).toString('utf8')) as {
+        writes?: Array<[number, number, number]>;
+        poll?: boolean;
+      };
+      const inputPayload = input.subarray(4 + headerLen);
+      const writes = decoded.writes ?? [];
+      if (writes.length > 0 && holdNativeWriteGate) {
+        gateEntered?.();
+        gateEntered = null;
+        await new Promise<void>((resolve) => { releaseGate = resolve; });
+      }
+      let offset = 0;
+      const written: number[] = [];
+      for (const [, streamId, len] of writes) {
+        const slice = inputPayload.subarray(offset, offset + len);
+        offset += len;
+        if (streamId === dataStreamId) submittedStreamChunks.push(slice.slice());
+        written.push(len);
+      }
+      const poll = decoded.poll ? buildPoll() : null;
+      return encodeNativeIo(
+        { ok: true, value: { written, poll: poll?.value ?? null } },
+        poll?.payload ?? [],
+      );
+    },
+    kick() {},
+    async destroy() {},
+  };
+
+  let transport!: NativeTransport;
+  let socket!: AgentNetSocket;
+
+  const client = new DeviceLinkClient({
+    getWsUrl: () => 'wss://agent-net.local',
+    getToken: async () => 'agent-net-local-node',
+    getHello: () => ({
+      deviceId: host.deviceId,
+      deviceName: 'Host',
+      platform: 'darwin',
+      appVersion: '1.0.0',
+      remoteControlEnabled: true,
+      busy: false,
+      capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+    }),
+    createWebSocket: async () => {
+      socket = await AgentNetSocket.openWithBindings({
+        userId: bootstrap.ownerCertificate.subject,
+        client: {
+          base: 'https://relay.example.test',
+          rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate,
+          identity: host,
+          connect: async () => uplink,
+        },
+        bindings: {
+          verifyCertificate,
+          createTransport: async (options) => {
+            transport = await NativeTransport.create(engine, options, [], true);
+            return transport;
+          },
+        },
+      });
+      return socket;
+    },
+  });
+
+  try {
+    const linkOpenReceived = new Promise<void>((resolve) => {
+      client.onFrame((env) => {
+        if (env.kind === 'link-open' && env.id === 'open-1') {
+          client.sendLinkAccept(phone.deviceId, 'open-1', {
+            appVersion: '1.0.0',
+            allowlistHash: 'hash',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          });
+          resolve();
+        }
+      });
+    });
+
+    client.start();
+    await vi.waitFor(() => {
+      expect(client.getStatus()).toBe('online');
+    });
+
+    // Deliver inbound reliable link-open from `phone` over NativeTransport poll.
+    inboundArmed = true;
+    transport.wake();
+    await linkOpenReceived;
+
+    await vi.waitFor(() => {
+      expect(submittedStreamChunks.length).toBeGreaterThan(0);
+      expect(socket.bufferedAmount).toBe(0);
+    });
+    submittedStreamChunks.length = 0;
+
+    // Hold native engine on a barrier write so all subsequent terminal frames sit in NativeChannel.data
+    // BEFORE NativeChannel.plan() submits them to the engine.
+    holdNativeWriteGate = true;
+    client.sendPush(phone.deviceId, 'device-link:test-barrier', { marker: 'barrier' });
+    await gateEnteredPromise;
+
+    const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+    let terminalEnabled = true;
+    const capturedEpoch = Atomics.load(wireEpoch, 0);
+    const disabledPayload = {
+      ok: false as const,
+      error: {
+        code: 'IPC_ERROR' as const,
+        message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+      },
+    };
+    const terminalGuard = {
+      isAuthorized: () => terminalEnabled && Atomics.load(wireEpoch, 0) === capturedEpoch,
+      revokedPayload: disabledPayload,
+      wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: capturedEpoch }],
+    };
+
+    client.sendInvokeResult(
+      phone.deviceId,
+      'req-read-1',
+      { ok: true, result: { chunks: [{ seq: 1, data: 'SECRET_BEFORE_REVOKE' }], cursor: 1 } },
+      terminalGuard,
+    );
+    client.sendPush(
+      phone.deviceId,
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term-1', generation: 'g1', event: { type: 'data', seq: 2, chunk: 'STREAM_SECRET_BEFORE_REVOKE' } },
+      undefined,
+      {
+        isAuthorized: terminalGuard.isAuthorized,
+        wireEpochs: terminalGuard.wireEpochs,
+      },
+    );
+    client.sendInvokeResult(
+      phone.deviceId,
+      'req-write-1',
+      { ok: true, result: { acceptedBytes: 4 } },
+    );
+    client.sendPush(
+      phone.deviceId,
+      DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+      { sessionId: 'term-1', generation: 'g1', event: { type: 'closed', reason: 'disabled' } },
+    );
+
+    expect(socket.bufferedAmount).toBeGreaterThan(0);
+    expect(submittedStreamChunks).toHaveLength(0);
+
+    // Toggle OFF then immediately BACK ON before the native engine takes the next turn.
+    terminalEnabled = false;
+    Atomics.add(wireEpoch, 0, 1);
+    client.scrubUnauthorizedPending();
+    terminalEnabled = true;
+
+    holdNativeWriteGate = false;
+    releaseGate();
+    await vi.waitFor(() => {
+      expect(socket.bufferedAmount).toBe(0);
+    });
+
+    const rawStream = Buffer.concat(submittedStreamChunks);
+    const submittedEnvelopes: Envelope[] = [];
+    let pos = 0;
+    while (pos + 4 <= rawStream.length) {
+      const len = rawStream.readUInt32BE(pos);
+      pos += 4;
+      const body = rawStream.subarray(pos, pos + len).toString('utf8');
+      pos += len;
+      submittedEnvelopes.push(JSON.parse(body) as Envelope);
+    }
+
+    const allSubmittedText = JSON.stringify(submittedEnvelopes);
+    expect(allSubmittedText).not.toContain('SECRET_BEFORE_REVOKE');
+    expect(allSubmittedText).not.toContain('STREAM_SECRET_BEFORE_REVOKE');
+
+    const decodedPayloads = submittedEnvelopes
+      .map((env) => {
+        const parsed = parseTransportPayload(env.payload);
+        return {
+          kind: env.kind,
+          id: env.id,
+          seq: parsed?.meta.seq ?? null,
+          body: parsed ? JSON.parse(parsed.data) : env.payload,
+        };
+      });
+
+    const readReplies = decodedPayloads.filter((m) => m.kind === 'invoke-result' && m.id === 'req-read-1');
+    expect(readReplies.length).toBeGreaterThanOrEqual(1);
+    for (const reply of readReplies) {
+      expect(reply.body).toEqual(disabledPayload);
+    }
+
+    const skipFrames = decodedPayloads.filter((m) => isTransportSkipPayload(m.body));
+    expect(skipFrames.length).toBeGreaterThanOrEqual(1);
+
+    expect(decodedPayloads).toContainEqual(
+      expect.objectContaining({
+        kind: 'invoke-result',
+        id: 'req-write-1',
+        body: { ok: true, result: { acceptedBytes: 4 } },
+      }),
+    );
+    expect(decodedPayloads).toContainEqual(
+      expect.objectContaining({
+        kind: 'push',
+        body: expect.objectContaining({
+          channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+          payload: expect.objectContaining({
+            event: { type: 'closed', reason: 'disabled' },
+          }),
+        }),
+      }),
+    );
+  } finally {
+    client.stop();
+    socket.close();
   }
 });

@@ -347,9 +347,20 @@ function decodeAddress(view: Uint8Array): PeerAddress {
 
 // ---- 连接和流 ----
 
+export interface SendStreamGuard {
+  isAuthorized(): boolean;
+  replacement: Uint8Array | null;
+}
+
+interface QueuedSendChunk {
+  bytes: Uint8Array;
+  offset: number;
+  guard?: SendStreamGuard;
+}
+
 /** 发往对端的一条流。写入的数据先排队，核心的发送缓冲有空位时再交进去。 */
 export class SendStream {
-  private readonly queue: Uint8Array[] = [];
+  private readonly queue: QueuedSendChunk[] = [];
   private queued = 0;
   private finishing = false;
   private finished = false;
@@ -379,10 +390,15 @@ export class SendStream {
     return this.queued === 0 && (!this.finishing || this.finished);
   }
 
-  write(data: Uint8Array): void {
+  write(data: Uint8Array, guard?: SendStreamGuard): void {
     if (this.finishing) throw new Error('stream finished');
+    if (guard && !guard.isAuthorized()) {
+      if (!guard.replacement || guard.replacement.length === 0) return;
+      data = guard.replacement;
+      guard = undefined;
+    }
     if (data.length === 0) return;
-    this.queue.push(data);
+    this.queue.push({ bytes: data, offset: 0, ...(guard ? { guard } : {}) });
     this.queued += data.length;
     this.connection.endpoint.schedule();
   }
@@ -437,14 +453,26 @@ export class SendStream {
     let moved = false;
     while (this.queue.length > 0) {
       const head = this.queue[0];
-      const chunk = head.subarray(0, Math.min(head.length, IO_LEN));
+      if (head.offset === 0 && head.guard && !head.guard.isAuthorized()) {
+        this.queued -= head.bytes.length;
+        if (head.guard.replacement && head.guard.replacement.length > 0) {
+          head.bytes = head.guard.replacement;
+          head.guard = undefined;
+          this.queued += head.bytes.length;
+        } else {
+          this.queue.shift();
+          continue;
+        }
+      }
+      const remaining = head.bytes.length - head.offset;
+      const chunk = head.bytes.subarray(head.offset, head.offset + Math.min(remaining, IO_LEN));
       io().set(chunk);
       const accepted = core.conn_send(this.connection.id, now, this.id, chunk.length);
       if (accepted <= 0) break;
       moved = true;
       this.queued -= accepted;
-      if (accepted < head.length) this.queue[0] = head.subarray(accepted);
-      else this.queue.shift();
+      head.offset += accepted;
+      if (head.offset >= head.bytes.length) this.queue.shift();
       if (accepted < chunk.length) break;
     }
     if (this.queue.length === 0 && this.finishing && !this.finished) {

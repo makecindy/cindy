@@ -5,10 +5,19 @@
  * is covered here so the heavy dispatcher graph loads once.
  */
 import {
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   DL_REMOTE_TERMINAL_CHANNEL,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  DeviceLinkClient,
+  MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES,
+  PROTOCOL_VERSION,
   SSH_ACCESS_CHANNEL,
+  isTransportSkipPayload,
+  parseTransportPayload,
   providerShareGuestPeer,
   sharedTaskGuestPeer,
+  type Envelope,
+  type WsLike,
 } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -54,15 +63,17 @@ vi.mock('../../terminal/remoteTerminalService.desktop', () => ({
 
 import {
   __testing,
+  forgetControllerInvokeState,
   invalidateRemoteTerminalAuthorization,
+  purgeRevokedController,
   runInvoke,
   setCloudPrivateInvokeHandler,
   setProviderShareAccess,
+  wireInboundDispatch,
 } from '../dispatch.desktop';
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary.js';
 import {
   DeviceLinkError,
-  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   type InvokeResultPayload,
   type RemoteTerminalPushPayload,
 } from '@cindy/device-link';
@@ -740,5 +751,217 @@ describe('Remote terminal channel admission', () => {
     expect(scrubUnauthorizedPending).toHaveBeenCalledTimes(1);
     expect(readGuard!.isAuthorized()).toBe(false);
     expect(dataPushGuard!.isAuthorized()).toBe(false);
+  });
+
+  it('invalidates and scrubs queued remote-terminal frames on single-device revocation (even after re-authorization) while keeping reverse control and other peers intact', async () => {
+    const sentFrames: Envelope[] = [];
+    const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+    const emit = (event: string, ...args: unknown[]) => {
+      for (const cb of handlers.get(event) ?? []) cb(...args);
+    };
+    const fakeWs: WsLike & { bufferedAmount: number } = {
+      bufferedAmount: 0,
+      send(data: string) {
+        sentFrames.push(JSON.parse(data) as Envelope);
+      },
+      close() {},
+      on(event: string, cb: (...args: any[]) => void) {
+        const list = handlers.get(event) ?? [];
+        list.push(cb);
+        handlers.set(event, list);
+      },
+    };
+
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok',
+      getHello: () => ({
+        deviceId: 'host-1',
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      createWebSocket: () => {
+        setTimeout(() => {
+          emit('open');
+          emit('message', JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: { serverProtocolVersion: PROTOCOL_VERSION, userId: 'u1', deviceId: 'host-1', serverTime: Date.now() },
+          }));
+        }, 0);
+        return fakeWs;
+      },
+      timing: { transportRetryIntervalMs: 10 },
+    });
+
+    const unwire = wireInboundDispatch(client as never);
+    try {
+      client.start();
+      await vi.waitFor(() => {
+        expect(client.getStatus()).toBe('online');
+      });
+
+      // Establish reliable links for two controllers: `phone-revoked` and `phone-other`.
+      for (const peerId of ['phone-revoked', 'phone-other']) {
+        emit('message', JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: `open-${peerId}`,
+          src: peerId,
+          dst: 'host-1',
+          payload: {
+            controllerName: peerId,
+            protocolVersion: 1,
+            appVersion: '1.0.0',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          },
+        }));
+      }
+      await vi.waitFor(() => {
+        expect(sentFrames.filter((f) => f.kind === 'link-accept')).toHaveLength(2);
+      });
+      // Establish outbound link acceptance from `phone-revoked` too (bidirectional control).
+      const outboundOpen = client.openLink('phone-revoked', {
+        controllerName: 'Host',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      });
+      await vi.waitFor(() => {
+        expect(sentFrames.some((f) => f.kind === 'link-open' && f.dst === 'phone-revoked')).toBe(true);
+      });
+      const outboundOpenId = sentFrames.find((f) => f.kind === 'link-open' && f.dst === 'phone-revoked')!.id!;
+      emit('message', JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: outboundOpenId,
+        src: 'phone-revoked',
+        dst: 'host-1',
+        payload: {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      }));
+      await outboundOpen;
+      sentFrames.length = 0;
+
+      // Capture live push emitter per controller.
+      const pushByPeer = new Map<string, (ch: typeof DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: RemoteTerminalPushPayload) => void>();
+      state.remoteTerminal!.handleInvoke.mockImplementation(async (src, req, sendPush) => {
+        pushByPeer.set(src, sendPush);
+        const op = (req as { op: string }).op;
+        if (op === 'read') {
+          return {
+            version: 1,
+            sessionId: `term-${src}`,
+            generation: 'g1',
+            chunks: [{ seq: 1, data: src === 'phone-revoked' ? 'SENSITIVE_PHONE_A' : 'SAFE_PHONE_B' }],
+            cursor: 1,
+            hasMore: false,
+            resetRequired: false,
+            truncated: false,
+            droppedBytes: 0,
+            exit: null,
+          };
+        }
+        return { ok: true };
+      });
+
+      // Apply soft socket backpressure so reliable messages enqueue into DeviceLinkClient's peer.pending
+      // without being written to the wire yet.
+      fakeWs.bufferedAmount = Math.floor(MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES * 0.8);
+
+      await __testing.handleInvoke(client as never, 'phone-revoked', 'req-read-a', {
+        channel: DL_REMOTE_TERMINAL_CHANNEL,
+        args: [{ op: 'read', sessionId: 'term-phone-revoked', cursor: 0 }],
+      });
+      pushByPeer.get('phone-revoked')!(DL_REMOTE_TERMINAL_EVENT_CHANNEL, {
+        sessionId: 'term-phone-revoked',
+        generation: 'g1',
+        event: { type: 'data', seq: 2, chunk: 'LIVE_PHONE_A' },
+      });
+      // Reverse control outbound invoke to `phone-revoked` shares peer.pending and must stay intact.
+      const reverseInvoke = client.invoke('phone-revoked', {
+        channel: 'maker:provider:list',
+        args: [],
+      }, 5_000).catch(() => undefined);
+
+      await __testing.handleInvoke(client as never, 'phone-other', 'req-read-b', {
+        channel: DL_REMOTE_TERMINAL_CHANNEL,
+        args: [{ op: 'read', sessionId: 'term-phone-other', cursor: 0 }],
+      });
+
+      // Nothing written yet because soft backpressure held them in peer.pending.
+      expect(sentFrames).toHaveLength(0);
+
+      // Revoke ONLY `phone-revoked` (global remoteTerminalEnabled stays true!), then immediately restore it.
+      state.settings.revokedControllers = ['phone-revoked'];
+      client.closeLink('phone-revoked', 'revoked', 'inbound');
+      forgetControllerInvokeState('phone-revoked');
+      purgeRevokedController('phone-revoked');
+      // Restore authorization for `phone-revoked` while global toggle remains enabled.
+      state.settings.revokedControllers = [];
+
+      // Release backpressure and let DeviceLinkClient flush peer.pending.
+      fakeWs.bufferedAmount = 0;
+      await vi.waitFor(() => {
+        const toRevoked = sentFrames.filter((f) => f.dst === 'phone-revoked');
+        const toOther = sentFrames.filter((f) => f.dst === 'phone-other');
+        expect(toRevoked.some((f) => f.kind === 'invoke')).toBe(true);
+        expect(toRevoked.some((f) => f.kind === 'invoke-result' && f.id === 'req-read-a')).toBe(true);
+        expect(toOther.some((f) => f.kind === 'invoke-result' && f.id === 'req-read-b')).toBe(true);
+      });
+
+      const revokedText = JSON.stringify(sentFrames.filter((f) => f.dst === 'phone-revoked'));
+      expect(revokedText).not.toContain('SENSITIVE_PHONE_A');
+      expect(revokedText).not.toContain('LIVE_PHONE_A');
+
+      const decodePeerFrames = (peerId: string) =>
+        sentFrames
+          .filter((f) => f.dst === peerId)
+          .map((f) => {
+            const parsed = parseTransportPayload(f.payload);
+            return {
+              kind: f.kind,
+              id: f.id,
+              body: parsed ? JSON.parse(parsed.data) : f.payload,
+            };
+          });
+
+      const revokedDecoded = decodePeerFrames('phone-revoked');
+      expect(revokedDecoded).toContainEqual(
+        expect.objectContaining({
+          kind: 'invoke-result',
+          id: 'req-read-a',
+          body: expect.objectContaining({
+            ok: false,
+            error: expect.objectContaining({
+              message: expect.stringContaining('REMOTE_TERMINAL_DISABLED'),
+            }),
+          }),
+        }),
+      );
+      expect(revokedDecoded.some((m) => isTransportSkipPayload(m.body))).toBe(true);
+      expect(revokedDecoded).toContainEqual(
+        expect.objectContaining({
+          kind: 'invoke',
+          body: expect.objectContaining({ channel: 'maker:provider:list' }),
+        }),
+      );
+
+      const otherDecoded = decodePeerFrames('phone-other');
+      expect(JSON.stringify(otherDecoded)).toContain('SAFE_PHONE_B');
+
+      client.stop();
+      await reverseInvoke;
+    } finally {
+      unwire();
+      client.stop();
+    }
   });
 });

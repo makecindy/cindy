@@ -127,6 +127,7 @@ import {
   type RemoteTerminalCloseReason,
   type RemoteTerminalPushPayload,
   type OutboundSendGuard,
+  type WsWireEpochCheck,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
@@ -407,13 +408,18 @@ type ControllersChangedListener = (
 
 /** 非订阅类远程 invoke 在途状态；用于给无人值守更新持有短期 busy lease。 */
 type RemoteInvokeBusyChangedListener = (busy: boolean) => void;
+interface RemoteTerminalAuthSnapshot {
+  globalEpoch: number;
+  deviceEpoch: number;
+  wireEpochs: readonly WsWireEpochCheck[];
+}
 interface CachedRemoteInvokeResult {
   result: InvokeResultPayload;
   bytes: number;
   fingerprint: string;
   channel?: string;
   remoteTerminalOp?: string;
-  remoteTerminalAuthEpoch?: number;
+  remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
 }
 interface InFlightRemoteInvoke {
   channel?: string;
@@ -421,7 +427,7 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
-  remoteTerminalAuthEpoch?: number;
+  remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
   coalescedWaiters?: number;
 }
@@ -434,7 +440,7 @@ interface QueuedRemoteInvokeResult {
   fingerprint?: string;
   bytes: number;
   queuedAt: number;
-  remoteTerminalAuthEpoch?: number;
+  remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
 }
 
@@ -1686,6 +1692,45 @@ let remoteInvokeClearGeneration = 0;
  * 写入（write）等无输出回包的副作用去重记录仍保留。
  */
 let remoteTerminalAuthEpoch = 0;
+const remoteTerminalDeviceAuthEpoch = new Map<string, number>();
+function createRemoteTerminalWireEpochCounter(): Int32Array | null {
+  return typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+}
+let remoteTerminalGlobalWireEpoch: Int32Array | null = createRemoteTerminalWireEpochCounter();
+const remoteTerminalDeviceWireEpochs = new Map<string, Int32Array>();
+
+function getRemoteTerminalDeviceAuthEpoch(deviceId: string): number {
+  return remoteTerminalDeviceAuthEpoch.get(deviceId) ?? 0;
+}
+
+function captureRemoteTerminalAuth(deviceId: string): RemoteTerminalAuthSnapshot {
+  const wireEpochs: WsWireEpochCheck[] = [];
+  if (remoteTerminalGlobalWireEpoch) {
+    wireEpochs.push({
+      buffer: remoteTerminalGlobalWireEpoch.buffer as SharedArrayBuffer,
+      expected: Atomics.load(remoteTerminalGlobalWireEpoch, 0),
+    });
+  }
+  let deviceWireEpoch = remoteTerminalDeviceWireEpochs.get(deviceId);
+  if (!deviceWireEpoch) {
+    const created = createRemoteTerminalWireEpochCounter();
+    if (created) {
+      remoteTerminalDeviceWireEpochs.set(deviceId, created);
+      deviceWireEpoch = created;
+    }
+  }
+  if (deviceWireEpoch) {
+    wireEpochs.push({
+      buffer: deviceWireEpoch.buffer as SharedArrayBuffer,
+      expected: Atomics.load(deviceWireEpoch, 0),
+    });
+  }
+  return {
+    globalEpoch: remoteTerminalAuthEpoch,
+    deviceEpoch: getRemoteTerminalDeviceAuthEpoch(deviceId),
+    wireEpochs,
+  };
+}
 const REMOTE_TERMINAL_DISABLED_RESULT: InvokeResultPayload = {
   ok: false,
   error: {
@@ -1730,16 +1775,23 @@ function isRemoteTerminalOutputBearingReply(
   return true;
 }
 
-function isRemoteTerminalAuthCurrent(capturedEpoch: number | undefined): boolean {
-  if (capturedEpoch === undefined || capturedEpoch !== remoteTerminalAuthEpoch) return false;
+function isRemoteTerminalAuthCurrent(
+  src: string,
+  captured: RemoteTerminalAuthSnapshot | undefined,
+): boolean {
+  if (!captured) return false;
+  if (captured.globalEpoch !== remoteTerminalAuthEpoch) return false;
+  if (captured.deviceEpoch !== getRemoteTerminalDeviceAuthEpoch(src)) return false;
+  if (isControllerRevoked(src)) return false;
   const target = remoteTerminal?.() ?? null;
   if (target?.isTerminalEnabled && !target.isTerminalEnabled()) return false;
   return true;
 }
 
-function invalidateRemoteTerminalAuthorization(): void {
-  remoteTerminalAuthEpoch += 1;
+function purgeQueuedTerminalOutputs(onlySrc?: string): void {
+  const prefix = onlySrc !== undefined ? `${onlySrc}\u0000` : null;
   for (const [key, cached] of completedRemoteInvokeResults) {
+    if (prefix && !key.startsWith(prefix)) continue;
     if (
       cached.channel === DL_REMOTE_TERMINAL_CHANNEL &&
       isRemoteTerminalOutputBearingReply(cached.remoteTerminalOp, cached.result)
@@ -1749,6 +1801,7 @@ function invalidateRemoteTerminalAuthorization(): void {
     }
   }
   for (const [key, queued] of remoteInvokeResultOutbox) {
+    if (onlySrc !== undefined && queued.src !== onlySrc) continue;
     if (
       queued.channel === DL_REMOTE_TERMINAL_CHANNEL &&
       queued.result.ok &&
@@ -1760,7 +1813,7 @@ function invalidateRemoteTerminalAuthorization(): void {
       const nextResult = REMOTE_TERMINAL_DISABLED_RESULT;
       const nextBytes = invokeResultOutboxBytes(nextResult, queued.fingerprint);
       remoteInvokeResultOutboxBytes += nextBytes - queued.bytes;
-      const { remoteTerminalAuthEpoch: _droppedEpoch, ...rest } = queued;
+      const { remoteTerminalAuth: _droppedAuth, ...rest } = queued;
       // 必须替换队列项对象引用：若此前已有挂起的异步 bot 授权回调持有旧对象与旧成功回包，
       // 替换引用后其对象身份检查会立即失效，不会在关后重开时误发旧回包。
       remoteInvokeResultOutbox.set(key, {
@@ -1770,6 +1823,25 @@ function invalidateRemoteTerminalAuthorization(): void {
       });
     }
   }
+}
+
+function invalidateRemoteTerminalAuthorization(): void {
+  remoteTerminalAuthEpoch += 1;
+  if (remoteTerminalGlobalWireEpoch) {
+    Atomics.add(remoteTerminalGlobalWireEpoch, 0, 1);
+  }
+  purgeQueuedTerminalOutputs();
+  activeClient?.scrubUnauthorizedPending?.();
+}
+
+function invalidateRemoteTerminalAuthorizationForDevice(deviceId: string): void {
+  remoteTerminalDeviceAuthEpoch.set(deviceId, getRemoteTerminalDeviceAuthEpoch(deviceId) + 1);
+  const deviceWireEpoch = remoteTerminalDeviceWireEpochs.get(deviceId);
+  if (deviceWireEpoch) {
+    Atomics.add(deviceWireEpoch, 0, 1);
+    remoteTerminalDeviceWireEpochs.delete(deviceId);
+  }
+  purgeQueuedTerminalOutputs(deviceId);
   activeClient?.scrubUnauthorizedPending?.();
 }
 /**
@@ -3501,15 +3573,20 @@ function sendPushBestEffort(
   channel: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
-  isCurrent?: () => boolean,
+  isCurrentOrGuard?: (() => boolean) | OutboundSendGuard,
 ): void {
+  const isCurrent = typeof isCurrentOrGuard === 'function'
+    ? isCurrentOrGuard
+    : isCurrentOrGuard?.isAuthorized;
   const sendGuard: OutboundSendGuard | undefined =
-    channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL && isCurrent
-      ? { isAuthorized: isCurrent }
+    channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL && isCurrentOrGuard
+      ? (typeof isCurrentOrGuard === 'function' ? { isAuthorized: isCurrentOrGuard } : isCurrentOrGuard)
       : undefined;
   sendBotCheckedPush(dst, channel, payload,
     (projected) => {
-      if (!isCurrent || isCurrent()) sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp, sendGuard);
+      if (!isCurrent || isCurrent()) {
+        sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp, sendGuard);
+      }
     },
     (error) => reportPushFailure(dst, channel, error));
 }
@@ -3891,6 +3968,7 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
   remoteTerminal?.()?.controllerGone(deviceId);
+  invalidateRemoteTerminalAuthorizationForDevice(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   topicSubscriptionControllers.delete(deviceId);
   offlinePushQueue.clear(deviceId);
@@ -4299,7 +4377,7 @@ async function handleInvoke(
       payload?.args,
       fingerprint,
       queued.coalescedWaiter,
-      queued.remoteTerminalAuthEpoch,
+      queued.remoteTerminalAuth,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -4320,7 +4398,7 @@ async function handleInvoke(
       payload?.args,
       fingerprint,
       false,
-      cached.remoteTerminalAuthEpoch,
+      cached.remoteTerminalAuth,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'cached invoke-result could not be queued');
     }
@@ -4344,7 +4422,7 @@ async function handleInvoke(
       payload?.args,
       fingerprint,
       inFlight.coalescedWaiter,
-      inFlight.remoteTerminalAuthEpoch,
+      inFlight.remoteTerminalAuth,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'in-flight invoke-result could not be queued');
     }
@@ -4499,8 +4577,8 @@ async function handleInvoke(
     request: diagnosticRef(requestId), src: diagnosticRef(src), channel: diagnosticChannel(payload?.channel ?? 'unknown'),
     operation: payload ? diagnosticOperation(payload) : 'unknown', ...fields,
   }), undefined, intendedHoldMs);
-  const invokeTerminalAuthEpoch =
-    payload?.channel === DL_REMOTE_TERMINAL_CHANNEL ? remoteTerminalAuthEpoch : undefined;
+  const invokeTerminalAuth =
+    payload?.channel === DL_REMOTE_TERMINAL_CHANNEL ? captureRemoteTerminalAuth(src) : undefined;
   const executionPromise = Promise.resolve()
     .then(() => executeInvoke(src, payload, timing))
     .catch((err): InvokeResultPayload => {
@@ -4534,7 +4612,7 @@ async function handleInvoke(
     bytes: invokeBytes,
     fingerprint,
     linkEpoch: invokeLinkEpoch,
-    ...(invokeTerminalAuthEpoch !== undefined ? { remoteTerminalAuthEpoch: invokeTerminalAuthEpoch } : {}),
+    ...(invokeTerminalAuth !== undefined ? { remoteTerminalAuth: invokeTerminalAuth } : {}),
   };
   inFlightRemoteInvokeResults.set(cacheKey, inFlightEntry);
   inFlightRemoteInvokeBytes += invokeBytes;
@@ -4577,7 +4655,7 @@ async function handleInvoke(
     payload?.args,
     fingerprint,
     false,
-    invokeTerminalAuthEpoch,
+    invokeTerminalAuth,
   );
   if (slowResultLabel) log.debug(`remote invoke slow result handed off ${slowResultLabel} accepted=${accepted}`);
   if (!accepted) {
@@ -4779,7 +4857,7 @@ function rememberRemoteInvokeResult(
   result: InvokeResultPayload,
   channel?: string,
   remoteTerminalOp?: string,
-  remoteTerminalAuthEpochAtCapture?: number,
+  remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
 ): void {
   const serialized = safeJsonStringify(result);
   if (!serialized) return;
@@ -4795,8 +4873,8 @@ function rememberRemoteInvokeResult(
     fingerprint,
     ...(channel !== undefined ? { channel } : {}),
     ...(remoteTerminalOp !== undefined ? { remoteTerminalOp } : {}),
-    ...(remoteTerminalAuthEpochAtCapture !== undefined
-      ? { remoteTerminalAuthEpoch: remoteTerminalAuthEpochAtCapture }
+    ...(remoteTerminalAuthAtCapture !== undefined
+      ? { remoteTerminalAuth: remoteTerminalAuthAtCapture }
       : {}),
   });
   completedRemoteInvokeResultBytes += bytes;
@@ -4823,6 +4901,7 @@ function clearRemoteInvokeResultsFor(deviceId: string): void {
 
 function clearRemoteInvokeStateFor(deviceId: string): void {
   remoteInvokeLinkEpoch.set(deviceId, (remoteInvokeLinkEpoch.get(deviceId) ?? 0) + 1);
+  invalidateRemoteTerminalAuthorizationForDevice(deviceId);
   clearRemoteInvokeResultsFor(deviceId);
   const prefix = `${deviceId}\u0000`;
   for (const [key, queued] of remoteInvokeResultOutbox) {
@@ -4962,7 +5041,7 @@ function sendInvokeResultSafe(
   args?: unknown[],
   fingerprint?: string,
   coalescedWaiter = false,
-  remoteTerminalAuthEpochAtCapture?: number,
+  remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -5000,7 +5079,7 @@ function sendInvokeResultSafe(
     channel,
     args,
     true,
-    remoteTerminalAuthEpochAtCapture,
+    remoteTerminalAuthAtCapture,
   );
   // 以真正能上 wire 的结果作为去重真相：超限原结果若被 compact/改成结构化错误，
   // 不能把缓存留在原始大对象上，否则缓存可能自淘汰且重复 requestId 会再次执行。
@@ -5025,7 +5104,7 @@ function sendInvokeResultSafe(
       attempt.result,
       channel,
       remoteTerminalOp,
-      remoteTerminalAuthEpochAtCapture,
+      remoteTerminalAuthAtCapture,
     );
   }
   if (attempt.sent) {
@@ -5041,8 +5120,8 @@ function sendInvokeResultSafe(
     fingerprint,
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
-    ...(remoteTerminalAuthEpochAtCapture !== undefined
-      ? { remoteTerminalAuthEpoch: remoteTerminalAuthEpochAtCapture }
+    ...(remoteTerminalAuthAtCapture !== undefined
+      ? { remoteTerminalAuth: remoteTerminalAuthAtCapture }
       : {}),
     ...(coalescedWaiter ? { coalescedWaiter: true } : {}),
   });
@@ -5056,7 +5135,7 @@ function trySendInvokeResult(
   channel?: string,
   args?: unknown[],
   logFailure = true,
-  remoteTerminalAuthEpochAtCapture?: number,
+  remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
 ): { sent: true; result: InvokeResultPayload } | { sent: false; result: InvokeResultPayload } {
   if (isSharedTaskPeer(src)) {
     const sharedTask = captureSharedTaskPeer(src);
@@ -5080,12 +5159,15 @@ function trySendInvokeResult(
     result.ok &&
     isRemoteTerminalOutputBearingReply(extractRemoteTerminalOp(channel, args), result)
   ) {
-    if (!isRemoteTerminalAuthCurrent(remoteTerminalAuthEpochAtCapture)) {
+    if (!isRemoteTerminalAuthCurrent(src, remoteTerminalAuthAtCapture)) {
       result = REMOTE_TERMINAL_DISABLED_RESULT;
     } else {
       terminalSendGuard = {
-        isAuthorized: () => isRemoteTerminalAuthCurrent(remoteTerminalAuthEpochAtCapture),
+        isAuthorized: () => isRemoteTerminalAuthCurrent(src, remoteTerminalAuthAtCapture),
         revokedPayload: REMOTE_TERMINAL_DISABLED_RESULT,
+        ...(remoteTerminalAuthAtCapture?.wireEpochs.length
+          ? { wireEpochs: remoteTerminalAuthAtCapture.wireEpochs }
+          : {}),
       };
     }
   }
@@ -5281,7 +5363,7 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
   botInvokeOutboxChecks.add(key);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = remoteInvokeLinkEpoch.get(queued.src) ?? 0;
-  const capturedTerminalAuthEpoch = queued.remoteTerminalAuthEpoch;
+  const capturedTerminalAuth = queued.remoteTerminalAuth;
   void authorizeRemoteBotResult(queued.channel, queued.args, queued.result).then((result) => {
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
@@ -5294,7 +5376,7 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
       queued.args,
       queued.fingerprint,
       queued.coalescedWaiter,
-      capturedTerminalAuthEpoch,
+      capturedTerminalAuth,
     );
   }).catch(() => log.warn('remote Bot reply authorization failed')).finally(() => {
     botInvokeOutboxChecks.delete(key);
@@ -5344,7 +5426,7 @@ function flushRemoteInvokeResultOutbox(onlySrc?: string): void {
       queued.channel,
       queued.args,
       false,
-      queued.remoteTerminalAuthEpoch,
+      queued.remoteTerminalAuth,
     );
     if (!attempt.sent) {
       blockedPeers.add(queued.src);
@@ -6888,7 +6970,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       };
     }
     try {
-      const invokeAuthEpoch = remoteTerminalAuthEpoch;
+      const invokeAuth = captureRemoteTerminalAuth(src);
       const result = await timing.measure('handler', () =>
         target.handleInvoke(src, (payload.args ?? [])[0], (channel, eventPayload) => {
           const requiresTerminalAuth = eventPayload.event.type !== 'closed';
@@ -6898,7 +6980,10 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
             eventPayload,
             undefined,
             requiresTerminalAuth
-              ? () => isRemoteTerminalAuthCurrent(invokeAuthEpoch)
+              ? {
+                  isAuthorized: () => isRemoteTerminalAuthCurrent(src, invokeAuth),
+                  ...(invokeAuth.wireEpochs.length ? { wireEpochs: invokeAuth.wireEpochs } : {}),
+                }
               : undefined,
           );
         }),
@@ -7228,6 +7313,9 @@ const __testing = {
     inFlightRemoteInvokeCount = 0;
     completedRemoteInvokeResults.clear();
     remoteTerminalAuthEpoch = 0;
+    remoteTerminalDeviceAuthEpoch.clear();
+    remoteTerminalGlobalWireEpoch = createRemoteTerminalWireEpochCounter();
+    remoteTerminalDeviceWireEpochs.clear();
     providerShareDenialLoggedAt.clear();
     providerGroupRemoteHandler = null;
     deviceRemoteSettingsRemoteHandler = null;

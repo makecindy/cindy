@@ -572,10 +572,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     requestId: string,
     payload: InvokeResultPayload,
     sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
   ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard);
-    else super.sendInvokeResult(dst, requestId, payload, sendGuard);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
+    else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
@@ -589,10 +590,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     payload: unknown,
     ownerStamp?: PushOwnerStamp,
     sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
   ): void {
     const connection = this.routed(dst);
-    if (connection) connection.sendPush(dst, channel, payload, ownerStamp, sendGuard);
-    else super.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+    if (connection) connection.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+    else super.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
   }
 
   override scrubUnauthorizedPending(): void {

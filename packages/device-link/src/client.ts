@@ -109,6 +109,7 @@ import {
 } from './transport.js';
 import { PLUGIN_SYNC_CHANNEL } from './pluginSyncProtocol.js';
 import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
+import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
 import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, PROVIDER_SHARE_DIRECT_CAPABILITY, DirectLinkNegotiator, parseDirectSignal,
   type DirectRuntime, type DirectDiagnostic, type DirectDiagnosticReason } from './directNegotiation.js';
@@ -311,9 +312,31 @@ export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
 
 // ─── host 注入契约 ────────────────────────────────────────────────────────────
 
+/** Cross-thread SharedArrayBuffer atomic epoch check for guarded outbound frames. */
+export interface WsWireEpochCheck {
+  buffer: SharedArrayBuffer;
+  expected: number;
+}
+
+/**
+ * Authorization guard forwarded down to async encrypted socket queues (e.g. AgentNetWorkerSocket,
+ * PortableSocket.pending, NativeTransport.Outgoing, WASM SendStream) so frames already handed to
+ * `ws.send()` are replaced or dropped right before engine submission if authorization is revoked.
+ */
+export interface WsWireGuard {
+  /** Synchronous in-thread check (optional; used when running in the same thread). */
+  isAuthorized?: () => boolean;
+  /** Atomic SharedArrayBuffer epoch checks (all must match `Atomics.load(view, 0) === expected`). */
+  epochs?: readonly WsWireEpochCheck[];
+  /** Serialized replacement Device Link frame (preserving reliable seq), or null to drop. */
+  replacement: string | null;
+}
+
 /** ws 库风格的最小 socket 接口(host 注入 ctor;测试注入 fake) */
 export interface WsLike {
   send(data: string): void;
+  /** Optional guarded send implemented by async encrypted sockets (AgentNetSocket / AgentNetWorkerSocket). */
+  sendGuarded?(data: string, wireGuard: WsWireGuard): void;
   close(code?: number, reason?: string): void;
   terminate?(): void;
   /** browser / ws 都提供的发送缓冲字节数；缺省表示 host 无法观测。 */
@@ -369,6 +392,17 @@ export interface OutboundSendGuard {
    * cleanly without writing revoked data.
    */
   revokedPayload?: InvokeResultPayload;
+  /**
+   * Optional SharedArrayBuffer atomic epoch checks forwarded to encrypted socket queues
+   * (worker thread / PortableSocket / NativeTransport / WASM SendStream) so frames already
+   * passed to `ws.send()` are revoked before native/WASM engine submission.
+   */
+  wireEpochs?: readonly WsWireEpochCheck[];
+}
+
+interface WireFrameSendGuard extends OutboundSendGuard {
+  /** Pre-built replacement wire envelope (e.g. reliable frame at same seq), or null to drop. */
+  replacementEnvelope?: Envelope | null;
 }
 
 interface RelayChallengeQueue {
@@ -2380,7 +2414,13 @@ export class DeviceLinkClient {
        * marks its failure `inFlight`), before the call settles. A call that settles without it never wrote its request:
        * refused by `preSend`, the queue or the route, or expired before writing. A handshake's writes never count.
        */
-      onRequestWritten?: () => void },
+      onRequestWritten?: () => void;
+      /**
+       * Allow sending on an unlinked/legacy Device Link transport even when this peer's old Device Link
+       * was explicitly closed, used by `routeSessionPeers` only while the peer's active control link is
+       * open on Agent-Net.
+       */
+      allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
@@ -2449,6 +2489,7 @@ export class DeviceLinkClient {
               noteRequestWritten();
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
           },
         );
         this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload);
@@ -2544,6 +2585,7 @@ export class DeviceLinkClient {
     requestId: string,
     payload: InvokeResultPayload,
     sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
   ): void {
     if (this.isInboundReadInvokeExplicitlyRetired(dst, requestId)) {
       this.log.debug(
@@ -2600,9 +2642,10 @@ export class DeviceLinkClient {
       }
       return;
     }
-    const allowClosedLegacyResponse = peer?.unlinkedLegacyResponseIds.has(requestId) === true;
-    this.sendPeerEnvelope(env, allowClosedLegacyResponse, undefined, sendGuard);
-    if (allowClosedLegacyResponse) peer?.unlinkedLegacyResponseIds.delete(requestId);
+    const allowClosed = allowClosedLegacyResponse === true
+      || peer?.unlinkedLegacyResponseIds.has(requestId) === true;
+    this.sendPeerEnvelope(env, allowClosed, undefined, sendGuard);
+    if (peer?.unlinkedLegacyResponseIds.has(requestId)) peer.unlinkedLegacyResponseIds.delete(requestId);
   }
 
   /** 被控端:回 link-accept。返回 true 表示这是当前入站链路已应答过的同一 link-open，只原样重发了那个 accept。 */
@@ -2717,6 +2760,7 @@ export class DeviceLinkClient {
     payload: unknown,
     ownerStamp?: import('./protocol.js').PushOwnerStamp,
     sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse = false,
   ): void {
     if (sendGuard && !sendGuard.isAuthorized()) return;
     payload = encodeModelSpeedPayload(channel, payload);
@@ -2745,7 +2789,7 @@ export class DeviceLinkClient {
     }
     this.sendPeerEnvelope(
       { v: PROTOCOL_VERSION, kind: 'push', dst, payload: pushPayload },
-      false,
+      allowClosedLegacyResponse,
       undefined,
       sendGuard,
     );
@@ -2822,7 +2866,11 @@ export class DeviceLinkClient {
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
     canRerouteBeforeWrite?: () => boolean,
     /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
-    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void },
+    lifecycle?: {
+      onFirstWrite?: () => void;
+      onCreatedControls?: (controls: ListingUnderlyingControls) => void;
+      allowClosedTargetTransport?: boolean;
+    },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
       return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
@@ -3018,7 +3066,11 @@ export class DeviceLinkClient {
         const outbound = { ...env, id };
         if (outbound.kind === 'link-open' && outbound.dst) this.beginRecoveryTrace(outbound.dst, id);
         if (outbound.kind === 'invoke' && outbound.dst) {
-          const reliable = this.sendPeerEnvelope(outbound, false, canRerouteBeforeWrite);
+          const reliable = this.sendPeerEnvelope(
+            outbound,
+            lifecycle?.allowClosedTargetTransport === true,
+            canRerouteBeforeWrite,
+          );
           if (reliable) {
             const pending = this.pending.get(id);
             if (pending) {
@@ -5236,13 +5288,28 @@ export class DeviceLinkClient {
         this.replacePendingWithSkip(peer, pending.seq, pending);
       }
     }
+    const baseSeq = this.getTransportBaseSeq(peer);
     const frames = encodeReliableFrames(
       pending.envelope,
       peer.streamId,
       pending.seq,
-      this.getTransportBaseSeq(peer),
+      baseSeq,
       outboundDeadlineMs,
     );
+    let reliableReplacementFrame: Envelope | null | undefined;
+    if (pending.sendGuard) {
+      const replacementLogicalEnv: Envelope =
+        pending.envelope.kind === 'invoke-result' && pending.sendGuard.revokedPayload
+          ? { ...pending.envelope, payload: pending.sendGuard.revokedPayload }
+          : { ...pending.envelope, payload: makeTransportSkipPayload() };
+      const encodedReplacement = encodeReliableFrames(
+        replacementLogicalEnv,
+        peer.streamId,
+        pending.seq,
+        baseSeq,
+      );
+      reliableReplacementFrame = encodedReplacement.length === 1 ? encodedReplacement[0] : null;
+    }
     const wireBytes = this.measureReliableFrames(frames);
     const direct = this.directChannelForSend(pending.envelope.dst!, peer);
     if (direct) {
@@ -5308,10 +5375,18 @@ export class DeviceLinkClient {
     let writtenBytes = 0;
     try {
       this.assertWebSocketCapacity(wireBytes);
-      for (const frame of frames) {
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i]!;
+        const frameSendGuard: WireFrameSendGuard | undefined = pending.sendGuard
+          ? {
+              isAuthorized: pending.sendGuard.isAuthorized,
+              ...(pending.sendGuard.wireEpochs ? { wireEpochs: pending.sendGuard.wireEpochs } : {}),
+              replacementEnvelope: i === 0 ? (reliableReplacementFrame ?? null) : null,
+            }
+          : undefined;
         // pending 可在 link down 时入队，并在后续 link generation 才首次上网；
         // 路由错误必须归属每次真实物理发送，而不是逻辑消息的入队代次。
-        this.sendRoutedEnvelope(frame, peer.linkGeneration, true);
+        this.sendRoutedEnvelope(frame, peer.linkGeneration, true, frameSendGuard);
         writtenBytes += byteLength(JSON.stringify(encodeScopedEnvelope(frame, ALL_SCOPES)));
         pending.sent = true;
         sent += 1;
@@ -5904,12 +5979,20 @@ export class DeviceLinkClient {
   private sendEnvelope(
     env: Envelope,
     allowAuthenticationQueue = true,
-    sendGuard?: OutboundSendGuard,
+    sendGuard?: WireFrameSendGuard,
   ): boolean {
     this.assertTransportAllowed();
+    const resolveReplacementEnvelope = (guard: WireFrameSendGuard): Envelope | null => {
+      if (guard.replacementEnvelope !== undefined) return guard.replacementEnvelope;
+      if (env.kind === 'invoke-result' && guard.revokedPayload) {
+        return { ...env, payload: guard.revokedPayload };
+      }
+      return null;
+    };
     if (sendGuard && !sendGuard.isAuthorized()) {
-      if (env.kind === 'invoke-result' && sendGuard.revokedPayload) {
-        env = { ...env, payload: sendGuard.revokedPayload };
+      const replacementEnv = resolveReplacementEnvelope(sendGuard);
+      if (replacementEnv) {
+        env = replacementEnv;
         sendGuard = undefined;
       } else {
         return false;
@@ -5918,8 +6001,10 @@ export class DeviceLinkClient {
     const ws = this.ws;
     if (!ws) throw new DeviceLinkError('NOT_CONNECTED', 'no active connection');
     let wire = encodeScopedEnvelope(env, this.scopeSupport());
+    let frameAuthForReplacement: DeviceLinkFrameAuth | null | undefined;
     if (wire.dst && ROUTED_KINDS.has(wire.kind)) {
       const frameAuth = this.opts.frameAuth?.();
+      frameAuthForReplacement = frameAuth;
       if (frameAuth?.peerChallenge && !relayAuthHandshake(wire) && frameAuth.peerChallenge.state(wire.dst) !== 'ready') {
         const bytes = byteLength(JSON.stringify(wire));
         if (bytes > MAX_FRAME_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'frame exceeds relay authentication budget');
@@ -5971,7 +6056,31 @@ export class DeviceLinkClient {
     if (legacyData && burstBudget && !burstBudget.take(peerId, 1, this.getRelayBurstPeers(peerId), this.monotonicNow())) {
       throw new DeviceLinkError('BACKPRESSURE', 'relay frame burst budget is full');
     }
-    try { ws.send(text); }
+    let wireGuard: WsWireGuard | undefined;
+    if (sendGuard) {
+      let replacementText: string | null = null;
+      const replacementEnv = resolveReplacementEnvelope(sendGuard);
+      if (replacementEnv) {
+        let replacementWire = encodeScopedEnvelope(replacementEnv, this.scopeSupport());
+        if (replacementWire.dst && ROUTED_KINDS.has(replacementWire.kind)) {
+          const auth = frameAuthForReplacement?.sign(replacementWire);
+          if (auth !== undefined) replacementWire = { ...replacementWire, auth } as Envelope;
+        }
+        const candidate = JSON.stringify(replacementWire);
+        if (byteLength(candidate) <= MAX_FRAME_BYTES) {
+          replacementText = candidate;
+        }
+      }
+      wireGuard = {
+        isAuthorized: sendGuard.isAuthorized,
+        ...(sendGuard.wireEpochs?.length ? { epochs: sendGuard.wireEpochs } : {}),
+        replacement: replacementText,
+      };
+    }
+    try {
+      if (wireGuard && ws.sendGuarded) ws.sendGuarded(text, wireGuard);
+      else ws.send(text);
+    }
     catch (error) {
       if (legacyData) burstBudget?.refund(peerId, 1);
       throw error;
@@ -5984,7 +6093,7 @@ export class DeviceLinkClient {
     env: Envelope,
     linkGeneration?: number,
     requirePhysicalWrite = false,
-    sendGuard?: OutboundSendGuard,
+    sendGuard?: WireFrameSendGuard,
   ): string | undefined {
     if (!env.dst) {
       this.sendEnvelope(env, true, sendGuard);
@@ -8124,9 +8233,16 @@ export function isUnlinkedPushChannel(channel: string): boolean {
 }
 
 function isUnlinkedLegacyEnvelope(env: Envelope): boolean {
-  const payload = env.payload as { channel?: unknown } | undefined;
+  const payload = env.payload as { channel?: unknown; args?: unknown[] } | undefined;
   if (typeof payload?.channel !== 'string') return false;
-  if (env.kind === 'invoke') return UNLINKED_LEGACY_INVOKE_CHANNELS.has(payload.channel);
+  if (env.kind === 'invoke') {
+    if (UNLINKED_LEGACY_INVOKE_CHANNELS.has(payload.channel)) return true;
+    if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+      const op = (payload.args?.[0] as { op?: unknown } | undefined)?.op;
+      return op === 'status';
+    }
+    return false;
+  }
   if (env.kind === 'push') return UNLINKED_LEGACY_PUSH_CHANNELS.has(payload.channel);
   return false;
 }

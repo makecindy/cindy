@@ -363,10 +363,15 @@ class CoreChannel implements PeerChannel {
     this.router.onLocalNetworkChanged();
   }
 
-  send(bytes: Uint8Array): void {
+  send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard): void {
     if (this.events.closed) return;
+    if (guard && !guard.isAuthorized()) {
+      if (!guard.replacement || guard.replacement.length === 0) return;
+      bytes = guard.replacement;
+      guard = undefined;
+    }
     if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
-    this.outbound.write(bytes);
+    this.outbound.write(bytes, guard);
   }
 
   get bufferedAmount(): number { return this.outbound.pendingBytes + this.control.pendingBytes; }

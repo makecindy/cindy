@@ -113,8 +113,18 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
   const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => {
     // 远程终端始终经 Device Link 传输，不进入 Agent-Net 会话。
+    // 当普通控制链路已走 Agent-Net 且就绪、而旧 Device Link 曾显式关闭时，允许复用底层加密
+    // Device Link 传输而不触发 LINK_NOT_OPEN；未建立任何控制链路时保持 fail-closed（status 探测除外）。
     if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL) {
-      return target.invoke(dst, payload, timeoutMs, options);
+      const allowClosedTargetTransport = links.ownsOutbound(dst) && links.isLinkReady(dst);
+      return target.invoke(
+        dst,
+        payload,
+        timeoutMs,
+        allowClosedTargetTransport
+          ? { ...options, allowClosedTargetTransport: true }
+          : options,
+      );
     }
     return routed(dst, async (useSession) => {
     const desktop = !isScopedPeer(dst) && payload.channel === REMOTE_DESKTOP_CHANNEL
@@ -278,17 +288,29 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);
     },
-    sendInvokeResult: (dst, requestId, payload, sendGuard) =>
-      (links.ownsRequest(dst, requestId)
-        ? links.sendInvokeResult(dst, requestId, payload, sendGuard)
-        : target.sendInvokeResult(dst, requestId, payload, sendGuard)),
+    sendInvokeResult: (dst, requestId, payload, sendGuard, allowClosedLegacyResponse) => {
+      if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendGuard);
+      const allowClosed = allowClosedLegacyResponse === true || links.ownsInbound(dst);
+      return allowClosed
+        ? target.sendInvokeResult(dst, requestId, payload, sendGuard, true)
+        : target.sendInvokeResult(dst, requestId, payload, sendGuard);
+    },
     // 不需要链路的同账号请求与同步（允许被控请求、插件同步、词典）：有会话就走会话，否则照旧 Device Link 的无链路推送。
     // 远程终端事件推送始终经 Device Link（享受完整写线前撤权门禁），即使同对端存在活跃 Agent-Net 会话。
-    sendPush: (dst, channel, payload, ownerStamp, sendGuard) =>
-      (channel !== DL_REMOTE_TERMINAL_EVENT_CHANNEL
+    sendPush: (dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse) => {
+      if (
+        channel !== DL_REMOTE_TERMINAL_EVENT_CHANNEL
         && (links.ownsInbound(dst) || (isSessionUnlinkedPushChannel(channel) && links.available(dst)))
-        ? links.sendPush(dst, channel, payload, ownerStamp, sendGuard)
-        : target.sendPush(dst, channel, payload, ownerStamp, sendGuard)),
+      ) {
+        return links.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+      }
+      const allowClosed =
+        allowClosedLegacyResponse === true
+        || (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL && links.ownsInbound(dst));
+      return allowClosed
+        ? target.sendPush(dst, channel, payload, ownerStamp, sendGuard, true)
+        : target.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+    },
   };
   const merged: Pick<PeerLinks, PeerLinkMergedMethod> = {
     onFrame: (cb: (env: Envelope) => unknown) => both(

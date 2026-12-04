@@ -3,7 +3,7 @@ import {
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
-  type PeerChannel, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
+  type PeerChannel, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
 import { PathRouter, type PathRouteEvent } from './pathRouter.js';
@@ -694,6 +694,8 @@ export class NativeTransport implements Transport {
     if (this.pendingBytes + bytes > MAX_PENDING) throw new Error('NATIVE_TRANSPORT_BACKPRESSURE');
     this.pendingBytes += bytes;
   }
+  /** Adjusts reservation for an in-place guard replacement without failing flush/plan on backpressure. */
+  reserveUnchecked(bytes: number): void { this.pendingBytes += bytes; }
   release(bytes: number): void { this.pendingBytes = Math.max(0, this.pendingBytes - bytes); }
   private schedule(delay = now() < this.activeUntil ? FAST_POLL_MS : IDLE_POLL_MS): void {
     if (this.closed || this.timer || this.polling) return;
@@ -783,7 +785,13 @@ export class NativeTransport implements Transport {
     for (const channel of [...this.channels.values()]) {
       if (!channel.moving || !this.options.admit(channel.remoteId)) continue;
       planned.push(channel);
-      try { writes.push(...await channel.plan(budget)); }
+      try { await channel.prepareStreams(); }
+      catch { channel.close({ drain: false }); this.engine.assertCurrent?.(); }
+    }
+    if (this.closed) return;
+    for (const channel of planned) {
+      if (!channel.moving || !this.options.admit(channel.remoteId)) continue;
+      try { writes.push(...channel.plan(budget)); }
       catch { channel.close({ drain: false }); this.engine.assertCurrent?.(); }
     }
     for (const write of writes) parts.push(write.bytes);
@@ -1072,7 +1080,7 @@ export class NativeTransport implements Transport {
 /** One outgoing stream: bytes queued in JS until the engine takes them, and what the engine still holds of it. */
 class Outgoing {
   stream: number | null = null;
-  items: { bytes: Uint8Array; offset: number }[] = [];
+  items: { bytes: Uint8Array; offset: number; guard?: PeerChannelSendGuard }[] = [];
   queued = 0;
   /** Bytes in the core's send buffer for this stream at the last poll (0 on builds without `stream-buffered`). */
   core = 0;
@@ -1082,7 +1090,10 @@ class Outgoing {
    */
   short = false;
   constructor(readonly priority: 'interactive' | 'normal' | 'background', readonly reserved: boolean) {}
-  push(bytes: Uint8Array): void { this.items.push({ bytes, offset: 0 }); this.queued += bytes.length; }
+  push(bytes: Uint8Array, guard?: PeerChannelSendGuard): void {
+    this.items.push({ bytes, offset: 0, ...(guard ? { guard } : {}) });
+    this.queued += bytes.length;
+  }
 }
 
 /**
@@ -1221,10 +1232,15 @@ class NativeChannel implements PeerChannel {
   }
   /** Local network changed: drop stale direct RTT / auto-switch cooldown and re-probe direct if currently relayed. */
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
-  send(bytes: Uint8Array): void {
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard): void {
     if (this.events.closed) throw new Error('NATIVE_CONNECTION_CLOSED');
+    if (guard && !guard.isAuthorized()) {
+      if (!guard.replacement || guard.replacement.length === 0) return;
+      bytes = guard.replacement;
+      guard = undefined;
+    }
     this.owner.reserve(bytes.length);
-    this.data.push(bytes.slice());
+    this.data.push(bytes.slice(), guard);
     this.owner.wake();
   }
   get bufferedAmount(): number { return this.data.queued + this.control.queued; }
@@ -1367,21 +1383,57 @@ class NativeChannel implements PeerChannel {
   /** `bufferedAmount` when the turn's writes were planned, for `afterWrites`. */
   private plannedFrom = 0;
   /**
-   * `binary-io`: this turn's writes, in `order` and as `flushStream` would make them, at most `budget.bytes` and `budget.writes` in
-   * all. Nothing is taken from the queues here: `consume` takes what the engine answers it took, and the rest goes next turn.
+   * Resolves unstarted (`offset === 0`) guarded items right before engine submission: revoked items are
+   * replaced in-place with their sanitized replacement bytes or dropped cleanly before any byte reaches
+   * the native engine.
    */
-  async plan(budget: { bytes: number; writes: number }): Promise<PlannedWrite[]> {
+  private resolveGuardedItems(outgoing: Outgoing): void {
+    for (let i = 0; i < outgoing.items.length;) {
+      const item = outgoing.items[i]!;
+      if (item.offset === 0 && item.guard && !item.guard.isAuthorized()) {
+        outgoing.queued -= item.bytes.length;
+        if (outgoing.reserved) this.owner.release(item.bytes.length);
+        const replacement = item.guard.replacement;
+        if (replacement && replacement.length > 0) {
+          item.bytes = replacement;
+          item.guard = undefined;
+          outgoing.queued += replacement.length;
+          if (outgoing.reserved) this.owner.reserveUnchecked(replacement.length);
+          i += 1;
+        } else {
+          outgoing.items.splice(i, 1);
+        }
+        continue;
+      }
+      i += 1;
+    }
+  }
+  /** `binary-io`: opens any streams with pending writes before the synchronous `plan` -> `io` step. */
+  async prepareStreams(): Promise<void> {
+    if (this.disposed) return;
+    if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return; }
+    for (const outgoing of this.order()) {
+      while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
+      this.resolveGuardedItems(outgoing);
+      if (!outgoing.items.length || outgoing.stream !== null) continue;
+      await this.open(outgoing);
+      if (this.disposed) return;
+    }
+  }
+  /**
+   * `binary-io`: this turn's writes, in `order` and as `flushStream` would make them, at most `budget.bytes` and `budget.writes` in
+   * all. Runs synchronously right before `io`, with no `await` between guard checks and engine submission.
+   * Nothing is taken from the queues here: `consume` takes what the engine answers it took, and the rest goes next turn.
+   */
+  plan(budget: { bytes: number; writes: number }): PlannedWrite[] {
     if (this.disposed) return [];
     if (this.closeDeadline && now() >= this.closeDeadline) { this.dispose(); return []; }
     this.plannedFrom = this.bufferedAmount;
     const writes: PlannedWrite[] = [];
     for (const outgoing of this.order()) {
       while (outgoing.items.length && outgoing.items[0].offset >= outgoing.items[0].bytes.length) outgoing.items.shift();
-      if (!outgoing.items.length || budget.bytes <= 0 || budget.writes <= 0) continue;
-      if (outgoing.stream === null && !await this.open(outgoing)) continue;
-      if (this.disposed) return [];
-      // Given up while its stream opened.
-      if (!outgoing.items.length) continue;
+      this.resolveGuardedItems(outgoing);
+      if (!outgoing.items.length || outgoing.stream === null || budget.bytes <= 0 || budget.writes <= 0) continue;
       let index = 0, offset = outgoing.items[0].offset;
       for (let turn = 0; turn < (outgoing.short ? 1 : WRITES_PER_STREAM) && index < outgoing.items.length && budget.bytes > 0 && budget.writes > 0; turn++) {
         const item = outgoing.items[index];
@@ -1425,9 +1477,12 @@ class NativeChannel implements PeerChannel {
     return true;
   }
   private async flushStream(outgoing: Outgoing): Promise<void> {
+    this.resolveGuardedItems(outgoing);
     if (!outgoing.items.length) return;
     if (outgoing.stream === null && !await this.open(outgoing)) return;
     for (let turn = 0; turn < WRITES_PER_STREAM && outgoing.items.length && !this.disposed; turn++) {
+      this.resolveGuardedItems(outgoing);
+      if (!outgoing.items.length) break;
       const item = outgoing.items[0], part = item.bytes.subarray(item.offset, item.offset + WRITE_CHUNK);
       const written = await this.owner.call<number>({ op: 'write', id: this.id, stream: outgoing.stream, data: toBase64Url(part) });
       if (!Number.isInteger(written) || written < 0 || written > part.length) throw new Error('INVALID_NATIVE_WRITE');

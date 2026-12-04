@@ -6,10 +6,10 @@ import {
   SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY,
   type Envelope, type HelloPayload, type PresenceSnapshot,
 } from '@cindy/device-link-protocol';
-import { computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, type WsLike } from '@cindy/device-link';
+import { computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, type WsLike, type WsWireGuard } from '@cindy/device-link';
 import { CERT_LIFETIME_MS, delegationEndpointCertificate, delegationVisibleTo, type Delegation, type DeviceView } from '@cindy/agent-net-protocol';
 import { frameMatchesDelegation, scopedFrame, delegatedPeerKey, delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
-import { AGENT_NET_SESSION_V2, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES, type PathPreference, type PeerChannel, type RelayRoute, type RosterEntry, type SessionWire, type Transport } from './types.js';
+import { AGENT_NET_SESSION_V2, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES, type PathPreference, type PeerChannel, type PeerChannelSendGuard, type RelayRoute, type RosterEntry, type SessionWire, type Transport } from './types.js';
 import { SessionPeer, type SessionConfig, type SessionRole } from './session/peer.js';
 export type { SessionHandlers } from './session/peer.js';
 
@@ -119,6 +119,33 @@ class Frames {
   }
 }
 
+export function isWsWireGuardAuthorized(guard: WsWireGuard): boolean {
+  if (guard.isAuthorized && !guard.isAuthorized()) return false;
+  if (guard.epochs) {
+    for (const check of guard.epochs) {
+      if (Atomics.load(new Int32Array(check.buffer), 0) !== check.expected) return false;
+    }
+  }
+  return true;
+}
+
+function createChannelSendGuard(guard: WsWireGuard, replacement: Uint8Array | null): PeerChannelSendGuard {
+  const epochViews = guard.epochs?.map((check) => ({ view: new Int32Array(check.buffer), expected: check.expected }));
+  const syncCheck = guard.isAuthorized;
+  return {
+    isAuthorized() {
+      if (syncCheck && !syncCheck()) return false;
+      if (epochViews) {
+        for (const check of epochViews) {
+          if (Atomics.load(check.view, 0) !== check.expected) return false;
+        }
+      }
+      return true;
+    },
+    replacement,
+  };
+}
+
 /** Existing DeviceLinkClient business protocol over authenticated, encrypted Rust streams. */
 export class AgentNetSocket extends SocketEvents implements WsLike {
   private transport!: Transport;
@@ -136,7 +163,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private readonly redials = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly redialSteps = new Map<string, number>();
   /** Frames waiting for a connection; `resend`: a link-open Device Link wrote again (see write). */
-  private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean }[]>();
+  private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard }[]>();
   private pendingBytes = 0;
   private sentRequests = new Map<string, { peer: string; at: number; frame: Envelope }>();
   /** Per peer, the newest unscoped link-open and the connection it was last written to (reportLostLinkOpen). */
@@ -949,7 +976,18 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     unrefTimer(this.reconnect); this.retryMs = Math.min(15_000, this.retryMs * 2);
   }
   send(text: string): void {
+    this.sendFrame(text);
+  }
+  sendGuarded(text: string, wireGuard: WsWireGuard): void {
+    this.sendFrame(text, wireGuard);
+  }
+  private sendFrame(text: string, wireGuard?: WsWireGuard): void {
     if (this.closed) throw new Error('AGENT_NET_SOCKET_CLOSED');
+    if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
+      if (wireGuard.replacement === null) return;
+      text = wireGuard.replacement;
+      wireGuard = undefined;
+    }
     if (utf8(text).length > MAX_FRAME_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
     const frame = JSON.parse(text) as Envelope;
     if (frame.v !== PROTOCOL_VERSION) throw new Error('VERSION_MISMATCH');
@@ -988,7 +1026,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       return;
     }
     if (!ROUTED_KINDS.has(frame.kind)) return;
-    this.route(frame);
+    this.route(frame, wireGuard);
   }
   /** Delivers queued pushes in order, one at a time (the relay's push pool is shared by every account). */
   private async drainNotifications(): Promise<void> {
@@ -1019,7 +1057,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (!this.closed) this.reject(frame, 'NOTIFICATION_DELIVERY_FAILED');
     }
   }
-  private route(frame: Envelope): void {
+  private route(frame: Envelope, wireGuard?: WsWireGuard): void {
+    if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
+      if (wireGuard.replacement === null) return;
+      frame = JSON.parse(wireGuard.replacement) as Envelope;
+      wireGuard = undefined;
+    }
     const unscoped = !this.options.client.delegation && frame.sharedTask === undefined && frame.providerShare === undefined;
     let id = frame.dst;
     const own = this.ownDelegation;
@@ -1046,11 +1089,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (frame.kind === 'link-open' && unscoped) this.lastLinkOpens.set(id, { id: frame.id });
     }
     const peer = this.peers.get(id);
-    if (peer) { this.noteLinkOpenWrite(frame, peer); this.write(peer, frame, resend); return; }
+    if (peer) { this.noteLinkOpenWrite(frame, peer); this.write(peer, frame, resend, wireGuard); return; }
     const bytes = utf8(JSON.stringify(frame)).length;
     const queue = this.pending.get(id) ?? [];
     if (queue.length >= 64 || this.bufferedAmount + bytes > MAX_CHANNEL_PENDING_BYTES) { if (!resend) this.reject(frame, 'BACKPRESSURE'); return; }
-    queue.push({ frame, bytes, resend }); this.pending.set(id, queue); this.pendingBytes += bytes;
+    queue.push({ frame, bytes, resend, ...(wireGuard ? { wireGuard } : {}) }); this.pending.set(id, queue); this.pendingBytes += bytes;
     void this.dial(id).catch(() => {
       for (const item of this.pending.get(id) ?? []) { this.pendingBytes -= item.bytes; if (!item.resend) this.reject(item.frame, 'DEVICE_OFFLINE'); }
       this.pending.delete(id);
@@ -1133,7 +1176,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     for (const item of this.pending.get(deviceId) ?? []) {
       this.pendingBytes -= item.bytes;
       this.noteLinkOpenWrite(item.frame, peer);
-      this.write(peer, item.frame, item.resend);
+      this.write(peer, item.frame, item.resend, item.wireGuard);
     }
     this.pending.delete(deviceId);
     // The peer dialed again, after the simultaneous-dial window or to replace its own earlier dial: it no longer holds the
@@ -1196,9 +1239,27 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: peer.info });
   }
   /** `resend`: a copy of a request already written; failing to write it leaves the request to its caller. */
-  private write(peer: Peer, frame: Envelope, resend = false): void {
+  private write(peer: Peer, frame: Envelope, resend = false, wireGuard?: WsWireGuard): void {
+    if (wireGuard && !isWsWireGuardAuthorized(wireGuard)) {
+      if (wireGuard.replacement === null) return;
+      try { frame = JSON.parse(wireGuard.replacement) as Envelope; }
+      catch { return; }
+      wireGuard = undefined;
+    }
     const d = this.options.client.delegation ? this.ownDelegation : this.delegations.get(peer.deviceId);
     if (this.options.client.delegation && !d) return;
+    const encodeFramed = (candidate: Envelope): Uint8Array | null => {
+      if (d) {
+        const projected = scopedFrame(d, candidate, this.options.client.delegation ? 'guest' : 'host', this.options.client.delegation ? peer.deviceId : this.deviceId);
+        if (!projected) return null;
+        candidate = projected;
+      }
+      const encoded = utf8(JSON.stringify(candidate));
+      if (encoded.length > MAX_FRAME_BYTES) return null;
+      const len = new Uint8Array(4);
+      new DataView(len.buffer).setUint32(0, encoded.length, false);
+      return concatBytes([len, encoded]);
+    };
     if (d) {
       const projected = scopedFrame(d, frame, this.options.client.delegation ? 'guest' : 'host', this.options.client.delegation ? peer.deviceId : this.deviceId);
       if (!projected) return;
@@ -1212,7 +1273,23 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.reject(frame, 'BACKPRESSURE'); return;
     }
     const prefix = new Uint8Array(4); new DataView(prefix.buffer).setUint32(0, body.length, false);
-    try { peer.channel.send(concatBytes([prefix, body])); if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true; }
+    let channelGuard: PeerChannelSendGuard | undefined;
+    if (wireGuard) {
+      let replacementBytes: Uint8Array | null = null;
+      if (wireGuard.replacement !== null) {
+        try {
+          replacementBytes = encodeFramed(JSON.parse(wireGuard.replacement) as Envelope);
+        } catch {
+          replacementBytes = null;
+        }
+      }
+      channelGuard = createChannelSendGuard(wireGuard, replacementBytes);
+    }
+    try {
+      if (channelGuard) peer.channel.send(concatBytes([prefix, body]), channelGuard);
+      else peer.channel.send(concatBytes([prefix, body]));
+      if (this.bufferedAmount > DRAIN_LOW_WATER_BYTES) this.drainArmed = true;
+    }
     catch (error) {
       if (!(error instanceof Error) || !error.message.includes('BACKPRESSURE')) throw error;
       if (resend) return;
