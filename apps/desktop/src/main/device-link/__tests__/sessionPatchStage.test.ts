@@ -68,4 +68,24 @@ describe('session patch backpressure', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent).toEqual([]);
   });
+
+  // Invariant (bounded fairness): while the peer is writable, a pending task patch is sent
+  // within one pass over the other pending tasks, however often those tasks are updated.
+  // Before the fix a task updated during its own send stayed at the head of the map and was
+  // re-sent forever, so another task's deletion waited behind it indefinitely.
+  // tier: unit (fake timers, in-memory send).
+  it('does not let a task updated during its own send starve another task', async () => {
+    const sentIds: string[] = [];
+    let stage!: SessionPatchStage;
+    let n = 0;
+    const send = vi.fn(async (item: SessionPatch) => {
+      sentIds.push(item.sessionId);
+      if (item.sessionId === 'busy') stage.enqueue({ sessionId: 'busy', patch: { title: String(n++) } });
+    });
+    ({ stage } = make(() => true, send));
+    stage.enqueue({ sessionId: 'busy', patch: { title: 'start' } });
+    stage.enqueue({ sessionId: 'b', patch: { status: 'deleted' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sentIds.slice(0, 2)).toEqual(['busy', 'b']);
+  });
 });
