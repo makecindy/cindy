@@ -1,0 +1,241 @@
+{
+  "schemaVersion": "cindy-journey-v1",
+  "id": "desktop-entry",
+  "driver": "desktop",
+  "order": 10,
+  "goal": "Open an owned cold candidate and revisit a warm view",
+  "platforms": [
+    "win32"
+  ],
+  "prerequisites": [
+    "owned dedicated candidate build",
+    "explicit isolated benchmark profile",
+    "SDK-enabled candidate",
+    "visible renderer"
+  ],
+  "entry": "runUi/onPage via existing accountOptions/collectAccountTurn",
+  "dataset": {
+    "id": "synthetic-history-v1",
+    "seedFromConfig": true,
+    "provisioningWindow": "warmup",
+    "privateContent": false
+  },
+  "actions": [
+    "cold-start",
+    "warm-start",
+    "ordinary-open",
+    "buddy-open"
+  ],
+  "requiresClearConfirmation": false,
+  "requiresRecovery": false,
+  "expectedSdk": [
+    {
+      "pointId": "desktop-resource.sample",
+      "coverageFor": ["D04"],
+      "required": true,
+      "fields": [
+        "workingSet",
+        "cpuDelta"
+      ],
+      "roles": [
+        "Browser",
+        "Tab",
+        "GPU",
+        "Utility",
+        "Zygote",
+        "Sandbox helper",
+        "Pepper Plugin",
+        "Pepper Plugin Broker"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "process-window",
+      "requirementLevel": "journey-aggregate",
+      "producerBoundary": "createContinuousResourceCollector Electron ProcessMetric.type; Unknown role cannot confirm"
+    },
+    {
+      "pointId": "desktop-main.event-loop",
+      "required": true,
+      "fields": ["delay"],
+      "roles": ["main"],
+      "clockPrefixes": ["monotonic:"],
+      "associationScope": "process-window",
+      "requirementLevel": "journey-aggregate",
+      "coverageFor": ["D04"],
+      "producerBoundary": "D03 event-loop delay corroborates D04 activity cost; original capability/unit retained, no quota refresh claim"
+    },
+    {
+      "pointId": "desktop-input.handler",
+      "required": true,
+      "fields": [
+        "durationMs",
+        "composing"
+      ],
+      "roles": [
+        "renderer"
+      ],
+      "clockPrefixes": [
+        "renderer:"
+      ],
+      "associationScope": "process-window",
+      "requirementLevel": "journey-aggregate"
+    },
+    {
+      "pointId": "desktop-quota.refresh-request",
+      "required": false,
+      "auxiliaryAcceptance": true,
+      "fields": [
+        "requests",
+        "force",
+        "started"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "run",
+      "requirementLevel": "journey-aggregate",
+      "availability": "Report the auxiliary result separately from startup completion; disabled, unsupported and unknown retain evidence"
+    },
+    {
+      "pointId": "desktop-process.observed",
+      "required": true,
+      "fields": [
+        "pid",
+        "startTimeUnixMs"
+      ],
+      "roles": [
+        "Browser",
+        "Tab",
+        "GPU",
+        "Utility",
+        "Zygote",
+        "Sandbox helper",
+        "Pepper Plugin",
+        "Pepper Plugin Broker"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "run",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "producerBoundary": "createContinuousResourceCollector Electron ProcessMetric.type; Unknown role cannot confirm"
+    },
+    {
+      "pointId": "desktop-collector.heartbeat",
+      "required": true,
+      "fields": [
+        "dropped",
+        "writtenBytes",
+        "cpuUserUs",
+        "cpuSystemUs"
+      ],
+      "roles": [
+        "collector-process"
+      ],
+      "clockPrefixes": [
+        "recorder:"
+      ],
+      "associationScope": "run",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed"
+    }
+  ],
+  "expectedTerminal": [
+    "success",
+    "cancelled",
+    "failure"
+  ],
+  "cleanup": "owned resources only; confirmed release or explicit legal residency with owner/process instance",
+  "successRule": "product receipts + trigger evidence + SDK point/identity refs + complete cleanup; four ledgers separate",
+  "defaultStep": {
+    "requiredIdentity": [
+      "runId",
+      "processInstanceId"
+    ],
+    "associationScope": "process-window",
+    "notApplicableIdentity": [
+      "attemptId"
+    ],
+    "terminalRequired": true,
+    "activityRequired": true
+  },
+  "stepExpectations": {
+    "idle": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "clear-request": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "close-request": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    }
+  },
+  "requiredSteps": [
+    {
+      "id": "cold-start",
+      "rawKinds": [
+        "cold-start"
+      ],
+      "minCount": 1,
+      "minOwners": 1,
+      "scope": "run"
+    },
+    {
+      "id": "warm-start",
+      "rawKinds": [
+        "warm-start"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "ordinary-open",
+      "rawKinds": [
+        "ordinary-open"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "buddy-open",
+      "rawKinds": [
+        "buddy-open"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    }
+  ],
+  "requiredOrder": []
+}

@@ -1,0 +1,271 @@
+{
+  "capabilities": [
+    {
+      "owner": "A",
+      "name": "连续内存与资源",
+      "trigger": "真实客户端长会话与多任务8h/24h/72h；活动→空闲→关闭循环；JS与原生分配两类受控正例。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "进程角色/实例、workingSet/privateCommit、JS used/limit、external/ArrayBuffer、可得的native/embedder指标、system commit、采样时间与退出原因。不得用JS heap正常掩盖原生内存增长。",
+      "interpretationBoundary": "缓存预热平台、主动大数据加载、OS回收造成的RSS变化；不能仅凭增长命名泄漏。Oilpan报警不能依赖JS堆逼近4GiB。",
+      "acceptance": "受控JS和原生分配、负载停止/关闭/重启的连续序列可回放；峰值、低水位与缺样可定位。平台没有Oilpan接口须标unsupported，不能伪造为0。",
+      "id": "D01",
+      "platformVerified": null
+    },
+    {
+      "owner": "A",
+      "name": "进程与连接生命周期",
+      "trigger": "三引擎分别完成/取消/失败/关闭/重连；20–100次生命周期循环，普通会话与Worker路径分开。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "runtime/connection/bridge/子进程的create/attach/busy/idle/release/exit；owner引用、配置TTL、保留理由、真实pid+startTime。B提供引擎侧事件。",
+      "interpretationBoundary": "共享Codex宿主可挂多个MCP服务；活跃定时任务、合法连接池、重连保留不能按一进程一连接判泄漏。15分钟不是已批准回收契约。",
+      "acceptance": "正常完成、取消、失败、空闲、复用和关闭的事件可配对；合法共享与真正残留能由原件区分，不用一进程一连接假设。",
+      "id": "D02",
+      "platformVerified": null
+    },
+    {
+      "owner": "A",
+      "name": "主线程、GC与交互",
+      "trigger": "大MCP schema新建空对话即输入；大量文件读流；开关性能录制对照；Windows/macOS。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "input/handler/commit/可见代理时点、event-loop与外部心跳、GC阶段和暂停、main/renderer角色、采集模式。",
+      "interpretationBoundary": "后台窗口节流、IME组合状态、驱动轮询和暂停调试另标；采样调用栈为定位线索不直接证明根因。",
+      "acceptance": "未发送消息的新建对话也可记录输入停顿；受控阻塞期间旁路仍留证；真实GC与普通阻塞注入分别标记。",
+      "id": "D03",
+      "platformVerified": null
+    },
+    {
+      "owner": "A",
+      "name": "CPU、轮询、刷新与重绘",
+      "trigger": "menubar面板隐藏/显示、图标不变；Windows同步子任务轮询；企业安全软件环境分层对照。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "进程CPU累计差和墙钟、helper角色、发布/轮询/实际setter或重绘次数、状态版本、前后台和可见性。",
+      "interpretationBoundary": "负数CPU差值报采集错误；整机百分比与单核口径不能混用；多peer并不自动等于重复轮询。",
+      "acceptance": "正常状态变化与相同状态反复更新分别有实际计数；PID复用和负CPU差能被识别为数据问题。",
+      "id": "D04",
+      "platformVerified": null
+    },
+    {
+      "owner": "A",
+      "name": "数据库与历史加载",
+      "trigger": "191/500/1000会话、14万消息、长工具链；冷启动、伙伴预览、未读统计、增量消息与任务创建。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "queryName/fingerprint、operation、cursor、snapshotVersion、queue/execution/encode/delivery/render阶段、rows/bytes和可得扫描指标。",
+      "interpretationBoundary": "等行数同延迟不能推出DB锁；缺SQL执行阶段时只报请求慢。权限或数据版本变化的刷新不去重。",
+      "acceptance": "同一逻辑操作各段有身份与时钟边界；合法分页与重复请求不混；Statement.all调用栈不冒充全表扫描证据。",
+      "id": "D05",
+      "platformVerified": null
+    },
+    {
+      "owner": "B",
+      "name": "请求与分层重试",
+      "trigger": "400 body exceeds、413、409 operation conflict、断线、超长标题发布失败；真实UI路径对接本地网关，验证实际收到次数。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "logicalRequest/retryChain/parentAttempt、host/SDK/transport层、实际请求指纹、错误类别、backoff、请求次数和终态。",
+      "interpretationBoundary": "合成故障标记为测试预期，仍必须验证规则触发；429/临时5xx有退避且恢复为反例。跨层重试不能重复计数。",
+      "acceptance": "外层包装的400/413/409及瞬态错误能保留原始类别和层级；统计真实物理请求不重复计数，不修改重试策略。",
+      "id": "D06",
+      "platformVerified": null
+    },
+    {
+      "owner": "B",
+      "name": "队列、事件与任务进展",
+      "trigger": "数万delta、反复reconnect、重复thinking、未settled、取消过程中流式输出。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "enqueue/dequeue/age/depth、produce/consume、message_update类型/序号/批量、产品terminal与usage-settled、进度来源。",
+      "interpretationBoundary": "模型正常长思考是等待线索非产品缺陷；大event量单独只报成本，结合积压/延迟再升级。",
+      "acceptance": "数万delta和断线恢复可关联到真实turn；不能拿ingressDeltaCount代替message_update，也不能把usage未结算当用户回合未结束。",
+      "id": "D07",
+      "platformVerified": null
+    },
+    {
+      "owner": "B",
+      "name": "实际出站载荷与图片字节",
+      "trigger": "31张1–4MiB PNG；代理与Pi直连都跑；保留用户附件和新图的降级对照。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "最终序列化UTF8/body、传输编码口径、图片来源/count/base64 bytes、route、已知上限及现有降级前后数据。",
+      "interpretationBoundary": "图片像素小≠字节小；token未超限不代表body安全；不能全局套48MiB或重复把base64开销计两次。",
+      "acceptance": "代理与直连分别有出口证据；transcript/file/token不替代实际body；不复制大包只为观测，不改变请求正文。",
+      "id": "D08",
+      "platformVerified": null
+    },
+    {
+      "owner": "B",
+      "name": "提示组成、重复来源与缓存",
+      "trigger": "新任务相同技能；A→B→A冷热切；群规模1/10/100；ACP与Cindy技能同名同源重复。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "最终request分段来源/顺序/指纹/bytes、toolset、runtime generation、model/provider/cache TTL/marker、usage完整性。",
+      "interpretationBoundary": "冷请求、TTL过期、真实cwd/权限变更、上游选路、热切与重启均需分层；不能用两次cache0判key缺陷。",
+      "acceptance": "随机技能路径、同源重复技能/成员名单的实际出站结构可回溯；provider不提供分段命中时写unknown，不推断system命中。",
+      "id": "D09",
+      "platformVerified": null
+    },
+    {
+      "owner": "B",
+      "name": "思考策略与模型成本",
+      "trigger": "显式选模/默认链、身份卡/详情页、off被拒回退low、真实供应商小规模对照。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "入口/default或explicit、requested/effective reasoning及off/low/omit、wire、回退、input/output/reasoning/cache tokens、首正文时间。",
+      "interpretationBoundary": "用户主动要求高思考不报警为缺陷；质量与真实供应商耗时必须独立验收，回环只证策略。",
+      "acceptance": "能对照预期策略与真实请求字段；回环取数与真实供应商耗时分开；不顺手改变模型默认策略或提示词。",
+      "id": "D10",
+      "platformVerified": null
+    },
+    {
+      "owner": "A",
+      "name": "流式接收、解析、渲染与显示",
+      "trigger": "高速突发/匀速，12k–320k字符，标题/表格/HTML/Mermaid，输入滚动并行，动画开关。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "stream/chunk或byteRange、recv/enqueue/scheduledFlush/parse/commit/DOM版本、pending年龄、实际解析范围、动画/后台状态。",
+      "interpretationBoundary": "DOM出现不等于像素已绘制；无paint接口时标代理指标。后台节流、减弱动效、合法长文解析分别比较。",
+      "acceptance": "匀速、突发、源静默、100–400ms调度、长文fallback和末尾flush各有记录；DOM/双rAF仅为代理时点，不能声称物理显示。",
+      "id": "D11",
+      "platformVerified": null
+    },
+    {
+      "owner": "B",
+      "name": "文件、Git与工具工作量",
+      "trigger": "未跟踪文件0/1k/10k；冷暖技能校验、五次Git路径解析、重复快照、超大工具结果。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "prepare/git/扫描阶段、文件数和bytes、同步/异步spawn、重复调用签名、输入版本、读取量、实际子进程身份。",
+      "interpretationBoundary": "必要快照不能因耗时就删；安全扫描外部成本与Cindy同步等待分开；夹具时间不算用户时间。",
+      "acceptance": "大量untracked与正常仓库均记录规模和阶段；必要begin/end快照与无变化重复扫描可区分；不额外运行git制造采集负载。",
+      "id": "D12",
+      "platformVerified": null
+    },
+    {
+      "owner": "C",
+      "name": "移动端性能",
+      "trigger": "数千条消息、超长助手消息、滚动/分组/反复收发；真机平台各自验收。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "iOS/Android帧/JS停顿、页面生命周期、线程/原生与JS内存、ANR/OOM/退出、平台能力与采样缺口。",
+      "interpretationBoundary": "设备刷新率、系统内存压力、后台行为、热机不同；不直接复用桌面200ms为所有帧阈值。",
+      "acceptance": "真实页面接线与平台adapter实施；真机/模拟器/fixture证据分层，Windows不可运行的Apple端保持implemented-unverified而非已验收。",
+      "id": "D13",
+      "platformVerified": null
+    },
+    {
+      "owner": "C",
+      "name": "开发构建与预热",
+      "trigger": "设置页预热、大依赖树、编译取消、重启后子树残留。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "Forge/Vite/Swift等进程树、阶段、模块规模、CPU/内存/IO、预热、取消与退出。",
+      "interpretationBoundary": "开发构建与发行包分开看板；构建峰值不能混作用户聊天常驻。",
+      "acceptance": "独立构建场景能关联启动/取消/子树退出；与发行包聊天资源分开；不将构建峰值当常驻资源。",
+      "id": "D14",
+      "platformVerified": null
+    },
+    {
+      "owner": "C",
+      "name": "采集完整性与自身开销",
+      "trigger": "删除字段、断采样、错operationId、不同clock domain、负CPU差、报告生成失败。",
+      "packageIncluded": null,
+      "sourceImplementation": "inspect-group-result",
+      "requiredData": "required/applicable/triggered/supported/collected/attributed、drops、时钟误差、采样间隔、missingReason、实际构建能力、observer CPU/bytes。",
+      "interpretationBoundary": "不把缺测判通过，也不把缺测等同产品性能差；不放宽原件完整性和入池证据校验。",
+      "acceptance": "缺字段、丢事件、大文件末尾数据、时钟错配、报告失败均留下可查询状态；不会自动转换为产品缺陷或健康判定。",
+      "id": "D15",
+      "platformVerified": null
+    }
+  ],
+  "schemaVersion": "collection-capabilities-v1",
+  "tasks": [
+    {
+      "id": "M01",
+      "owner": "C",
+      "acceptance": "每条issue有关联采集能力、触发方式、平台/route/负载及取数状态；执行成功不代替触发成功。",
+      "title": "场景与触发覆盖"
+    },
+    {
+      "id": "M02",
+      "owner": "C",
+      "acceptance": "schema有单位、身份、时钟、来源、缺测；源码存在与候选包包含分别列示。",
+      "title": "统一数据契约与事实索引"
+    },
+    {
+      "id": "M03",
+      "owner": "A",
+      "acceptance": "真实进程数据能重建增长/突增/恢复；不得以离屏route cycles冒充全客户端。",
+      "title": "连续资源采集"
+    },
+    {
+      "id": "M04",
+      "owner": "A",
+      "acceptance": "同操作可从输入关联到等待、执行和呈现；空白对话输入也有记录。",
+      "title": "用户操作及DB/渲染阶段"
+    },
+    {
+      "id": "M05",
+      "owner": "A",
+      "acceptance": "主线程阻塞或renderer退出不丢已有窗口；大小/时间上限、丢样和写盘成本有证据。",
+      "title": "有界记录与异常退出留存"
+    },
+    {
+      "id": "M06",
+      "owner": "A",
+      "acceptance": "正常复用和结束、取消、空闲、重连、遗留子树的过程能由数据区分。",
+      "title": "生命周期采集账"
+    },
+    {
+      "id": "M07",
+      "owner": "B",
+      "acceptance": "真实请求有分层身份和实际字节；事件统计不重不漏，采集不改变请求/重试行为。",
+      "title": "请求、重试、队列与工具账"
+    },
+    {
+      "id": "M08",
+      "owner": "B",
+      "acceptance": "同一真实请求加观测前后正文一致；不存正文或凭据，不伪造供应商未返回的分段字段。",
+      "title": "提示、缓存与思考成本摘要"
+    },
+    {
+      "id": "M09",
+      "owner": "C",
+      "acceptance": "能力清单与实包实际回执对应；所有15类都有实施和验证状态，不以规则命中作为验收。",
+      "title": "采集能力清单与字段验收"
+    },
+    {
+      "id": "M10",
+      "owner": "C",
+      "acceptance": "每个展示值可追到文件/记录/operation；不同单位或小样本不误算，原有报告兼容。",
+      "title": "数据报告与可追溯展示"
+    },
+    {
+      "id": "M11",
+      "owner": "C",
+      "acceptance": "超过32MiB和CSV第65行后的真实记录进入覆盖账；未知格式有明确原因，不以hash完成代替内容处理。",
+      "title": "全量大文件读取与交接"
+    },
+    {
+      "id": "M12",
+      "owner": "C",
+      "acceptance": "完整失败批次可处理；不完整批次有可读状态，不静默记成正常；不修改正式池授权状态。",
+      "title": "收件完整性与状态记录"
+    },
+    {
+      "id": "M13",
+      "owner": "C",
+      "acceptance": "验收的是过程记录而非异常检出；fixture、真实路径、实包、平台实测分别报告。",
+      "title": "采集验收样本与集成"
+    },
+    {
+      "id": "M14",
+      "owner": "C",
+      "acceptance": "可实现内容交付代码；外部环境缺口明确标为未验证，不能用桌面取数替代移动端。",
+      "title": "移动端与构建适配"
+    }
+  ]
+}

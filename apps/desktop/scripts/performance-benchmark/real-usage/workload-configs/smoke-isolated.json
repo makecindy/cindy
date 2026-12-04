@@ -1,0 +1,13 @@
+{
+  "profile": "smoke",
+  "adapter": "isolated-native",
+  "journeys": [
+    "engine-project",
+    "fault-recovery"
+  ],
+  "parameters": {
+    "concurrency": 1,
+    "idleMs": 25,
+    "tailMs": 25
+  }
+}

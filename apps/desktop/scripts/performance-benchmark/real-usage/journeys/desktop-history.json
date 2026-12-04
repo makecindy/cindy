@@ -1,0 +1,218 @@
+{
+  "schemaVersion": "cindy-journey-v1",
+  "id": "desktop-history",
+  "driver": "desktop",
+  "order": 30,
+  "goal": "Return through loaded task history and preview with live input",
+  "platforms": [
+    "win32"
+  ],
+  "prerequisites": [
+    "owned dedicated candidate build",
+    "explicit isolated benchmark profile",
+    "SDK-enabled candidate",
+    "visible renderer"
+  ],
+  "entry": "runUi/onPage via existing accountOptions/collectAccountTurn",
+  "dataset": {
+    "id": "synthetic-history-v1",
+    "seedFromConfig": true,
+    "provisioningWindow": "warmup",
+    "privateContent": false
+  },
+  "actions": [
+    "history-load",
+    "paginate",
+    "search",
+    "preview",
+    "unread",
+    "return",
+    "input",
+    "compositionend",
+    "scroll"
+  ],
+  "requiresClearConfirmation": false,
+  "requiresRecovery": false,
+  "expectedSdk": [
+    {
+      "pointId": "desktop-db.result-accepted",
+      "required": true,
+      "fields": [
+        "count",
+        "boundary"
+      ],
+      "roles": [
+        "renderer"
+      ],
+      "clockPrefixes": [
+        "renderer:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate"
+    },
+    {
+      "pointId": "desktop-db.render-proxy",
+      "required": true,
+      "fields": [
+        "count",
+        "boundary"
+      ],
+      "roles": [
+        "renderer"
+      ],
+      "clockPrefixes": [
+        "renderer:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate"
+    },
+    {
+      "pointId": "desktop-input.handler",
+      "required": true,
+      "fields": [
+        "durationMs",
+        "composing"
+      ],
+      "roles": [
+        "renderer"
+      ],
+      "clockPrefixes": [
+        "renderer:"
+      ],
+      "associationScope": "process-window",
+      "requirementLevel": "journey-aggregate"
+    }
+  ],
+  "expectedTerminal": [
+    "success",
+    "cancelled",
+    "failure"
+  ],
+  "cleanup": "owned resources only; confirmed release or explicit legal residency with owner/process instance",
+  "successRule": "product receipts + trigger evidence + SDK point/identity refs + complete cleanup; four ledgers separate",
+  "defaultStep": {
+    "requiredIdentity": [
+      "runId",
+      "processInstanceId"
+    ],
+    "associationScope": "process-window",
+    "notApplicableIdentity": [
+      "attemptId"
+    ],
+    "terminalRequired": true,
+    "activityRequired": true
+  },
+  "stepExpectations": {
+    "idle": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "clear-request": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "close-request": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    }
+  },
+  "requiredSteps": [
+    {
+      "id": "history-load",
+      "rawKinds": [
+        "history-load"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "paginate",
+      "rawKinds": [
+        "paginate"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "search",
+      "rawKinds": [
+        "search"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "preview",
+      "rawKinds": [
+        "preview"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "unread",
+      "rawKinds": [
+        "unread"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "return",
+      "rawKinds": [
+        "return"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "input",
+      "rawKinds": [
+        "input"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "compositionend",
+      "rawKinds": [
+        "compositionend"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    },
+    {
+      "id": "scroll",
+      "rawKinds": [
+        "scroll"
+      ],
+      "minCount": 1,
+      "minOwners": 1
+    }
+  ],
+  "requiredOrder": []
+}

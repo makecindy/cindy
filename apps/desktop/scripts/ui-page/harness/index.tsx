@@ -9,7 +9,7 @@ import '../../../src/renderer/styles/sortable.css';
 import type { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
-import i18n from '../../../src/renderer/i18n';
+import i18n, { i18nReady } from '../../../src/renderer/i18n';
 import { themeService } from '../../../src/renderer/themes/theme-service';
 import { getInitialThemeVariant, ThemeProvider } from '../../../src/renderer/hooks/useTheme';
 import {
@@ -80,6 +80,7 @@ export async function mountPage(definition: PageDefinition): Promise<void> {
   // Same order as main-entry.tsx: theme and fonts before the first React render.
   themeService.applyTheme(getInitialThemeVariant().theme);
   applyFontSettings(getInitialFontSettings());
+  await i18nReady;
   await i18n.changeLanguage(ctx.locale);
   trackMissingTranslations();
   runtime.t = (key, options) => i18n.t(key, options) as string;

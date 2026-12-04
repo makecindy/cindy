@@ -1,0 +1,505 @@
+{
+  "schemaVersion": "cindy-journey-v1",
+  "id": "engine-concurrent",
+  "driver": "engine",
+  "order": 40,
+  "goal": "Interact while foreground and owned background tasks stream, then cancel each",
+  "platforms": [
+    "win32"
+  ],
+  "prerequisites": [
+    "owned dedicated candidate build",
+    "explicit isolated benchmark profile",
+    "SDK-enabled candidate",
+    "visible renderer"
+  ],
+  "entry": "runUi/onPage via existing accountOptions/collectAccountTurn",
+  "dataset": {
+    "id": "synthetic-project-v1",
+    "seedFromConfig": true,
+    "provisioningWindow": "warmup",
+    "privateContent": false
+  },
+  "actions": [
+    "concurrent-start",
+    "input-during-stream",
+    "switch",
+    "cancel-each",
+    "terminal-each"
+  ],
+  "requiresClearConfirmation": false,
+  "requiresRecovery": false,
+  "expectedSdk": [
+    {
+      "pointId": "engine-turn-product-terminal",
+      "required": true,
+      "fields": [
+        "eventType",
+        "sessionInstanceId",
+        "turnGeneration"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate"
+    },
+    {
+      "pointId": "engine-queue-batch",
+      "required": true,
+      "fields": [
+        "depth",
+        "enqueue",
+        "dequeue",
+        "queueId"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "process-capture-window",
+      "requirementLevel": "journey-aggregate",
+      "attribution": "journey process-capture-window aggregate; not per-turn enqueue or cost attribution"
+    },
+    {
+      "pointId": "desktop-stream.terminal",
+      "required": true,
+      "fields": [
+        "terminal",
+        "sessionFingerprint",
+        "messageFingerprint",
+        "fingerprintDomain"
+      ],
+      "roles": [
+        "renderer"
+      ],
+      "clockPrefixes": [
+        "renderer:"
+      ],
+      "associationScope": "engine-message-stream",
+      "requirementLevel": "journey-aggregate",
+      "fieldLimitations": [
+        {
+          "field": "rangeEnd",
+          "kind": "not-emitted-at-terminal",
+          "reason": "Terminal emits completion and message identity, not a parsed or committed text range. Range measurements belong to their own stream stage; never combine them into a terminal event."
+        }
+      ]
+    },
+    {
+      "pointId": "engine-request-payload",
+      "required": true,
+      "fields": [
+        "bodyBytes",
+        "encoding"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-payload",
+      "required": true,
+      "fields": [
+        "bodyBytes",
+        "byteBoundary"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    },
+    {
+      "pointId": "engine-request-cache-conditions",
+      "required": true,
+      "fields": [
+        "toolCount",
+        "markerPresent"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-structure",
+      "required": true,
+      "fields": [
+        "toolsetFingerprint",
+        "modelTransition"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ],
+      "fieldLimitations": [
+        {
+          "field": "cacheWarmth",
+          "kind": "provider-internal-unobservable",
+          "rawValue": "unknown",
+          "reason": "Provider cache warmth is not exposed at the serialized request boundary; catalog permits only unknown, never collected cache evidence."
+        }
+      ]
+    },
+    {
+      "pointId": "engine-request-reasoning",
+      "required": true,
+      "fields": [
+        "requestedReasoning",
+        "effectiveBoundary"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-reasoning",
+      "required": true,
+      "fields": [
+        "requestedReasoning",
+        "effectiveBoundary"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    },
+    {
+      "pointId": "engine-turn-native-usage",
+      "required": true,
+      "fields": [
+        "inputTokens",
+        "outputTokens"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-observer-request-cost",
+      "required": true,
+      "fields": [
+        "observerDuration"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-usage",
+      "required": true,
+      "fields": [
+        "inputTokens",
+        "outputTokens"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    },
+    {
+      "pointId": "engine-pi-request-observer-cost",
+      "required": true,
+      "fields": [
+        "duration"
+      ],
+      "roles": [
+        "main"
+      ],
+      "clockPrefixes": [
+        "monotonic:"
+      ],
+      "associationScope": "operation",
+      "requirementLevel": "journey-aggregate",
+      "availability": "disabled/unsupported/null must retain actual reason and required gap; unknown is not confirmed",
+      "engines": [
+        "pi"
+      ]
+    }
+  ],
+  "expectedTerminal": [
+    "success",
+    "cancelled",
+    "failure"
+  ],
+  "cleanup": "owned resources only; confirmed release or explicit legal residency with owner/process instance",
+  "successRule": "product receipts + trigger evidence + SDK point/identity refs + complete cleanup; four ledgers separate",
+  "defaultStep": {
+    "requiredIdentity": [
+      "runId",
+      "operationId",
+      "attemptId",
+      "processInstanceId"
+    ],
+    "associationScope": "operation",
+    "notApplicableIdentity": [],
+    "terminalRequired": true,
+    "activityRequired": true
+  },
+  "stepExpectations": {
+    "idle": {
+      "requiredIdentity": [
+        "runId",
+        "operationId",
+        "attemptId",
+        "processInstanceId"
+      ],
+      "associationScope": "operation",
+      "notApplicableIdentity": [],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "clear-request": {
+      "requiredIdentity": [
+        "runId",
+        "operationId",
+        "attemptId",
+        "processInstanceId"
+      ],
+      "associationScope": "operation",
+      "notApplicableIdentity": [],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "close-request": {
+      "requiredIdentity": [
+        "runId",
+        "operationId",
+        "attemptId",
+        "processInstanceId"
+      ],
+      "associationScope": "operation",
+      "notApplicableIdentity": [],
+      "terminalRequired": false,
+      "activityRequired": false
+    },
+    "native-idle": {
+      "requiredIdentity": [
+        "runId",
+        "processInstanceId"
+      ],
+      "associationScope": "process-window",
+      "notApplicableIdentity": [
+        "operationId",
+        "attemptId"
+      ],
+      "terminalRequired": false,
+      "activityRequired": false
+    }
+  },
+  "requiredSteps": [
+    {
+      "id": "project-read",
+      "rawKinds": [
+        "project-read"
+      ],
+      "minCount": 1,
+      "minOwners": 1,
+      "kindPointer": "/stepKind",
+      "checks": [
+        {
+          "pointer": "/stepProof/confirmed",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "project-search",
+      "rawKinds": [
+        "project-search"
+      ],
+      "minCount": 1,
+      "minOwners": 1,
+      "kindPointer": "/stepKind",
+      "checks": [
+        {
+          "pointer": "/stepProof/confirmed",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "project-edit",
+      "rawKinds": [
+        "project-edit"
+      ],
+      "minCount": 1,
+      "minOwners": 1,
+      "kindPointer": "/stepKind",
+      "checks": [
+        {
+          "pointer": "/stepProof/confirmed",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "structured-output",
+      "rawKinds": [
+        "structured-output"
+      ],
+      "minCount": 1,
+      "minOwners": 1,
+      "kindPointer": "/stepKind",
+      "checks": [
+        {
+          "pointer": "/stepProof/confirmed",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "concurrent-start",
+      "rawKinds": [
+        "owner-project",
+        "owner-cancel-control"
+      ],
+      "minCount": 1,
+      "minOwners": 2,
+      "checks": [
+        {
+          "pointer": "/accepted",
+          "equals": true
+        },
+        {
+          "pointer": "/native/dispatchAt",
+          "min": 0
+        }
+      ]
+    },
+    {
+      "id": "input-during-stream",
+      "rawKinds": [
+        "owner-cancel-control"
+      ],
+      "minCount": 1,
+      "minOwners": 1,
+      "checks": [
+        {
+          "pointer": "/interaction/overlapConfirmed",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "cancel-each",
+      "rawKinds": [
+        "owner-cancel-control"
+      ],
+      "minCount": 1,
+      "minOwners": 1,
+      "checks": [
+        {
+          "pointer": "/native/cancelAt",
+          "min": 0
+        },
+        {
+          "pointer": "/outcome",
+          "equals": "cancelled"
+        }
+      ],
+      "ownerPolicy": "all selected cancellation targets; successful survivor independently terminal-confirmed"
+    },
+    {
+      "id": "terminal-each",
+      "rawKinds": [
+        "owner-cancel-control"
+      ],
+      "minCount": 1,
+      "minOwners": 2,
+      "checks": [
+        {
+          "pointer": "/confirmed",
+          "equals": true
+        }
+      ]
+    }
+  ],
+  "requiredOrder": []
+}

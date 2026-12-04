@@ -1,0 +1,301 @@
+[
+  {
+    "metric": "A2.ready",
+    "ms": 3,
+    "input": {
+      "schema": "abg-discovery-callable-v1",
+      "scope": "synthetic",
+      "source": {
+        "status": "passed",
+        "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "after": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "sampleSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "probeSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "clock": "driver-performance.now-ms",
+      "observed": {
+        "scenario": "success",
+        "fixtureCallable": true,
+        "running": true,
+        "entryBegan": true,
+        "entryResponses": 1,
+        "creates": 1,
+        "pageErrors": 0,
+        "discoveryStartMs": 2,
+        "callableObservedMs": 5,
+        "discoveryToCallableMs": 3
+      }
+    }
+  },
+  {
+    "metric": "A3.list",
+    "ms": 5,
+    "input": {
+      "role": "measured",
+      "index": 1,
+      "startup": {
+        "createToListedMs": 5,
+        "createToInitializeMs": 3,
+        "listMs": 2
+      },
+      "server": {
+        "pid": 1,
+        "events": [
+          {
+            "method": "tools/list",
+            "id": 1,
+            "stage": "received"
+          },
+          {
+            "method": "tools/list",
+            "id": 1,
+            "stage": "sent"
+          }
+        ]
+      },
+      "observedStdoutResponseIds": [
+        1
+      ]
+    }
+  },
+  {
+    "metric": "A3.list",
+    "ms": 7,
+    "input": {
+      "role": "measured",
+      "index": 2,
+      "startup": {
+        "createToListedMs": 7,
+        "createToInitializeMs": 3,
+        "listMs": 4
+      },
+      "server": {
+        "pid": 1,
+        "events": [
+          {
+            "method": "tools/list",
+            "id": 2,
+            "stage": "received"
+          },
+          {
+            "method": "tools/list",
+            "id": 2,
+            "stage": "sent"
+          }
+        ]
+      },
+      "observedStdoutResponseIds": [
+        2
+      ]
+    }
+  },
+  {
+    "metric": "A3.list",
+    "ms": 8,
+    "input": {
+      "role": "measured",
+      "index": 3,
+      "startup": {
+        "createToListedMs": 8,
+        "createToInitializeMs": 3,
+        "listMs": 5
+      },
+      "server": {
+        "pid": 1,
+        "events": [
+          {
+            "method": "tools/list",
+            "id": 3,
+            "stage": "received"
+          },
+          {
+            "method": "tools/list",
+            "id": 3,
+            "stage": "sent"
+          }
+        ]
+      },
+      "observedStdoutResponseIds": [
+        3
+      ]
+    }
+  },
+  {
+    "metric": "A4.connect",
+    "ms": 1,
+    "input": {
+      "measurements": [
+        {
+          "stage": "provider_directory",
+          "condition": "cold",
+          "requests": 1,
+          "valid": true,
+          "cumulativeSockets": 1,
+          "connectMs": [
+            1
+          ]
+        }
+      ],
+      "inputs": {
+        "apps/desktop/src/main/maker-host/__tests__/a4ProviderReadiness.test.ts": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "after": {
+        "apps/desktop/src/main/maker-host/__tests__/a4ProviderReadiness.test.ts": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "passed": true,
+      "unsafeRequests": 0,
+      "agent": "pi",
+      "node": "22"
+    }
+  },
+  {
+    "metric": "A4.connect",
+    "ms": 2,
+    "input": {
+      "measurements": [
+        {
+          "stage": "provider_directory",
+          "condition": "cold",
+          "requests": 1,
+          "valid": true,
+          "cumulativeSockets": 1,
+          "connectMs": [
+            2
+          ]
+        }
+      ],
+      "inputs": {
+        "apps/desktop/src/main/maker-host/__tests__/a4ProviderReadiness.test.ts": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "after": {
+        "apps/desktop/src/main/maker-host/__tests__/a4ProviderReadiness.test.ts": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "passed": true,
+      "unsafeRequests": 0,
+      "agent": "codex",
+      "node": "22"
+    }
+  },
+  {
+    "metric": "A4.connect",
+    "ms": 3,
+    "input": {
+      "measurements": [
+        {
+          "stage": "provider_directory",
+          "condition": "cold",
+          "requests": 1,
+          "valid": true,
+          "cumulativeSockets": 1,
+          "connectMs": [
+            3
+          ]
+        }
+      ],
+      "inputs": {
+        "apps/desktop/src/main/maker-host/__tests__/a4ProviderReadiness.test.ts": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "after": {
+        "apps/desktop/src/main/maker-host/__tests__/a4ProviderReadiness.test.ts": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "passed": true,
+      "unsafeRequests": 0,
+      "agent": "claude-code",
+      "node": "22"
+    }
+  },
+  {
+    "metric": "B3.layout",
+    "ms": 3,
+    "input": {
+      "reportId": "fixture-success",
+      "partial": false,
+      "coverage": {
+        "otel": {
+          "status": "complete"
+        }
+      },
+      "droppedEvents": 0,
+      "otel": {
+        "droppedSpans": 0,
+        "incompleteSpans": 0,
+        "resourceSpans": [
+          {
+            "scopeSpans": [
+              {
+                "spans": [
+                  {
+                    "name": "task.turn",
+                    "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "spanId": "1111111111111111",
+                    "status": {
+                      "code": 1
+                    }
+                  },
+                  {
+                    "name": "agent.ui.final_broadcast",
+                    "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "spanId": "2222222222222222",
+                    "parentSpanId": "1111111111111111",
+                    "status": {
+                      "code": 1
+                    },
+                    "attributes": []
+                  },
+                  {
+                    "name": "agent.ui.final_settled_row",
+                    "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "spanId": "3333333333333333",
+                    "parentSpanId": "1111111111111111",
+                    "status": {
+                      "code": 1
+                    },
+                    "attributes": []
+                  },
+                  {
+                    "name": "agent.ui.final_product_terminal",
+                    "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "spanId": "4444444444444444",
+                    "parentSpanId": "1111111111111111",
+                    "status": {
+                      "code": 1
+                    },
+                    "attributes": []
+                  },
+                  {
+                    "name": "agent.ui.final_ingress_receipt",
+                    "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "spanId": "5555555555555555",
+                    "parentSpanId": "1111111111111111",
+                    "status": {
+                      "code": 1
+                    },
+                    "attributes": []
+                  },
+                  {
+                    "name": "agent.ui.final_layout_receipt",
+                    "traceId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "spanId": "6666666666666666",
+                    "parentSpanId": "1111111111111111",
+                    "status": {
+                      "code": 1
+                    },
+                    "attributes": [
+                      {
+                        "key": "agent.ui.renderer_lag_ms",
+                        "value": {
+                          "doubleValue": 3
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "reviewedDigest": "b7c035f0a82a11942bbe3adc009328f26f647957b1a1c34a912b05e936f3d1ae"
+  }
+]
