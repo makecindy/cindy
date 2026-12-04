@@ -104,6 +104,7 @@ const mocks = vi.hoisted(() => {
     quitDisposers.push({ name, fn });
   });
   const assertTrustedAppRenderer = vi.fn();
+  const guardTrustedAppRendererIpcOn = vi.fn(() => true);
   const updateSettings = vi.fn();
   // 存盘里的快捷键。global-shortcut:set 只负责「让运行期对上存盘」,所以非 null 的同步
   // 必须与它一致 —— 用例要先声明存盘状态,再同步,跟 renderer 的真实用法一致。
@@ -204,6 +205,7 @@ const mocks = vi.hoisted(() => {
     quitDisposers,
     onQuit,
     assertTrustedAppRenderer,
+    guardTrustedAppRendererIpcOn,
     getMainWindow,
     ipcDeps,
     listenerOptions,
@@ -342,6 +344,7 @@ vi.mock('../VoiceInputDataStore.js', () => ({
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: mocks.assertTrustedAppRenderer,
+  guardTrustedAppRendererIpcOnEvent: mocks.guardTrustedAppRendererIpcOn,
 }));
 
 vi.mock('../../lifecycle.js', () => ({
@@ -400,6 +403,8 @@ describe('voice input global shortcut registration', () => {
     mocks.windowsIsReady.mockReturnValue(true);
     // 默认放行通用 sender 闸；需要验证它本身时在用例里让它抛。
     mocks.assertTrustedAppRenderer.mockReset();
+    mocks.guardTrustedAppRendererIpcOn.mockReset();
+    mocks.guardTrustedAppRendererIpcOn.mockReturnValue(true);
     mocks.mainWindowIsDestroyed.mockReset();
     mocks.mainWindowIsDestroyed.mockReturnValue(false);
     mocks.mainWindowIsFocused.mockReset();
@@ -2517,12 +2522,15 @@ describe('voice input global shortcut registration', () => {
         type: 'cancel',
       });
 
-      // 场景 2: 非可信 renderer 上报必须被忽略，不能劫持 Escape。
+      // 场景 2: 非可信 renderer 上报必须被忽略，不能劫持 Escape，也不得抛 uncaughtException。
       overlay.webContents.send.mockClear();
-      mocks.assertTrustedAppRenderer.mockImplementationOnce(() => {
-        throw new Error('[PERMISSION_DENIED] untrusted');
-      });
-      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: 2, open: true });
+      mocks.guardTrustedAppRendererIpcOn.mockReturnValueOnce(false);
+      expect(() =>
+        mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, {
+          layerId: 2,
+          open: true,
+        }),
+      ).not.toThrow();
       mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: -1, open: true });
       onEscape?.();
       expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
