@@ -52,6 +52,10 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
+      "desc": "share strict managedCommandHasExactArg matching with unresponsive-recovery processCommandHasArg so flat/collapsed cmdlines never substring-match sibling profiles"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
       "desc": "expose managed-profile PID lookup so the host can confirm process exit from the OS, not from CDP endpoint silence (a stalled Chrome stops answering while still alive)"
     },
     {
@@ -152,7 +156,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "20504fcb234545bcb626061fea6435569b9f32e35df3546e1f1256699448c14b",
+  "contentHash": "dc9f27480528bba3d551dfa13957cd3aeefd88923f220dae82f9ea4df9e9b100",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

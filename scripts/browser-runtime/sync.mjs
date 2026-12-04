@@ -1976,12 +1976,9 @@ async function pageTargetId(page: Page): Promise<string | null> {
   }
   // Real Linux Chrome (e.g. Chrome 157) rewrites /proc/<pid>/cmdline via
   // SetProcessTitleFromCommandLine into a single space-joined string instead of
-  // NUL-delimited argv tokens. Normalize collapsed cmdlines to argv: null so
-  // exact-flag matching uses boundary-checked flat-string parsing.
-  const collapsed =
-    argv.length === 1
-      ? /\\s/.test(argv[0] ?? "")
-      : argv.some((arg) => /\\s--[a-z0-9-]+(?:=|\\s|$)/i.test(arg));
+  // NUL-delimited argv tokens. Preserve real multi-token NUL boundaries whenever
+  // argv.length > 1; only a single whitespace-containing entry is collapsed.
+  const collapsed = argv.length === 1 && /\\s/.test(argv[0] ?? "");
   return {
     argv: collapsed ? null : argv,
     text: argv.join(" "),
@@ -2011,6 +2008,24 @@ function readManagedProcessCommandLine(pid: number): {
       startTime,
     };
   }`,
+    },
+    {
+      desc: 'share strict managedCommandHasExactArg matching with unresponsive-recovery processCommandHasArg so flat/collapsed cmdlines never substring-match sibling profiles',
+      find: `function processCommandHasArg(
+  command: { argv: string[] | null; text: string },
+  expected: string,
+): boolean {
+  if (command.argv) {
+    return command.argv.includes(expected);
+  }
+  return command.text.includes(expected);
+}`,
+      replace: `function processCommandHasArg(
+  command: { argv: string[] | null; text: string },
+  expected: string,
+): boolean {
+  return managedCommandHasExactArg(command, expected);
+}`,
     },
     {
       desc: 'expose managed-profile PID lookup so the host can confirm process exit from the OS, not from CDP endpoint silence (a stalled Chrome stops answering while still alive)',
@@ -2079,12 +2094,10 @@ export function managedCommandHasExactArg(
   expected: string,
 ): boolean {
   if (command.argv) {
-    if (command.argv.includes(expected)) return true;
-    const collapsed =
-      command.argv.length === 1
-        ? /\\s/.test(command.argv[0] ?? "")
-        : command.argv.some((arg) => /\\s--[a-z0-9-]+(?:=|\\s|$)/i.test(arg));
-    if (!collapsed) return false;
+    const collapsed = command.argv.length === 1 && /\\s/.test(command.argv[0] ?? "");
+    if (!collapsed) {
+      return command.argv.includes(expected);
+    }
   }
   let offset = command.text.indexOf(expected);
   while (offset >= 0) {
@@ -2093,7 +2106,10 @@ export function managedCommandHasExactArg(
     if ((!before || /[\\s"']/.test(before)) && (!after || /[\\s"']/.test(after))) {
       if (after && /\\s/.test(after) && expected.startsWith("--")) {
         const rest = command.text.slice(offset + expected.length).trimStart();
-        if (rest.length > 0 && !/^(?:-|["']|about:|https?:|file:|chrome:|data:)/i.test(rest)) {
+        if (
+          rest.length > 0 &&
+          !/^(?:--[a-z0-9]|["']|about:|https?:|file:|chrome:|data:)/i.test(rest)
+        ) {
           offset = command.text.indexOf(expected, offset + 1);
           continue;
         }

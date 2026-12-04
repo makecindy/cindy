@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,12 +10,18 @@ import {
   launchOpenClawChrome,
   managedCommandHasExactArg,
   parseLinuxProcCmdline,
+  resolveOpenClawUserDataDir,
 } from '../_generated/extension/src/browser/chrome.js';
 import { setBrowserLaunchDisplayEnvProvider } from '../shim/chrome-launch-env.js';
 import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browser/cdp-timeouts.js';
-import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
+import {
+  diagnoseChromeCdp,
+  readChromeVersion,
+  type ChromeVersion,
+} from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
 import { ensureOutputDirectory } from '../_generated/extension/src/browser/output-directories.js';
+import { ensurePortAvailable } from '../_generated/extension/src/infra/ports.js';
 
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -31,6 +38,8 @@ vi.mock('node:fs', async (original) => {
       mkdirSync: vi.fn(),
       rmSync: vi.fn(),
       statSync: vi.fn(),
+      readFileSync: vi.fn((...args: Parameters<typeof actual.readFileSync>) => actual.readFileSync(...args)),
+      readdirSync: vi.fn((...args: Parameters<typeof actual.readdirSync>) => actual.readdirSync(...args)),
       readlinkSync: vi.fn(() => { throw new Error('no singleton lock'); }),
     },
   };
@@ -45,6 +54,7 @@ vi.mock('../_generated/extension/src/browser/chrome.profile-decoration.js', () =
 vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (original) => ({
   ...await original<typeof import('../_generated/extension/src/browser/chrome.diagnostics.js')>(),
   readChromeVersion: vi.fn(),
+  diagnoseChromeCdp: vi.fn(),
 }));
 
 // Issue #10962: launchOpenClawChrome must reject locally, not emit an unhandled
@@ -606,9 +616,161 @@ describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
       false,
     );
 
+    const dashSuffixProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} - copy --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(dashSuffixProfile, `--user-data-dir=${userDataDir}`)).toBe(
+      false,
+    );
+
+    // Valid multi-token NUL-delimited argv containing space + "--flag" must preserve its argv boundaries.
+    const nulWithFlagLikeDir = parseLinuxProcCmdline(
+      [
+        '/opt/google/chrome/chrome',
+        '--remote-debugging-port=18800',
+        `--user-data-dir=${userDataDir} --v2`,
+        '--no-startup-window',
+        '',
+      ].join('\0'),
+    )!;
+    expect(nulWithFlagLikeDir.argv).not.toBeNull();
+    expect(managedCommandHasExactArg(nulWithFlagLikeDir, `--user-data-dir=${userDataDir}`)).toBe(
+      false,
+    );
+
     const wrongPort = parseLinuxProcCmdline(
       `/opt/google/chrome/chrome --remote-debugging-port=188001 --user-data-dir=${userDataDir} --no-startup-window\0`,
     )!;
     expect(managedCommandHasExactArg(wrongPort, '--remote-debugging-port=18800')).toBe(false);
+  });
+
+  it('does not signal a sibling-profile Chrome during unresponsive recovery on collapsed or NUL-delimited Linux cmdlines', async () => {
+    useLinux();
+    const expectedDir = resolveOpenClawUserDataDir('Cindy');
+    const siblingPid = 4242;
+    const portHex = (18800).toString(16).toUpperCase().padStart(4, '0');
+    const procStat = `${siblingPid} (chrome) S 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 987654 0 0\n`;
+    const tcpTable = `sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n0: 0100007F:${portHex} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 99999 1 0\n`;
+
+    const siblingCmdlines: Array<{ label: string; raw: Buffer }> = [
+      {
+        label: 'collapsed prefix-backup sibling',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir}-backup --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'collapsed space-suffix sibling',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} 2 --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'collapsed dash-suffix sibling',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} - copy --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'NUL-delimited argv with space + flag-like suffix',
+        raw: Buffer.from(
+          [
+            linuxChrome,
+            '--remote-debugging-port=18800',
+            `--user-data-dir=${expectedDir} --v2`,
+            '--no-startup-window',
+            '',
+          ].join('\0'),
+          'utf8',
+        ),
+      },
+    ];
+
+    const sentSignals: Array<{ pid: number; signal: string | number | undefined }> = [];
+    const killMock = vi.fn((pid: number, signal?: string | number) => {
+      if (pid === siblingPid && signal === 0) return true;
+      sentSignals.push({ pid, signal });
+      return true;
+    });
+    vi.stubGlobal('process', { ...process, platform: 'linux', kill: killMock });
+    vi.mocked(diagnoseChromeCdp).mockResolvedValue({
+      ok: false,
+      code: 'websocket_health_command_timeout',
+      cdpUrl: 'http://127.0.0.1:18800',
+      httpReachable: true,
+      wsReachable: false,
+      detail: 'timeout',
+    } as never);
+    vi.mocked(ensurePortAvailable).mockRejectedValue(
+      Object.assign(new Error('Port 18800 already in use'), { code: 'EADDRINUSE' }),
+    );
+    vi.mocked(fs.readlinkSync).mockImplementation((target) => {
+      const p = String(target);
+      if (p.endsWith('SingletonLock')) return `${os.hostname()}-${siblingPid}`;
+      if (p === `/proc/${siblingPid}/fd/3`) return 'socket:[99999]';
+      throw new Error(`unexpected readlink ${p}`);
+    });
+    vi.mocked(fs.readdirSync).mockImplementation(((target: fs.PathLike) => {
+      if (String(target) === `/proc/${siblingPid}/fd`) return ['3'];
+      return [];
+    }) as typeof fs.readdirSync);
+
+    try {
+      for (const { raw } of siblingCmdlines) {
+        vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+          const p = String(target);
+          if (p === '/proc/net/tcp') return tcpTable;
+          if (p === '/proc/net/tcp6') return '';
+          if (p === `/proc/${siblingPid}/stat`) return procStat;
+          if (p === `/proc/${siblingPid}/cmdline`) return raw;
+          throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
+        }) as typeof fs.readFileSync);
+
+        await expect(launch()).rejects.toMatchObject({ code: 'EADDRINUSE' });
+      }
+      expect(sentSignals).toEqual([]);
+
+      // Control: an exact-match collapsed Chrome 157 process owning the SAME profile IS recovered cleanly.
+      let alive = true;
+      killMock.mockImplementation((pid: number, signal?: string | number) => {
+        if (pid === siblingPid && signal === 0) {
+          if (!alive) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+          return true;
+        }
+        sentSignals.push({ pid, signal });
+        if (pid === siblingPid && signal === 'SIGTERM') alive = false;
+        return true;
+      });
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        const p = String(target);
+        if (p === '/proc/net/tcp') return tcpTable;
+        if (p === '/proc/net/tcp6') return '';
+        if (p === `/proc/${siblingPid}/stat`) return procStat;
+        if (p === `/proc/${siblingPid}/cmdline`) {
+          return Buffer.from(
+            `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} --no-startup-window\0`,
+            'utf8',
+          );
+        }
+        throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      vi.mocked(ensurePortAvailable)
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Port 18800 already in use'), { code: 'EADDRINUSE' }),
+        )
+        .mockResolvedValue(undefined);
+
+      const recovered = await launch();
+      expect(sentSignals).toEqual([{ pid: siblingPid, signal: 'SIGTERM' }]);
+      expect(recovered.pid).toBeGreaterThan(0);
+    } finally {
+      vi.mocked(ensurePortAvailable).mockReset().mockResolvedValue(undefined);
+      vi.mocked(diagnoseChromeCdp).mockReset();
+      vi.mocked(fs.readFileSync).mockReset();
+      vi.mocked(fs.readdirSync).mockReset();
+    }
   });
 });
