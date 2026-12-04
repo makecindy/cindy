@@ -1046,9 +1046,20 @@ describe('independent V2 relay', () => {
   it('withholds online status until the first valid presence frame while still forwarding datagrams and handling replacement close', async () => {
     const f = await fixture();
     const m = await f.join();
+    const nextDirectory = (uplink: AgentNetUplink, match: (devices: typeof uplink.devices) => boolean): Promise<void> =>
+      new Promise((resolve) => {
+        const onDirectory = () => {
+          if (!match(uplink.devices)) return;
+          uplink.off('directory', onDirectory);
+          resolve();
+        };
+        uplink.on('directory', onDirectory);
+      });
     const owner = await f.client.connect(); f.uplinks.push(owner);
+    const ownerOnline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'owner' && d.online));
     owner.presence(true, ['remote-control'], { platform: 'darwin' });
-    await vi.waitFor(() => expect(owner.devices.find((d) => d.certificate.deviceId === 'owner')).toMatchObject({ online: true, remoteControlEnabled: true }));
+    await ownerOnline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'owner')).toMatchObject({ online: true, remoteControlEnabled: true });
 
     const observedMemberBroadcasts: Array<{ online: boolean; remoteControlEnabled: boolean; capabilities: string[] }> = [];
     owner.on('directory', () => {
@@ -1076,10 +1087,12 @@ describe('independent V2 relay', () => {
 
     // 3. Valid presence transitions member directly to online=true, remoteControlEnabled=true without any intermediate false-disabled broadcast.
     const second = await m.client.connect(); f.uplinks.push(second);
+    const memberOnline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'member' && d.online));
     second.presence(true, ['remote-control', 'tasks'], { platform: 'win32' });
-    await vi.waitFor(() => expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+    await memberOnline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
       online: true, remoteControlEnabled: true, capabilities: ['remote-control', 'tasks'], platform: 'win32',
-    }));
+    });
     expect(observedMemberBroadcasts).toEqual([
       { online: true, remoteControlEnabled: true, capabilities: ['remote-control', 'tasks'] },
     ]);
@@ -1092,10 +1105,12 @@ describe('independent V2 relay', () => {
     expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
       online: false, remoteControlEnabled: false, capabilities: [],
     });
+    const memberOffline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'member' && !d.online));
     replacement.close();
-    await vi.waitFor(() => expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+    await memberOffline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
       online: false, remoteControlEnabled: false, capabilities: [],
-    }));
+    });
     expect(observedMemberBroadcasts.some((entry) => entry.online && !entry.remoteControlEnabled)).toBe(false);
   });
 
