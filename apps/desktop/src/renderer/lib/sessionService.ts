@@ -22,6 +22,10 @@ import { extractIpcError } from '@/utils/ipcError';
 // 模块顶层不调用 → ESM 下安全(无 TDZ)。
 import { makerApiFor } from '@/lib/makerTransport';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import {
+  invalidateLocalSessionReadFlight,
+  readLocalSessionInFlight,
+} from '@/lib/localSessionReadFlight';
 import type { SessionReference } from '../../shared/sessionReference';
 import { patchSessionWithDeleteTarget, type SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import type { PLUGIN_ENGINE_AGENT_KIND } from '../../shared/pluginEngines';
@@ -51,11 +55,6 @@ function wrap<T>(p: Promise<T>): Promise<T> {
     throw new ApiError('UNKNOWN', 0, String(err));
   });
 }
-
-// Session metadata is read by both the session view and the message bootstrap
-// path during a task switch. Share only requests that are currently in flight:
-// settled rows must not become a stale renderer cache.
-const getInFlight = new Map<string, Promise<Session>>();
 
 export type SessionListOptions = {
   /** Local list continuation; does not change the default capped query. */
@@ -149,23 +148,15 @@ export async function create(body?: {
   return wrap(window.electronAPI.localDb.sessions.create(body));
 }
 
-export function get(id: string): Promise<Session> {
-  const existing = getInFlight.get(id);
-  if (existing) return existing;
+const wrappedGetFlights = new WeakMap<Promise<Session>, Promise<Session>>();
 
-  const request = wrap(window.electronAPI.localDb.sessions.get(id));
-  getInFlight.set(id, request);
-  // Use both fulfillment and rejection handlers so the cleanup promise cannot
-  // become an unhandled rejection when the IPC request fails.
-  void request.then(
-    () => {
-      if (getInFlight.get(id) === request) getInFlight.delete(id);
-    },
-    () => {
-      if (getInFlight.get(id) === request) getInFlight.delete(id);
-    },
-  );
-  return request;
+export function get(id: string): Promise<Session> {
+  const raw = readLocalSessionInFlight(id);
+  const existing = wrappedGetFlights.get(raw);
+  if (existing) return existing;
+  const wrapped = wrap(raw);
+  wrappedGetFlights.set(raw, wrapped);
+  return wrapped;
 }
 
 /** Resolve scheduler-held ids against live, archived, deleted, and missing rows. */
@@ -181,13 +172,18 @@ export async function restoreIfArchived(
   id: string,
   expected: Pick<Session, 'workingDir' | 'workspaceKind' | 'remoteHostId'>,
 ): Promise<Session | null> {
-  return wrap(
-    window.electronAPI.localDb.sessions.restoreIfArchived(id, {
-      workingDir: expected.workingDir,
-      workspaceKind: expected.workspaceKind,
-      remoteHostId: expected.remoteHostId ?? null,
-    }),
-  );
+  invalidateLocalSessionReadFlight(id);
+  try {
+    return await wrap(
+      window.electronAPI.localDb.sessions.restoreIfArchived(id, {
+        workingDir: expected.workingDir,
+        workspaceKind: expected.workspaceKind,
+        remoteHostId: expected.remoteHostId ?? null,
+      }),
+    );
+  } finally {
+    invalidateLocalSessionReadFlight(id);
+  }
 }
 
 export async function update(
@@ -231,7 +227,12 @@ export async function update(
     snoozedUntil?: string | null;
   },
 ): Promise<Session> {
-  return wrap(window.electronAPI.localDb.sessions.update(id, patch));
+  invalidateLocalSessionReadFlight(id);
+  try {
+    return await wrap(window.electronAPI.localDb.sessions.update(id, patch));
+  } finally {
+    invalidateLocalSessionReadFlight(id);
+  }
 }
 
 /**
@@ -332,7 +333,12 @@ export async function setStatus(
  * 不返回 row、不刷 updatedAt。renderer 在用户按下发送的瞬间触发。
  */
 export async function touchUserSend(id: string, atMs?: number): Promise<void> {
-  return wrap(window.electronAPI.localDb.sessions.touchUserSend(id, atMs));
+  invalidateLocalSessionReadFlight(id);
+  try {
+    return await wrap(window.electronAPI.localDb.sessions.touchUserSend(id, atMs));
+  } finally {
+    invalidateLocalSessionReadFlight(id);
+  }
 }
 
 /**

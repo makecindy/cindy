@@ -73,7 +73,7 @@ export function ProjectDirectoriesEditor({
                   disabled={disabled}
                   onClick={onChooseMainDirectory}
                 >
-                  {label(automatic && local ? 'chooseExistingFolder' : 'changeMainDirectory')}
+                  {label(automatic ? 'chooseExistingFolder' : 'changeMainDirectory')}
                 </Button>
               )}
               {!automatic && (

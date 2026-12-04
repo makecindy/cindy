@@ -388,6 +388,7 @@ export function createInputQueue(deps) {
       coordinator: () => coordinator,
       history: id => executor.autoResumeHistory(id),
       getSession: id => deps.getMaker()?.getSession(id),
+      closeSessionForRebuild: id => executor.closeRuntime(id),
       createDbMessage: (id, input, options) => deps.persistMessage?.(id, input, options),
       onTakeoverReleased: (id, reason) => releaseResumeOrigin(id, reason),
       onSuppressedErrorSurfaced: (id, detail) => {
@@ -492,6 +493,26 @@ export function createInputQueue(deps) {
         retryTurnSettlement(id, true);
       },
     });
+    const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
+      && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false;
+    const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
+      ? {
+          isEligible: async (id, signal) => {
+            if (signal.aborted || closing || ownerStopping || profileHold || !isCurrent()) return false;
+            const st = states.get(id);
+            if (st?.closed || st?.deleted) return false;
+            if (coordinator.isExecutionPaused(id) || !mayStartQueuedDispatch(id)) return false;
+            const row = await deps.readSession(id).catch(() => null);
+            if (signal.aborted || closing || ownerStopping || profileHold || !isCurrent()) return false;
+            const liveState = states.get(id);
+            if (liveState?.closed || liveState?.deleted) return false;
+            return Boolean(row && row.status !== 'archived' && isScheduledDeviceAgentTask(row));
+          },
+          ...(deps.remoteStartupRecoveryDelayMs ? { delayMs: deps.remoteStartupRecoveryDelayMs } : {}),
+          ...(deps.remoteStartupRecoverySetTimer ? { setTimer: deps.remoteStartupRecoverySetTimer } : {}),
+          ...(deps.remoteStartupRecoveryClearTimer ? { clearTimer: deps.remoteStartupRecoveryClearTimer } : {}),
+        }
+      : undefined;
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
@@ -503,8 +524,7 @@ export function createInputQueue(deps) {
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
-      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold
-        && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false,
+      mayStartQueuedDispatch,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
@@ -514,6 +534,7 @@ export function createInputQueue(deps) {
         else modelGroupInputs.delete(createOpts);
       },
       workerInputs,
+      remoteStartupRecovery,
     }));
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -1532,6 +1553,7 @@ export function createInputQueue(deps) {
       /** Hold every task this runtime knows (the profile hold started; later tasks are held as they are read). */
       holdKnownTasks() {
         routeStartup.abort(holdError(profileHold.reason));
+        coordinator.disposeRemoteStartupRecoveries();
         for (const id of states.keys()) holdTaskForProfile(coordinator, id);
         deps.holdTurnSettlements?.(states.keys());
       },
@@ -1549,6 +1571,7 @@ export function createInputQueue(deps) {
        */
       beginStop() {
         closing = true;
+        coordinator.disposeRemoteStartupRecoveries();
         routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed'));
       },
       settleAndWake, retryTurnSettlement,
@@ -1558,6 +1581,7 @@ export function createInputQueue(deps) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;
+        coordinator.disposeRemoteStartupRecoveries();
         // No runtime is released while this owner's runtime drains and stops.
         idleRelease?.stop();
         // Recoveries in flight end as failures and write their error rows first (bounded),
@@ -1589,6 +1613,7 @@ export function createInputQueue(deps) {
         const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
       },
+      flushQueueSnapshots: id => flushed(id).catch(() => undefined),
     };
     api.sendAppMessage = createAppMessageSender({
       queueOnly: true, owner: deps.getOwner,

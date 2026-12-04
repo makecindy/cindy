@@ -5,10 +5,12 @@ import { createServer } from 'node:http';
 import net from 'node:net';
 import { chromium } from 'playwright-core';
 import { once } from 'node:events';
+import { assertHandoffBrowserAllowed } from '../../../../scripts/shared/desktop-handoff-test.mjs';
 import { createHostPlatformTools } from '../../src/platform/tools.ts';
 import { createBrowserBackendSettingsStore } from '../../../desktop/src/main/browser-backend-settings-store.ts';
 
 export async function browserContinuity(profileDir) {
+  assertHandoffBrowserAllowed();
   const reservation = net.createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');

@@ -621,6 +621,28 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
     }],
   });
   assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
+  // Before starting the engine the host asks the task computer to prepare its MCP handshakes (#13143).
+  // Answer like a task computer that predates it (404): the host then forwards the handshakes as before.
+  let prewarmRequestId;
+  for (let cursor = 0; !prewarmRequestId;) {
+    const polled = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'poll', runs: [{ runId: '00000000-0000-4000-8000-000000000012', cursor }], waitMs: 5000 }],
+    });
+    assert.equal(polled.ok, true, JSON.stringify(polled));
+    const run = polled.result.runs[0];
+    cursor = run.cursor;
+    for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+      const item = JSON.parse(line);
+      if (item.t === 'request' && item.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = item.requestId;
+    }
+  }
+  const prewarmReply = await controller.invoke(hostDeviceId, {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{ op: 'reply', runId: '00000000-0000-4000-8000-000000000012', requestId: prewarmRequestId,
+      payload: { json: { type: 'http', status: 404, headers: [] } } }],
+  });
+  assert.equal(prewarmReply.ok, true, JSON.stringify(prewarmReply));
   await hostedStarted;
   assert.equal(hostedStarts.length, 1);
   assert.equal(hostedStarts[0].kind, 'acp');

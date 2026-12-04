@@ -204,9 +204,10 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
    - 既有 `usage` 追加可选参数 `accountDir`（只发给声明了登录方式的引擎；旧插件收不到，避免把原有登录的用量当成每个账号的用量）；
      窗口追加可选 `windowMinutes`（1–527040，窗口长度，用于按急迫度排序）与 `models`（该窗口只约束这些模型，缺省约束全部模型）。
 4. **错误类型**：入口在 `session/new`、`session/load`、`session/resume`、`session/prompt` 的 JSON-RPC 错误里可带
-   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded', resetsAt?: 毫秒, model?: string }`。maker-core 把会话打开时的分类映射为
+   `error.data._meta.cindy = { kind: 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error', resetsAt?: 毫秒, model?: string, proxy?: string }`。maker-core 把会话打开时的账号分类映射为
    `AcpAccountError`（消息用 Cindy 稳定码 `[SUBSCRIPTION_ACCOUNT_LIMITED]` / `[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]`，并立即结束这个入口进程，让账号池能换下一个账号），
-   运行中的分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`。既有 `-32000` 仍按需要重新登录处理；
+   运行中的账号分类映射为终态错误字段 `usageLimit` + `usageResetAt` / reason `acp-auth-required` / `errorStatus: 529`；
+   `network-error`（2026-12-04 追加，`proxy` 可选且只保留脱敏后的 `host:port` 或不含凭证的代理地址）用于上游或出站代理不可达：会话打开与恢复时映射为 `AcpNetworkError`（不触发账号冷却、不把 `session/resume` 误报为 `AcpResumeUnavailableError`，并过滤可能误触发账号冷却或含代理凭证的原始文本），运行中以 `acp-request-failed` 透传且保证消息带标准网络不可达特征以便自愈与错误横幅识别。旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误统一包成 `AcpResumeUnavailableError`，因此兼容旧宿主的插件应优先在 `session/new` 与 `session/prompt` 返回 `network-error`（或通过 `minCindyVersion` 隔离）。另外，新建会话显式指定了非 `default` 模型但 `session/new` 未返回任何可用模型选项且无当前默认模型时，maker-core 以 `AcpModelCatalogUnavailableError` 快速失败并保留已选模型（不静默放行到 `session/prompt`）；单模型插件若不在 `session/new` 返回 `model` 配置项，应继续不发布 `models` 列表而使用 `default`。既有 `-32000` 仍按需要重新登录处理；
    不认识的 `kind` 按普通错误处理；旧 Cindy 忽略 `data`。插件给的 `resetsAt` 是普通任务等重置后自动继续的唯一时间来源，不解析插件错误原文。
    例外（2026-12-02，Slack 用户反馈）：agy 对没有产品许可的 Google 账号不报 JSON-RPC 错误，而是以 `end_turn` 回一句
    「⚠ You do not have a valid license of this product. … (#3501)」（Google 的 `SUBSCRIPTION_REQUIRED`，2026-09 起上游反复出现）。
@@ -515,6 +516,42 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
   - 官方与自建中转：沿用既有 `push` 帧与 `sessions` topic，payload 为 `{}`，不改变 envelope、握手或中转路由协议，无需升级或修改 `packages/device-link-relay`。
 
 实现见 `packages/device-link/src/{topics,allowlist}.ts`、`apps/desktop/src/main/maker-ipc/{pluginEnginesIpc,register}.ts`、`apps/desktop/src/main/device-link/{dispatch,broadcastTapCore,orcaCatalogAuthority}.ts`、`apps/desktop/src/renderer/{hooks/usePluginEngines,hooks/useControlledModelLocations,features/device-link/useDeviceLinkRemoteProjects}.ts`、`apps/host/src/{plugins/plugin-engines,device-link}.ts` 与 `apps/mobile/src/{device-link/DeviceLinkContext,session/pluginEngines}.ts`。
+
+## 添加供应商的官方模型插件名单（2026-12-03）
+
+沿用 plugin-server 的 `GET /api/plugins/catalog`，可选请求参数
+`filter=official-model-engines` 要求 `scope=public` 且省略 `sort`。服务端先沿用可见性、
+审核、上架、存储可用性和客户端版本选择，再从实际交付的 v3 Manifest 的 `harnesses`
+匹配 `protocol=acp`，并要求发布者归属为服务端 `official`。筛选在分页累积之前执行。
+v2 同名扩展字段不具有 Host 引擎语义。该名单仅用于发现，进入详情后仍检查安装资格与能力。
+
+筛选页明确回显 `filterApplied: 'official-model-engines'`，`counts=null`，客户端通过
+`nextCursor` 翻页。两仓本地 parser 接受可选确认字段，并拒绝不认识的确认值或混入非官方／
+非公开条目的确认页。客户端 API 适配层还校验确认字段与原请求筛选一致，普通目录
+请求收到意外筛选确认时返回协议错误。无筛选请求沿用原目录契约。
+
+- 新客户端连接旧服务端时，旧端可忽略未知参数。缺失确认字段时，客户端沿现有详情读取与
+  release digest 能力缓存识别引擎。只有确认字段精确匹配时跳过逐项详情读取。
+  网络、鉴权与服务器错误按失败处理，不能据此断定旧端不支持筛选。
+- 筛选游标绑定筛选、关键词及客户端版本。跨筛选、关键词或版本复用返回
+  `400 INVALID_PARAMS`。客户端续页收到该错误时映射 `PLUGIN_LIST_CHANGED`，丢弃当前
+  批次并从首页重取一次，首页失败时保留错误，避免无限重试。
+- 旧客户端连接新服务端时继续请求普通目录。建议先发布服务端，再发布客户端。
+  任一端回滚时，缺失确认字段可回退至详情识别，失效续页游标按上述方式恢复。
+- 客户端名单为按 owner 代次与语言隔离的五分钟内存缓存。安装状态、批准与权限继续从
+  详情入口读取。云端向导关闭该发现能力时跳过本机插件桥接。
+  重连与未结束的请求重叠时合并为一次待恢复读取，旧请求失败后再执行。窗口通过文档
+  与原生隐藏状态共同判定可见，隐藏期间保留失效状态，恢复显示后按需读取。
+
+客户端实现为 `packages/plugin-protocol/src/catalog.ts`、
+`apps/desktop/src/main/plugin-market/{api,service}.ts` 与
+`apps/desktop/src/renderer/components/settings/useOfficialModelPlugins.ts`。
+服务端配套 PR 为 [cindy-server #1865](https://github.com/xindong/cindy-server/pull/1865)，
+契约记录在服务端 `docs/plugin-server.md`。
+回归入口为两仓 `packages/plugin-protocol/src/__tests__/delivery.test.ts`、客户端
+`plugin-market/__tests__/{api,service}.test.ts`、`useOfficialModelPlugins.test.tsx`、
+云端设置 `cloud-provider-setup.test.tsx` 与服务端 `pluginCatalog.integration.test.ts`。
+本能力使用现有 HTTP 目录接口，自建中转沿既有链路工作，无新增 Device Link payload 或中转适配。
 
 ## 分享插件引擎的账号失效交接（2026-12-02）
 

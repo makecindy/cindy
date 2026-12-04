@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type CSSProperties } from 'react';
 import { MODEL_SPECTRUM_COLORS } from '@cindy/model-providers/branding';
 import { OPENAI_MARK_PATH } from '../../../shared/brandMarkPaths';
 
@@ -10,16 +10,17 @@ import { OPENAI_MARK_PATH } from '../../../shared/brandMarkPaths';
 export function OpenAISpectrumMark({ size = 14, className }: { size?: number; className?: string }) {
   const gradientId = `openai-spectrum-${useId()}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden>
+    <svg data-openai-spectrum width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden>
       <defs>
         <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="2" y1="2" x2="22" y2="22">
-          {MODEL_SPECTRUM_COLORS.light.map((_, index, colors) => (
-            <stop key={index} offset={index / (colors.length - 1)} stopColor={`var(--model-spectrum-${index + 1})`} />
+          {MODEL_SPECTRUM_COLORS.light.map((light, index, colors) => (
+            <stop key={index} offset={index / (colors.length - 1)} stopColor={`var(--model-spectrum-${index + 1})`}
+              style={{ '--spectrum-stop-light': light, '--spectrum-stop-dark': MODEL_SPECTRUM_COLORS.dark[index] } as CSSProperties} />
           ))}
         </linearGradient>
       </defs>
-      <path d={OPENAI_MARK_PATH} fill="currentColor" className="opacity-[0.35] dark:opacity-[0.30]" />
-      <path d={OPENAI_MARK_PATH} fill={`url(#${gradientId})`} className="opacity-[0.72] dark:opacity-[0.78]" />
+      <path data-spectrum-base d={OPENAI_MARK_PATH} fill="currentColor" className="opacity-[0.35] dark:opacity-[0.30]" />
+      <path data-spectrum-overlay d={OPENAI_MARK_PATH} fill={`url(#${gradientId})`} className="opacity-[0.72] dark:opacity-[0.78]" />
     </svg>
   );
 }
