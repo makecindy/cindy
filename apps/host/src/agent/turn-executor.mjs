@@ -45,7 +45,7 @@ import { applyQueuedSessionSettings, rememberLiveSessionSettings } from './sessi
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { isQuietScheduledOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
-import { isEventMarkedSilentCompletion, isSilencedTurnEvent } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { stampTurnCompletionPolicy, isSilencedTurnEvent } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInteractionDismissedEvent, localizeRuntimeRecoveryEvent, routeStandaloneTextEvent } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
 import { uiText } from '../../../desktop/src/main/uiText.ts';
@@ -678,6 +678,8 @@ export function createTurnExecutor(deps) {
             sessionId,
             sessionHostProjectKey({
               workingDir: session.workDir,
+              projectDir: session.projectDir,
+              workspaceKind: session.workspaceKind,
               remoteHostId: session.remoteHostId,
             }),
           );
@@ -767,19 +769,8 @@ export function createTurnExecutor(deps) {
         !silentStop?.isScheduled(event) &&
         isSuccessfulAssistantReplyDoneData(event.data) &&
         (event.source !== 'codex' || history.isSuccessfulCodexDoneEventData(event.data));
-      if (
-        isSuccessfulForegroundDoneForSilence &&
-        (deps.turnNotificationRegistry?.isSilenced(sessionId, event) ?? isEventMarkedSilentCompletion(event))
-      ) {
-        const quietArchivePending = deps.turnNotificationRegistry?.hasQuietArchivePending(sessionId) === true;
-        event = {
-          ...event,
-          agentMeta: {
-            ...event.agentMeta,
-            silentCompletion: true,
-            ...(quietArchivePending ? { quietArchivePending: true } : {}),
-          },
-        };
+      if (isSuccessfulForegroundDoneForSilence) {
+        event = stampTurnCompletionPolicy(deps.turnNotificationRegistry, sessionId, event);
       }
       const claim = recoveryTerminal ? recovery.claim(recoveryTerminal) : 'idle';
       if (claim === 'idle') publishAgentEvent(deps.hub, sessionId, event, fields);

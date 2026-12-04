@@ -623,6 +623,13 @@ describe('sender-chosen steering into an active turn', () => {
     expect(h.deps.hasSavedModelChoice).not.toHaveBeenCalled();
     expect(h.steer).toHaveBeenCalledOnce();
   });
+  it('queues a silent report as its own turn instead of muting the active Lead turn', async () => {
+    const h = setup();
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...steerReport, silent: true }))
+      .toMatchObject({ ok: true, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED' });
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(vi.mocked(h.deps.enqueueQueuedMessage).mock.calls[0]?.[1]).toMatchObject({ silent: true });
+  });
   it('dispatches directly to an idle target without a fallback reason', async () => {
     const h = setup();
     h.live.isTurnRunning.mockReturnValue(false);

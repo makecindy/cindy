@@ -4810,6 +4810,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       firedAt: ctx.firedAt,
       finishedAt: Date.now(),
       status: runError ? 'failed' : 'success',
+      ...(this.scheduler?.isRunCompletionNotificationRequested?.(ctx.runId)
+        ? { completionNotificationRequested: true } : {}),
       errorMsg: runError,
       // 仅 success 时落库 — 失败 run 的部分输出意义不大,errorMsg 已经覆盖原因
       resultText,

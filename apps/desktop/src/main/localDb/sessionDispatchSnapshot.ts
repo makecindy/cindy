@@ -1,8 +1,9 @@
 import type { FastMode } from '@cindy/maker-shared';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { sessions } from './schema.js';
 import { getDbClient } from './client/current.js';
 import { createLogger } from '../logger.js';
+import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion.js';
 
 const log = createLogger('sessions');
 
@@ -24,6 +25,7 @@ export interface SessionRowSnapshot {
   userSendAt: number | null;
   workingDir: string | null;
   projectDir?: string | null;
+  companion?: ReturnType<typeof parseHistoryCompanion>;
   workspaceKind: string | null;
   providerId: string | null;
   /** Hook exact-takeover must reject SSH-owned sessions. */
@@ -70,6 +72,7 @@ async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot 
       userSendAt: sessions.userSendAt,
       workingDir: sessions.workingDir,
       projectDir: sessions.projectDir,
+      companionJson: historyCompanionJson(sql`${sessions.id}`),
       workspaceKind: sessions.workspaceKind,
       // heartbeat 任务 providerId 留空时,沿用绑定会话在聊天里选的来源(与 model
       // 留空沿用 meta.model 对称)。零新增查询,复用 runner 已并行取的这行快照。
@@ -94,7 +97,9 @@ async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot 
     .from(sessions)
     .where(eq(sessions.id, id))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  const { companionJson, ...snapshot } = row;
+  return { ...snapshot, companion: parseHistoryCompanion(companionJson) };
 }
 
 /**

@@ -13,6 +13,7 @@ import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import {
   getRemoteSessionActivity,
+  getRemoteTurnInboxPolicy,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import {
@@ -20,6 +21,7 @@ import {
   useOfflineInboxIntentsRevision,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
 import {
   getInflightSilencedSessionIdsSnapshot,
   subscribeInflightSilencedSessionIds,
@@ -96,6 +98,7 @@ export function TaskInbox({
   const { t, i18n } = useTranslation();
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const localInboxPolicies = useLocalTurnInboxPolicies();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -177,6 +180,9 @@ export function TaskInbox({
           following: followingSessions.has(session)
             || (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
           teammate: isTeammateTask?.(session) === true,
+          turnInboxPolicy: session.deviceLinkDeviceId
+            ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
+            : localInboxPolicies.get(session.id),
           projectMuted: isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
             localSnapshot: localProjectInfo,
           }),
@@ -194,7 +200,7 @@ export function TaskInbox({
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo]);
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});

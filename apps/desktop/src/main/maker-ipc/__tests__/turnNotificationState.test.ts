@@ -13,6 +13,7 @@ import {
   isEventMarkedSilentCompletion,
   isSilencedTurnEvent,
   setTurnSilenceProbe,
+  stampTurnCompletionPolicy,
 } from '../turnNotificationState.js';
 
 afterEach(() => {
@@ -20,6 +21,19 @@ afterEach(() => {
 });
 
 describe('createTurnNotificationRegistry', () => {
+  it('publishes explicit inbox decisions only for the matching turn and not for the project default', () => {
+    const registry = createTurnNotificationRegistry({ isProjectKeyMuted: () => true });
+    const done = { type: 'done' as const, data: {}, sessionTurnGeneration: 2 };
+    registry.beginTurn('task', { mode: 'notify', projectKey: 'local:/repo', turnGeneration: 2 });
+    expect(stampTurnCompletionPolicy(registry, 'task', done).agentMeta).toEqual({ silentCompletion: true });
+    registry.setMode('task', 'notify');
+    expect(stampTurnCompletionPolicy(registry, 'task', done).agentMeta).toEqual({ turnInboxPolicy: 'notify' });
+    const previous = { ...done, sessionTurnGeneration: 1 };
+    expect(stampTurnCompletionPolicy(registry, 'task', previous)).toBe(previous);
+    registry.setMode('task', 'silent');
+    expect(stampTurnCompletionPolicy(registry, 'task', done).agentMeta)
+      .toEqual({ silentCompletion: true, turnInboxPolicy: 'silent' });
+  });
   it('tracks preset-silent turns with quiet archive and settles cleanly on done', () => {
     const events: string[] = [];
     const reg = createTurnNotificationRegistry(() => 'tok-1');

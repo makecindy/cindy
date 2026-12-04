@@ -225,6 +225,8 @@ export interface SessionOptions {
   sessionInstanceId?: string;
   agentKind: EngineKind;
   workDir: string;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
   handle: AgentSessionHandle;
   capabilities: Capabilities;
   logger: Logger;
@@ -570,6 +572,8 @@ export class Session {
     return this.agentKind === 'acp' ? undefined : this.agentKind;
   }
   readonly workDir: string;
+  readonly projectDir?: string | null;
+  readonly workspaceKind?: 'project' | 'dialogue';
   private readonly initialCapabilities: Capabilities;
   get capabilities(): Capabilities {
     const base = this.agentKind === 'acp'
@@ -772,6 +776,8 @@ export class Session {
     this.instanceId = opts.sessionInstanceId ?? generateSessionId();
     this.agentKind = opts.agentKind;
     this.workDir = opts.workDir;
+    this.projectDir = opts.projectDir;
+    this.workspaceKind = opts.workspaceKind;
     this.handle = opts.handle;
     this.initialCapabilities = opts.capabilities;
     this.remoteHostId = opts.remoteHostId ?? null;

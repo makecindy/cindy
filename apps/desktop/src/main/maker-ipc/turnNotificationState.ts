@@ -23,6 +23,28 @@ import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 
 export type TurnNotificationMode = 'notify' | 'silent';
 
+export function stampTurnCompletionPolicy(
+  registry: (Pick<TurnNotificationRegistry, 'isSilenced' | 'hasQuietArchivePending'> &
+    Partial<Pick<TurnNotificationRegistry, 'getActiveRecord'>>) | null | undefined,
+  sessionId: string,
+  event: AgentEvent,
+): AgentEvent {
+  const record = registry?.getActiveRecord?.(sessionId);
+  const sameGeneration = event.sessionTurnGeneration == null || record?.turnGeneration == null ||
+    event.sessionTurnGeneration === record.turnGeneration;
+  const explicit = sameGeneration ? record?.explicitOverride : undefined;
+  const silent = explicit !== 'notify' && (registry?.isSilenced(sessionId, event) ?? isEventMarkedSilentCompletion(event));
+  if (!silent && explicit !== 'notify') return event;
+  return {
+    ...event,
+    agentMeta: {
+      ...event.agentMeta,
+      ...(silent ? { silentCompletion: true, ...(registry?.hasQuietArchivePending(sessionId) ? { quietArchivePending: true } : {}) } : {}),
+      ...(explicit ? { turnInboxPolicy: explicit } : {}),
+    },
+  };
+}
+
 export interface QuietTurnArchivePolicy {
   /** Host epoch ms captured when the silent task or turn started. */
   startedAtMs: number;
@@ -312,7 +334,7 @@ export function createTurnNotificationRegistry(
 export function isEventMarkedSilentCompletion(
   event: Pick<AgentEvent, 'turnOrigin' | 'agentMeta'> | undefined,
 ): boolean {
-  if (!event) return false;
+  if (!event || event.agentMeta?.turnInboxPolicy === 'notify') return false;
   return event.agentMeta?.silentCompletion === true || isSilencedSchedulerTurn(event.turnOrigin);
 }
 

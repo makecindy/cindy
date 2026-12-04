@@ -110,6 +110,10 @@ it('keeps muted-project tasks out of Pending while preserving Working, Waiting, 
   const muted = { running: false, waiting: false, projectMuted: true };
   expect(taskInboxSection({}, muted, now)).toBeNull();
   expect(taskInboxSection({}, { ...muted, unread: true }, now)).toBeNull();
+  expect(taskInboxSection({}, { ...muted, unread: true, turnInboxPolicy: 'notify' }, now)).toBe('inbox');
+  const silent = { running: false, waiting: false, turnInboxPolicy: 'silent' as const };
+  expect(taskInboxSection({}, silent, now)).toBeNull();
+  expect(taskInboxSection({}, { ...silent, waiting: true }, now)).toBe('inbox');
   expect(taskInboxSection({}, { ...muted, running: true }, now)).toBe('working');
   expect(taskInboxSection({}, { ...muted, waiting: true }, now)).toBe('inbox');
   expect(taskInboxSection({}, { ...muted, running: true, waiting: true }, now)).toBe('inbox');

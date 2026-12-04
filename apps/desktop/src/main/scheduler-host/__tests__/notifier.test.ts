@@ -100,6 +100,13 @@ describe('DesktopNotifier desktop status mapping', () => {
     expect(publishMarkdown).toHaveBeenCalledTimes(1);
 
     vi.clearAllMocks();
+    await notifier.notify(projectSchedule, { ...run('success'), completionNotificationRequested: true });
+    expect(isSessionProjectMutedSync).not.toHaveBeenCalled();
+    expect(showDesktopSessionEvent).toHaveBeenCalledOnce();
+    expect(sendMarkdownText).toHaveBeenCalledOnce();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done' }));
+
+    vi.clearAllMocks();
     isSessionProjectMutedSync.mockReturnValue(true);
     await notifier.notify(projectSchedule, { ...run('failed'), errorMsg: '任务失败' });
     expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {

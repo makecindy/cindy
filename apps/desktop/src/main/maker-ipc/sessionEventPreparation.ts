@@ -5,7 +5,7 @@ import { taskResultClientIdForInput } from '../../shared/botCollaboration.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { isQuietScheduledOutput, revealScheduledOutput } from '../scheduler-host/silent-output.js';
 import {
-  isEventMarkedSilentCompletion,
+  stampTurnCompletionPolicy,
   type TurnNotificationRegistry,
 } from './turnNotificationState.js';
 import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
@@ -134,7 +134,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
     'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
-  > & Partial<Pick<TurnNotificationRegistry, 'bindProjectKey'>> | null;
+  > & Partial<Pick<TurnNotificationRegistry, 'bindProjectKey' | 'getActiveRecord'>> | null;
 }
 
 export function prepareSessionEvent(
@@ -236,6 +236,8 @@ export function prepareSessionEvent(
       session.id,
       sessionHostProjectKey({
         workingDir: session.workDir,
+        projectDir: session.projectDir,
+        workspaceKind: session.workspaceKind,
         remoteHostId: session.remoteHostId,
       }),
     );
@@ -254,19 +256,8 @@ export function prepareSessionEvent(
     isSuccessfulAssistantReplyDoneData(event.data) &&
     (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data)) &&
     (event.data as { silentStop?: boolean } | null)?.silentStop !== true;
-  if (
-    isFinalNonErrorDoneForSilence &&
-    (deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) ?? isEventMarkedSilentCompletion(attributedEvent))
-  ) {
-    const quietArchivePending = deps.turnNotificationRegistry?.hasQuietArchivePending(session.id) === true;
-    attributedEvent = {
-      ...attributedEvent,
-      agentMeta: {
-        ...attributedEvent.agentMeta,
-        silentCompletion: true,
-        ...(quietArchivePending ? { quietArchivePending: true } : {}),
-      },
-    };
+  if (isFinalNonErrorDoneForSilence) {
+    attributedEvent = stampTurnCompletionPolicy(deps.turnNotificationRegistry, session.id, attributedEvent);
   }
   const broadcastEvent = deps.redactEventForRenderer(attributedEvent);
   if (event.type === 'done' && broadcastEvent.data && typeof broadcastEvent.data === 'object'

@@ -571,6 +571,10 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     // 插话只由发送方显式选择（delivery=steer），且只对正在运行的目标尝试；空闲目标照常直发。
     const liveTurn = deps.getLiveSession(params.targetSessionId);
     if (params.delivery === 'steer' && liveTurn?.isTurnRunning?.() === true) {
+      if (params.silent === true) {
+        steerFallbackReason = 'STEER_UNSUPPORTED';
+        return enqueueQueuedMessage('silent orca input queued for its own turn');
+      }
       if (params.source === 'worker' && deps.needsOrcaRuntimeRefresh?.(params.targetSessionId)) {
         return enqueueQueuedMessage('orca report queued until role runtime is ready');
       }
@@ -591,7 +595,6 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             origin: await resolveOrigin(),
             createOpts,
             ...(imageFiles.length ? { files: imageFiles } : {}),
-            ...(params.silent === true ? { silent: true } : {}),
           });
           if (params.source === 'worker' && params.workerId) {
             item.orcaReportDelivery = { workerId: params.workerId };

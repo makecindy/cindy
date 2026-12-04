@@ -30,7 +30,10 @@ V1 伙伴后台任务退役后（2026-11-08，见[「伙伴后台任务（委派
   `cindy_helper` 的 `silence_current_turn` / `notify_current_turn`）在完成事件上统一复用了既有的
   `SessionActivityPayload.completionNotification: 'silent'` 与 `SilencedRelayHoldRegistry`（`done` 时若携带
   `agentMeta.quietArchivePending: true` 则在远端活动流保持 `running` 直到静默归档提交，避免远端桌面与手机端
-  收件箱一闪进「待处理」）；无需新增活动字段、服务端变更或 Mobile 协议变更。
+  收件箱一闪进「待处理」）。成功结束的活动可附带 `turnInboxPolicy`（`silent` / `notify`），只记录该轮明确的决定：
+  静默不进入「待处理」，明确恢复提醒可覆盖项目默认免打扰。该字段不改变未读、错误、待交互或通知渠道，
+  不新增推送通道，缺省或未知值继续用旧判据。执行宿主保留本次运行期间的终态，可在连接恢复时随活动重放；
+  新轮次开始后退役，不落盘。旧版控制端忽略该字段。无需服务端、数据库或 Mobile 原生变更。
 - 跨电脑 `send_to_session`（`maker:session:handoff`）新增可选请求字段 `silent?: boolean`，由接收端能力位
   `SESSION_HANDOFF_CAPABILITY.silentDelivery: 1` 门控：仅当发送端显式传 `silent: true` 且目标电脑未声明
   `silentDelivery: 1` 时，在发出前 fail-closed 返回 `REMOTE_UNSUPPORTED`；不传 `silent` 时与旧版目标电脑完全兼容。

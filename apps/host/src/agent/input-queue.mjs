@@ -1705,7 +1705,7 @@ export function createInputQueue(deps) {
         }
         if (scheduler && inflightRunId) {
           if (mode === 'silent') scheduler.silenceRun(inflightRunId);
-          else scheduler.notifyRun(inflightRunId);
+          else scheduler.notifyRun(inflightRunId, { overrideProjectMute: true });
         }
         turnNotificationRegistry.setMode(sessionId, mode);
         return { ok: true, sessionId, mode };

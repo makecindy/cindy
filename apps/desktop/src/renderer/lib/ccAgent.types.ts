@@ -342,6 +342,7 @@ export interface CcMeta {
   silentInput?: boolean;
   /** Host-stamped marker on a terminal `done` event whose turn completed silently. */
   silentCompletion?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
   /** Host-stamped marker when a quiet silent task is being auto-archived immediately after `done`. */
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;

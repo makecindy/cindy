@@ -703,6 +703,7 @@ export function buildInboxHomeSections(
           // A teammate's own conversations and its project's tasks are listed only while they need
           // the user or run (2026-11-18); a task it opened elsewhere is the user's work (2026-11-22).
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
           projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
         }, nowMs);
         if (!group) continue;

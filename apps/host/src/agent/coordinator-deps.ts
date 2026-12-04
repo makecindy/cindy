@@ -33,6 +33,10 @@ export interface HostCoordinatorQueueDeps {
   getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
   readSession(sessionId: string): Promise<{
     sdkSessionId?: string | null;
+    workingDir?: string | null;
+    projectDir?: string | null;
+    workspaceKind?: string | null;
+    companion?: { taskProjectDir?: string | null } | null;
     orcaRole?: string | null;
     orcaRemoteLead?: string | null;
     source?: string | null;
@@ -294,10 +298,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       ctx.schedulePreparations.delete(item.clientId);
       ctx.scheduleDiscardWatchers.delete(item.clientId);
       const liveSession = deps.getMaker()?.getSession?.(id);
+      const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
       ctx.turnNotificationRegistry?.beginTurn(id, {
         mode: item.silent === true ? 'silent' : 'notify',
         presetSilent: item.silent === true,
-        projectKey: sessionHostProjectKey({
+        projectKey: sessionHostProjectKey(projectMembership ?? {
           workingDir: item.workingDir ?? item.createOpts?.workingDir ?? liveSession?.workDir ?? null,
           remoteHostId: item.createOpts?.remoteHostId ?? liveSession?.remoteHostId ?? null,
         }),

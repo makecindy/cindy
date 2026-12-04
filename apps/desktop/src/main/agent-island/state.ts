@@ -287,6 +287,7 @@ export interface AgentIslandState {
    * (进程重启后靠 localDb 兜底补发收尾包)。
    */
   remoteUnreadTerminals: Map<string, AgentIslandRemoteUnreadTerminal>;
+  turnInboxPolicies: Map<string, { policy: 'silent' | 'notify'; at: number }>;
   /**
    * 「消息免打扰」任务：只从**展示面**（岛面 / 菜单栏 / 提示音）排除，不删
    * `state.sessions`、也不影响事件摄取 —— 侧栏卡片的逐步活动、等待交互态与远端
@@ -362,6 +363,7 @@ export function createAgentIslandState(): AgentIslandState {
     strings: { ...DEFAULT_AGENT_ISLAND_STRINGS },
     toolWording: DEFAULT_TOOL_ROW_WORDING,
     remoteUnreadTerminals: new Map(),
+    turnInboxPolicies: new Map(),
     displaySuppressedSessionIds: new Set(),
     sidebarHiddenSessionIds: new Set(),
   };
@@ -398,6 +400,7 @@ export function resetAgentIslandState(state: AgentIslandState): void {
   state.compactCurrentUntil = fresh.compactCurrentUntil;
   state.strings = fresh.strings;
   state.remoteUnreadTerminals = fresh.remoteUnreadTerminals;
+  state.turnInboxPolicies = fresh.turnInboxPolicies;
   // 展示面抑制(静音 / 侧栏规则)跟着账号/数据源一起重置:publish() 会重新对齐。
   state.displaySuppressedSessionIds = fresh.displaySuppressedSessionIds;
   state.sidebarHiddenSessionIds = fresh.sidebarHiddenSessionIds;
@@ -748,6 +751,7 @@ export function applyAgentIslandEvent(
       return true;
     }
     if (isRunning === true) {
+      state.turnInboxPolicies.delete(session.sessionId);
       session.backgroundWork = false;
       if (!session.running) { session.workingPhase = 'thinking'; session.workingTools.clear(); }
       if (isCompactingWorkingStatus(status)) session.workingPhase = 'compacting';
@@ -872,6 +876,13 @@ export function applyAgentIslandEvent(
       suppressAttention: options.suppressCompletionAttention === true,
       preserveAttention: options.preserveCompletionAttention === true,
     });
+    if (session.sourceDeviceId === null && !session.groupChat && session.phase === 'completed') {
+      const policy = event.agentMeta?.turnInboxPolicy;
+      state.turnInboxPolicies.delete(session.sessionId);
+      if (policy === 'silent' || policy === 'notify') {
+        state.turnInboxPolicies.set(session.sessionId, { policy, at: now });
+      }
+    }
     return true;
   }
 
@@ -1279,6 +1290,7 @@ function forgetAgentIslandSession(state: AgentIslandState, sessionId: string): v
 }
 
 export function removeAgentIslandSession(state: AgentIslandState, sessionId: string): void {
+  state.turnInboxPolicies.delete(sessionId);
   clearRemoteUnreadTerminal(state, sessionId);
   forgetAgentIslandSession(state, sessionId);
 }
@@ -1933,8 +1945,16 @@ export function buildAllSessionActivitySnapshots(
   for (const unread of state.remoteUnreadTerminals.values()) {
     if (seen.has(unread.sessionId)) continue;
     snapshots.push(toRemoteUnreadSnapshot(unread));
+    seen.add(unread.sessionId);
   }
-  return snapshots;
+  for (const [sessionId, { policy, at }] of state.turnInboxPolicies) {
+    if (seen.has(sessionId)) continue;
+    snapshots.push({ ...toRemoteUnreadSnapshot({ sessionId, phase: 'completed', lastActivityAt: at }), attention: false });
+  }
+  return snapshots.map(snapshot => {
+    const policy = state.turnInboxPolicies.get(snapshot.sessionId)?.policy;
+    return snapshot.phase === 'completed' && policy ? { ...snapshot, turnInboxPolicy: policy } : snapshot;
+  });
 }
 
 /**

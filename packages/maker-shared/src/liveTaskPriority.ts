@@ -83,6 +83,7 @@ export function taskInboxSection(
     teammate?: boolean;
     /** Project-level Do-Not-Disturb (Plan B): idle/normally-completed tasks stay inside their project, outside Inbox Pending; errors and pending interactions still surface in Pending. */
     projectMuted?: boolean;
+    turnInboxPolicy?: 'silent' | 'notify';
   },
   nowMs: number,
 ): TaskInboxSection | null {
@@ -90,7 +91,8 @@ export function taskInboxSection(
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
   if (signals.running) return 'working';
-  if (signals.teammate || signals.projectMuted) return null;
+  if (signals.teammate || signals.turnInboxPolicy === 'silent' ||
+      (signals.projectMuted && signals.turnInboxPolicy !== 'notify')) return null;
   if (signals.following && !signals.unread) return 'working';
   // A read, idle pinned task remains accessible in Pinned.
   if (task.pinnedAt && !signals.unread) return null;

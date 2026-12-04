@@ -55,6 +55,7 @@ export class ScheduleNotifier implements Notifier {
     const mutedBySession = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
     const mutedByProject =
       run.status === 'success' &&
+      run.completionNotificationRequested !== true &&
       Boolean(schedule.workingDir) &&
       this.runtime.isProjectMutedSync?.(schedule.workingDir!) === true;
     const muted = mutedBySession || mutedByProject;

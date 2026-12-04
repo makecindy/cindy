@@ -20687,7 +20687,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (scheduler && inflightRunId) {
         if (mode === 'silent') scheduler.silenceRun(inflightRunId);
-        else scheduler.notifyRun(inflightRunId);
+        else scheduler.notifyRun(inflightRunId, { overrideProjectMute: true });
       }
       turnNotificationRegistry.setMode(sessionId, mode);
       return { ok: true as const, sessionId, mode };
@@ -23343,8 +23343,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       schedulerQueuedPromptDiscardWatchers.delete(item.clientId);
       schedulerQueuedPromptPreparations.delete(item.clientId);
       const liveSessionForSilence = maker.getSession(sessionId);
-      const silenceProjectKey = sessionHostProjectKey({
+      const projectMembership = await getSessionRowSnapshot(sessionId);
+      const silenceProjectKey = sessionHostProjectKey(projectMembership ?? {
         workingDir: item.workingDir ?? item.createOpts?.workingDir ?? liveSessionForSilence?.workDir ?? null,
+        projectDir: liveSessionForSilence?.projectDir,
+        workspaceKind: liveSessionForSilence?.workspaceKind,
         remoteHostId: item.createOpts?.remoteHostId ?? liveSessionForSilence?.remoteHostId ?? null,
       });
       turnNotificationRegistry.beginTurn(sessionId, {
