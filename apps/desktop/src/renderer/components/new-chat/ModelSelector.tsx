@@ -790,6 +790,8 @@ export interface ModelSelectorBaseProps {
   switchWaitingForCompaction?: boolean;
   /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
   toggleRequest?: number;
+  /** Incrementing nonce to play a one-shot accent border cue on the trigger pill (e.g. per-workdir auto-switch). */
+  changeCue?: number;
   /** 可选快捷键提示（来自 useAppShortcutDisplay('open-model-picker')，仅在快捷键生效的输入框传入）。 */
   shortcut?: string;
   draftModelPending?: boolean;
@@ -4789,6 +4791,7 @@ export function ModelSelector({
   switchWaitingForCompaction = false,
   openRequest = 0,
   toggleRequest = 0,
+  changeCue = 0,
   shortcut,
   onOpenRequestConsumed,
   pluginModels,
@@ -5994,6 +5997,27 @@ export function ModelSelector({
     };
   })();
   const splitEffortTrigger = effortShortcut !== null;
+  const splitPillChromeActive = morphEnabled && splitEffortTrigger;
+  const seenChangeCueRef = useRef(changeCue);
+  const [playingCue, setPlayingCue] = useState<number | null>(null);
+  useEffect(() => {
+    if (changeCue === seenChangeCueRef.current) return;
+    seenChangeCueRef.current = changeCue;
+    if (changeCue > 0) setPlayingCue(changeCue);
+  }, [changeCue]);
+  const changeCueOverlay = playingCue !== null ? (
+    <span
+      key={playingCue}
+      className="model-selector-change-cue"
+      data-testid="model-selector-change-cue"
+      aria-hidden="true"
+      onAnimationEnd={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.animationName && event.animationName !== 'model-selector-change-cue') return;
+        setPlayingCue((current) => (current === playingCue ? null : current));
+      }}
+    />
+  ) : null;
   const effortMenuLabel = t('newChat.modelSelector.effortLabel');
   const effortShortcutLabel = effortShortcut?.kind === 'route' && !isManagedCustomRoute
     ? effortShortcut.title
@@ -6068,6 +6092,7 @@ export function ModelSelector({
       title={useShortcutTip ? undefined : triggerNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
+        !splitPillChromeActive && 'relative',
         isFieldTrigger
           ? cn(
               // pill 而非 8px:DESIGN.md §4 Select & Dropdown 规定单行 select trigger 同单行输入,胶囊形。
@@ -6552,6 +6577,7 @@ export function ModelSelector({
           isFieldTrigger && 'ml-auto',
         )}
       />
+      {!splitPillChromeActive && changeCueOverlay}
     </button>
   );
 
@@ -6713,7 +6739,7 @@ export function ModelSelector({
         panelAriaLabel={ariaLabel}
         {...(restoreFocusTarget ? { restoreFocusTarget } : {})}
         trigger={effortShortcut ? (
-          <span className={cn('inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
+          <span className={cn('relative inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
             {trigger}
             <ComposerEffortTrigger
               shortcut={effortShortcut}
@@ -6728,6 +6754,7 @@ export function ModelSelector({
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
               }}
             />
+            {changeCueOverlay}
           </span>
         ) : trigger}
       >

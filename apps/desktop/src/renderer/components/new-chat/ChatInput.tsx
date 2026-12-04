@@ -668,6 +668,8 @@ interface ChatInputProps {
   /** Initial model from session data. When provided, overrides activeModel. */
   initialModel?: string;
   draftModelPending?: boolean;
+  /** Incrementing nonce to play a one-shot border highlight on the model selector pill (e.g. per-workdir auto-switch). */
+  modelChangeCue?: number;
   /** Initial effort from session data. null explicitly means the model has no effort selector. */
   initialEffort?: Effort | null;
   /** 持久化基线档（session.runtimeBaseline.effort）。投影把 effort 折成 null→''（如远程
@@ -1263,6 +1265,7 @@ export function ChatInput({
   modelMemoryOverride,
   initialModel,
   draftModelPending,
+  modelChangeCue = 0,
   initialEffort,
   baselineEffort,
   initialProviderId,
@@ -10362,6 +10365,7 @@ export function ChatInput({
                   {!sessionModelLoading && <ModelSelector
                     purpose="chat"
                     draftModelPending={draftModelPending}
+                    changeCue={modelChangeCue}
                     openRequest={modelPickerRequest}
                     toggleRequest={shortcutModelPickerToggleRequest}
                     shortcut={
