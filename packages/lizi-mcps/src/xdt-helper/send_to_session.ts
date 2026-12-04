@@ -21,6 +21,7 @@ import { errorPayload, okPayload } from "./_payload.js";
  * create_worker / orca server 引用,与本工具无关,不随迁。
  */
 export type SendToSessionCallback = (params: {
+  expiresAtMs?: number;
   targetSessionId?: string;
   /** Explicit source-task files, copied by a supporting local Host. */
   filePaths?: string[];
@@ -103,6 +104,7 @@ export type SendToSessionCallback = (params: {
     | "INVALID_ARGS"
     | "LEAD_NOT_SUPPORTED"
     | "WORKTREE_UNAVAILABLE"
+    | "TASK_ACTION_AUTHORIZATION_EXPIRED"
     | "HOST_NOT_READY"
   > & { recoverySessionId?: string }
 >;
@@ -139,6 +141,7 @@ export function parseQualifiedSessionId(
 }
 
 export interface SendToSessionDeps {
+  supportsExpiry?: boolean;
   /** 解析当前 MCP 调用绑定的 session ctx(取 dispatcherSessionId)。 */
   getSessionContext: () => LiziMcpSessionContext;
   /** Host 注入的 handoff 实现(jump / create 在 host 侧按 targetSessionId 有无判定)。 */
@@ -349,6 +352,9 @@ export function registerSendToSessionTool(
       provider_device_id: z.string().trim().min(1).max(128).optional().describe(
         '仅 create：模型供应商所在电脑，取 list_available_models 的 locations；local 表示任务所在电脑。与 device（任务和文件位置）独立。旧名 agent_device_id 兼容保留，同时填写必须一致。',
       ),
+      ...(deps.supportsExpiry ? { expires_at: z.string().datetime({ offset: true }).optional().describe(
+        "本机既有任务的消息截止时间（带时区）。到期仍未开始投递时跳过，可按 queued_message_id 查询。",
+      ) } : {}),
       target_session_id: z
         .string()
         .min(1)
@@ -449,6 +455,7 @@ export function registerSendToSessionTool(
       target_session_id,
       delivery_id,
       file_paths,
+      expires_at,
       device,
       provider_device_id,
       provider_id,
@@ -488,6 +495,9 @@ export function registerSendToSessionTool(
       // URLs and scoped references must never reach local lookup/create or the
       // same-account remote handoff. The Host validates the full shared target.
       const sharedTarget = target_session_id && (/^[a-z][a-z0-9+.-]*:\/\//i.test(target_session_id) || target_session_id.startsWith('['));
+      if (expires_at !== undefined && (!target_session_id || sharedTarget || (parseQualifiedSessionId(target_session_id)?.deviceId ?? "local") !== "local" || !ctx.sessionId)) {
+        return errorPayload("INVALID_ARGS", "expires_at 需要从当前任务发往本机既有任务。");
+      }
       if (sharedTarget) {
         if (file_paths) return errorPayload('UNSUPPORTED_CAPABILITY', '附件移交仅支持本机已有任务；未发送消息或附件。');
         if (!deps.sendToSharedTask) return errorPayload('UNSUPPORTED_CAPABILITY', '当前宿主不支持向共享任务投递。');
@@ -534,6 +544,7 @@ export function registerSendToSessionTool(
       const result = await deps.sendToSession({
         targetSessionId: localTargetId,
         ...(file_paths ? { filePaths: file_paths } : {}),
+        ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
         ...(device !== undefined ? { device } : {}),
         message,
         dispatcherSessionId: ctx.sessionId,

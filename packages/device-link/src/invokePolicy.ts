@@ -1,5 +1,6 @@
 import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
-import { REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
   TASK_MIGRATION_CHANNEL,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
@@ -100,7 +101,8 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
     const op = (request as { op?: unknown }).op;
-    return op === 'start' || op === 'audio' || op === 'set-muted'
+    return op === 'start' || op === 'play-opening-greeting' || op === 'audio'
+      || op === 'finish-utterance' || op === 'set-muted'
       || op === 'interrupt' || op === 'set-question' || op === 'ping' || op === 'end';
   }
   if (channel !== REMOTE_AGENT_CHANNEL) return false;
@@ -224,13 +226,15 @@ export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 // room for response delivery without changing other MCP App operation budgets.
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
 
+const PROJECT_CLONE_INVOKE_TIMEOUT_MS = 61 * 60_000; // Full clone plus profile persistence.
+
 /**
  * Every action-specific desktop budget `resolveRemoteInvokeTimeoutMs` can return beyond
  * INVOKE_TIMEOUT_OVERRIDES_MS. Hosts size their global orphan/outbox ceilings from both,
  * so a host never gives up before the controller stops waiting.
  */
 export const ACTION_INVOKE_TIMEOUTS_MS: readonly number[] = [
-  6 * 60_000, // Project cloning (five-minute Git budget plus profile persistence).
+  PROJECT_CLONE_INVOKE_TIMEOUT_MS,
   BOT_GROUP_SEND_TIMEOUT_MS,
   MCP_APP_OPEN_TIMEOUT_MS,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
@@ -243,7 +247,7 @@ export function resolveRemoteInvokeTimeoutMs(
   platform: 'desktop' | 'mobile' = 'desktop',
 ): number | undefined {
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
-  if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return 6 * 60_000;
+  if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return PROJECT_CLONE_INVOKE_TIMEOUT_MS;
   const appRequest = args?.[1] as { op?: unknown } | undefined;
   if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
   // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
@@ -271,17 +275,20 @@ export function resolveRemoteInvokeTimeoutMs(
     && handoffRequest.control?.action === 'compact') {
     return INVOKE_TIMEOUT_OVERRIDES_MS['maker:compact-session'];
   }
-  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
-  // Renewals must settle before the 12s lease, independently of slow media offers.
   const request = args?.[0];
+  if (channel === REMOTE_DESKTOP_CHANNEL && request && typeof request === 'object' && 'op' in request) {
+    if (request.op === 'ice' && 'retire' in request && request.retire === true)
+      return REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS;
+    // Renewals must settle before the 12s lease, independently of slow media offers.
+    if (platform === 'mobile' && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
+  }
+  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;
   }
-  if (channel === 'device-link:remote-desktop:v1' && request &&
-      typeof request === 'object' && 'op' in request && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
   const exact = MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (exact !== undefined) return exact;
   if (channel.startsWith('maker:schedule:')) return MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS;

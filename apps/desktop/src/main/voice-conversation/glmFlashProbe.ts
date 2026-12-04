@@ -44,7 +44,10 @@ export function probeGlmFlash(
       ws.once('open', () => {
         try {
           assertCurrent();
-          ws.send(adapter.encode(adapter.start({ kind: 'preview', model: GLM_REALTIME_FLASH, voice: 'tongtong' })));
+          const encoded = adapter.encode(
+            adapter.start({ kind: 'preview', model: GLM_REALTIME_FLASH, voice: 'tongtong' }),
+          );
+          if (encoded !== null) ws.send(encoded);
           sent = true;
         } catch { finish('unknown'); }
       });

@@ -337,6 +337,96 @@ it('hydrates exact creation attribution through the existing task-card API on ea
 const taskReads = () => h.invoke.mock.calls.filter(call => call[1] === 'maker:bot-delegations:list').length;
 const rosterReads = () => h.invoke.mock.calls.filter(call => call[1] === REMOTE_RESOURCE_LIST_CHANNEL).length;
 
+describe('remote roster invalidation', () => {
+  it('ignores group changes and still refreshes on a payload-less notification', async () => {
+    h.devices = [host('a')];
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(useRoster);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      h.invoke.mockClear().mockResolvedValue(collection('Updated'));
+
+      act(() => h.push({
+        deviceId: 'a',
+        channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+        payload: { collectionId: 'bot-groups', resourceRefs: [{ collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }] },
+      }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(rosterReads()).toBe(0);
+
+      act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(rosterReads()).toBe(1);
+      expect(result.current[0].name).toBe('Updated');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reads once more after a slow roster request and folds later bursts into that read', async () => {
+    h.devices = [host('a')];
+    h.invoke.mockResolvedValueOnce({ collectionId: 'teammates', items: [] });
+    const heldReads: Array<(value: unknown) => void> = [];
+    const heldAttribution: Array<(value: unknown) => void> = [];
+    let hold = true;
+    let active = 0;
+    let peak = 0;
+    const invalidate = () => h.push({
+      deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' },
+    });
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(useRoster);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      h.invoke.mockClear().mockImplementation(async (_device, channel) => {
+        if (channel === 'maker:bot-delegations:list') return new Promise(resolve => heldAttribution.push(resolve));
+        peak = Math.max(peak, ++active);
+        try {
+          return hold ? await new Promise(resolve => heldReads.push(resolve)) : collection('Fresh');
+        } finally {
+          active -= 1;
+        }
+      });
+
+      for (let burst = 0; burst < 3; burst += 1) {
+        act(() => { invalidate(); invalidate(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      hold = false;
+      await act(async () => {
+        heldReads.forEach(finish => finish(collection('While changing')));
+        await vi.advanceTimersByTimeAsync(0);
+        heldAttribution.forEach(finish => finish({ ok: true, delegations: [] }));
+      });
+      expect({ reads: rosterReads(), peak, name: result.current[0].name }).toEqual({
+        reads: 2, peak: 1, name: 'Fresh',
+      });
+      expect(taskTargets()).toEqual(['canonical']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('discards the old connection’s queued refresh and late result after reconnect', async () => {
+    h.devices = [host('a')];
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    h.invoke.mockResolvedValue(collection('Reconnected'));
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(useRoster);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      act(() => {
+        h.status({ status: 'reconnecting' });
+        h.status({ status: 'online' });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(result.current[0]?.name).toBe('Reconnected');
+      await act(async () => { finish(collection('Old connection')); });
+      expect(rosterReads()).toBe(2);
+      expect(result.current[0].name).toBe('Reconnected');
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 // Unit, cindy-bots-runtime.md §6.1: current hosts answer the V1 list from rows that no longer
 // change. Before, every connect / reconnect re-read it once per teammate (field logs: 16-18
 // timeouts of 10-30 s per host over 8 days). Minimal input: attribution known, relay reconnects.
