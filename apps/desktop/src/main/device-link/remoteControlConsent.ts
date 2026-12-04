@@ -136,8 +136,10 @@ export class RemoteControlConsent {
       }
     };
     if (this.deps.enabled()) { reply('enabled'); return; }
-    // Reconcile any stale pre-revocation incoming dialog or cooldown before checking 'busy'.
-    this.reconcileAuth(peer);
+    // Reconcile the shared incoming dialog slot (which may belong to another peer whose
+    // authorization became invalid/stale before polling) as well as this peer's cooldown
+    // before checking 'busy'.
+    this.reconcileAuth();
     for (const [p, entry] of this.prompted) if (entry.expiry <= now) this.prompted.delete(p);
     if (this.incoming || this.prompted.has(peer)) { reply('busy'); return; }
     const authVersion = this.deps.authVersion?.(peer);
@@ -210,16 +212,17 @@ export class RemoteControlConsent {
    * Preserves fresh post-restore entries whose admitted version matches current authorization.
    */
   reconcileAuth(onlyPeer?: string): void {
-    if (!this.deps.authVersion) return;
     if (
       this.incoming &&
       (!onlyPeer || this.incoming.peer === onlyPeer) &&
-      this.isIncomingVersionStale(this.incoming.peer, this.incoming.authVersion)
+      (!this.deps.eligible(this.incoming.peer) ||
+        this.isIncomingVersionStale(this.incoming.peer, this.incoming.authVersion))
     ) {
       const stale = this.incoming;
       this.incoming = null;
       stale.abort.abort();
     }
+    if (!this.deps.authVersion) return;
     for (const [peer, entry] of [...this.prompted.entries()]) {
       if (onlyPeer && peer !== onlyPeer) continue;
       if (this.isIncomingVersionStale(peer, entry.authVersion)) {

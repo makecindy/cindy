@@ -152,7 +152,12 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       for (const deviceId of dropped) {
         deps.invalidatePluginSync?.(deviceId);
         deps.handleControllerOffline(deviceId);
-        deps.onControllerGone?.(deviceId);
+        // Global remote-control toggle-off retires only stale inbound links; do not cancel
+        // valid outgoing consent requests to `deviceId` via peerRevoked when version-aware
+        // reconcileConsentAuth handles incoming consent expiry below.
+        if (!deps.reconcileConsentAuth) {
+          deps.onControllerGone?.(deviceId);
+        }
       }
       client.sendPresence({
         remoteControlEnabled: current.remoteControlEnabled,
