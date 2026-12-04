@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Tarifkontingent"
+    },
     "bailian": {
       "dashboard": "Bailian-Kontingent öffnen",
       "title": "Bailian-Kontingent",
@@ -1821,14 +1824,11 @@
     },
     "usage": {
       "recordedSpend": "Erfasste Ausgaben {{amount}}",
-      "subscriptionEstimate": "Geschätzter Abo-Wert {{amount}}",
-      "estimateNote": "Abonnementwert = was die Nutzung zu API-Referenzpreisen kosten würde. Das ist keine Rechnung.",
       "deviceSelf": "dieses Gerät ({{name}}, live)",
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
       "deviceNotSynced": "{{name}} (noch nicht synchronisiert)",
       "deviceJoiner": " + ",
-      "allDevices": "Alle Geräte = {{list}}.",
-      "spendLine": "{{spent}} ausgegeben · {{value}} Abo-Wert"
+      "allDevices": "Alle Geräte = {{list}}."
     },
     "manage": {
       "balance": "Guthaben · füllt sich nicht von selbst auf",
@@ -1888,6 +1888,8 @@
       "usageTitle": "Nutzung",
       "wideCaptionMoney_one": "Letzter {{n}} Tag · Abonnementwert",
       "wideCaptionMoney_other": "Letzte {{n}} Tage · Abonnementwert",
+      "wideCaptionTokens_one": "Letzter {{n}} Tag · Token-Nutzung",
+      "wideCaptionTokens_other": "Letzte {{n}} Tage · Token-Nutzung",
       "scopeLocal": "Dieser Computer",
       "scopeAll": "Alle Geräte",
       "noUsage": "Keine Nutzung",
@@ -3920,6 +3922,51 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_one": "{{count}} aktiv",
+          "running_other": "{{count}} aktiv",
+          "awaiting_one": "{{count}} wartet auf Eingabe",
+          "awaiting_other": "{{count}} warten auf Eingabe",
+          "error_one": "{{count}} fehlerhaft",
+          "error_other": "{{count}} fehlerhaft",
+          "idle_one": "{{count}} Aufgabe in Nutzung",
+          "idle_other": "{{count}} Aufgaben in Nutzung",
+          "awaitingAtLeast": "{{amount}}+ warten auf Eingabe",
+          "errorAtLeast": "{{amount}}+ fehlerhaft",
+          "idleAtLeast": "{{amount}}+ Aufgaben in Nutzung"
+        },
+        "status": {
+          "running": "Aktiv",
+          "awaiting": "Wartet auf Eingabe",
+          "error": "Fehler",
+          "idle": "Inaktiv"
+        },
+        "close": "Schließen",
+        "title": "Aufgaben mit {{provider}}",
+        "total_one": "{{count}} insgesamt",
+        "total_other": "{{count}} insgesamt",
+        "menu": "Aufgaben in Nutzung",
+        "activeGroup_one": "Aktiv (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Aktiv (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Inaktiv (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Inaktiv (<qty>{{count}}</qty>)",
+        "tip_one": "{{count}} Aufgabe nutzt diesen Anbieter. Zum Anzeigen klicken",
+        "tip_other": "{{count}} Aufgaben nutzen diesen Anbieter. Zum Anzeigen klicken",
+        "tipRunning_one": "{{count}} Aufgabe nutzt diesen Anbieter; {{running}} aktiv. Zum Anzeigen klicken",
+        "tipRunning_other": "{{count}} Aufgaben nutzen diesen Anbieter; {{running}} aktiv. Zum Anzeigen klicken",
+        "allShown_one": "{{count}} Aufgabe angezeigt",
+        "allShown_other": "Alle {{count}} Aufgaben angezeigt",
+        "smartRouting": "Smartes Routing",
+        "hint": "Um diesen Anbieter weniger zu nutzen, öffne eine Aufgabe und wähle ein anderes Modell. Bei Aufgaben mit „Smartes Routing“ ist eine Anpassung des Routings wirksamer.",
+        "totalAtLeast": "{{amount}}+ insgesamt",
+        "activeGroupAtLeast": "Aktiv (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Inaktiv (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ Aufgaben nutzen diesen Anbieter. Zum Anzeigen klicken",
+        "tipRunningAtLeast": "{{amount}}+ Aufgaben nutzen diesen Anbieter; {{running}} aktiv. Zum Anzeigen klicken",
+        "recentShown_one": "{{count}} zuletzt aktive Aufgabe angezeigt",
+        "recentShown_other": "{{count}} zuletzt aktive Aufgaben angezeigt"
+      },
       "llamacpp": {
         "ownedElsewhere": "Der Modelldienst läuft in einer anderen Cindy-Instanz. Lade dort Modelle herunter oder ändere den Kontext, oder beende zuerst den dortigen Dienst.",
         "primaryPick": "Erste Wahl · zuerst ausprobieren",
@@ -14150,6 +14197,8 @@
       "title": "Freund erstellen",
       "generate": "Freund erstellen",
       "modelRequired": "Wähle oben ein verfügbares Modell, um fortzufahren.",
+      "remoteDefaultModelRequired": "Lege auf {{device}} ein verfügbares Standardmodell für Freunde fest und versuche es erneut.",
+      "remoteCreateUnconfirmed": "Die Erstellung auf {{device}} ist unbestätigt. Versuche es erneut, um denselben Freund zu öffnen.",
       "modelFollowsDefault": "Verwendet das Standardmodell für Freunde.",
       "modelForThisBot": "Diese Auswahl gilt nur für diesen Freund.",
       "duplicateName": "Dieser Name ist vergeben. Wähle einen Namen, den du leicht unterscheiden kannst.",
@@ -17510,6 +17559,7 @@
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
       "messageNotSent": "Deine Nachricht wurde nicht gesendet.",
+      "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
       "replyFailed": "Antwort konnte nicht abgeschlossen werden",
       "queuedSendRecovery": "Deine Nachricht wurde nicht gesendet. Wähle „Erneut versuchen“, um sie unverändert zu senden. Eine neue Nachricht ersetzt sie.",
       "retryTitle": "Letzte Nachricht erneut senden",
@@ -26149,5 +26199,10 @@
         "restoreDetail": "Dienste laufen automatisch weiter, sobald das Gerät online ist."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Remote-Terminal erlauben",
+    "allowHint": "Erlaube deinen Geräten mit demselben Konto, auf diesem Computer eine interaktive Shell mit deinen lokalen Benutzerrechten zu öffnen. Für Gäste geteilter Aufgaben niemals verfügbar. Das Deaktivieren beendet aktive Remote-Terminals sofort.",
+    "saveError": "Die Einstellung für das Remote-Terminal konnte nicht aktualisiert werden. Versuche es erneut."
   }
 }

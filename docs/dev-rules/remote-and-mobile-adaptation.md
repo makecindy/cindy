@@ -173,7 +173,16 @@ readiness，不能因为尚未过启动画面而向控制端报“没有 handler
 对象不存在、本机加密／信任传输策略拦截、非 owner 或共享任务作用域拒绝、Host 模式不支持、权限拒绝、背压及超时均原样返回，下次读取仍发送。
 延迟在启动画面后注册的插件引擎列表与 `maker:model-context-limit:get` 不记缺 handler，以便同一连接在启动完成后读取。对端重连、版本或已协商能力变化后可再次探测，
 不增加定时器、不重开其它设备连接。旧端无需升级；手机版不走 Electron 后台刷新入口。
-回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx` 与 `remoteModelGroups.test.tsx`。
+侧栏 PR 徽标与任务顶栏的 git-context 只读族（`get-for-session`、`pr-refs:list`、`pr-status`、`mr-status`）及远程任务
+状态栏后台模式（`maker:session-background-activity`、`maker:session-background-tasks:list`）同样只记远端明确拒绝：
+Cindy Host 没有这些 handler，按建链前定好的注册表答 `not allowed remotely`；此前每个任务每 15–90 秒及每次聚焦都经
+中转被拒一次（2026-12-04 Mac Studio 单日 108 次 PR 引用读取）。PR 调用方遇到这类回执只降为 debug，失败标记照旧保留，
+归档判定仍 fail-closed；后台模式本就按空状态降级。`local-db:sessions:get-many` 不记：Host 按请求形态放行（projection 可读、
+数组拒绝），数组被拒是控制端改走逐条读取的兼容信号，按通道记忆会误挡其它形态。
+能力缺失只在 preload 这一处按链路代次记忆，调用方不再另设组件级退避或 TTL：任务数据失效（PR 操作、协作卡刷新）
+不改变对端能力，不应重探；两套记忆并存会让失效边界互相打架。
+回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx`、`remoteModelGroups.test.tsx`
+与 `PrRefsContext.localOwner.test.tsx`。
 
 ## 远程模型目录统一读取口径（2026-11-23）
 

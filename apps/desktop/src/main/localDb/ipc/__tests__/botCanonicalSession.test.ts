@@ -2297,11 +2297,12 @@ describe('Bot canonical Session lifecycle', () => {
       if (state === 'empty') readDefault.mockResolvedValue([]);
       const sharp = (await import('sharp')).default;
       const bytes = await sharp(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png')).resize(256, 256).jpeg({ quality: 80 }).toBuffer();
+      const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
       await expect(botRemoteManagement.invoke(context, {
         collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id,
         client: { protocolVersion: 1, primitives: ['form'], locale: 'en' },
         input: { name: 'Stale default', avatarImageBase64: bytes.toString('base64'), requestId: 'stale-default-intent-001' },
-      })).rejects.toThrow('Model route unavailable');
+      }).catch(transport.rethrowRegistryError)).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] Model route unavailable' });
       expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').all()).toEqual(before);
     } finally { readDefault.mockRestore(); }
   });
@@ -2313,10 +2314,13 @@ describe('Bot canonical Session lifecycle', () => {
     const context = { controllerDeviceId: 'mobile-creation-test' };
     const client = { protocolVersion: 1, primitives: ['form'], locale: 'zh-CN' };
     const input = { name: '手机创建的伙伴', avatarImageBase64: bytes.toString('base64'), requestId: 'mobile-creation-intent-001' };
-    const submit = async () => {
+    const submit = async (intent = input) => {
       const resource = await botRemoteManagement.getEditor(context, 'create', 'zh-CN');
-      return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input });
+      return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input: intent });
     };
+    // Count durable profile inserts on B, including any accidental write during receipt recovery.
+    h.sqlite!.exec('CREATE TEMP TABLE creation_writes (id TEXT); CREATE TEMP TRIGGER count_creates AFTER INSERT ON bot_profiles BEGIN INSERT INTO creation_writes VALUES (NEW.id); END');
+    const writes = () => h.sqlite!.prepare('SELECT id FROM creation_writes ORDER BY rowid').all();
     const first = await submit();
     const target = first.effects.find(effect => effect.kind === 'navigate');
     if (target?.kind !== 'navigate' || target.target.kind !== 'resource') throw Error('Missing creation receipt');
@@ -2332,6 +2336,17 @@ describe('Bot canonical Session lifecycle', () => {
     h.providers[0]!.connected = false;
     try { expect(await submit()).toEqual(first); }
     finally { h.providers[0]!.connected = true; }
+    expect(writes()).toEqual([{ id: botId }]);
+    // A second intent with the same name is a definite rejection across the registry IPC boundary.
+    const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
+    await expect(submit({ ...input, requestId: 'another-request-001' }).catch(transport.rethrowRegistryError))
+      .rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+    expect(writes()).toEqual([{ id: botId }]);
+    const renamed = await submit({ ...input, name: '改名后的伙伴', requestId: 'renamed-request-001' });
+    const opened = renamed.effects.find(effect => effect.kind === 'navigate');
+    if (opened?.kind !== 'navigate' || opened.target.kind !== 'resource') throw Error('Missing renamed buddy');
+    expect(opened.target.ref.id).not.toBe(botId);
+    expect(writes()).toEqual([{ id: botId }, { id: opened.target.ref.id }]);
     // The host invitation worker owns progress; a reconnect cannot advance it.
     expect((await invoke('local-db:bots:get', botId)).invitation.stage).toBe('skills');
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.invitation.stage', 'failed') WHERE bot_id = ?").run(botId);

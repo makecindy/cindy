@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套額"
+    },
     "bailian": {
       "dashboard": "啟百煉用量頁",
       "title": "百煉帳戶餘量",
@@ -1797,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "所記支出 {{amount}}",
-      "subscriptionEstimate": "訂閱估值 {{amount}}",
-      "estimateNote": "訂閱等值＝依 API 參考價折算訂閱所耗之量，非帳單也。",
       "deviceSelf": "此 {{name}}（即時）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
       "deviceJoiner": " + ",
-      "allDevices": "諸機＝{{list}}。",
-      "spendLine": "所記支出 {{spent}} · 訂閱估值 {{value}}"
+      "allDevices": "諸機＝{{list}}。"
     },
     "manage": {
       "balance": "餘資 · 不自回滿",
@@ -1859,6 +1859,7 @@
       "back": "歸",
       "usageTitle": "耗用",
       "wideCaptionMoney_other": "近 {{n}} 日 · 訂閱等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 日 · Token 之耗",
       "scopeLocal": "此機",
       "scopeAll": "諸機",
       "noUsage": "無耗用",
@@ -3876,6 +3877,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 件方行",
+          "awaiting_other": "{{count}} 件待君",
+          "error_other": "{{count}} 件有誤",
+          "idle_other": "{{count}} 件差事在用",
+          "awaitingAtLeast": "{{amount}}+ 件待君",
+          "errorAtLeast": "{{amount}}+ 件有誤",
+          "idleAtLeast": "{{amount}}+ 件差事在用"
+        },
+        "status": {
+          "running": "方行",
+          "awaiting": "待君處置",
+          "error": "有誤",
+          "idle": "閒置"
+        },
+        "close": "闔",
+        "title": "方用 {{provider}} 之差事",
+        "total_other": "凡 {{count}} 件",
+        "menu": "在用之差事",
+        "activeGroup_other": "方動 <qty>{{count}}</qty>",
+        "idleGroup_other": "閒置 <qty>{{count}}</qty>",
+        "tip_other": "凡 {{count}} 件差事用此供方。點閱之",
+        "tipRunning_other": "凡 {{count}} 件差事用此供方，{{running}} 件方行。點閱之",
+        "allShown_other": "已悉示 {{count}} 件",
+        "smartRouting": "智慧路由",
+        "hint": "欲少用此供方，啟差事而易模型。標「智慧路由」者由路由分配，調其路由更有效。",
+        "totalAtLeast": "凡 {{amount}}+ 件",
+        "activeGroupAtLeast": "方動 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "閒置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "凡 {{amount}}+ 件差事用此供方。點閱之",
+        "tipRunningAtLeast": "凡 {{amount}}+ 件差事用此供方，{{running}} 件方行。點閱之",
+        "recentShown_other": "已示近動 {{count}} 件"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服務方行於他一 Cindy 執行個體中。請於彼處取下模型或改上下文，或先止該執行個體之服務。",
         "primaryPick": "首薦 · 先試此",
@@ -14097,6 +14132,8 @@
       "title": "立同伴",
       "generate": "造同伴",
       "modelRequired": "請於上方擇可用模型，乃續。",
+      "remoteDefaultModelRequired": "請於「{{device}}」先擇同伴可用之預設模型，再試。",
+      "remoteCreateUnconfirmed": "「{{device}}」建伴與否未明。可重試，以啟原同伴。",
       "modelFollowsDefault": "從同伴預設模型。",
       "modelForThisBot": "此擇僅用於此同伴。",
       "duplicateName": "已有同名同伴，易一易辨之名可也。",
@@ -17460,6 +17497,7 @@
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未發。",
+      "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
       "retryTitle": "再遣末一訊",
@@ -26035,5 +26073,10 @@
         "restoreDetail": "上線即自復諸務。"
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "許遠端終端",
+    "allowHint": "許已登門之同名籍裝置，以今系統戶權於此機啟互動終端。決不授於共享差事之客；閉之即斷諸活躍遠端終端。",
+    "saveError": "未能更遠端終端之設，請重試。"
   }
 }
