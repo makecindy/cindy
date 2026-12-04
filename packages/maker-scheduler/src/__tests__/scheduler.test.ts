@@ -10909,7 +10909,7 @@ describe('resident lifecycle (持续运行)', () => {
     });
     try {
       await h.scheduler.start();
-      const s = await h.scheduler.create(residentInput);
+      await h.scheduler.create(residentInput);
       // tick 派发把任务从 activeSchedules 摘走，此刻它只留在 automaticDispatchSchedules
       // （runId 键）——旧实现只扫前者，stop 会漏掉这条在飞事件。
       clock.advance(60_000);
@@ -11606,7 +11606,6 @@ describe('resident lifecycle (持续运行)', () => {
   it('r5 守卫：lastFiredAt 落库窗口内完成暂停，迟到管线按离册复查丢弃', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
-    let releaseCalls = 0;
     let runsStarted = 0;
     const h = makeHarness({
       clock,
