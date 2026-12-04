@@ -3801,4 +3801,104 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:DD:00:01', broadcastAddress: '10.0.13.255', subnetCidr: '10.0.13.0/24' }],
     });
   });
+
+  // Regression (PR #15380): clean-read pending `attach_scope`, `adopt_untagged_targets`, and
+  // `prune_scope_targets` MUST bind to the observed record version fingerprint (`updatedAt` +
+  // `interfaces`). When handle B deletes the old record and re-registers the same device ID with
+  // a different NIC as an untagged record before handle A recovers from `renameSync EIO`, handle
+  // A's flush MUST preserve handle B's new untagged record while still deleting unmodified
+  // original untagged records.
+  // Tier: unit.
+  it('binds pending attach and prune targets to observed record version so handle B re-registering same ID with a new NIC as untagged survives handle A recovery', () => {
+    let failRenameOnA = false;
+    const handleA = createWolRegistryStore({
+      getUserDataDir: () => tempDir,
+      fsOps: {
+        renameSync: (oldPath, newPath) => {
+          if (failRenameOnA) {
+            throw Object.assign(new Error('injected handle A renameSync EIO'), { code: 'EIO' });
+          }
+          fs.renameSync(oldPath, newPath);
+        },
+      },
+    });
+    const handleB = createWolRegistryStore({ getUserDataDir: () => tempDir });
+
+    // Seed:
+    // 1. `peer-reborn-from-relay`: starts with `['relay:other']` and old NIC
+    // 2. `peer-orig-untagged-reborn`: starts untagged with old NIC (will be replaced by handle B)
+    // 3. `peer-orig-untagged-pruned`: starts untagged with old NIC (stays untouched -> must be deleted)
+    expect(
+      handleB.upsertDevice(
+        'global:user-1',
+        'peer-reborn-from-relay',
+        [{ mac: 'A4:83:E7:EE:00:01', broadcastAddress: '10.0.14.255', subnetCidr: '10.0.14.0/24' }],
+        undefined,
+        { directoryScope: 'relay:other' },
+      ),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-orig-untagged-reborn', [
+        { mac: 'A4:83:E7:EE:00:03', broadcastAddress: '10.0.14.255', subnetCidr: '10.0.14.0/24' },
+      ]),
+    ).toBe(true);
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-orig-untagged-pruned', [
+        { mac: 'A4:83:E7:EE:00:04', broadcastAddress: '10.0.14.255', subnetCidr: '10.0.14.0/24' },
+      ]),
+    ).toBe(true);
+
+    // Handle A hits continuous `renameSync EIO`: temporarily attaches `'official'` to all three,
+    // then receives complete `'official'` omitting all three.
+    failRenameOnA = true;
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-reborn-from-relay', 'official')).toBe(false);
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-orig-untagged-reborn', 'official')).toBe(false);
+    expect(handleA.attachDirectoryScope('global:user-1', 'peer-orig-untagged-pruned', 'official')).toBe(false);
+    expect(
+      handleA.pruneUnregisteredDevices('global:user-1', new Set(['proxy-mac']), 'official', {
+        tagRegisteredMembers: true,
+      }).persisted,
+    ).toBe(false);
+
+    // Handle B deletes old records for `peer-reborn-from-relay` and `peer-orig-untagged-reborn`,
+    // and re-registers both with the SAME device IDs, NEW NICs, and NO directoryScopes (untagged).
+    expect(handleB.removeDevice('global:user-1', 'peer-reborn-from-relay')).toEqual({ removed: true, persisted: true });
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-reborn-from-relay', [
+        { mac: 'A4:83:E7:EE:00:02', broadcastAddress: '10.0.15.255', subnetCidr: '10.0.15.0/24' },
+      ]),
+    ).toBe(true);
+    expect(handleB.removeDevice('global:user-1', 'peer-orig-untagged-reborn')).toEqual({ removed: true, persisted: true });
+    expect(
+      handleB.upsertDevice('global:user-1', 'peer-orig-untagged-reborn', [
+        { mac: 'A4:83:E7:EE:00:99', broadcastAddress: '10.0.15.255', subnetCidr: '10.0.15.0/24' },
+      ]),
+    ).toBe(true);
+
+    // Independent reader BEFORE handle A flush confirms both new untagged records are on disk.
+    const readerBeforeFlush = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(readerBeforeFlush.getDevice('global:user-1', 'peer-reborn-from-relay')).toMatchObject({
+      interfaces: [{ mac: 'A4:83:E7:EE:00:02', broadcastAddress: '10.0.15.255', subnetCidr: '10.0.15.0/24' }],
+    });
+    expect(readerBeforeFlush.getDevice('global:user-1', 'peer-reborn-from-relay')?.directoryScopes).toBeUndefined();
+    expect(readerBeforeFlush.getDevice('global:user-1', 'peer-orig-untagged-reborn')).toMatchObject({
+      interfaces: [{ mac: 'A4:83:E7:EE:00:99', broadcastAddress: '10.0.15.255', subnetCidr: '10.0.15.0/24' }],
+    });
+
+    // Handle A recovers & flushes -> both handle B re-registered records MUST survive intact,
+    // while the unmodified original untagged record (`peer-orig-untagged-pruned`) IS deleted.
+    failRenameOnA = false;
+    expect(handleA.flushPendingChanges()).toEqual({ persisted: true });
+
+    const readerAfterFlush = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(readerAfterFlush.getDevice('global:user-1', 'peer-reborn-from-relay')).toMatchObject({
+      interfaces: [{ mac: 'A4:83:E7:EE:00:02', broadcastAddress: '10.0.15.255', subnetCidr: '10.0.15.0/24' }],
+    });
+    expect(readerAfterFlush.getDevice('global:user-1', 'peer-reborn-from-relay')?.directoryScopes).toBeUndefined();
+    expect(readerAfterFlush.getDevice('global:user-1', 'peer-orig-untagged-reborn')).toMatchObject({
+      interfaces: [{ mac: 'A4:83:E7:EE:00:99', broadcastAddress: '10.0.15.255', subnetCidr: '10.0.15.0/24' }],
+    });
+    expect(readerAfterFlush.getDevice('global:user-1', 'peer-orig-untagged-reborn')?.directoryScopes).toBeUndefined();
+    expect(readerAfterFlush.getDevice('global:user-1', 'peer-orig-untagged-pruned')).toBeNull();
+  });
 });

@@ -228,16 +228,34 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   // - enforcing the 16-scope cap only after all queued ops settle prevents invalidated pending
   //   attachments from evicting unrelated older scopes.
   type ScopeOrigin = 'disk' | number;
+  interface AdoptUntaggedTarget {
+    deviceId: string;
+    expectedFingerprint: string;
+  }
   interface PruneScopeTarget {
     deviceId: string;
     matchOrigin: ScopeOrigin;
     deleteIfLastScope: boolean;
+    expectedFingerprint?: string;
   }
   type PendingRegistryOp =
     | { kind: 'clear_account'; scopeKey: string }
     | { kind: 'remove_device'; scopeKey: string; deviceId: string }
-    | { kind: 'attach_scope'; opId: number; scopeKey: string; deviceId: string; directoryScope: string }
-    | { kind: 'adopt_untagged_targets'; opId: number; scopeKey: string; directoryScope: string; deviceIds: readonly string[] }
+    | {
+      kind: 'attach_scope';
+      opId: number;
+      scopeKey: string;
+      deviceId: string;
+      directoryScope: string;
+      expectedFingerprint?: string;
+    }
+    | {
+      kind: 'adopt_untagged_targets';
+      opId: number;
+      scopeKey: string;
+      directoryScope: string;
+      targets: readonly AdoptUntaggedTarget[];
+    }
     | { kind: 'prune_scope_targets'; scopeKey: string; directoryScope: string; targets: readonly PruneScopeTarget[] }
     | {
       kind: 'reconcile_scope';
@@ -252,6 +270,10 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
   const pendingOps: PendingRegistryOp[] = [];
   let pendingPersist = false;
   let lastPersistErrorCode: string | null = null;
+
+  function recordVersionFingerprint(rec: WolStoredDeviceRecord): string {
+    return `${rec.updatedAt}|${rec.interfaces.map((i) => `${i.mac}/${i.subnetCidr}/${i.broadcastAddress}`).join(',')}`;
+  }
 
   type DiskLoadResult =
     | { status: 'missing'; data: WolRegistryFileData }
@@ -299,6 +321,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         && op.kind === 'attach_scope'
         && prev.deviceId === op.deviceId
         && prev.directoryScope === op.directoryScope
+        && prev.expectedFingerprint === op.expectedFingerprint
       ) {
         return;
       }
@@ -306,7 +329,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         prev.kind === 'adopt_untagged_targets'
         && op.kind === 'adopt_untagged_targets'
         && prev.directoryScope === op.directoryScope
-        && directoryScopesEqual(prev.deviceIds, op.deviceIds)
+        && prev.targets.length === op.targets.length
+        && prev.targets.every(
+          (t, idx) =>
+            t.deviceId === op.targets[idx]!.deviceId
+            && t.expectedFingerprint === op.targets[idx]!.expectedFingerprint,
+        )
       ) {
         return;
       }
@@ -319,7 +347,8 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
           (t, idx) =>
             t.deviceId === op.targets[idx]!.deviceId
             && t.matchOrigin === op.targets[idx]!.matchOrigin
-            && t.deleteIfLastScope === op.targets[idx]!.deleteIfLastScope,
+            && t.deleteIfLastScope === op.targets[idx]!.deleteIfLastScope
+            && t.expectedFingerprint === op.targets[idx]!.expectedFingerprint,
         )
       ) {
         return;
@@ -387,6 +416,13 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       if (op.kind === 'attach_scope') {
         const entry = bucket[op.deviceId];
         if (!entry) continue;
+        // Skip if another handle replaced the record on disk with a newer profile version.
+        if (
+          op.expectedFingerprint !== undefined
+          && recordVersionFingerprint(entry.record) !== op.expectedFingerprint
+        ) {
+          continue;
+        }
         // Preserve `'disk'` origin if another handle already persisted `op.directoryScope`, and
         // defer enforcing `MAX_DIRECTORY_SCOPES_PER_DEVICE` until all queued ops finish replaying.
         if (!entry.scopes.some((s) => s.scope === op.directoryScope)) {
@@ -395,9 +431,15 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         continue;
       }
       if (op.kind === 'adopt_untagged_targets') {
-        for (const id of op.deviceIds) {
-          const entry = bucket[id];
-          if (!entry || entry.scopes.length > 0) continue;
+        for (const target of op.targets) {
+          const entry = bucket[target.deviceId];
+          if (
+            !entry
+            || entry.scopes.length > 0
+            || recordVersionFingerprint(entry.record) !== target.expectedFingerprint
+          ) {
+            continue;
+          }
           entry.scopes = [{ scope: op.directoryScope, origin: op.opId }];
         }
         continue;
@@ -406,6 +448,12 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         for (const target of op.targets) {
           const entry = bucket[target.deviceId];
           if (!entry) continue;
+          if (
+            target.expectedFingerprint !== undefined
+            && recordVersionFingerprint(entry.record) !== target.expectedFingerprint
+          ) {
+            continue;
+          }
           const idx = entry.scopes.findIndex(
             (s) => s.scope === op.directoryScope && s.origin === target.matchOrigin,
           );
@@ -617,7 +665,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
             ...(res.errorCode ? { errorCode: res.errorCode } : {}),
           };
         }
-        enqueuePendingOp({ kind: 'attach_scope', opId: nextPendingOpId++, scopeKey, deviceId: id, directoryScope });
+        enqueuePendingOp({
+          kind: 'attach_scope',
+          opId: nextPendingOpId++,
+          scopeKey,
+          deviceId: id,
+          directoryScope,
+          expectedFingerprint: recordVersionFingerprint(uncappedExisting),
+        });
         const merged = applyPendingOps(loaded.data);
         const res = writeData(merged);
         return {
@@ -805,7 +860,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     const bucket = uncapped[scopeKey];
     const removedIds: string[] = [];
     const prunedScopeIds: string[] = [];
-    const newlyTaggedIds: string[] = [];
+    const adoptTargets: AdoptUntaggedTarget[] = [];
     const pruneTargets: PruneScopeTarget[] = [];
     const handledOriginKeys = new Set<string>();
     for (const op of pendingOps) {
@@ -819,7 +874,10 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       for (const [id, entry] of Object.entries(bucket)) {
         if (registeredDeviceIds.has(id)) {
           if (tagMembers && entry.scopes.length === 0) {
-            newlyTaggedIds.push(id);
+            adoptTargets.push({
+              deviceId: id,
+              expectedFingerprint: recordVersionFingerprint(entry.record),
+            });
           }
           continue;
         }
@@ -834,7 +892,8 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         pruneTargets.push({
           deviceId: id,
           matchOrigin: matched.origin,
-          deleteIfLastScope: true,
+          deleteIfLastScope: matched.origin === 'disk' || entry.scopes.length === 1,
+          expectedFingerprint: recordVersionFingerprint(entry.record),
         });
         handledOriginKeys.add(`${id}\0${String(matched.origin)}`);
       }
@@ -858,6 +917,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
             deviceId: op.deviceId,
             matchOrigin: op.opId,
             deleteIfLastScope: false,
+            ...(op.expectedFingerprint !== undefined ? { expectedFingerprint: op.expectedFingerprint } : {}),
           });
           handledOriginKeys.add(key);
         }
@@ -866,14 +926,15 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         && op.scopeKey === scopeKey
         && op.directoryScope === directoryScope
       ) {
-        for (const id of op.deviceIds) {
-          if (registeredDeviceIds.has(id)) continue;
-          const key = `${id}\0${op.opId}`;
+        for (const target of op.targets) {
+          if (registeredDeviceIds.has(target.deviceId)) continue;
+          const key = `${target.deviceId}\0${op.opId}`;
           if (!handledOriginKeys.has(key)) {
             pruneTargets.push({
-              deviceId: id,
+              deviceId: target.deviceId,
               matchOrigin: op.opId,
               deleteIfLastScope: false,
+              expectedFingerprint: target.expectedFingerprint,
             });
             handledOriginKeys.add(key);
           }
@@ -881,7 +942,7 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
       }
     }
 
-    if (pruneTargets.length === 0 && newlyTaggedIds.length === 0) {
+    if (pruneTargets.length === 0 && adoptTargets.length === 0) {
       if (!pendingPersist) return { removedIds, prunedScopeIds, persisted: true };
       const persist = writeData(applyPendingOps(loaded.data));
       return {
@@ -891,13 +952,13 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
         ...(persist.errorCode ? { errorCode: persist.errorCode } : {}),
       };
     }
-    if (newlyTaggedIds.length > 0) {
+    if (adoptTargets.length > 0) {
       enqueuePendingOp({
         kind: 'adopt_untagged_targets',
         opId: nextPendingOpId++,
         scopeKey,
         directoryScope,
-        deviceIds: newlyTaggedIds,
+        targets: adoptTargets,
       });
     }
     if (pruneTargets.length > 0) {
@@ -942,7 +1003,14 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     if (uncappedExisting.directoryScopes?.includes(directoryScope)) {
       return !pendingPersist ? false : writeData(applyPendingOps(loaded.data)).persisted;
     }
-    enqueuePendingOp({ kind: 'attach_scope', opId: nextPendingOpId++, scopeKey, deviceId: id, directoryScope });
+    enqueuePendingOp({
+      kind: 'attach_scope',
+      opId: nextPendingOpId++,
+      scopeKey,
+      deviceId: id,
+      directoryScope,
+      expectedFingerprint: recordVersionFingerprint(uncappedExisting),
+    });
     const merged = applyPendingOps(loaded.data);
     return writeData(merged).persisted;
   }
