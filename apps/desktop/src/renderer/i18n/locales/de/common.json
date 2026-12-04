@@ -1600,6 +1600,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Alles ist aufgebraucht",
+      "unread": "Kontingent noch nicht abgerufen",
+      "empty": "Noch nichts mit Kontingent vorhanden",
+      "low": "{{n}} Konten gehen zur Neige",
+      "usedOne": "{{name}} ist aufgebraucht",
+      "usedMany": "{{n}} Konten sind aufgebraucht",
+      "fineOne": "{{name}} hat genug übrig",
+      "fineBoth": "Beide Konten haben genug übrig",
+      "fineAll": "Alle {{n}} Konten haben genug übrig",
+      "count": "{{n}} Konten"
+    },
+    "pool": {
+      "lowAll": "Alle gehen zur Neige",
+      "low": "{{n}} gehen zur Neige",
+      "usedAll": "Alle aufgebraucht",
+      "used": "{{n}} aufgebraucht",
+      "nextReset": "erste Zurücksetzung"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1766,7 +1785,8 @@
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
       "deviceNotSynced": "{{name}} (noch nicht synchronisiert)",
       "deviceJoiner": " + ",
-      "allDevices": "Alle Geräte = {{list}}."
+      "allDevices": "Alle Geräte = {{list}}.",
+      "spendLine": "{{spent}} ausgegeben · {{value}} Abo-Wert"
     },
     "manage": {
       "balance": "Guthaben · füllt sich nicht von selbst auf",
@@ -1865,6 +1885,13 @@
       "reorderHint": "Zum Neuordnen ziehen oder das Aktionsmenü verwenden",
       "moveUp": "Nach oben verschieben",
       "moveDown": "Nach unten verschieben",
+      "needsInput_one": "{{n}} Aufgabe braucht deine Eingabe",
+      "needsInput_other": "{{n}} Aufgaben brauchen deine Eingabe",
+      "unreadCount_one": "{{n}} ungelesen",
+      "unreadCount_other": "{{n}} ungelesen",
+      "moreRunning": "+{{n}} laufen",
+      "runningCount_one": "{{n}} läuft",
+      "runningCount_other": "{{n}} laufen",
       "listPlans": "Tarife",
       "plansNote": "Lokal geschätzt anhand öffentlicher API-Referenzpreise und beobachteter Kontingent-Änderungen auf diesem Computer."
     },
@@ -1905,7 +1932,7 @@
       "usage": "Nutzungsverlauf",
       "personalization": "Personalisierung",
       "apiKeys": "Tool-Schlüssel",
-      "voiceInput": "Spracheingabe",
+      "voiceInput": "Sprache",
       "shortcuts": "Tastenkombinationen",
       "agentIsland": "Dynamic Island",
       "import": "Sitzungsimport",
@@ -1948,7 +1975,7 @@
       "linkOpen": "Links öffnen",
       "streamFade": "Antwortanimation",
       "compatMode": "Tipps",
-      "voiceInput": "Spracheingabe",
+      "voiceInput": "Sprache",
       "import": "Sitzungsimport",
       "providers": "Anbieter",
       "remote": "Remote-Rechner",
@@ -3186,8 +3213,8 @@
       "hideKey": "Schlüssel ausblenden"
     },
     "voiceInput": {
-      "title": "Spracheingabe",
-      "description": "Sprache, Mikrofon, Tastenkürzel, Überarbeitung und Stummschaltung während der Spracheingabe festlegen.",
+      "title": "Sprache",
+      "description": "Globale Sprachgespräche, gemeinsame Erkennung (Mikrofon, Sprache, Stimmabdruck, Wörterbuch) und Diktat einrichten.",
       "saveFailed": "Spracheingabe-Einstellungen konnten nicht gespeichert werden: {{message}}",
       "sections": {
         "serviceSource": "Dienstquelle",
@@ -3196,7 +3223,11 @@
         "preferences": "Einstellungen",
         "usageData": "Nutzung",
         "speakerFilter": "Stimmabdruckfilter",
-        "offlineAsr": "Offline-Erkennung"
+        "offlineAsr": "Offline-Erkennung",
+        "conversation": "Sprachgespräch",
+        "shared": "Gemeinsame Erkennung & Audio",
+        "dictionary": "Persönliches Sprachwörterbuch",
+        "dictation": "Sprachdiktat"
       },
       "serviceSource": {
         "label": "Sprachdienst",
@@ -3351,7 +3382,7 @@
       },
       "interactionSound": {
         "label": "Signaltöne",
-        "hint": "Kurze Signaltöne beim Start und Ende der Spracheingabe abspielen.",
+        "hint": "Kurze Signaltöne bei Start und Ende der Spracheingabe sowie bei Beginn, Unterbrechung und Wiederverbindung von Sprachanrufen abspielen.",
         "ariaLabel": "Signaltöne umschalten"
       },
       "fastActivation": {
@@ -3380,7 +3411,7 @@
         },
         "dictionary": {
           "label": "Benutzerdefiniertes Wörterbuch",
-          "hint": "Füge Namen, Produktbegriffe, Fachbegriffe oder häufige Erkennungsfehler hinzu, die bei der Überarbeitung priorisiert werden sollen.",
+          "hint": "Namen, Begriffe oder häufige Fehlerkennungen eintragen, damit Sprachgespräche und Diktat sie bevorzugen.",
           "ariaLabel": "Benutzerdefiniertes Wörterbuch",
           "autoLearning": {
             "label": "Automatisches Lernen",
@@ -3613,6 +3644,41 @@
             "unavailable": "Das Erkennungsmodell ist gerade nicht verfügbar. Versuche es später erneut."
           }
         }
+      },
+      "conversation": {
+        "caption": "Gilt für Sprachmodus und Vorlesen in allen Aufgaben. Freunde übernehmen diese Einstellungen standardmäßig und können Modus oder Stimme überschreiben.",
+        "mode": {
+          "label": "Standard-Gesprächsmodus",
+          "hint": "Echtzeit-Sprache nutzt Vollduplex-Audio mit geringer Latenz; Sprachsynthese kombiniert das Chatmodell mit TTS.",
+          "realtime": "Echtzeit-Sprache",
+          "speech": "Sprachsynthese"
+        },
+        "realtimeModel": {
+          "label": "Echtzeit-Sprachmodell",
+          "hint": "Für Vollduplex-Echtzeitgespräche."
+        },
+        "speechModel": {
+          "label": "Sprachsynthese-Modell",
+          "hint": "Für Sprachsynthese-Gespräche und Vorlesen."
+        },
+        "voice": {
+          "label": "Standardstimme",
+          "hint": "Stimmen direkt im Auswahlmenü vorhören."
+        },
+        "sentencePlayback": {
+          "label": "Satzweise Wiedergabe"
+        },
+        "openingGreeting": {
+          "label": "Begrüßung zum Start",
+          "hint": "Spielt nach dem Startton eine kurze gesprochene Begrüßung ab, damit klar ist, dass die Aufnahme bereit ist."
+        },
+        "byok": {
+          "label": "Modellanbieter verwalten (BYOK)"
+        },
+        "secondarySpeechTitle": "Reserve: Sprachsynthese & Vorlesen",
+        "secondarySpeechHint": "Für das Vorlesen und Freunde mit Sprachsynthese-Überschreibung.",
+        "secondaryRealtimeTitle": "Reserve: Echtzeit-Modell & Stimme",
+        "secondaryRealtimeHint": "Für Freunde mit Echtzeit-Überschreibung."
       }
     },
     "sessionImport": {
@@ -14398,11 +14464,15 @@
         "add": "Echtzeit-Audiomodelle hinzufügen",
         "off": "Sprachsynthese verwenden",
         "proTitle": "Echtzeit-Sprache Pro",
-        "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung zu einem höheren Nutzungstarif auf eigene Kosten.",
+        "standardCostHint": "Die Standard-Stufe reagiert schnell und ist günstiger, typischerweise ca. {{price}}/Min. (Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
+        "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung, typischerweise ca. {{price}}/Min. (höherer Tarif als Standard, Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
+        "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
+        "proOptionHint": "Ca. {{price}}/Min. · Pro-Stufe, besseres Verständnis, nutzungsbasiert",
         "byokHint": "Du kannst auch deinen eigenen API-Schlüssel nutzen (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM oder kompatible Proxys).",
         "manageByok": "Eigener API-Schlüssel"
       },
       "openConversation": "Gespräch öffnen",
+      "dragFloatingBar": "Zum Verschieben ziehen, zum Zurücksetzen doppelklicken",
       "inCallWith": "Im Anruf mit {{name}}",
       "showDetails": "Anruftranskript anzeigen",
       "hideDetails": "Anruftranskript ausblenden",
@@ -14422,6 +14492,9 @@
       },
       "settingsTitle": "Stimme",
       "openSettings": "Stimmeinstellungen",
+      "expand": "Mehr",
+      "collapse": "Weniger",
+      "tapForMoreHint": "Klicken für Transkript & Einstellungen",
       "startConversation": "Sprachgespräch starten",
       "settingsHint": "Bei Anrufen mit Sprachsynthese gelten das folgende Modell und die Stimme auch für das Vorlesen von Nachrichten.",
       "previewNeedsChat": "Starte ein Gespräch mit diesem Freund, um eine Stimme anzuhören.",
@@ -14518,6 +14591,20 @@
       "callHistoryTitle": "Sprachanruf",
       "you": "Du",
       "companion": "Freund",
+      "companionOverride": {
+        "globalSummaryTitle": "Aktuelle globale Spracheinstellungen",
+        "globalUnconfigured": "Kein Sprachmodell konfiguriert",
+        "openGlobalSettings": "Globale Spracheinstellungen öffnen",
+        "modeLabel": "Gesprächsmodus",
+        "modeHint": "Folgt standardmäßig den globalen Einstellungen; hier optional für diesen Freund überschreiben.",
+        "followGlobalMode": "Global folgen ({{mode}})",
+        "voiceLabel": "Stimme des Freundes",
+        "followGlobalVoice": "Global folgen ({{voice}})",
+        "voiceFallbackNotice": "Die gespeicherte Stimme passt nicht zum aktuellen globalen Modell und nutzt vorübergehend die globale Stimme.",
+        "modeModelUnavailable": "Für diesen Modus ist kein Modell konfiguriert. Richte es in Einstellungen → Sprache ein.",
+        "resetToGlobal": "Global folgen wiederherstellen",
+        "footerHint": "Hier werden nur Modus- und Stimm-Überschreibungen gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen unter Einstellungen → Sprache."
+      },
       "callInProgress": "Im Anruf",
       "callSendFailed": "Senden fehlgeschlagen. Dein Gesprochenes wurde beibehalten.",
       "handoff": {
@@ -14530,7 +14617,15 @@
       "taskFromCall": "Arbeit aus diesem Anruf",
       "viewTaskProgress": "Fortschritt anzeigen",
       "liveDraft": "Wird transkribiert",
-      "questionDraft": "Wartet auf Bestätigung"
+      "questionDraft": "Wartet auf Bestätigung",
+      "refreshModels": "Sprachmodelle aktualisieren",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "Neue Antwort",
@@ -25564,7 +25659,12 @@
     "sourceShort_blank": "Neu",
     "sourceShort_existing": "Ordner",
     "sourceShort_repository": "Repository",
-    "automaticMain": "Hauptordner · Automatisch",
+    "folderExists": "Ordner bereits vorhanden",
+    "pathOccupied": "Name bereits vergeben",
+    "useExistingFolder": "Vorhandenen Ordner verwenden",
+    "createNamedFolder": "{{name}} erstellen",
+    "checkLocationFailed": "Der Speicherort konnte nicht geprüft werden. Bitte erneut versuchen.",
+    "automaticMain": "Voraussichtlicher Speicherort. Gibt es den Ordner bereits, hängt Cindy -2, -3 usw. an.",
     "source_local": "Lokaler Ordner",
     "sourceShort_local": "Lokaler Ordner",
     "sourceHint_local": "Einen Namen zum Erstellen eingeben oder einen vorhandenen Ordner wählen.",

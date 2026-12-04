@@ -1581,6 +1581,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
+    },
     "cell": {
       "payg": "종량",
       "plan": "플랜",
@@ -1742,7 +1761,8 @@
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
       "deviceNotSynced": "{{name}}(아직 동기화 안 됨)",
       "deviceJoiner": " + ",
-      "allDevices": "모든 기기 = {{list}}."
+      "allDevices": "모든 기기 = {{list}}.",
+      "spendLine": "지출 {{spent}} · 구독 환산 {{value}}"
     },
     "manage": {
       "balance": "잔액 · 자동으로 채워지지 않음",
@@ -1835,6 +1855,10 @@
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
       "moveDown": "아래로 이동",
+      "needsInput_other": "작업 {{n}}개 확인 대기",
+      "unreadCount_other": "읽지 않음 {{n}}개",
+      "moreRunning": "+{{n}}개 실행 중",
+      "runningCount_other": "{{n}}개 실행 중",
       "listPlans": "플랜",
       "plansNote": "공개 API 참고가와 이 컴퓨터에서 관측한 할당량 변화를 바탕으로 로컬에서 추정했습니다."
     },
@@ -1875,7 +1899,7 @@
       "usage": "사용 기록",
       "personalization": "개인화",
       "apiKeys": "도구 키",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "shortcuts": "키보드 단축키",
       "agentIsland": "Dynamic Island",
       "import": "세션 가져오기",
@@ -1918,7 +1942,7 @@
       "linkOpen": "링크 열기",
       "streamFade": "답변 애니메이션",
       "compatMode": "팁",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "import": "세션 가져오기",
       "providers": "제공자",
       "remote": "원격 머신",
@@ -3156,8 +3180,8 @@
       "hideKey": "키 숨기기"
     },
     "voiceInput": {
-      "title": "음성 입력",
-      "description": "인식 언어, 마이크, 단축키, 음성 정리, 음성 입력 중 음소거를 설정합니다.",
+      "title": "음성",
+      "description": "전역 음성 대화, 공유 인식 기능(마이크, 언어, 성문, 사전) 및 음성 입력 기본 설정을 구성합니다.",
       "saveFailed": "음성 입력 설정을 저장하지 못했습니다: {{message}}",
       "sections": {
         "serviceSource": "서비스 소스",
@@ -3166,7 +3190,11 @@
         "preferences": "환경설정",
         "usageData": "사용량",
         "speakerFilter": "성문 필터",
-        "offlineAsr": "오프라인 인식"
+        "offlineAsr": "오프라인 인식",
+        "conversation": "음성 대화",
+        "shared": "공유 인식 및 오디오",
+        "dictionary": "개인 음성 사전",
+        "dictation": "음성 받아쓰기"
       },
       "serviceSource": {
         "label": "음성 서비스",
@@ -3321,7 +3349,7 @@
       },
       "interactionSound": {
         "label": "알림음",
-        "hint": "음성 입력 시작과 종료 시 짧은 소리를 재생합니다.",
+        "hint": "음성 입력 시작·종료와 음성 통화 시작·끊김·재연결 시 짧은 소리를 재생합니다.",
         "ariaLabel": "알림음 전환"
       },
       "fastActivation": {
@@ -3350,7 +3378,7 @@
         },
         "dictionary": {
           "label": "사용자 지정 사전",
-          "hint": "자주 쓰는 이름, 제품명, 전문 용어, 잘못 인식되기 쉬운 단어를 넣으면 정리할 때 우선 참고합니다.",
+          "hint": "자주 쓰는 이름, 제품명, 전문 용어나 오인식 단어를 등록하면 음성 대화와 받아쓰기 다듬기에 우선 반영됩니다.",
           "ariaLabel": "사용자 지정 사전",
           "autoLearning": {
             "label": "자동 학습",
@@ -3583,6 +3611,41 @@
             "unavailable": "지금은 인식 모델을 가져올 수 없습니다. 잠시 후 다시 시도하세요."
           }
         }
+      },
+      "conversation": {
+        "caption": "모든 일반 작업의 음성 모드와 메시지 읽어주기에 적용됩니다. 동반자는 기본적으로 이를 따르며 대화 방식이나 음색만 개별 재정의할 수 있습니다.",
+        "mode": {
+          "label": "기본 대화 방식",
+          "hint": "실시간 음성은 저지연 양방향 통화를, 음성 합성은 작업 채팅 모델과 TTS 재생을 사용합니다.",
+          "realtime": "실시간 음성",
+          "speech": "음성 합성"
+        },
+        "realtimeModel": {
+          "label": "실시간 음성 모델",
+          "hint": "양방향 실시간 음성 통화에 사용됩니다."
+        },
+        "speechModel": {
+          "label": "음성 합성 모델",
+          "hint": "음성 합성 통화와 메시지 읽어주기에 사용됩니다."
+        },
+        "voice": {
+          "label": "기본 음색",
+          "hint": "선택 메뉴에서 바로 음색을 미리 들을 수 있습니다."
+        },
+        "sentencePlayback": {
+          "label": "문장 단위 재생"
+        },
+        "openingGreeting": {
+          "label": "시작 인사",
+          "hint": "입장 알림음이 끝난 뒤 AI가 짧은 인사로 말할 준비가 되었음을 알립니다."
+        },
+        "byok": {
+          "label": "모델 제공자 관리(BYOK)"
+        },
+        "secondarySpeechTitle": "보조: 음성 합성 및 메시지 읽어주기",
+        "secondarySpeechHint": "메시지 읽어주기와 음성 합성으로 재정의된 동반자에 사용됩니다.",
+        "secondaryRealtimeTitle": "보조: 실시간 음성 모델 및 음색",
+        "secondaryRealtimeHint": "실시간 음성으로 재정의된 동반자에 사용됩니다."
       }
     },
     "sessionImport": {
@@ -14347,11 +14410,15 @@
         "add": "실시간 음성 모델 추가",
         "off": "음성 합성 사용",
         "proTitle": "실시간 음성 Pro",
-        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 표준 등급보다 단가가 높고 실제 사용량에 따라 요금이 부과됩니다.",
+        "standardCostHint": "표준 등급은 응답이 빠르고 비용이 낮으며, 보통 분당 약 {{price}} 수준입니다(실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 보통 분당 약 {{price}} 수준입니다(표준 등급보다 높은 단가로 실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
+        "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
         "manageByok": "자체 API 키"
       },
       "openConversation": "대화 열기",
+      "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",
       "inCallWith": "{{name}}와(과) 통화 중",
       "showDetails": "통화 기록 펼치기",
       "hideDetails": "통화 기록 접기",
@@ -14371,6 +14438,9 @@
       },
       "settingsTitle": "음성",
       "openSettings": "음성 설정",
+      "expand": "펼치기",
+      "collapse": "접기",
+      "tapForMoreHint": "클릭하여 통화 기록 및 설정 보기",
       "startConversation": "음성 대화 시작",
       "settingsHint": "음성 합성으로 통화할 때는 통화와 메시지 읽어주기에 아래 모델과 목소리를 함께 사용합니다.",
       "previewNeedsChat": "동반자와 대화를 시작하면 음성을 미리 들을 수 있습니다.",
@@ -14467,6 +14537,20 @@
       "callHistoryTitle": "음성 통화",
       "you": "나",
       "companion": "동반자",
+      "companionOverride": {
+        "globalSummaryTitle": "현재 전역 음성 설정",
+        "globalUnconfigured": "구성된 음성 모델이 없습니다",
+        "openGlobalSettings": "전역 음성 설정 수정",
+        "modeLabel": "대화 방식",
+        "modeHint": "기본적으로 전역 설정을 따릅니다. 이 동반자만 실시간 음성 또는 음성 합성으로 고정할 수 있습니다.",
+        "followGlobalMode": "전역 따르기({{mode}})",
+        "voiceLabel": "동반자 음색",
+        "followGlobalVoice": "전역 따르기({{voice}})",
+        "voiceFallbackNotice": "저장된 사용자 지정 음색이 현재 전역 모델과 호환되지 않아 전역 음색으로 대체되었습니다.",
+        "modeModelUnavailable": "이 대화 방식에 구성된 모델이 없습니다. 전역 음성 설정에서 구성하세요.",
+        "resetToGlobal": "전역 따르기로 복원",
+        "footerHint": "여기에는 이 동반자의 대화 방식과 음색 재정의만 저장됩니다. 모델, 속도, 문장 재생은 설정 → 음성에서 관리합니다."
+      },
       "callInProgress": "통화 중",
       "callSendFailed": "전송하지 못했습니다. 말한 내용은 보관됩니다.",
       "handoff": {
@@ -14479,7 +14563,15 @@
       "taskFromCall": "통화에서 전달한 작업",
       "viewTaskProgress": "진행 상황 보기",
       "liveDraft": "음성 인식 중",
-      "questionDraft": "확인 대기 중"
+      "questionDraft": "확인 대기 중",
+      "refreshModels": "음성 모델 새로고침",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "새 답장",
@@ -25453,7 +25545,12 @@
     "sourceShort_blank": "새 프로젝트",
     "sourceShort_existing": "폴더",
     "sourceShort_repository": "저장소",
-    "automaticMain": "기본 · 자동 생성",
+    "folderExists": "같은 이름의 폴더가 있습니다",
+    "pathOccupied": "이미 사용 중인 이름입니다",
+    "useExistingFolder": "기존 폴더 사용",
+    "createNamedFolder": "{{name}} 만들기",
+    "checkLocationFailed": "위치를 확인할 수 없습니다. 다시 시도하세요.",
+    "automaticMain": "예상 위치입니다. 같은 이름의 폴더가 있으면 이름 뒤에 -2, -3 등의 번호가 붙습니다.",
     "source_local": "로컬 폴더",
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",

@@ -1,5 +1,18 @@
-import { normalizeRealtimeVoicePreferences, type RealtimeVoiceSelection } from './realtimeVoice.js';
-import { normalizeVoiceConversationPreferences, normalizeVoiceConversationSelection, normalizeSentencePlaybackOverrides, type VoiceConversationSelection } from './voiceConversation';
+import {
+  normalizeRealtimeVoicePreferences,
+  normalizeRealtimeVoiceSelection,
+  type RealtimeVoiceSelection,
+} from './realtimeVoice.js';
+import {
+  normalizeCompanionVoiceOverrides,
+  normalizeVoiceCallMode,
+  normalizeVoiceConversationPreferences,
+  normalizeVoiceConversationSelection,
+  normalizeSentencePlaybackOverrides,
+  type CompanionVoiceOverride,
+  type VoiceCallMode,
+  type VoiceConversationSelection,
+} from './voiceConversation';
 import type {
   DictationDictionaryAdviceInput,
   DictationDictionaryLearningAction,
@@ -93,13 +106,26 @@ export interface VoiceInputDictionaryCandidate {
 }
 
 export interface VoiceInputSettings {
-  /** Explicit speech selection; absent means follow the available catalog. */
+  /** App-wide default voice conversation mode override; absent follows DEFAULT_VOICE_CALL_MODE ('realtime'). */
+  voiceCallMode?: VoiceCallMode | null;
+  /** App-wide global realtime voice selection override; absent follows the available catalog. */
+  defaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  /** Last saved global realtime selection when cleared/switched, for picker continuity. */
+  previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  /** App-wide global sentence playback override for speech mode; absent follows enabled default (true). */
+  defaultSentencePlaybackOverride?: boolean | null;
+  /** App-wide global AI opening greeting override for voice calls; absent follows enabled default (true). */
+  defaultOpeningGreetingOverride?: boolean | null;
+  /** Lightweight per-companion overrides (mode + voice) layered on top of global settings. */
+  companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
+  /** Explicit global speech (TTS) selection; absent means follow the available catalog. */
   conversationSelection?: VoiceConversationSelection | null;
-  /** Per-companion overrides; absence inherits the default without copying it. */
+  /** Legacy per-companion speech overrides; kept for backwards compatibility. */
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
+  /** Legacy per-companion realtime overrides; kept for backwards compatibility. */
   realtimeSelections?: Record<string, RealtimeVoiceSelection>;
   previousRealtimeSelections?: Record<string, RealtimeVoiceSelection>;
-  /** Missing entries follow the enabled default; false waits for the complete reply. */
+  /** Legacy per-companion sentence playback overrides; kept for backwards compatibility. */
   conversationSentencePlayback?: Record<string, boolean>;
   language: VoiceInputLanguage;
   microphoneDeviceId: string | null;
@@ -638,6 +664,21 @@ export function normalizeVoiceInputSettings(
   const defaults = getDefaultVoiceInputSettings(platform, region, options);
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
+  const voiceCallMode = normalizeVoiceCallMode(candidate.voiceCallMode);
+  const defaultRealtimeSelection = normalizeRealtimeVoiceSelection(candidate.defaultRealtimeSelection);
+  const previousDefaultRealtimeSelection = normalizeRealtimeVoiceSelection(
+    candidate.previousDefaultRealtimeSelection,
+  );
+  const defaultSentencePlaybackOverride =
+    typeof candidate.defaultSentencePlaybackOverride === 'boolean'
+      ? candidate.defaultSentencePlaybackOverride
+      : undefined;
+  const defaultOpeningGreetingOverride =
+    typeof candidate.defaultOpeningGreetingOverride === 'boolean'
+      ? candidate.defaultOpeningGreetingOverride
+      : undefined;
+  const companionVoiceOverrides = normalizeCompanionVoiceOverrides(candidate.companionVoiceOverrides);
+  const conversationSelection = normalizeVoiceConversationSelection(candidate.conversationSelection);
   const conversationSelections = normalizeVoiceConversationPreferences(candidate.conversationSelections);
   const realtimeSelections = normalizeRealtimeVoicePreferences(candidate.realtimeSelections);
   const previousRealtimeSelections = normalizeRealtimeVoicePreferences(candidate.previousRealtimeSelections);
@@ -648,8 +689,13 @@ export function normalizeVoiceInputSettings(
       ? normalizeVoiceInputShortcut(candidate.shortcut)
       : defaults.shortcut;
   return {
-    ...(normalizeVoiceConversationSelection(candidate.conversationSelection)
-      ? { conversationSelection: normalizeVoiceConversationSelection(candidate.conversationSelection) } : {}),
+    ...(voiceCallMode ? { voiceCallMode } : {}),
+    ...(defaultRealtimeSelection ? { defaultRealtimeSelection } : {}),
+    ...(previousDefaultRealtimeSelection ? { previousDefaultRealtimeSelection } : {}),
+    ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),
+    ...(defaultOpeningGreetingOverride !== undefined ? { defaultOpeningGreetingOverride } : {}),
+    ...(Object.keys(companionVoiceOverrides).length ? { companionVoiceOverrides } : {}),
+    ...(conversationSelection ? { conversationSelection } : {}),
     ...(Object.keys(conversationSelections).length ? { conversationSelections } : {}),
     ...(Object.keys(realtimeSelections).length ? { realtimeSelections } : {}),
     ...(Object.keys(previousRealtimeSelections).length ? { previousRealtimeSelections } : {}),

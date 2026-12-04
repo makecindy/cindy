@@ -20,7 +20,7 @@ export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
 /** Current desktop/host project settings protocol version shared with UI mocks. */
-export const HOST_PROJECT_SETTINGS_VERSION = 7 as const;
+export const HOST_PROJECT_SETTINGS_VERSION = 8 as const;
 
 export interface HostProjectAliasesSnapshot {
   /** Host identities only: a controller's device: overrides stay on that controller. */
@@ -30,6 +30,7 @@ export interface HostProjectAliasesSnapshot {
   settingsSupported?: boolean;
   settingsVersion?: number;
   creationRoot?: string;
+  folderAvailability?: import("./projectCreation.js").ProjectFolderAvailability;
   createdProjectKey?: string;
   platform: string;
   ownerStamp?: SyncedProjectOrderOwnerStamp;
