@@ -10,6 +10,7 @@ import {
   insertRootSplitPane,
   LAYOUT_SCHEMA_VERSION,
   MAX_TREE_DEPTH,
+  MIN_SPLIT_CHILD_FRACTION,
   paneEdgeRelativeToChat,
   removeRootSplitPaneByKind,
   setPaneCollapsed,
@@ -520,6 +521,23 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
     expect(r.applied).toBe(true);
     expect((r.layout.content as SplitNode).children[0].fraction).toBeCloseTo(0.05, 6);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
+  });
+
+  // 不变量:份额下限只约束「被收窄」的一侧 —— 低于下限的转移拒绝的是收窄(见 MIN_SPLIT_CHILD_FRACTION)。
+  // 反例(模型化性质测试找到):右栏拖到 0.05 下限后加装左侧页签组(ensureTabGroupPane 按 0.25 等比让出),
+  // 右栏变成 0.0375;此后把它拖宽一点(< 0.0125)的转移被判「跌破下限」整单拒绝,松手回弹 ——
+  // 只有一次拖得足够远才放行。拖宽是在走向合法,不能被下限拒绝。
+  it('低于下限的一侧可以被拖宽一点(只拒绝收窄,不拒绝走向合法)', () => {
+    const atFloor = transferSplitFraction(createDefaultLayout(), 'root', 1, 0, 0.45).layout;
+    const withLeft = ensureTabGroupPane(atFloor, 'left').layout;
+    const children = (withLeft.content as SplitNode).children;
+    const right = children.findIndex((c) => c.node.type === 'pane' && c.node.panelKind === 'right-tabs');
+    const chat = children.findIndex((c) => c.node.type === 'pane' && c.node.panelKind === 'chat-main');
+    expect(children[right].fraction).toBeLessThan(MIN_SPLIT_CHILD_FRACTION);
+    const r = transferSplitFraction(withLeft, 'root', chat, right, 0.005);
+    expect(r.applied).toBe(true);
+    // 收窄仍按下限拒绝:已低于下限的一侧不能再被收窄。
+    expect(transferSplitFraction(withLeft, 'root', right, chat, 0.001).applied).toBe(false);
   });
 
   it('非法入参(amount=0 / 同下标 / 越界 / split 不存在)全部拒绝', () => {
