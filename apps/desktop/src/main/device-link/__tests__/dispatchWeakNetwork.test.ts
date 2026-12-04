@@ -354,6 +354,36 @@ describe('daemon business dispatch', () => {
     }
   });
 
+  it('shares the per-controller execution budget with daemon-forwarded business calls (#15119)', async () => {
+    // A daemon-forwarded call executes the same handler as the embedded paths, so a
+    // controller that fills its 16 execution slots must see BACKPRESSURE instead of
+    // accumulating unbounded slow work once the independent daemon is enabled.
+    const resolvers: Array<() => void> = [];
+    const list = vi.spyOn(remoteResourceRegistry, 'list')
+      .mockImplementation(() => new Promise((resolve) => {
+        resolvers.push(() => resolve({ collectionId: 'teammates', revision: '1', items: [] }));
+      }));
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    try {
+      const pending = Array.from({ length: 16 }, () =>
+        dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list).toHaveBeenCalledTimes(16);
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]))
+        .rejects.toMatchObject({ code: 'BACKPRESSURE' });
+      expect(list).toHaveBeenCalledTimes(16);
+      for (const resolve of resolvers) resolve();
+      await expect(Promise.all(pending)).resolves.toHaveLength(16);
+      const recovered = dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+      await vi.advanceTimersByTimeAsync(0);
+      resolvers[16]();
+      await expect(recovered).resolves.toEqual({ collectionId: 'teammates', revision: '1', items: [] });
+    } finally {
+      invokeRegistry.reset();
+    }
+  });
+
   it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
     await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
   });

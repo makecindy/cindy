@@ -5773,6 +5773,62 @@ function sameAccountCapabilities(): string[] {
   ];
 }
 
+let daemonAdmissionSequence = 0;
+
+/**
+ * The daemon-forwarded entry runs the same business handlers as handleInvoke, so it must
+ * reserve the same per-controller (16) and global (64) execution slots and byte budgets.
+ * Reserving through inFlightRemoteInvokeResults keeps both paths on one accounting; request
+ * lookups are keyed by request id and never see this placeholder entry.
+ */
+function reserveDaemonRemoteInvokeAdmission(
+  src: string,
+  payload: InvokePayload | undefined,
+): (() => void) | null {
+  const fingerprint = JSON.stringify([payload && payload.channel, payload && payload.args]);
+  const invokeBytes = encodedByteLength(fingerprint);
+  const interactive = !!payload && isInteractiveInvoke(payload.channel, payload.args);
+  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
+  const controllerAdmission = remoteInvokeAdmissionState(src);
+  const controllerAtLimit = (
+    controllerAdmission.executions >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+    || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
+      + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
+  );
+  const globalExecutions =
+    (inFlightRemoteInvokeResults.size - inFlightCoalescedWaiterCount)
+    + (remoteInvokeResultOutbox.size - remoteInvokeResultOutboxCoalescedWaiterCount);
+  const globalAtLimit = (
+    globalExecutions >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
+    || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
+      > REMOTE_INVOKE_IN_FLIGHT_BYTES
+  );
+  if (controllerAtLimit || globalAtLimit) {
+    log.debug('daemon remote invoke admission busy', {
+      from: shortId(src), channel: payload && payload.channel, controllerAtLimit, globalAtLimit,
+      executing: controllerAdmission.executions, globalExecuting: inFlightRemoteInvokeResults.size,
+    });
+    return null;
+  }
+  const key = src + '\u0000daemon-invoke:' + (++daemonAdmissionSequence);
+  const entry: InFlightRemoteInvoke = {
+    channel: payload && payload.channel,
+    promise: Promise.resolve({ ok: false, error: { code: 'BACKPRESSURE', message: 'daemon admission placeholder' } }),
+    bytes: invokeBytes,
+    fingerprint,
+    linkEpoch: remoteInvokeLinkEpoch.get(src) ?? 0,
+  };
+  inFlightRemoteInvokeResults.set(key, entry);
+  inFlightRemoteInvokeBytes += invokeBytes;
+  return () => {
+    if (inFlightRemoteInvokeResults.get(key) !== entry) return;
+    inFlightRemoteInvokeResults.delete(key);
+    inFlightRemoteInvokeBytes -= invokeBytes;
+  };
+}
+
 async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: unknown[]): Promise<unknown> {
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
@@ -5780,6 +5836,10 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
   const payload = { channel, args };
+  const releaseAdmission = reserveDaemonRemoteInvokeAdmission(src, payload);
+  if (!releaseAdmission) {
+    throw new DeviceLinkError('BACKPRESSURE', 'remote invoke execution queue is full');
+  }
   // The embedded path holds this lease for the whole invocation so update and
   // plugin-idle gates see a busy Desktop. The daemon-forwarded path executes the
   // same business call, so it must hold the same lease until the reply is built.
@@ -5811,6 +5871,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     }
     return reply.result;
   } finally {
+    releaseAdmission();
     releaseBusyLease();
   }
 }
