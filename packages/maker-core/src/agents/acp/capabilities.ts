@@ -42,12 +42,19 @@ export const ACP_PERMISSION_MODES: readonly PermissionModeDescriptor[] = [
 export const ACP_SUPPORTED_PERMISSION_MODES: ReadonlySet<PermissionMode> = new Set(ACP_PERMISSION_MODES.map((mode) => mode.id));
 
 /**
- * Ensures Cindy's Auto-Review mode (`auto`) is offered for an ACP permission list even when the
- * external agent does not declare its own `auto` mode.
- * Preserves the agent's own `auto` entry and ordering when already present.
+ * An agent with Plan or Accept edits needs a known target mode before Cindy
+ * can offer Auto-review. Agents with no such mode can use Cindy's own policy.
  */
-export function ensureAcpAutoPermissionMode(modes: readonly PermissionModeDescriptor[]): PermissionModeDescriptor[] {
-  if (modes.some((mode) => mode.id === 'auto')) return [...modes];
+export function supportsAcpAutoReview(modes: readonly PermissionMode[]): boolean {
+  return modes.some((mode) => mode === 'auto' || mode === 'default' || mode === 'ask')
+    || !modes.some((mode) => mode === 'plan' || mode === 'acceptEdits');
+}
+
+/** Preserve native mode descriptors and insert Cindy Auto-review when supported. */
+function ensureAcpAutoPermissionMode(modes: readonly PermissionModeDescriptor[]): PermissionModeDescriptor[] {
+  if (modes.some((mode) => mode.id === 'auto') || !supportsAcpAutoReview(modes.map((mode) => mode.id))) {
+    return [...modes];
+  }
   const auto = ACP_PERMISSION_MODES.find((mode) => mode.id === 'auto')!;
   const out = [...modes];
   const planIndex = out.findIndex((mode) => mode.id === 'plan');
@@ -99,9 +106,8 @@ export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMod
 
 /**
  * Permission modes offered for an ACP task. An agent that publishes modes Cindy can name offers
- * those together with Cindy's `auto` (AI Auto-Review) and Full access (in `auto`, Cindy reviews
- * permission requests via AI Auto-Review, while other non-Full-access modes ask you); any other
- * agent offers Default permissions / Auto-review / Full access.
+ * those together with Full access and, where supported, Cindy's Auto-review.
+ * An agent without mapped modes offers Default permissions / Auto-review / Full access.
  */
 export function acpPermissionModes(options: readonly AcpConfigOption[]): PermissionModeDescriptor[] {
   const agentModes = mapModeValues(findModeOption(options));

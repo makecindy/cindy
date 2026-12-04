@@ -61,7 +61,8 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   },
 }));
 // Cindy's generic permission modes for ACP engines.
-vi.mock('@cindy/maker-core', () => ({
+vi.mock('@cindy/maker-core', async (importOriginal) => ({
+  supportsAcpAutoReview: (await importOriginal<typeof import('@cindy/maker-core')>()).supportsAcpAutoReview,
   ACP_PERMISSION_MODES: [
     { id: 'ask', displayName: 'Ask' },
     { id: 'auto', displayName: 'Auto-review' },
@@ -219,6 +220,13 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(withAuto.list()[0]?.permissionModes.map((m) => m.id)).toEqual([
       'default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions',
     ]);
+  });
+
+  // PR #15535, unit: the list used before a session starts must match the live session's
+  // availability when the published modes provide no safe target for Auto-review.
+  it('omits Cindy auto-review for a plan-capable engine without a compatible mode', () => {
+    const ipc = register([dsh({ modes: ['acceptEdits', 'plan'] })]);
+    expect(ipc.list()[0]?.permissionModes.map((m) => m.id)).toEqual(['acceptEdits', 'plan', 'bypassPermissions']);
   });
 
   // #13225, unit: build the actual LIST reply for one engine with an in-budget icon.

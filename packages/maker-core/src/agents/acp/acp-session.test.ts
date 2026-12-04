@@ -2524,6 +2524,27 @@ describe('AcpSession agent modes', () => {
     await plain.close();
   });
 
+  // PR #15535, unit: startup and live permission changes must reject Auto-review when the
+  // ACP agent reports plan but no safe target mode. The previous test covers the safe fallback.
+  it('rejects auto-review when the agent cannot leave plan in a compatible mode', async () => {
+    const planOnlyFallback = [{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'plan',
+      options: [{ value: 'build', name: 'Build' }, { value: 'plan', name: 'Plan' }],
+    }];
+    const agent = createFakeAgent({ configOptions: planOnlyFallback });
+    const { session: handle } = await open(agent);
+    try {
+      expect(handle.capabilities.permissionModes.map((mode) => mode.id)).toEqual(['plan', 'bypassPermissions']);
+      await expect(handle.setPermissionMode('auto')).rejects.toThrow("permissionMode='auto'");
+      expect(handle.getPlanMode()).toBe(true);
+      expect(modeChanges(agent)).toEqual([]);
+    } finally {
+      await handle.close();
+    }
+    await expect(open(createFakeAgent({ configOptions: planOnlyFallback }), { permissionMode: 'auto' }))
+      .rejects.toThrow("permissionMode='auto'");
+  });
+
   it('applies the stored mode when the task starts and still asks you about permission requests', async () => {
     const agent = createFakeAgent({ configOptions });
     const { session } = await open(agent, { permissionMode: 'plan' });

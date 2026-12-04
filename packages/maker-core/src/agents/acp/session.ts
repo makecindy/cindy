@@ -1500,6 +1500,9 @@ export class AcpSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.reviewMode) return;
+    if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
+      throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
+    }
     const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
     if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
@@ -1912,7 +1915,9 @@ export class AcpSession {
         this.logger?.debug('acp: stored effort not applied', { error: String(error) });
       }
     }
-    if (permissionMode) {
+    if (permissionMode === 'auto') {
+      await this.setPermissionMode(permissionMode);
+    } else if (permissionMode) {
       try {
         await this.applyAgentMode(permissionMode);
       } catch (error) {
