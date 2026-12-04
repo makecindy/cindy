@@ -32,6 +32,10 @@ import {
   pluginEngineKeyFromProviderId,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
+import {
+  formatPluginEngineAccountLabel,
+  formatProviderAccountLabel,
+} from '../../shared/subscriptionProviderName.js';
 import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -495,8 +499,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
           : null;
         const baseSourceName = engine?.name ?? candidate.providerId;
-        const sourceName = accountFact?.label && accountFact.label !== baseSourceName
-          ? `${baseSourceName} · ${accountFact.label}`
+        const sourceName = accountFact?.label
+          ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, accountFact.label)
           : baseSourceName;
         const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
           ?.filter((window) => window.models !== undefined
@@ -535,8 +539,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
             : accountFact;
           const effectiveAccountFact = refreshedAccountFact ?? accountFact;
-          const finalSourceName = effectiveAccountFact?.label && effectiveAccountFact.label !== baseSourceName
-            ? `${baseSourceName} · ${effectiveAccountFact.label}`
+          const finalSourceName = effectiveAccountFact?.label
+            ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, effectiveAccountFact.label)
             : sourceName;
           const sourceRunning = candidate.accountId
             ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
@@ -626,8 +630,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
       const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
-      const sourceName = accountFact?.label && accountFact.label !== baseSourceName
-        ? `${baseSourceName} · ${accountFact.label}`
+      const sourceName = accountFact?.label
+        ? formatProviderAccountLabel(view ?? { id: candidate.providerId, name: baseSourceName }, accountFact.label)
         : baseSourceName;
       const defaultTier = defaultModelGroupSourceTier({
         agentKind: candidate.agentKind,

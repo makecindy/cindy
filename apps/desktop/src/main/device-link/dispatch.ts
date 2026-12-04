@@ -7399,13 +7399,15 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       const tag =
         rawMessage === 'busy'
           ? 'VOICE_CONVERSATION_BUSY'
-          : rawMessage === 'call_ended'
-            ? 'VOICE_CALL_ENDED'
-            : rawMessage === 'model_unavailable' || rawMessage === 'realtime_model_unavailable'
-              ? 'VOICE_MODEL_UNAVAILABLE'
-              : rawMessage === 'invalid_request' || rawMessage === 'invalid_audio'
-                ? 'INVALID_PARAMS'
-                : 'VOICE_CALL_FAILED';
+          : rawMessage === 'quota_exceeded'
+            ? 'VOICE_QUOTA_EXCEEDED'
+            : rawMessage === 'call_ended'
+              ? 'VOICE_CALL_ENDED'
+              : rawMessage === 'model_unavailable' || rawMessage === 'realtime_model_unavailable'
+                ? 'VOICE_MODEL_UNAVAILABLE'
+                : rawMessage === 'invalid_request' || rawMessage === 'invalid_audio'
+                  ? 'INVALID_PARAMS'
+                  : 'VOICE_CALL_FAILED';
       return { ok: false, error: { code: 'IPC_ERROR', message: `${tag}: ${rawMessage}` } };
     }
   }
