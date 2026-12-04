@@ -5,11 +5,13 @@
  * Family keys match HOST_IPC_FAMILIES and stay sorted; the route test checks
  * that each family binds exactly its own channels. main.ts only passes deps.
  *
- * A handler receives the positional arguments after the route checked them.
- * It has no context yet (caller, owner stamp, AbortSignal): add one before
- * binding a write or a long-running read (see hostIpcRegistry.ts).
+ * Handlers receive `(args, ctx)` after the route validated the positional
+ * arguments, verified the active owner, and (for writes) checked profile
+ * writability. Long-running reads and writes may observe `ctx.signal` to stop
+ * work early when the local client disconnects.
  */
 
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import {
   MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   makerSessionBackgroundTasksIpcBindings,
@@ -17,7 +19,8 @@ import {
 } from './maker-session-background-tasks.js';
 import { MAKER_SIDE_CHAT_RESULT_FIELDS, makerSideChatIpcBindings } from './maker-side-chat.js';
 
-export type HostIpcBinding = (args: readonly unknown[]) => unknown;
+export type { HostIpcHandlerContext };
+export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
 
 /**
  * Every property of `T`, marked the way the registry schema marks it. Used with

@@ -45,6 +45,8 @@
     "exit": "出謀劃式"
   },
   "panel": {
+    "recommended": "所薦",
+    "recommendedOption": "{{label}}（所薦）",
     "questionUnanswered": "未答",
     "questionWithdrawn": "無須再答",
     "withdrawnDraft": "此問無須再答。\n{{reason}}\n草稿尚存，可另作補充傳送。",
@@ -179,6 +181,7 @@
     "readError": "回退之先覽無從讀取，請再同步後重試。",
     "noFilesNote": "此訊之後未察案中卷有改；續則除其後之言談錄。",
     "conversationOnlyNote": "今無可用之 Git 保存點，案中卷不可復原；續則除此訊之後之言談錄，卷不復舊態。",
+    "queuedBatchMessages": "同輪以下諸訊將一併撤回：",
     "gitSafetyDisabledNote": "Git 安全保存點未啟，故今案中卷不可復原。請於機上規制中啟之；續則除此訊之後之言談錄。",
     "moreFiles": "另有 {{count}} 卷",
     "stats": "{{count}} 卷 · +{{insertions}} / -{{deletions}} 行",
@@ -211,6 +214,17 @@
     "fromWorkerNamed": "Worker「{{role}}」之訊",
     "fromWorker": "Worker 之訊",
     "fromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 所報凡 {{count}}",
+      "task": "他差事",
+      "autoDone": "Worker 事畢，自動回報",
+      "autoFailed": "Worker 中輟 · 自動回報",
+      "openTask": "啟此差事",
+      "expand": "展全文",
+      "collapse": "收之"
+    },
     "emptyMessageBody": "（空訊）"
   },
   "contextSheet": {
@@ -222,7 +236,8 @@
       "complete": "已畢",
       "budgetLimited": "已至上限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候網路復通"
     },
     "goalLabel": "鵠",
     "goalObjectiveAccessibility": "鵠之所在",
@@ -247,7 +262,8 @@
     "enablePhotoPermission": "啟照片權柄",
     "enable": "往啟",
     "icloudTimeout": "圖猶自 iCloud 取下，候之逾時。請察網路，稍後再試。",
-    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。"
+    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。",
+    "goalNetworkHint": "絡道暫阻，待其復通自續其志"
   },
   "pluginSetup": {
     "remoteDesktop": "啟桌面",

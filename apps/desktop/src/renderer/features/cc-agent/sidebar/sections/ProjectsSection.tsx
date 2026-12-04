@@ -42,6 +42,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Hammer,
+  MessageCircle,
   MessagesSquare,
   MonitorSmartphone,
   Puzzle,
@@ -85,7 +86,7 @@ import {
   applyVisibleProjectReorder,
   normalizeManualProjectOrder,
   snapshotManualProjectOrder,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
   loadDeviceGroupCollapsedKeys,
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
@@ -96,6 +97,7 @@ import {
 import {
   AUTOMATIONS_GROUP_KEY,
   CINDY_MAKE_GROUP_KEY,
+  IM_GROUP_KEY,
   PLUGINS_GROUP_KEY,
   dialogueGroupActionSessions,
   getMainListEntrySessions,
@@ -711,6 +713,7 @@ export function ProjectsSection({
     groupBy: filter.groupBy,
     groupDialogue: filter.groupDialogue,
     groupAutomation: filter.groupAutomation,
+    groupIm: filter.groupIm,
     groupPlugin: filter.groupPlugin,
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
@@ -873,6 +876,7 @@ export function ProjectsSection({
         if (entry.kind === 'plugin-group') return [`${PLUGINS_GROUP_KEY}:${scope}`];
         if (entry.kind === 'cindy-make-group') return [`${CINDY_MAKE_GROUP_KEY}:${scope}`];
         if (entry.kind === 'automations-group') return [`${AUTOMATIONS_GROUP_KEY}:${scope}`];
+        if (entry.kind === 'im-group') return [`${IM_GROUP_KEY}:${scope}`];
         return [];
       });
     if (!deviceGroupingActive) {
@@ -1083,10 +1087,11 @@ export function ProjectsSection({
         />
       );
     }
-    if (entry.kind === 'automations-group' || entry.kind === 'plugin-group') {
+    if (entry.kind === 'automations-group' || entry.kind === 'im-group' || entry.kind === 'plugin-group') {
       const isPlugin = entry.kind === 'plugin-group';
-      const GroupIcon = isPlugin ? Puzzle : Timer;
-      const groupKey = `${isPlugin ? PLUGINS_GROUP_KEY : AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
+      const isIm = entry.kind === 'im-group';
+      const GroupIcon = isPlugin ? Puzzle : isIm ? MessageCircle : Timer;
+      const groupKey = `${isPlugin ? PLUGINS_GROUP_KEY : isIm ? IM_GROUP_KEY : AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
       const isCollapsed = collapsedDialogueGroups.has(groupKey);
       return (
         <SessionGroupNode
@@ -1094,7 +1099,7 @@ export function ProjectsSection({
           sessions={entry.sessions}
           lamp={lampAgg(entry.sessions)}
           foldExemptSessionIds={lampFoldExemptIds}
-          groupTitle={t(isPlugin ? 'sidebar.tabs.plugins' : 'ccAgent.layout.automations')}
+          groupTitle={t(isPlugin ? 'sidebar.tabs.plugins' : isIm ? 'ccAgent.sidebar.filterGroupBy.im' : 'ccAgent.layout.automations')}
           groupIcon={<GroupIcon size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
           collapsed={isCollapsed}
           onToggle={() => setDialogueCollapsed([groupKey], !isCollapsed)}
@@ -1137,6 +1142,7 @@ export function ProjectsSection({
         ? entry.sessions
         : dialogueGroupActionSessions(dialogueActionSessions, {
             groupAutomation: filter.groupAutomation,
+            groupIm: filter.groupIm,
             scheduleSessionIndex,
           }).filter(
             (session) =>
@@ -1506,7 +1512,7 @@ export function ProjectsSection({
         <TaskInbox
           now={inboxNow}
           sessions={inboxSessions}
-          contentFiltered={sidebarContentFilterCount(filter) > 0}
+          contentFiltered={sidebarNarrowFilterCount(filter) > 0}
           isTeammateTask={isInboxTeammateTask}
           healthAlerts={inboxHealthAlerts}
           onHealthAlertAction={onInboxHealthAlertAction}
@@ -1563,6 +1569,7 @@ export function SessionGroupNode({
   parentSectionCollapsed,
   disableSessionCollapse,
   activeSessionId,
+  navigationActiveSessionId,
   runningSessionIds,
   attachedSessionIds,
   notifications,
@@ -1606,6 +1613,7 @@ export function SessionGroupNode({
   parentSectionCollapsed: boolean;
   disableSessionCollapse: boolean;
   activeSessionId?: string;
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
@@ -1751,6 +1759,7 @@ export function SessionGroupNode({
           <SessionEntryList
             sessions={sessions}
             activeSessionId={activeSessionId}
+            navigationActiveSessionId={navigationActiveSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
             notifications={notifications}

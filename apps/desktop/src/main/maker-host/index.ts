@@ -5,7 +5,7 @@ import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
 import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
 import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.js';
-import { refreshInstalledPluginApps } from '../cindy-brain/index.js';
+import { observePluginEngineTurn, refreshInstalledPluginApps } from '../cindy-brain/index.js';
 import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
@@ -25,7 +25,7 @@ import { cindyMakeManager } from '../cindy-make/manager.js';
 import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { isManagedCloudInstance } from '../host-settings/personalization.js';
-import { clearCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
+import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
 /**
  * apps/desktop/src/main/maker-host
  *
@@ -282,7 +282,10 @@ import {
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
-import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
+import {
+  clearPluginEngineBackgroundActivity,
+  noteExecutorBackgroundCommandWork,
+} from './claude-session-background-activity.js';
 import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
@@ -336,6 +339,7 @@ import {
   unregister as unregisterCodexProxyPrompt,
 } from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
+import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
 import { getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
@@ -451,7 +455,11 @@ import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
 } from './mcp-tool-approval-policy.js';
-import { mapCodexAppServerModelsToCatalog } from './codex-model-discovery.js';
+import {
+  isDesktopCodexModelsCacheStale,
+  mapCodexAppServerModelsToCatalog,
+} from './codex-model-discovery.js';
+import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
 import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
@@ -470,7 +478,7 @@ type RemoteCcQuery = Awaited<
 
 let _maker: Maker | null = null;
 setPluginModelPickerAgentProvider(() => _maker?.listAvailableAgents() ?? []);
-setPluginRouteAgentStatusProvider(async (agent) => _maker?.getAgentStatus(agent as AgentKind));
+setPluginRouteAgentStatusProvider(async (agent) => _maker?.getAgentStatus(agent as AgentKind, { binaryOnly: true }));
 let remoteWorkerBridge: ReturnType<typeof createOrcaRemoteWorkerBridge> | null = null;
 let workerBridgeProvider: ReturnType<typeof createOrcaWorkerBridgeMcpProvider> | null = null;
 
@@ -1085,8 +1093,7 @@ export function getMaker(): Maker {
 
     // 图片送进模型前的 last-mile resize (省 vision token)。host 注入 logger
     // 让 sharp 失败 / 超时 / LRU 淘汰等告警进项目日志, 而不是默默丢黑洞。
-    // 阈值/缓存策略走 image-resizer.ts 的默认 (1568px / WebP q=85 / ≤500KB
-    // 跳过 / 200MB 全局 LRU / 并发 2 / 5s 超时)。
+    // 预览预算、并发与缓存策略由共享 resizer 管理。
     configureDefaultImageResizer({
       logger: desktopMakerLogger.child('image-resizer'),
     });
@@ -1101,6 +1108,7 @@ export function getMaker(): Maker {
     });
 
     const makerMemoryProviderDeps = {
+      beginProjectImportWait: (id: string) => _maker?.getSession(id)?.beginProjectImportWait(),
       runtimeCapabilities: async (context: import('@cindy/mcps').LiziMcpSessionContext, query: AgentCapabilityQuery) => {
         const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
         if (!session || (context.sessionInstanceId && session.instanceId !== context.sessionInstanceId))
@@ -1595,7 +1603,7 @@ export function getMaker(): Maker {
         ),
       ),
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
-      getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),
+      getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
       // 远端 Claude 会话的路由 materialization:把该会话真实上游 + 鉴权 + 定制头解析成 cc
       // env(native OAuth 订阅 / 自定义 Claude Code 供应商),覆盖「远端恒用网关」旧行为。
       // 返回 null = 有效路由是 XD 网关,maker-core 维持既有网关远端路径。见 remote-claude-route.ts。
@@ -2125,6 +2133,7 @@ export function getMaker(): Maker {
       'claude-code': withSubscriptionAccounts(claudeAgent, {
         getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
         routedAccount: readModelGroupRoutedAccount,
+        peekClaudeSubscriptionUsage: peekClaudeSubscriptionUsageSnapshot,
       }),
       codex: withSubscriptionAccounts(codexAgent, {
         getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
@@ -2649,6 +2658,8 @@ export function getMaker(): Maker {
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
         // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
         backgroundCommandWork: noteExecutorBackgroundCommandWork,
+        // 远程插件引擎连接释放旧远端进程(重启/闲置收回/让出名额)时清空旧运行实例遗留的后台活动态。
+        onRemotePluginEngineReset: clearPluginEngineBackgroundActivity,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
@@ -2992,6 +3003,7 @@ export function getMaker(): Maker {
     // once a plugin provides one; the built-in engines are untouched either way.
     installPluginEngines({
       maker: _maker,
+      observeEngineTurn: observePluginEngineTurn,
       logger: desktopMakerLogger,
       appVersion: app.getVersion(),
       mcpProviders: piMcpProviders,
@@ -3071,6 +3083,8 @@ export function getMaker(): Maker {
       hasCodexModels: () =>
         (getActiveCatalog().providers.find((p) => p.id === 'openai')?.models.codex?.length ?? 0) >
         0,
+      // 超过一天或由更旧 Codex 写的 cache 可能缺少上游新型号，即使非空也重新读一次账号清单。
+      isModelListStale: () => isDesktopCodexModelsCacheStale(codexCatalogVersion()),
       refreshLive: () =>
         makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'oauth-bearer',
@@ -3118,11 +3132,11 @@ export function getMaker(): Maker {
  * 按 auth 事件请求一次 Codex 模型补拉(幂等 + 并发去重 + 失败封顶,见 coordinator 注释)。
  * maker 未构造时是 no-op —— 它的补拉会在构造时自己跑第一轮。
  */
-export async function requestCodexModelBackfill(): Promise<void> {
+export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
   const coordinator = _codexModelBackfill;
   if (!coordinator) return;
   try {
-    const outcome = await coordinator.request();
+    const outcome = await coordinator.request(options);
     desktopMakerLogger.debug('codex model backfill request settled', { outcome });
   } catch (err) {
     // coordinator 内部已吞异常并转成 outcome;这里只兜住理论上的意外,绝不让 auth 收口抛穿。
@@ -3256,6 +3270,7 @@ export function resetMaker(): void {
   // Anthropic 清单探测同样捕获了旧 maker:注销后,旧实例的在途结果也不再生效。
   setAnthropicModelProbe(null);
   _initialCustomMcpRefresh = undefined;
+  clearHostToolProviders();
   resetPluginRegistry();
   resetCustomMcpRegistry();
   // 轮 27 MEDIUM-2:resetMaker 是 account 边界收口 —— PI bridge 必须一并

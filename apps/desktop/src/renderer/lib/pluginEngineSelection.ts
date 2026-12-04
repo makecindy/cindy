@@ -12,6 +12,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   type PluginEngineEffort,
   type PluginEngineModel,
@@ -80,6 +81,122 @@ export function isPluginEngineSelectable(engine: PluginEngineView): boolean {
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+export function isPureHostRoutedPluginEngine(engine: Pick<PluginEngineView, 'hostModelRouting' | 'models'>): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+}
+
+/**
+ * Whether Cindy's host model proxy (`resolveHostModelProxyRoute`) currently supports routing
+ * this provider to a host-routed plugin harness:
+ * - xAI / SuperGrok subscription accounts (`xai`, `xai-*`, `xai~*`, or `auth.native === 'xai'`)
+ * - User-configured BYOM custom providers (`source === 'user'`)
+ * Built-in providers whose auth/endpoints are not wired into the proxy (`openai`, `xd`,
+ * `anthropic`, etc.) return false so the picker never offers a route that would fail at launch.
+ */
+export function isSupportedHostModelProxyProvider(
+  providerId: string,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): boolean {
+  if (provider) {
+    if (provider.auth?.native === 'xai') return true;
+    // Standalone ChatGPT/Codex or Claude subscription accounts are projected as `source: 'user'`
+    // with `auth.native` set; only BYOM custom providers without non-xAI native auth are supported.
+    if (provider.source === 'user' && !provider.auth?.native) return true;
+    return false;
+  }
+  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+}
+
+function outboundApiProtocols(api: string | null | undefined): readonly string[] {
+  if (!api) return [];
+  return api === 'openai-completions' ? ['openai-completions', 'openai-chat'] : [api];
+}
+
+/**
+ * Returns host-routed plugin harnesses that can execute a Cindy model row (`entry`) on `deviceId`.
+ * Matches by host proxy support, device scope, optional provider allowlist, and advertised wire protocol.
+ */
+export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
+  engines: readonly T[],
+  entry: {
+    providerId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+  },
+  deviceId?: string | null,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): T[] {
+  // Host-routed harnesses are local-only (not offered for remote/borrowed computer model rows).
+  if (deviceId != null) return [];
+  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const entryProtocols = new Set<string>();
+  // Only match against protocols the provider endpoint actually serves (`outboundApi`), never the
+  // model vendor's `nativeApi` (which may differ when a custom provider serves a model via compat).
+  for (const cap of Object.values(entry.capabilities)) {
+    for (const protocol of outboundApiProtocols(cap?.outboundApi)) {
+      entryProtocols.add(protocol);
+    }
+  }
+  if (entryProtocols.size === 0) return [];
+  const isXaiSubscription = provider
+    ? provider.auth?.native === 'xai'
+    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
+  return engines.filter((engine) => {
+    if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.deviceId) return false;
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
+    const allowedProviders = engine.hostModelRouting.providers;
+    if (allowedProviders?.length) {
+      // Match the exact allowlist rule enforced by `createPluginHarnessModelProxyOpener`:
+      // exact provider id, or xAI subscription account when the allowlist includes `'xai'`.
+      const providerMatches = allowedProviders.some((slug) =>
+        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
+      if (!providerMatches) return false;
+    }
+    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+  });
+}
+
+/**
+ * Resolves the wire model id for a matched host-routed plugin harness from the row's
+ * protocol-compatible capabilities (preferring `preferredAgent` when its `outboundApi` is
+ * already compatible, then following `codex → pi → claude-code` runtime order).
+ */
+export function resolveHostRoutedPluginHarnessModelId(
+  engine: Pick<PluginEngineChoice, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+  preferredAgent?: string | null,
+  fallbackModelId?: string | null,
+): string {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return fallbackModelId ?? entry.modelId;
+  const supportedSet = new Set<string>(supported);
+  const matches = (cap: { outboundApi?: string | null } | undefined): boolean =>
+    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+  if (preferredAgent) {
+    const preferred = entry.capabilities[preferredAgent];
+    if (matches(preferred)) {
+      return preferred?.wireModelId ?? fallbackModelId ?? entry.modelId;
+    }
+  }
+  for (const agent of ['codex', 'pi', 'claude-code']) {
+    const cap = entry.capabilities[agent];
+    if (matches(cap)) {
+      return cap?.wireModelId ?? entry.modelId;
+    }
+  }
+  for (const cap of Object.values(entry.capabilities)) {
+    if (matches(cap)) {
+      return cap?.wireModelId ?? entry.modelId;
+    }
+  }
+  return fallbackModelId ?? entry.modelId;
+}
+
 /**
  * Engines shown in a model picker: engines reported unavailable (for example, plugin installed
  * locally without signing in, or turned off in Settings → Model providers) and engines the user
@@ -130,9 +247,26 @@ export function sameInstalledPluginHarness(
 export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
-  fallbackPermissionMode?: PermissionMode | null,
+  draftPermissionMode?: PermissionMode | null,
 ): ActivePluginEngine | null {
-  if (!selection || !pluginEngineKeyFromProviderId(selection.providerId)) return null;
+  const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
+  if (!selection || !key) return null;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(selection.providerId);
+  if (hostProviderId) {
+    const engine = engines.find((item) =>
+      item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
+    if (!engine || !isPluginEngineSelectable(engine) || !engine.hostModelRouting?.protocols.length) {
+      return null;
+    }
+    const modelId = selection.modelId?.trim();
+    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    return {
+      engine: { ...engine, providerId: selection.providerId },
+      modelId,
+      permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
+      effort: isPluginEngineEffort(selection.effort) ? selection.effort : null,
+    };
+  }
   // An engine of another computer never falls back to this computer's engine of the same plugin.
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
   if (!engine || !isPluginEngineSelectable(engine)) return null;
@@ -142,7 +276,7 @@ export function resolveActivePluginEngine(
   return {
     engine,
     modelId,
-    permissionMode: pluginEnginePermissionMode(selection.permissionMode ?? fallbackPermissionMode, engine),
+    permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
     effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
   };
 }
@@ -224,11 +358,12 @@ export function pluginEngineModelName(
 }
 
 /**
- * Cindy's two modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
+ * Cindy's generic modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
  * is no longer listed. The picker localizes them through `newChat.permissionSelector.modes.acp.*`.
  */
 export const PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES: readonly PluginEnginePermissionMode[] = [
   { id: 'ask', displayName: 'Default permissions' },
+  { id: 'auto', displayName: 'Auto-review' },
   { id: 'bypassPermissions', displayName: 'Full access' },
 ];
 

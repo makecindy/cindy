@@ -16,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from '../../interfaces/logger.js';
 import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  MAIN_OWNED_SEND_CONTEXT,
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   type AgentDeps,
@@ -28,6 +30,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
 } from '@cindy/maker-shared/error-redaction';
@@ -36,6 +39,8 @@ import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../.
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
+import { detectSupportedImageMime } from '../shared/image-compressor.js';
+import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
 import {
   annotatePermissionRequestForAutoReview,
@@ -57,6 +62,7 @@ import {
   type AutoReviewUserIntent,
 } from '../shared/auto-review-decision.js';
 import { libraryNativeReadContext } from '../shared/library-native-read.js';
+import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
   type ReviewReadGrant,
@@ -81,6 +87,7 @@ import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRpcError, 
 import { encodeAcpElicitationResponse, parseAcpElicitationForm } from './elicitation.js';
 import {
   defusePluginEngineSlashMentions,
+  fitAcpPromptBlocksToUtf8Budget,
   formatPluginEngineDirectoryGrants,
   formatPluginEngineDirectoryGrantsUpdate,
   isLeadingSlashCommand,
@@ -157,6 +164,13 @@ export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
  * instead of streaming forever and being lost on reload.
  */
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
+/**
+ * A reply segment emitted inside a long-running turn (for example before the agent
+ * waits on an internal timer or background subagent) has no `done` yet. Closing the
+ * open text segment after this much silence persists it without ending the turn or
+ * splitting ordinary streaming pauses.
+ */
+export const ACP_IN_TURN_TEXT_IDLE_MS = 15_000;
 /** A native `/compact` still running after this long is cancelled and reported as failed. */
 export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 /**
@@ -306,6 +320,12 @@ export interface OpenAcpSessionOptions {
   expandSlashInvocation?: (text: string) => Promise<string | null>;
   /** Host-local observation of usage for the confirmed model, separate from display notifications. */
   observeContextWindow?: (modelId: string, size: number) => void;
+  /** First successful transport write of a queued turn; carries only Host source kinds. */
+  onPromptSent?: (
+    origin?: NonNullable<SendOptions['origin']>['kind'],
+    channel?: TurnPermissionPolicy['origin']['kind'],
+    delegated?: true,
+  ) => void;
   /** Optional callback to update the host MCP bridge's mutable vendorOptions in-place. */
   onVendorOptionsChange?: (patch: Record<string, unknown>) => void;
   /** Called once when the session's event stream ends (closed, or the endpoint exited). */
@@ -372,6 +392,48 @@ export class AcpAccountError extends Error {
   }
 }
 
+const ACP_NETWORK_ERRNO_RE = /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN)\b/;
+const ACP_DISPLAYABLE_PROXY_RE = /^(?:(?:https?|socks4a?|socks5h?):\/\/)?(?:localhost|\d+(?:\.\d+){3}|\[[0-9a-f:.]+\])(?::\d+)?$/i;
+
+function formatAcpNetworkErrorMessage(classified: AcpCindyError, detail?: string): string {
+  const proxy = classified.proxy;
+  const endpoint = proxy && ACP_DISPLAYABLE_PROXY_RE.test(proxy) ? ` ${proxy}` : '';
+  const message = proxy
+    ? `upstream unreachable via outbound proxy${endpoint}`
+    : 'Network error: upstream unreachable';
+  const errno = detail?.match(ACP_NETWORK_ERRNO_RE)?.[0];
+  return errno ? `${message} (${errno})` : message;
+}
+
+/**
+ * The agent could not reach its upstream or outbound proxy (`error.data._meta.cindy.kind === 'network-error'`).
+ * Kept separate from `AcpAccountError` so connectivity failures never cool an account or mark a
+ * resumed conversation as unresumable.
+ */
+export class AcpNetworkError extends Error {
+  readonly proxy?: string;
+  constructor(classified: AcpCindyError, cause?: unknown) {
+    const detail = cause instanceof AcpRpcError ? cause.peerMessage : undefined;
+    super(formatAcpNetworkErrorMessage(classified, detail));
+    this.name = 'AcpNetworkError';
+    if (classified.proxy) this.proxy = classified.proxy;
+  }
+}
+
+/**
+ * The task requested an explicit model when opening a fresh ACP session, but the agent exposed no
+ * usable model options and no active default model. Failing fast preserves the task's stored model
+ * instead of dispatching a prompt into a model-less session.
+ */
+export class AcpModelCatalogUnavailableError extends Error {
+  constructor(readonly requestedModel: string, readonly cause?: unknown) {
+    super(
+      `The plugin engine did not load any available models when starting this session, so model "${requestedModel}" could not be selected (network error or outbound proxy unreachable). Your selected model has been kept; check connectivity and retry.`,
+    );
+    this.name = 'AcpModelCatalogUnavailableError';
+  }
+}
+
 /** The agent cannot connect to an MCP server this task depends on. */
 export class AcpRequiredMcpUnavailableError extends Error {
   constructor(readonly servers: readonly string[]) {
@@ -411,6 +473,7 @@ export function filterMcpServers(
 
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
+  if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
   if (classified && classified.kind !== 'auth-required') return new AcpAccountError(classified, error);
   return error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')
     ? new AcpAuthRequiredError(init.authMethods)
@@ -491,6 +554,36 @@ function userExtraDirsForHandshake(
   return [...new Set(trimmed)];
 }
 
+/**
+ * One canonical spelling for the `cwd` every ACP handshake carries.
+ *
+ * Agents are free to compare `cwd` as an opaque string (Doubao CLI answers
+ * `session/load` with "The session belongs to a different working directory" when the
+ * spelling differs), while Cindy hands the same task in as `D:\…` on the first start and
+ * as the stored `D:/…` on every later resume. Sending one form makes the two match.
+ *
+ * The rules mirror the storage normalization of the task's own workingDir
+ * (apps/desktop/src/shared/workingDir.ts `normalizeWorkingDirForStorage`, duplicated here
+ * because maker-core does not depend on the desktop app): drop the Windows long-path
+ * prefix, use `/` for Windows-shaped paths, and trim trailing slashes except a drive root.
+ * Pure string work, so the same input normalizes the same way on every platform.
+ *
+ * Whitespace is part of the name: only a blank value short-circuits, and the rest of the
+ * conversion keeps the original string (`/repo ` stays `/repo `).
+ */
+export function canonicalAcpCwd(cwd: string): string {
+  if (!cwd.trim()) return cwd;
+  const withoutLongPathPrefix = cwd.startsWith('\\\\?\\UNC\\')
+    ? `\\\\${cwd.slice(8)}`
+    : cwd.startsWith('\\\\?\\') ? cwd.slice(4) : cwd;
+  const windowsShaped = /^[A-Za-z]:[\\/]/.test(withoutLongPathPrefix)
+    || withoutLongPathPrefix.startsWith('\\\\')
+    || withoutLongPathPrefix.startsWith('//');
+  let out = windowsShaped ? withoutLongPathPrefix.replace(/\\/g, '/') : withoutLongPathPrefix;
+  while (out.length > 1 && out.endsWith('/') && !/^[A-Za-z]:\/$/.test(out)) out = out.slice(0, -1);
+  return out;
+}
+
 export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSession> {
   const router = new AcpRouter();
   const connection = new AcpConnection(opts.transport, {
@@ -537,7 +630,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
-    const sessionParams: AcpRecord = { cwd: opts.cwd, mcpServers: accepted, ...additionalDirsField };
+    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
     if (init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
       sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
     }
@@ -560,7 +653,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       } catch (error) {
         const mapped = authAware(error, init);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
+          || mapped instanceof AcpNetworkError
           || error instanceof AcpConnectionClosedError) throw mapped;
+        if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
       }
       sessionId = opts.resumeSessionId;
@@ -602,6 +697,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? 'ask' : opts.permissionMode,
       opts.reviewMode ? false : opts.planMode,
     );
+    // Optional selections may tolerate an unsupported option, but never publish a
+    // session whose endpoint exited during startup (including an attributed update).
+    if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
     return session;
   } catch (error) {
     await connection.close().catch(() => {});
@@ -814,6 +912,7 @@ export class AcpSession {
   private directoryGeneration = 0;
   private directoryGrantsDirty = false;
   private initialDirectoryBriefingPending: boolean;
+  private compactionDirectoryBriefingPending = false;
   private readonly captureSessionId: string;
   private readonly cindySessionId: string | undefined;
   private readonly providerId: string | null | undefined;
@@ -850,6 +949,19 @@ export class AcpSession {
   private readonly onContextWatermarkChange?: OpenAcpSessionOptions['onContextWatermarkChange'];
   private peakContextTokens = 0;
   private watermarkWindow = 0;
+  /**
+   * The agent's last context reading watched live in this session under the current model and
+   * thinking selection, which an automatic compaction divider counts from (0: none). Readings
+   * replayed while loading, and the first one after a resume, a selection change or the agent's
+   * own manual `/compact`, find it unset, so they never produce a divider.
+   */
+  private autoCompactBaseline = 0;
+  /**
+   * Context size after the latest compaction (automatic or the agent's own manual `/compact`) while
+   * it is still the current one (0: size not reported yet); null once a reading shows the context
+   * grew past it. Compaction signals arriving before then report that same compaction.
+   */
+  private latestCompactedContext: number | null = null;
   private durableBriefingRefreshPending = false;
   private durableBriefingRefreshResolvedEmpty = false;
   private pendingDurableBriefingRefresh: string | null = null;
@@ -878,6 +990,7 @@ export class AcpSession {
   private contextSelectionPending = 0;
   private modelDetailsListener?: (details: AcpReportedModelDetails | undefined) => void;
   private readonly observeContextWindow?: OpenAcpSessionOptions['observeContextWindow'];
+  private readonly onPromptSent?: OpenAcpSessionOptions['onPromptSent'];
   private readonly requireSelectedModel: boolean;
   private readonly initialModel: string;
   private capabilitiesSnapshot: Capabilities;
@@ -905,6 +1018,7 @@ export class AcpSession {
   private lastBackgroundAt = 0;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
+  private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private currentAutoReviewIntent: AutoReviewUserIntent = '';
   private autoReviewIntentInitialized = false;
   private currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
@@ -924,8 +1038,10 @@ export class AcpSession {
     this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
       ? []
       : userExtraDirsForHandshake(init.options.extraDirs, init.options.libraryRoot);
-    this.writableDirs = this.reviewMode ? [] : [...(init.options.writableDirs ?? [])];
-    this.libraryRoot = this.reviewMode ? undefined : init.options.libraryRoot;
+    this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
+    this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
+      ? undefined
+      : init.options.libraryRoot;
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
@@ -950,11 +1066,12 @@ export class AcpSession {
     this.steeringOffered = init.init.steering;
     this.capabilitiesSnapshot = this.buildCapabilities();
     this.logger = init.options.logger;
-    this.readImage = init.options.readFile ?? ((path) => fsReadFile(path));
+    this.readImage = init.options.readFile ?? (async (path) => fsReadFile(await getDefaultImageResizer().process(path)));
     this.expandSlashInvocation = this.reviewMode ? undefined : init.options.expandSlashInvocation;
     this.cancelGraceMs = init.options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.onVendorOptionsChange = init.options.onVendorOptionsChange;
     this.observeContextWindow = init.options.observeContextWindow;
+    this.onPromptSent = init.options.onPromptSent;
     this.recoverVerification = init.options.recoverVerification;
     this.onEnded = init.options.onEnded;
     this.now = init.options.now ?? Date.now;
@@ -983,7 +1100,7 @@ export class AcpSession {
       if (restored.briefingRefreshPending && this.refreshDurableBriefing) {
         this.durableBriefingRefreshPending = true;
         if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-          this.initialDirectoryBriefingPending = true;
+          this.compactionDirectoryBriefingPending = true;
         }
         void this.prefetchDurableBriefingRefresh();
       }
@@ -1270,6 +1387,7 @@ export class AcpSession {
         onResult: (reply) => {
           // Finish the old segment before the decoder handles any following update.
           if (reply.outcome === 'injected' && this.turn === turn) {
+            this.clearInTurnTextIdleClose();
             this.generationTiming.noteSteerInjected(this.now());
             this.emit(this.translator.flushPending());
           }
@@ -1388,7 +1506,14 @@ export class AcpSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.reviewMode) return;
+    if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
+      throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
+    }
+    const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
+    if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
+      this.directoryGrantsDirty = true;
+    }
     await this.applyAgentMode(mode);
   }
 
@@ -1431,7 +1556,10 @@ export class AcpSession {
   async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
     if (this.reviewMode) return;
     const normalized = [...new Set(dirs.map((dir) => dir.trim()).filter(Boolean))];
-    const nextLibraryRoot = libraryRoot !== undefined ? libraryRoot : this.libraryRoot;
+    const noPriorLibraryMapping = this.resumeOutcome === 'new' && this.libraryRoot === undefined;
+    const nextLibraryRoot = libraryRoot === undefined || (libraryRoot === null && noPriorLibraryMapping)
+      ? this.libraryRoot
+      : libraryRoot;
     const nextAdditionalDirs = userExtraDirsForHandshake(dirs, nextLibraryRoot);
     const additionalDirsUnchanged = nextAdditionalDirs.length === this.boundAdditionalDirs.length
       && nextAdditionalDirs.every((dir, index) => dir === this.boundAdditionalDirs[index]);
@@ -1460,7 +1588,11 @@ export class AcpSession {
 
   async setWritableDirs(dirs: string[]): Promise<void> {
     if (this.reviewMode) return;
-    this.writableDirs = [...dirs];
+    const normalized = [...new Set(dirs.map((dir) => dir.trim()).filter(Boolean))];
+    const unchanged = normalized.length === this.writableDirs.length
+      && normalized.every((dir, index) => dir === this.writableDirs[index]);
+    if (unchanged) return;
+    this.writableDirs = normalized;
     this.directoryGeneration += 1;
     this.autoReviewDecisionCache.clear();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
@@ -1592,7 +1724,12 @@ export class AcpSession {
     // Output the agent wrote between turns is closed off first, as before an ordinary turn.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
+    // The context after it is the manual compaction's to report; a later drop or a late signal of
+    // it is not another one.
+    this.autoCompactBaseline = 0;
+    this.latestCompactedContext = 0;
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
         token: ++this.turnSeq,
@@ -1676,7 +1813,10 @@ export class AcpSession {
     const tokensAfter = tokensBefore !== undefined && reportedUsed !== undefined && reportedUsed < tokensBefore
       ? reportedUsed
       : undefined;
-    if (tokensAfter !== undefined) this.usage = { ...this.usage, contextTokens: tokensAfter };
+    if (tokensAfter !== undefined) {
+      this.usage = { ...this.usage, contextTokens: tokensAfter };
+      this.latestCompactedContext = tokensAfter;
+    }
     this.markCompacted(tokensAfter ?? 0, this.usage.contextWindow > 0 ? this.usage.contextWindow : undefined);
     this.pushCompactionEvent({
       type: 'compact_boundary',
@@ -1724,13 +1864,20 @@ export class AcpSession {
     this.lastNonPlanModeValue = option.currentValue;
   }
 
-  /** Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`). */
+  /**
+   * Switches the agent's own mode when it offers one standing for this Cindy mode (`ask` <-> `default`).
+   * For Cindy's `auto` mode, an agent that does not declare its own `auto` mode falls back to its
+   * `default`/`ask` mode so it leaves `plan`/`acceptEdits` and delegates permission checks to Cindy Auto-Review.
+   */
   private async applyAgentMode(mode: PermissionMode): Promise<void> {
     const option = findModeOption(this.configOptions);
     const mappedModes = mapModeValues(option);
     const mapped = mappedModes.find((entry) => entry.mode === mode)
       ?? (mode === 'ask' ? mappedModes.find((entry) => entry.mode === 'default') : undefined)
-      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined);
+      ?? (mode === 'default' ? mappedModes.find((entry) => entry.mode === 'ask') : undefined)
+      ?? (mode === 'auto'
+        ? mappedModes.find((entry) => entry.mode === 'default') ?? mappedModes.find((entry) => entry.mode === 'ask')
+        : undefined);
     if (!option || !mapped || option.currentValue === mapped.value) return;
     if (mode === 'plan') this.rememberNonPlanMode();
     await this.setConfigValue(option.id, mapped.value);
@@ -1744,11 +1891,26 @@ export class AcpSession {
     permissionMode?: PermissionMode,
     planMode?: boolean,
   ): Promise<void> {
-    if (model && model !== this.model) {
+    const requestedModel = model?.trim();
+    if (requestedModel && requestedModel !== this.model) {
       try {
-        await this.setModel(model);
+        await this.setModel(requestedModel);
       } catch (error) {
+        const mapped = authAware(error, this.initializeResult);
+        if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
+          || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
+          throw mapped;
+        }
         if (this.requireSelectedModel) throw error;
+        const modelOption = findModelOption(this.configOptions);
+        if (
+          this.resumeOutcome === 'new' &&
+          requestedModel !== 'default' &&
+          !this.model &&
+          (!modelOption || modelOption.options.length === 0)
+        ) {
+          throw new AcpModelCatalogUnavailableError(requestedModel, error);
+        }
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
     }
@@ -1759,7 +1921,9 @@ export class AcpSession {
         this.logger?.debug('acp: stored effort not applied', { error: String(error) });
       }
     }
-    if (permissionMode) {
+    if (permissionMode === 'auto') {
+      await this.setPermissionMode(permissionMode);
+    } else if (permissionMode) {
       try {
         await this.applyAgentMode(permissionMode);
       } catch (error) {
@@ -1789,7 +1953,7 @@ export class AcpSession {
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
         return;
       case 'usage_update':
-        this.applyUsage(update);
+        this.applyUsage(update, replay);
         return;
       case 'session_info_update': {
         const title = asNonEmptyString(update.title);
@@ -1808,7 +1972,10 @@ export class AcpSession {
         return;
       }
       case 'context_compacted':
-        if (!this.turn?.compaction) this.markCompacted(0);
+        if (!this.turn?.compaction) {
+          this.markCompacted(0);
+          if (!this.reviewMode && !this.ended) this.trackAgentContext(0, true, replay);
+        }
         return;
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
@@ -1819,6 +1986,11 @@ export class AcpSession {
         }
         this.emit(this.translator.handleUpdate(update));
         if (this.turn) {
+          if (update.sessionUpdate === 'agent_message_chunk') {
+            this.armInTurnTextIdleClose(this.turn);
+          } else {
+            this.clearInTurnTextIdleClose();
+          }
           if (this.observeTurnSpeedUpdate(update)) {
             this.emitRunningStatus();
           }
@@ -1854,6 +2026,24 @@ export class AcpSession {
     if (!this.backgroundSegmentTimer) return;
     clearTimeout(this.backgroundSegmentTimer);
     this.backgroundSegmentTimer = null;
+  }
+
+  /** Closes an open in-turn text segment after prolonged silence so it persists without ending the turn. */
+  private armInTurnTextIdleClose(turn: ActiveTurn): void {
+    this.clearInTurnTextIdleClose();
+    this.inTurnTextIdleTimer = setTimeout(() => {
+      this.inTurnTextIdleTimer = null;
+      if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
+        this.emit(this.translator.flushPendingText());
+      }
+    }, ACP_IN_TURN_TEXT_IDLE_MS);
+    this.inTurnTextIdleTimer.unref?.();
+  }
+
+  private clearInTurnTextIdleClose(): void {
+    if (!this.inTurnTextIdleTimer) return;
+    clearTimeout(this.inTurnTextIdleTimer);
+    this.inTurnTextIdleTimer = null;
   }
 
   /** @internal Called by the connection router. */
@@ -1950,10 +2140,13 @@ export class AcpSession {
         : undefined;
       const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
       if (!this.reviewMode) {
+        const grantOptions = { bypassPermissions: this.permissionMode === 'bypassPermissions' };
         if (this.initialDirectoryBriefingPending) {
-          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot));
+          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
         } else if (this.directoryGrantsDirty) {
-          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot));
+          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+        } else if (this.compactionDirectoryBriefingPending) {
+          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
         }
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
@@ -1969,7 +2162,14 @@ export class AcpSession {
         next.blocks.push({ type: 'text', text: defusePluginEngineSlashMentions(libCtx, this.commandNames) });
       }
     }
-    const params: AcpRecord = { sessionId: this.id, prompt: next.blocks };
+    const fitted = fitAcpPromptBlocksToUtf8Budget(next.blocks);
+    if (fitted.trimmed) {
+      this.logger?.info('acp: trimmed handoff replay to fit prompt UTF-8 byte budget', {
+        beforeBytes: fitted.beforeBytes,
+        afterBytes: fitted.afterBytes,
+      });
+    }
+    const params: AcpRecord = { sessionId: this.id, prompt: fitted.blocks };
     if (turn.permissionTurnId) {
       params._meta = { permissionGate: {
         turnId: turn.permissionTurnId,
@@ -1989,6 +2189,7 @@ export class AcpSession {
     // Only an admitted turn supersedes ongoing background work.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.turn = turn;
     this.resetTurnChangeCaptureState();
@@ -2007,7 +2208,13 @@ export class AcpSession {
       { authority: nextAuthority },
       isAutoReviewNewUserInput(next.sendOpts),
     );
-    this.runPrompt(turn, params, true, ordinary ? () => {
+    this.runPrompt(turn, params, true, () => {
+      const options = next.sendOpts;
+      try {
+        this.onPromptSent?.(options?.origin?.kind, options?.[MAIN_OWNED_SEND_CONTEXT]?.origin.kind,
+          options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
+      } catch { /* The turn was already written, regardless of telemetry. */ }
+      if (!ordinary) return;
       this.pendingBriefing = null;
       if (consumedInitialBriefing) this.initialBriefingDelivered = true;
       if (consumedDurableRefresh) {
@@ -2021,10 +2228,11 @@ export class AcpSession {
       if (deliveredRoleText) this.lastDeliveredRoleBriefing = deliveredRoleText;
       this.pendingLegacyRoleBriefing = undefined;
       this.initialDirectoryBriefingPending = false;
+      this.compactionDirectoryBriefingPending = false;
       this.directoryGrantsDirty = false;
       discovery?.onSent();
       roleBriefing?.onSent();
-    } : undefined);
+    });
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
@@ -2126,6 +2334,7 @@ export class AcpSession {
     const turn = this.turn;
     if (!turn || turn.token !== token || turn.settled) return;
     turn.settled = true;
+    this.clearInTurnTextIdleClose();
     turn.verification?.abort();
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
@@ -2204,11 +2413,18 @@ export class AcpSession {
 
   private errorOutcome(error: unknown): AcpTurnOutcome {
     if (error instanceof AcpConnectionClosedError) {
-      return { error: 'The agent process ended unexpectedly.', reason: 'acp-agent-exited' };
+      return this.connectionClosedOutcome(error.info);
     }
     const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
     if (error instanceof AcpRpcError && (error.code === ACP_ERROR_AUTH_REQUIRED || classified?.kind === 'auth-required')) {
       return { error: 'The agent needs you to sign in again.', reason: 'acp-auth-required' };
+    }
+    if (classified?.kind === 'network-error') {
+      const detail = error instanceof AcpRpcError ? error.peerMessage : undefined;
+      return {
+        error: formatAcpNetworkErrorMessage(classified, detail),
+        reason: 'acp-request-failed',
+      };
     }
     if (classified) {
       const detail = error instanceof AcpRpcError ? error.peerMessage : undefined;
@@ -2288,11 +2504,73 @@ export class AcpSession {
       this.pendingDurableBriefingRefresh = null;
       this.durableBriefingRefreshPromise = null;
       if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-        this.initialDirectoryBriefingPending = true;
+        this.compactionDirectoryBriefingPending = true;
       }
       void this.prefetchDurableBriefingRefresh();
     }
     this.publishContextWatermark();
+  }
+
+  /**
+   * Shows a compaction the agent did on its own (`compacted`) as an automatic compaction divider,
+   * the same `compact_boundary` the built-in engines report, and keeps the reading the next one
+   * counts from. Only a compaction watched live in this session gets a divider (autoCompactBaseline):
+   * none for replayed history, the first reading after a resume or a model or thinking switch,
+   * the agent's own manual `/compact` (the caller skips that turn), review mode or a closing session.
+   * One compaction gets one divider, whatever signals report it (latestCompactedContext).
+   */
+  private trackAgentContext(used: number, compacted: boolean, replay: boolean): void {
+    const reading = Math.floor(used);
+    if (replay) {
+      this.autoCompactBaseline = 0;
+      this.latestCompactedContext = null;
+      return;
+    }
+    const latest = this.latestCompactedContext;
+    if (!compacted) {
+      // A momentary zero is not a reading (the drop heuristic ignores it too).
+      if (reading <= 0) return;
+      this.autoCompactBaseline = reading;
+      // Only a context that grew past the compacted size can be compacted again; a lower reading is
+      // its real size (the one reported with the compaction may be the summarizing request).
+      if (latest !== null) this.latestCompactedContext = latest > 0 && reading > latest ? null : reading;
+      return;
+    }
+    const before = this.autoCompactBaseline;
+    // Only a reading below the one before is the size after: like agy's manual `/compact`, a
+    // reading that did not go down may be the summarizing request itself.
+    const dropped = reading > 0 && reading < before;
+    if (latest === null && before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
+      this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
+    }
+    // A later signal before the context grows again reports this same compaction (for example a
+    // drop followed by `context_compacted`, or the flagged reading sent twice).
+    this.latestCompactedContext = latest === null || latest === 0 ? Math.max(reading, 0)
+      : reading > 0 ? Math.min(latest, reading) : latest;
+    // Unknown after a compaction with no usable reading, so a later drop is not counted twice.
+    this.autoCompactBaseline = dropped ? reading : 0;
+  }
+
+  private emitAutoCompactBoundary(preTokens: number | undefined, postTokens: number | undefined): void {
+    this.logger?.info('acp: the agent compacted its context; showing an automatic compaction divider', {
+      sessionId: this.id,
+      preTokens: preTokens ?? null,
+      postTokens: postTokens ?? null,
+      inTurn: this.turn !== null,
+    });
+    // The open reply and thinking end here, so the divider sits between what came before and after.
+    this.emit(this.translator.flushPending());
+    this.queue.push({
+      type: 'compact_boundary',
+      // Mid-turn it stays where it happened in the running turn, as Claude Code's does; between
+      // turns it is background work, so the host neither opens nor ends a turn for it. No `done`.
+      ...(this.turn ? {} : { turnScope: 'background' as const }),
+      data: {
+        trigger: 'auto',
+        ...(preTokens !== undefined ? { preTokens } : {}),
+        ...(postTokens !== undefined ? { postTokens } : {}),
+      },
+    });
   }
 
   private prefetchDurableBriefingRefresh(): Promise<void> {
@@ -2326,7 +2604,7 @@ export class AcpSession {
     return promise;
   }
 
-  private applyUsage(update: AcpRecord): void {
+  private applyUsage(update: AcpRecord, replay = false): void {
     const now = this.now();
     const requestUsage = this.turn ? readAcpCindyRequestUsage(update) : null;
     const speedRefresh = requestUsage ? this.generationTiming.observeRequestUsage(requestUsage, now) : false;
@@ -2358,6 +2636,7 @@ export class AcpSession {
         const explicitCompacted = asRecord(asRecord(update._meta).cindy).compacted === true;
         if (explicitCompacted) {
           this.markCompacted(used, window);
+          this.trackAgentContext(used, true, replay);
         } else if (used > 0) {
           const effectiveWindow = window ?? (this.watermarkWindow > 0 ? this.watermarkWindow : 0);
           const minPeak = effectiveWindow > 0
@@ -2376,6 +2655,7 @@ export class AcpSession {
               contextWindow: effectiveWindow,
             });
             this.markCompacted(used, window);
+            this.trackAgentContext(used, true, replay);
           } else {
             let changed = false;
             const flooredUsed = Math.floor(used);
@@ -2388,6 +2668,7 @@ export class AcpSession {
               changed = true;
             }
             if (changed) this.publishContextWatermark();
+            this.trackAgentContext(used, false, replay);
           }
         }
       }
@@ -3182,6 +3463,8 @@ export class AcpSession {
     if (selection !== this.reportedSelection) {
       this.reportedSelection = selection;
       this.reportedContextWindow = undefined;
+      // Another model or thinking level may count the same context differently: not a compaction.
+      this.autoCompactBaseline = 0;
       this.publishReportedModelDetails();
     }
     this.capabilitiesSnapshot = this.buildCapabilities();
@@ -3225,11 +3508,12 @@ export class AcpSession {
       case 'image': {
         const mimeType = block.mimeType ?? IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()];
         if (this.initializeResult.agentCapabilities.promptCapabilities.image && mimeType) {
-          const bytes = await this.readImage(block.path);
-          if (remainingImageBytes !== undefined && 4 * Math.ceil(bytes.byteLength / 3) > remainingImageBytes) {
+          const source = await this.readImage(block.path);
+          if (remainingImageBytes !== undefined && 4 * Math.ceil(source.byteLength / 3) > remainingImageBytes) {
             throw oversizedImagePrompt();
           }
-          return { type: 'image', data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), mimeType };
+          const bytes = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+          return { type: 'image', data: bytes.toString('base64'), mimeType: detectSupportedImageMime(bytes) ?? mimeType };
         }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(mimeType ? { mimeType } : {}) };
       }
@@ -3241,6 +3525,16 @@ export class AcpSession {
     }
   }
 
+  private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
+    return {
+      error: info.hostStopReason === 'plugin-update'
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
+        : 'The agent process ended unexpectedly.',
+      // Preserve accepted-turn continuation and source recovery classification.
+      reason: 'acp-agent-exited',
+    };
+  }
+
   private handleConnectionClosed(info: AcpTransportClosed): void {
     if (info.reason !== 'closed-by-client') {
       this.logger?.warn('acp: agent connection ended', { reason: info.reason, ...(info.detail ? { detail: info.detail } : {}) });
@@ -3250,7 +3544,7 @@ export class AcpSession {
     if (turn) {
       this.finishTurn(turn.token, info.reason === 'closed-by-client'
         ? { stopReason: 'cancelled' }
-        : { error: 'The agent process ended unexpectedly.', reason: 'acp-agent-exited' });
+        : this.connectionClosedOutcome(info));
     } else {
       // Work between turns ends with the connection: keep what the agent already wrote,
       // and mark calls it left running as interrupted.
@@ -3258,6 +3552,7 @@ export class AcpSession {
       this.emit(this.translator.settleOpenTools('interrupted'));
     }
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     if (info.reason === 'protocol-error') this.retireEndpoint();
   }
@@ -3304,6 +3599,7 @@ export class AcpSession {
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.detachTransportClose?.();
     this.queue.end();

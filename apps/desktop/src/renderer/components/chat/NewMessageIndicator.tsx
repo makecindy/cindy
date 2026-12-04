@@ -59,9 +59,9 @@ export function NewMessageIndicator({
       style={{ bottom: bottomOffset }}
       className={cn(
         // 定位容器：absolute + 水平居中 + 底部偏移由 style 控制
-        'absolute left-1/2 z-page-top -translate-x-1/2',
+        'absolute left-1/2 z-page-top w-max max-w-[calc(100%-1rem)] -translate-x-1/2',
         // 过渡 + 显隐两态（挂外层，button 自身只管样式交互）
-        'transition-all duration-150 ease-out',
+        'transition-[transform,opacity] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         visible
           ? 'pointer-events-auto translate-y-0 opacity-100'
           : 'pointer-events-none translate-y-2 opacity-0',
@@ -70,11 +70,12 @@ export function NewMessageIndicator({
       <button
         type="button"
         aria-label={label}
+        title={label}
         tabIndex={visible ? 0 : -1}
         onClick={onClick}
         className={cn(
           // 布局：pill 外形 + 32px 高 + 图标/文字水平排列
-          'flex h-8 items-center gap-1.5 rounded-full px-3 py-1.5',
+          'flex h-8 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5',
           // 皮肤：content-area 填充 + msg-tool-card-border 细边 + 轻阴影
           'border border-[var(--msg-tool-card-border)]',
           'bg-[hsl(var(--content-area))] shadow-[shadow:var(--shadow-menu)]',
@@ -84,7 +85,7 @@ export function NewMessageIndicator({
           // SlashCommandPalette / ModelSelector / FolderPicker 等保持一致。
           // 该 token 可能带 alpha,所以叠在实色底之上,不替换 background-color,
           // 否则悬浮在正文上时下方文字会透过来。
-          'transition-colors duration-150 ease-out',
+          'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
           'hover:[background-image:linear-gradient(var(--cmd-palette-item-hover),var(--cmd-palette-item-hover))] active:scale-[0.98]',
           // focus：ring 走 --ring token
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]',
@@ -94,7 +95,7 @@ export function NewMessageIndicator({
         {/* translate-y-[0.5px]:同 JumpToBottomChip,leading-none + 中文相对
             icon 视觉中心偏上,微调让文字与箭头中线对齐。两个 chip 共用同款 pill,
             必须同时修。 */}
-        <span className="translate-y-[0.5px]">
+        <span className="min-w-0 translate-y-[0.5px] truncate">
           {t('chat.newMessageIndicator.label', { count: displayedCount.current })}
         </span>
       </button>

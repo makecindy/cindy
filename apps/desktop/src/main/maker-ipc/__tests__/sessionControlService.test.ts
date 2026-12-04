@@ -66,6 +66,65 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   }
 });
 
+// Unit: remote-provider ACP tasks (agentDeviceId set) must still resolve through get_session_runtime
+// and expose their provider device id and route source instead of falling through to the built-in reader.
+it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
+  const { deps, live, service } = setup({ exists: false, live: false });
+  const getSessionRuntime = createLocalSessionRuntimeReader({
+    readAcpTask: async (id) => (id === 'remote-acp' ? {
+      model: 'gemini-4-neon',
+      effort: 'high',
+      permissionMode: 'bypassPermissions',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: 'dev-studio-1',
+    } : null),
+    readActivity: async (id) => ({
+      ...await deps.getSessionActivitySnapshot(),
+      sessionId: id,
+      phase: 'running',
+      source: 'live',
+    }),
+    live: (id) => (id === 'remote-acp' ? { ...live, agentKind: 'acp', model: 'gemini-4-neon' } : undefined),
+    readControl: async (_id, agentDeviceId) => ({
+      runtimeGeneration: 2,
+      fallbackEnabled: false,
+      routeSource: {
+        kind: agentDeviceId ? 'device' : 'local',
+        providerDeviceId: agentDeviceId ?? 'local',
+        providerDeviceName: agentDeviceId ? 'Mac Studio' : null,
+        managedBy: null,
+      },
+    }),
+    ownerGuard: () => () => true,
+    readOther: service.getSessionRuntime,
+  });
+  const server = createXdtHelperMcpServer({ sessionControl: { ...service, getSessionRuntime } },
+    { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+  try {
+    const response = await server.hostTools.call('get_session_runtime', { session_id: 'remote-acp' });
+    const part = response.content[0];
+    expect(JSON.parse(part.type === 'text' ? part.text : '{}')).toMatchObject({
+      ok: true,
+      session_id: 'remote-acp',
+      phase: 'running',
+      generation: 2,
+      effective: {
+        harness: 'acp',
+        model: 'gemini-4-neon',
+        provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        provider_device_id: 'dev-studio-1',
+      },
+      route_source: {
+        kind: 'device',
+        provider_device_id: 'dev-studio-1',
+        provider_device_name: 'Mac Studio',
+      },
+    });
+  } finally {
+    await server.close();
+  }
+});
+
 function item(origin?: AgentInputQueuedMessage['origin']): AgentInputQueuedMessage {
   return {
     clientId: 'queued-1',
@@ -94,6 +153,7 @@ function setup(opts?: {
   steerSupported?: boolean;
   steerAccepted?: boolean;
   queueItem?: AgentInputQueuedMessage;
+  pluginEngine?: boolean;
 }) {
   const activity: SessionActivitySnapshot = {
     sessionId: 'target',
@@ -144,6 +204,7 @@ function setup(opts?: {
     getPluginCaller: vi.fn<() => { source: { pluginId: string }; assertCurrent(): void } | undefined>(() => undefined),
     runSessionAction: vi.fn<NonNullable<SessionControlServiceDeps['runSessionAction']>>(async () => ({ ok: true, result: { executionPaused: true } })),
     sessionExists: vi.fn(async () => opts?.exists ?? true),
+    isPluginEngineTask: vi.fn(async () => opts?.pluginEngine ?? false),
     getLiveSession,
     getSessionActivitySnapshot: vi.fn(async () => activity),
     setSessionPermissionMode: vi.fn(async ({ beforeMutation }: { sessionId: string; mode: string; beforeMutation?: () => Promise<void> }) => { await beforeMutation?.(); return true; }),
@@ -945,6 +1006,24 @@ describe('session control domain service', () => {
       }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
     expect(missing.deps.setSessionRuntime).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：sessionControlService.setSessionRuntime（cindy_helper set_session_runtime 本机与跨电脑都经它）；
+  //   插件引擎任务得到 UNSUPPORTED_CAPABILITY 与原因，而不是 NOT_FOUND，写入链路与权限档都不被调用。
+  // - Bug／规则依据：#14179；2026-12-03 对 ACP 路线上的 bd7b181d 调用三次都返回 NOT_FOUND。
+  // - 现有覆盖缺口：上一条只覆盖不存在的任务；插件引擎任务存在但没有内置运行配置，写入端把它当成不存在。
+  // - 最小失败输入：存在的插件引擎任务 + 仅改模型，或仅改权限档。
+  // - tier：unit（注入的服务依赖）。
+  it.each([
+    ['a model change', { model: 'gemini-next' }],
+    ['a permission-mode change', { permissionMode: 'auto' as const }],
+  ])('reports a plugin-engine task as unsupported, not missing, for %s', async (_label, patch) => {
+    const { deps, service } = setup({ pluginEngine: true });
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('plugin engine') });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
   });
 
   it('prefers an in-memory live session when persisted metadata is unavailable', async () => {

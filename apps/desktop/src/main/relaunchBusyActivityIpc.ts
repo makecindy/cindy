@@ -18,8 +18,16 @@ import { ipcMain } from 'electron';
 
 import { summarizeRelaunchActivity, type RelaunchTurnFacts } from '../shared/relaunchActivitySummary.js';
 import { createLogger } from './logger.js';
-import { evaluateRelaunchBusyActivity, type RelaunchBusyActivitySources } from './relaunchBusyActivity.js';
+import {
+  evaluateRelaunchActivityStatus,
+  evaluateRelaunchBusyActivity,
+  type RelaunchActivityStatus,
+  type RelaunchBusyActivity,
+  type RelaunchBusyActivitySources,
+} from './relaunchBusyActivity.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
+
+export type { RelaunchActivityStatus };
 
 export const RELAUNCH_BLOCKING_ACTIVITY_CHANNEL = 'update-relaunch:blocking-activity';
 export const RELAUNCH_BLOCKING_SUMMARY_CHANNEL = 'update-relaunch:blocking-summary';
@@ -27,19 +35,45 @@ export const RELAUNCH_BLOCKING_SUMMARY_CHANNEL = 'update-relaunch:blocking-summa
 const log = createLogger('relaunch-activity');
 let currentSources: (() => RelaunchBusyActivitySources) | undefined;
 let currentDescribeTurns: (() => Promise<RelaunchTurnFacts | null>) | undefined;
+let currentListInTurnSessionIds: (() => readonly string[]) | undefined;
+
+export interface RelaunchActivityClientDelegate {
+  readonly readBlockingActivity: () => Promise<RelaunchBusyActivity>;
+  readonly readActivityStatus: () => Promise<RelaunchActivityStatus>;
+  readonly readBackgroundActivity: () => Promise<RelaunchBusyActivity>;
+}
+
+let clientDelegate: RelaunchActivityClientDelegate | null = null;
+
+/** Client mode installs a Host-backed delegate so main-process callers never stay stuck at `not-ready`. */
+export function setRelaunchActivityClientDelegate(delegate: RelaunchActivityClientDelegate | null): void {
+  clientDelegate = delegate;
+}
 
 /** Shared by local version switching; unknown activity must not permit a restart. */
-export async function readRelaunchBlockingActivity() {
+export async function readRelaunchBlockingActivity(): Promise<RelaunchBusyActivity> {
+  if (clientDelegate) return clientDelegate.readBlockingActivity();
   return currentSources
     ? evaluateRelaunchBusyActivity(currentSources())
     : { busy: true, reasons: ['not-ready'] };
 }
 
 /**
+ * Richer activity probe for the update dialog: reports how many agent turns are running
+ * alongside whether non-resumable background work (Bash, generation, scheduler, subagents) is active.
+ */
+export async function readRelaunchActivityStatus(): Promise<RelaunchActivityStatus> {
+  if (clientDelegate) return clientDelegate.readActivityStatus();
+  if (!currentSources) return { busy: true };
+  return evaluateRelaunchActivityStatus(currentSources(), currentListInTurnSessionIds);
+}
+
+/**
  * Restart-sensitive work other than model turns (background Bash, Claude/Ghost background
  * activity, Cindy slot jobs, PI Subagents, scheduler runs). Unknown counts as busy.
  */
-export async function readRelaunchBackgroundActivity() {
+export async function readRelaunchBackgroundActivity(): Promise<RelaunchBusyActivity> {
+  if (clientDelegate) return clientDelegate.readBackgroundActivity();
   return currentSources
     ? evaluateRelaunchBusyActivity({ ...currentSources(), anySessionInTurn: () => false })
     : { busy: true, reasons: ['not-ready'] };
@@ -73,11 +107,13 @@ export function registerRelaunchBusyActivityIpc(
   resolveSources: () => RelaunchBusyActivitySources,
   options?: {
     describeTurns?: () => Promise<RelaunchTurnFacts | null>;
+    listInTurnSessionIds?: () => readonly string[];
     readPiActivityForBanner?: () => Promise<boolean>;
   },
 ): void {
   currentSources = resolveSources;
   currentDescribeTurns = options?.describeTurns;
+  currentListInTurnSessionIds = options?.listInTurnSessionIds;
   // 幂等注册,不是防御性冗余:调用点(bootstrap-electron 的 registerMakerIpcsAfterSplash)
   // 在它之后还有会抛的初始化,而那个 try 的 catch 明写下次 splash retry 再尝试,重试时
   // makerIpcsRegistered 仍是 false —— 于是这行会被执行第二次。ipcMain.handle 对同一 channel

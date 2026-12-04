@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, isRemoteUtilityCancelInvoke, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, isRemoteUtilityCancelInvoke, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
@@ -28,7 +28,8 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, FILE_PEER_CHANNEL, isRemoteUtilityCancelInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL,
+    isRemoteUtilityCancelInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
@@ -44,6 +45,10 @@ function loadAdapters(overrides: Record<string, unknown>) {
     assertNotStandby: () => {},
     assertRemoteControlTargetEnabled: () => {},
     openLinkCloseEpochs: epochs,
+    daemonOutboundLinks: new Set<string>(),
+    isDelegatedToLiveDaemon: () => false,
+    invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
+    closeOutboundLinkViaRemoteDaemon: () => {},
     orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     openLinkInFlight: new Map(),
@@ -483,6 +488,9 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
     client: { invoke, isLinkReady: () => false, needsLinkRecovery: () => mode !== 'first-listing' },
     snapshotSubscriptions: () => [{ deviceId: 'host', topics }],
     openLinkCloseEpochs: epochs, ensureOnlineForRequest: async () => {},
+    daemonOutboundLinks: new Set<string>(),
+    isDelegatedToLiveDaemon: () => false,
+    invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: null }),
     requiresSessionLink: () => false, openRemoteLink: reopen,
     responsivenessTracker: null, DL_SUBSCRIBE_CHANNEL: 'device-link:subscribe',
     deviceName: () => 'test', CONTROLLER_CAPABILITIES: [],

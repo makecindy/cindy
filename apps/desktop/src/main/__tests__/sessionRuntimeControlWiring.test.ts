@@ -322,7 +322,7 @@ describe.each([
     const bindings = { sessionService: { update: h.persist }, window: { electronAPI: { maker: {
       setEffort: h.run, setFastMode: h.run,
     } } }, log: { warn: vi.fn() }, getStickySessionDeviceId: () => undefined, setState: vi.fn(),
-      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn() };
+      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn(), isPendingManagedRoute: false };
     if (field === 'fastMode') await compile(fastSetter.getText(rendererStoreAst), bindings)('archived-task', true);
     else {
       const coordinator = createEffortChangeCoordinator();
@@ -1157,7 +1157,7 @@ describe('session runtime control wiring', () => {
 
   it('stages user routes before every runtime mutation and prevents remote persistence of the source route', () => {
     const body = setModelSource();
-    const stage = body.indexOf('agentSwitchPending.set(sessionId, intent)');
+    const stage = body.search(/agentSwitchPending\.set\(sessionId, intent, \{\s*beforeMutation: internalOptions\.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,?\s*\}\)/);
     expect(stage).toBeGreaterThan(body.indexOf('assertModelRouteUsable('));
     expect(stage).toBeGreaterThan(body.indexOf('resolveSessionRuntimeAxes('));
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
