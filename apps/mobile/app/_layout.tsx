@@ -100,6 +100,7 @@ import {
 } from '@/update/forcedUpdateStore';
 import { useForcedUpdateRecheck } from '@/update/useForcedUpdateRecheck';
 import { useResumeUpdateCheck } from '@/update/useResumeUpdateCheck';
+import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
 import {
   markStartupOtaLaunchSuccess,
   useStartupOtaGate,
@@ -121,6 +122,7 @@ import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskIn
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
+import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -228,6 +230,11 @@ function NavigationGate() {
   // 登录与本机首页偏好（伙伴段收起状态）就绪后再释放常驻 splash；深链同样在这里释放。
   // 显示模式偏好读回前不释放，避免已选浅色 / 深色的用户先看到系统外观再切换。
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
+  useEffect(() => {
+    if (auth.isAuthenticated && auth.user?.id) {
+      prefetchCachedHomeListState(auth.user.id);
+    }
+  }, [auth.isAuthenticated, auth.user?.id]);
 
   useEffect(() => {
     if (auth.recoveringSession && preferenceReady) releaseSplash();
@@ -501,6 +508,9 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   // 自建变体:后台切回前台时静默补一次检查(OTA 静默 fetch 不 reload、整包仅强更提示)。
   // TestFlight 保留 OTA、跳过整包分支；非自建为 no-op。见 useResumeUpdateCheck。
   useResumeUpdateCheck(channel);
+  // 专用 0.999.0 TestFlight 外测包: 检查独立 tf-release.json 并在有新 build 时引导跳官方 TestFlight。
+  // 正式包(含苹果审核沙盒)、自建包与 Android 均为严格 no-op(0 请求、0 监听)。
+  useTestFlightUpdatePrompt({ auto: true, enabled: otaReady });
   // 热更门未就绪(自建变体冷启动正在 check/fetch/reload)时不挂载业务树,避免闪旧 UI;
   // 期间根部常驻 splash 覆盖层在上面顶着,这里返回 null 即可。
   if (!otaReady) {

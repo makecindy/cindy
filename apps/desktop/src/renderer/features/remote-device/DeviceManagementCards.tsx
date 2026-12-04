@@ -41,6 +41,7 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  SquareTerminal,
   Trash2,
   Wifi,
   WifiOff,
@@ -517,6 +518,13 @@ export function DeviceManagementCards({
       .catch(() => toast.error(t('remoteDesktop.connectionError')));
   };
 
+  /** 新开一扇终端窗口，用本机的 ssh 连上这台设备（别名由 main 按设备查）。 */
+  const openDeviceTerminal = (deviceId: string, name: string) => {
+    void window.electronAPI
+      .openDeviceTerminal({ deviceId, name })
+      .catch(() => toast.error(t('deviceTerminal.openFailed')));
+  };
+
   const copySshCommand = async (command: string) => {
     try {
       await navigator.clipboard.writeText(command);
@@ -549,6 +557,8 @@ export function DeviceManagementCards({
     const sshCommand =
       sshView?.alias && sshView.state === 'ready' && sshView.hostId !== null ? `ssh ${sshView.alias}` : null;
     return {
+      /** 详情里 SSH 一行可用（同一个别名）且设备在线：「终端」直接替用户跑这条命令。 */
+      canTerminal: sshCommand !== null && d.online,
       peerRevoked,
       controllable,
       remoteActionDisabledReason,
@@ -586,6 +596,13 @@ export function DeviceManagementCards({
             reason={desktopReason}
             onSelect={() => openRemoteDesktop(d.deviceId, title)}
           />
+          {a.canTerminal && (
+            <DeviceMenuRow
+              icon={SquareTerminal}
+              label={t('deviceTerminal.title')}
+              onSelect={() => openDeviceTerminal(d.deviceId, title)}
+            />
+          )}
           {a.showUniversalActions && (
             <>
               <DeviceMenuRow
@@ -1192,7 +1209,7 @@ export function DeviceManagementCards({
                   ? t('settings.remoteControl.myDevices.peerControlOff')
                   : t('settings.devices.status.online'));
 
-    const { canRemoteDesktop, showUniversalActions, remoteActionsReady, remoteActionDisabledReason } =
+    const { canRemoteDesktop, canTerminal, showUniversalActions, remoteActionsReady, remoteActionDisabledReason } =
       deviceActionState(d);
     const updateEntry = peerUpdateSnapshot.entries.get(d.deviceId);
     const updateAvailable = updateEntry?.kind === 'available';
@@ -1448,19 +1465,33 @@ export function DeviceManagementCards({
 
         {cloud?.footer?.(d) ?? null}
 
-        {/* 重命名、删除等收在标题栏的「⋯」里；底部只留最常用的远程桌面。 */}
-        {canRemoteDesktop && (
+        {/* 重命名、删除等收在标题栏的「⋯」里；底部只留最常用的远程桌面与终端。 */}
+        {(canRemoteDesktop || canTerminal) && (
           <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-[var(--border-default)] pt-3">
-            <Button
-              variant="primary"
-              size="sm"
-              compact
-              type="button"
-              onClick={() => openRemoteDesktop(d.deviceId, title)}
-            >
-              <Monitor size={13} aria-hidden />
-              {t('remoteDesktop.title')}
-            </Button>
+            {canRemoteDesktop && (
+              <Button
+                variant="primary"
+                size="sm"
+                compact
+                type="button"
+                onClick={() => openRemoteDesktop(d.deviceId, title)}
+              >
+                <Monitor size={13} aria-hidden />
+                {t('remoteDesktop.title')}
+              </Button>
+            )}
+            {canTerminal && (
+              <Button
+                variant={canRemoteDesktop ? 'secondary' : 'primary'}
+                size="sm"
+                compact
+                type="button"
+                onClick={() => openDeviceTerminal(d.deviceId, title)}
+              >
+                <SquareTerminal size={13} aria-hidden />
+                {t('deviceTerminal.title')}
+              </Button>
+            )}
           </div>
         )}
       </aside>
