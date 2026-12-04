@@ -1,24 +1,26 @@
 import { personalFeishuCardGeneration } from '../shared/personalChannelStore.js';
-import type { FeishuIM } from '@cindy/im';
+import { decodeFeishuLaneUserId, type FeishuIM } from '@cindy/im';
+import { createHash } from 'node:crypto';
 import type { FeishuBotHostSession } from '@cindy/mcps';
 import { readChannelToolScope, type FeishuToolTransport } from '../shared/channelToolScope.js';
 import { applyCardKit, renderFeishuCard } from './cardKit.js';
-import { operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, readOwnedTaskCard, type CardInput, type CardRecord } from './taskCards.js';
+import { cardOwner, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, readOwnedTaskCard, type CardInput, type CardRecord } from './taskCards.js';
 import { readImRuntimePorts } from '../shared/runtimePorts.js';
 import { currentOfficialCardRoute, submitOfficialCardOperation } from '../../hook-control/taskCards.js';
 
-const connections = new Map<FeishuToolTransport, { id: string; companion: () => string | null }>();
+const connections = new Map<FeishuToolTransport, { id: string; companion: () => string | null; current: (row: CardRecord) => boolean }>();
 function bindingId(im: FeishuToolTransport, id: string, create = false) {
   const generation = im.cardBindingGeneration(create);
   if (!generation) return null;
   return JSON.stringify([id, im.getOwnerOpenId(), generation, id === 'personal' ? personalFeishuCardGeneration() : 0]);
 }
 export function attachPersonalCards(im: FeishuIM, id: string | undefined, binding?: string | (() => string | null)) {
-  const connection = { id: id ?? 'personal', companion: typeof binding === 'function' ? binding : () => binding ?? null };
-  connections.set(im, connection);
-  const current = (row: CardRecord) => connections.get(im) === connection && im.getStatus().kind === 'connected' &&
+  const companion = typeof binding === 'function' ? binding : () => binding ?? null;
+  const current = (row: CardRecord): boolean => connections.get(im) === connection && im.getStatus().kind === 'connected' &&
     row.route.channel === 'personal' && row.route.bindingId === bindingId(im, connection.id) &&
-    row.route.scopeId === im.getBotAppId() && row.route.companion === connection.companion();
+    row.route.scopeId === im.getBotAppId() && row.route.companion === companion();
+  const connection = { id: id ?? 'personal', companion, current };
+  connections.set(im, connection);
   const patch = async (row: CardRecord, save: () => Promise<void>) => {
     if (!current(row) || !row.statusPatch) return;
     const card = renderFeishuCard(row.card, row.cardId, row.revision, false, row.submissions.filter(s => s.once).map(s => s.action),
@@ -50,6 +52,23 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   const status = im.onStatusChange(s => { if (s.kind === 'connected') { delay = 1000; recover(); } });
   if (im.getStatus().kind === 'connected') recover();
   return () => { connections.delete(im); clearTimeout(retry); status(); handle(); };
+}
+/** Reply to the recorded card message, including after the original lane's live topic anchor is gone. */
+export async function sendPersonalCardReply(row: CardRecord, text: string, clientId: string) {
+  const owner = cardOwner();
+  const entry = [...connections].find(([, connection]) => connection.current(row));
+  if (!entry || !row.messageId) throw new Error('CARD_ROUTE_CHANGED');
+  const [im, connection] = entry;
+  const thread = Boolean(decodeFeishuLaneUserId(row.route.conversation)?.threadId);
+  // Keep escaped UTF-8 text within the native message budget and preserve surrogate pairs.
+  let part = 0;
+  for (const [chunk] of text.matchAll(/[\s\S]{1,3000}/gu)) {
+    owner.check();
+    if (!connection.current(row)) throw new Error('CARD_ROUTE_CHANGED');
+    await im.callApi({ method: 'POST', path: '/open-apis/im/v1/messages/' + encodeURIComponent(row.messageId) + '/reply',
+      data: { msg_type: 'text', content: JSON.stringify({ text: chunk }), reply_in_thread: thread,
+        uuid: createHash('sha256').update(clientId + '/' + part++).digest('hex').slice(0, 32) } });
+  }
 }
 export async function runFeishuCard(input: CardInput, session: FeishuBotHostSession) {
   if (!session.sessionId || !session.sessionInstanceId) throw new Error('CARD_SESSION_UNAVAILABLE');

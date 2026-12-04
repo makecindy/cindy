@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
+import { FeishuApiError } from '@cindy/im';
 import {
   validateFeishuCardFrame, validateFeishuCardAnswers, type FeishuCard, type FeishuCardAudience,
   type FeishuCardFields, type FeishuCardReceipt, type FeishuCardRequest, type FeishuCardSubmission,
@@ -45,6 +46,13 @@ export interface CardCaller {
 export interface CardInput {
   op: 'create' | 'update' | 'stream' | 'close'; operationId: string; cardId?: string; revision?: number;
   card?: FeishuCard; text?: string; expiresAt?: number; streaming?: boolean; audience?: FeishuCardAudience;
+}
+// Transport failures and partial operations must keep their recovery reservation.
+export class CardUpdateRefused extends Error {}
+function definitelyRefused(error: unknown) {
+  return error instanceof CardUpdateRefused ||
+    (error instanceof FeishuApiError && error.code === 300301) ||
+    (error instanceof Error && error.message === 'CARD_PERMISSION_MISSING_PERSONAL_APP');
 }
 const maxLife = 14 * 86400000;
 const hash = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -131,12 +139,24 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
     if (!state || revision !== state.revision + 1) throw new Error('STALE_CARD_REVISION');
     if (req.op !== 'create' && ((req.op === 'update') === state.streaming)) throw new Error('INVALID_CARD_STREAM_STATE');
     if (state.pending && JSON.stringify(state.pending) !== JSON.stringify(req)) throw new Error('CARD_OPERATION_PENDING');
-    if (!state.pending) { state.pending = req; state.sequence += 2; delete state.statusPatch; }
+    const retrying = Boolean(state.pending);
+    if (!retrying) { state.pending = req; state.sequence += 2; }
     const record = state;
     const save = () => write(owner, file, record);
     await save();
-    caller.assertCurrent();
-    await caller.apply(record, req, save);
+    let started = false;
+    try {
+      caller.assertCurrent();
+      started = true;
+      await caller.apply(record, req, save);
+    } catch (error) {
+      // A rejection of a retry cannot establish what happened to its earlier attempt.
+      if (req.op === 'update' && !retrying && (!started || definitelyRefused(error))) {
+        delete record.pending;
+        await save();
+      }
+      throw error;
+    }
     owner.check();
     if (req.op === 'create' || req.op === 'update') record.card = req.card;
     else record.card = { ...record.card, markdown: req.text };
@@ -145,6 +165,7 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
     record.lastOperation = operationId;
     record.lastRequestDigest = digest;
     delete record.pending;
+    delete record.statusPatch;
     await save();
     return { cardId, revision };
   });
@@ -211,7 +232,7 @@ export async function receiveTaskCard(event: Incoming, authorized: (row: CardRec
         ? row.route.companion ? 'destructive' : 'mutating' : undefined;
       const text = JSON.stringify({ type: 'feishu.card.submit', ...payload });
       await deliver(row.sessionId, clientId, text, check, row.route.companion, guestScope,
-        row.route.channel === 'official' ? { cardId: row.cardId, inputDigest: cardInputDigest(clientId, text) } : undefined);
+        { cardId: row.cardId, inputDigest: cardInputDigest(clientId, text) });
     } catch (error) {
       if (error instanceof Error && error.message === 'CARD_HOME_MOVED') {
         // A verified handoff invalidates this card permanently, even if the companion later returns.

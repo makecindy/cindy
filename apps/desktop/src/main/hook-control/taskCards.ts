@@ -6,7 +6,7 @@ import { createLogger } from '../logger.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import type { FeishuBotHostSession } from '@cindy/mcps';
 import { makeToolRequest, makeFeishuCardRequest, type FeishuCardRequest, type FeishuCardResult, type HookMessage, type ToolResponsePayload } from '@cindy/slack-hook-protocol';
-import { cardInputDigest, readOwnedTaskCard, operateTaskCard, type CardCaller, type CardInput, type CardRecord } from '../im/feishu/taskCards.js';
+import { CardUpdateRefused, cardInputDigest, readOwnedTaskCard, operateTaskCard, type CardCaller, type CardInput, type CardRecord } from '../im/feishu/taskCards.js';
 import { readImRuntimePorts } from '../im/shared/runtimePorts.js';
 
 const active = new Map<string, { caller: CardCaller | undefined; instanceId: string }>();
@@ -29,6 +29,12 @@ export function submitOfficialCardOperation(session: FeishuBotHostSession, input
   check();
   return operateTaskCard(sessionId, { ...caller, assertCurrent: check }, input);
 }
+function refusedBeforeUpdate(error?: string) {
+  // OUTCOME_UNKNOWN and CARD_UNAVAILABLE can arrive after a remote mutation.
+  return error === 'FEISHU_300301' || error === 'FEISHU_99991672' || error === 'CARD_PERMISSION_MISSING_ORG_APP' ||
+    error === 'CARD_PERMISSION_MISSING_STORE_APP' || error === 'CARD_REVISION_CONFLICT' || error === 'IDEMPOTENCY_CONFLICT' ||
+    error === 'CARD_STREAM_STATE';
+}
 function officialCardFailure(error?: string) {
   switch (error) {
     case 'CARD_PERMISSION_MISSING_STORE_APP':
@@ -46,17 +52,17 @@ export function createOfficialCardRequests() {
     result(result: FeishuCardResult) { waiting.get(result.operationId)?.(result); },
     send(req: FeishuCardRequest, send: (frame: HookMessage) => boolean) {
       return new Promise<void>((resolve, reject) => {
-        const finish = (error?: string) => {
+        const finish = (error?: string, refused = false) => {
           clearTimeout(timer); waiting.delete(req.operationId);
-          if (error) reject(new Error(error)); else resolve();
+          if (error) reject(refused ? new CardUpdateRefused(error) : new Error(error)); else resolve();
         };
         const timer = setTimeout(() => finish('CARD_DELIVERY_UNKNOWN'), 15000);
         timer.unref?.();
         waiting.set(req.operationId, res => {
           if (res.cardId === req.cardId && res.revision === req.revision && res.requestId === req.requestId)
-            finish(res.ok ? undefined : officialCardFailure(res.error));
+            finish(res.ok ? undefined : officialCardFailure(res.error), refusedBeforeUpdate(res.error));
         });
-        if (!send(makeFeishuCardRequest(req))) finish('CARD_CONNECTION_UNAVAILABLE');
+        if (!send(makeFeishuCardRequest(req))) finish('CARD_CONNECTION_UNAVAILABLE', true);
       });
     },
   };
@@ -81,12 +87,13 @@ export const FEISHU_CARD_REPLY_FEATURE = 'im-outbound-v1';
 const log = createLogger('feishu-card-reply');
 
 // Called only for the input admitted by receiveTaskCard. An edited/merged input loses its reply route.
-export async function prepareOfficialCardReply(sessionId: string, clientId: string, text: string,
+export async function prepareFeishuCardReply(sessionId: string, clientId: string, text: string,
   receipt: NonNullable<AgentInputQueuedMessage['feishuCardReply']>) {
   if (cardInputDigest(clientId, text) !== receipt.inputDigest) return;
   const owner = getCurrentDbClientSnapshot();
   const row = await readOwnedTaskCard(sessionId, receipt.cardId);
-  if (row.route.channel !== 'official' || owner !== getCurrentDbClientSnapshot()) return;
+  if (owner !== getCurrentDbClientSnapshot()) return;
+  const personal = row.route.channel === 'personal' ? (await import('../im/feishu/personalCards.js')).sendPersonalCardReply : undefined;
   return (instance: object) => {
     const ports = readImRuntimePorts();
     const session = ports.maker().getSession(sessionId);
@@ -100,10 +107,11 @@ export async function prepareOfficialCardReply(sessionId: string, clientId: stri
       if (!sameTurn || owner !== getCurrentDbClientSnapshot() || ports.maker().getSession(sessionId) !== session) return;
       const final = observer.finalText();
       if (!final.trim()) return;
+      if (personal) return personal(row, final, clientId);
       const route = currentOfficialCardRoute(row);
       route.assertCurrent();
       await route.sendReply(final, clientId);
-    }).catch(() => log.warn('Official Feishu card continuation did not deliver a final reply'));
+    }).catch(() => log.warn('Feishu card continuation did not deliver a final reply'));
     return () => observer.stop();
   };
 }

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { FeishuApiError, type FeishuIM } from '@cindy/im';
 import { beginInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { beginChannelToolScope } from '../../shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../personalCards';
-import { createCardReplySender, createOfficialCardRequests } from '../../../hook-control/taskCards';
+import { prepareFeishuCardReply, createCardReplySender, createOfficialCardRequests } from '../../../hook-control/taskCards';
 import { applyCardKit } from '../cardKit';
 import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, type CardCaller, type CardInput } from '../taskCards';
 
@@ -15,7 +16,10 @@ import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalT
 // create another IM message or send the same input twice.
 let dir: string;
 let sessionActive = true;
-const liveSession = { id: 'card-sender', instanceId: 'card-sender-instance', setInteractionListener() {} };
+const events = new EventEmitter();
+const liveSession = { getTurnGeneration: () => 1, onStatusChange: () => () => {},
+  onEvent: (fn: () => void) => { events.on('event', fn); return () => { events.off('event', fn); }; },
+  id: 'card-sender', instanceId: 'card-sender-instance', setInteractionListener() {} };
 vi.mock('../../shared/runtimePorts.js', () => ({
   readImRuntimePorts: () => ({ maker: () => ({ getSession: () => liveSession }) }),
 }));
@@ -124,11 +128,11 @@ it('recovers independent cards after a delivery failure in the same scan', async
   } finally { reconnect(); }
 });
 
-function personalTransport() {
+function personalTransport(connected = false) {
   const send = vi.fn(async (_req: Parameters<FeishuIM['callApi']>[0]) => ({
     data: { card_id: 'entity', message_id: 'message', chat_id: 'oc_target' },
   }));
-  const im = { getStatus: () => ({ kind: 'idle' }), onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
+  const im = { getStatus: () => ({ kind: connected ? 'connected' : 'idle' }), onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
     cardBindingGeneration: () => 'binding', getOwnerOpenId: () => 'ou_owner', getBotAppId: () => 'app', callApi: send } as unknown as FeishuIM;
   return { im, send };
 }
@@ -245,4 +249,80 @@ it.each([['oc_room', null], ['om_root', 'om_root']])('returns the final to its o
     sender.result({ replyTo: frame.payload.requestId, ok: true });
     return true;
   });
+});
+
+// Unit, PR #14439: after the originating topic turn ends, a durable submit must send the
+// follow-up to the original card exactly once, through the still-authorized personal bot.
+it('replies to a submitted personal topic card after the original scope ends', async () => {
+  const { im, send } = personalTransport(true);
+  const ctx = { sessionId: liveSession.id, sessionInstanceId: liveSession.instanceId };
+  const detach = attachPersonalCards(im, undefined);
+  const release = beginChannelToolScope({ ...ctx, scope: { channel: 'feishu', botId: 'app',
+    chatId: 'oc_target', laneUserId: 'g/oc_target/omt_topic', chatKind: 'group', threadId: 'omt_topic',
+    triggerMessageId: 'trigger', requesterIsOwner: false, respondent: 'alice', companion: false, im } });
+  const received = vi.fn(async (id, clientId, text, _check, _companion, _guest, reply) => {
+    expect(reply).toBeDefined();
+    const start = await prepareFeishuCardReply(id, clientId, text, reply);
+    start?.(liveSession);
+  });
+  const unbind = bindFeishuCardInput(received);
+  try {
+    const { cardId } = await runFeishuCard({ op: 'create', operationId: 'personal-follow-up', card }, ctx);
+    release();
+    const click = { cardId, action: 'refresh', actorOpenId: 'alice', revision: 1, submissionId: 'click', fields: {} };
+    await receiveTaskCard(click, () => true);
+    await receiveTaskCard(click, () => true);
+    expect(received).toHaveBeenCalledTimes(1);
+    send.mockClear();
+    events.emit('event', { type: 'text', data: { text: 'answer', isFinal: true } });
+    events.emit('event', { type: 'done', data: {} });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ path: '/open-apis/im/v1/messages/message/reply',
+      data: { msg_type: 'text', reply_in_thread: true, content: JSON.stringify({ text: 'answer' }) } });
+  } finally { unbind(); release(); detach(); }
+});
+
+// Unit, PR #14439: an invalid CardKit body used to lock the previous revision against
+// both its buttons and a corrected update. A lost response still needs exact replay.
+it.each(['personal', 'official'] as const)('keeps the previous revision usable after a confirmed %s update refusal', async channel => {
+  let rejectUpdate = true;
+  const requests = createOfficialCardRequests();
+  const run: CardCaller = { ...caller, route: { ...route, channel }, async apply(_row, req) {
+    if (req.op !== 'update' || !rejectUpdate) return;
+    if (channel === 'personal') throw new FeishuApiError({ code: 300301, msg: 'invalid element' });
+    const response = requests.send(req, () => true);
+    requests.result({ ...req, ok: false, error: 'FEISHU_300301' });
+    await response;
+  } };
+  const unbind = bindFeishuCardInput(async () => {});
+  try {
+    const { cardId } = await operateTaskCard('task', run, { op: 'create', operationId: 'refusal-' + channel, card });
+    const update = { op: 'update' as const, operationId: 'invalid', cardId, revision: 2, card: { markdown: 'update' } };
+    await expect(operateTaskCard('task', run, update)).rejects.toThrow();
+    expect(await receiveTaskCard({ cardId, action: 'refresh', actorOpenId: 'alice', revision: 1,
+      submissionId: 'click', fields: {} }, () => true)).toEqual({ status: 'accepted' });
+    rejectUpdate = false;
+    await expect(operateTaskCard('task', run, { ...update, operationId: 'corrected' })).resolves.toEqual({ cardId, revision: 2 });
+  } finally { unbind(); }
+});
+
+// Unit: a negative reply carrying an unknown outcome is not proof that the remote
+// card was unchanged, even if a second attempt subsequently gets a definite refusal.
+it('retains the exact update for replay after an ambiguous official response', async () => {
+  const requests = createOfficialCardRequests();
+  let reason: string | undefined = 'OUTCOME_UNKNOWN';
+  const run: CardCaller = { ...caller, route: { ...route, channel: 'official' }, async apply(_row, req) {
+    if (req.op !== 'update') return;
+    const response = requests.send(req, () => true);
+    requests.result({ ...req, ok: !reason, ...(reason && { error: reason }) });
+    await response;
+  } };
+  const { cardId } = await operateTaskCard('task', run, { op: 'create', operationId: 'uncertain-update', card });
+  const update = { op: 'update' as const, operationId: 'edit', cardId, revision: 2, card };
+  await expect(operateTaskCard('task', run, update)).rejects.toThrow('CARD_OPERATION_REJECTED');
+  reason = 'FEISHU_300301';
+  await expect(operateTaskCard('task', run, update)).rejects.toThrow('CARD_OPERATION_REJECTED');
+  await expect(operateTaskCard('task', run, { ...update, operationId: 'other' })).rejects.toThrow('CARD_OPERATION_PENDING');
+  reason = undefined;
+  await expect(operateTaskCard('task', run, update)).resolves.toMatchObject({ revision: 2 });
 });
