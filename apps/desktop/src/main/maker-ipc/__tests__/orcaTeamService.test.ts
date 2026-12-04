@@ -2604,6 +2604,34 @@ describe('OrcaTeamService', () => {
     expect(deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
   });
 
+  // Batch-next-turn 1d: multiple accepted callbacks are provisional until the
+  // shared vendor send. An old terminal must survive rollback of both members.
+  // The one-replacement race above cannot catch a lost predecessor; unit tier.
+  it('preserves the old terminal when two queued assignments roll back together', async () => {
+    const h = createDeps();
+    const input = { callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'old assignment' };
+    await h.service.sendToWorker(input);
+    const old = h.service.captureWorkerTerminalTurn(input.targetSessionId);
+    const queued: Array<Parameters<typeof h.deps.dispatchWorkerMessage>[0]> = [];
+    h.deps.dispatchWorkerMessage = vi.fn(async (params: Parameters<typeof h.deps.dispatchWorkerMessage>[0]): Promise<DispatchWorkerMessageResult> => {
+      queued.push(params);
+      return { ok: true, mode: 'queued', clientId: 'queued-' + queued.length,
+        dispatchOutcome: { kind: 'session-dispatch', source: params.dispatchMeta.source, dispatched: true, wakeKind: 'queued' },
+        targetTitle: 'Worker', targetLastUserSendAt: null };
+    });
+    await h.service.sendToWorker({ ...input, message: 'first' });
+    await h.service.sendToWorker({ ...input, message: 'second' });
+    for (const params of queued) await params.onAccepted?.();
+    // Start the old terminal with both replacements provisional.
+    const terminal = h.service.handleWorkerTerminalTurn({ sessionId: input.targetSessionId,
+      status: 'done', finalText: 'old completed', capture: old });
+    for (let i = 0; i < 16; ++i) await Promise.resolve();
+    for (const params of [...queued].reverse()) await params.onAcceptedRollback?.();
+    await terminal;
+    expect(h.getWorker().status).toBe('done');
+    expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledOnce();
+  });
+
   it('does not let a stale done snapshot clear a replacement accepted during worker lookup', async () => {
     let replacementAccepted: (() => void | Promise<void>) | undefined;
     let replacementCommitted: (() => void | Promise<void>) | undefined;

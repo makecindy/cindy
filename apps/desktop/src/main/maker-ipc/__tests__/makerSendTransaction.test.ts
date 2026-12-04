@@ -1,3 +1,11 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { messages, sessions } from '../../localDb/schema.js';
+import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
+import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import { createHash } from 'node:crypto';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -638,6 +646,115 @@ it('inherits provider-wake delivery from an admitted question answer and clears 
 // Production entry: sendToAgentAccepted; minimal input: one turn with an async
 // startup write that completes, rejects, or is invalidated. Unit: injected I/O.
 describe('launcher pre-provider persistence', () => {
+  // 规则：orca-team-architecture 1d，排队批次的每条消息必须独立落库。
+  // 生产入口为真实 send transaction；coordinator 的 fake 无法验证真实 createDbMessage
+  // 循环及 vendor 边界。最小失败输入为两个 clientId，tier: unit。
+  it.each(['accepted', 'second-write-failed'] as const)('persists all queued rows before the single provider send: %s', async phase => {
+    const { deps, session } = createDeps();
+    const receipts: string[] = [];
+    const rows: string[] = [];
+    const provider = vi.fn();
+    vi.mocked(deps.createDbMessage).mockImplementation(async (_id, body) => {
+      if (phase === 'second-write-failed' && body.clientId === 'b') throw new Error('second row failed');
+      rows.push(body.clientId);
+      return {} as Awaited<ReturnType<typeof deps.createDbMessage>>;
+    });
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      provider();
+      return { accepted: true };
+    });
+    const send = createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user', content: 'first\n\n---\n\nsecond',
+    }, undefined, {
+      persistUserMessage: { clientId: 'a', content: 'first', onPersisted: () => receipts.push('a') },
+      [QUEUED_TURN_BATCH]: [{ clientId: 'b', content: 'second', onPersisted: () => receipts.push('b') }],
+    });
+    if (phase === 'accepted') {
+      await expect(send).resolves.toMatchObject({ accepted: true });
+      expect(rows).toEqual(['a', 'b']);
+      expect(receipts).toEqual(['a', 'b']);
+      expect(provider).toHaveBeenCalledOnce();
+    } else {
+      await expect(send).rejects.toThrow('second row failed');
+      expect(rows).toEqual(['a']);
+      expect(receipts).toEqual(['a']);
+      expect(provider).not.toHaveBeenCalled();
+    }
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  // Batch rows use the same persisted authorization receipts as independent
+  // sends; aggregate wire text is not an individual message's evidence.
+  // The real history reader previously observed fabricated empty receipts.
+  // Minimal differing inputs: captured text, absent receipt, intentional empty
+  // receipt, valid desktop proof. Tier: unit + in-memory SQLite.
+  it('persists the exact per-row Auto review evidence for individual and batch sends', async () => {
+    const sqlite = new Database(':memory:');
+    for (const table of [sessions, messages]) {
+      const { name, columns } = getTableConfig(table);
+      sqlite.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+    }
+    const db = drizzle(sqlite);
+    const client = { drizzle: db } as unknown as DbClient;
+    setCurrentDbClient(client, 'auto-review-fixture');
+    try {
+      for (const id of ['separate', 'combined']) db.insert(sessions).values({
+        id, title: id, workingDir: '/repo', model: 'test', createdAt: 1, updatedAt: 1,
+      }).run();
+      const authored = '允许本地修改和测试，禁止 push。';
+      const command = 'pi install example';
+      const rows = [
+        { clientId: 'a', content: 'display A', [AUTO_REVIEW_SOURCE_CONTENT]: authored },
+        { clientId: 'b', content: 'display B', [AUTO_REVIEW_SOURCE_CONTENT]: undefined },
+        { clientId: 'c', content: 'display C', [AUTO_REVIEW_SOURCE_CONTENT]: '' },
+        { clientId: 'd', content: command, [AUTO_REVIEW_SOURCE_CONTENT]: undefined,
+          agentFacingWireContent: { type: 'user', content: command },
+          origin: { kind: 'desktop', [TRUSTED_DESKTOP_QUEUE_ORIGIN]: { clientId: 'd', persistedContent: command, text: command } } },
+      ];
+      let createdAt = 2;
+      const make = (id: string) => createDeps({
+        createDbMessage: vi.fn(async (sessionId, row) => {
+          db.insert(messages).values({ id: sessionId + row.clientId, clientId: row.clientId,
+            sessionId, role: 'user', content: typeof row.content === 'string' ? row.content : JSON.stringify(row.content),
+            agentMeta: JSON.stringify(row.agentMeta), createdAt: createdAt++ }).run();
+        }),
+      }, createSession({ id }));
+      const separate = make('separate');
+      for (const row of rows) await createMakerSendTransaction(separate.deps).sendToAgentAccepted('separate', row.content, undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: row[AUTO_REVIEW_SOURCE_CONTENT] ?? '',
+        persistUserMessage: row,
+      });
+      const combined = make('combined');
+      await createMakerSendTransaction(combined.deps).sendToAgentAccepted('combined', 'combined wire', undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: authored,
+        persistUserMessage: rows[0],
+        [QUEUED_TURN_BATCH]: rows.slice(1),
+      });
+      const read = async (sessionId: string) => (await readAutoReviewHistoryPage(sessionId)).messages.map(row => ({
+        clientId: row.clientId,
+        text: row.agentMeta?.autoReviewUserText,
+        hasReceipt: Object.hasOwn(row.agentMeta ?? {}, 'autoReviewUserText'),
+        content: row.content,
+      }));
+      const expected = [
+        { clientId: 'a', text: authored, hasReceipt: true, content: 'display A' },
+        { clientId: 'b', text: undefined, hasReceipt: false, content: 'display B' },
+        { clientId: 'c', text: '', hasReceipt: true, content: 'display C' },
+        { clientId: 'd', text: command, hasReceipt: true, content: command },
+      ];
+      expect(await read('separate')).toEqual(expected);
+      expect(await read('combined')).toEqual(expected);
+      expect(combined.deps.createDbMessage).toHaveBeenCalledTimes(4);
+      expect(vi.mocked(combined.deps.createDbMessage).mock.calls.map(([, row]) => row.agentMeta?.queuedBatchHeadClientId))
+        .toEqual(['a', 'a', 'a', 'a']);
+      expect(vi.mocked(separate.deps.createDbMessage).mock.calls.every(([, row]) => !row.agentMeta?.queuedBatchHeadClientId)).toBe(true);
+    } finally {
+      clearCurrentDbClient(client);
+      sqlite.close();
+    }
+  });
+
   // Unit: real send transaction + quota guard. A restored run has no live runner
   // to stop it when its schedule is revoked during remote preparation.
   it.each(['active', 'unbound', 'rebound', 'paused', 'deleted', 'takeover'] as const)('checks restored quota ownership after preparation: %s', async phase => {
