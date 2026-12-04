@@ -399,7 +399,11 @@ export class RemoteAgentRunClient implements PolledRun {
       // await before dispatch. Never deliver that old send after Stop.
       requireActive();
       const schedule = method === 'setModel' ? currentScheduledModelDispatch() : undefined;
+      const retrySignal = schedule?.signal && signal
+        ? AbortSignal.any([schedule.signal, signal])
+        : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
+        ...(retry && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         beforeDispatch: () => {
           requireActive();
           schedule?.signal?.throwIfAborted();
@@ -414,8 +418,8 @@ export class RemoteAgentRunClient implements PolledRun {
         try {
           await dispatch(false);
         } catch (error) {
-          if (!schedule || !isUnwrittenBackpressure(error)) throw error;
-          await delayFor(500, undefined, { signal: schedule.signal });
+          if (!schedule || !retrySignal || !isUnwrittenBackpressure(error)) throw error;
+          await delayFor(500, undefined, { signal: retrySignal });
           requireActive();
           await dispatch(true);
         }
@@ -716,7 +720,7 @@ function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefin
 /** 生产接线：经设备互联后台链路调用某台电脑的远程 Agent 通道。 */
 export function remoteAgentInvoker(
   deviceId: string,
-  invoke: (deviceId: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void }) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
+  invoke: (deviceId: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal }) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
 ): RemoteAgentInvoke {
   return async (args, options) => {
     let result: Awaited<ReturnType<typeof invoke>>;

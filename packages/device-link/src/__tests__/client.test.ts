@@ -11472,6 +11472,63 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 
+  // #15631: the scheduler's pause signal reaches a retry already admitted
+  // to the reliable queue. Opening the window sends only a sequence skip.
+  it('does not send a queued scheduled setModel after pause, even when ACK advances', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      const healthy = establishInboundReliableLink(h, 'healthy-stream', 1, 'healthy');
+      await advance(1);
+      await healthy;
+      for (let i = 0; i < 16; i++) h.client.sendInvokeResult('dev-b', `held-${i}`, { ok: true, result: null });
+      const paused = new AbortController();
+      const admitted = vi.fn();
+      const written = vi.fn();
+      const retry = h.client.invoke('dev-b', {
+        channel: 'maker:remote-agent:v1', args: [{ op: 'call', method: 'setModel', callId: 'retry-model' }],
+      }, 30_000, { beforeDispatch: admitted, onRequestWritten: written, cancelBeforeWrite: paused.signal })
+        .catch((error: unknown) => error);
+      await advance(1);
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(written).not.toHaveBeenCalled();
+      paused.abort();
+      expect(await retry).toMatchObject({ name: 'AbortError' });
+      h.client.sendInvokeResult('healthy', 'healthy-result', { ok: true, result: null });
+      expect(ws.sent.some(e => e.id === 'healthy-result')).toBe(true);
+      const meta = parseTransportPayload(ws.sent.find(e => e.id === 'held-15')!.payload)!.meta;
+      ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: meta.streamId, ackSeq: meta.seq },
+      } });
+      await advance(2_000);
+      const tail = ws.sent.filter(e => e.kind === 'invoke' && e.dst === 'dev-b');
+      expect(tail.length).toBeGreaterThan(0);
+      for (const env of tail) {
+        const frame = parseTransportPayload(env.payload)!;
+        expect(frame.meta.seq).toBe(meta.seq + 1);
+        expect(frame.data).toBe(JSON.stringify(makeTransportSkipPayload()));
+      }
+      expect(written).not.toHaveBeenCalled();
+      expect(h.client.isLinkReady('healthy')).toBe(true);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  it('keeps the result of a guarded invoke that was already written when paused', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      const paused = new AbortController();
+      const written = vi.fn();
+      const result = h.client.invoke('dev-b', { channel: 'maker:list-active', args: [] }, 30_000,
+        { onRequestWritten: written, cancelBeforeWrite: paused.signal });
+      await advance(1);
+      expect(written).toHaveBeenCalledOnce();
+      const request = ws.sent.find(e => e.kind === 'invoke')!;
+      paused.abort();
+      ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id: request.id,
+        payload: { ok: true, result: 'already executed' } });
+      await expect(result).resolves.toMatchObject({ ok: true, result: 'already executed' });
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
   it('a timed-out invoke outside the receive window becomes a skip delivered when ACK advances', async () => {
     await withFakeTimers(async (h, advance) => {
       const ws = h.current();

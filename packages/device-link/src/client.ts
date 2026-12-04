@@ -2366,8 +2366,11 @@ export class DeviceLinkClient {
        * marks its failure `inFlight`), before the call settles. A call that settles without it never wrote its request:
        * refused by `preSend`, the queue or the route, or expired before writing. A handshake's writes never count.
        */
-      onRequestWritten?: () => void },
+      onRequestWritten?: () => void;
+      /** Local only. Retire this one invoke if cancelled before any command frame is written. */
+      cancelBeforeWrite?: AbortSignal },
   ): Promise<InvokeResultPayload> {
+    options?.cancelBeforeWrite?.throwIfAborted();
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
@@ -2393,6 +2396,7 @@ export class DeviceLinkClient {
       // Admission may wait: validate caller ownership/cancellation after dequeue,
       // synchronously before creating the request or retaining a transport frame.
       hooks.checkBeforeSend();
+      options?.cancelBeforeWrite?.throwIfAborted();
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }
@@ -2435,6 +2439,7 @@ export class DeviceLinkClient {
               noteRequestWritten();
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            cancelBeforeWrite: options?.cancelBeforeWrite,
           },
         );
         this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload);
@@ -2484,7 +2489,7 @@ export class DeviceLinkClient {
       }
       throw error;
     };
-    if (!bypassInvokeScheduling(payload)) {
+    if (!options?.cancelBeforeWrite && !bypassInvokeScheduling(payload)) {
       const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.(this.ws)?.peerChallenge ? 'signed' : 'plain'}`;
       const coalesced = this.listingReadCoalescer.run(
         scopeKey,
@@ -2788,7 +2793,7 @@ export class DeviceLinkClient {
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
     canRerouteBeforeWrite?: () => boolean,
     /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
-    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void },
+    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void; cancelBeforeWrite?: AbortSignal },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
       return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
@@ -2846,8 +2851,21 @@ export class DeviceLinkClient {
     };
 
     return new Promise<Envelope>((resolve, reject) => {
+      const cancelSignal = lifecycle?.cancelBeforeWrite;
+      const rejectUnwritten = () => {
+        if (firstWriteAt !== undefined || !this.pending.delete(id)) return;
+        detachCancel();
+        clearTimeout(timer);
+        if (env.dst) {
+          this.settleOutboundRouteAttemptsForId(env.dst, id);
+          if (env.kind === 'invoke') this.dropReliablePendingForRequest(env.dst, id);
+        }
+        reject(new DOMException('The request was cancelled before its first write.', 'AbortError'));
+      };
+      const detachCancel = () => cancelSignal?.removeEventListener('abort', rejectUnwritten);
       const expire = () => {
         if (!this.pending.delete(id)) return;
+        detachCancel();
         // Retirement replaces the original frame with a small skip and may send
         // it immediately. Preserve the causal evidence before that mutation.
         const transportSnapshot = env.dst ? this.transportDiagnostic(env.dst) : undefined;
@@ -2886,6 +2904,7 @@ export class DeviceLinkClient {
         noteFirstWrite: () => {
           if (firstWriteAt !== undefined) return;
           firstWriteAt = this.monotonicNow();
+          detachCancel();
           lifecycle?.onFirstWrite?.();
           if (env.kind === 'invoke') this.reportInvokeMetric(env.payload as InvokePayload);
           // Only the first write can move the deadline. Replays and partial writes
@@ -2900,11 +2919,13 @@ export class DeviceLinkClient {
         },
         hasWritten: () => firstWriteAt !== undefined,
         resolve: (frame) => {
+          detachCancel();
           clearTimeout(timer);
           logFinished('ok', undefined, frame);
           resolve(frame);
         },
         reject: (err) => {
+          detachCancel();
           clearTimeout(timer);
           // Batch failures can share an error, but each request has its own
           // delivery status (including partial writes). Never mutate the shared error.
@@ -2938,6 +2959,8 @@ export class DeviceLinkClient {
         pendingRequest.firstWrittenMonotonicAt = () => firstWriteAt;
       }
       this.pending.set(id, pendingRequest);
+      if (cancelSignal?.aborted) { rejectUnwritten(); return; }
+      cancelSignal?.addEventListener('abort', rejectUnwritten, { once: true });
       if (
         env.kind === 'invoke'
         && env.dst
@@ -2962,6 +2985,7 @@ export class DeviceLinkClient {
         pendingRequest.retryAfterPeerReset = () => {
           if (this.pending.get(id) !== pendingRequest) return;
           this.pending.delete(id);
+          detachCancel();
           clearTimeout(timer);
           this.settleOutboundRouteAttemptsForId(env.dst!, id);
           this.dropReliablePendingForRequest(env.dst!, id);
@@ -2999,6 +3023,7 @@ export class DeviceLinkClient {
         }
       } catch (err) {
         this.pending.delete(id);
+        detachCancel();
         clearTimeout(timer);
         if (err instanceof DeviceLinkUnsentInvokeError && env.dst && !pendingRequest.hasWritten()) {
           this.settleOutboundRouteAttemptsForId(env.dst, id);

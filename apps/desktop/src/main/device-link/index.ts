@@ -3713,7 +3713,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
+  options?: { preSend?: () => void; beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
 ): Promise<InvokeResultPayload> {
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
@@ -3727,7 +3727,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
+  options?: { preSend?: () => void; beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3772,6 +3772,9 @@ async function remoteInvokeLive(
     // 授权),或显式 CLOSE_LINK(复验取消代次)(review P1 ×2)。
     preSend();
     if (isDelegatedToLiveDaemon()) {
+      // The daemon request envelope does not carry a caller's local AbortSignal.
+      // A guarded retry must fail before enqueue rather than cross that boundary.
+      if (options?.cancelBeforeWrite) throw new DeviceLinkError('BACKPRESSURE', 'pre-write cancellation unavailable on daemon route');
       await ensureInvokeLinkReady(
         () => !daemonOutboundLinks.has(deviceId),
         () => openRemoteLink(deviceId, { observed: false }),
@@ -3793,7 +3796,7 @@ async function remoteInvokeLive(
     }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
     // 同账号专用的 tryPeerInvoke 不用于 scoped peer；供应商分享直连由 DeviceLinkClient 的可靠传输层处理。
-    if (!isScopedPeer(deviceId)) {
+    if (!isScopedPeer(deviceId) && !options?.cancelBeforeWrite) {
       // 直连会保存这个回调，之后在空闲关闭等定时器里调用（届时 preSend 可能已失效）。
       // 必须是 async：失效时返回 rejected promise，不能同步抛出绕过调用方的 .catch。
       const accelerated = await tryPeerInvoke(deviceId, channel, args, async (peer, nextChannel, nextArgs) => {
@@ -3859,7 +3862,7 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
 }
 
 type BackgroundInvokeOptions = {
-  preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; liveProviderMetadata?: true; ownFreshness?: true;
+  preSend?: () => void; beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true; ownFreshness?: true;
 };
 
 export async function remoteBackgroundInvoke(
