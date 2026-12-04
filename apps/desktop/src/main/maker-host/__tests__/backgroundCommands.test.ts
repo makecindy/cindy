@@ -35,7 +35,7 @@
 
 import { spawn } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -243,6 +243,80 @@ it('对账的新鲜记录延后复查：活写者 mtime 前进=跳过，死残�
   } finally {
     clearInterval(toucher);
   }
+});
+
+it('对账定格写回失败：原凭证保留、照常补投（宁双投不丢投）', async () => {
+  // running 态孤儿 meta + 日志在盘。让定格写回必然失败：同路径预置同名目录，
+  // writeFile(临时文件)在所有平台都报 EISDIR——回归 Greptile P1：旧实现先截断
+  // 唯一副本、写失败再删，报告读进内存却永远投不出去。新口径：任何写失败都
+  // 保留原记录（仍是 running 态可证未被动过）并照常补投。
+  const log = path.join(logDir, 'bg-reconcile-wfail.log');
+  const meta = `${log}.meta.json`;
+  await writeFile(log, 'wfail-out\n', 'utf8');
+  await writeFile(
+    meta,
+    JSON.stringify({
+      sessionId: 'sess-wfail',
+      command: 'reconcile --wfail',
+      runId: 'bg-reconcile-wfail',
+      logPath: log,
+      startedAt: Date.now() - 60_000,
+    }),
+    'utf8',
+  );
+  const stale = new Date(Date.now() - 60_000);
+  await utimes(meta, stale, stale);
+  await mkdir(`${meta}.reconcile.tmp`);
+  // 桥只受理不触发落盘确认：本用例只关心「写失败不阻断补投、不毁凭证」
+  // 这一段，凭证不能被收尾路径提前删掉。
+  const capture = vi.fn();
+  capture.mockImplementation(async () => ({ clientId: 'c-wfail' }));
+  buildService(capture);
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  const report = capture.mock.calls[0]?.[0] as { sessionId?: string; text?: string };
+  expect(report.sessionId).toBe('sess-wfail');
+  expect(report.text).toContain('观察中断');
+  expect(report.text).toContain('reconcile --wfail');
+  // 原凭证一字未动：仍是 running 态（若被截断重写会变 settled）；真实对账按
+  // 原记录（连同日志）再补一遍，不丢投。
+  const kept = JSON.parse(await readFile(meta, 'utf8')) as { state?: string; runId?: string };
+  expect(kept.state).toBeUndefined();
+  expect(kept.runId).toBe('bg-reconcile-wfail');
+});
+
+it('dispose 停投递心跳：已受理未落盘的报告不再续写 mtime（下个实例按陈旧接管）', async () => {
+  // real command 走完整链路：桥只受理不落盘确认，报告滞留在内存队列；此时
+  // dispose（账号边界）——修复 Greptile P1：心跳闭包不在 running 表里，旧实现
+  // 清不到它，mtime 永久前进，切回本账号的新实例把无主记录当活写者永远跳过。
+  // 断言 dispose 后 mtime 冻结（2.6s > 心跳周期 2s 仍不动）= 责任已交出。
+  const capture = vi.fn();
+  capture.mockImplementation(async () => ({ clientId: 'c-dispose-hb' }));
+  const service = buildService(capture);
+  const started = await service.start({
+    sessionId: 'sess-dispose-hb',
+    // 活过宽限窗（buildService 默认 60ms）：走后台路径，投递心跳才存在。
+    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 300)"`,
+    cwd: logDir,
+    timeoutMs: 10_000,
+  });
+  expect(started.ok).toBe(true);
+  if (!started.ok) throw new Error('start should succeed');
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const dirEntries = await readdir(logDir);
+  const metaName = dirEntries.find((name) => name.startsWith('bg-') && name.endsWith('.meta.json'));
+  expect(metaName).toBeDefined();
+  const metaFile = path.join(logDir, metaName!);
+  const metaBefore = JSON.parse(await readFile(metaFile, 'utf8')) as { report?: unknown };
+  expect(metaBefore.report).toBeDefined();
+  const before = (await stat(metaFile)).mtimeMs;
+  service.dispose();
+  // real-wait: 「心跳不再前进」是负向观察，心跳周期 2s，等过一个周期再比 mtime。
+  await new Promise((resolve) => setTimeout(resolve, 2_600));
+  const after = (await stat(metaFile)).mtimeMs;
+  expect(Math.abs(after - before)).toBeLessThan(100);
+  // 凭证不动：dispose 停表不删 meta，下个实例按陈旧接管补投。
+  const kept = JSON.parse(await readFile(metaFile, 'utf8')) as { report?: unknown };
+  expect(kept.report).toEqual(metaBefore.report);
 });
 
 it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启动对账（报告不随进程死亡丢失）', async () => {

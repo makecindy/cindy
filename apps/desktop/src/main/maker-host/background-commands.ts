@@ -37,7 +37,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { access, readFile, readdir, stat, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
+import { access, readFile, readdir, rename, stat, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { killProcessTree } from '../scheduler-host/proc-util.js';
@@ -266,6 +266,12 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
   // 首次 retry 与丢弃都会打 WARN(2026-12-04 打包会话事故:报告入队后未派发,
   // 日志零痕迹);后续宿主侧自愈/升级看护也以此为数据源。
   const pendingReports = new Map<string, BackgroundCommandPendingReport>();
+  // 在途投递的 meta 心跳登记表:deliverReport 闭包里的 setInterval 不在 running
+  // 表里,dispose 清不到——报告已进内存队列(retry 循环已结束)时 attempt 不会再
+  // 跑、disposed 检查永不触发,心跳会带着 mtime 永久前进,新实例对账把无主记录
+  // 当活写者永远跳过,凭证与诊断记录永驻(Greptile P1)。dispose 在此统一停表:
+  // mtime 冻结 = 投递责任交出,下个实例按陈旧接管补投。
+  const activeDeliveryTouches = new Set<() => void>();
   // 切账号时置位:在途报告(含 retry 循环)不再投递——旧账号会话的回注不能落进新账号。
   let disposed = false;
   // 孤儿日志巡检只随服务起一次(start 可能多次),dispose 收。
@@ -428,6 +434,13 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     // 报告若心跳停滞,会被其他实例当孤儿接走造成双投;活着的心跳 = 有人正在负责
     // 投递。受理/失败/作废任一收尾都停表。
     let metaTouch: NodeJS.Timeout | undefined;
+    // 停表同时从登记表除名:所有收尾路径(落盘确认/不可逆受理/主人拒收/失败/
+    // 作废)都走这里,正常收尾即自动除名。
+    const stopMetaTouch = (): void => {
+      if (metaTouch) clearInterval(metaTouch);
+      metaTouch = undefined;
+      activeDeliveryTouches.delete(stopMetaTouch);
+    };
     if (params.metaPath) {
       const touch = () => {
         void utimes(params.metaPath!, new Date(), new Date()).catch(() => {});
@@ -435,11 +448,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       touch();
       metaTouch = setInterval(touch, 2_000);
       metaTouch.unref?.();
+      activeDeliveryTouches.add(stopMetaTouch);
     }
-    const stopMetaTouch = () => {
-      if (metaTouch) clearInterval(metaTouch);
-      metaTouch = undefined;
-    };
     // 投递责任凭证的唯一释放口：任何「报告已完成持久交接」的证明都走这里，幂等。
     // 证明只有两条：① 含本条的队列快照落盘（onSnapshotPersisted）；② 会话不可逆
     // 接受了这一轮（onAcceptedCommit，强于①：空闲会话当场派发的补投往往永不再写
@@ -674,9 +684,15 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         exit: { code: null, signal: null, timedOut: false, hostTerminated: true },
         tail: readTailFromFile(meta.logPath),
       });
+    // 定格写回走临时文件 + rename 原子替换(修复 Greptile P1):writeFile 直接
+    // 截断唯一副本,写失败(磁盘满等)连原记录一起毁——报告已读进内存却再也投
+    // 不出去,凭证永久丢失。任何写失败都保留原记录并照常补投:原记录(可能仍是
+    // running 态)与日志文件都在,进程若在交接前崩溃,下次对账按原样再补一遍,
+    // 宁双投不丢投。定格成功只是优化(重投内容定格、收尾更及时),失败不阻断补投。
+    const staging = `${full}.reconcile.tmp`;
     try {
       await writeFile(
-        full,
+        staging,
         JSON.stringify({
           sessionId: meta.sessionId,
           command: meta.command,
@@ -688,9 +704,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         }),
         'utf8',
       );
+      await rename(staging, full);
     } catch {
-      // 写不回就删:没有凭证的补投退化回旧行为(投丢就算了),绝不留孤儿。
-      return void unlink(full).catch(() => {});
+      await unlink(staging).catch(() => {});
     }
     deliverReport({
       sessionId: meta.sessionId,
@@ -1143,6 +1159,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     dispose(): void {
       disposed = true;
       if (orphanPoll) clearInterval(orphanPoll);
+      // 投递心跳统一停表(修复 Greptile P1):dispose 后 retry 循环由 disposed
+      // 检查拦下,但已进内存队列的条目不会再跑 attempt——闭包里的 metaTouch 若
+      // 不停,mtime 永久前进,切回本账号的新实例对账会把无主记录当活写者永远
+      // 跳过。停表即冻结:凭证(meta)不动,下个实例按陈旧接管补投,不丢投。
+      for (const stop of [...activeDeliveryTouches]) stop();
       for (const [runId, entry] of running) {
         clearTimeout(entry.timeoutTimer);
         // POSIX 的进程组探测定时器一并清掉：记录已删后 releaseSlot 查不到条目，
