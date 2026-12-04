@@ -363,6 +363,7 @@ interface QueuedSendChunk {
   offset: number;
   guard?: SendStreamGuard;
   resend?: boolean;
+  handoffOnClose?: boolean;
 }
 
 /** 发往对端的一条流。写入的数据先排队，核心的发送缓冲有空位时再交进去。 */
@@ -411,17 +412,48 @@ export class SendStream {
     return this.queued === 0 && (!this.finishing || this.finished);
   }
 
-  write(data: Uint8Array, guard?: SendStreamGuard, resend?: boolean): void {
+  write(data: Uint8Array, guard?: SendStreamGuard, resend?: boolean, handoffOnClose?: boolean): void {
     if (this.finishing) throw new Error('stream finished');
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
       data = guard.replacement;
       guard = undefined;
+      handoffOnClose = true;
     }
     if (data.length === 0) return;
-    this.queue.push({ bytes: data, offset: 0, ...(guard ? { guard } : {}), ...(resend ? { resend: true } : {}) });
+    this.queue.push({
+      bytes: data,
+      offset: 0,
+      ...(guard ? { guard } : {}),
+      ...(resend ? { resend: true } : {}),
+      ...(handoffOnClose ? { handoffOnClose: true } : {}),
+    });
     this.queued += data.length;
     this.connection.endpoint.schedule();
+  }
+
+  /**
+   * Drains complete sanitized replacement frames still incomplete in this stream's JS queue
+   * (`offset < bytes.length`, whether 0 bytes or only a prefix was accepted by the core), plus
+   * replacements for any queued guarded frames already revoked when the connection closes.
+   */
+  takeIncompleteReplacements(): SendStreamResetItem[] {
+    if (this.queue.length === 0) return [];
+    const handoff: SendStreamResetItem[] = [];
+    for (const item of this.queue) {
+      if (item.offset >= item.bytes.length) continue;
+      if (item.handoffOnClose) {
+        handoff.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}) });
+      } else if (item.guard && !item.guard.isAuthorized()) {
+        const replacement = item.guard.replacement;
+        if (replacement && replacement.length > 0) {
+          handoff.push({ bytes: replacement, ...(item.resend ? { resend: true } : {}) });
+        }
+      }
+    }
+    this.queue.length = 0;
+    this.queued = 0;
+    return handoff;
   }
 
   /** 不再写了。之前写入的数据发完后，对端会收到 `end`。默认流不能结束。 */
@@ -506,6 +538,7 @@ export class SendStream {
         if (head.guard.replacement && head.guard.replacement.length > 0) {
           head.bytes = head.guard.replacement;
           head.guard = undefined;
+          head.handoffOnClose = true;
           this.queued += head.bytes.length;
         } else {
           this.queue.shift();

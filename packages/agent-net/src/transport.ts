@@ -277,8 +277,10 @@ export class CoreChannel implements PeerChannel {
       this.gracefulFinished = true;
       // If the underlying connection closes early (e.g. peer/dead) before reverse CONTROL or the
       // drain deadline, hand off both still-authorized unstarted guarded frames (with original guard)
-      // and encoded replacement frames for already-revoked ones so nothing is dropped; settle once.
-      this.handoffUnstartedPendingGuarded(true);
+      // and complete replacement frames (including any incomplete ones in SendStream) so nothing is dropped; settle once.
+      if (!this.handoffSuppressed) {
+        this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
+      }
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
@@ -335,6 +337,17 @@ export class CoreChannel implements PeerChannel {
     return false;
   }
 
+  private handoffSuppressed = false;
+
+  private collectIncompleteReplacements(): import('./types.js').PeerChannelResetItem[] {
+    const items: import('./types.js').PeerChannelResetItem[] = [];
+    for (const stream of [this.outbound, this.guardedOutbound]) {
+      const taken = (stream as { takeIncompleteReplacements?: () => import('./types.js').PeerChannelResetItem[] } | null)?.takeIncompleteReplacements?.();
+      if (taken?.length) items.push(...taken);
+    }
+    return items;
+  }
+
   scrubPendingGuarded(): void {
     if (this.connection.closed || this.pendingGuarded.length === 0) return;
     let moved = false;
@@ -345,7 +358,7 @@ export class CoreChannel implements PeerChannel {
         this.pendingGuardedBytes -= entry.bytes.length;
         const replacement = entry.guard.replacement;
         if (replacement && replacement.length > 0 && !this.gracefulFinished) {
-          this.outbound.write(replacement, undefined, entry.resend);
+          this.outbound.write(replacement, undefined, entry.resend, true);
         }
         moved = true;
         continue;
@@ -355,17 +368,19 @@ export class CoreChannel implements PeerChannel {
     if (moved) this.tryFinishGracefulClose();
   }
 
-  private handoffUnstartedPendingGuarded(handoffReplacements = false): void {
-    if (this.pendingGuarded.length === 0) return;
+  private handoffUnstartedPendingGuarded(
+    handoffReplacements = false,
+    extraHandoff: import('./types.js').PeerChannelResetItem[] = [],
+  ): void {
+    const handoff: import('./types.js').PeerChannelResetItem[] = [...extraHandoff];
     const queued = this.pendingGuarded.splice(0);
     this.pendingGuardedBytes = 0;
-    const handoff: import('./types.js').PeerChannelResetItem[] = [];
     for (const entry of queued) {
       if (!entry.guard.isAuthorized()) {
         const replacement = entry.guard.replacement;
         if (replacement && replacement.length > 0) {
           if (!handoffReplacements && !this.gracefulFinished && !this.connection.closed) {
-            this.outbound.write(replacement, undefined, entry.resend);
+            this.outbound.write(replacement, undefined, entry.resend, true);
           } else {
             // Old stream is closing/closed and cannot deliver new writes: hand off the sanitized
             // unguarded replacement to the live/recovery route instead of stranding it in SendStream.
@@ -398,7 +413,7 @@ export class CoreChannel implements PeerChannel {
       if (!entry.guard.isAuthorized()) {
         const replacement = entry.guard.replacement;
         if (replacement && replacement.length > 0 && !this.gracefulFinished) {
-          this.outbound.write(replacement, undefined, entry.resend);
+          this.outbound.write(replacement, undefined, entry.resend, true);
         }
         continue;
       }
@@ -522,7 +537,7 @@ export class CoreChannel implements PeerChannel {
           this.guardedOutbound = null;
           for (const entry of items) {
             if (!entry.guard) {
-              this.outbound.write(entry.bytes, undefined, entry.resend);
+              this.outbound.write(entry.bytes, undefined, entry.resend, true);
             } else {
               this.guardedOutbound ??= this.openDataStream(true);
               this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
@@ -543,10 +558,12 @@ export class CoreChannel implements PeerChannel {
   send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard, resend?: boolean): void {
     if (this.events.closed) return;
     if (this.pendingGuarded.length > 0) this.scrubPendingGuarded();
+    let handoffOnClose = false;
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
       bytes = guard.replacement;
       guard = undefined;
+      handoffOnClose = true;
     }
     if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
     if (guard) {
@@ -563,7 +580,7 @@ export class CoreChannel implements PeerChannel {
         return;
       }
     }
-    this.outbound.write(bytes, guard, resend);
+    this.outbound.write(bytes, guard, resend, handoffOnClose);
   }
 
   get bufferedAmount(): number { return this.outbound.pendingBytes + (this.guardedOutbound?.pendingBytes ?? 0) + this.pendingGuardedBytes + this.control.pendingBytes; }
@@ -767,6 +784,7 @@ export class CoreChannel implements PeerChannel {
   close(options?: { drain?: boolean }): void {
     if (this.connection.closed) return;
     if (options?.drain === false) {
+      this.handoffSuppressed = true;
       this.drainingClose = false;
       this.gracefulFinished = true;
       this.pendingGuarded.length = 0; this.pendingGuardedBytes = 0;
@@ -792,8 +810,8 @@ export class CoreChannel implements PeerChannel {
     // immediately, and a repeated graceful close never extends the deadline.
     this.closeTimer = setTimeout(() => {
       // Old connection is closing right now: hand off both still-authorized unstarted frames and
-      // encoded replacements for any frames found revoked at the deadline so none are stranded in SendStream.
-      this.handoffUnstartedPendingGuarded(true);
+      // complete replacements (including any incomplete ones in SendStream) so none are lost.
+      this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
       this.finishGracefulClose();
       this.connection.close();
     }, DRAIN_TIMEOUT_MS);

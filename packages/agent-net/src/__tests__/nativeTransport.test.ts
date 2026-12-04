@@ -1,6 +1,7 @@
 import { PathRouter } from '../pathRouter.js';
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
+import { SendStream } from '@cindy/agent-net-core/node';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import {
@@ -4924,6 +4925,576 @@ it('hands off pendingGuarded once on binary-io written=-1 for admitted peer and 
       } finally {
         await rejectTransport.close();
       }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：经真实 `AgentNetSocket` + WASM `CoreChannel`/`SendStream` 及 Native `NativeTransport`（`binary-io`），
+ *   先撤权触发主动 `scrubUnauthorizedPending()` 将 `REMOTE_TERMINAL_DISABLED` 替代回包迁入主 `DATA` 发送队列，再在背压下分别经历：
+ *   1) 核心接纳 0 字节（`zero-bytes`）后旧连接断链；
+ *   2) 核心只接纳前缀（`prefix-short-write`，如 48 B）后旧连接断链；
+ *   随后在新路由接收端按完整长度前缀协议解码每一帧，核验同请求 ID 的 `REMOTE_TERMINAL_DISABLED` 完整回包恰好送达 1 次且旧终端内容零送达。
+ * - Bug 依据：PR #15381 第 19 轮评审（#6187777081 第 1 项），此前 WASM 恢复仅取 `pendingGuarded`、Native 仅移交 `offset === 0`，
+ *   导致已进入发送队列但尚未整帧交完（0 字节或短写前缀）的脱敏替代回包随旧连接丢失。
+ * - 现有覆盖缺口：此前用例未覆盖先 `scrubUnauthorizedPending()` 入队再断链的 WASM `SendStream` 与 Native 短写前缀两条路径，
+ *   且未在新路由接收端完整解析长度前缀帧。
+ * - 最小失败输入：1 条待发受保护终端回包先撤权入队，在核心接纳 0 字节与 48 字节前缀后关闭旧连接，解析新连接接收到的完整帧序列。
+ * - tier：unit，真实 `AgentNetSocket` + 真实 `CoreChannel`/`SendStream` + 真实 `NativeTransport`（`binary-io`）。
+ */
+it.each(['zero-bytes', 'prefix-short-write'] as const)(
+  'hands off incomplete scrubbed replacement frames across WASM SendStream and Native binary-io (%s)',
+  async (mode) => {
+    vi.useFakeTimers();
+    const parseDataFrames = (rawStreams: Map<number, Buffer[]>): Envelope[] => {
+      const parsed: Envelope[] = [];
+      for (const chunks of rawStreams.values()) {
+        const joined = Buffer.concat(chunks);
+        if (joined.length === 0 || joined[0] !== 0x44) continue;
+        let pos = 1;
+        while (pos + 4 <= joined.length) {
+          const len = joined.readUInt32BE(pos);
+          pos += 4;
+          if (pos + len > joined.length) {
+            throw new Error(`Truncated frame on replacement receiver: need ${len}, have ${joined.length - pos}`);
+          }
+          parsed.push(JSON.parse(joined.subarray(pos, pos + len).toString('utf8')) as Envelope);
+          pos += len;
+        }
+        expect(pos).toBe(joined.length);
+      }
+      return parsed;
+    };
+
+    try {
+      // --- Part A: WASM CoreChannel + REAL SendStream + AgentNetSocket ---
+      {
+        const host = generateIdentity(`a-host-wasm-rep-${mode}`);
+        const phone = generateIdentity(`z-phone-wasm-rep-${mode}`);
+        const { root, bootstrap } = createPrivateNetwork(`WASM replacement ${mode}`, host);
+        const phoneView = {
+          certificate: issueCertificate(root, {
+            networkId: bootstrap.networkId,
+            subject: bootstrap.ownerCertificate.subject,
+            identity: phone,
+            role: 'member',
+          }),
+          name: 'Phone',
+          online: true,
+          remoteControlEnabled: true,
+          capabilities: [],
+        };
+        const uplink = Object.assign(new EventEmitter(), {
+          kind: 'agent-net' as const,
+          devices: [phoneView],
+          delegations: [],
+          send() {},
+          presence() {},
+          onDatagram() {},
+          close() {},
+        });
+
+        const makeWasmConn = (connId: number) => {
+          let nextStreamId = 1;
+          const ioBuf = new Uint8Array(65_536);
+          const coreWritesByStream = new Map<number, Buffer[]>();
+          let backpressureActive = false;
+          let remainingBudget = 0;
+          const sendStreams = new Map<number, SendStream>();
+          const conn = Object.assign(new EventEmitter(), {
+            id: connId,
+            closed: false,
+            remotePublicKey: Buffer.from(phone.transportKey, 'base64url'),
+            sendStreams,
+            endpoint: {
+              schedule() {},
+              call<T>(fn: (core: unknown, io: () => Uint8Array) => T): T {
+                return fn({}, () => ioBuf);
+              },
+              now: () => Date.now() * 1000,
+            },
+            openStream() {
+              const stream = new SendStream(conn as never, nextStreamId++);
+              sendStreams.set(stream.id, stream);
+              return stream;
+            },
+            peerAddress: () => ({ link: 1 }),
+            stats: () => null,
+            probe() {},
+            measure() {},
+            setPreferRelay() {},
+            close() {
+              if (conn.closed) return;
+              conn.closed = true;
+              conn.emit('close', 'dead');
+            },
+          });
+          const drainCore = () => {
+            const fakeCore = {
+              conn_send(_cid: number, _now: number, streamId: number, len: number) {
+                const data = ioBuf.subarray(0, len);
+                if (streamId === 1 && backpressureActive) {
+                  const take = Math.min(len, remainingBudget);
+                  remainingBudget -= take;
+                  if (take > 0) {
+                    const list = coreWritesByStream.get(streamId) ?? [];
+                    list.push(Buffer.from(data.subarray(0, take)));
+                    coreWritesByStream.set(streamId, list);
+                  }
+                  return take;
+                }
+                const list = coreWritesByStream.get(streamId) ?? [];
+                list.push(Buffer.from(data));
+                coreWritesByStream.set(streamId, list);
+                return len;
+              },
+              conn_finish: () => 1,
+              conn_abandon: () => 0,
+            };
+            for (const stream of [...sendStreams.values()]) {
+              stream.drain(fakeCore as never, () => ioBuf, Date.now() * 1000);
+            }
+          };
+          return {
+            conn,
+            drainCore,
+            coreWritesByStream,
+            setBackpressure(budget: number) {
+              backpressureActive = true;
+              remainingBudget = budget;
+            },
+          };
+        };
+
+        const conn1 = makeWasmConn(1);
+        const conn2 = makeWasmConn(2);
+        const ch1 = new CoreChannel(conn1.conn as never, [], 60_000, () => false);
+        const ch2 = new CoreChannel(conn2.conn as never, [], 60_000, () => false);
+        let incomingHandler: ((ch: PeerChannel) => void) | null = null;
+        const socket = await AgentNetSocket.openWithBindings({
+          userId: bootstrap.ownerCertificate.subject,
+          client: {
+            base: 'https://relay.example.test',
+            rootPublicKey: bootstrap.rootPublicKey,
+            certificate: bootstrap.ownerCertificate,
+            identity: host,
+            connect: async () => uplink,
+          },
+          bindings: {
+            verifyCertificate,
+            createTransport: async (opts) => {
+              incomingHandler = opts.onIncoming;
+              return {
+                id: 'local',
+                dial: {},
+                connect: async () => ch1,
+                close: async () => undefined,
+              };
+            },
+          },
+        });
+        try {
+          socket.send(JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello',
+            payload: { deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+          }));
+          await vi.advanceTimersByTimeAsync(20);
+          conn1.drainCore();
+          conn1.setBackpressure(mode === 'zero-bytes' ? 0 : 48);
+
+          let allowed = true;
+          const reqId = `req-wasm-scrub-${mode}`;
+          const secret = JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: reqId,
+            dst: phone.deviceId,
+            payload: { ok: true, result: { output: 'WASM_SECRET_OUTPUT_ZERO_LEAK' } },
+          });
+          const disabled = JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: reqId,
+            dst: phone.deviceId,
+            payload: { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED] disabled' } },
+          });
+          socket.sendGuarded(secret, { isAuthorized: () => allowed, replacement: disabled });
+
+          allowed = false;
+          socket.scrubUnauthorizedPending();
+          conn1.drainCore();
+
+          await vi.advanceTimersByTimeAsync(11_000);
+          incomingHandler!(ch2);
+          conn1.conn.close();
+          conn2.drainCore();
+
+          const conn1Raw = Buffer.concat(conn1.coreWritesByStream.get(1) ?? []).toString('utf8');
+          expect(conn1Raw).not.toContain('WASM_SECRET_OUTPUT_ZERO_LEAK');
+
+          const conn2Frames = parseDataFrames(conn2.coreWritesByStream);
+          expect(JSON.stringify(conn2Frames)).not.toContain('WASM_SECRET_OUTPUT_ZERO_LEAK');
+          const disabledReplies = conn2Frames.filter(
+            (f) => f.kind === 'invoke-result' && f.id === reqId
+              && JSON.stringify(f.payload).includes('REMOTE_TERMINAL_DISABLED'),
+          );
+          expect(disabledReplies).toHaveLength(1);
+        } finally {
+          socket.close();
+        }
+      }
+
+      // --- Part B: NativeTransport (binary-io) + AgentNetSocket ---
+      {
+        const host = generateIdentity(`a-host-nat-rep-${mode}`);
+        const phone = generateIdentity(`z-phone-nat-rep-${mode}`);
+        const { root, bootstrap } = createPrivateNetwork(`Native replacement ${mode}`, host);
+        const phoneView = {
+          certificate: issueCertificate(root, {
+            networkId: bootstrap.networkId,
+            subject: bootstrap.ownerCertificate.subject,
+            identity: phone,
+            role: 'member',
+          }),
+          name: 'Phone',
+          online: true,
+          remoteControlEnabled: true,
+          capabilities: [],
+        };
+        const uplink = Object.assign(new EventEmitter(), {
+          kind: 'agent-net' as const,
+          devices: [phoneView],
+          delegations: [],
+          send() {},
+          presence() {},
+          onDatagram() {},
+          close() {},
+        });
+
+        let nextStream = 0;
+        const conn1Streams = new Map<number, Buffer[]>();
+        const conn2Streams = new Map<number, Buffer[]>();
+        let conn1ReplacementBudget = 1_000_000;
+        let conn1BackpressureActive = false;
+        let conn1Gone = false;
+        let conn2Open = false;
+        let conn2ControlSent = false;
+
+        const engine: NativeEnginePort = {
+          async command<T>(command: Record<string, unknown>) {
+            if (command.op === 'identity') {
+              return {
+                deviceId: host.deviceId,
+                transportKey: host.transportKey,
+                udpPort: null,
+                features: ['binary-io'],
+              } as T;
+            }
+            if (command.op === 'openStream') return ++nextStream as T;
+            if (command.op === 'write') {
+              const buf = Buffer.from(command.data as string, 'base64url');
+              const target = command.id === 1 ? conn1Streams : conn2Streams;
+              const streamId = command.stream as number;
+              const list = target.get(streamId) ?? [];
+              list.push(buf);
+              target.set(streamId, list);
+              return buf.length as T;
+            }
+            if (command.op === 'dial') return 1 as T;
+            return undefined as T;
+          },
+          async io(input: Uint8Array) {
+            const headerLen = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+            const decoded = JSON.parse(Buffer.from(input.subarray(4, 4 + headerLen)).toString('utf8')) as {
+              writes?: Array<[number, number, number]>;
+              poll?: boolean;
+            };
+            const inputPayload = input.subarray(4 + headerLen);
+            const writes = decoded.writes ?? [];
+            let offset = 0;
+            const written: number[] = [];
+            for (const [connId, streamId, len] of writes) {
+              const slice = inputPayload.subarray(offset, offset + len);
+              offset += len;
+              if (connId === 1 && conn1Gone) {
+                written.push(-1);
+                continue;
+              }
+              if (connId === 1 && conn1BackpressureActive) {
+                const take = Math.min(len, conn1ReplacementBudget);
+                conn1ReplacementBudget -= take;
+                if (take > 0) {
+                  const list = conn1Streams.get(streamId) ?? [];
+                  list.push(Buffer.from(slice.subarray(0, take)));
+                  conn1Streams.set(streamId, list);
+                }
+                written.push(take);
+                continue;
+              }
+              const target = connId === 1 ? conn1Streams : conn2Streams;
+              const list = target.get(streamId) ?? [];
+              list.push(Buffer.from(slice));
+              target.set(streamId, list);
+              written.push(len);
+            }
+            const pollChunks: Uint8Array[] = [];
+            const connections: Array<Record<string, unknown>> = [];
+            if (decoded.poll) {
+              if (!conn1Gone) {
+                connections.push({
+                  id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+                  remoteKey: phone.transportKey, path: { link: 0 }, events: [], data: [],
+                  rttUs: 0, sent: 0, received: 0, rotations: 0,
+                });
+              }
+              if (conn2Open) {
+                const events = [];
+                const data = [];
+                if (!conn2ControlSent) {
+                  conn2ControlSent = true;
+                  const ctrl = Buffer.concat([Buffer.of(0x43), Buffer.from('{"dataReset":true}\n', 'utf8')]);
+                  pollChunks.push(ctrl);
+                  events.push({ kind: 'open', stream: 200 });
+                  data.push({ stream: 200, len: ctrl.length });
+                }
+                connections.push({
+                  id: 2, established: true, dead: false, closedByPeer: false, unacked: false,
+                  remoteKey: phone.transportKey, path: { link: 0 }, events, data,
+                  rttUs: 0, sent: 0, received: 0, rotations: 0,
+                });
+              }
+            }
+            return encodeNativeIo(
+              { ok: true, value: { written, poll: decoded.poll ? { packets: [], connections } : null } },
+              pollChunks,
+            );
+          },
+          kick() {},
+          async destroy() {},
+        };
+
+        let transport!: NativeTransport;
+        const socket = await AgentNetSocket.openWithBindings({
+          userId: bootstrap.ownerCertificate.subject,
+          client: {
+            base: 'https://relay.example.test',
+            rootPublicKey: bootstrap.rootPublicKey,
+            certificate: bootstrap.ownerCertificate,
+            identity: host,
+            connect: async () => uplink,
+          },
+          bindings: {
+            verifyCertificate,
+            createTransport: async (opts) => {
+              transport = await NativeTransport.create(engine, opts, [], true);
+              return transport;
+            },
+          },
+        });
+        try {
+          socket.send(JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello',
+            payload: { deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+          }));
+          await vi.advanceTimersByTimeAsync(50);
+
+          conn1BackpressureActive = true;
+          conn1ReplacementBudget = mode === 'zero-bytes' ? 0 : 48;
+
+          let allowed = true;
+          const reqId = `req-native-scrub-${mode}`;
+          const secret = JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: reqId,
+            dst: phone.deviceId,
+            payload: { ok: true, result: { output: 'NATIVE_SECRET_OUTPUT_ZERO_LEAK' } },
+          });
+          const disabled = JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: reqId,
+            dst: phone.deviceId,
+            payload: { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED] disabled' } },
+          });
+          socket.sendGuarded(secret, { isAuthorized: () => allowed, replacement: disabled });
+
+          allowed = false;
+          socket.scrubUnauthorizedPending();
+          transport.wake();
+          await vi.advanceTimersByTimeAsync(30);
+
+          await vi.advanceTimersByTimeAsync(11_000);
+          conn2Open = true;
+          transport.wake();
+          await vi.advanceTimersByTimeAsync(40);
+
+          conn1Gone = true;
+          transport.wake();
+          await vi.advanceTimersByTimeAsync(60);
+
+          const conn1Raw = Buffer.concat([...conn1Streams.values()].flat()).toString('utf8');
+          expect(conn1Raw).not.toContain('NATIVE_SECRET_OUTPUT_ZERO_LEAK');
+
+          const conn2Frames = parseDataFrames(conn2Streams);
+          expect(JSON.stringify(conn2Frames)).not.toContain('NATIVE_SECRET_OUTPUT_ZERO_LEAK');
+          const disabledReplies = conn2Frames.filter(
+            (f) => f.kind === 'invoke-result' && f.id === reqId
+              && JSON.stringify(f.payload).includes('REMOTE_TERMINAL_DISABLED'),
+          );
+          expect(disabledReplies).toHaveLength(1);
+        } finally {
+          socket.close();
+          await transport.close();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+/** 测试价值
+ * - 生产入口与可观察结果：在启用 `binary-io` 的 `NativeTransport` 上同时建立两个活动对端（Peer A 与 Peer B）；
+ *   当 Peer A 在 `exchange()` 收尾阶段（`afterWrites()` -> `op: 'finish'`）因连接已消失被 Rust 返回 `CONNECTION_CLOSED` 时，
+ *   仅按逐通道错误结算关闭 Peer A，不触发传输层全局 `close()`，Peer B 仍可继续正常收发帧。
+ * - Bug 依据：PR #15381 第 19 轮评审（#6187777081 第 2 项），此前 `exchange()` 中 `for (const channel of planned) await channel.afterWrites()`
+ *   未包裹 `try/catch`，单个对端收尾抛 `CONNECTION_CLOSED` 会逃逸到 `drive()` 全局关闭分支并连坐全部健康对端。
+ * - 现有覆盖缺口：此前单测仅在单连接场景测试 `prepareStreams`/`consume` 失败，未覆盖双活动对端下 `afterWrites()` 抛 `CONNECTION_CLOSED` 的隔离。
+ * - 最小失败输入：2 个已建立对端，Peer A 优雅关闭触发 `finish` 时对 conn 1 抛 `CONNECTION_CLOSED`，断言 Peer A 关闭而 Peer B 随后仍能双向收发。
+ * - tier：unit，真实 `NativeTransport`（`binary-io`）+ 双连接引擎替身。
+ */
+it('isolates afterWrites CONNECTION_CLOSED on one peer without tearing down other healthy peers in binary-io', async () => {
+  vi.useFakeTimers();
+  try {
+    const local = generateIdentity('a-host-iso');
+    const peerA = generateIdentity('b-peer-a');
+    const peerB = generateIdentity('c-peer-b');
+    const peerAHex = Buffer.from(peerA.transportKey, 'base64url').toString('hex');
+    const peerBHex = Buffer.from(peerB.transportKey, 'base64url').toString('hex');
+
+    let nextStream = 0;
+    let conn1Dead = false;
+    let finishThrownForConn1 = false;
+    let peerBInboundPending: Uint8Array | null = null;
+    const peerBWritten: Buffer[] = [];
+
+    const engine: NativeEnginePort = {
+      async command<T>(command: Record<string, unknown>) {
+        if (command.op === 'identity') {
+          return {
+            deviceId: local.deviceId,
+            transportKey: local.transportKey,
+            udpPort: null,
+            features: ['binary-io'],
+          } as T;
+        }
+        if (command.op === 'openStream') return ++nextStream as T;
+        if (command.op === 'finish' && command.id === 1) {
+          conn1Dead = true;
+          finishThrownForConn1 = true;
+          throw new Error('CONNECTION_CLOSED');
+        }
+        return undefined as T;
+      },
+      async io(input: Uint8Array) {
+        const headerLen = new DataView(input.buffer, input.byteOffset, input.byteLength).getUint32(0, true);
+        const decoded = JSON.parse(Buffer.from(input.subarray(4, 4 + headerLen)).toString('utf8')) as {
+          writes?: Array<[number, number, number]>;
+          poll?: boolean;
+        };
+        const inputPayload = input.subarray(4 + headerLen);
+        const writes = decoded.writes ?? [];
+        let offset = 0;
+        const written: number[] = [];
+        for (const [connId, , len] of writes) {
+          const slice = inputPayload.subarray(offset, offset + len);
+          offset += len;
+          if (connId === 2) peerBWritten.push(Buffer.from(slice));
+          written.push(len);
+        }
+        const pollChunks: Uint8Array[] = [];
+        const connections: Array<Record<string, unknown>> = [];
+        if (decoded.poll) {
+          if (!conn1Dead) {
+            connections.push({
+              id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+              remoteKey: peerA.transportKey, path: { link: 0 }, events: [], data: [],
+              rttUs: 0, sent: 0, received: 0, rotations: 0,
+            });
+          }
+          const bEvents = [];
+          const bData = [];
+          if (peerBInboundPending) {
+            const payload = peerBInboundPending;
+            peerBInboundPending = null;
+            pollChunks.push(payload);
+            bEvents.push({ kind: 'open', stream: 500 });
+            bData.push({ stream: 500, len: payload.length });
+          }
+          connections.push({
+            id: 2, established: true, dead: false, closedByPeer: false, unacked: false,
+            remoteKey: peerB.transportKey, path: { link: 0 }, events: bEvents, data: bData,
+            rttUs: 0, sent: 0, received: 0, rotations: 0,
+          });
+        }
+        return encodeNativeIo(
+          { ok: true, value: { written, poll: decoded.poll ? { packets: [], connections } : null } },
+          pollChunks,
+        );
+      },
+      kick() {},
+      async destroy() {},
+    };
+
+    const incoming = new Map<string, PeerChannel>();
+    const transport = await NativeTransport.create(engine, {
+      admit: (k) => k === peerAHex || k === peerBHex,
+      onIncoming: (ch) => { incoming.set(ch.remoteId, ch); },
+      admittedPeers: () => [
+        { id: peerAHex, relayId: peerA.deviceId },
+        { id: peerBHex, relayId: peerB.deviceId },
+      ],
+      relayIdOf: (k) => (k === peerAHex ? peerA.deviceId : k === peerBHex ? peerB.deviceId : undefined),
+    }, [], true);
+
+    try {
+      await vi.advanceTimersByTimeAsync(40);
+      const chA = incoming.get(peerAHex);
+      const chB = incoming.get(peerBHex);
+      expect(chA).toBeDefined();
+      expect(chB).toBeDefined();
+
+      let chAClosed = false;
+      let chBClosed = false;
+      const chBReceived: string[] = [];
+      chA!.onClose(() => { chAClosed = true; });
+      chB!.onClose(() => { chBClosed = true; });
+      chB!.onData((bytes) => { chBReceived.push(Buffer.from(bytes).toString('utf8')); });
+
+      chA!.send(Buffer.from('PEER_A_LAST_FRAME', 'utf8'));
+      chA!.close({ drain: true });
+      transport.wake();
+      await vi.advanceTimersByTimeAsync(80);
+
+      expect(finishThrownForConn1).toBe(true);
+      expect(chAClosed).toBe(true);
+      expect(chBClosed).toBe(false);
+
+      chB!.send(Buffer.from('PEER_B_AFTER_A_CRASH', 'utf8'));
+      peerBInboundPending = Buffer.concat([Buffer.of(0x44), Buffer.from('PEER_B_INBOUND_OK', 'utf8')]);
+      transport.wake();
+      await vi.advanceTimersByTimeAsync(60);
+
+      expect(chBClosed).toBe(false);
+      expect(Buffer.concat(peerBWritten).toString('utf8')).toContain('PEER_B_AFTER_A_CRASH');
+      expect(chBReceived.join('')).toContain('PEER_B_INBOUND_OK');
+    } finally {
+      await transport.close();
     }
   } finally {
     vi.useRealTimers();

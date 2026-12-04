@@ -806,7 +806,11 @@ export class NativeTransport implements Transport {
       await this.applyParked();
       if (value.poll) await this.applyPoll(readPoll(value.poll, payload), waitingAtPoll, false);
     }
-    for (const channel of planned) await channel.afterWrites();
+    for (const channel of planned) {
+      if (this.closed) return;
+      try { await channel.afterWrites(); }
+      catch (error) { this.closeChannelOnError(channel, error); this.engine.assertCurrent?.(); }
+    }
     // The once-a-second look for admission that lapsed with time does not hold this turn's writes back (see `writeFirst`).
     if (!changed && now() - this.admissionAt >= ADMISSION_RECHECK_MS) await this.synchronizeAdmission();
   }
@@ -1340,7 +1344,7 @@ class NativeChannel implements PeerChannel {
         const replacement = entry.guard.replacement;
         if (replacement && replacement.length > 0) {
           this.owner.reserveUnchecked(replacement.length);
-          this.enqueueData(replacement, undefined, entry.resend);
+          this.enqueueData(replacement, undefined, entry.resend, true);
         }
         continue;
       }
@@ -1370,10 +1374,12 @@ class NativeChannel implements PeerChannel {
   }
   send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean): void {
     if (this.events.closed) throw new Error('NATIVE_CONNECTION_CLOSED');
+    let handoffOnDispose = false;
     if (guard && !guard.isAuthorized()) {
       if (!guard.replacement || guard.replacement.length === 0) return;
       bytes = guard.replacement;
       guard = undefined;
+      handoffOnDispose = true;
     }
     this.owner.reserve(bytes.length);
     if (guard) {
@@ -1390,7 +1396,7 @@ class NativeChannel implements PeerChannel {
         return;
       }
     } else {
-      this.enqueueData(bytes.slice(), undefined, resend);
+      this.enqueueData(bytes.slice(), undefined, resend, handoffOnDispose);
     }
     this.owner.wake();
   }
@@ -1596,7 +1602,7 @@ class NativeChannel implements PeerChannel {
               this.data.push(Uint8Array.of(DATA));
             }
             this.owner.reserveUnchecked(entry.bytes.length);
-            this.data.push(entry.bytes, undefined, entry.resend);
+            this.data.push(entry.bytes, undefined, entry.resend, true);
           } else {
             if (this.guardedDataNeedsPrefix) {
               this.guardedDataNeedsPrefix = false;
@@ -1623,6 +1629,7 @@ class NativeChannel implements PeerChannel {
         if (replacement && replacement.length > 0) {
           item.bytes = replacement;
           item.guard = undefined;
+          item.handoffOnDispose = true;
           outgoing.queued += replacement.length;
           if (outgoing.reserved) this.owner.reserveUnchecked(replacement.length);
           i += 1;
@@ -1982,15 +1989,23 @@ class NativeChannel implements PeerChannel {
   }
   private dispose(handoff = true): void {
     if (this.disposed) return;
-    const unstartedReplacements: PeerChannelResetItem[] = [];
+    const incompleteReplacements: PeerChannelResetItem[] = [];
     if (handoff) {
-      for (const item of this.data.items) {
-        if (item.offset === 0 && item.handoffOnDispose) {
-          unstartedReplacements.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}) });
+      for (const outgoing of [this.data, this.guardedData]) {
+        for (const item of outgoing.items) {
+          if (item.offset >= item.bytes.length) continue;
+          if (item.handoffOnDispose) {
+            incompleteReplacements.push({ bytes: item.bytes, ...(item.resend ? { resend: true } : {}) });
+          } else if (item.guard && !item.guard.isAuthorized()) {
+            const replacement = item.guard.replacement;
+            if (replacement && replacement.length > 0) {
+              incompleteReplacements.push({ bytes: replacement, ...(item.resend ? { resend: true } : {}) });
+            }
+          }
         }
       }
     }
-    const shouldHandoff = handoff && (this.pendingGuarded.length > 0 || unstartedReplacements.length > 0);
+    const shouldHandoff = handoff && (this.pendingGuarded.length > 0 || incompleteReplacements.length > 0);
     this.disposed = true;
     this.router?.stop();
     if (this.webrtcDeviceId && this.webrtcPort) {
@@ -2000,7 +2015,7 @@ class NativeChannel implements PeerChannel {
     for (const item of this.data.items) this.owner.release(item.bytes.length - item.offset);
     for (const item of this.guardedData.items) this.owner.release(item.bytes.length - item.offset);
     if (shouldHandoff) {
-      this.handoffUnstartedPendingGuarded(true, unstartedReplacements);
+      this.handoffUnstartedPendingGuarded(true, incompleteReplacements);
     } else {
       if (this.pendingGuardedBytes > 0) { this.owner.release(this.pendingGuardedBytes); this.pendingGuardedBytes = 0; }
       this.pendingGuarded.length = 0;
