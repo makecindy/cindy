@@ -1367,10 +1367,10 @@ it('folds oversized plain text even when external HTML forges a Cindy chip marke
 // 测试价值
 // - 生产入口与可观察结果：真实 ChatInput 接收 Cindy schema 序列化的超大剪贴板，发送后保留
 //   完整正文、文件引用、消息引用和引用块，并在有序列表项中保留这些原子。
-// - Bug 依据：#14926 / #14934；双属性 HTML 必须按正文长度预算，源列表标记和 pasted-chip
-//   payload 中重复的 wire 文本都必须计入 atom 偏移，投影还不能继承粘贴目标的列表编号。
-// - 现有覆盖缺口：没有一次真实入口同时覆盖 >32M 双属性 HTML、源有序/无序列表、重复投影与目标列表。
-// - 最小失败输入与 tier：>2M 含 CR/NUL 与双引号的 pasted-text chip、后续文件/消息/quote 原子；unit。
+// - Bug 依据：#14926 / #14934；超大 chip 复制 HTML 必须有界，纯文本往返、源列表缩进和
+//   结构化引用偏移仍完整，投影还不能继承粘贴目标的列表编号。
+// - 现有覆盖缺口：没有一次真实入口同时覆盖 >32M 双属性 HTML 的输入、紧凑 HTML 元数据、CRLF 行缩进和重复投影。
+// - 最小失败输入与 tier：>2M 含 CRLF/NUL 与双引号的 pasted-text chip、后续文件/消息/quote 原子；unit。
 // - 性能预算：该文件单独运行实测墙钟 17.80s（collect 8.65s、70 项执行 8.216s）；高耗时来自
 //   ChatInput 真实组件图的收集与既有整文件场景。此大输入场景执行 1.547s，使用生产 DOMSerializer
 //   只生成一次剪贴板 HTML；不重复把同一正文装入编辑器并调用 serializeForClipboard。
@@ -1392,7 +1392,7 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   const fileWire = '@/synthetic-workspace/target.ts';
   const messageWire = 'cindy://session/rosa-task?message=rosa-message';
   const secondMessageWire = 'cindy://session/rosa-task?message=rosa-message-2';
-  const referenceBody = `${fileWire} ${messageWire} ${'"'.repeat(2_500_000)}\r\0`;
+  const referenceBody = `${fileWire} ${messageWire} ${'"'.repeat(2_500_000)}\r\n\0`;
   const agentText = '"'.repeat(12_000);
   const quoteText = 'q'.repeat(10_000);
   const editorView = h.editor!.view;
@@ -1412,7 +1412,7 @@ it('preserves structured references when oversized Cindy text is pasted into an 
                 content: [
                   {
                     type: 'pastedTextChip',
-                    attrs: { text: referenceBody, display: 'Pasted text (1 line)' },
+                    attrs: { text: referenceBody, display: 'Pasted text (2 lines)' },
                   },
                   { type: 'text', text: ' ' },
                   {
@@ -1474,8 +1474,13 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   clipboardRoot.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(sourceDoc.content));
   const clipboardHtml = clipboardRoot.innerHTML;
   const clipboardText = serializeEditorSlice(h.editor!, new Slice(sourceDoc.content, 0, 0));
+  const pastedTextHtml = clipboardRoot.querySelector('[data-pasted-text-chip]');
   expect(referenceBody.length).toBeGreaterThan(2_500_000);
-  expect(clipboardHtml.length).toBeGreaterThan(32_000_000);
+  expect(clipboardHtml.length).toBeLessThan(1_000_000);
+  expect(pastedTextHtml?.getAttribute('data-pasted-text')).toBeNull();
+  expect(pastedTextHtml?.getAttribute('data-pasted-text-json')).toBeNull();
+  expect(pastedTextHtml?.getAttribute('data-pasted-text-length')).toBe(String(referenceBody.length));
+  expect(pastedTextHtml?.getAttribute('data-pasted-text-line-breaks')).toBe('1');
   expect(clipboardText.startsWith('3)  ')).toBe(true);
   expect(clipboardText).toContain('\n    *\t');
 
@@ -1526,7 +1531,9 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   const mentionIndex = insertedParagraph.content.content.findIndex(
     (node) => node.type.name === 'mentionChip',
   );
-  expect(pastedTextNode?.attrs.text.startsWith(`3)  ${referenceBody}`)).toBe(true);
+  expect(
+    pastedTextNode?.attrs.text.startsWith(`3)  ${referenceBody.replace(/\n/g, '\n    ')}`),
+  ).toBe(true);
   expect(mentionIndex).toBeGreaterThan(
     insertedParagraph.content.content.findIndex((node) => node.type.name === 'pastedTextChip'),
   );
@@ -1536,7 +1543,7 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   await act(async () => fireEvent.click(send));
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   const [sentText, , , , , mentions, options] = onSend.mock.calls[0];
-  expect(sentText).toContain(referenceBody);
+  expect(sentText).toContain(referenceBody.replace(/\n/g, '\n       '));
   expect(sentText.endsWith('after')).toBe(true);
   expect(mentions).toEqual([
     { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },

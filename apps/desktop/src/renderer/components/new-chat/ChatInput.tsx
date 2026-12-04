@@ -1435,7 +1435,14 @@ function parseOversizedStructuredClipboard(
 
   const atomTags: string[] = [];
   const atomHtmlTextRanges: Array<{ start: number; end: number }> = [];
-  const pastedTextHtmlRanges: Array<{ start: number; end: number; text: string }> = [];
+  type PastedTextProjection =
+    | { kind: 'text'; text: string }
+    | { kind: 'plain-clipboard'; textLength: number; lineBreaks: number; continuationIndent: string };
+  const pastedTextHtmlRanges: Array<{
+    start: number;
+    end: number;
+    projection: PastedTextProjection;
+  }> = [];
   const clipboardLists: OversizedClipboardList[] = [];
   const clipboardTextParts: string[] = [];
   const pendingClipboardText: string[] = [];
@@ -1463,7 +1470,7 @@ function parseOversizedStructuredClipboard(
     name: string;
     depth: number;
     textStart: number;
-    text: string;
+    projection: PastedTextProjection;
   } | null = null;
   let index = 0;
   while (index < html.length) {
@@ -1494,7 +1501,7 @@ function parseOversizedStructuredClipboard(
           pastedTextHtmlRanges.push({
             start: activePastedText.textStart,
             end: clipboardTextLength,
-            text: activePastedText.text,
+            projection: activePastedText.projection,
           });
           activePastedText = null;
         }
@@ -1597,7 +1604,14 @@ function parseOversizedStructuredClipboard(
     if (!isMention && !isQuote && !isPastedTextChip) continue;
     if (isPastedTextChip) {
       if (tag.name !== 'span' || tag.raw.length > htmlBudget) return null;
-      const attributes = readClipboardTagAttributes(tag, new Set(['data-pasted-text-json']));
+      const attributes = readClipboardTagAttributes(
+        tag,
+        new Set([
+          'data-pasted-text-json',
+          'data-pasted-text-length',
+          'data-pasted-text-line-breaks',
+        ]),
+      );
       let pastedText: string | undefined;
       const jsonText = attributes.get('data-pasted-text-json');
       if (jsonText !== undefined) {
@@ -1613,25 +1627,60 @@ function parseOversizedStructuredClipboard(
           new Set(['data-pasted-text']),
         ).get('data-pasted-text');
       }
-      if (pastedText === undefined || pastedText.length > text.length) return null;
+      if (pastedText !== undefined && pastedText.length > text.length) return null;
       if (!flushClipboardText()) return null;
       const textStart = clipboardTextLength;
       const listItem = clipboardLists.at(-1)?.currentItem;
-      const pastedTextProjection = listItem
-        ? pastedText.replace(/\n/g, `\n${listItem.continuationIndent}`)
-        : pastedText;
+      let projection: PastedTextProjection;
+      if (pastedText !== undefined) {
+        projection = {
+          kind: 'text',
+          text: listItem
+            ? pastedText.replace(/\n/g, `\n${listItem.continuationIndent}`)
+            : pastedText,
+        };
+      } else {
+        const rawLength = attributes.get('data-pasted-text-length');
+        const rawLineBreaks = attributes.get('data-pasted-text-line-breaks');
+        if (
+          rawLength === undefined ||
+          rawLineBreaks === undefined ||
+          !/^(?:0|[1-9]\d*)$/.test(rawLength) ||
+          !/^(?:0|[1-9]\d*)$/.test(rawLineBreaks)
+        ) {
+          return null;
+        }
+        const textLength = Number(rawLength);
+        const lineBreaks = Number(rawLineBreaks);
+        if (
+          !Number.isSafeInteger(textLength) ||
+          !Number.isSafeInteger(lineBreaks) ||
+          textLength <= LONG_PASTE_MAX_CHARS ||
+          textLength > text.length ||
+          lineBreaks < 0 ||
+          lineBreaks > textLength
+        ) {
+          return null;
+        }
+        projection = {
+          kind: 'plain-clipboard',
+          textLength,
+          lineBreaks,
+          continuationIndent: listItem?.continuationIndent ?? '',
+        };
+      }
       if (!tag.raw.endsWith('/>')) {
         activePastedText = {
           name: tag.name,
           depth: 1,
           textStart,
-          text: pastedTextProjection,
+          projection,
         };
       } else {
         pastedTextHtmlRanges.push({
           start: textStart,
           end: textStart,
-          text: pastedTextProjection,
+          projection,
         });
       }
       continue;
@@ -1730,8 +1779,22 @@ function parseOversizedStructuredClipboard(
       alignedClipboardParts.push(projection);
       alignedTextLength += projection.length;
     } else {
-      alignedClipboardParts.push(event.text);
-      alignedTextLength += event.text.length;
+      if (event.projection.kind === 'text') {
+        alignedClipboardParts.push(event.projection.text);
+        alignedTextLength += event.projection.text.length;
+      } else {
+        const projectedLength =
+          event.projection.textLength + event.projection.lineBreaks * event.projection.continuationIndent.length;
+        const projectedText = text.slice(alignedTextLength, alignedTextLength + projectedLength);
+        if (projectedText.length !== projectedLength) return null;
+        let lineBreakCount = 0;
+        for (let index = 0; index < projectedText.length; index += 1) {
+          if (projectedText.charCodeAt(index) === 10) lineBreakCount += 1;
+        }
+        if (lineBreakCount !== event.projection.lineBreaks) return null;
+        alignedClipboardParts.push(projectedText);
+        alignedTextLength += projectedText.length;
+      }
     }
     htmlTextCursor = range.end;
   }

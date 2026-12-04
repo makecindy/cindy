@@ -18,6 +18,14 @@ export interface PastedTextChipAttrs {
   display: string;
 }
 
+function countLineBreaks(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) === 10) count += 1;
+  }
+  return count;
+}
+
 /** Update or delete one captured long-paste atom without touching neighbours. */
 export function applyPastedTextChipEdit(
   editor: Editor,
@@ -137,9 +145,18 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
         },
         renderHTML: (attrs) => {
           const text = (attrs as PastedTextChipAttrs).text;
+          if (text.length > LONG_PASTE_MAX_CHARS) {
+            // The copy handler writes the complete payload to text/plain. Keep
+            // rich HTML bounded so quote-heavy input is not duplicated into
+            // large, entity-escaped attributes.
+            return {
+              'data-pasted-text-length': text.length,
+              'data-pasted-text-line-breaks': countLineBreaks(text),
+            };
+          }
           // HTML parsing normalizes CR and null characters in attributes.
           // Keep the old attribute readable by older clients.
-          return text.length > LONG_PASTE_MAX_CHARS && /[\r\u0000]/.test(text)
+          return /[\r\u0000]/.test(text)
             ? { 'data-pasted-text': text, 'data-pasted-text-json': JSON.stringify(text) }
             : { 'data-pasted-text': text };
         },
