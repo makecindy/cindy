@@ -683,6 +683,127 @@ describe('managed Chrome startup failures', () => {
     }
   });
 
+  it('pins headed Linux Chrome to Ozone X11 and strips host Wayland env/overriding flags when targeting managed Xvfb', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+    vi.stubEnv('WAYLAND_SOCKET', '7');
+    vi.stubEnv('OZONE_PLATFORM', 'wayland');
+    vi.stubEnv('ELECTRON_OZONE_PLATFORM_HINT', 'auto');
+    const xvfbAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: xvfbAuth,
+      verify: async () => true,
+    }));
+    try {
+      plans = ['ready'];
+      const resolved = resolveBrowserConfig({
+        headless: false,
+        extraArgs: [
+          '--ozone-platform=wayland',
+          '--ozone-platform-hint',
+          'auto',
+          '--display=:0',
+          '--disable-gpu-vsync',
+        ],
+        defaultProfile: 'Cindy',
+        profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+      });
+      const profile = resolveProfile(resolved, 'Cindy');
+      if (!profile) throw new Error('test profile missing');
+
+      const running = await launchOpenClawChrome(resolved, profile);
+      expect(running.headless).toBe(false);
+
+      const [, spawnArgs, spawnOpts] = vi.mocked(spawn).mock.calls[0] as [
+        string,
+        string[],
+        { env?: NodeJS.ProcessEnv },
+      ];
+      // Child env pinned to Xvfb X11 without Wayland leaks.
+      expect(spawnOpts.env?.DISPLAY).toBe(':99');
+      expect(spawnOpts.env?.XAUTHORITY).toBe(xvfbAuth);
+      expect(spawnOpts.env?.XDG_SESSION_TYPE).toBe('x11');
+      expect(spawnOpts.env?.WAYLAND_DISPLAY).toBeUndefined();
+      expect(spawnOpts.env?.WAYLAND_SOCKET).toBeUndefined();
+      expect(spawnOpts.env?.OZONE_PLATFORM).toBeUndefined();
+      expect(spawnOpts.env?.ELECTRON_OZONE_PLATFORM_HINT).toBeUndefined();
+
+      // Host process.env remains completely untouched.
+      expect(process.env.WAYLAND_DISPLAY).toBe('wayland-0');
+      expect(process.env.XDG_SESSION_TYPE).toBe('wayland');
+
+      // Overriding Ozone/display flags removed; Xvfb X11 flags pinned; unrelated extraArgs kept.
+      expect(spawnArgs).not.toContain('--ozone-platform=wayland');
+      expect(spawnArgs).not.toContain('--ozone-platform-hint');
+      expect(spawnArgs).not.toContain('auto');
+      expect(spawnArgs).not.toContain('--display=:0');
+      expect(spawnArgs).toContain('--disable-gpu-vsync');
+      expect(spawnArgs).toContain('--ozone-platform=x11');
+      expect(spawnArgs).toContain('--ozone-platform-hint=x11');
+      expect(spawnArgs).toContain('--display=:99');
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('preserves Wayland env and extraArgs when no managed virtual display is active or when launchOptions.env is explicit', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', '');
+    vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+    setBrowserLaunchDisplayEnvProvider(null);
+
+    plans = ['ready', 'ready'];
+    const resolved = resolveBrowserConfig({
+      headless: false,
+      extraArgs: ['--ozone-platform=wayland'],
+      defaultProfile: 'Cindy',
+      profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+    });
+    const profile = resolveProfile(resolved, 'Cindy');
+    if (!profile) throw new Error('test profile missing');
+
+    // 1. No managed virtual display -> host Wayland env and --ozone-platform=wayland preserved.
+    await launchOpenClawChrome(resolved, profile);
+    const [, firstArgs, firstOpts] = vi.mocked(spawn).mock.calls[0] as [
+      string,
+      string[],
+      { env?: NodeJS.ProcessEnv },
+    ];
+    expect(firstOpts.env?.WAYLAND_DISPLAY).toBe('wayland-0');
+    expect(firstOpts.env?.XDG_SESSION_TYPE).toBe('wayland');
+    expect(firstArgs).toContain('--ozone-platform=wayland');
+    expect(firstArgs).not.toContain('--ozone-platform=x11');
+
+    // 2. Explicit launchOptions.env even while managed Xvfb exists -> caller Wayland env preserved.
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+    }));
+    try {
+      await launchOpenClawChrome(resolved, profile, {
+        env: { WAYLAND_DISPLAY: 'wayland-1', XDG_SESSION_TYPE: 'wayland' },
+      });
+      const [, secondArgs, secondOpts] = vi.mocked(spawn).mock.calls[1] as [
+        string,
+        string[],
+        { env?: NodeJS.ProcessEnv },
+      ];
+      expect(secondOpts.env?.WAYLAND_DISPLAY).toBe('wayland-1');
+      expect(secondOpts.env?.XDG_SESSION_TYPE).toBe('wayland');
+      expect(secondOpts.env?.DISPLAY).toBeUndefined();
+      expect(secondArgs).toContain('--ozone-platform=wayland');
+      expect(secondArgs).not.toContain('--ozone-platform=x11');
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
   it.each(['global', 'profile'] as const)('keeps explicit Linux %s preference after wrapped disappearance', async (scope) => {
     useLinux();
     plans = [{ exitCode: 127, removeExecutable: true, stderr: 'exec: Chrome: not found' }];

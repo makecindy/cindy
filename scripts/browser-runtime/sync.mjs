@@ -1826,7 +1826,39 @@ async function pageTargetId(page: Page): Promise<string | null> {
     profile,
     launchOptions,
   );`,
-      replace: `  const resolveCurrentLaunchDisplay = () => {
+      replace: `  const pinArgsToManagedXvfbX11 = (rawArgs: string[], display: string): string[] => {
+    const filtered: string[] = [];
+    let tail: string[] = [];
+    for (let i = 0; i < rawArgs.length; i += 1) {
+      const arg = rawArgs[i]!;
+      if (arg === "--") {
+        tail = rawArgs.slice(i);
+        break;
+      }
+      if (
+        arg === "--ozone-platform" ||
+        arg === "--ozone-platform-hint" ||
+        arg === "--display"
+      ) {
+        if (i + 1 < rawArgs.length && !rawArgs[i + 1]!.startsWith("-")) {
+          i += 1;
+        }
+        continue;
+      }
+      if (
+        arg.startsWith("--ozone-platform=") ||
+        arg.startsWith("--ozone-platform-hint=") ||
+        arg.startsWith("--display=")
+      ) {
+        continue;
+      }
+      filtered.push(arg);
+    }
+    filtered.push("--ozone-platform=x11", "--ozone-platform-hint=x11", \`--display=\${display}\`);
+    if (tail.length > 0) filtered.push(...tail);
+    return filtered;
+  };
+  const resolveCurrentLaunchDisplay = () => {
     const usesCallerEnv = Boolean(launchOptions.env);
     const displayEnv =
       !usesCallerEnv && process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
@@ -1836,11 +1868,21 @@ async function pageTargetId(page: Page): Promise<string | null> {
     const env: NodeJS.ProcessEnv = {
       ...baseEnv,
       ...(displayEnv
-        ? { DISPLAY: displayEnv.DISPLAY, XAUTHORITY: displayEnv.XAUTHORITY }
+        ? {
+            DISPLAY: displayEnv.DISPLAY,
+            XAUTHORITY: displayEnv.XAUTHORITY,
+            XDG_SESSION_TYPE: "x11",
+          }
         : {}),
       // Reduce accidental sharing with the user's env.
       HOME: usesCallerEnv ? (baseEnv.HOME ?? os.homedir()) : os.homedir(),
     };
+    if (displayEnv) {
+      delete env.WAYLAND_DISPLAY;
+      delete env.WAYLAND_SOCKET;
+      delete env.OZONE_PLATFORM;
+      delete env.ELECTRON_OZONE_PLATFORM_HINT;
+    }
     if (process.platform === "linux") {
       const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
       env.XDG_CONFIG_HOME ??= chromiumStateDir;
@@ -2499,12 +2541,16 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
         profile,
         activeLaunchDisplay.launchOptions,
       );
-      const args = buildOpenClawChromeLaunchArgs({
+      const rawArgs = buildOpenClawChromeLaunchArgs({
         resolved,
         profile,
         userDataDir,
         ...activeLaunchDisplay.launchOptions,
       });
+      const args =
+        activeLaunchDisplay.displayEnv && !headlessMode.headless
+          ? pinArgsToManagedXvfbX11(rawArgs, activeLaunchDisplay.displayEnv.DISPLAY)
+          : rawArgs;
       return {
         args,
         env: activeLaunchDisplay.env,
