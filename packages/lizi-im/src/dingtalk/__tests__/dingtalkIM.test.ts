@@ -281,6 +281,8 @@ describe("DingTalkIM", () => {
     ["[docs\n- literal](../guide.md)", true],
     ["[docs\n  literal](../guide.md)", false],
     ["[*docs*\n  literal](../guide.md)", true],
+    ['[docs](../guide.md "tip\n# hidden\n-\n")', false],
+    ['[docs](../guide.md "tip\n# hidden\n-\n")\ntrailing text', false],
   ] as const)("respects block interruptions versus real soft-line labels in %s", async (text, markdown) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

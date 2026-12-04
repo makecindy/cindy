@@ -1417,7 +1417,10 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text), extraA
     blocks,
     code,
     supported: /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(syntax) ||
-      formatting.length > 0 || linksFound.length > 0 || blocks.emptyItems.length > 0,
+      formatting.length > 0 || linksFound.length > 0 || blocks.emptyItems.some(({ start }) => {
+        const end = syntax.indexOf("\n", start);
+        return syntax.slice(start, end < 0 ? syntax.length : end).trim().length > 0;
+      }),
     links,
     formatting,
     delimiterRuns,
