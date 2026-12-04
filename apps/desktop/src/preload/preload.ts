@@ -1034,7 +1034,9 @@ const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
 const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:control-target-changed');
 const fanOutDeviceLinkControlEnabledChanged = createIpcFanOut('device-link:control-enabled-changed');
+const fanOutDeviceLinkRemoteTerminalEnabledChanged = createIpcFanOut('device-link:remote-terminal-enabled-changed');
 const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake-changed');
+const fanOutDeviceLinkRemotePowerControlChanged = createIpcFanOut('device-link:remote-power-control-changed');
 const fanOutLocalNetworkChanged = createIpcFanOut(LOCAL_NETWORK_LOCAL.CHANGED);
 const fanOutRemoteDesktopGuideChanged = createIpcFanOut(DESKTOP_LOCAL.GUIDE_CHANGED);
 const fanOutProviderShareOwnedChanged = createIpcFanOut(PROVIDER_SHARE_IPC.OWNED_CHANGED);
@@ -1782,6 +1784,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:event-sources'),
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings): Promise<import('../shared/pluginRuntime').RuntimePluginSettings> =>
       ipcRenderer.invoke('maker:runtime-plugins', sessionId, settings),
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean): Promise<string[]> =>
+      ipcRenderer.invoke('maker:companion-payload-plugins', botId, pluginId, enabled),
     /** 新任务「让插件选」：第一条消息发出前问一次插件用哪个模型(仅本机窗口)。 */
     /** 新任务模型选择器里的插件模型(仅本机窗口,不进 device-link)。 */
     listPickerModels: (): Promise<GhostPickerModel[]> => ipcRenderer.invoke('ghosts:models:list'),
@@ -1894,6 +1898,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<{
       card: { callId: string; ghostId: string; html: string; height: number; v: number } | null;
     }> => ipcRenderer.invoke('ghosts:card:get', callId),
+    taskArchiveStatus: (id: string) => ipcRenderer.invoke('ghosts:task-archive-status', id),
     listCardsBySession: (
       sessionId: string,
     ): Promise<{
@@ -2830,8 +2835,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('auth:accounts:list'),
   authSyncAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
     ipcRenderer.invoke('auth:accounts:sync'),
-  authSwitchAccount: (accountKey: string): Promise<void> =>
-    ipcRenderer.invoke('auth:accounts:switch', accountKey),
+  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void> =>
+    options === undefined
+      ? ipcRenderer.invoke('auth:accounts:switch', accountKey)
+      : ipcRenderer.invoke('auth:accounts:switch', accountKey, options),
   authBeginAddAccount: (): Promise<DesktopLoginActionResult> =>
     ipcRenderer.invoke('auth:accounts:begin-add'),
   authCancelAddAccount: (): Promise<void> => ipcRenderer.invoke('auth:accounts:cancel-add'),
@@ -3396,8 +3403,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * fire-and-forget。
    */
   syncNewMakerDraft: (snapshot: {
+    appDefaultModelRequestId?: string;
     ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
     selectedRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedAppDefaultRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedOverlay?: import('../shared/appDefaultModelSelection').AppDefaultModelOverlay;
     selectedPluginEngine?: import('../shared/pluginEngines').NewTaskPluginEngineSelection;
     lastByVendor: Partial<
       Record<
@@ -3415,6 +3425,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
         effortByModel: Record<string, string>;
         fastByModel: Record<string, boolean | 'ultrafast'>;
       }
+    >;
+    agentDeviceModelMemory?: Record<
+      string,
+      Record<
+        string,
+        {
+          effortByModel: Record<string, string>;
+          fastByModel: Record<string, boolean | 'ultrafast'>;
+        }
+      >
     >;
     /** 「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段,远程草稿播种用)。 */
     worktreeEnabled: boolean;
@@ -5702,6 +5722,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // 供应商分享：分享者管理与受邀者申请走同一个命令通道(只接受本机应用窗口)。
   providerShare: {
+    readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
+    setReceivedNote: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp, shareId: string, note: string): Promise<void> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.SET_NOTE, owner, shareId, note),
+    onReceivedNotesChanged: createIpcFanOut(PROVIDER_SHARE_IPC.NOTES_CHANGED),
     exportRoster: (providerId: string, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<void> =>
       ipcRenderer.invoke(PROVIDER_SHARE_IPC.EXPORT_ROSTER, providerId, owner),
     command: (command: ProviderShareCommand): Promise<unknown> =>
@@ -5748,7 +5773,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(TASK_MIGRATION_LOCAL_CHANNEL, deviceId, request),
     getState: (): Promise<{
       remoteControlEnabled: boolean;
+      remoteTerminalEnabled?: boolean;
       keepAwake: boolean;
+      remotePowerControlEnabled?: boolean;
       linkStatus: 'stopped' | 'connecting' | 'online';
       directDataDeviceIds?: string[];
       connectionIssue: {
@@ -5765,8 +5792,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('device-link:get-state'),
     setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean }> =>
       ipcRenderer.invoke('device-link:set-enabled', enabled),
+    setRemoteTerminalEnabled: (enabled: boolean): Promise<{ remoteTerminalEnabled: boolean }> =>
+      ipcRenderer.invoke('device-link:set-remote-terminal-enabled', enabled),
     setKeepAwake: (enabled: boolean): Promise<{ keepAwake: boolean }> =>
       ipcRenderer.invoke('device-link:set-keep-awake', enabled),
+    setRemotePowerControlEnabled: (
+      enabled: boolean,
+    ): Promise<{ remotePowerControlEnabled: boolean }> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_SET_REMOTE_POWER_ENABLED, enabled),
+    getWolStatus: (): Promise<import('../shared/deviceLinkIpc').DeviceLinkWolStatusSnapshot> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_GET_STATUS),
+    wakeDevice: (
+      targetDeviceId: string,
+      preferredProxyDeviceId?: string,
+    ): Promise<import('../shared/deviceLinkIpc').DeviceLinkWolWakeResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_WAKE_DEVICE, { targetDeviceId, preferredProxyDeviceId }),
+    remotePowerDevice: (
+      targetDeviceId: string,
+      action: import('../shared/deviceLinkIpc').DeviceLinkWolPowerAction,
+    ): Promise<import('../shared/deviceLinkIpc').DeviceLinkWolPowerResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_REMOTE_POWER_DEVICE, { targetDeviceId, action }),
+    setWolTrustedProxy: (
+      deviceId: string,
+      trusted: boolean,
+    ): Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_SET_TRUSTED_PROXY, { deviceId, trusted }),
     setDeviceControlEnabled: (
       deviceId: string,
       enabled: boolean,
@@ -5859,7 +5909,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onControlTargetChanged: fanOutDeviceLinkControlTargetChanged,
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送,payload: { keepAwake: boolean } */
     onKeepAwakeChanged: fanOutDeviceLinkKeepAwakeChanged,
+    onRemotePowerControlChanged: fanOutDeviceLinkRemotePowerControlChanged,
     onControlEnabledChanged: fanOutDeviceLinkControlEnabledChanged,
+    onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
     /** 同机单持有者仲裁角色变化,payload: { standby: boolean }。 */
     onOwnershipChanged: fanOutDeviceLinkOwnershipChanged,
     /** 另一台电脑在用本机设备身份的确认 / 撤销,payload: { conflict } */
@@ -9091,7 +9143,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       isCustomized: boolean;
       defaultMode: 'off' | 'existing-git' | 'all-projects';
       defaultAutoSnapshotEnabled: boolean;
-    }> => ipcRenderer.invoke('maker:git-safety:set', mode),
+    }> =>
+      ipcRenderer.invoke(
+        'maker:git-safety:set',
+        typeof mode === 'boolean' ? (mode ? 'all-projects' : 'off') : mode,
+      ),
     gitSafetyReset: (): Promise<{
       mode: 'off' | 'existing-git' | 'all-projects';
       autoSnapshotEnabled: boolean;
@@ -9383,6 +9439,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       clientId: string,
     ): Promise<{
       canRewind: boolean;
+      queuedBatchMessages?: { clientId: string; content: string }[];
       error?: string;
       filesChanged?: string[];
       insertions?: number;
@@ -9391,7 +9448,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     rewindCommit: (
       sessionId: string,
       clientId: string,
-      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
     ): Promise<unknown> => ipcRenderer.invoke('maker:rewind:commit', sessionId, clientId, opts),
     createSideChat: (sourceSessionId: string) => ipcRenderer.invoke('maker:side-chat:v1', sourceSessionId),
     listSideChats: (sourceSessionId: string) => ipcRenderer.invoke('maker:side-chat:list:v1', sourceSessionId),

@@ -36,7 +36,7 @@ export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 
  */
 export const PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS = ['attachDirectPath', 'getPeerPath', 'hasOfflineDirectPath',
   'peekOfflineDirectPath', 'onPeerPathChanged', 'getRelayRttMs', 'onReliableFrameBeforeLink', 'onPeerTransportReset',
-  'confirmRelayForPeerTimeout'] as const;
+  'confirmRelayForPeerTimeout', 'scrubUnauthorizedPending'] as const;
 
 export type PeerLinkRoutedMethod = typeof PEER_LINK_ROUTED_METHODS[number];
 export type PeerLinkMergedMethod = typeof PEER_LINK_MERGED_METHODS[number];

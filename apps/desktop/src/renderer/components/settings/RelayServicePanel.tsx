@@ -1823,7 +1823,9 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
             <span aria-hidden>·</span>
             <StatusLabel status={deploymentStatus.status} checking={deploymentStatus.checking} />
             <IconAction label={t(`${MANAGE}.check`)} disabled={deploymentStatus.checking} onClick={deploymentStatus.refresh}>
-              <RefreshCw aria-hidden size={12} className={cn(deploymentStatus.checking && 'animate-spin motion-reduce:animate-none')} />
+              <span className={cn('inline-flex shrink-0', deploymentStatus.checking && 'animate-spinner motion-reduce:animate-none')}>
+                <RefreshCw aria-hidden size={12} />
+              </span>
             </IconAction>
           </>
         ) : null}

@@ -315,6 +315,7 @@
     "mediaDeviceLinkHint": "Antes de abrir, o telemóvel pede ao dispositivo remoto para carregar este conteúdo multimédia.",
     "controlDelete": "Eliminar mensagem",
     "controlEdit": "Editar",
+    "editQueuedBatchFollower": "Esta mensagem foi enviada no mesmo turno que as anteriores. Recue até ao início desse turno antes de a reenviar.",
     "controlRewind": "Voltar até aqui",
     "controlFork": "Iniciar nova sessão a partir daqui",
     "markdownDocAriaLabel": "Corpo da mensagem",

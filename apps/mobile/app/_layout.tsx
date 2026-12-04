@@ -118,6 +118,8 @@ import {
   recoverPendingPrecreatedWorktrees,
 } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
+// 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
+import '@/session/modelDisplayNameCache';
 import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
@@ -125,6 +127,7 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -235,6 +238,7 @@ function NavigationGate() {
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
       prefetchCachedHomeListState(auth.user.id);
+      prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 

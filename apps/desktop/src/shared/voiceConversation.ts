@@ -109,7 +109,7 @@ export type VoiceCallSnapshot = {
   /** Partial question answers must never be concatenated into ordinary chat. */
   questionDraft?: string;
   level: number;
-  error: 'connection' | 'busy' | 'microphone' | 'send' | 'speech' | 'speechTimeout' | null;
+  error: 'connection' | 'busy' | 'quota' | 'microphone' | 'send' | 'speech' | 'speechTimeout' | null;
   muted: boolean;
   microphonePending: boolean;
   microphoneError: boolean;

@@ -53,6 +53,7 @@ import * as ownerGuard from './ownerGuard.js';
 import * as storage from './storage.js';
 import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
+import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId } from './codec.js';
 import {
@@ -528,8 +529,8 @@ export async function start(
         }
       });
     },
-    'card.action.trigger': (data: unknown) => runInScope(scope, () => handleCardAction(data)),
-    'card.action.trigger_v1': (data: unknown) => runInScope(scope, () => handleCardAction(data)),
+    'card.action.trigger': (data: unknown) => runInScope(scope, () => handleCardAction(data, startedGeneration, creds.appId)),
+    'card.action.trigger_v1': (data: unknown) => runInScope(scope, () => handleCardAction(data, startedGeneration, creds.appId)),
   });
 
   const onStartFailure = bound((err: unknown) => {
@@ -1102,10 +1103,18 @@ async function processClaimedMessage(
   });
 }
 
-async function handleCardAction(data: unknown): Promise<unknown> {
+async function handleCardAction(data: unknown, generation: number, appId: string): Promise<unknown> {
   const log = getLog();
   if (!S().acceptingInbound) {
     log.info('[feishu/wsClient] drop card action while connection is stopping');
+    return {};
+  }
+  const taskAction = readTaskCardAction(data);
+  if (taskAction !== undefined) {
+    if (taskAction !== 'invalid' && isActiveConnection(generation, appId)) setImmediate(() => {
+      if (isActiveConnection(generation, appId)) feishuEvents.emit('taskCard', taskAction);
+    });
+    // Let the platform finish its callback first. A transport ACK promises no task delivery.
     return {};
   }
   let parsedOk = false;
@@ -1131,16 +1140,7 @@ async function handleCardAction(data: unknown): Promise<unknown> {
       });
       parsedOk = true;
     } else {
-      // Schema drift detector — only fires when our parser fails. Dumps
-      // payload so future SDK-shape changes can be diagnosed in one log line
-      // instead of having to re-instrument.
-      try {
-        log.warn(
-          `[feishu/wsClient] handleCardAction parsed null. raw=${JSON.stringify(data).slice(0, 800)}`,
-        );
-      } catch {
-        log.warn('[feishu/wsClient] handleCardAction parsed null (raw not stringifiable)');
-      }
+      log.warn('[feishu/wsClient] card action rejected');
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

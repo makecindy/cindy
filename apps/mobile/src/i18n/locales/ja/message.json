@@ -315,6 +315,7 @@
     "mediaDeviceLinkHint": "開く前に、スマートフォンからリモートデバイスにこのメディアのアップロードを依頼します。",
     "controlDelete": "メッセージを削除",
     "controlEdit": "編集",
+    "editQueuedBatchFollower": "このメッセージは前のメッセージと同じターンで送信されました。そのターンを巻き戻してから再送信してください。",
     "controlRewind": "ここまで戻る",
     "controlFork": "ここから新しいセッションを始める",
     "markdownDocAriaLabel": "メッセージ本文",

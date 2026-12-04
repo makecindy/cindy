@@ -4172,12 +4172,14 @@ function MessageBubble({
     && actions.onForkMessage
     && (item.message.kind === 'assistant' || (item.message.kind === 'user' && !isFirstUserMessage))
   );
+  const batchHeadClientId = item.message.sessionOrigin
+    ? item.message.source.agentMeta?.queuedBatchHeadClientId : undefined;
   const canRewind = !!(
     showCompletedActionBar
     && clientId
     && actions.onPreviewRewind
     && item.message.kind === 'user'
-    && !isFirstUserMessage
+    && (!isFirstUserMessage || typeof batchHeadClientId === 'string')
   );
   // 对齐桌面 edit-last-message:只在最后一条用户消息开放,首条同样可编辑。
   // 任务运行中不外显、收进「…」菜单(点编辑不中断任务,发送时才中断);停下后回到操作行。
@@ -4188,9 +4190,10 @@ function MessageBubble({
     && item.message.kind === 'user'
     && clientId === actions.lastUserMessageClientId
   );
-  const editInMenu = canEditMessage && actions.isSessionStreaming === true;
+  const batchEditDisabled = canEditMessage && typeof batchHeadClientId === 'string' && batchHeadClientId !== clientId;
+  const editInMenu = canEditMessage && !batchEditDisabled && actions.isSessionStreaming === true;
   const canEdit = canEditMessage && !editInMenu;
-  const editing = canEditMessage && clientId === actions.editingMessageClientId;
+  const editing = canEditMessage && !batchEditDisabled && clientId === actions.editingMessageClientId;
   // 对齐桌面:任务运行中也保留删除入口,点了由页面提示等回复结束,不让菜单项时有时无。
   const canDelete = !!(
     showCompletedActionBar
@@ -4345,7 +4348,7 @@ function MessageBubble({
       });
       return;
     }
-    if (id === 'edit' && clientId) {
+    if (id === 'edit' && clientId && !batchEditDisabled) {
       actions.onEditMessage?.(clientId, {
         document: composerDraftDocument ?? composerDocumentFromSerializedMessage(draftBody),
         text: draftText,
@@ -4885,6 +4888,9 @@ function MessageBubble({
       {item.message.kind === 'assistant' && item.message.modelMismatch ? (
         <ModelMismatchNotice mismatch={item.message.modelMismatch} />
       ) : null}
+      {batchEditDisabled && !actions.intermediateProcess ? (
+        <Text style={styles.batchEditHint}>{t('message.renderer.editQueuedBatchFollower')}</Text>
+      ) : null}
       {item.historyConfirmation && actions.pendingSend ? (
         <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
           onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
@@ -4935,7 +4941,7 @@ function MessageBubble({
                     buttonSize={actionBar.buttonSize}
                     busy={id === 'fork' && forkBusy}
                     copyState={copyState}
-                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && editing)}
+                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
                     id={id}
                     iconSize={actionBar.iconSize}
                     onPress={() => selectControlAction(id)}
@@ -10742,6 +10748,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   diffDelete: { color: colors.textSecondary },
   diffAdd: { color: colors.textPrimary, fontWeight: fontWeight.medium },
   diffMore: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
+  batchEditHint: {
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    color: colors.textSecondary,
+    alignSelf: 'flex-end',
+  },
   messageActionBar: {
     alignItems: 'center',
     flexDirection: 'row',

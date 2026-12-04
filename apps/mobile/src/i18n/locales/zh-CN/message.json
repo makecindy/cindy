@@ -315,6 +315,7 @@
     "mediaDeviceLinkHint": "打开前，手机会先请远程设备上传这个媒体。",
     "controlDelete": "删除消息",
     "controlEdit": "编辑",
+    "editQueuedBatchFollower": "这条和前面的消息在同一轮里发出，请回退这一轮后重新发送",
     "controlRewind": "回到此处",
     "controlFork": "从这里开启新任务",
     "markdownDocAriaLabel": "消息正文",

@@ -315,6 +315,7 @@
     "mediaDeviceLinkHint": "Antes de abrir, seu celular solicita ao dispositivo remoto o upload desta mídia.",
     "controlDelete": "Excluir mensagem",
     "controlEdit": "Editar",
+    "editQueuedBatchFollower": "Esta mensagem foi enviada no mesmo turno que as anteriores. Volte ao início desse turno antes de reenviá-la.",
     "controlRewind": "Voltar até aqui",
     "controlFork": "Iniciar nova sessão daqui",
     "markdownDocAriaLabel": "Corpo da mensagem",

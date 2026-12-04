@@ -380,6 +380,11 @@ export function registerVoiceConversationIpc(deps: {
         log.warn('IPC operation failed', { operation: name });
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
+        if (
+          (error instanceof SpeechError && error.code === 'quota') ||
+          (error instanceof Error && error.message === 'quota_exceeded')
+        )
+          throwIpcError('VOICE_QUOTA_EXCEEDED', 'Voice conversation quota exhausted.');
         if (error instanceof Error && error.message === 'busy')
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
         throwIpcError('PRECONDITION_FAILED', 'Voice conversation is unavailable.');
