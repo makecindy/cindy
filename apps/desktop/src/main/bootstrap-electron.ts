@@ -796,6 +796,7 @@ import {
   handleDeviceLinkSystemSuspend,
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
+  notifyRemoteDesktopSessionChanged,
   remoteBackgroundInvoke,
   revokeController,
 } from './device-link';
@@ -854,7 +855,13 @@ import {
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
 import { reconcileSavepointRefsForDeletedSessions } from './git-snapshot/savepointCleanup';
 // session-git-pr-context: 会话分支感知 + PR 关联状态 IPC
-import { registerGitContextIpc, disposeGitContext, refreshSchedulePr, readPrMergedAt } from './git-context';
+import {
+  disposeGitContext,
+  readCachedPrMergedAt,
+  readPrMergedAt,
+  refreshSchedulePr,
+  registerGitContextIpc,
+} from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
@@ -1000,6 +1007,7 @@ import {
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
+  disposeRemoteStartupRecoveriesForOwnerBoundary,
   collectAgentInputQueueScanTexts,
   flushPluginTaskLifecycle,
   createAutomationUserTurnGitBaselineHooks,
@@ -1886,6 +1894,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     const scheduler = await startScheduler({
       refreshSchedulePr,
       readPrMergedAt,
+      readCachedPrMergedAt,
       maker,
       getDb: () => getDbClient().drizzle,
       getMainWindow: () => mainWindowRef,
@@ -2701,6 +2710,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 撞上它,先清再关)。
     clearDeferredCodexRestartForOwnerBoundary();
     clearWorkingDirectoryRecoveryForOwnerBoundary();
+    disposeRemoteStartupRecoveriesForOwnerBoundary();
     stopOrcaRemoteWorkersForOwnerBoundary();
     // interrupted-turn-resume:shutdown 批量 close 会话会触发 close teardown 的
     // markSessionTurnEnded,把"边界时还在飞的 turn"伪装成正常收尾 —— 被切换打断的
@@ -7952,6 +7962,7 @@ const registerIpcHandlers = () => {
         readPiActivityForBanner: () =>
           hasActivePiSubagentRuns(path.join(app.getPath('userData'), 'pi-agent-home'), { hostPid: process.pid }),
         describeTurns: () => describeRelaunchTurns(() => listInTurnSessionIds(getMakerIfReady())),
+        listInTurnSessionIds: () => listInTurnSessionIds(getMakerIfReady()),
       });
       // Client mode returned above and never reaches the runtime assembly.
       // Only warm up Maker here when a stable owner is already committed.
@@ -11902,6 +11913,7 @@ app.on('ready', async () => {
       name: getControllerName,
       revoke: revokeController,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
+      notifyRemoteDesktopSessionChanged,
     },
     getLiveScreenHost,
   );
@@ -12030,6 +12042,7 @@ onQuit(
   'session-active-turn-freeze',
   () => {
     suspendUsageLimitWaits();
+    disposeRemoteStartupRecoveriesForOwnerBoundary();
     freezeSessionActiveTurnMarkers();
     // Fence scheduler completion before process reapers / Maker close emit
     // terminal events. Keep the write alive until the async quit phase drains.

@@ -1496,7 +1496,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       getManagedSkills: pluginGateway.managedSkills,
       resolveProviderRoute: createProviderRouteResolver({
         catalog: () => listProviders({ gateway, ownerId }),
-        store: await createCredentialStore({ userDataDir: dataDir }),
+        store: credentials,
         ownerId,
       }),
       binaryPath: claudeBinary,
@@ -2010,11 +2010,21 @@ const hostScheduler = createHostScheduler({
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
     hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+    flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
     publish: (id, archivedAt) => eventHub.publish({
       type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
       patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
         snoozedAt: null, snoozedUntil: null },
     }),
+    publishDeleted: id => eventHub.publish({
+      type: 'session_changed', action: 'update', sessionId: id, status: 'deleted',
+      patch: { status: 'deleted', archivedAt: null, snoozedAt: null, snoozedUntil: null },
+    }),
+    afterDeleteUnused: async id => {
+      await inputQueue.disposeSession(id, { deleted: true }).catch(() => undefined);
+      runtimeSelection.clearIntent(id);
+      forgetProvisionalSession(id);
+    },
   },
   schedulerQueue: inputQueue.schedulerQueue,
   agents: () => agentGraph?.agents ?? [],
@@ -2521,8 +2531,7 @@ const serverDeps = {
       isBusyForArchive: isHostTaskBusyForArchive,
       restoreTaskToActive: taskRestore.restoreTaskToActive,
       publish: event => eventHub.publish(event),
-      setModel: (sessionId, model, providerId, revision, selection) =>
-        runtimeSelection.setModel(sessionId, model, providerId, revision, selection),
+      setModel: (...args) => runtimeSelection.setModel(...args),
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),
@@ -3652,7 +3661,10 @@ server.listen(PORT, '127.0.0.1', () => {
         // A newly signed-in preview has credentials but no database yet. Resolve
         // the authenticated membership before creating its first owner database;
         // never invent an owner or copy the running desktop's account files.
-        const state = await readAdoptedSessionState({ userDataDir: resolveHostDataDir() });
+        const state = await readAdoptedSessionState({
+          userDataDir: resolveHostDataDir(),
+          keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+        });
         account = { authenticated: false, realm: state.realm };
         if (state.authenticated) initialUser = await resolveAccountUser();
         if (!initialUser) {

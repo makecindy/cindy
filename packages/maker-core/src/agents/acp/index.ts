@@ -45,6 +45,8 @@ export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from '.
 export {
   AcpAccountError,
   AcpAuthRequiredError,
+  AcpModelCatalogUnavailableError,
+  AcpNetworkError,
   AcpProtocolVersionError,
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,

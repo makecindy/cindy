@@ -312,11 +312,79 @@ describe('the host computer\'s model groups over device-link', () => {
 describe('host model group strategies', () => {
   it('reads the real strategy and keeps modes whose strategy this app does not know', () => {
     const groups = parseCompanionModelGroups({ routes: [
-      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', candidates: [] },
-      { id: 'n', name: 'Newer', strategy: 'someday', candidates: [] },
+      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', effort: 'high', candidates: [] },
+      { id: 'n', name: 'Newer', strategy: 'someday', effort: '   ', candidates: [
+        { agentKind: 'codex', providerId: 'a', model: 'gpt', effort: 'max', off: true },
+        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: ' low ' },
+      ] },
       { id: 'o', name: 'Old host', strategy: 'order', candidates: [] },
     ] });
-    expect(groups?.map((group) => [group.id, group.strategy])).toEqual([['w', 'weighted'], ['n', undefined], ['o', 'order']]);
+    expect(groups?.map((group) => [group.id, group.strategy, group.effort])).toEqual([
+      ['w', 'weighted', 'high'],
+      ['n', undefined, 'low'],
+      ['o', 'order', undefined],
+    ]);
+  });
+
+  // 2026-12-04 回归（含旧主机混合配置）：
+  // 1) 新主机下启用来源各有不同 effort 时标记 mixedEffort: true、不误报单一 effort，保留 routeEffort 与 candidateEfforts 供已落地匹配；
+  // 2) 旧主机省略 route.effort 且启用来源未统一时同样标记 mixedEffort: true，不静默归为首个来源或 medium。
+  it('detects mixed per-source efforts and preserves candidate overrides without flattening legacy routes', () => {
+    const groups = parseCompanionModelGroups({
+      routes: [
+        {
+          id: 'mixed',
+          name: 'Expert',
+          strategy: 'expiring',
+          effort: 'medium',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', merged: { id: 'auto:anthropic', model: 'opus' } },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
+          ],
+        },
+        {
+          id: 'legacy-mixed',
+          name: 'Legacy',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'high' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt', effort: 'low' },
+          ],
+        },
+        {
+          id: 'uniform-override',
+          name: 'Uniform',
+          strategy: 'order',
+          effort: 'medium',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'xhigh' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt', effort: 'xhigh' },
+          ],
+        },
+      ],
+    });
+    expect(groups?.[0]).toMatchObject({
+      id: 'mixed',
+      mixedEffort: true,
+      routeEffort: 'medium',
+      candidateEfforts: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', mergedId: 'auto:anthropic', mergedModel: 'opus' },
+      ],
+    });
+    expect(groups?.[0]?.effort).toBeUndefined();
+    expect(groups?.[1]).toMatchObject({
+      id: 'legacy-mixed',
+      mixedEffort: true,
+    });
+    expect(groups?.[1]?.effort).toBeUndefined();
+    expect(groups?.[2]).toMatchObject({
+      id: 'uniform-override',
+      effort: 'xhigh',
+      routeEffort: 'medium',
+    });
+    expect(groups?.[2]?.mixedEffort).toBeUndefined();
+    expect(hostModelGroupHint(groups![0]!, ((key: string) => key) as never)).toContain('models.modelGroups.picker.customEffort');
+    expect(hostModelGroupHint(groups![2]!, ((key: string) => key) as never)).toContain('models.options.effortLevels.xhigh');
   });
 
   it('explains the new strategies in the route note', () => {

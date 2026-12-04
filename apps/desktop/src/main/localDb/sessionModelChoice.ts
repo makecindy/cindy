@@ -7,6 +7,7 @@ import type { PendingAgentSwitchIntent } from '../maker-ipc/sessionAgentSwitchHa
 import type { ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { DbClient } from './client/DbClient.js';
+import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 import { sessions } from './schema.js';
 
 export type SessionModelChoice =
@@ -121,19 +122,37 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
       const intent = choice.kind === 'manual' ? sanitizePendingRemoteModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
       const raw = encode(intent ? { kind: 'manual', intent } : choice);
-      const result = await db().drizzle.update(sessions).set({ pendingModelChoice: raw })
-        .where(sessionChoicePredicate(sessionId, expected)).run();
+      invalidateSessionGetFlight(sessionId);
+      let result: { changes: number };
+      try {
+        result = await db().drizzle.update(sessions).set({ pendingModelChoice: raw })
+          .where(sessionChoicePredicate(sessionId, expected)).run();
+      } finally {
+        invalidateSessionGetFlight(sessionId);
+      }
       assertModelChoiceCurrent(result.changes === 1);
       return raw;
     },
     async commit(sessionId: string, commit: SessionModelChoiceCommit) {
-      const result = await db().drizzle.update(sessions).set(landedModelChoiceFields(commit))
-        .where(sessionChoiceCommitPredicate(sessionId, commit)).run();
+      invalidateSessionGetFlight(sessionId);
+      let result: { changes: number };
+      try {
+        result = await db().drizzle.update(sessions).set(landedModelChoiceFields(commit))
+          .where(sessionChoiceCommitPredicate(sessionId, commit)).run();
+      } finally {
+        invalidateSessionGetFlight(sessionId);
+      }
       assertModelChoiceCurrent(result.changes === 1);
     },
     async clear(sessionId: string, expected: string): Promise<boolean> {
-      const result = await db().drizzle.update(sessions).set({ pendingModelChoice: null })
-        .where(sessionChoicePredicate(sessionId, expected)).run();
+      invalidateSessionGetFlight(sessionId);
+      let result: { changes: number };
+      try {
+        result = await db().drizzle.update(sessions).set({ pendingModelChoice: null })
+          .where(sessionChoicePredicate(sessionId, expected)).run();
+      } finally {
+        invalidateSessionGetFlight(sessionId);
+      }
       return result.changes === 1;
     },
   };

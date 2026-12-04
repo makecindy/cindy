@@ -1581,6 +1581,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "verdict": {
+      "none": "余量都用完了",
+      "unread": "还没读到余量",
+      "empty": "还没有带余量的账号",
+      "low": "{{n}} 个账号快见底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 个账号用完了",
+      "fineOne": "{{name}} 余量充足",
+      "fineBoth": "两个账号余量都充足",
+      "fineAll": "{{n}} 个账号余量都充足",
+      "count": "{{n}} 个账号"
+    },
+    "pool": {
+      "lowAll": "都快见底",
+      "low": "{{n}} 个快见底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 个已用完",
+      "nextReset": "最早重置"
+    },
     "cell": {
       "payg": "按量",
       "plan": "订阅",
@@ -1730,7 +1749,8 @@
       "deviceSynced": "{{name}}（同步到 {{date}}）",
       "deviceNotSynced": "{{name}}（还没同步）",
       "deviceJoiner": " + ",
-      "allDevices": "全部设备 = {{list}}。"
+      "allDevices": "全部设备 = {{list}}。",
+      "spendLine": "已记录支出 {{spent}} · 订阅估值 {{value}}"
     },
     "manage": {
       "balance": "余额 · 不会自动回满",
@@ -1822,7 +1842,11 @@
       "showSource": "在菜单里显示 {{name}}",
       "reorderHint": "拖动，或用操作菜单调整顺序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "needsInput_other": "{{n}} 个任务等你确认",
+      "unreadCount_other": "{{n}} 个未读",
+      "moreRunning": "+{{n}} 个运行中",
+      "runningCount_other": "{{n}} 个运行中"
     }
   },
   "settings": {
@@ -1857,7 +1881,7 @@
       "usage": "用量历史",
       "personalization": "个性化",
       "apiKeys": "工具密钥",
-      "voiceInput": "语音输入",
+      "voiceInput": "语音",
       "shortcuts": "键盘快捷键",
       "agentIsland": "灵动岛",
       "import": "任务导入",
@@ -1900,7 +1924,7 @@
       "linkOpen": "打开链接",
       "streamFade": "回复动效",
       "compatMode": "小技巧",
-      "voiceInput": "语音输入",
+      "voiceInput": "语音",
       "import": "任务导入",
       "providers": "模型供应商",
       "remote": "远端机器",
@@ -3138,8 +3162,8 @@
       "hideKey": "隐藏密钥"
     },
     "voiceInput": {
-      "title": "语音输入",
-      "description": "设置识别语言、麦克风、快捷键、语音润色和语音输入时静音。",
+      "title": "语音",
+      "description": "配置全局语音对话、共享识别能力（麦克风、语言、声纹、词典）与语音听写偏好。",
       "saveFailed": "语音输入设置保存失败：{{message}}",
       "sections": {
         "serviceSource": "服务来源",
@@ -3148,7 +3172,11 @@
         "preferences": "偏好",
         "usageData": "用量",
         "speakerFilter": "声纹过滤",
-        "offlineAsr": "离线识别"
+        "offlineAsr": "离线识别",
+        "conversation": "语音对话",
+        "shared": "共享识别与音频",
+        "dictionary": "个人语音词典",
+        "dictation": "语音听写"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3303,7 +3331,7 @@
       },
       "interactionSound": {
         "label": "交互提示音",
-        "hint": "语音输入开始和结束时播放短提示音。",
+        "hint": "在语音输入起止，以及语音通话开始、断连和重连时播放短提示音。",
         "ariaLabel": "切换交互提示音"
       },
       "fastActivation": {
@@ -3332,7 +3360,7 @@
         },
         "dictionary": {
           "label": "自定义词典",
-          "hint": "写入常用人名、产品名、术语或容易识别错的词，润色时会优先参考。",
+          "hint": "写入常用人名、产品名、术语或容易识别错的词，语音对话与听写润色时都会优先参考。",
           "ariaLabel": "自定义词典",
           "autoLearning": {
             "label": "自动学习",
@@ -3565,6 +3593,41 @@
             "unavailable": "暂时无法获取识别模型，请稍后重试。"
           }
         }
+      },
+      "conversation": {
+        "caption": "适用于所有普通任务对话的语音模式与消息朗读；伙伴默认继承此处配置，并可单独覆盖对话方式或音色。",
+        "mode": {
+          "label": "默认对话方式",
+          "hint": "实时语音为全双工低延迟直连；语音合成复用当前任务的对话模型与 TTS 朗读。",
+          "realtime": "实时语音",
+          "speech": "语音合成"
+        },
+        "realtimeModel": {
+          "label": "实时语音模型",
+          "hint": "用于全双工实时语音对话。"
+        },
+        "speechModel": {
+          "label": "语音合成模型",
+          "hint": "用于语音合成对话与消息朗读。"
+        },
+        "voice": {
+          "label": "默认音色",
+          "hint": "可在下拉菜单中直接试听音色。"
+        },
+        "sentencePlayback": {
+          "label": "语音合成按句朗读"
+        },
+        "openingGreeting": {
+          "label": "开场白问候",
+          "hint": "入场提示音结束后，由 AI 说一句简短开场白，提示已就绪可以开始说话。"
+        },
+        "byok": {
+          "label": "管理模型供应商（BYOK）"
+        },
+        "secondarySpeechTitle": "备用：语音合成与消息朗读设置",
+        "secondarySpeechHint": "用于消息朗读，以及单独切到语音合成模式的伙伴。",
+        "secondaryRealtimeTitle": "备用：实时语音模型与音色",
+        "secondaryRealtimeHint": "供单独切到实时语音模式的伙伴使用。"
       }
     },
     "sessionImport": {
@@ -4664,7 +4727,22 @@
         },
         "retryPlugin": "重试",
         "officialModelPlugins": "官方模型插件",
-        "moreLocal": "更多本机服务"
+        "moreLocal": "更多本机服务",
+        "googleGeminiSubscription": {
+          "subtitle": "通过官方 Antigravity 插件连接 Google Gemini 订阅，无需 API key。",
+          "preparing": "正在准备 Antigravity 插件…",
+          "enabling": "正在启用 Antigravity 插件…",
+          "installing": "正在安装 Antigravity 插件…",
+          "awaitingConsent": "请在确认窗口中允许安装 Antigravity 插件。",
+          "cancelledNote": "安装 Antigravity 插件后即可连接 Google Gemini 订阅。",
+          "installAction": "安装 Antigravity 插件",
+          "detecting": "正在检测 Google Gemini 运行环境…",
+          "connectedHeading": "已连接的 Google 账号",
+          "signInWithGoogle": "用 Google 账号登录",
+          "addAnotherAccount": "登录其他 Google 账号",
+          "signingInHint": "请在打开的浏览器窗口中完成 Google 登录。",
+          "cliSetupHint": "在下方安装本机 Antigravity CLI 后，将自动进入 Google 登录。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7773,7 +7851,7 @@
         "hostNote": "请在该电脑上通过包管理器或命令行更新 Cindy 后台服务；如需更新 Pi 内核，请前往远程设置。",
         "openRemoteSettings": "打开远程设置",
         "availableNote": "可从 {{current}} 更新到 {{target}}。立即更新会在该设备下载安装包并重启 Cindy。",
-        "busyHint": "该设备当前有运行中的任务或后台工作，立即更新会中断它们。",
+        "busyHint": "该设备当前有正在进行的任务或后台工作，立即更新会暂时中断它们。对话任务可在更新完成后点击「继续任务」恢复。",
         "downloadingNote": "正在该设备上下载 {{version}}，下载完成后将自动重启。可关闭窗口在后台等待。",
         "relaunchingNote": "正在重启以应用 {{version}}，期间连接会短暂断开。",
         "upToDateNote": "当前已安装 {{version}}，已是该设备更新通道的最新版本。",
@@ -7786,7 +7864,13 @@
         "legacyPolicyNote": "将该设备更新到较新版本的 Cindy 后，可在此直接配置空闲自动更新与更新时段。",
         "policySaveFailed": "未能保存该设备的自动更新设置",
         "installNow": "立即更新到 {{version}}",
-        "done": "完成"
+        "done": "完成",
+        "activityIdle": "当前没有正在进行的任务，可直接更新。",
+        "activityTasksOnly_one": "当前有 {{count}} 个正在进行的任务。重启更新会暂时中断，更新完成后可在对应任务中点击「继续任务」恢复。",
+        "activityTasksOnly_other": "当前有 {{count}} 个正在进行的任务。重启更新会暂时中断，更新完成后可在对应任务中点击「继续任务」恢复。",
+        "activityTasksAndBackground_one": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
+        "activityTasksAndBackground_other": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
+        "activityBackgroundOnly": "当前没有进行中的对话任务，但有后台命令、生成或定时任务正在运行，重启会直接中止它们。"
       }
     },
     "imBot": {
@@ -10864,9 +10948,11 @@
     "indicator": {
       "tooltipOnline": "状态 · {{count}} 台设备在线",
       "tooltipNone": "状态 · 暂无其他设备在线",
-      "tooltipControllingOne": "{{name}} 正在连接本机",
-      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在连接本机",
-      "tooltipManage": "点击打开设备管理"
+      "tooltipManage": "点击打开设备管理",
+      "tooltipViewingOne": "{{name}} 正在查看本机任务",
+      "tooltipViewingMany": "{{name}} 等 {{count}} 台正在查看本机任务",
+      "tooltipExecutingOne": "{{name}} 正在本机执行任务",
+      "tooltipExecutingMany": "{{name}} 等 {{count}} 台正在本机执行任务"
     },
     "newDeviceNotice": {
       "title": "新设备已连接",
@@ -10901,15 +10987,19 @@
         "connected": "已连接",
         "revoked": "已撤销访问",
         "remoteControlOff": "未开远控",
-        "controllingThisMac": "连入本机",
         "newBadge": "新设备",
-        "controllingBadge": "连入本机"
+        "viewingThisMac": "查看本机",
+        "viewingBadge": "查看中",
+        "executingThisMac": "本机执行中",
+        "executingBadge": "本机执行中"
       },
       "drawer": {
         "ariaLabel": "设备详情：{{name}}",
         "close": "关闭详情",
         "status": "状态",
-        "permissions": "访问权限"
+        "permissions": "访问权限",
+        "viewingThisMac": "正在查看本机任务",
+        "executingThisMac": "正在本机执行任务"
       },
       "thisDeviceTitle": "本机设置",
       "thisDeviceDisabledHint": "开启上方「允许同账号设备控制本机」后，可继续配置本机的远程桌面与 SSH 访问。",
@@ -11186,7 +11276,14 @@
     "confirm": "继续",
     "migrating": "正在迁移数据，请稍候…",
     "failedTitle": "迁移未完成",
-    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}，下次登录时会自动重试。"
+    "failedDescription": "本次数据迁移未能完成。你可以继续使用 {{appName}}，下次登录时会自动重试。",
+    "continueUsing": "继续使用",
+    "stage": {
+      "db": "正在迁移数据库…",
+      "media": "正在迁移媒体文件…",
+      "dialogues": "正在迁移历史对话…",
+      "browser": "正在迁移浏览器登录态…"
+    }
   },
   "splash": {
     "tips": {
@@ -11605,7 +11702,6 @@
     "historyForwardUnavailable": "没有下一个任务",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "还原",
     "close": "关闭",
     "menuItems": {
@@ -13369,6 +13465,7 @@
         "threadRecent": "话题里最近的消息",
         "threadNew": "话题里的新消息",
         "replyingTo": "回复「{{name}}」：{{text}}",
+        "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
         "modelFallback": "这台电脑上没有选定的模型，这次改用 {{model}} 回答。",
         "modelFallbackUnnamed": "这台电脑上没有选定的模型，这次改用本机可用的模型回答。",
@@ -13854,7 +13951,7 @@
     "import": {
       "title": "导入伙伴",
       "entry": "从其他 Agent 导入",
-      "description": "选择要从 Hermes 或 OpenClaw 带来的内容。",
+      "description": "选择要从 Hermes、OpenClaw 或 Grok Bot 带来的内容。",
       "empty": "这台电脑上没有找到已安装的 Agent。",
       "personality": "性格与做事习惯",
       "memory": "关于你的记忆",
@@ -13922,6 +14019,21 @@
       "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
       "sourceDisabled": "原来已停用",
       "botOwner": "主人 ID {{id}}",
+      "grokBotTitle": "从 Grok Bot 迁移",
+      "grokBotHint": "Grok Bot 的记忆和技能保存在云端。复制导出指令发给目标 Bot，它保存到下载目录后会自动出现，也可直接粘贴回复或选择导出文件。",
+      "grokBotCopyPrompt": "复制导出指令",
+      "grokBotPromptCopied": "已复制指令",
+      "grokBotOpenApp": "打开 Grok Bot",
+      "grokBotImportClipboard": "从剪贴板导入",
+      "grokBotPasteToggle": "粘贴内容",
+      "grokBotPastePlaceholder": "粘贴 Grok Bot 回复的 JSON 内容…",
+      "grokBotPasteSubmit": "解析并继续",
+      "grokBotChooseFile": "选择导出文件",
+      "grokBotExportInvalid": "没有识别到有效的 Grok Bot 导出内容。请复制 Bot 的完整 JSON 回复，或选择导出文件（.json / .zip）。",
+      "grokBotExportSecrets": "导出内容包含密钥或令牌字段，已拒绝读取。请移除敏感信息后再重新导出。",
+      "grokBotReviewNote": "未勾选的记忆与自动化不会直接写入，创建后将交由这位伙伴陪你核对上下文再整理落地。",
+      "grokBotPausedNote": "直接导入的自动化默认暂停，请先在 Grok Bot 中关闭原任务后再启用。",
+      "chatGrokBotReview": "伙伴已创建，人设和已选技能已导入。为避免带入过时记忆或缺少上下文的自动任务，其余 {{memories}} 条记忆、{{automations}} 个自动任务（以及原连接器清单）已脱敏整理在工作区的 {{file}} 中，暂未直接写入。\n\n直接回复我「开始整理」，我会带你逐项筛选要保留的记忆，并核对每个自动任务在 Cindy 里的工具、工作目录和通知方式后再正式创建。",
       "loading": "正在查找已安装的 Agent…"
     },
     "learning": {
@@ -14293,11 +14405,15 @@
         "add": "添加实时语音模型",
         "off": "使用语音合成",
         "proTitle": "实时语音 Pro",
-        "proCostHint": "进阶档（Pro）提供更强的口语理解和指令遵循能力，单价高于标准档，费用按实际用量由个人或企业额度承担。",
+        "standardCostHint": "标准档响应快、费用更低，通常约 {{price}} / 分钟（按实际 token 用量计费，随对话密度和时长浮动）。",
+        "proCostHint": "进阶档（Pro）口语理解和指令遵循更强，通常约 {{price}} / 分钟（按实际 token 用量计费，单价高于标准档，随对话密度和时长浮动）。",
+        "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
+        "proOptionHint": "通常约 {{price}} / 分钟 · 进阶档，理解与指令遵循更强、按实际用量计费",
         "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
         "manageByok": "自带 API Key"
       },
       "openConversation": "打开对话",
+      "dragFloatingBar": "拖动调整位置，双击复位",
       "inCallWith": "正在与 {{name}} 通话",
       "showDetails": "展开通话记录",
       "hideDetails": "收起通话记录",
@@ -14317,6 +14433,9 @@
       },
       "settingsTitle": "语音",
       "openSettings": "语音设置",
+      "expand": "展开",
+      "collapse": "收起",
+      "tapForMoreHint": "点此查看通话记录与设置",
       "startConversation": "开始语音对话",
       "settingsHint": "使用语音合成通话时，通话和消息朗读共用下方的模型和音色。",
       "previewNeedsChat": "与伙伴开始对话后可试听。",
@@ -14413,6 +14532,20 @@
       "callHistoryTitle": "语音通话",
       "you": "你",
       "companion": "伙伴",
+      "companionOverride": {
+        "globalSummaryTitle": "当前全局语音设置",
+        "globalUnconfigured": "尚未配置可用语音模型",
+        "openGlobalSettings": "修改全局语音设置",
+        "modeLabel": "对话方式",
+        "modeHint": "默认跟随全局设置；如需让该伙伴单独使用实时语音或语音合成，可在此覆盖。",
+        "followGlobalMode": "跟随全局（{{mode}}）",
+        "voiceLabel": "伙伴音色",
+        "followGlobalVoice": "跟随全局（{{voice}}）",
+        "voiceFallbackNotice": "该伙伴先前保存的自定义音色与当前全局模型不兼容，已自动回退为全局音色，你可以重新选择一个音色。",
+        "modeModelUnavailable": "当前所选对话方式尚未配置可用模型，请先在全局语音设置中配置模型。",
+        "resetToGlobal": "恢复跟随全局",
+        "footerHint": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在「设置 → 语音」中管理。"
+      },
       "callInProgress": "通话中",
       "callSendFailed": "发送失败，原话已保留。",
       "handoff": {
@@ -14425,7 +14558,15 @@
       "taskFromCall": "来自通话的工作",
       "viewTaskProgress": "查看进展",
       "liveDraft": "正在识别",
-      "questionDraft": "待确认"
+      "questionDraft": "待确认",
+      "refreshModels": "刷新语音模型",
+      "protocols": {
+        "openai": "OpenAI 语音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 语音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新回复",
@@ -16949,6 +17090,7 @@
     "prevMessageJump": "跳到上一条提问：{{preview}}",
     "sessionLoading": "正在加载任务",
     "askUserQuestion": {
+      "recommended": "推荐",
       "unanswered": "未回答",
       "withdrawn": "无需再回答",
       "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",
@@ -17245,7 +17387,7 @@
       "piManagerUnavailable": "远端 Pi 管理器未就绪，请稍后重试；若持续失败请到「设置 → 远端机器」重新安装 Pi。",
       "piBundledNodeMissing": "远端缺少运行环境（Node.js）。请到「设置 → 远端机器」展开该主机，先在 Claude Code 或 Codex 行点击「安装」（会附带 Node.js），再创建 Pi 任务。",
       "remoteCompactEncryptedContent": "整理上下文失败：模型无法读取历史中的加密内容。自动接续未完成，可重试恢复。",
-      "contextOverflow": "这条消息本身已经超过模型上下文上限，没法在当前 Agent 里自动换窗继续。请缩短输入或去掉超大附件后再试。",
+      "contextOverflow": "本次请求超过了模型的上下文上限。可以新建任务，写明目标和继续所需的信息。如果输入或附件较大，可以分段发送。",
       "attachmentAccessDeniedTitle": "Cindy 无法读取源附件，消息未发送。",
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
@@ -17754,7 +17896,9 @@
         "label": "重新连接中",
         "continuingWithProgress": "正在自动继续（{{attempt}}/{{total}}）…",
         "labelWithProgress": "重新连接中 {{attempt}}/{{total}}",
-        "groupSwitch": "正在换一台电脑继续"
+        "groupSwitch": "正在换一台电脑继续",
+        "providerRestarting": "供应商正在重启，正在等待恢复…",
+        "providerRestartingWithProgress": "供应商正在重启，等待恢复并自动重试（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "已从 {{from}} 切换到 {{to}}",
@@ -17892,6 +18036,7 @@
       "botSentNamed": "由伙伴「{{name}}」发送",
       "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的话题里发送",
       "groupRequestSent": "来自群「{{group}}」· {{name}}",
+      "groupViewChat": "查看群聊",
       "orcaFromLead": "来自 Lead 的消息",
       "orcaFromWorker": "来自 Worker 的消息",
       "orcaFromWorkerBatch": "系统回传的 {{count}} 条 Worker 结果",
@@ -24292,7 +24437,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 访问凭证可随「密钥」一起复制",
       "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。",
       "partialSections": "那台电脑上有部分内容这次没能读取（{{sections}}），下面只列出读到的内容。",
-      "skillLocalTransfer": "将从「{{name}}」加密传输到这台电脑（需在那台电脑确认）"
+      "skillLocalTransfer": "将从「{{name}}」加密传输到这台电脑（需在那台电脑确认）",
+      "expandDetails": "展开详情",
+      "collapseDetails": "收起详情"
     },
     "permissions": {
       "title": "确认插件权限",
@@ -24300,13 +24447,15 @@
       "description_other": "下面 {{count}} 个插件安装后会获得这些权限。确认后会一起安装。",
       "pluginTitle": "{{name}} · 版本 {{version}}",
       "confirm_one": "允许并安装 {{count}} 个插件",
-      "confirm_other": "允许并安装 {{count}} 个插件"
+      "confirm_other": "允许并安装 {{count}} 个插件",
+      "skipAll": "跳过插件并继续"
     },
     "running": {
       "progress": "正在迁移：已完成 {{completed}} / {{total}}",
       "label": "正在迁移…",
       "confirm": "请在「{{name}}」上点「允许」。",
-      "confirmCode": "两台电脑显示的校验码应一致："
+      "confirmCode": "两台电脑显示的校验码应一致：",
+      "confirmRemaining": "剩余 {{time}}"
     },
     "done": {
       "summary_one": "已从「{{name}}」迁移 {{count}} 项",
@@ -24319,7 +24468,9 @@
       "checklistDescription": "这份清单之后也可以在「设置 → 通用」中查看。",
       "restartHint": "部分设置在重新打开 Cindy 后生效。",
       "finish": "完成",
-      "finishReload": "完成并刷新界面"
+      "finishReload": "完成并刷新界面",
+      "retryFailed_one": "重试失败项（{{count}} 项）",
+      "retryFailed_other": "重试失败项（{{count}} 项）"
     },
     "failure": {
       "generic": "未能迁移（{{code}}）",
@@ -24438,6 +24589,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "已完成 {{count}} 项",
+      "completedGroup_other": "已完成 {{count}} 项",
+      "android-automation": {
+        "title": "开启 Android 设备自动化",
+        "detail": "需要在这台电脑上配置 ADB 并授权 Android 设备",
+        "action": "去开启"
       }
     },
     "settingsGroups": {
@@ -24577,7 +24735,8 @@
     "legacy": {
       "title": "旧版本的数据已经带过来了",
       "body": "历史任务、媒体文件和 Agent 浏览器的登录状态已迁到新版本，可以接着用。",
-      "note": "已授权的第三方密钥与凭证不随数据迁移，需要在设置中重新授权或填写。"
+      "note": "已授权的第三方密钥与凭证不随数据迁移，需要在设置中重新授权或填写。",
+      "openSettings": "前往设置检查凭证"
     },
     "intro": {
       "lead": "Cindy 是助你心想事成的 AI 助手。",
@@ -24602,7 +24761,28 @@
       "manualBody": "在另一台电脑上用过 Cindy 的话，迁移助理可以把它的插件、技能、设置和连接复制到这台电脑。",
       "done": "已从「{{name}}」迁移",
       "from": "旧电脑",
-      "to": "这台电脑"
+      "to": "这台电脑",
+      "readyBody": "检测到你账号下的「{{name}}」已经配置好了。迁移助理可以把它的配置复制到这台电脑；密钥只在你在那台电脑上点「允许」后复制。",
+      "unavailableBody": "你账号下还有其他电脑，但目前离线或未开启远程连接。在旧电脑上打开 Cindy 后可刷新检测，或直接打开迁移助理。",
+      "startFrom": "从「{{name}}」迁移",
+      "chooseOther": "选择其他电脑",
+      "recheck": "刷新检测",
+      "finishChecklist_one": "依次完成剩余 {{count}} 项",
+      "finishChecklist_other": "依次完成剩余 {{count}} 项",
+      "summary": {
+        "plugins_one": "{{count}} 个插件",
+        "plugins_other": "{{count}} 个插件",
+        "skills_one": "{{count}} 个技能",
+        "skills_other": "{{count}} 个技能",
+        "providers_one": "{{count}} 个供应商",
+        "providers_other": "{{count}} 个供应商",
+        "mcpServers_one": "{{count}} 个 MCP",
+        "mcpServers_other": "{{count}} 个 MCP",
+        "sshHosts_one": "{{count}} 台 SSH 服务器",
+        "sshHosts_other": "{{count}} 台 SSH 服务器",
+        "settings_one": "{{count}} 组设置",
+        "settings_other": "{{count}} 组设置"
+      }
     },
     "models": {
       "title": "给 Cindy 接上模型",
@@ -24662,6 +24842,12 @@
     "settings": {
       "title": "开始引导",
       "description": "重新查看认识 Cindy、从旧电脑迁移、连接模型和导入已有内容的引导。",
+      "open": "打开引导"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」已就绪，可将配置迁移到这台电脑。",
+      "generic": "完成这台电脑的入门配置。",
+      "migrate": "开始迁移",
       "open": "打开引导"
     }
   },
@@ -25025,8 +25211,11 @@
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "自动",
       "routeDefault": "路由默认",
-      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
-      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
+      "taskEffortHint": "仅当前任务",
+      "draftEffortHint": "仅本次任务",
+      "routeSettings": "智能路由设置",
+      "customEffort": "自定义",
+      "restoreCustomEffort": "恢复自定义"
     },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
@@ -25094,8 +25283,7 @@
       "moreStrategies": "更多选法",
       "retiredStrategies": "不再提供",
       "effort": "推理强度",
-      "effortUnset": "不指定",
-      "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
+      "effortHint": "未单独设置来源的默认档位；选中的模型不支持目标档位时，自动匹配最接近的档位。",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
       "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
@@ -25342,7 +25530,12 @@
     "sourceShort_blank": "空白项目",
     "sourceShort_existing": "已有文件夹",
     "sourceShort_repository": "仓库导入",
-    "automaticMain": "主目录 · 自动创建",
+    "folderExists": "已有同名文件夹",
+    "pathOccupied": "该名称已被占用",
+    "useExistingFolder": "使用已有文件夹",
+    "createNamedFolder": "新建 {{name}}",
+    "checkLocationFailed": "无法检查目标位置，请重试。",
+    "automaticMain": "预计位置。若文件夹已存在，Cindy 会在名称后依次加上 -2、-3 等编号。",
     "source_local": "本地文件夹",
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",

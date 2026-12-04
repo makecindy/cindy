@@ -49,10 +49,14 @@ import { useAuth } from '@/contexts/AuthContext';
 import { billingApi } from '@/features/billing/api';
 import { BILLING_CURRENCY, formatBillingAmount } from '@/features/billing/money';
 import {
+  getSetupMigrationWalkthrough,
   openSetupMigration,
   subscribeSetupMigrationStateChanged,
   useSetupMigrationDialog,
+  type SetupMigrationOpenOptions,
 } from '@/features/setup-migration/setupMigrationStore';
+import { checklistRoute } from '@/features/setup-migration/checklistRoute';
+import { startChecklistWalkthrough } from '@/features/setup-migration/SetupMigrationChecklist';
 import { useProviderOnboarding, type ProviderOnboardingRow } from '@/hooks/useProviderOnboarding';
 import { useProviders } from '@/hooks/useProviders';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
@@ -72,7 +76,11 @@ import {
   type ImportSourceId,
 } from '../../../shared/sessionImport';
 import type { ModelAccessBalance } from '../../../shared/modelAccess';
-import type { SetupMigrationState } from '../../../shared/setupMigration';
+import type {
+  SetupMigrationPreviewSummary,
+  SetupMigrationSource,
+  SetupMigrationState,
+} from '../../../shared/setupMigration';
 import {
   closeFirstRunGuide,
   firstRunGuideSteps,
@@ -96,6 +104,7 @@ const FINISH_READY_LIMIT = 3;
 const COMPANION_SOURCE_NAMES: Record<CompanionImportSource['kind'], string> = {
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
+  'grok-bot': 'Grok Bot',
 };
 
 interface SourceTasks {
@@ -178,6 +187,13 @@ function FirstRunGuideBody({
   const [scan, setScan] = useState<ImportScanResult | null | undefined>(undefined);
   const [companions, setCompanions] = useState<CompanionImportSource[] | undefined>(undefined);
   const [migrationState, setMigrationState] = useState<SetupMigrationState | null>(null);
+  const [detectedSource, setDetectedSource] = useState<SetupMigrationPreviewSummary | null>(
+    () => context.recommendedSource ?? null,
+  );
+  const [otherDesktops, setOtherDesktops] = useState<SetupMigrationSource[]>(
+    () => context.otherDesktops ?? [],
+  );
+  const [rechecking, setRechecking] = useState(false);
   const [steps, setSteps] = useState<FirstRunGuideStepId[] | null>(null);
   const [index, setIndex] = useState(0);
   const [importTab, setImportTab] = useState<'recent' | 'source'>('recent');
@@ -191,6 +207,7 @@ function FirstRunGuideBody({
   const wasParkedRef = useRef(parked);
   /** undefined = not read yet; null = this account has no readable balance (shown without it). */
   const [balance, setBalance] = useState<ModelAccessBalance | null | undefined>(undefined);
+  const parkedLocationRef = useRef<string | null>(null);
 
   const sourceTasks = useMemo(() => tasksBySource(scan ?? null), [scan]);
   const recentTasks = useMemo(() => recentTasksOf(scan ?? null), [scan]);
@@ -268,11 +285,16 @@ function FirstRunGuideBody({
   // Decide the steps once, when detection has answered; they do not shift under the person.
   useEffect(() => {
     if (steps || providersLoading || scan === undefined || companions === undefined) return;
-    setSteps(firstRunGuideSteps(context, {
+    const nextSteps = firstRunGuideSteps(context, {
       cloud: mode === 'cloud',
       hadModel: hasModel,
       hasLocalContent: tasksBySource(scan).length > 0 || companions.length > 0,
-    }));
+    });
+    setSteps(nextSteps);
+    if (context.initialStep) {
+      const targetIndex = nextSteps.indexOf(context.initialStep);
+      if (targetIndex >= 0) setIndex(targetIndex);
+    }
   }, [companions, context, hasModel, mode, providersLoading, scan, steps]);
 
   // A step action that leads to another page (connect a model, pick tasks, import a
@@ -292,9 +314,15 @@ function FirstRunGuideBody({
     );
     if (step === 'migration' && !migrationDialogOpen) {
       refreshMigration();
-      resumeFirstRunGuide();
+      const currentLocation = `${location.pathname}${location.search}`;
+      const navigatedAway = parkedLocationRef.current !== null && currentLocation !== parkedLocationRef.current;
+      // Do not pop the guide back over Settings when the user just jumped into a checklist item
+      // or started the checklist walkthrough from Migration Assistant.
+      if (getSetupMigrationWalkthrough() === null && !navigatedAway) {
+        resumeFirstRunGuide();
+      }
     }
-  }, [providers, migrationDialogOpen, parked, refreshMigration, step]);
+  }, [providers, location.pathname, location.search, migrationDialogOpen, parked, refreshMigration, step]);
 
   const canOpenBilling = canAccessBillingSettings({ mode, membershipKind: user?.membershipKind ?? null });
   // The official service's balance, read once when the model step is first shown. Only personal
@@ -314,9 +342,26 @@ function FirstRunGuideBody({
   const goNext = () => setIndex((current) => Math.min(current + 1, (steps?.length ?? 1) - 1));
   const goBack = () => setIndex((current) => Math.max(current - 1, 0));
 
-  const openMigration = () => {
+  const openMigration = (options?: SetupMigrationOpenOptions) => {
+    parkedLocationRef.current = `${location.pathname}${location.search}`;
     parkFirstRunGuide();
-    openSetupMigration();
+    openSetupMigration(options);
+  };
+
+  const recheckSources = async () => {
+    if (rechecking) return;
+    setRechecking(true);
+    try {
+      const result = await window.electronAPI?.setupMigration?.firstRunGuide?.({ recheck: true });
+      if (result?.show) {
+        setDetectedSource(result.recommendedSource ?? null);
+        setOtherDesktops(result.otherDesktops ?? []);
+      }
+    } catch {
+      // Keep the current view when a transient re-probe fails.
+    } finally {
+      setRechecking(false);
+    }
   };
 
   const selectedRecentTasks = useMemo(
@@ -371,7 +416,7 @@ function FirstRunGuideBody({
     navigate(`/cc-agent/${sessionId}`);
   };
 
-  const returning = context.migration || context.legacyMigrated;
+  const returning = context.migration || context.legacyMigrated || Boolean(context.hasOtherDesktops);
   const title = t(returning ? 'firstRunGuide.title.returning' : 'firstRunGuide.title.new');
   const migrationDone = migrationState?.lastRun ?? null;
   const pendingChecklist = migrationDone?.checklist.filter((item) => !item.done).length ?? 0;
@@ -387,6 +432,12 @@ function FirstRunGuideBody({
     [activeJob],
   );
   const jobRunning = activeJob?.status === 'running';
+
+  const startPendingChecklist = () => {
+    if (!migrationDone) return;
+    closeFirstRunGuide();
+    startChecklistWalkthrough(migrationDone.checklist, (item) => navigate(checklistRoute(item)));
+  };
 
   if (parked) {
     // The Migration Assistant is a modal of its own; the bar would only sit behind it.
@@ -458,34 +509,140 @@ function FirstRunGuideBody({
       <Centered>
         <StepHero icon={Archive} title={t('firstRunGuide.legacy.title')} body={t('firstRunGuide.legacy.body')} centered />
         <p className="max-w-[420px] text-center text-12 leading-relaxed text-[var(--confirm-desc)]">{t('firstRunGuide.legacy.note')}</p>
+        <Button
+          variant="secondary"
+          size="md"
+          type="button"
+          onClick={() => {
+            parkFirstRunGuide();
+            navigate('/settings?tab=providers');
+          }}
+        >
+          {t('firstRunGuide.legacy.openSettings')}
+        </Button>
       </Centered>
     );
   } else if (step === 'intro') {
     body = null;
   } else if (step === 'migration') {
     settled = migrationDone !== null;
+    const summaryChips = detectedSource
+      ? (
+          [
+            ['plugins', detectedSource.plugins],
+            ['skills', detectedSource.skills],
+            ['providers', detectedSource.providers],
+            ['mcpServers', detectedSource.mcpServers],
+            ['sshHosts', detectedSource.sshHosts],
+            ['settings', detectedSource.settings],
+          ] as const
+        )
+          .filter(([, count]) => count > 0)
+          .map(([kind, count]) => ({
+            kind,
+            label: t(`firstRunGuide.migration.summary.${kind}`, { count }),
+          }))
+      : [];
+    const hasUnavailableDesktops = !detectedSource && (Boolean(context.hasOtherDesktops) || otherDesktops.length > 0);
     body = (
       <Centered>
         <div className="flex items-center gap-4" aria-hidden="true">
-          <ComputerMark label={t('firstRunGuide.migration.from')} muted />
+          <ComputerMark
+            label={detectedSource?.name ?? t('firstRunGuide.migration.from')}
+            muted={!detectedSource}
+          />
           <ArrowRight size={18} strokeWidth={1.6} className="text-[var(--text-tertiary)]" />
           <ComputerMark label={t('firstRunGuide.migration.to')} />
         </div>
         <div className="flex max-w-[440px] flex-col items-center gap-1.5 text-center">
           <p className="text-20 font-medium leading-snug text-[var(--confirm-title)]">{t('firstRunGuide.migration.title')}</p>
           <p className="text-14 leading-relaxed text-[var(--confirm-desc)]">
-            {t(context.migration ? 'firstRunGuide.migration.body' : 'firstRunGuide.migration.manualBody')}
+            {detectedSource
+              ? t('firstRunGuide.migration.readyBody', { name: detectedSource.name })
+              : hasUnavailableDesktops
+                ? t('firstRunGuide.migration.unavailableBody')
+                : t(context.migration ? 'firstRunGuide.migration.body' : 'firstRunGuide.migration.manualBody')}
           </p>
         </div>
+        {!migrationDone && summaryChips.length > 0 ? (
+          <div className="flex max-w-[440px] flex-wrap justify-center gap-1.5">
+            {summaryChips.map((chip) => (
+              <Badge key={chip.kind} tone="outline">
+                {chip.label}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+        {!migrationDone && hasUnavailableDesktops && otherDesktops.length > 0 ? (
+          <ul className="flex w-full max-w-[440px] flex-col rounded-xl border border-[var(--border-default)] px-3.5 py-1 text-left">
+            {otherDesktops.slice(0, 3).map((desktop) => (
+              <li
+                key={desktop.deviceId}
+                className="flex flex-col gap-0.5 border-b border-[var(--border-default)] py-2 text-12 last:border-b-0"
+              >
+                <span className="truncate font-medium text-[var(--confirm-title)]">{desktop.name}</span>
+                <span className="leading-relaxed text-[var(--confirm-desc)]">
+                  {desktop.unavailable
+                    ? t(`setupMigration.source.unavailable.${desktop.unavailable}`)
+                    : t('setupMigration.source.ready')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {migrationDone ? (
           <DoneLine>
             {t('firstRunGuide.migration.done', { name: migrationDone.sourceName })}
             {pendingChecklist > 0 ? ` · ${t('setupMigration.settings.pending', { count: pendingChecklist })}` : ''}
           </DoneLine>
         ) : null}
-        <Button variant={migrationDone ? 'secondary' : 'cta'} size="lg" type="button" onClick={openMigration}>
-          {t('setupMigration.settings.start')}
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {migrationDone ? (
+            <>
+              {pendingChecklist > 0 ? (
+                <Button variant="cta" size="lg" type="button" onClick={startPendingChecklist}>
+                  {t('firstRunGuide.migration.finishChecklist', { count: pendingChecklist })}
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="lg" type="button" onClick={() => openMigration()}>
+                {t('setupMigration.settings.start')}
+              </Button>
+            </>
+          ) : detectedSource ? (
+            <>
+              <Button
+                variant="cta"
+                size="lg"
+                type="button"
+                onClick={() => openMigration({
+                  initialDeviceId: detectedSource.deviceId,
+                  initialSourceName: detectedSource.name,
+                  autoPreview: true,
+                })}
+              >
+                {t('firstRunGuide.migration.startFrom', { name: detectedSource.name })}
+              </Button>
+              {otherDesktops.length > 1 ? (
+                <Button variant="secondary" size="lg" tone="quiet" type="button" onClick={() => openMigration()}>
+                  {t('firstRunGuide.migration.chooseOther')}
+                </Button>
+              ) : null}
+            </>
+          ) : hasUnavailableDesktops ? (
+            <>
+              <Button variant="cta" size="lg" type="button" loading={rechecking} onClick={() => void recheckSources()}>
+                {t('firstRunGuide.migration.recheck')}
+              </Button>
+              <Button variant="secondary" size="lg" type="button" onClick={() => openMigration()}>
+                {t('setupMigration.settings.start')}
+              </Button>
+            </>
+          ) : (
+            <Button variant="cta" size="lg" type="button" onClick={() => openMigration()}>
+              {t('setupMigration.settings.start')}
+            </Button>
+          )}
+        </div>
       </Centered>
     );
   } else if (step === 'models') {
@@ -830,6 +987,11 @@ function FirstRunGuideBody({
           ) : null}
           {nativeToolsFound ? <DoneLine as="li">{t('firstRunGuide.finish.native')}</DoneLine> : null}
         </ul>
+        {migrationDone && pendingChecklist > 0 ? (
+          <Button variant="secondary" size="md" type="button" onClick={startPendingChecklist}>
+            {t('firstRunGuide.migration.finishChecklist', { count: pendingChecklist })}
+          </Button>
+        ) : null}
         {readyImportedItems.length > 0 ? (
           <div className="w-full max-w-[460px] overflow-hidden rounded-xl border border-[var(--border-default)]">
             {readyImportedItems.slice(0, FINISH_READY_LIMIT).map((item) => (
@@ -1127,7 +1289,7 @@ function StepHero({ icon, title, body, centered = false }: { icon: LucideIcon; t
 
 function ComputerMark({ label, muted = false }: { label: string; muted?: boolean }) {
   return (
-    <span className="flex w-[104px] flex-col items-center gap-2">
+    <span className="flex w-[124px] flex-col items-center gap-2">
       <span
         className={cn(
           'flex size-14 items-center justify-center rounded-xl border border-[var(--border-default)]',
@@ -1136,7 +1298,7 @@ function ComputerMark({ label, muted = false }: { label: string; muted?: boolean
       >
         <Laptop size={24} strokeWidth={1.5} />
       </span>
-      <span className="text-12 text-[var(--confirm-desc)]">{label}</span>
+      <span className="max-w-full truncate text-center text-12 text-[var(--confirm-desc)]">{label}</span>
     </span>
   );
 }

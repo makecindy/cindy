@@ -121,6 +121,8 @@ describe('buildAiModelGroupDiscovery', () => {
         id: 'offline-custom',
         name: '已断连路由',
         models: ['GPT-5.4 Mini'],
+        // Older custom routes without an explicit effort still expose the route default.
+        effort: 'medium',
         strategy: 'order',
         sources: 1,
         available: false,

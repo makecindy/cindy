@@ -1263,6 +1263,7 @@ export class Maker {
       ),
       logger: this.logger,
       permissionMode: startOpts.permissionMode,
+      resumedFromNativeSession: Boolean(startOpts.resumeSessionId),
       // 透传 remoteHostId 让 host 层在 hot path 上能 O(1) 判 local/remote
       // (不用每次 send 回 DB 读 SessionMeta — register.ts checkWorkDirExists 走这条)。
       remoteHostId: meta.remoteHostId ?? null,
@@ -2027,7 +2028,10 @@ export class Maker {
    *              optional runtime 不注册 agent，并在这里明确返回 false。
    * authReady / identity: 走 deps.auth.getState()。
    */
-  async getAgentStatus(agentKind: AgentKind): Promise<{
+  async getAgentStatus(
+    agentKind: AgentKind,
+    options?: { binaryOnly?: boolean },
+  ): Promise<{
     binaryReady: boolean;
     binaryPath: string | null;
     authReady: boolean;
@@ -2046,6 +2050,16 @@ export class Maker {
       binaryPath = agent.getBinaryPath() || null;
     } catch {
       binaryPath = null;
+    }
+    // Callers that only gate on binary availability (send readiness, plugin route
+    // checks) can skip agent.getAuthState(), avoiding synchronous CLI spawns /
+    // auth-file reconciliation on every send.
+    if (options?.binaryOnly) {
+      return {
+        binaryReady: binaryPath !== null,
+        binaryPath,
+        authReady: false,
+      };
     }
     const auth = await agent.getAuthState();
     return {

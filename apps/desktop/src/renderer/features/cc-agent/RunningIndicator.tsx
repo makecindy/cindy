@@ -15,7 +15,7 @@
  *   中心与脚底对齐;减少动效或窗口隐藏时停在待机第 0 帧。
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type AnimationEventHandler, type CSSProperties } from 'react';
 import { Check } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -98,9 +98,15 @@ const STAR_MOTION: Record<Exclude<RunningIndicatorPhase, 'done'>, StarMotion> = 
 
 const STAR_PART_CLASS = { main: 'star-main', sparkA: 'star-spark-a', sparkB: 'star-spark-b' } as const;
 
-function StarPart({ part }: { part: keyof typeof STAR_PART_CLASS }) {
+function StarPart({
+  part,
+  onAnimationIteration,
+}: {
+  part: keyof typeof STAR_PART_CLASS;
+  onAnimationIteration?: AnimationEventHandler<HTMLSpanElement>;
+}) {
   return (
-    <span className={`star-part ${STAR_PART_CLASS[part]}`}>
+    <span className={`star-part ${STAR_PART_CLASS[part]}`} onAnimationIteration={onAnimationIteration}>
       <span className="star-inner">
         <RunningSparklePart part={part} size={14} />
       </span>
@@ -120,20 +126,21 @@ function SparkleIndicator({ phase, still }: { phase: Exclude<RunningIndicatorPha
   useEffect(() => {
     if (still) setMotion(target);
   }, [still, target]);
-  const handleIteration = () => {
-    if (motion !== target) setMotion(target);
+  // 仅在等待本圈结束切换阶段时挂接 .star-main 的 animationiteration,稳态零 JS 动画事件回调;
+  // 旋转式里大星内层 .star-inner 也会冒泡,按 target === currentTarget 只认外层。
+  const waitingToSwitch = !still && motion !== target;
+  const handleMainIteration: AnimationEventHandler<HTMLSpanElement> = (event) => {
+    if (event.target === event.currentTarget) setMotion(target);
   };
 
   return (
     <span
       aria-hidden
       className={cn('relative inline-block h-[14px] w-[14px] shrink-0', !still && `star-${motion}`)}
-      // 只认大星外层的 animationiteration:内层与小星的循环冒泡上来也会触发,要按 target 过滤。
-      onAnimationIteration={(event) => {
-        if ((event.target as HTMLElement).classList.contains('star-main')) handleIteration();
-      }}
+      // 只做 layout/style 隔离,不加 paint(迸火花小星会越出 14px 边界,paint 会裁切)。
+      style={{ contain: 'layout style' }}
     >
-      <StarPart part="main" />
+      <StarPart part="main" onAnimationIteration={waitingToSwitch ? handleMainIteration : undefined} />
       <StarPart part="sparkA" />
       <StarPart part="sparkB" />
     </span>

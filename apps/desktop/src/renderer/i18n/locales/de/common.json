@@ -1600,6 +1600,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Alles ist aufgebraucht",
+      "unread": "Kontingent noch nicht abgerufen",
+      "empty": "Noch nichts mit Kontingent vorhanden",
+      "low": "{{n}} Konten gehen zur Neige",
+      "usedOne": "{{name}} ist aufgebraucht",
+      "usedMany": "{{n}} Konten sind aufgebraucht",
+      "fineOne": "{{name}} hat genug übrig",
+      "fineBoth": "Beide Konten haben genug übrig",
+      "fineAll": "Alle {{n}} Konten haben genug übrig",
+      "count": "{{n}} Konten"
+    },
+    "pool": {
+      "lowAll": "Alle gehen zur Neige",
+      "low": "{{n}} gehen zur Neige",
+      "usedAll": "Alle aufgebraucht",
+      "used": "{{n}} aufgebraucht",
+      "nextReset": "erste Zurücksetzung"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1754,7 +1773,8 @@
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
       "deviceNotSynced": "{{name}} (noch nicht synchronisiert)",
       "deviceJoiner": " + ",
-      "allDevices": "Alle Geräte = {{list}}."
+      "allDevices": "Alle Geräte = {{list}}.",
+      "spendLine": "{{spent}} ausgegeben · {{value}} Abo-Wert"
     },
     "manage": {
       "balance": "Guthaben · füllt sich nicht von selbst auf",
@@ -1852,7 +1872,14 @@
       "showSource": "{{name}} im Menü anzeigen",
       "reorderHint": "Zum Neuordnen ziehen oder das Aktionsmenü verwenden",
       "moveUp": "Nach oben verschieben",
-      "moveDown": "Nach unten verschieben"
+      "moveDown": "Nach unten verschieben",
+      "needsInput_one": "{{n}} Aufgabe braucht deine Eingabe",
+      "needsInput_other": "{{n}} Aufgaben brauchen deine Eingabe",
+      "unreadCount_one": "{{n}} ungelesen",
+      "unreadCount_other": "{{n}} ungelesen",
+      "moreRunning": "+{{n}} laufen",
+      "runningCount_one": "{{n}} läuft",
+      "runningCount_other": "{{n}} laufen"
     }
   },
   "settings": {
@@ -1887,7 +1914,7 @@
       "usage": "Nutzungsverlauf",
       "personalization": "Personalisierung",
       "apiKeys": "Tool-Schlüssel",
-      "voiceInput": "Spracheingabe",
+      "voiceInput": "Sprache",
       "shortcuts": "Tastenkombinationen",
       "agentIsland": "Dynamic Island",
       "import": "Sitzungsimport",
@@ -1930,7 +1957,7 @@
       "linkOpen": "Links öffnen",
       "streamFade": "Antwortanimation",
       "compatMode": "Tipps",
-      "voiceInput": "Spracheingabe",
+      "voiceInput": "Sprache",
       "import": "Sitzungsimport",
       "providers": "Anbieter",
       "remote": "Remote-Rechner",
@@ -3168,8 +3195,8 @@
       "hideKey": "Schlüssel ausblenden"
     },
     "voiceInput": {
-      "title": "Spracheingabe",
-      "description": "Sprache, Mikrofon, Tastenkürzel, Überarbeitung und Stummschaltung während der Spracheingabe festlegen.",
+      "title": "Sprache",
+      "description": "Globale Sprachgespräche, gemeinsame Erkennung (Mikrofon, Sprache, Stimmabdruck, Wörterbuch) und Diktat einrichten.",
       "saveFailed": "Spracheingabe-Einstellungen konnten nicht gespeichert werden: {{message}}",
       "sections": {
         "serviceSource": "Dienstquelle",
@@ -3178,7 +3205,11 @@
         "preferences": "Einstellungen",
         "usageData": "Nutzung",
         "speakerFilter": "Stimmabdruckfilter",
-        "offlineAsr": "Offline-Erkennung"
+        "offlineAsr": "Offline-Erkennung",
+        "conversation": "Sprachgespräch",
+        "shared": "Gemeinsame Erkennung & Audio",
+        "dictionary": "Persönliches Sprachwörterbuch",
+        "dictation": "Sprachdiktat"
       },
       "serviceSource": {
         "label": "Sprachdienst",
@@ -3333,7 +3364,7 @@
       },
       "interactionSound": {
         "label": "Signaltöne",
-        "hint": "Kurze Signaltöne beim Start und Ende der Spracheingabe abspielen.",
+        "hint": "Kurze Signaltöne bei Start und Ende der Spracheingabe sowie bei Beginn, Unterbrechung und Wiederverbindung von Sprachanrufen abspielen.",
         "ariaLabel": "Signaltöne umschalten"
       },
       "fastActivation": {
@@ -3362,7 +3393,7 @@
         },
         "dictionary": {
           "label": "Benutzerdefiniertes Wörterbuch",
-          "hint": "Füge Namen, Produktbegriffe, Fachbegriffe oder häufige Erkennungsfehler hinzu, die bei der Überarbeitung priorisiert werden sollen.",
+          "hint": "Namen, Begriffe oder häufige Fehlerkennungen eintragen, damit Sprachgespräche und Diktat sie bevorzugen.",
           "ariaLabel": "Benutzerdefiniertes Wörterbuch",
           "autoLearning": {
             "label": "Automatisches Lernen",
@@ -3595,6 +3626,41 @@
             "unavailable": "Das Erkennungsmodell ist gerade nicht verfügbar. Versuche es später erneut."
           }
         }
+      },
+      "conversation": {
+        "caption": "Gilt für Sprachmodus und Vorlesen in allen Aufgaben. Freunde übernehmen diese Einstellungen standardmäßig und können Modus oder Stimme überschreiben.",
+        "mode": {
+          "label": "Standard-Gesprächsmodus",
+          "hint": "Echtzeit-Sprache nutzt Vollduplex-Audio mit geringer Latenz; Sprachsynthese kombiniert das Chatmodell mit TTS.",
+          "realtime": "Echtzeit-Sprache",
+          "speech": "Sprachsynthese"
+        },
+        "realtimeModel": {
+          "label": "Echtzeit-Sprachmodell",
+          "hint": "Für Vollduplex-Echtzeitgespräche."
+        },
+        "speechModel": {
+          "label": "Sprachsynthese-Modell",
+          "hint": "Für Sprachsynthese-Gespräche und Vorlesen."
+        },
+        "voice": {
+          "label": "Standardstimme",
+          "hint": "Stimmen direkt im Auswahlmenü vorhören."
+        },
+        "sentencePlayback": {
+          "label": "Satzweise Wiedergabe"
+        },
+        "openingGreeting": {
+          "label": "Begrüßung zum Start",
+          "hint": "Spielt nach dem Startton eine kurze gesprochene Begrüßung ab, damit klar ist, dass die Aufnahme bereit ist."
+        },
+        "byok": {
+          "label": "Modellanbieter verwalten (BYOK)"
+        },
+        "secondarySpeechTitle": "Reserve: Sprachsynthese & Vorlesen",
+        "secondarySpeechHint": "Für das Vorlesen und Freunde mit Sprachsynthese-Überschreibung.",
+        "secondaryRealtimeTitle": "Reserve: Echtzeit-Modell & Stimme",
+        "secondaryRealtimeHint": "Für Freunde mit Echtzeit-Überschreibung."
       }
     },
     "sessionImport": {
@@ -4707,7 +4773,22 @@
         },
         "retryPlugin": "Erneut versuchen",
         "officialModelPlugins": "Offizielle Modell-Plugins",
-        "moreLocal": "Weitere lokale Server"
+        "moreLocal": "Weitere lokale Server",
+        "googleGeminiSubscription": {
+          "subtitle": "Google Gemini-Abonnement über das offizielle Antigravity-Plugin verbinden, ohne API key.",
+          "preparing": "Antigravity-Plugin wird vorbereitet…",
+          "enabling": "Antigravity-Plugin wird aktiviert…",
+          "installing": "Antigravity-Plugin wird installiert…",
+          "awaitingConsent": "Bestätige die Installation des Antigravity-Plugins im Berechtigungsdialog.",
+          "cancelledNote": "Installiere das Antigravity-Plugin, um dein Google Gemini-Abonnement zu verbinden.",
+          "installAction": "Antigravity-Plugin installieren",
+          "detecting": "Google Gemini-Laufzeitumgebung wird geprüft…",
+          "connectedHeading": "Verbundene Google-Konten",
+          "signInWithGoogle": "Mit Google anmelden",
+          "addAnotherAccount": "Weiteres Google-Konto anmelden",
+          "signingInHint": "Schließe die Google-Anmeldung im geöffneten Browserfenster ab.",
+          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -7816,7 +7897,7 @@
         "hostNote": "Aktualisieren Sie den Cindy-Hintergrunddienst über den Paketmanager oder die Kommandozeile des Computers. Den Pi-Kernel verwalten Sie in den Remote-Einstellungen.",
         "openRemoteSettings": "Remote-Einstellungen öffnen",
         "availableNote": "Update von {{current}} auf {{target}} verfügbar. Jetzt aktualisieren lädt die Version herunter und startet Cindy neu.",
-        "busyHint": "Auf diesem Gerät laufen gerade Aufgaben oder Hintergrundprozesse. Ein sofortiges Update unterbricht sie.",
+        "busyHint": "Auf diesem Gerät laufen derzeit Aufgaben oder Hintergrundarbeiten. Ein sofortiges Update unterbricht sie; Gesprächsaufgaben lassen sich danach über „Aufgabe fortsetzen“ weiterführen.",
         "downloadingNote": "{{version}} wird auf diesem Gerät heruntergeladen. Cindy startet danach automatisch neu. Sie können dieses Fenster schließen.",
         "relaunchingNote": "Neustart zur Installation von {{version}}. Die Verbindung wird kurz unterbrochen.",
         "upToDateNote": "Version {{version}} ist bereits aktuell im Update-Kanal dieses Geräts.",
@@ -7829,7 +7910,13 @@
         "legacyPolicyNote": "Aktualisieren Sie Cindy auf diesem Gerät auf eine neuere Version, um automatische Updates und Zeitfenster aus der Ferne zu verwalten.",
         "policySaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
         "installNow": "Jetzt auf {{version}} aktualisieren",
-        "done": "Fertig"
+        "done": "Fertig",
+        "activityIdle": "Derzeit laufen keine Aufgaben. Bereit für das Update.",
+        "activityTasksOnly_one": "Derzeit ist {{count}} Aufgabe in Bearbeitung. Durch den Neustart wird sie kurz unterbrochen und lässt sich nach dem Update über „Aufgabe fortsetzen“ weiterführen.",
+        "activityTasksOnly_other": "Derzeit sind {{count}} Aufgaben in Bearbeitung. Durch den Neustart werden sie kurz unterbrochen und lassen sich nach dem Update jeweils über „Aufgabe fortsetzen“ weiterführen.",
+        "activityTasksAndBackground_one": "Derzeit laufen {{count}} Aufgabe sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Die Aufgabe lässt sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
+        "activityTasksAndBackground_other": "Derzeit laufen {{count}} Aufgaben sowie Hintergrundarbeit (Befehle, Generierung oder Zeitpläne). Aufgaben lassen sich nach dem Update fortsetzen; Hintergrundbefehle und laufende Generierungen werden beendet.",
+        "activityBackgroundOnly": "Es laufen keine Gesprächsaufgaben, aber Hintergrundbefehle, Generierungen oder geplante Läufe sind aktiv und werden beim Neustart beendet."
       }
     },
     "imBot": {
@@ -10908,9 +10995,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} sieht Aufgaben auf diesem Computer an",
+      "tooltipViewingMany": "{{count}} Geräte (einschließlich {{name}}) sehen Aufgaben auf diesem Computer an",
+      "tooltipExecutingOne": "{{name}} führt eine Aufgabe auf diesem Computer aus",
+      "tooltipExecutingMany": "{{count}} Geräte (einschließlich {{name}}) führen Aufgaben auf diesem Computer aus"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10945,15 +11034,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Sieht hier an",
+        "viewingBadge": "Ansicht",
+        "executingThisMac": "Führt hier aus",
+        "executingBadge": "Führt hier aus"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Sieht Aufgaben auf diesem Computer an",
+        "executingThisMac": "Führt eine Aufgabe auf diesem Computer aus"
       },
       "thisDeviceTitle": "Dieses Gerät",
       "thisDeviceDisabledHint": "Aktiviere oben die Fernsteuerung, um Remote-Desktop und SSH-Zugriff zu konfigurieren.",
@@ -11230,7 +11323,14 @@
     "confirm": "Weiter",
     "migrating": "Daten werden migriert, bitte warten…",
     "failedTitle": "Migration unvollständig",
-    "failedDescription": "Die Datenmigration konnte diesmal nicht abgeschlossen werden. Du kannst {{appName}} weiter nutzen — bei deiner nächsten Anmeldung wird die Migration automatisch erneut versucht."
+    "failedDescription": "Die Datenmigration konnte diesmal nicht abgeschlossen werden. Du kannst {{appName}} weiter nutzen — bei deiner nächsten Anmeldung wird die Migration automatisch erneut versucht.",
+    "continueUsing": "Weiterverwenden",
+    "stage": {
+      "db": "Datenbank wird migriert…",
+      "media": "Mediendateien werden migriert…",
+      "dialogues": "Gesprächsverlauf wird migriert…",
+      "browser": "Browserprofil wird migriert…"
+    }
   },
   "splash": {
     "tips": {
@@ -11649,7 +11749,6 @@
     "historyForwardUnavailable": "Keine nächste Aufgabe",
     "minimize": "Minimieren",
     "maximize": "Maximieren",
-
     "restore": "Wiederherstellen",
     "close": "Schließen",
     "menuItems": {
@@ -13419,6 +13518,7 @@
         "threadRecent": "Neueste Nachrichten im Thread",
         "threadNew": "Neue Nachrichten im Thread",
         "replyingTo": "Antwort an „{{name}}“: {{text}}",
+        "filesUnavailable": "Einige Links verweisen auf Ordner, leere oder nicht mehr vorhandene Dateien. Diese wurden nicht angehängt.",
         "filesOutsideWorkingDir": "Dateien außerhalb des Arbeitsverzeichnisses wurden nicht angehängt.",
         "modelFallback": "Das ausgewählte Modell ist auf diesem Computer nicht verfügbar, daher antwortet diesmal {{model}}.",
         "modelFallbackUnnamed": "Das ausgewählte Modell ist auf diesem Computer nicht verfügbar, daher antwortet diesmal ein hier verfügbares Modell.",
@@ -13904,7 +14004,7 @@
     "import": {
       "title": "Freund importieren",
       "entry": "Agent importieren",
-      "description": "Wähle aus, was du aus Hermes oder OpenClaw übernehmen möchtest.",
+      "description": "Wähle aus, was du von Hermes, OpenClaw oder Grok Bot mitbringen möchtest.",
       "empty": "Auf diesem Computer wurde kein installierter Agent gefunden.",
       "personality": "Persönlichkeit und Gewohnheiten",
       "memory": "Erinnerungen",
@@ -13972,6 +14072,21 @@
       "botsNote": "Nach dem Import werden diese Bots in {{source}} gestoppt und vom Freund übernommen.",
       "sourceDisabled": "Bereits ausgeschaltet",
       "botOwner": "Eigentümer-ID {{id}}",
+      "grokBotTitle": "Aus Grok Bot importieren",
+      "grokBotHint": "Grok Bot speichert Erinnerungen und Skills in der Cloud. Kopiere den Export-Prompt in deinen Bot – in Downloads gespeicherte Dateien erscheinen hier automatisch, oder füge die Antwort ein bzw. wähle eine Datei.",
+      "grokBotCopyPrompt": "Export-Prompt kopieren",
+      "grokBotPromptCopied": "Prompt kopiert",
+      "grokBotOpenApp": "Grok Bot öffnen",
+      "grokBotImportClipboard": "Aus Zwischenablage importieren",
+      "grokBotPasteToggle": "Antwort einfügen",
+      "grokBotPastePlaceholder": "JSON-Antwort von Grok Bot einfügen…",
+      "grokBotPasteSubmit": "Prüfen und weiter",
+      "grokBotChooseFile": "Exportdatei wählen",
+      "grokBotExportInvalid": "Es wurde kein gültiger Grok-Bot-Export erkannt. Kopiere die vollständige JSON-Antwort des Bots oder wähle eine Exportdatei (.json / .zip).",
+      "grokBotExportSecrets": "Dieser Export enthält anscheinend Schlüssel oder Tokens und wurde blockiert. Entferne sensible Daten und exportiere erneut.",
+      "grokBotReviewNote": "Nicht ausgewählte Erinnerungen und Automationen werden nicht blind übernommen – dein neuer Freund hilft dir im Chat beim Prüfen und Anpassen.",
+      "grokBotPausedNote": "Direkt importierte Automationen starten pausiert. Schalte die Originale in Grok Bot aus, bevor du sie hier aktivierst.",
+      "chatGrokBotReview": "Dein Freund ist mit importierter Persönlichkeit und den ausgewählten Skills bereit. Damit keine veralteten Fakten oder fehlerhaften Automationen blind übernommen werden, liegen die übrigen {{memories}} Erinnerungen und {{automations}} Automationen (samt ursprünglicher Verbindungen) in {{file}} im Arbeitsbereich.\n\nAntworte mit „Prüfung starten“, dann gehen wir gemeinsam durch, was ins Gedächtnis soll und wie jede Automation sauber für Cindy angepasst wird.",
       "loading": "Installierte Agents werden gesucht…"
     },
     "learning": {
@@ -14344,11 +14459,15 @@
         "add": "Echtzeit-Audiomodelle hinzufügen",
         "off": "Sprachsynthese verwenden",
         "proTitle": "Echtzeit-Sprache Pro",
-        "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung zu einem höheren Nutzungstarif auf eigene Kosten.",
+        "standardCostHint": "Die Standard-Stufe reagiert schnell und ist günstiger, typischerweise ca. {{price}}/Min. (Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
+        "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung, typischerweise ca. {{price}}/Min. (höherer Tarif als Standard, Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
+        "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
+        "proOptionHint": "Ca. {{price}}/Min. · Pro-Stufe, besseres Verständnis, nutzungsbasiert",
         "byokHint": "Du kannst auch deinen eigenen API-Schlüssel nutzen (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM oder kompatible Proxys).",
         "manageByok": "Eigener API-Schlüssel"
       },
       "openConversation": "Gespräch öffnen",
+      "dragFloatingBar": "Zum Verschieben ziehen, zum Zurücksetzen doppelklicken",
       "inCallWith": "Im Anruf mit {{name}}",
       "showDetails": "Anruftranskript anzeigen",
       "hideDetails": "Anruftranskript ausblenden",
@@ -14368,6 +14487,9 @@
       },
       "settingsTitle": "Stimme",
       "openSettings": "Stimmeinstellungen",
+      "expand": "Mehr",
+      "collapse": "Weniger",
+      "tapForMoreHint": "Klicken für Transkript & Einstellungen",
       "startConversation": "Sprachgespräch starten",
       "settingsHint": "Bei Anrufen mit Sprachsynthese gelten das folgende Modell und die Stimme auch für das Vorlesen von Nachrichten.",
       "previewNeedsChat": "Starte ein Gespräch mit diesem Freund, um eine Stimme anzuhören.",
@@ -14464,6 +14586,20 @@
       "callHistoryTitle": "Sprachanruf",
       "you": "Du",
       "companion": "Freund",
+      "companionOverride": {
+        "globalSummaryTitle": "Aktuelle globale Spracheinstellungen",
+        "globalUnconfigured": "Kein Sprachmodell konfiguriert",
+        "openGlobalSettings": "Globale Spracheinstellungen öffnen",
+        "modeLabel": "Gesprächsmodus",
+        "modeHint": "Folgt standardmäßig den globalen Einstellungen; hier optional für diesen Freund überschreiben.",
+        "followGlobalMode": "Global folgen ({{mode}})",
+        "voiceLabel": "Stimme des Freundes",
+        "followGlobalVoice": "Global folgen ({{voice}})",
+        "voiceFallbackNotice": "Die gespeicherte Stimme passt nicht zum aktuellen globalen Modell und nutzt vorübergehend die globale Stimme.",
+        "modeModelUnavailable": "Für diesen Modus ist kein Modell konfiguriert. Richte es in Einstellungen → Sprache ein.",
+        "resetToGlobal": "Global folgen wiederherstellen",
+        "footerHint": "Hier werden nur Modus- und Stimm-Überschreibungen gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen unter Einstellungen → Sprache."
+      },
       "callInProgress": "Im Anruf",
       "callSendFailed": "Senden fehlgeschlagen. Dein Gesprochenes wurde beibehalten.",
       "handoff": {
@@ -14476,7 +14612,15 @@
       "taskFromCall": "Arbeit aus diesem Anruf",
       "viewTaskProgress": "Fortschritt anzeigen",
       "liveDraft": "Wird transkribiert",
-      "questionDraft": "Wartet auf Bestätigung"
+      "questionDraft": "Wartet auf Bestätigung",
+      "refreshModels": "Sprachmodelle aktualisieren",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "Neue Antwort",
@@ -16983,6 +17127,7 @@
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",
     "askUserQuestion": {
+      "recommended": "Empfohlen",
       "unanswered": "Unbeantwortet",
       "withdrawn": "Keine Antwort mehr nötig",
       "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nDein Entwurf bleibt erhalten. Du kannst ihn als Ergänzung senden.",
@@ -17283,7 +17428,7 @@
       "piManagerUnavailable": "Der Remote-Pi-Manager ist noch nicht bereit. Versuche es in Kürze erneut. Falls das Problem bestehen bleibt, installiere Pi unter Einstellungen → Remote-Rechner neu.",
       "piBundledNodeMissing": "Auf dem Remote-Host fehlt die Laufzeitumgebung (Node.js). Klappe den Host unter Einstellungen → Remote-Rechner auf und klicke zuerst bei Claude Code oder Codex auf „Installieren“ (beide enthalten Node.js). Starte dann eine Pi-Aufgabe.",
       "remoteCompactEncryptedContent": "Die Kontextkomprimierung ist fehlgeschlagen, weil das Modell den verschlüsselten Verlauf nicht lesen konnte. Die automatische Fortsetzung wurde nicht abgeschlossen. Versuche es erneut, um eine Wiederherstellung zu versuchen.",
-      "contextOverflow": "Diese Nachricht allein überschreitet das Kontextfenster des Modells. Deshalb kann Cindy sie nicht in einer neuen Agent-Sitzung fortsetzen. Kürze die Eingabe oder entferne einen großen Anhang und versuche es erneut.",
+      "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
       "attachmentAccessDeniedTitle": "Cindy kann den ursprünglichen Anhang nicht lesen. Die Nachricht wurde nicht gesendet.",
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",
       "providerSafetyRefusalWithProvider": "Die Sicherheitsrichtlinie von {{provider}} hat diese Antwort blockiert. Passe deine Anfrage an und sende sie erneut.",
@@ -17792,7 +17937,9 @@
         "label": "Verbindung wird wiederhergestellt",
         "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
         "labelWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}",
-        "groupSwitch": "Wechsel zu einem anderen Computer"
+        "groupSwitch": "Wechsel zu einem anderen Computer",
+        "providerRestarting": "Anbieter wird neu gestartet – warte auf Wiederverbindung…",
+        "providerRestartingWithProgress": "Anbieter wird neu gestartet – warte auf Wiederverbindung ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Von {{from}} zu {{to}} gewechselt",
@@ -17930,6 +18077,7 @@
       "botSentNamed": "Von Freund „{{name}}“ gesendet",
       "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
       "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+      "groupViewChat": "Gruppenchat anzeigen",
       "orcaFromLead": "Nachricht vom Lead",
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
@@ -24396,7 +24544,9 @@
       "mcpTokenCopy": "MCP · {{url}} · Zugangsdaten können mit „Schlüssel“ kopiert werden",
       "checklistDescriptionWithKeys": "Anmeldungen und Systemberechtigungen bleiben auf dem ursprünglichen Computer; Schlüssel werden erst kopiert, wenn „{{name}}“ es erlaubt. Schließe den Rest nach der Übernahme über diese Liste ab.",
       "partialSections": "Einige Inhalte auf dem anderen Computer konnten diesmal nicht gelesen werden ({{sections}}). Unten steht nur, was gelesen wurde.",
-      "skillLocalTransfer": "Verschlüsselte Übertragung von „{{name}}“ (dort bestätigt)"
+      "skillLocalTransfer": "Verschlüsselte Übertragung von „{{name}}“ (dort bestätigt)",
+      "expandDetails": "Details anzeigen",
+      "collapseDetails": "Details ausblenden"
     },
     "permissions": {
       "title": "Plugin-Berechtigungen bestätigen",
@@ -24404,13 +24554,15 @@
       "description_other": "Nach der Installation erhalten die folgenden {{count}} Plugins diese Berechtigungen. Mit der Bestätigung werden sie gemeinsam installiert.",
       "pluginTitle": "{{name}} · Version {{version}}",
       "confirm_one": "{{count}} Plugin erlauben und installieren",
-      "confirm_other": "{{count}} Plugins erlauben und installieren"
+      "confirm_other": "{{count}} Plugins erlauben und installieren",
+      "skipAll": "Plugins überspringen und weiter"
     },
     "running": {
       "progress": "Übernahme: {{completed}} von {{total}} erledigt",
       "label": "Wird übernommen…",
       "confirm": "Wähle auf „{{name}}“ „Erlauben“.",
-      "confirmCode": "Beide Computer sollten denselben Code anzeigen:"
+      "confirmCode": "Beide Computer sollten denselben Code anzeigen:",
+      "confirmRemaining": "Läuft ab in {{time}}"
     },
     "done": {
       "summary_one": "{{count}} Element von „{{name}}“ übernommen",
@@ -24423,7 +24575,9 @@
       "checklistDescription": "Du findest diese Liste später auch unter Einstellungen → Allgemein.",
       "restartHint": "Einige Einstellungen werden wirksam, nachdem du Cindy erneut geöffnet hast.",
       "finish": "Fertig",
-      "finishReload": "Fertig und neu laden"
+      "finishReload": "Fertig und neu laden",
+      "retryFailed_one": "{{count}} fehlgeschlagenes Element erneut versuchen",
+      "retryFailed_other": "{{count}} fehlgeschlagene Elemente erneut versuchen"
     },
     "failure": {
       "generic": "Konnte nicht übernommen werden ({{code}})",
@@ -24542,6 +24696,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} erledigtes Element",
+      "completedGroup_other": "{{count}} erledigte Elemente",
+      "android-automation": {
+        "title": "Android-Automatisierung aktivieren",
+        "detail": "Richte ADB ein und autorisiere dein Android-Gerät auf diesem Computer",
+        "action": "Aktivieren"
       }
     },
     "settingsGroups": {
@@ -24681,7 +24842,8 @@
     "legacy": {
       "title": "Deine Daten aus der vorherigen Version sind da",
       "body": "Frühere Sitzungen, Mediendateien und die Anmeldungen des Agent-Browsers wurden in diese Version übernommen und sind einsatzbereit.",
-      "note": "Von dir autorisierte Schlüssel und Zugangsdaten von Drittanbietern werden nicht mit den Daten übernommen. Autorisiere sie in den Einstellungen erneut oder gib sie erneut ein."
+      "note": "Von dir autorisierte Schlüssel und Zugangsdaten von Drittanbietern werden nicht mit den Daten übernommen. Autorisiere sie in den Einstellungen erneut oder gib sie erneut ein.",
+      "openSettings": "Zugangsdaten in den Einstellungen prüfen"
     },
     "intro": {
       "lead": "Cindy ist der KI-Assistent, der dir hilft, Wirklichkeit werden zu lassen, was du dir vornimmst.",
@@ -24706,7 +24868,28 @@
       "manualBody": "Wenn du Cindy auf einem anderen Computer verwendet hast, kann der Migrationsassistent dessen Plugins, Skills, Einstellungen und Verbindungen auf diesen Computer kopieren.",
       "done": "Von „{{name}}“ migriert",
       "from": "Alter Computer",
-      "to": "Dieser Computer"
+      "to": "Dieser Computer",
+      "readyBody": "„{{name}}“ ist in deinem Konto bereits eingerichtet. Der Migrationsassistent kann die Konfiguration auf diesen Computer kopieren; Schlüssel werden erst kopiert, wenn du dort „Erlauben“ wählst.",
+      "unavailableBody": "Andere Computer deines Kontos sind offline oder haben die Fernverbindung deaktiviert. Öffne Cindy dort und prüfe erneut oder öffne den Migrationsassistenten.",
+      "startFrom": "Von „{{name}}“ migrieren",
+      "chooseOther": "Anderen Computer wählen",
+      "recheck": "Erneut prüfen",
+      "finishChecklist_one": "{{count}} verbleibendes Element erledigen",
+      "finishChecklist_other": "{{count}} verbleibende Elemente erledigen",
+      "summary": {
+        "plugins_one": "{{count}} Plugin",
+        "plugins_other": "{{count}} Plugins",
+        "skills_one": "{{count}} Skill",
+        "skills_other": "{{count}} Skills",
+        "providers_one": "{{count}} Anbieter",
+        "providers_other": "{{count}} Anbieter",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCPs",
+        "sshHosts_one": "{{count}} SSH-Server",
+        "sshHosts_other": "{{count}} SSH-Server",
+        "settings_one": "{{count}} Einstellungsgruppe",
+        "settings_other": "{{count}} Einstellungsgruppen"
+      }
     },
     "models": {
       "title": "Cindy ein Modell geben",
@@ -24770,6 +24953,12 @@
     "settings": {
       "title": "Einführung",
       "description": "Sieh dir noch einmal an, wie du Cindy kennenlernst, von einem anderen Computer migrierst, ein Modell verbindest und Vorhandenes übernimmst.",
+      "open": "Einführung öffnen"
+    },
+    "offerBanner": {
+      "ready": "„{{name}}“ ist bereit für die Migration auf diesen Computer.",
+      "generic": "Schließe die Einrichtung von Cindy auf diesem Computer ab.",
+      "migrate": "Jetzt migrieren",
       "open": "Einführung öffnen"
     }
   },
@@ -25135,8 +25324,11 @@
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
       "autoTab": "Auto",
       "routeDefault": "Routenstandard",
-      "taskEffortHint": "Gilt nur für diese Aufgabe; Standard der Route „{{name}}“ bleibt unverändert",
-      "draftEffortHint": "Gilt nur für diese neue Aufgabe; Standard der Route „{{name}}“ bleibt unverändert"
+      "taskEffortHint": "Nur diese Aufgabe",
+      "draftEffortHint": "Nur diese Aufgabe",
+      "routeSettings": "Routing-Einstellungen",
+      "customEffort": "Benutzerdefiniert",
+      "restoreCustomEffort": "Auf benutzerdefiniert zurücksetzen"
     },
     "why": {
       "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
@@ -25204,8 +25396,7 @@
       "moreStrategies": "Weitere Optionen",
       "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
-      "effortUnset": "Nicht festgelegt",
-      "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
+      "effortHint": "Standard für Quellen ohne eigene Einstellung; unterstützt ein Modell diese Stufe nicht, wird die nächstgelegene verwendet.",
       "weight": "Gewichtung",
       "weightAria": "Gewichtung für „{{name}}“",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
@@ -25458,7 +25649,12 @@
     "sourceShort_blank": "Neu",
     "sourceShort_existing": "Ordner",
     "sourceShort_repository": "Repository",
-    "automaticMain": "Hauptordner · Automatisch",
+    "folderExists": "Ordner bereits vorhanden",
+    "pathOccupied": "Name bereits vergeben",
+    "useExistingFolder": "Vorhandenen Ordner verwenden",
+    "createNamedFolder": "{{name}} erstellen",
+    "checkLocationFailed": "Der Speicherort konnte nicht geprüft werden. Bitte erneut versuchen.",
+    "automaticMain": "Voraussichtlicher Speicherort. Gibt es den Ordner bereits, hängt Cindy -2, -3 usw. an.",
     "source_local": "Lokaler Ordner",
     "sourceShort_local": "Lokaler Ordner",
     "sourceHint_local": "Einen Namen zum Erstellen eingeben oder einen vorhandenen Ordner wählen.",

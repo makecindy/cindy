@@ -447,7 +447,7 @@ export function createTurnExecutor(deps) {
   // desktop leaves out the planned close of a remote daemon; the Host runs no remote tasks.
   // Whether the terminal is this input's and current is the coordinator's own decision
   // (shouldIgnoreUnownedTerminal, isFencedStaleTerminal).
-  function handTerminalToCoordinator(sessionId, event) {
+  function handTerminalToCoordinator(sessionId, event, session) {
     if (!deps.handTerminal) return false;
     const meta = { sessionTurnGeneration: event.sessionTurnGeneration, sessionInstanceId: event.sessionInstanceId };
     if (event.type === 'done') {
@@ -456,7 +456,12 @@ export function createTurnExecutor(deps) {
       return true;
     }
     if (!isTerminalTurnErrorEvent(event)) return false;
-    const { message, signals } = readTerminalTurnErrorSignals(event, redactEventForRenderer(event));
+    const { message, signals } = readTerminalTurnErrorSignals(event, redactEventForRenderer(event), {
+      providerId: getSessionProvider(sessionId),
+      hasRecoverableSessionContext:
+        session?.resumedFromNativeSession === true ||
+        autoResumeStepDeps()?.interruptedTurnAutoResumeGuard.hasObservedProgress?.(sessionId) === true,
+    });
     deps.handTerminal(sessionId, 'error', message, signals, meta);
     return true;
   }
@@ -625,7 +630,7 @@ export function createTurnExecutor(deps) {
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
-      const handedOver = prepared && handTerminalToCoordinator(sessionId, event);
+      const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
         if (event.type === 'image' && event.source === 'codex' && deps.deliverCodexGeneratedImage) {
