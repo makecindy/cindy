@@ -4,7 +4,7 @@ import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcp
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
@@ -45,6 +45,7 @@ interface Options {
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
+  getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
@@ -123,15 +124,20 @@ export function createHostToolService(options: Options) {
       plugin?.assertCurrent();
       if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
     };
-    const assertCurrent = async () => {
-      assertCurrentSync();
+    const assertCurrent = async (skipPluginCheck = false) => {
+      if (!skipPluginCheck) assertCurrentSync();
+      else if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
       const db = tryGetDbClient();
-      if (!db || (!sessionId && !plugin) || (sessionId && await resolveHelperSurface(db, sessionId) === 'restricted'))
+      if (!db || (!sessionId && !plugin))
         throw new Error('Account data is unavailable for this task');
-      assertCurrentSync();
+      if (sessionId) {
+        if (await resolveHelperSurface(db, sessionId) === 'restricted')
+          throw new Error('Account data is unavailable for this task');
+        assertCurrentSync();
+      }
     };
-    await assertCurrent();
-    const result = await operation(assertCurrent, assertCurrentSync);
+    await assertCurrent(Boolean(plugin));
+    const result = await operation(() => assertCurrent(), assertCurrentSync);
     await assertCurrent();
     return result;
   };
@@ -266,7 +272,7 @@ export function createHostToolService(options: Options) {
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
-        owner: options.owner, getGhost: options.getGhost,
+        owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'

@@ -206,13 +206,24 @@ function requestPluginTaskApproval(id: string, isCurrent: () => boolean, confirm
   }, capability));
 }
 
+function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost | null {
+  return findGhostTargetForInstanceIdIn({ getGhostManager, findGhostForInstanceId }, id);
+}
+
 /** UI and Node requests share the installed group's authority and invocation guards. */
 function requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
-    getGhost: findGhostForInstanceId, owner: getActiveDataOwnerPushStamp,
-    createRuntime: (server, caller) => {
+    getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
+    createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
-      const runtime = createHostToolRuntime(server, caller, root, ghostInstallApprovalToken(findGhostForInstanceId(caller.pluginId)?.approval));
+      const runtime = createHostToolRuntime(
+        server,
+        caller,
+        root,
+        server === 'cindy_computer'
+          ? (revision ?? ghostInstallApprovalToken(findGhostHostToolTargetForInstanceId(caller.pluginId)?.approval))
+          : '',
+      );
       if (!root || !runtime) return runtime;
       return { describe: tool => runtime.describe(tool), close: () => runtime.close(), call: async (tool, args) => {
         // Metadata inspection and denied requests must not touch disk. The
@@ -506,6 +517,7 @@ import { type GhostOwnerScope } from './ghostOwnerScope.js';
 import {
   availableGhostsIn,
   findGhostForInstanceIdIn,
+  findGhostTargetForInstanceIdIn,
   isGhostAvailableForSessionIn,
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
@@ -825,7 +837,7 @@ import {
   reconcilePluginHostTools,
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from './hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from './hostToolSlot.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';

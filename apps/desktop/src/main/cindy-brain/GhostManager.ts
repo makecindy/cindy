@@ -65,6 +65,7 @@ import {
   type GhostManifest,
   type GhostManifestLocaleResource,
   type GhostTrustInfo,
+  type GhostControlPointId,
   type InstalledGhost,
   declaredAutoApproveTools,
   declaredGhostControlPoints,
@@ -337,8 +338,10 @@ function cloneParsedGhostPackage(parsed: ParsedGhostPackage): ParsedGhostPackage
 export interface InstalledGhostTargetFacts {
   dir: string;
   instanceKey: string;
+  enabled: boolean;
   manifest: GhostManifest;
   approval: { state: 'approved'; revision: string };
+  approvedControlPoints?: GhostControlPointId[];
   namespaceState: PluginInstanceRecord['namespaceState'];
   namespace?: string | null;
 }
@@ -3298,44 +3301,57 @@ export class GhostManager {
     });
   }
 
+  private readApprovedInstanceRecord(
+    instanceKey: string,
+  ): { dir: string; record: PluginInstanceRecord; receipt: GhostInstallReceipt } | undefined {
+    if (this.instanceRegistryService.isBlocked()) return undefined;
+    const registry = this.instanceRegistryService.current();
+    const record = registry?.instances[instanceKey];
+    if (
+      !record?.active ||
+      record.instanceKey !== instanceKey ||
+      !isValidPluginInstallRelId(record.contentRelId) ||
+      !isPluginInstanceKey(record.instanceKey)
+    ) {
+      return undefined;
+    }
+    // 与实例投影（instanceProjection）同一口径：注册表里这份内容目录对应的正是这个实例键、同一个 ghostId。迁移后的
+    // 模拟器实例键沿用旧名而内容目录是新名，不能按目录名推实例键。
+    const identity = parsePluginInstallRelId(record.contentRelId);
+    if (!identity || !registry || record.ghostId !== identity.ghostId ||
+        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return undefined;
+    let dir: string;
+    try {
+      dir = this.contentPath(record.contentRelId);
+      if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
+    } catch {
+      return undefined;
+    }
+    const approval = this.readApproval(record.contentRelId);
+    if (approval.state !== 'approved') return undefined;
+    return { dir, record, receipt: approval.receipt };
+  }
+
   /**
-   * 单实例身份与批准复核所需的最小实时事实。只读内存注册表、实例目录类型（一次 lstat）
-   * 与该实例的实时批准记录（经 readApproval，隔离/篡改/撤销与 list() 同一口径），
+   * 单实例身份与批准复核所需的最小实时事实。只读内存注册表、实例目录类型（一次 lstat）、
+   * 该实例的实时批准记录（经 readApproval，隔离/篡改/撤销与 list() 同一口径）及有效启停态，
    * 不做安装来源、市场账本、随包种子与本地化 UI 等完整实例投影。
    * 注册表答不了、目录不在或批准不是 approved 时返回 undefined，由调用方按需回退。
    */
   readInstalledInstanceTarget(instanceKey: string): InstalledGhostTargetFacts | undefined {
     return this.withResolvedReadRootsSync(() => {
-      if (this.instanceRegistryService.isBlocked()) return undefined;
-      const registry = this.instanceRegistryService.current();
-      const record = registry?.instances[instanceKey];
-      if (
-        !record?.active ||
-        record.instanceKey !== instanceKey ||
-        !isValidPluginInstallRelId(record.contentRelId) ||
-        !isPluginInstanceKey(record.instanceKey)
-      ) {
-        return undefined;
-      }
-      // 与实例投影（instanceProjection）同一口径：注册表里这份内容目录对应的正是这个实例键、同一个 ghostId。迁移后的
-      // 模拟器实例键沿用旧名而内容目录是新名，不能按目录名推实例键。
-      const identity = parsePluginInstallRelId(record.contentRelId);
-      if (!identity || !registry || record.ghostId !== identity.ghostId ||
-          findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return undefined;
-      let dir: string;
-      try {
-        dir = this.contentPath(record.contentRelId);
-        if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
-      } catch {
-        return undefined;
-      }
-      const approval = this.readApproval(record.contentRelId);
-      if (approval.state !== 'approved') return undefined;
+      const approved = this.readApprovedInstanceRecord(instanceKey);
+      if (!approved) return undefined;
+      const { dir, record, receipt } = approved;
+      const enabled = !findFeatureRetirement(receipt.manifest) &&
+        this.effectiveEnabled(dir, receipt.enabled);
       return {
         dir,
         instanceKey: record.instanceKey,
-        manifest: approval.receipt.manifest,
-        approval: { state: 'approved', revision: approval.receipt.revision },
+        enabled,
+        manifest: receipt.manifest,
+        approval: { state: 'approved', revision: receipt.revision },
+        ...approvedControlPointsProjection(receipt),
         namespaceState: record.namespaceState,
         ...(record.namespaceState === 'confirmed' || record.namespaceState === 'unconfirmed'
           ? { namespace: record.namespace } : {}),
@@ -3351,8 +3367,10 @@ export class GhostManager {
   readInstalledInstanceApproval(
     instanceKey: string,
   ): { revision: string; manifest: GhostManifest } | undefined {
-    const target = this.readInstalledInstanceTarget(instanceKey);
-    return target ? { revision: target.approval.revision, manifest: target.manifest } : undefined;
+    return this.withResolvedReadRootsSync(() => {
+      const approved = this.readApprovedInstanceRecord(instanceKey);
+      return approved ? { revision: approved.receipt.revision, manifest: approved.receipt.manifest } : undefined;
+    });
   }
 
   /**

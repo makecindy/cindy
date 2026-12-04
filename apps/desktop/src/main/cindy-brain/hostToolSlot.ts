@@ -9,10 +9,19 @@ import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
 import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 
+export type PluginHostToolGhost = Pick<
+  InstalledGhost,
+  'dir' | 'enabled' | 'approval' | 'manifest' | 'approvedControlPoints'
+>;
+
 export interface PluginHostToolPorts {
-  getGhost(id: string): InstalledGhost | null;
+  getGhost(id: string): PluginHostToolGhost | null;
   owner(): DataOwnerPushStamp;
-  createRuntime(server: string, caller: Extract<HostToolCaller, { kind: 'plugin' }>): HostToolRuntime | null;
+  createRuntime(
+    server: string,
+    caller: Extract<HostToolCaller, { kind: 'plugin' }>,
+    revision?: string,
+  ): HostToolRuntime | null;
   /** A headless host may lack the service entirely rather than be starting it. */
   unavailableRuntimeError?: { errorCode: string; message: string };
   recordCall?(pluginId: string, server: string, tool: string): void;
@@ -43,7 +52,7 @@ const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
  */
 function readRetainedOriginal(
   pluginId: string,
-  ghost: InstalledGhost,
+  ghost: PluginHostToolGhost,
   tool: string,
   args: Record<string, unknown>,
   ports: PluginHostToolPorts,
@@ -129,40 +138,47 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   try { args = JSON.parse(JSON.stringify(raw.args)); } catch { return fail('INVALID_PARAMS'); }
   const argsJson = JSON.stringify(args);
   const owner = ports.owner();
+  if (!pageCurrent()) return fail('PERMISSION_DENIED');
   const ghost = ports.getGhost(id);
   const installDir = ghost?.dir;
   const revision = ghostInstallApprovalToken(ghost?.approval);
-  const installationCurrent = () => {
-    const latest = ports.getGhost(id), activeOwner = ports.owner();
-    return latest?.enabled === true && latest.approval.state === 'approved' &&
-      latest.dir === installDir && ghostInstallApprovalToken(latest.approval) === revision &&
-      activeOwner.dataOwnerId === owner.dataOwnerId && activeOwner.ownerGeneration === owner.ownerGeneration;
+  const isOwnerCurrent = () => {
+    const activeOwner = ports.owner();
+    return activeOwner.dataOwnerId === owner.dataOwnerId && activeOwner.ownerGeneration === owner.ownerGeneration;
+  };
+  const isMatchingGhost = (latest: PluginHostToolGhost | null | undefined, requiredGroup?: GhostHostToolGroup) =>
+    latest?.enabled === true && latest.approval.state === 'approved' &&
+    latest.dir === installDir && ghostInstallApprovalToken(latest.approval) === revision &&
+    (requiredGroup === undefined || hasPluginHostToolGroupApproval(latest, requiredGroup));
+  const installationCurrent = (requiredGroup?: GhostHostToolGroup) => {
+    if (!isOwnerCurrent()) return false;
+    const latest = ports.getGhost(id);
+    return isMatchingGhost(latest, requiredGroup) && isOwnerCurrent();
   };
   const current = () => pageCurrent() && installationCurrent();
-  if (!ghost || !current()) return fail('PERMISSION_DENIED');
+  if (!ghost || !isMatchingGhost(ghost) || !pageCurrent() || !isOwnerCurrent()) return fail('PERMISSION_DENIED');
   if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports);
   const serviceGroup = SERVICE_GROUPS[server];
   if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };
-  const runtime = ports.createRuntime(server, caller);
+  const runtime = ports.createRuntime(server, caller, revision);
   if (!runtime) return fail(ports.unavailableRuntimeError?.errorCode ?? 'HOST_NOT_READY', ports.unavailableRuntimeError?.message);
   let closeStarted = false;
   try {
     const definition = runtime.describe(tool);
     const group = SERVICE_GROUPS[server] ?? GHOST_HOST_TOOL_GROUPS.find(item => item === definition?.category);
     if (!definition || !group) return fail('PERMISSION_DENIED');
-    const authorized = () => current() && hasPluginHostToolGroupApproval(ports.getGhost(id), group);
-    if (!authorized()) return fail('PERMISSION_DENIED');
+    const authorized = () => pageCurrent() && installationCurrent(group);
+    if (!hasPluginHostToolGroupApproval(ghost, group) || !pageCurrent() || !isOwnerCurrent()) return fail('PERMISSION_DENIED');
     const assertCurrent = () => { if (!authorized()) throw new Error('PERMISSION_DENIED'); };
     const assertDeliveryCurrent = () => {
-      if (!installationCurrent() || !hasPluginHostToolGroupApproval(ports.getGhost(id), group))
-        throw new Error('PERMISSION_DENIED');
+      if (!installationCurrent(group)) throw new Error('PERMISSION_DENIED');
     };
     const result = await runPluginHostToolCall({
       caller, server, tool: definition.name, argsJson,
       ...(callId !== undefined ? { callId } : {}),
       assertCurrent, assertDeliveryCurrent,
-    }, () => runtime.call(definition.name, args));
+    }, () => runtime.call(definition.name, args), { preVerified: true, skipPostCheck: true });
     closeStarted = true;
     await runtime.close();
     // Cleanup is an async boundary too; old-owner data must not escape it.
