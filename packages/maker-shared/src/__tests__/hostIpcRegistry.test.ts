@@ -43,8 +43,8 @@ describe('host IPC registry', () => {
     }
     // New entries must be locked here too, so the next edit to them is caught.
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
-    // Batch 1a: local reads only; remote/web audiences and writes need their own design.
-    expect(HOST_IPC_ENTRIES.every((entry) => entry.access === 'read' && entry.audience.join() === 'local')).toBe(true);
+    // Local audience only on the generic route; read and write entries both have defined replay rules.
+    expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
@@ -105,5 +105,44 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(entry.result, { tasks: [] })).toBe('value.pendingContinuations must be a finite number');
     expect(checkHostIpcValue(entry.result, { tasks: [], pendingContinuations: 0.5 }))
       .toBe('value.pendingContinuations must be an integer');
+  });
+
+  it('validates void results, nullable values, and write entries without perturbing existing fingerprints', () => {
+    const writeEntry: HostIpcEntry = {
+      channel: 'test:write:v1',
+      contractVersion: 1,
+      audience: ['local'],
+      access: 'write',
+      sender: 'trusted-app-renderer',
+      params: [{ type: 'string', nonBlank: true, nullable: true }],
+      result: { type: 'void' },
+    };
+    expect(checkHostIpcArgs(writeEntry, [null])).toBeNull();
+    expect(checkHostIpcArgs(writeEntry, ['ok'])).toBeNull();
+    expect(checkHostIpcArgs(writeEntry, ['   '])).toBe('argument 1 must not be blank');
+    expect(checkHostIpcArgs(writeEntry, [42])).toBe('argument 1 must be a string');
+    expect(checkHostIpcValue(writeEntry.result, undefined)).toBeNull();
+    expect(checkHostIpcValue(writeEntry.result, null)).toBe('value must be undefined');
+    expect(checkHostIpcValue(writeEntry.result, {})).toBe('value must be undefined');
+    // Nullable changes the contract shape, so it must change the fingerprint.
+    const nonNullable: HostIpcEntry = { ...writeEntry, params: [{ type: 'string', nonBlank: true }] };
+    expect(hostIpcFingerprint(nonNullable)).not.toBe(hostIpcFingerprint(writeEntry));
+
+    // Optional + nullable object property accepts absent, undefined, null, or valid string.
+    const optionalNullableObj = {
+      type: 'object' as const,
+      properties: { note: { type: 'string' as const, optional: true, nullable: true } },
+    };
+    expect(checkHostIpcValue(optionalNullableObj, {})).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: undefined })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: null })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: 'ok' })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: 1 })).toBe('value.note must be a string');
+
+    // Nullable array items allow null elements while rejecting undefined or wrong types.
+    const nullableItems = { type: 'array' as const, items: { type: 'string' as const, nullable: true } };
+    expect(checkHostIpcValue(nullableItems, ['a', null])).toBeNull();
+    expect(checkHostIpcValue(nullableItems, [undefined])).toBe('value[0] must be a string');
+    expect(checkHostIpcValue(nullableItems, [1])).toBe('value[0] must be a string');
   });
 });
