@@ -336,7 +336,8 @@ export interface MakerSendTransactionDeps {
   readMcpAppModelContext(sessionId: string): Promise<McpAppModelContext>;
   prepareRuntimePrompt?(sessionId: string): Promise<void> | undefined;
   composeRuntimeContext?(sessionId: string, readText: () => string, signal?: AbortSignal): Promise<string> | undefined;
-  prepareRuntimeTurn?(sessionId: string, message: unknown, signal?: AbortSignal): Promise<{
+  prepareRuntimeTurn?(sessionId: string, message: unknown, signal?: AbortSignal,
+    onPreparation?: () => void): Promise<{
     options?: Partial<SessionSendOptions>; failure?: DesktopMakerSendResult;
   }> | undefined;
   getSession(sessionId: string): MakerSendTransactionSession | undefined | null;
@@ -1328,11 +1329,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (!requestedSendOpts.signal?.aborted) {
         await deps.restoreArchivedSessionForSend?.(sessionId);
       }
+      const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
+      const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&
+        (sendOrigin as { kind?: unknown }).kind === 'scheduler';
       const runtimePreparation = deps.prepareRuntimeTurn?.(sessionId,
         requestedSendOpts[AUTO_REVIEW_SOURCE_CONTENT] ?? requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message,
-        requestedSendOpts.signal);
+        requestedSendOpts.signal, requestedSendOpts.onRuntimePreparation);
       if (runtimePreparation) {
-        requestedSendOpts.onRuntimePreparation?.();
         const runtime = await runtimePreparation;
         if (runtime.failure && !requestedSendOpts.signal?.aborted) return runtime.failure;
         Object.assign(requestedSendOpts, runtime.options);
@@ -1340,9 +1343,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // session-agent-switch:pending 切换在发送时刻生效(用户语义:「消息真正发出
       // 去时才切」)。必须在 getSession 之前——apply 会 close 旧引擎的 live session,
       // 让下方走 lazy-create 按 DB 新值 spawn 新引擎。
-      const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
-      const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&
-        (sendOrigin as { kind?: unknown }).kind === 'scheduler';
       const rawClientId = requestedSendOpts.persistUserMessage?.clientId;
       const clientId = typeof rawClientId === 'string' ? rawClientId : undefined;
       const nextInput = typeof message === 'string' ? message

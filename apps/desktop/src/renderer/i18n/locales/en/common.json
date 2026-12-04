@@ -5,6 +5,8 @@
     "refresh": "Refresh verification code"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "Main conversation plugins",
+    "companionPayloadDescription": "Allow selected plugins to read and edit model request content for this Buddy’s main conversation when using a supported model connection on this computer.",
     "save": "Save",
     "promptUnsupported": "This Pi execution location does not support system prompt fragments.",
     "nativeHooksUnsupported": "Tool hooks support local Claude Code and Pi only.",
