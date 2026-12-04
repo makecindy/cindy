@@ -1,6 +1,7 @@
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost';
+import { isTopLevelTitleAssistant } from '../localDb/latestMessageText.logic.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
@@ -233,7 +234,7 @@ export function registerVoiceConversationIpc(deps: {
       );
       if (!row?.agentMeta) return '';
       const meta = JSON.parse(row.agentMeta);
-      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || meta.parentUuid ||
+      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || !isTopLevelTitleAssistant(meta) ||
           meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
       const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
       return richAnswerText(stripGoalVerdictBlock(body));

@@ -140,12 +140,14 @@ it('opens a usage-only rich reply but excludes failed sampling attempts', async 
   const rich = ['```cindy-ui', JSON.stringify({
     version: 1, seq: 1, op: 'create', id: 'reply', kind: 'text', props: { text: 'A saved answer' },
   }), '```'].join('\n');
-  const usage = { turnUsageDetails: { totalTokens: 12 } };
+  const usage = { turnUsageDetails: { totalTokens: 12 }, parentUuid: 'preceding-user-uuid' };
   const row = { content: rich + '\n{"goal_status":"complete","reason":"ok"}', agentMeta: JSON.stringify(usage) };
   h.queryOne.mockResolvedValueOnce({ ...row, agentMeta: JSON.stringify({ ...usage, failedSamplingAttempt: true }) })
+    .mockResolvedValueOnce({ ...row, agentMeta: JSON.stringify({ ...usage, parentUuid: 'toolu_child' }) })
     .mockResolvedValueOnce(row);
   const push = vi.fn();
   await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow();
+  await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow('invalid_reply');
   const speak = vi.spyOn(VoiceConversationService.prototype, 'speak').mockRejectedValueOnce(new Error('mock synthesis'));
   try {
     await expect(bridge.handleInvoke('phone', open, push)).resolves.toEqual({ count: 1 });

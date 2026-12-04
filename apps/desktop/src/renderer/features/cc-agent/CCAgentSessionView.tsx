@@ -5754,7 +5754,7 @@ function CCAgentSessionContent({
   const messageReadAloud = useMessageReadAloud({
     botId: botChatIdentity?.id,
     sessionId: sessionId ?? '',
-    enabled: voiceModeAvailable,
+    enabled: voiceModeAvailable && Boolean(botChatIdentity || session?.status === 'active'),
     voiceModeOpen: voiceCall.open,
   });
   const sessionVoiceTargetName = session?.title?.trim() || 'Cindy';
