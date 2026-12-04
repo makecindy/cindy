@@ -938,6 +938,79 @@ describe('device-link IPC handlers', () => {
       { deviceId: 'neighbour', online: false },
     ]);
   });
+  it.each([
+    [
+      'relay online + remote control enabled keeps self available even without a peer data path',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay online + remote control disabled strips remoteControlEnabled and remoteDesktopEnabled',
+      { linkStatus: 'online' as const, remoteControlEnabled: false, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'relay reconnecting with active direct peer keeps self available on stale directory',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay reconnecting without direct peers reports self offline',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'stopped link reports self offline even if directDataDeviceIds is non-empty',
+      { linkStatus: 'stopped' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'standby instance reports self offline even if cached row was online',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: true, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+  ])('listDevices: stale snapshot projects isSelf from local state (%s)', async (_label, localState, expected) => {
+    const selfRow = {
+      deviceId: 'self-studio', name: 'Mac Studio', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      remoteDesktopEnabled: true, controlEnabled: true, isSelf: true,
+    };
+    const peerRow = {
+      deviceId: 'member', name: 'Member', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      controlEnabled: true, isSelf: false,
+    };
+    const apiFetch = vi.fn()
+      .mockResolvedValueOnce({ devices: [selfRow, peerRow] })
+      .mockRejectedValueOnce(new ServerApiError('SERVICE_UNAVAILABLE', 503, 'temporarily unavailable'));
+    const deps = makeDeps({
+      apiFetch,
+      // Self never opens an outbound peer data path to itself; only peer has one.
+      isDeviceDataPathAvailable: deviceId => deviceId === 'member',
+      getState: () => ({
+        keepAwake: false,
+        connectionIssue: null,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+        ...localState,
+      }),
+    });
+    await handleListDevices(deps);
+    const listed = await handleListDevices(deps);
+    expect(listed.stale).toBe(true);
+    const self = listed.devices.find(d => d.deviceId === 'self-studio');
+    const peer = listed.devices.find(d => d.deviceId === 'member');
+    expect(self).toMatchObject({
+      deviceId: 'self-studio',
+      isSelf: true,
+      online: expected.online,
+      remoteControlEnabled: expected.remoteControlEnabled,
+    });
+    expect(self?.remoteDesktopEnabled).toBe(expected.remoteDesktopEnabled);
+    expect(peer).toMatchObject({ deviceId: 'member', online: true, remoteControlEnabled: true });
+  });
   it.each(['success', 'failure'])('listDevices:账号切换后旧请求的 %s 不得跟随新账号结果', async outcome => {
     let resolve!: (value: unknown) => void, reject!: (error: unknown) => void;
     const apiFetch = vi.fn().mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }))

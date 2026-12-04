@@ -11596,6 +11596,7 @@
     "modelWeeklyLabel": "{{model}} 週限",
     "usedPercent": "已耗 {{percent}}%",
     "remainingPercent": "餘 {{percent}}%",
+    "exhausted": "已盡",
     "resetIn": "{{duration}}後復初",
     "resetPending": "候重置資料更新",
     "resetAt": "{{at}} 復初",
@@ -18169,6 +18170,18 @@
       "orcaFromWorker": "Worker 之訊",
       "orcaFromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之訊",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所報凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事畢，自動回報",
+        "autoFailed": "Worker 中輟 · 自動回報",
+        "openWorker": "於協同欄觀之",
+        "openTask": "啟此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 來",
       "deviceSentMobileNamed": "自手機「{{name}}」所遣",
       "deviceSentMobile": "自手機所遣",
@@ -19035,12 +19048,14 @@
         "flat": "平列",
         "device": "機",
         "dialogue": "言談",
-        "automation": "自運"
+        "automation": "自運",
+        "im": "即時通訊"
       },
       "filterGroupByHint": {
         "device": "最外之層",
         "dialogue": "無案之差事",
-        "automation": "自運所行之差事"
+        "automation": "自運所行之差事",
+        "im": "即時通訊所來之差事"
       },
       "filterGroupByDeviceManualTip": "手動排序時，暫不能依裝置分組",
       "deviceGroup": {
@@ -19100,7 +19115,8 @@
       "hideOptions": {
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
-        "teammates": "同伴之務"
+        "teammates": "同伴之務",
+        "im": "即時通訊之務"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已擇 {{count}} 位",
@@ -19460,7 +19476,8 @@
         "project": "案",
         "dialogue": "言談",
         "automation": "自運",
-        "device": "機"
+        "device": "機",
+        "im": "即時通訊"
       },
       "taskStatusHeading": "差事狀態",
       "taskStatus": {
@@ -22994,6 +23011,64 @@
           "contact": "聯絡人",
           "phone": "聯絡電話",
           "email": "信箱"
+        },
+        "selfService": {
+          "subtitle": "具填發票諸項，呈遞後自入開票之序。",
+          "orderSummaryLabel": "單據大略",
+          "titleTypeLabel": "抬頭之別",
+          "personalTab": "個人抬頭",
+          "companyTab": "企業抬頭",
+          "titlePlaceholder": "填姓名或「個人」",
+          "deliveryEmail": "收票郵址",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "聯絡人（可略）",
+          "contactPlaceholder": "聯絡人姓名",
+          "phoneOptional": "電話（可略）",
+          "phonePlaceholder": "電話號碼",
+          "holdHint": "付款滿七日，自呈司庫開具，成則發至上列郵址。",
+          "companyMailHint": "請以鈐蓋公章之報銷說明並單據寄至",
+          "submitAction": "呈遞開票",
+          "submitting": "呈遞中…",
+          "detailTitle": "開票進度",
+          "statusLabel": "狀態",
+          "invoiceNumber": "發票編號",
+          "copyNumber": "謄錄編號",
+          "issuedAt": "開票之日",
+          "cancelAction": "撤回所請",
+          "canceling": "撤回中…",
+          "statuses": {
+            "REQUESTED": "待開票",
+            "SENT": "開票中",
+            "ISSUED": "已開票",
+            "VOID_REQUESTED": "紅沖中",
+            "VOIDED": "已作廢",
+            "REJECTED": "已駁回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款滿七日自呈司庫，未呈之前皆可撤回更易。",
+            "SENT": "已呈司庫開具，成則徑發至收票郵址。",
+            "ISSUED": "發票既成，已發至收票郵址。",
+            "VOID_REQUESTED": "方候司庫紅沖作廢。",
+            "VOIDED": "此票已作廢。",
+            "REJECTED": "此請未准，可復呈之。",
+            "CANCELED": "此請已撤，可復呈之。"
+          },
+          "toasts": {
+            "submitted": "開票之請已呈遞",
+            "canceled": "開票之請已撤回",
+            "numberCopied": "發票編號已謄錄",
+            "numberCopyFailed": "謄錄編號未成，請重試"
+          },
+          "errors": {
+            "titleRequired": "請填發票抬頭",
+            "emailInvalid": "請填有效之收票郵址",
+            "invalidParams": "請核抬頭與郵址後再試",
+            "notAvailable": "此單現不可開票，請重新整理後再試",
+            "submitFailed": "呈遞未成，請少頃再試",
+            "cancelNotAllowed": "此請已入司庫之序，今不可撤回",
+            "cancelFailed": "撤回未成，請重新整理後再試"
+          }
         }
       },
       "states": {

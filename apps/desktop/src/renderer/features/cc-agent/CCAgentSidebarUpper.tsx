@@ -1755,16 +1755,16 @@ function ExpandedView({
   );
 
   const taskCreatorIndex = useTaskCreatorIndex();
-  const { hideAutomations, hideTaskCreated, creators, lastActivity } = filter;
+  const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
-      { hideAutomations, hideTaskCreated, creators, lastActivity },
+      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
       .filter(session => !isOrcaWorkerSession(session)

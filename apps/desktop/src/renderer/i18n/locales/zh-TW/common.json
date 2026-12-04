@@ -11596,6 +11596,7 @@
     "modelWeeklyLabel": "{{model}} 週限",
     "usedPercent": "已用 {{percent}}%",
     "remainingPercent": "剩餘 {{percent}}%",
+    "exhausted": "已用完",
     "resetIn": "{{duration}}後重置",
     "resetPending": "等待重置資料更新",
     "resetAt": "{{at}} 重置",
@@ -18177,6 +18178,18 @@
       "orcaFromWorker": "來自 Worker 的訊息",
       "orcaFromWorkerBatch": "系統回傳的 {{count}} 條 Worker 結果",
       "orcaFromWorkerNamed": "來自 Worker「{{role}}」的訊息",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} 條 Worker 回報",
+        "task": "其他任務",
+        "autoDone": "Worker 完成後自動回傳",
+        "autoFailed": "Worker 異常終止 · 自動回傳",
+        "openWorker": "在協同面板中檢視",
+        "openTask": "開啟任務",
+        "expand": "展開全文",
+        "collapse": "收合"
+      },
       "hookChannelFrom": "來自 {{channel}}",
       "deviceSentMobileNamed": "從手機「{{name}}」傳送",
       "deviceSentMobile": "從手機傳送",
@@ -19035,12 +19048,14 @@
         "flat": "平鋪",
         "device": "裝置",
         "dialogue": "對話",
-        "automation": "自動化"
+        "automation": "自動化",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "最外層",
         "dialogue": "沒有專案的任務",
-        "automation": "自動化執行的任務"
+        "automation": "自動化執行的任務",
+        "im": "來自 IM 頻道的任務"
       },
       "filterGroupByDeviceManualTip": "手動排序時按裝置分組暫不可用",
       "deviceGroup": {
@@ -19100,7 +19115,8 @@
       "hideOptions": {
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
-        "teammates": "夥伴的任務"
+        "teammates": "夥伴的任務",
+        "im": "IM 任務"
       },
       "filterCreatorsNone": "都不顯示",
       "filterSelectedCreators": "已選 {{count}} 位",
@@ -19460,7 +19476,8 @@
         "project": "專案",
         "dialogue": "對話",
         "automation": "自動化",
-        "device": "裝置"
+        "device": "裝置",
+        "im": "IM"
       },
       "taskStatusHeading": "任務狀態",
       "taskStatus": {
@@ -22994,6 +23011,64 @@
           "contact": "聯絡人",
           "phone": "聯絡電話",
           "email": "信箱"
+        },
+        "selfService": {
+          "subtitle": "填寫開票資訊，送出後自動進入開票流程。",
+          "orderSummaryLabel": "開票訂單資訊",
+          "titleTypeLabel": "發票抬頭類型",
+          "personalTab": "個人抬頭",
+          "companyTab": "企業抬頭",
+          "titlePlaceholder": "填寫姓名或「個人」",
+          "deliveryEmail": "接收信箱",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "聯絡人（選填）",
+          "contactPlaceholder": "聯絡人姓名",
+          "phoneOptional": "聯絡電話（選填）",
+          "phonePlaceholder": "手機或市話",
+          "holdHint": "付款滿 7 天後將自動送交財務開票，開立後寄送至上述信箱。",
+          "companyMailHint": "請將加蓋公司公章的報銷說明與訂單資訊寄送至",
+          "submitAction": "提交開票申請",
+          "submitting": "正在提交…",
+          "detailTitle": "開票進度",
+          "statusLabel": "開票狀態",
+          "invoiceNumber": "發票號碼",
+          "copyNumber": "複製發票號碼",
+          "issuedAt": "開票日期",
+          "cancelAction": "撤回申請",
+          "canceling": "正在撤回…",
+          "statuses": {
+            "REQUESTED": "待開票",
+            "SENT": "開票中",
+            "ISSUED": "已開票",
+            "VOID_REQUESTED": "作廢中",
+            "VOIDED": "已作廢",
+            "REJECTED": "已駁回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款滿 7 天後將自動送交財務開票，在此之前可撤回修改。",
+            "SENT": "已送交財務開立，開立後將自動寄送至接收信箱。",
+            "ISSUED": "發票已開立並寄送至接收信箱。",
+            "VOID_REQUESTED": "正在等待財務作廢處理。",
+            "VOIDED": "該發票已作廢。",
+            "REJECTED": "該開票申請未通過，可重新提交。",
+            "CANCELED": "該開票申請已撤回，可重新提交。"
+          },
+          "toasts": {
+            "submitted": "開票申請已提交",
+            "canceled": "開票申請已撤回",
+            "numberCopied": "發票號碼已複製",
+            "numberCopyFailed": "複製發票號碼失敗，請重試"
+          },
+          "errors": {
+            "titleRequired": "請填寫發票抬頭",
+            "emailInvalid": "請填寫有效的接收信箱",
+            "invalidParams": "請檢查發票抬頭與接收信箱後重試",
+            "notAvailable": "該訂單目前無法申請開票，請重新整理後重試",
+            "submitFailed": "提交開票申請失敗，請稍後重試",
+            "cancelNotAllowed": "開票申請已進入財務處理階段，暫時無法撤回",
+            "cancelFailed": "撤回開票申請失敗，請重新整理後重試"
+          }
         }
       },
       "states": {

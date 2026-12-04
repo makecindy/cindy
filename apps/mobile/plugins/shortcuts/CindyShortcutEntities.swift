@@ -1,5 +1,5 @@
 import AppIntents
-import CindyShortcuts
+internal import CindyShortcuts
 import Foundation
 
 // MARK: - Input Entities & Enums
