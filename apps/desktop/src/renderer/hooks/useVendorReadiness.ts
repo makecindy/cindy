@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { connectedProvidersForAgent, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 
 export type Readiness = 'ready' | 'unauthenticated' | 'binary-missing' | 'loading';
 
@@ -30,65 +31,97 @@ export function readinessFromBinaryStatus(
   return binaryReady ? null : 'binary-missing';
 }
 
-export function useVendorReadiness(vendorKey: 'cc' | 'codex' | 'pi'): {
+export function useVendorReadiness(
+  vendorKey: 'cc' | 'codex' | 'pi',
+  options?: { eager?: boolean; trackState?: boolean },
+): {
   readiness: Readiness;
   revalidate: (opts?: { includeSuspended?: boolean; skipBinary?: boolean }) => Promise<Readiness>;
 } {
+  const eager = options?.eager !== false;
+  const trackState = options?.trackState !== false;
   const [readiness, setReadiness] = useState<Readiness>('loading');
 
-  const revalidate = useCallback(async (opts?: { includeSuspended?: boolean; skipBinary?: boolean }): Promise<Readiness> => {
-    const agent: AgentKind = vendorKey === 'cc' ? 'claude-code' : vendorKey === 'pi' ? 'pi' : 'codex';
+  const commitReadiness = useCallback(
+    (next: Readiness): Readiness => {
+      if (trackState) {
+        setReadiness((prev) => (prev === next ? prev : next));
+      }
+      return next;
+    },
+    [trackState],
+  );
 
-    // 轴 2(正交于来源):本地二进制是运行时前提,缺了连发都发不了 → 优先返回
-    // binary-missing。binary 状态走 maker:agent:status(其 authReady 是 codex OAuth 专属,已被
-    // 下方 provider 维度的来源判定取代,这里只取 binaryReady)。断网首装时 cc 也可能缺失。
-    // skipBinary:SSH 任务在远端主机运行、使用远端运行时,本机缺包不应拦截。
-    if (!opts?.skipBinary) {
-      setReadiness('loading');
-      try {
-        const status = (await window.electronAPI.maker.agent.getStatus(agent)) as {
-          binaryReady: boolean;
-          authReady: boolean;
-        };
-        const missing = readinessFromBinaryStatus(vendorKey, status.binaryReady);
-        if (missing) {
-          setReadiness(missing);
-          return missing;
-        }
-      } catch {
-        // status 查询失败(罕见 IPC 错):codex / pi 保守判未就绪,引导用户去连接,不误放行。
-        // cc 原本不依赖此查询,失败时只看来源轴,缺失运行时仍由启动任务时报错兜底。
-        if (vendorKey !== 'cc') {
-          setReadiness('unauthenticated');
-          return 'unauthenticated';
+  const revalidate = useCallback(
+    async (opts?: { includeSuspended?: boolean; skipBinary?: boolean }): Promise<Readiness> => {
+      const agent: AgentKind = vendorKey === 'cc' ? 'claude-code' : vendorKey === 'pi' ? 'pi' : 'codex';
+      const includeSuspended = opts?.includeSuspended === true;
+
+      // 轴 1 快速通道(对齐 device-link 远端快照复用策略):本地 owner-scoped 快照已显示存在
+      // 可用来源时直接复用,跳过热发送路径上的重型 maker:provider:list(含 allowSideEffects、
+      // 订阅池与 Windows DPAPI 解密)。快照缺失或显示未就绪时仍实时探测——旧快照只放行、不误拦。
+      const cachedSnapshot = getCachedProvidersSnapshot();
+      const cachedSourceReady =
+        cachedSnapshot !== null &&
+        connectedProvidersForAgent(cachedSnapshot.providers, agent, { includeSuspended }).length > 0;
+
+      // 轴 2(正交于来源):本地二进制是运行时前提,缺了连发都发不了 → 优先返回 binary-missing。
+      // binary 状态走 maker:agent:status(..., { binaryOnly: true }),只取同步 binaryReady,
+      // 不触发 agent.getAuthState() 子进程探测(`claude auth status` / Codex auth link 对账)。
+      // skipBinary:SSH 任务在远端主机运行、使用远端运行时,本机缺包不应拦截。
+      const needBinary = !opts?.skipBinary;
+      const needProviders = !cachedSourceReady;
+
+      if (needBinary && trackState && eager) {
+        setReadiness((prev) => (prev === 'loading' ? prev : 'loading'));
+      }
+
+      const [statusResult, providersResult] = await Promise.allSettled([
+        needBinary
+          ? window.electronAPI.maker.agent.getStatus(agent, { binaryOnly: true })
+          : Promise.resolve(null),
+        needProviders
+          ? window.electronAPI.maker.listProviders()
+          : Promise.resolve(null),
+      ]);
+
+      if (needBinary) {
+        if (statusResult.status === 'fulfilled') {
+          const status = statusResult.value as {
+            binaryReady: boolean;
+            authReady: boolean;
+          };
+          const missing = readinessFromBinaryStatus(vendorKey, status.binaryReady);
+          if (missing) return commitReadiness(missing);
+        } else {
+          // status 查询失败(罕见 IPC 错):codex / pi 保守判未就绪,引导用户去连接,不误放行。
+          // cc 原本不依赖此查询,失败时只看来源轴,缺失运行时仍由启动任务时报错兜底。
+          if (vendorKey !== 'cc') return commitReadiness('unauthenticated');
         }
       }
-    }
 
-    // 轴 1(与 agent 类型无关,唯一真相):该 agent 有没有「已连接的可选来源」。连接态走本地 IPC
-    // listProviders(极快),send 门禁时刻现拉避免 stale;失败按空列表处理(判未就绪,引导去连接)。
-    let providers: ProviderView[] = [];
-    try {
-      providers = (await window.electronAPI.maker.listProviders()).providers;
-    } catch {
-      providers = [];
-    }
-    // includeSuspended:已建会话的发送门禁传 true —— 供应商级停用是准入轴,不打断
-    // 运行中会话,门禁只回答「凭证还连着吗」;全停时把继续发送判成 unauthenticated
-    // 会误堵旧会话(PR #744 review 第十七轮)。新路由(草稿)保持准入口径。
-    const next: Readiness =
-      connectedProvidersForAgent(providers, agent, {
-        includeSuspended: opts?.includeSuspended === true,
-      }).length > 0
-        ? 'ready'
-        : 'unauthenticated';
-    setReadiness(next);
-    return next;
-  }, [vendorKey]);
+      if (cachedSourceReady) return commitReadiness('ready');
+
+      let providers: ProviderView[] = [];
+      if (providersResult.status === 'fulfilled' && providersResult.value) {
+        providers = providersResult.value.providers;
+      }
+      // includeSuspended:已建会话的发送门禁传 true —— 供应商级停用是准入轴,不打断
+      // 运行中会话,门禁只回答「凭证还连着吗」;全停时把继续发送判成 unauthenticated
+      // 会误堵旧会话(PR #744 review 第十七轮)。新路由(草稿)保持准入口径。
+      const next: Readiness =
+        connectedProvidersForAgent(providers, agent, { includeSuspended }).length > 0
+          ? 'ready'
+          : 'unauthenticated';
+      return commitReadiness(next);
+    },
+    [commitReadiness, eager, trackState, vendorKey],
+  );
 
   useEffect(() => {
+    if (!eager) return;
     void revalidate();
-  }, [revalidate]);
+  }, [eager, revalidate]);
 
   return { readiness, revalidate };
 }

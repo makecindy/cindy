@@ -4,19 +4,76 @@ vi.mock('@/session/TaskDrawerPresentation', () => ({ TaskDrawerPresentationProvi
 // with warm data. Existing drawer tests retained one route, never changed owner.
 // Real shared provider/publisher: keep list state, adopt only focused callbacks,
 // hide without destroying on other routes, and clear across account boundaries.
-import { act, useContext, useEffect, useState } from 'react';
+import { act, useCallback, useContext, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { NavigationContext, NavigationRouteContext } from 'expo-router/react-navigation';
+import { NavigationContext, NavigationProvider, NavigationRouteContext, useFocusEffect, useIsFocused, useRoute } from 'expo-router/react-navigation';
 import { SharedTaskListProvider, SharedTaskListContent } from '@/session/SharedTaskList';
 import { SessionDrawerNavigationContext } from '@/session/SessionDrawerNavigationContext';
 const state = vi.hoisted(() => ({ segments: ['companions', 'groups', '[groupId]'], persistent: true, mounts: 0, unmounts: 0 }));
-vi.mock('react-native', () => ({ View: ({ children, pointerEvents }: any) => <div data-input={pointerEvents}>{children}</div> }));
+vi.mock('react-native', () => ({ View: ({ children, pointerEvents }: any) => <div data-input={pointerEvents}>{children}</div>, StyleSheet: { hairlineWidth: 1 } }));
 vi.mock('expo-router', () => ({ useSegments: () => state.segments }));
+// Mirror expo-router/react-navigation's real IsFocusedContext + NavigationProvider contract
+// (useIsFocused reads IsFocusedContext, never NavigationContext.isFocused) so root-hosted
+// focus leaks are caught in jsdom without pulling expo-router's nested copy of React.
 vi.mock('expo-router/react-navigation', async () => {
   const React = await import('react');
-  const NavigationContext = React.createContext<any>(null), NavigationRouteContext = React.createContext<any>(null);
-  return { NavigationContext, NavigationRouteContext, useIsFocused: () => React.useContext(NavigationContext).isFocused() };
+  const NavigationContext = React.createContext<any>(null);
+  const NavigationRouteContext = React.createContext<any>(undefined);
+  const FocusedRouteKeyContext = React.createContext<string | undefined>(undefined);
+  const IsFocusedContext = React.createContext<boolean | undefined>(undefined);
+  function NavigationProvider({ route, navigation, children }: { route: { key?: string }; navigation: any; children: React.ReactNode }) {
+    const parentIsFocused = React.useContext(IsFocusedContext);
+    const focusedRouteKey = React.useContext(FocusedRouteKeyContext);
+    const isFocused = route.key === undefined
+      ? (parentIsFocused ?? true)
+      : (parentIsFocused == null || parentIsFocused ? focusedRouteKey === route.key : false);
+    return React.createElement(
+      NavigationRouteContext.Provider,
+      { value: route },
+      React.createElement(
+        NavigationContext.Provider,
+        { value: navigation },
+        React.createElement(IsFocusedContext.Provider, { value: isFocused }, children),
+      ),
+    );
+  }
+  function useIsFocused() {
+    const isFocused = React.useContext(IsFocusedContext);
+    if (isFocused === undefined) throw new Error('Missing IsFocusedContext');
+    return isFocused;
+  }
+  function useRoute() {
+    return React.useContext(NavigationRouteContext);
+  }
+  function useFocusEffect(effect: () => void | (() => void)) {
+    const navigation = React.useContext(NavigationContext);
+    React.useEffect(() => {
+      let focused = false;
+      let cleanup: void | (() => void);
+      if (navigation?.isFocused?.()) {
+        cleanup = effect();
+        focused = true;
+      }
+      const unsubFocus = navigation?.addListener?.('focus', () => {
+        if (focused) return;
+        cleanup?.();
+        cleanup = effect();
+        focused = true;
+      });
+      const unsubBlur = navigation?.addListener?.('blur', () => {
+        cleanup?.();
+        cleanup = undefined;
+        focused = false;
+      });
+      return () => {
+        cleanup?.();
+        unsubFocus?.();
+        unsubBlur?.();
+      };
+    }, [effect, navigation]);
+  }
+  return { NavigationContext, NavigationProvider, NavigationRouteContext, useFocusEffect, useIsFocused, useRoute };
 });
 vi.mock('@/session/NativeResidentHistory', () => ({
   NativeTaskDrawerHost: ({ children, surfaceId }: any) => <div data-native-host={surfaceId}>{children}</div>,
@@ -24,18 +81,26 @@ vi.mock('@/session/NativeResidentHistory', () => ({
 }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ insets: { top: 0, left: 0 } }) }));
 vi.mock('@/session/ResidentHomeList', () => ({ LocalHomeList: ({ children }: any) => children, useSessionPaneLayout: () => ({ persistent: state.persistent }) }));
-vi.mock('@/theme', () => ({ useTheme: () => ({ colors: { surface: 'white' } }) }));
+vi.mock('@/theme', () => ({ useTheme: () => ({ colors: { surface: 'white', border: 'gray' } }) }));
+vi.mock('@/theme/wallpaper', () => ({ useWallpaper: () => ({ selected: 'none' }) }));
 const groupAction = vi.fn(() => true), taskAction = vi.fn(() => true);
+const rootNav = { isFocused: () => true, addListener: () => () => {} } as any;
 const groupNav = { isFocused: () => true, addListener: () => () => {} } as any;
 const taskNav = { isFocused: () => true, addListener: () => () => {} } as any;
 let root: ReturnType<typeof createRoot>, host: HTMLDivElement;
+function RootHost({ account = 'first', children }: { account?: string; children: React.ReactNode }) {
+  return <NavigationProvider route={{ key: undefined, name: 'root' } as any} navigation={rootNav}>
+    <SharedTaskListProvider key={account}>{children}</SharedTaskListProvider>
+  </NavigationProvider>;
+}
 function Home() {
   const [value, setValue] = useState('');
   const action = useContext(SessionDrawerNavigationContext);
   const route = useContext(NavigationRouteContext);
+  const focused = useIsFocused();
   useEffect(() => { state.mounts++; return () => { state.unmounts++; }; }, []);
   return <><input value={value} onChange={event => setValue(event.target.value)} />
-    <button data-select onClick={() => { setValue('kept search'); action?.('/settings'); }}>{route?.name}</button></>;
+    <button data-select data-focused={String(focused)} onClick={() => { setValue('kept search'); action?.('/settings'); }}>{route?.name}</button></>;
 }
 function Owner({ name, active = true, onDock }: { name: 'group' | 'task'; active?: boolean; onDock?: () => void }) {
   const navigation = name === 'group' ? groupNav : taskNav;
@@ -53,7 +118,7 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 it('keeps the same sidebar, search and native slot when group and task routes replace each other', () => {
-  const show = (name: 'group' | 'task') => act(() => root.render(<SharedTaskListProvider><Owner key={name} name={name} /></SharedTaskListProvider>));
+  const show = (name: 'group' | 'task') => act(() => root.render(<RootHost><Owner key={name} name={name} /></RootHost>));
   show('group'); const input = host.querySelector('input')!, slot = host.querySelector('[data-native-slot]');
   act(() => (host.querySelector('[data-select]') as HTMLElement).click());
   show('task');
@@ -64,9 +129,9 @@ it('keeps the same sidebar, search and native slot when group and task routes re
   show('group'); expect(state.mounts).toBe(1); expect(state.unmounts).toBe(0);
 });
 it('ignores a departing route cleanup after its successor has published', () => {
-  const show = (old: boolean) => act(() => root.render(<SharedTaskListProvider>
+  const show = (old: boolean) => act(() => root.render(<RootHost>
     {old ? <Owner key="group" name="group" /> : null}<Owner key="task" name="task" />
-  </SharedTaskListProvider>));
+  </RootHost>));
   show(true); show(false);
   expect(host.querySelector('[data-select]')?.textContent).toBe('task');
   expect(host.querySelector('[data-input]')?.getAttribute('data-input')).toBe('auto');
@@ -74,15 +139,90 @@ it('ignores a departing route cleanup after its successor has published', () => 
 });
 it('parks the list outside detail routes and acknowledges docking after rotation', () => {
   const onDock = vi.fn();
-  const show = () => act(() => root.render(<SharedTaskListProvider><Owner name="group" active={false} onDock={onDock} /></SharedTaskListProvider>));
+  const show = () => act(() => root.render(<RootHost><Owner name="group" active={false} onDock={onDock} /></RootHost>));
   show(); const input = host.querySelector('input');
+  expect(host.querySelector('[data-select]')?.getAttribute('data-focused')).toBe('false');
   state.segments = ['settings']; show(); expect(host.querySelector('[data-native-slot]')).toBeNull();
   state.segments = ['sessions', '[sessionId]']; state.persistent = false; show(); expect(host.querySelector('[data-native-slot]')).toBeNull();
   state.persistent = true; show(); act(() => (host.querySelector('[data-native-slot]') as HTMLElement).click());
   expect(onDock).toHaveBeenCalledOnce(); expect(host.querySelector('input')).toBe(input); expect(state.mounts).toBe(1);
 });
 it('discards the retained list on account replacement', () => {
-  const show = (account: string) => act(() => root.render(<SharedTaskListProvider key={account}><Owner name="group" /></SharedTaskListProvider>));
+  const show = (account: string) => act(() => root.render(<RootHost account={account}><Owner name="group" /></RootHost>));
   show('first'); act(() => (host.querySelector('[data-select]') as HTMLElement).click());
   show('second'); expect(host.querySelector('input')?.value).toBe(''); expect(state.mounts).toBe(2); expect(state.unmounts).toBe(1);
+});
+
+// Unit regression: root-hosted SharedTaskListProvider runs above <Stack> where root
+// IsFocusedContext is always true. Without scoping IsFocusedContext via NavigationProvider,
+// useIsFocused() stayed true when the drawer was closed or the owning route blurred.
+it('scopes real IsFocusedContext and useFocusEffect for inactive drawers and blurred route owners', () => {
+  let ownerFocused = true;
+  const listeners = { focus: new Set<() => void>(), blur: new Set<() => void>() };
+  const liveNav = {
+    isFocused: () => ownerFocused,
+    addListener: (event: 'focus' | 'blur', cb: () => void) => {
+      listeners[event]?.add(cb);
+      return () => { listeners[event]?.delete(cb); };
+    },
+  } as any;
+  const events: string[] = [];
+  let observedFocused = false;
+  let observedRouteName: string | undefined;
+  function FocusProbe() {
+    observedFocused = useIsFocused();
+    observedRouteName = useRoute().name;
+    useFocusEffect(useCallback(() => {
+      events.push('focus');
+      return () => { events.push('blur'); };
+    }, []));
+    useEffect(() => { state.mounts++; return () => { state.unmounts++; }; }, []);
+    return <div data-probe-focused={String(observedFocused)}>{observedRouteName}</div>;
+  }
+  const renderDrawer = (active: boolean) => act(() => root.render(
+    <RootHost>
+      <NavigationContext.Provider value={liveNav}>
+        <NavigationRouteContext.Provider value={{ key: 'task-1', name: 'sessions/[sessionId]' }}>
+          <SharedTaskListContent width={400} height={669} active={active}>
+            <FocusProbe />
+          </SharedTaskListContent>
+        </NavigationRouteContext.Provider>
+      </NavigationContext.Provider>
+    </RootHost>,
+  ));
+
+  // Drawer closed on focused task route: retained Home must NOT observe focus.
+  renderDrawer(false);
+  expect(observedFocused).toBe(false);
+  expect(observedRouteName).toBe('sessions/[sessionId]');
+  expect(events).toEqual([]);
+
+  // Opening drawer grants focus and runs focus effect.
+  renderDrawer(true);
+  expect(observedFocused).toBe(true);
+  expect(observedRouteName).toBe('sessions/[sessionId]');
+  expect(events).toEqual(['focus']);
+
+  // Blurring the owning route revokes focus reactively even while active stays true.
+  act(() => {
+    ownerFocused = false;
+    for (const cb of [...listeners.blur]) cb();
+  });
+  expect(observedFocused).toBe(false);
+  expect(events).toEqual(['focus', 'blur']);
+
+  // Refocusing the owning route restores focus without remounting the retained tree.
+  act(() => {
+    ownerFocused = true;
+    for (const cb of [...listeners.focus]) cb();
+  });
+  expect(observedFocused).toBe(true);
+  expect(events).toEqual(['focus', 'blur', 'focus']);
+
+  // Closing the drawer blurs again without remounting.
+  renderDrawer(false);
+  expect(observedFocused).toBe(false);
+  expect(events).toEqual(['focus', 'blur', 'focus', 'blur']);
+  expect(state.mounts).toBe(1);
+  expect(state.unmounts).toBe(0);
 });

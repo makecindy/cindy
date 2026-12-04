@@ -315,6 +315,7 @@
     "rateHistory": "Riwayat kecepatan pembuatan",
     "outputTotal": "Output total",
     "observedPeak": "Puncak",
+    "thinkingShare": "Penalaran",
     "tokenRateUnit": "tok/s",
     "tokenRateDescription": "Kecepatan pembuatan dalam rentang terbaru. Tidak termasuk eksekusi alat dan waktu tunggu.",
     "networkReconnecting": "Menyambung ulang…",

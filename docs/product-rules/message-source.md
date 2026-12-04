@@ -280,6 +280,7 @@ Agent 用 `send_to_session` 把消息发给另一台电脑上的任务时（包�
 - 设备标签只标别的设备发来的消息：查看者就是发送设备时不显示；本机输入任何设备上都不显示。
   点击进入对应设备管理，名字按 id 取实时值，撞名时附短 id。
 - 各来源标签的悬停 / 长按提示给出对应 id。
+- 桌面任务页与伙伴私聊中，群请求（`groupRequest`）、群话题（`groupThread`）和群来源私聊（`sourceGroup`）的来源标签常显下划线，可点击回到原群聊（复用 `/bots/groups/:groupId`，不改变群聊访问权限；分屏 pane 中上报路由意图以替换当前 pane）；不拥有导航的嵌入视图（如 `sidebar-embedded`）或异常群 ID 只展示静态来源。实现见 `AutomationOriginBadge.tsx`、`MessageSourceLabels.tsx` 与 `messageSourceLabel.ts`。
 - Hook 消息显示渠道，不显示「由自动化「Hook · …」发送」。官方飞书 / Lark 的 `hookSource.im` 为 `feishu`
   （Lark 组织也是），卡头显示「飞书」，模型说明写「本会话来自 飞书 / Lark」；渠道名跟随 provider，不随版本区域变化。
 - 本地 IM 消息的卡头默认「Cindy · 来自 {平台}」，表示主人经该渠道发来。伙伴自有 bot 的隐藏专线里别人的消息
