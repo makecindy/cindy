@@ -18,6 +18,8 @@ export type TaskPrArchiveStatus = 'disabled' | 'waiting' | 'ready';
 /** Opaque revision of the host's latest human message. Older per-card reads lack it. */
 export interface TaskArchiveSnapshot {
   status: TaskPrArchiveStatus;
+  /** A waiting response may be inconclusive; only this evidence releases continuation protection. */
+  hasUnmergedPr?: true;
   humanRevision?: string;
 }
 
@@ -28,13 +30,13 @@ export function taskArchiveStatusForVisit(
 ): () => Promise<TaskPrArchiveStatus> {
   let baseline: string | undefined;
   return async () => {
-    const { status, humanRevision } = await read();
+    const { status, humanRevision, hasUnmergedPr } = await read();
     if (status === 'disabled') return status;
     // Without a card, departure is the first time we know the PR state. Keep a continued
     // task if it is already merged, but allow a later merge when it is still open.
     if (continuedWithoutCard) {
       if (status === 'ready') return 'disabled';
-      continuedWithoutCard = false;
+      if (hasUnmergedPr) continuedWithoutCard = false;
     }
     baseline ??= humanRevision;
     return baseline === humanRevision ? status : 'disabled';

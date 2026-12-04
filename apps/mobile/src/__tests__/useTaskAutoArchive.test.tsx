@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({
   humanRevision: "first",
   sessions: [] as Array<Record<string, unknown>>,
   running: false,
-  hostAuto: true as boolean | 'error' | 'waiting',
+  hostAuto: true as boolean | 'error' | 'waiting' | 'unconfirmed',
   statusReadError: null as Error | null,
   failStatusReadAfter: 0,
   bound: [] as string[] | null,
@@ -29,7 +29,8 @@ vi.mock('@/device-link/remoteResources', () => ({
       if (h.statusReadError && h.failStatusReadAfter-- <= 0) throw h.statusReadError;
       return { blocks: [{ id: 'archive', data: {
         humanRevision: h.humanRevision,
-        archiveStatus: h.hostAuto === 'waiting' ? 'waiting' : h.hostAuto ? 'ready' : 'disabled',
+        archiveStatus: h.hostAuto === 'waiting' || h.hostAuto === 'unconfirmed' ? 'waiting' : h.hostAuto ? 'ready' : 'disabled',
+        ...(h.hostAuto === 'waiting' ? { hasUnmergedPr: true } : {}),
       } }] };
     }
     return { blocks: [{ primitive: 'plugin-card-actions', data: { taskArchive: { auto: h.hostAuto } } }] };
@@ -102,12 +103,12 @@ describe('auto-archive when leaving the phone task page', () => {
   });
 
   // #14888, unit: the earlier visit test doesn't send a message before cleanup.
-  it.each([true, false])('leaves a continued task active if already merged (merged=%s)', async (merged) => {
+  it.each([true, 'waiting', 'unconfirmed'] as const)('protects a continued task until an unmerged PR is confirmed (%s)', async (initial) => {
     vi.useFakeTimers();
     try {
       h.sessions = [session];
       patches.length = 0;
-      h.hostAuto = merged ? true : 'waiting';
+      h.hostAuto = initial;
       const root = createRoot(document.createElement('div'));
       const render = (clientId: string) => act(async () => root.render(createElement(Page, {
         id: 's',
@@ -119,7 +120,7 @@ describe('auto-archive when leaving the phone task page', () => {
       expect(patches).toEqual([]);
       h.hostAuto = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
-      expect(patches.map(({ patch }) => patch)).toEqual(merged ? [] : [{ status: 'archived' }]);
+      expect(patches.map(({ patch }) => patch)).toEqual(initial === 'waiting' ? [{ status: 'archived' }] : []);
     } finally {
       vi.useRealTimers();
     }

@@ -1,4 +1,4 @@
-import type { TaskPrArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { readGithubTokenDetailed } from './githubToken.desktop.js';
 import { glabCliTokenSource } from './glabCliTokenSource';
 import { createGitlabTokenChain, gitlabPluginToken } from './gitlabTokenChain';
@@ -824,23 +824,25 @@ const MAX_TASK_ARCHIVE_PRS = 30;
 const PR_STATUS_BATCH = 10;
 
 /** Resolve an opted-in archive against the task's own PR references, including cards outside the message list. */
-export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskPrArchiveStatus> {
+export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskArchiveSnapshot> {
   const refs = await listPrRefs(sessionId);
-  if (!refs.length || refs.length > MAX_TASK_ARCHIVE_PRS) return 'disabled';
+  if (!refs.length || refs.length > MAX_TASK_ARCHIVE_PRS) return { status: 'disabled' };
   const identities = new Set(Array.from(cardKeys, key => key.includes(':') ? key : `github:github.com/${key}`));
-  if (!refs.some(ref => identities.has(prStatusKey(ref)))) return 'disabled';
+  if (!refs.some(ref => identities.has(prStatusKey(ref)))) return { status: 'disabled' };
   return readBlockingArchiveStatus(refs);
 }
 
-async function readBlockingArchiveStatus(refs: Awaited<ReturnType<typeof listPrRefs>>): Promise<TaskPrArchiveStatus> {
-  if (!prStatusService) return 'waiting';
+async function readBlockingArchiveStatus(refs: Awaited<ReturnType<typeof listPrRefs>>): Promise<TaskArchiveSnapshot> {
+  if (!prStatusService) return { status: 'waiting' };
   for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
     const batch = refs.slice(i, i + PR_STATUS_BATCH);
     const statuses = await prStatusService.getStatuses(batch, { remote: true, waitForFresh: true });
-    if (statuses.some(status => status.ok && status.status === 'closed')) return 'disabled';
-    if (statuses.length !== batch.length || !statuses.every(status => status.ok && status.status === 'merged')) return 'waiting';
+    if (statuses.some(status => status.ok && status.status === 'closed')) return { status: 'disabled' };
+    if (statuses.some(status => status.ok && (status.status === 'open' || status.status === 'draft')))
+      return { status: 'waiting', hasUnmergedPr: true };
+    if (statuses.length !== batch.length || !statuses.every(status => status.ok && status.status === 'merged')) return { status: 'waiting' };
   }
-  return 'ready';
+  return { status: 'ready' };
 }
 
 /**
@@ -884,7 +886,7 @@ export async function readSessionPrsAllMerged(
       }
       return false;
     }
-    return await readBlockingArchiveStatus(refs) === 'ready';
+    return (await readBlockingArchiveStatus(refs)).status === 'ready';
   } catch {
     return false;
   }

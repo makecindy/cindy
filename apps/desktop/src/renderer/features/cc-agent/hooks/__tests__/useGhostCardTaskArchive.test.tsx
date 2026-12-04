@@ -132,6 +132,25 @@ describe('useGhostCardTaskArchive', () => {
     }
   });
 
+  // #14888, unit: a PR added during archive preparation must defer the write
+  // and keep the original visit alive for the next merge check.
+  it('rechecks after final validation finds an unmerged PR', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.runSessionAction.mockImplementationOnce(async (_id, _action, { prepareArchive }) => {
+        mocks.eligible = false;
+        return (await prepareArchive(() => true)) ? true : undefined;
+      });
+      await visit();
+      expect(mocks.toastSuccess).not.toHaveBeenCalled();
+      mocks.eligible = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('archives an opened task on leaving and offers undo', async () => {
     await visit({ during: () => expect(isGhostCardTaskAutoArchivePending(session.id)).toBe(true) });
     expect(mocks.runSessionAction).toHaveBeenCalledWith(session.id, 'archive', expect.objectContaining({ activeSessionId: null }));

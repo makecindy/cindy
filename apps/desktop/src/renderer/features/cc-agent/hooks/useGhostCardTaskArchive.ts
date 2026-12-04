@@ -152,7 +152,7 @@ async function autoArchiveLeftTask(
   if (status === 'waiting') return 'waiting';
   // 先自己查运行状态:归档流程查到运行中会弹提示,自动归档应该什么都不说。
   if (makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning) return 'waiting';
-  let retryAfterSchedule = false;
+  let retryArchive = false;
   const archived = await runSessionAction(sessionId, 'archive', {
     activeSessionId: null,
     prepareArchive: async (isCurrent) => {
@@ -164,13 +164,16 @@ async function autoArchiveLeftTask(
       // 没读到绑定列表不等于没有绑定:静默归档没有确认框兜底,没读到就保留任务。
       const bound = await loadConfirmedActiveBoundScheduleNames([{ id: sessionId, orcaRole: session.orcaRole }]);
       if (!bound) return false;
-      retryAfterSchedule = (bound.get(sessionId)?.length ?? 0) > 0;
-      if (retryAfterSchedule) return false;
+      retryArchive = (bound.get(sessionId)?.length ?? 0) > 0;
+      if (retryArchive) return false;
       const preflight = await resolveWorktreeRemovalPreflight(sessionId);
       const latest = await window.electronAPI.localDb.sessions.get(sessionId);
       if (latest?.status !== 'active') return false;
       // 检查期间用户又回到这个任务:不在眼前收走它。输入框里还有没发的草稿时也留着(草稿说明用户还没收尾,不静默把它收出列表;归档本身会保留草稿)。
-      if (await readStatus() !== 'ready' || !visitCurrent() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
+      const confirmed = await readStatus();
+      if (!visitCurrent() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
+      retryArchive = confirmed === 'waiting';
+      if (confirmed !== 'ready') return false;
       if (isDirtyWorktree(preflight)) {
         toast.info(t('chat.ghostCall.taskAutoArchiveBlockedDirty', { title: session.title }), { duration: 8000 });
         return false;
@@ -178,7 +181,7 @@ async function autoArchiveLeftTask(
       return preflight === 'clean' && !getDraftPresence(sessionId);
     },
   });
-  if (archived !== true) return retryAfterSchedule ? 'waiting' : undefined;
+  if (archived !== true) return retryArchive ? 'waiting' : undefined;
   toast.success(t('chat.ghostCall.taskAutoArchived', { title: session.title }), {
     duration: 8000,
     action: { label: t('chat.ghostCall.taskAutoArchivedUndo'), onClick: () => { void unarchiveSession(sessionId); } },

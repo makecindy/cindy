@@ -144,11 +144,11 @@ async function hostArchiveStatus(invoke: RemoteInvoke, deviceId: string, session
   try {
     const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
       { collectionId: 'plugin-results', kind: 'card', id: sessionId }, undefined, CARD_PRIMITIVES, 'task-auto-archive');
-    const data = result.blocks?.find(block => block.id === 'archive')?.data as { archiveStatus?: TaskPrArchiveStatus; humanRevision?: string } | undefined;
+    const data = result.blocks?.find(block => block.id === 'archive')?.data as { archiveStatus?: TaskPrArchiveStatus; humanRevision?: string; hasUnmergedPr?: unknown } | undefined;
     const status = data?.archiveStatus;
     if (status === 'disabled') return { status };
     if ((status === 'ready' || status === 'waiting') && typeof data?.humanRevision === 'string')
-      return { status, humanRevision: data.humanRevision };
+      return { status, humanRevision: data.humanRevision, ...(data.hasUnmergedPr === true ? { hasUnmergedPr: true } : {}) };
     return { status: 'disabled' };
   } catch (error) {
     // Old hosts treat the task ID as a malformed card reference. Other failures

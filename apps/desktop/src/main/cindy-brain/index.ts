@@ -10123,8 +10123,8 @@ async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnap
   const humanRevision = await readTaskArchiveHumanRevision(sessionId);
   const git = await loadGitContextIpc();
   if (!current()) return { status: 'disabled' };
-  const status = await git.readOptedInTaskArchiveStatus(sessionId, keys);
-  return current() && !bindingStore.findByTarget(sessionId) && status !== 'disabled' ? { status, humanRevision } : { status: 'disabled' };
+  const snapshot = await git.readOptedInTaskArchiveStatus(sessionId, keys);
+  return current() && !bindingStore.findByTarget(sessionId) && snapshot.status !== 'disabled' ? { ...snapshot, humanRevision } : { status: 'disabled' };
 }
 
 /** Lazy on purpose: git-context/ipc.ts -> scheduler-host -> script-capability-broker -> this module is a real import cycle. */
