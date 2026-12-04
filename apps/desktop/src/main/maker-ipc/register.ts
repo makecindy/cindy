@@ -635,12 +635,14 @@ import {
   getPersistedInputClientIds,
   loadAgentInputQueueSnapshotCounts,
   listQueuedOrcaReportSessionIds,
+  listResumableQueuedSessionIds,
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
   readInputDeliveryReceipts,
   readExpiredSessionInput,
   hasInputDeliveryCancellation,
 } from '../localDb/agentInputQueueSnapshots.js';
+import { StartupQueuedInputResumeRunner } from './startupQueuedInputResume.js';
 import {
   ensureDialogueWorkspaceDir,
   dialogueWorkspaceRoots,
@@ -2202,6 +2204,89 @@ export async function restoreUsageLimitWaits(): Promise<void> {
     await agentInputCoordinatorHolder.ensureQueueRestored(record.sessionId);
     await restoreSavedUsageLimitWait(record.sessionId);
   }
+}
+
+let activeStartupQueuedInputResumeRunner: StartupQueuedInputResumeRunner | null = null;
+
+async function isStartupQueuedSessionEligible(sessionId: string): Promise<boolean> {
+  const coordinator = agentInputCoordinatorHolder;
+  if (!coordinator || !tryGetDbClient()) return false;
+  if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return false;
+  if (savedUsageLimitWaits.has(sessionId) || usageLimitRecoveryStore.readAll().some((w) => w.sessionId === sessionId)) {
+    return false;
+  }
+  const row = await getSessionRowSnapshot(sessionId);
+  if (!row || row.status !== 'active' || !row.workingDir) return false;
+  // Never let queued follow-ups jump ahead of an unfinished interrupted turn.
+  if (typeof row.activeTurnStartedAt === 'number' && row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0)) {
+    return false;
+  }
+  if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+  if (isSessionSharedTaskActive(sessionId)) return false;
+  if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
+  if (row.source === 'bot') {
+    const db = getDbClient().drizzle;
+    const [botInput] = await db
+      .select({
+        source: sessions.source,
+        role: botSessionLinks.role,
+        profileStatus: botProfiles.status,
+        botId: botSessionLinks.botId,
+      })
+      .from(sessions)
+      .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+      .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    if (botSessionInputBlockReason(botInput ?? null) !== null) return false;
+    if (botInput && isShadowedCompanionSession(botInput, isCompanionShadowed)) return false;
+  }
+  return true;
+}
+
+/**
+ * Restart-safe queued input auto-resume for active sessions without an interrupted turn ahead.
+ * Must run after DB readiness and restoreUsageLimitWaits(). Passive dev instances skip auto-resume.
+ */
+export async function resumeStartupQueuedSessionsForCurrentOwner(): Promise<void> {
+  if (!agentInputCoordinatorHolder || !tryGetDbClient() || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
+    return;
+  }
+  activeStartupQueuedInputResumeRunner?.cancel();
+  const scope = activeOwnerScopeKey();
+  const isCurrent = () =>
+    Boolean(agentInputCoordinatorHolder) &&
+    scope === activeOwnerScopeKey() &&
+    !isAppSessionBoundaryPending() &&
+    !usageLimitRecoverySuspended;
+  const runner = new StartupQueuedInputResumeRunner({
+    isCurrent,
+    listCandidateSessionIds: listResumableQueuedSessionIds,
+    ensureQueueRestored: async (sessionId) => {
+      await agentInputCoordinatorHolder?.ensureQueueRestored(sessionId);
+    },
+    isEligible: async (sessionId) => isCurrent() && isStartupQueuedSessionEligible(sessionId),
+    resumeSessionQueue: (sessionId) =>
+      agentInputCoordinatorHolder?.resumeRestoredQueueForStartup(sessionId) ?? false,
+    setTimer: (fn, delayMs) => {
+      const timer = setTimeout(fn, delayMs);
+      timer.unref?.();
+      return timer;
+    },
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    log: (message, fields) => log.info(message, fields),
+  });
+  activeStartupQueuedInputResumeRunner = runner;
+  try {
+    await runner.run();
+  } catch (error) {
+    log.warn('startup queued input auto-resume failed', { error: String(error) });
+  }
+}
+
+export function cancelStartupQueuedSessionResumes(): void {
+  activeStartupQueuedInputResumeRunner?.cancel();
+  activeStartupQueuedInputResumeRunner = null;
 }
 
 const usageLimitAutoResume = new UsageLimitAutoResume({
@@ -23469,7 +23554,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 排队输入崩溃恢复(issue #761):快照写入 fire-and-forget(模块内 per-session
     // 写链保序 + 失败落日志),读回由 ensureQueueRestored 懒触发。恢复前先严格
     // 水合 durable /clear 边界，所有入口共用，避免仅 projection 路径安全。
-    persistQueueSnapshot: (sessionId, items, stopped) => saveAgentInputQueueSnapshot(sessionId, items, stopped),
+    persistQueueSnapshot: (sessionId, items, stopped, userPaused) =>
+      saveAgentInputQueueSnapshot(sessionId, items, stopped, userPaused),
     awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
     canRestoreOrcaReport: async (sessionId, item) => {
       const owner = activeOwnerScopeKey();

@@ -321,17 +321,22 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot, orcaReportsStopped = false) {
+    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false) {
       const state = stateFor(id);
       // A held runtime being replaced must not publish its old queue over the
       // desktop's snapshot. Writes already in flight still have to settle.
       if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
+      state.queuePausedByUser = queuePausedByUser;
       const writing = state.writing.catch(() => {}).then(() => {
         if (state.deleted) return;
         assertCurrent();
-        return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped);
+        return queuePausedByUser
+          ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
+          : orcaReportsStopped
+            ? deps.persistQueueSnapshot?.(id, snapshot, true)
+            : deps.persistQueueSnapshot?.(id, snapshot);
       });
       state.writing = writing;
       void writing.catch(error => persistenceFailed(id, error));
@@ -1577,6 +1582,8 @@ export function createInputQueue(deps) {
       settleAndWake, retryTurnSettlement,
       canSettleTurnControls: () => !ownerStopping && !closing && profileHold === null,
       restoreOrcaReportQueue: id => command(id, () => {}),
+      ensureQueueRestored: id => command(id, () => {}),
+      resumeRestoredQueueForStartup: id => !ownerStopping && !closing && profileHold === null && coordinator.resumeRestoredQueueForStartup(id),
       async dispose(canRetryPersistence) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;
