@@ -1,5 +1,5 @@
 import { desktopCapturer, nativeImage, screen, type Display } from 'electron';
-import { isLinuxX11SnapshotSupported, type SnapshotHelper } from './snapshotHost';
+import { isLinuxX11SnapshotSupported, x11CoordinateMapping, type SnapshotHelper } from './snapshotHost';
 import { NativeDesktopCapture } from '../remote-desktop/nativeCapture';
 import { regionSelectionToImageCrop, type RegionRect, type RegionScreenshotBitmap } from '../../shared/regionScreenshot';
 import type { RegionCaptureMode } from '../../shared/regionCapture';
@@ -98,7 +98,7 @@ export async function captureScreenshotDisplays(
   return { captures, backend, fallbackReason: reason };
 }
 
-function toPhysicalRegionRect(display: Display, selection: RegionRect): RegionRect {
+function toPhysicalRegionRect(display: Display, selection: RegionRect): RegionRect | null {
   const globalRect = {
     ...selection,
     x: selection.x + display.bounds.x,
@@ -107,34 +107,44 @@ function toPhysicalRegionRect(display: Display, selection: RegionRect): RegionRe
   if (process.platform === 'win32') {
     return screen.dipToScreenRect(null, globalRect);
   }
-  if (process.platform === 'linux' && typeof screen.dipToScreenPoint === 'function') {
-    const topLeft = screen.dipToScreenPoint({ x: globalRect.x, y: globalRect.y });
-    const bottomRight = screen.dipToScreenPoint({
-      x: globalRect.x + globalRect.width,
-      y: globalRect.y + globalRect.height,
-    });
+  if (process.platform === 'linux') {
+    if (selection.width <= 0 || selection.height <= 0) return null;
+    const x11 = x11CoordinateMapping(screen.getAllDisplays());
+    if (!x11 || display.scaleFactor !== x11.scale) return null;
+    const x = Math.round((globalRect.x - x11.x) * x11.scale);
+    const y = Math.round((globalRect.y - x11.y) * x11.scale);
+    const right = Math.round((globalRect.x + globalRect.width - x11.x) * x11.scale);
+    const bottom = Math.round((globalRect.y + globalRect.height - x11.y) * x11.scale);
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(right) ||
+      !Number.isFinite(bottom) ||
+      x < 0 ||
+      y < 0
+    ) {
+      return null;
+    }
     return {
-      x: Math.round(topLeft.x),
-      y: Math.round(topLeft.y),
-      width: Math.max(1, Math.round(bottomRight.x - topLeft.x)),
-      height: Math.max(1, Math.round(bottomRight.y - topLeft.y)),
+      x,
+      y,
+      width: Math.max(1, right - x),
+      height: Math.max(1, bottom - y),
     };
   }
-  return {
-    x: Math.round(globalRect.x * display.scaleFactor),
-    y: Math.round(globalRect.y * display.scaleFactor),
-    width: Math.max(1, Math.round(globalRect.width * display.scaleFactor)),
-    height: Math.max(1, Math.round(globalRect.height * display.scaleFactor)),
-  };
+  return null;
 }
 
 /** Main crops before crossing IPC. No whole-display pixels reach the live panel. */
 export async function captureLiveRegion(display: Display, selection: RegionRect, mode: RegionCaptureMode, helper?: SnapshotHelper): Promise<RegionScreenshotBitmap> {
   if ((process.platform === 'win32' || isLinuxX11SnapshotSupported()) && helper) {
     const rect = toPhysicalRegionRect(display, selection);
-    const image = await helper.capture(rect, mode === 'scroll' ? 32768 : mode === 'gif' ? 960 : 1920);
+    const image = rect
+      ? await helper.capture(rect, mode === 'scroll' ? 32768 : mode === 'gif' ? 960 : 1920)
+      : null;
     if (image) return image;
-    // The optional helper may have exited after an accessibility query timed out.
+    // The optional helper may have exited after an accessibility query timed out,
+    // or mixed X11 display scaling could not map root pixels unambiguously.
     // Keep capture usable through the bounded, user-session Electron path below.
   }
   const sources = await enumerateDesktopSources(() => desktopCapturer.getSources({
@@ -172,9 +182,11 @@ export class RegionVideoCapture {
     }
     if (isLinuxX11SnapshotSupported()) {
       const rect = toPhysicalRegionRect(display, selection);
-      const nativeFrame = await this.helper.capture(rect, edge);
-      if (generation !== this.generation) throw new Error('Region capture unavailable');
-      if (nativeFrame) return nativeFrame;
+      if (rect) {
+        const nativeFrame = await this.helper.capture(rect, edge);
+        if (generation !== this.generation) throw new Error('Region capture unavailable');
+        if (nativeFrame) return nativeFrame;
+      }
     }
     if (!this.native) {
       this.native = new NativeDesktopCapture({ encodeOnRequest: true });

@@ -37,7 +37,9 @@ import {
   type RegionScreenshotHit,
 } from '../../shared/regionScreenshot';
 import { hideScreenshotOverlay, showScreenshotOverlay, type OverlayPool, type OverlayWindow } from './overlays';
-import type { SnapshotHelper, SnapshotWindow } from './snapshotHost';
+import { x11CoordinateMapping, type SnapshotHelper, type SnapshotWindow, type X11CoordinateMapping } from './snapshotHost';
+
+export { x11CoordinateMapping, type X11CoordinateMapping };
 
 const log = createLogger('region-screenshot:session');
 
@@ -84,32 +86,6 @@ export interface RegionScreenshotSessionDeps {
   openRecording?: (bytes: Uint8Array<ArrayBuffer>, format: 'webm' | 'gif', display: Display) => boolean;
   onClosed: () => void;
   onRevealed?: () => void;
-}
-
-/** Linux X11 根窗口像素与 Electron DIP 的映射 (单一缩放 + 全部显示器的左上角)。 */
-export interface X11CoordinateMapping {
-  scale: number;
-  x: number;
-  y: number;
-}
-
-/**
- * Electron 的 screenToDipPoint / dipToScreenPoint 只在 Windows 上存在。X11 上 Electron 把
- * 根窗口像素按统一缩放折算成 DIP: 根像素 = (DIP − 全部显示器左上角) × scaleFactor
- * (与 remote-desktop/linuxInput.ts 的 x11InputGeometry 一致)。各显示器缩放不一致时无法
- * 无歧义换算, 返回 null, 本次不提供窗口吸附与自动滚动, 而不是吸附到错误位置。
- */
-export function x11CoordinateMapping(
-  displays: readonly Pick<Display, 'scaleFactor' | 'bounds'>[],
-): X11CoordinateMapping | null {
-  const scale = displays[0]?.scaleFactor;
-  if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
-  if (displays.some((display) => display.scaleFactor !== scale)) return null;
-  return {
-    scale,
-    x: Math.min(...displays.map(({ bounds }) => bounds.x)),
-    y: Math.min(...displays.map(({ bounds }) => bounds.y)),
-  };
 }
 
 /** 识别程序的矩形 → 全局 DIP。Windows / Linux X11 程序按物理像素回报, macOS 已是 DIP。 */
