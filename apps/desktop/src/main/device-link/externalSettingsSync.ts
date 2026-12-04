@@ -61,6 +61,7 @@ export interface ExternalSettingsPollerDeps<TClient extends ExternalSettingsPoll
   onControllerGone?: (deviceId: string) => void;
   reconcileConsentAuth?: () => void;
   invalidatePluginSync?: (deviceId: string) => void;
+  cancelPendingPowerActions?: (filter?: { controllerDeviceId?: string }) => void;
   broadcastControlEnabledChanged?: (remoteControlEnabled: boolean) => void;
   onTaskActivityShareChanged?: () => void;
   formatDeviceRef?: (deviceId: string) => string;
@@ -135,7 +136,10 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
           ? { remoteDesktopEnabled: current.remoteDesktopEnabled }
           : {}),
       });
-      if (!current.remoteControlEnabled) deps.dropAllControllers(client, 'toggle-off');
+      if (!current.remoteControlEnabled) {
+        deps.cancelPendingPowerActions?.();
+        deps.dropAllControllers(client, 'toggle-off');
+      }
       deps.onTaskActivityShareChanged?.();
       deps.log?.info(
         `remote control ${current.remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
@@ -144,6 +148,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       // Another instance toggled remote control off and back on before this poll saw `false`.
       // Drop ONLY controllers whose admitted link predates the revocation version, preserving
       // any fresh connections already admitted under the restored authorization.
+      deps.cancelPendingPowerActions?.();
       const dropped = deps.dropControllersBeforeRevocation(
         client,
         'toggle-off',
@@ -180,6 +185,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       (id) => !prev.revokedControllers.includes(id),
     );
     for (const deviceId of newlyRevoked) {
+      deps.cancelPendingPowerActions?.({ controllerDeviceId: deviceId });
       deps.invalidatePluginSync?.(deviceId);
       deps.bumpDeviceAccessGeneration(deviceId);
       try {
@@ -229,6 +235,7 @@ export function createExternalSettingsPoller<TClient extends ExternalSettingsPol
       );
       const droppedSet = new Set(droppedPerDevice);
       for (const [deviceId] of bumpedDeviceVersions) {
+        deps.cancelPendingPowerActions?.({ controllerDeviceId: deviceId });
         if (!deps.reconcileConsentAuth && (droppedSet.has(deviceId) || !trackedIds.has(deviceId))) {
           deps.onControllerGone?.(deviceId);
         }

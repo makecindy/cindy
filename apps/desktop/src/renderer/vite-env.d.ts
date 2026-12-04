@@ -1018,6 +1018,7 @@ interface CCAgentSdkSessionIdPayload {
  * 不直接 re-export SDK 类型——避免在 renderer 端拉 main-only 包的 d.ts 编译开销。
  */
 interface RewindFilesResultPayload {
+  queuedBatchMessages?: { clientId: string; content: string }[];
   canRewind: boolean;
   conversationOnly?: boolean;
   gitSafetyDisabled?: boolean;
@@ -1582,6 +1583,7 @@ interface ElectronAPI {
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
     listControlPointCandidates: (point: import('../shared/ghost').GhostControlPointId) => Promise<import('../shared/ghost').GhostControlPointCandidate[]>;
     listEventSources: () => Promise<import('../shared/ghost').GhostEventSourceCandidate[]>;
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean) => Promise<string[]>;
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings) => Promise<import('../shared/pluginRuntime').RuntimePluginSettings>;
     listPickerModels: () => Promise<import('../shared/ghost').GhostPickerModel[]>;
     routeNewTask: (pluginId: string, data: import('../shared/ghost').GhostStartTaskPointData) => Promise<import('../shared/ghost').GhostStartTaskRouteResult>;
@@ -1755,6 +1757,7 @@ interface ElectronAPI {
       callback: (payload: { sessionId: string; clientId: string; pending: boolean }) => void,
     ) => () => void;
     /** 会话批量取卡(历史回放):一次查出本会话全部卡片(含 turn 级自绘卡)。 */
+    taskArchiveStatus: (id: string) => Promise<import('@cindy/maker-shared/ghost-card-task-archive').TaskArchiveSnapshot>;
     listCardsBySession: (sessionId: string) => Promise<{
       cards: Array<{ callId: string; ghostId: string; html: string; height: number; v: number }>;
     }>;
@@ -4638,6 +4641,7 @@ interface ElectronAPI {
     getState: () => Promise<{
       remoteControlEnabled: boolean;
       keepAwake: boolean;
+      remotePowerControlEnabled?: boolean;
       linkStatus: 'stopped' | 'connecting' | 'online';
       directDataDeviceIds?: string[];
       connectionIssue: DeviceLinkConnectionIssuePayload | null;
@@ -4650,6 +4654,22 @@ interface ElectronAPI {
     }>;
     setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean }>;
     setKeepAwake: (enabled: boolean) => Promise<{ keepAwake: boolean }>;
+    setRemotePowerControlEnabled?: (
+      enabled: boolean,
+    ) => Promise<{ remotePowerControlEnabled: boolean }>;
+    getWolStatus?: () => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolStatusSnapshot>;
+    wakeDevice?: (
+      targetDeviceId: string,
+      preferredProxyDeviceId?: string,
+    ) => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolWakeResult>;
+    remotePowerDevice?: (
+      targetDeviceId: string,
+      action: import('../shared/deviceLinkIpc').DeviceLinkWolPowerAction,
+    ) => Promise<import('../shared/deviceLinkIpc').DeviceLinkWolPowerResult>;
+    setWolTrustedProxy?: (
+      deviceId: string,
+      trusted: boolean,
+    ) => Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }>;
     setDeviceControlEnabled: (
       deviceId: string,
       enabled: boolean,
@@ -4742,6 +4762,7 @@ interface ElectronAPI {
     onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */
     onKeepAwakeChanged: (cb: (payload: { keepAwake: boolean }) => void) => () => void;
+    onRemotePowerControlChanged?: (cb: (payload: { remotePowerControlEnabled: boolean }) => void) => () => void;
     /** Main 本地投影:单个 peer 的恢复作废旧内容就绪证据，不代表 relay 离线。 */
     onPeerLinkReopened?: (cb: (payload: { deviceId: string }) => void) => () => void;
     onPeerLinkReset?: (cb: (payload: { deviceId: string; offline?: boolean }) => void) => () => void;
@@ -7790,7 +7811,7 @@ interface ElectronAPI {
     rewindCommit: (
       sessionId: string,
       clientId: string,
-      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
     ) => Promise<import('@/lib/ccAgent.types').Session>;
     forkStripEncrypted: (sourceSessionId: string) => Promise<import('@/lib/ccAgent.types').Session>;
     /**

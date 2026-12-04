@@ -45,6 +45,7 @@ export const CONTROL_CATALOG: readonly Control[] = [
   setting('tasks.auto-archive', 'tasks', '存储空间与自动归档', '当前账号在本机的闲置任务自动归档开关、保留天数、可归档与保留的任务数量。', 'task-management', ['自动归档', '闲置任务', '存储空间', 'auto archive', 'idle tasks', 'retention']),
   helper('devices.remote-consent', 'devices', '远程控制授权请求', '请求同账号在线电脑弹出本机确认窗口，由用户开启持续有效的远程控制设置。', ['request_remote_control'], ['远程控制', '授权', '弹窗', 'remote control', 'consent'], '使用 list_machines 的精确设备 ID；只有目标电脑返回 enabled 才能继续原操作。拒绝、超时或旧版无响应不代表同意。'),
   helper('devices.ai-virtual-display', 'devices', 'AI 独立虚拟屏', '创建、查询、销毁独立 AI 虚拟屏（macOS CoreGraphics 扩展屏 / Linux Hyprland 无头输出或 Xvfb），并将浏览器或指定窗口迁入画布而不抢占主屏焦点。默认本机，可传 device 操作同账号在线电脑。', ['get_ai_virtual_display', 'start_ai_virtual_display', 'stop_ai_virtual_display', 'move_window_to_ai_virtual_display'], ['虚拟屏', '虚拟显示器', 'AI 虚拟屏', '无头显示', '工作画布', '不抢焦点', 'virtual display', 'headless', 'xvfb', 'canvas'], '仅同账号任务可用，不对共享任务访客开放；Windows 当前明确返回不支持。传 device 时取 list_machines 的精确设备 ID，旧版宿主返回 UNSUPPORTED_BY_HOST。'),
+  helper('devices.wol', 'devices', '局域网远程唤醒 (WOL)', '通过同一局域网内在线的同账号 Cindy 电脑作为代理，向同账号离线电脑发送 WOL 魔术包以远程唤醒。', ['wake_machine'], ['唤醒', '远程唤醒', '局域网唤醒', '开机', 'wol', 'wake', 'wake on lan', 'wake machine'], '使用 list_machines 的精确设备 ID；仅限同账号电脑，共享任务访客不可用。若代理端返回 WOL_PROXY_UPDATE_REQUIRED，请先升级局域网内在线代理电脑的 Cindy。'),
   setting('application.preferences', 'application', '语言、主题与通知', '发送快捷键、链接打开方式、动效、消息导航和首页偏好。', 'preferences', ['language', 'theme', 'notification', '语言', '主题', '通知', '快捷键', '动效', '链接'], false),
   setting('appearance.wallpaper', 'appearance', '字体与内置壁纸', '字体、字号、窗口缩放、内置壁纸及效果；自定义图片导入另查 appearance.assets。', 'appearance', ['wallpaper', 'font', '壁纸', '背景', '字体', '字号', '缩放']),
   helper('appearance.themes', 'appearance', '导入主题包', '将 .cindy 主题包导入当前 Cindy 并刷新主题列表；同 ID 更新。切换与回读用 application.preferences。', ['import_theme_package'], ['theme', '主题', '导入主题', '安装主题', '主题包', 'cindy'], '仅本机任务；沿用当前任务的文件权限，不安装插件、不自动切换主题。'),
@@ -55,6 +56,7 @@ export const CONTROL_CATALOG: readonly Control[] = [
   setting('models.subagents', 'models', '子代理模型', '子代理模型与 Codex 智能调配。', 'subagent-models', ['subagent', '子代理', '智能调配']),
   setting('models.auxiliary', 'models', '辅助模型', '辅助模型优先与备用。', 'auxiliary-models', ['auxiliary', '辅助模型']),
   helper('models.configuration', 'models', '模型与供应商配置', '本机 API 连接、媒体能力声明与调用 Guide、安全密钥输入、型号发现；型号参数、供应商启停及 Claude/Codex 多订阅账号。', ['list_model_providers', 'get_model_configuration', 'set_model_configuration', 'configure_model_provider', 'configure_model_connection', 'manage_media_guide'], ['model', 'provider', '模型', '供应商', '媒体', '图片', '视频', 'guide', '上下文', '压缩', '价格', '订阅', '账号', 'Claude', 'Codex', '负载均衡']),
+  helper('models.custom-routes', 'models', '自定义路由与用途备注', '查看本机用户自建的自定义路由及用途说明，或修改/清空某条路由的用途备注（不影响来源与选法）。', ['manage_custom_routes'], ['自定义路由', '智能路由', '模型组', '路由备注', '用途说明', 'custom route', 'model group', 'route note'], '把当前任务、Worker、新任务默认模型或伙伴模型切到某条自定义路由时，请先查 list_available_models 或 get_app_default_model，再调用 set_session_runtime / create_worker / set_worker_runtime / set_app_default_model / update_teammate_profile。'),
   helper('models.provider-state', 'models', '供应商用量与供应组状态', '原样读取已记录用量、截断范围、组成员状态与已知额度；筛选和汇总由调用方处理。device 可指定同账号已授权电脑，缺省为本机；插件需声明 usage 组。', ['get_provider_usage_history', 'get_provider_group'], ['供应组', '用量', '额度', '成员用量', 'usage', 'quota', 'provider group']),
   helper('models.default', 'models', '默认模型', '普通任务的新任务默认选择；伙伴调用时依其原默认模型语义。', ['get_app_default_model', 'set_app_default_model'], ['default model', '默认模型'], '单个伙伴覆盖请查 teammates.profile；不要把新任务默认和伙伴默认混为同一设置。'),
   helper('teammates.profile', 'teammates', '当前伙伴资料与模型', '修改当前调用任务绑定的伙伴资料和模型链。', ['get_teammate_state', 'update_teammate_profile', 'configure_teammate_voice', 'configure_teammate_imessage_group'], ['teammate', 'companion', 'bot', '伙伴', '人设', '伙伴模型', '伙伴默认模型', '语音', '音色', 'iMessage', '消息平台', '接管群'], '仅绑定该伙伴的任务可用；不是任意 botId 管理接口。使用 expectedVersion；运行中切模遵循原安全边界。'),
@@ -188,7 +190,7 @@ export function createControlReader(deps: Deps) {
     return { name, description: tool.description, ...(detail ? { inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)) } : {}) };
   }
   async function toolsFor(control: Control, detail: boolean, allowed: ReadonlySet<string>) {
-    if (deps.local?.() === false && (control.section || control.key === 'models.configuration' || control.key === 'runtimes.pi' || control.key === 'appearance.themes'))
+    if (deps.local?.() === false && (control.section || control.key === 'models.configuration' || control.key === 'models.custom-routes' || control.key === 'runtimes.pi' || control.key === 'appearance.themes'))
       return { tools: [] as ToolInfo[], reason: 'requires_local_task' };
     if (!control.server) return { tools: [] as ToolInfo[], reason: 'not_exposed' };
     if (control.server === 'cindy_helper') {

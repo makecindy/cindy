@@ -80,6 +80,7 @@ export const {
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
   setDeviceRemoteSettingsRemoteHandler,
+  setWolRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,

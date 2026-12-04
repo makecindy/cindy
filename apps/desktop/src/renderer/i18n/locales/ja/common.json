@@ -5,6 +5,8 @@
     "refresh": "QR コードを更新"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "メイン会話のプラグイン",
+    "companionPayloadDescription": "このコンピューターで対応するモデル接続を使うとき、この仲間のメイン会話のモデルリクエスト本文を、選択したプラグインが読み取り、書き換えることを許可します。",
     "save": "保存",
     "promptUnsupported": "この Pi の実行場所ではシステム指示の追加に対応していません。",
     "nativeHooksUnsupported": "ツールフックはローカルの Claude Code と Pi のみ対応しています。",
@@ -44,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "プランの利用枠"
+    },
     "bailian": {
       "dashboard": "百煉の使用量ページを開く",
       "title": "百煉アカウントの残り使用枠",
@@ -1795,14 +1800,11 @@
     },
     "usage": {
       "recordedSpend": "記録済みの支出 {{amount}}",
-      "subscriptionEstimate": "サブスクリプション推定額 {{amount}}",
-      "estimateNote": "サブスク換算 = サブスクで使った分を API の参考価格で換算した額で、請求額ではありません。",
       "deviceSelf": "この {{name}}（リアルタイム）",
       "deviceSynced": "{{name}}（{{date}} まで同期）",
       "deviceNotSynced": "{{name}}（未同期）",
       "deviceJoiner": " + ",
-      "allDevices": "すべてのデバイス = {{list}}。",
-      "spendLine": "支出 {{spent}} · サブスク換算 {{value}}"
+      "allDevices": "すべてのデバイス = {{list}}。"
     },
     "manage": {
       "balance": "残高 · 自動では回復しない",
@@ -1857,6 +1859,7 @@
       "back": "戻る",
       "usageTitle": "使用量",
       "wideCaptionMoney_other": "直近 {{n}} 日 · サブスク換算",
+      "wideCaptionTokens_other": "直近 {{n}} 日 · トークン使用量",
       "scopeLocal": "このコンピュータ",
       "scopeAll": "すべてのデバイス",
       "noUsage": "使用量なし",
@@ -2460,6 +2463,7 @@
         "visibilityHint": "0% で壁紙を非表示にし、100% でそのまま表示します。",
         "desktopVisibilityLabel": "デスクトップの透明度",
         "desktopVisibilityHint": "Cindy の背後にあるデスクトップやウィンドウを透かします。文字や操作部分は鮮明に保たれます。",
+        "desktopVisibilityHintWindows": "Cindy の背後にあるデスクトップやウィンドウを透かします。文字や操作部分は鮮明に保たれます。オンにしてもデスクトップが透けない場合は、反映するにはアプリの再起動が必要です。",
         "desktopBlurLabel": "デスクトップのぼかし",
         "desktopBlurHint": "背後のデスクトップをぼかします。0 でオフ、値が大きいほど強くなります。強さを調整できない OS では標準の効果を使います。",
         "desktopBlurSwitchHint": "Windows のシステム効果でウィンドウ背後のデスクトップをぼかします。Windows 11 バージョン 22H2 以降が必要です。オフにした後は、反映するにはアプリの再起動が必要です。",
@@ -7860,7 +7864,8 @@
         "deleteFailed": "削除に失敗しました",
         "disconnected": "すべてのリモート接続を切断しました",
         "disconnectFailed": "リモート接続の切断に失敗しました",
-        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました"
+        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました",
+        "remotePowerControlToggleFailed": "リモートスリープ・再起動設定の更新に失敗しました"
       },
       "control": "操作",
       "standbyHint": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
@@ -7939,6 +7944,31 @@
         "activityTasksAndBackground_one": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
         "activityTasksAndBackground_other": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
         "activityBackgroundOnly": "進行中の会話タスクはありませんが、バックグラウンドコマンド・生成・スケジュール処理が動作中のため、再起動すると停止されます。"
+      },
+      "remotePowerControl": "リモートスリープと再起動を許可",
+      "remotePowerControlHint": "誤操作による電源断を防ぐためデフォルトではオフです。オンにすると、同じアカウントの他のデバイスが確認後にこのコンピューターのスリープや再起動を要求できます。Wake-on-LAN にはこの設定は不要です。",
+      "wol": {
+        "wakeButton": "リモート起動",
+        "wakeAria": "LAN 経由で {{name}} を起動",
+        "waking": "起動中…",
+        "waitingOnline": "接続待ち…",
+        "sent": "「{{name}}」に Wake-on-LAN パケットを送信しました。オンラインになるのを待っています…",
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。",
+        "sleepButton": "スリープ",
+        "sleepAria": "{{name}} をスリープ状態にする",
+        "sleepConfirmTitle": "「{{name}}」をスリープしますか？",
+        "sleepConfirmDescription": "「{{name}}」はスリープ状態になり、リモート接続が一時停止されます。実行中のタスクが中断される場合があります。",
+        "sleepConfirmAction": "スリープにする",
+        "sleepSent": "「{{name}}」にスリープ指示を送信しました。",
+        "sleepDisabled": "「{{name}}」ではリモートスリープが無効になっています。",
+        "sleepFailed": "「{{name}}」をスリープできませんでした。",
+        "trustedProxy": "起動プロキシ",
+        "trustedProxyAria": "{{name}} にこのコンピューターの Wake-on-LAN ネットワーク情報のキャッシュを許可",
+        "trustedProxyFailed": "起動プロキシの認可更新に失敗しました。"
       }
     },
     "imBot": {
@@ -16049,6 +16079,7 @@
       "addRemoteProject": "リモートプロジェクトを追加"
     },
     "modelSelector": {
+      "accountPoolAlias": "アカウントプールの別名",
       "displayPricing": {
         "components": {
           "text": "テキスト",
@@ -18222,6 +18253,7 @@
       "editStopTimeout": "タスクの停止待ちがタイムアウトしました。もう一度お試しください",
       "editQueueNotEmpty": "このセッションには送信待ちのメッセージがあります。先に送信または削除してから編集してください",
       "editNotLast": "セッションに新しいメッセージがあるため、これは最新ではなくなり編集して再送信できません",
+      "editQueuedBatchFollower": "このメッセージは前のメッセージと同じターンで送信されました。そのターンを巻き戻してから再送信してください。",
       "editPendingPersist": "このメッセージはまだ送信されていないため、編集して再送信できません",
       "editFailed": "編集の再送信に失敗しました。もう一度お試しください",
       "editCancel": "キャンセル",
@@ -18277,9 +18309,11 @@
         "summaryEmpty": "このメッセージ以降、プロジェクトファイルの変更は検出されませんでした。続行すると、以降のチャットが削除されます。",
         "summaryEmptyWithNote": "このメッセージ以降の会話は破棄されます。",
         "runningNotice": "タスクはまだ実行中です。確認するとタスクを停止し、最新の状態から巻き戻します。",
+        "batchRunningNotice": "タスクが実行中です。タスクを停止してから、このメッセージグループを巻き戻してください。",
         "runningQueueNotice": "送信待ちのメッセージは一時停止したまま保持され、自動送信されません。",
         "summaryPrefix": "計 {{count}} 件のファイル、",
         "linesSuffix": "行",
+        "queuedBatchMessages": "このターンの以下のメッセージがまとめて取り消されます：",
         "errorHint": "ヒント：新しいセッションを fork して編集を続けられます。",
         "cancel": "キャンセル",
         "confirm": "巻き戻す",
@@ -25508,6 +25542,9 @@
       "back": "スマートルーティングに戻る",
       "name": "名前",
       "nameHint": "モデル選択に表示される名前です。",
+      "note": "用途メモ",
+      "noteHint": "このルートを使う場面を書いておくと、AI がモデル選択の参考にします。",
+      "notePlaceholder": "例：複雑な設計・難しい調査、または普段の軽い作業",
       "routeType": "ルート種別",
       "routeTypeModel": "カスタムルート",
       "routeTypeProvider": "まとめたプロバイダー",

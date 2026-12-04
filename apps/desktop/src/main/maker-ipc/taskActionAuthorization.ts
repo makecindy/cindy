@@ -51,6 +51,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'start_ai_virtual_display',
   'stop_ai_virtual_display',
   'move_window_to_ai_virtual_display',
+  'wake_machine',
   'send_group_message',
   'reply_group_thread',
   'set_group_reaction',
