@@ -6609,6 +6609,38 @@ describe('native account assignment on the executing computer', () => {
       .rejects.toThrow('built-in');
     expect(await ids(kind)).toEqual(['second']);
   });
+  // #15547, unit: two companion profiles choose the same model on different providers.
+  // A paused copy in the Team pool and a historical alias must not widen the Max selection.
+  it('dispatches the saved teammate Claude provider only, including when its Max account is paused', async () => {
+    const max = 'anthropic-sub-12345678';
+    const alias = 'anthropic-sub-87654321';
+    h.pools.anthropic = { strategy: 'order', accounts: [
+      account('default'), { ...account('second'), paused: true }, account('third'),
+    ] };
+    h.created[max] = { kind: 'anthropic', name: 'Claude Max', account: 'third' };
+    h.created[alias] = { kind: 'anthropic', name: 'Claude Max', account: 'second' };
+    h.placement['anthropic:third'] = max;
+    h.read.mockImplementation(async (_kind: string, directory: string) => ({
+      authenticated: true, identity: directory.endsWith('default') ? 'team@example.test' : 'max@example.test',
+    }));
+    const calls: string[] = [];
+    const agent = withSubscriptionAccounts({ kind: 'claude-code', startSession: async (opts: StartSessionOptions) => {
+      const directory = opts[NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir;
+      return { id: opts.sessionId, send: async () => { calls.push(directory); }, close: async () => {} };
+    } } as unknown as BaseAgent);
+    const dispatch = async (providerId: string, sessionId: string) => {
+      const handle = await agent.startSession({ model: 'claude-sonnet', providerId, sessionId } as StartSessionOptions);
+      await handle.send({ type: 'user', content: 'fixture message' });
+      await handle.close();
+    };
+    await dispatch('anthropic', 'team-first');
+    await dispatch(max, 'max-first');
+    await expect(dispatch(alias, 'paused-historical-alias')).rejects.toThrow();
+    await runSubscriptionAccountCommand({ action: 'configure', providerId: max, accountId: 'third', paused: true });
+    await expect(dispatch(max, 'max-blocked')).rejects.toThrow();
+    await dispatch('anthropic', 'team-still-ready');
+    expect(calls).toEqual(['anthropic/default', 'anthropic/third', 'anthropic/default']);
+  });
   // PR #10405, unit: merging an entire multi-account provider previously pinned every old task
   // to its first account. Start and fork must keep the native history's recorded second account.
   it.each([

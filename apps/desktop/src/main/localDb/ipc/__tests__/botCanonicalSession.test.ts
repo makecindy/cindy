@@ -990,6 +990,26 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
+  // #15547, DB tier: two teammates choose the same model from separate Claude providers.
+  // Reopen the stored profiles and create sessions through IPC to check the provider survives both.
+  it('persists each teammate Claude source through profile reload and canonical session creation', async () => {
+    const model = 'claude-sonnet';
+    const max = 'anthropic-sub-12345678';
+    for (const [id, providerId] of [['team-bot', 'anthropic'], ['max-bot', max]]) {
+      const bot = await invoke('local-db:bots:create', { id, name: id });
+      const route = { harness: 'claude', providerId, model, effort: '', fastMode: false };
+      await invoke('local-db:bots:update', { id, capabilities: { modelChainOverride: [route] } });
+      const reopened = await invoke('local-db:bots:get', id);
+      expect(reopened.capabilities.modelChainOverride).toEqual([route]);
+      const result = await invoke('local-db:bots:create-canonical-session', {
+        botId: id, expectedCanonicalSessionId: bot.canonicalSessionId ?? null,
+        expectedProfileVersion: reopened.currentVersion,
+      });
+      expect(h.sqlite!.prepare('SELECT provider_id, model FROM sessions WHERE id = ?').get(result.session.id))
+        .toEqual({ provider_id: providerId, model });
+    }
+  });
+
   it.each(['available', 'implicit', 'disconnected', 'deleted'])('validates the primary route before Desktop settings persist: %s', async state => {
     await invoke('local-db:bots:create', { id: 'desktop-settings', name: 'Settings' });
     const before = h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'desktop-settings'").all();

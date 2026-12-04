@@ -16028,6 +16028,7 @@
       "addRemoteProject": "添加远程项目"
     },
     "modelSelector": {
+      "accountPoolAlias": "账号池别名",
       "displayPricing": {
         "components": {
           "text": "文字",

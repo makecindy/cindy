@@ -16,13 +16,14 @@ export const PROVIDER_TITLE_KEY: Record<string, string> = {
 
 type TFunc = (key: string) => string;
 
-export function providerDisplayName(provider: Pick<ProviderView, 'id' | 'name'>, t: TFunc): string {
+export function providerDisplayName(provider: Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlias'>, t: TFunc): string {
   const key = PROVIDER_TITLE_KEY[provider.id];
   // The host supplies its account's name, including for another computer or a share.
   // Older hosts/catalogs only know the technical name; do not infer their account here.
-  return provider.id === 'xd' && !provider.name?.startsWith('Cindy AI · ') && key
+  const name = provider.id === 'xd' && !provider.name?.startsWith('Cindy AI · ') && key
     ? t(key)
     : provider.name || (key ? t(key) : provider.id);
+  return provider.subscriptionPoolAlias ? `${name} · ${t('newChat.modelSelector.accountPoolAlias')}` : name;
 }
 
 /**

@@ -16028,6 +16028,7 @@
       "addRemoteProject": "원격 프로젝트 추가"
     },
     "modelSelector": {
+      "accountPoolAlias": "계정 풀 별칭",
       "displayPricing": {
         "components": {
           "text": "텍스트",

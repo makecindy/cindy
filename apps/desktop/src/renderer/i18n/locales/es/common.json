@@ -16222,6 +16222,7 @@
       "addRemoteProject": "Agregar proyecto remoto"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias del grupo de cuentas",
       "displayPricing": {
         "components": {
           "text": "Texto",

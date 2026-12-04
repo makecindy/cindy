@@ -16090,6 +16090,7 @@
       "addRemoteProject": "Remote-Projekt hinzufügen"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias des Kontopools",
       "displayPricing": {
         "components": {
           "text": "Text",
