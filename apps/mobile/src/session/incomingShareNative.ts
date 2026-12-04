@@ -9,7 +9,7 @@ const native = requireOptionalNativeModule<{
   clearSnapshot(expected: string): boolean;
   clearSnapshotAsync?(expected: string): Promise<boolean>;
   discardSnapshot?(expected: string): boolean;
-  discardSnapshotAsync?(expected: string): Promise<boolean>;
+  completeDiscardSnapshotAsync?(expected: string): Promise<boolean>;
   rejectUnreadableSnapshot?(): void;
   getShareContainerUri?(): string | null;
 }>('CindyIncomingShare');
@@ -18,6 +18,7 @@ const shareIds = new WeakMap<SharePayload[], string>();
 const shareCreatedAt = new WeakMap<SharePayload[], number>();
 const unfilteredLegacyPayloads = new WeakMap<SharePayload[], SharePayload[]>();
 const confirmedEmptyReads = new WeakSet<SharePayload[]>();
+const cancelledShares = new WeakSet<SharePayload[]>();
 
 /** Filtered payloads are for display, not for identifying a legacy snapshot. */
 export function getUnfilteredLegacyPayloads(payloads: SharePayload[]): SharePayload[] {
@@ -26,6 +27,10 @@ export function getUnfilteredLegacyPayloads(payloads: SharePayload[]): SharePayl
 
 export function isConfirmedEmptyShareRead(payloads: SharePayload[]): boolean {
   return confirmedEmptyReads.has(payloads);
+}
+
+export function isCancelledSharedPayloads(payloads: SharePayload[]): boolean {
+  return cancelledShares.has(payloads);
 }
 
 function confirmedEmptyRead(): SharePayload[] {
@@ -78,10 +83,12 @@ function bestEffortDiscardRawSnapshot(snapshot: string): void {
   } catch {
     // Fall through to async lock-waiting cleanup when supported.
   }
-  if (native?.discardSnapshotAsync) {
-    void Promise.resolve(native.discardSnapshotAsync(snapshot))
-      .then(() => { if (rejectedSnapshot === snapshot) rejectedSnapshot = null; })
-      .catch(() => undefined);
+  if (native?.discardSnapshot) {
+    if (native.completeDiscardSnapshotAsync) {
+      void Promise.resolve(native.completeDiscardSnapshotAsync(snapshot))
+        .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+        .catch(() => undefined);
+    }
   } else if (native?.clearSnapshotAsync) {
     void Promise.resolve(native.clearSnapshotAsync(snapshot))
       .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
@@ -103,10 +110,11 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
       rejectedSnapshot = null;
       return;
     } catch (error) {
-      // Lock contention on the App Group still persisted the tombstone; finish clearing off the JS thread.
-      if (native.discardSnapshotAsync) {
-        void Promise.resolve(native.discardSnapshotAsync(snapshot))
-          .then(() => { if (rejectedSnapshot === snapshot) rejectedSnapshot = null; })
+      // Lock contention on the App Group still persisted the tombstone; finish clearing off the JS
+      // thread only while this exact tombstone remains active so newer account fences stay intact.
+      if (native.completeDiscardSnapshotAsync) {
+        void Promise.resolve(native.completeDiscardSnapshotAsync(snapshot))
+          .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
           .catch(() => undefined);
       }
       throw error;
@@ -182,7 +190,7 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   }
   const legacy = Array.isArray(decoded);
   const envelope = !legacy && decoded && typeof decoded === 'object'
-    ? decoded as { version?: unknown; id?: unknown; createdAt?: unknown; payloads?: unknown }
+    ? decoded as { version?: unknown; id?: unknown; createdAt?: unknown; cancelled?: unknown; payloads?: unknown }
     : null;
   if (!legacy && (!envelope || envelope.version !== 1 || typeof envelope.id !== 'string' || !Array.isArray(envelope.payloads))) {
     mobileDebugLog('warn', 'files', 'Discarding corrupt incoming share snapshot (invalid schema)');
@@ -202,13 +210,18 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   const createdAt = envelope && typeof envelope.createdAt === 'number' && Number.isFinite(envelope.createdAt)
     ? envelope.createdAt
     : undefined;
-  const payloads = raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
+  const cancelled = !legacy && envelope?.cancelled === true;
+  const payloads = cancelled
+    ? raw
+    : raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
   snapshots.set(payloads, snapshot);
   if (legacy && raw.length !== payloads.length) unfilteredLegacyPayloads.set(payloads, raw);
   if (!legacy && envelope) {
     shareIds.set(payloads, envelope.id as string);
     if (createdAt !== undefined) shareCreatedAt.set(payloads, createdAt);
+    if (cancelled) cancelledShares.add(payloads);
   }
+  if (cancelled) return payloads;
   if (payloads.length === 0) {
     if (rawItems.length === 0) confirmedEmptyReads.add(payloads);
     else {
@@ -222,6 +235,19 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   return payloads;
 }
 
+function isCancelledSnapshotFor(snapshot: string | null | undefined, expectedId: string | undefined): boolean {
+  if (!snapshot || !expectedId) return false;
+  try {
+    const decoded = JSON.parse(snapshot) as { version?: unknown; id?: unknown; cancelled?: unknown } | null;
+    return !!decoded && typeof decoded === 'object'
+      && decoded.version === 1
+      && decoded.cancelled === true
+      && decoded.id === expectedId;
+  } catch {
+    return false;
+  }
+}
+
 export function clearSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) {
@@ -230,9 +256,18 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
   }
   try {
     if (native?.clearSnapshot(snapshot)) return;
-    // False normally means a newer share replaced this one. Never clear it.
-    if (native?.readSnapshot() !== snapshot) return;
+    // False normally means a newer share replaced this one. Check whether the
+    // extension marked this exact batch cancelled before allowing handoff.
+    const current = native?.readSnapshot();
+    if (current !== snapshot) {
+      if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
+        bestEffortDiscardRawSnapshot(current!);
+        throw new Error('INCOMING_SHARE_CANCELLED');
+      }
+      return;
+    }
   } catch (error) {
+    if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
     mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
   }
   // Never hand off an unacknowledged batch or mutate individual copies: a partial
@@ -251,8 +286,15 @@ export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promis
     try {
       if (await native.clearSnapshotAsync(snapshot)) return;
       const current = native.readSnapshotAsync ? await native.readSnapshotAsync() : native.readSnapshot();
-      if (current !== snapshot) return;
+      if (current !== snapshot) {
+        if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
+          bestEffortDiscardRawSnapshot(current!);
+          throw new Error('INCOMING_SHARE_CANCELLED');
+        }
+        return;
+      }
     } catch (error) {
+      if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
       mobileDebugLog('warn', 'files', `Incoming share async acknowledgement failed (${describeNativeError(error)})`);
     }
     throw new Error('INCOMING_SHARE_ACK_FAILED');

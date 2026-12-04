@@ -1,6 +1,7 @@
 import {
-  __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch,
-  hydrateIncomingShareLedger, receiveIncomingShare,
+  __resetIncomingShareForTest, consumeIncomingShareBatch, currentIncomingShareBatch,
+  discardIncomingShareBatch, hydrateIncomingShareLedger, receiveIncomingShare,
+  selectIncomingShareDestination, watchIncomingShareAccount,
 } from '@/session/incomingShare';
 import { setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -11,18 +12,21 @@ const native = vi.hoisted(() => ({
   clearSnapshot: vi.fn(),
   clearSnapshotAsync: vi.fn(),
   discardSnapshot: vi.fn(),
-  discardSnapshotAsync: vi.fn(),
+  completeDiscardSnapshotAsync: vi.fn(),
   rejectUnreadableSnapshot: vi.fn(),
   getShareContainerUri: vi.fn(),
 }));
 const storage = vi.hoisted(() => new Map<string, string>());
+const deletedUris = vi.hoisted(() => [] as string[]);
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: async (key: string) => storage.get(key) ?? null,
     setItem: async (key: string, value: string) => { storage.set(key, value); },
   },
 }));
-vi.mock('expo-file-system/legacy', () => ({ deleteAsync: async () => undefined }));
+vi.mock('expo-file-system/legacy', () => ({
+  deleteAsync: async (uri: string) => { deletedUris.push(uri); },
+}));
 const fs = vi.hoisted(() => {
   const listings = new Map<string, Array<{ uri: string; name: string }> | Error>();
   class Directory {
@@ -56,6 +60,7 @@ import {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  deletedUris.length = 0;
   native.readSnapshot.mockReturnValue(null);
   getSharedPayloads();
   native.readSnapshot.mockReset();
@@ -316,9 +321,9 @@ it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiti
   expect(native.clearSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
 
   native.discardSnapshot.mockImplementationOnce(() => { throw new Error('EWOULDBLOCK'); });
-  native.discardSnapshotAsync.mockResolvedValueOnce(true);
+  native.completeDiscardSnapshotAsync.mockResolvedValueOnce(true);
   expect(() => discardSharedPayloads(payloads)).toThrow('EWOULDBLOCK');
-  expect(native.discardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
+  expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
 });
 
 // 生产入口：原生适配器 + 取消/前台读取/冷启动收件箱；依据 #15369。
@@ -334,7 +339,7 @@ it.each([false, true])('does not replay a cancelled legacy share after a suppres
   const busy = () => { throw new Error('EWOULDBLOCK'); };
   native.clearSnapshot.mockImplementation(busy);
   native.discardSnapshot.mockImplementation(busy);
-  native.discardSnapshotAsync.mockRejectedValue(new Error('EWOULDBLOCK'));
+  native.completeDiscardSnapshotAsync.mockRejectedValue(new Error('EWOULDBLOCK'));
   storage.clear();
   authOwnerTesting.reset();
   setMobileAuthOwner('account-a');
@@ -368,3 +373,167 @@ it.each([false, true])('does not replay a cancelled legacy share after a suppres
     authOwnerTesting.reset();
   }
 });
+
+// 入口/结果：discardSharedPayloads + watchIncomingShareAccount + 原生完整交接状态机；
+// 依据：#15369 取消 A 后的异步清理若重跑 discard 会覆写并删掉切号写入的 unknown-slot 围栏；
+// 缺口：原测试未覆盖取消 A 等锁期间槽位替换为 B 且切号读失败后重启的交错；
+// 最小反例：A 同步 discard 遇锁失败后排队 completeDiscardSnapshotAsync，期间 B 写入并切号持久化 "" 围栏，
+// 异步清理不触碰该围栏，重启后新账号仍拦截 B。tier: unit。
+it('preserves a newer unknown-slot account fence while a delayed discard for an older share runs', async () => {
+  const adapter = await import('@/session/incomingShareNative');
+  const shareA = JSON.stringify({
+    version: 1,
+    id: 'share-a',
+    createdAt: Date.now(),
+    payloads: [{ type: 'text', value: 'account A draft' }],
+  });
+  const shareB = JSON.stringify({
+    version: 1,
+    id: 'share-b',
+    createdAt: Date.now() + 1,
+    payloads: [{ type: 'text', value: 'account A second draft' }],
+  });
+  let slot: string | null = shareA;
+  let tombstone: string | null = null;
+  let readThrows = false;
+  let resolveAsyncDiscard!: () => void;
+  const asyncDiscardGate = new Promise<void>((resolve) => { resolveAsyncDiscard = resolve; });
+
+  const nativeRead = () => {
+    if (readThrows) throw new Error('EWOULDBLOCK');
+    if (tombstone !== null) {
+      if (tombstone === '' && slot !== null) tombstone = slot;
+      if (slot !== null && slot === tombstone) slot = null;
+      const matched = slot === tombstone;
+      tombstone = null;
+      return matched ? null : slot;
+    }
+    return slot;
+  };
+  native.readSnapshot.mockImplementation(nativeRead);
+  native.readSnapshotAsync.mockImplementation(async () => nativeRead());
+  native.discardSnapshot.mockImplementation((expected: string) => {
+    tombstone = expected;
+    throw new Error('EWOULDBLOCK');
+  });
+  native.completeDiscardSnapshotAsync.mockImplementation(async (expected: string) => {
+    await asyncDiscardGate;
+    if (tombstone !== expected) return false;
+    const cleared = slot === expected;
+    if (cleared) slot = null;
+    if (tombstone === expected) tombstone = null;
+    return cleared;
+  });
+  native.rejectUnreadableSnapshot.mockImplementation(() => { tombstone = ''; });
+
+  storage.clear();
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  __resetIncomingShareForTest();
+  const stopWatching = watchIncomingShareAccount(adapter);
+  try {
+    await receiveIncomingShare(adapter);
+    expect(currentIncomingShareBatch()?.id).toBe('share-a');
+    expect(discardIncomingShareBatch('share-a')).toBe(true);
+    expect(tombstone).toBe(shareA);
+    expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(shareA);
+
+    // Another share B replaces the native slot, then account switch hits an unreadable App Group.
+    slot = shareB;
+    readThrows = true;
+    setMobileAuthOwner('account-b');
+    expect(tombstone).toBe('');
+
+    // Now the queued async cleanup for A executes: it must keep the unknown-slot fence intact.
+    resolveAsyncDiscard();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tombstone).toBe('');
+    expect(slot).toBe(shareB);
+
+    // Simulate process restart before JS re-checks: account B must never receive share B.
+    readThrows = false;
+    // reset-modules: simulate process restart losing adapter's in-process rejectedSnapshot.
+    vi.resetModules();
+    const restarted = await import('@/session/incomingShareNative');
+    __resetIncomingShareForTest();
+    await hydrateIncomingShareLedger();
+    await receiveIncomingShare(restarted);
+    expect(currentIncomingShareBatch()).toBeNull();
+    expect(slot).toBeNull();
+    expect(tombstone).toBeNull();
+  } finally {
+    stopWatching();
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+  }
+});
+
+// 入口/结果：receiveIncomingShare / consumeIncomingShareBatch + 原生适配器取消标记；
+// 依据：#15369 扩展在主 App 已读入 pendingBatches 后取消，直接删文件会导致选择页/编辑器上传缺源文件；
+// 缺口：原测试未覆盖扩展标记 cancelled:true 后主 App 刷新作废与领取前拦截两条路径；
+// 最小反例：主 App 已入队 share-cancel 后扩展把槽位改标 cancelled:true，无论先触发刷新还是先触发领取，
+// 批次都必须作废、不得进入上传且由主 App 回收副本目录。tier: unit。
+it.each(['refresh', 'consume'] as const)(
+  'invalidates a staged batch and reclaims its copy when the extension marks it cancelled (%s path)',
+  async (path) => {
+    const adapter = await import('@/session/incomingShareNative');
+    const dir = new fs.Directory(`${root}/cindy-share-abcdef01-2345-6789-abcd-ef0123456789`);
+    const fileUri = `${dir.uri}/photo.jpg`;
+    fs.listings.set(root, [dir]);
+    fs.listings.set(dir.uri, [{ uri: fileUri, name: 'photo.jpg' }]);
+    const original = JSON.stringify({
+      version: 1,
+      id: 'share-cancel',
+      createdAt: Date.now(),
+      payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+    });
+    const cancelled = JSON.stringify({
+      version: 1,
+      id: 'share-cancel',
+      createdAt: Date.now(),
+      cancelled: true,
+      payloads: [{ type: 'image', value: fileUri, mimeType: 'image/jpeg' }],
+    });
+    let slot: string | null = original;
+    native.readSnapshot.mockImplementation(() => slot);
+    native.readSnapshotAsync.mockImplementation(async () => slot);
+    native.clearSnapshot.mockImplementation((expected: string) => {
+      if (slot !== expected) return false;
+      slot = null;
+      return true;
+    });
+    native.discardSnapshot.mockImplementation((expected: string) => {
+      if (slot !== expected) return false;
+      slot = null;
+      return true;
+    });
+
+    storage.clear();
+    authOwnerTesting.reset();
+    setMobileAuthOwner('account-a');
+    __resetIncomingShareForTest();
+    try {
+      await receiveIncomingShare(adapter);
+      expect(currentIncomingShareBatch()?.id).toBe('share-cancel');
+      expect(deletedUris).toEqual([]);
+
+      // Share extension cancels without deleting the file; it marks the slot cancelled instead.
+      slot = cancelled;
+
+      if (path === 'refresh') {
+        await receiveIncomingShare(adapter);
+        expect(currentIncomingShareBatch()).toBeNull();
+      } else {
+        expect(selectIncomingShareDestination('share-cancel', '["dev-1","sess-1"]')).toBe(true);
+        expect(consumeIncomingShareBatch('share-cancel')).toBe(false);
+        expect(currentIncomingShareBatch()).toBeNull();
+      }
+      expect(slot).toBeNull();
+      await vi.waitFor(() => expect(deletedUris).toContain(dir.uri));
+    } finally {
+      __resetIncomingShareForTest();
+      authOwnerTesting.reset();
+    }
+  },
+);

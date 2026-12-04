@@ -42,9 +42,9 @@ class CindyIncomingShareModule : Module() {
       slot().discard(expected, wait = false, retryTimeoutMs = 150L)
     }
 
-    AsyncFunction("discardSnapshotAsync") Coroutine { expected: String ->
+    AsyncFunction("completeDiscardSnapshotAsync") Coroutine { expected: String ->
       withContext(Dispatchers.IO) {
-        slot().discard(expected, wait = true)
+        slot().completeDiscard(expected, wait = true)
       }
     }
 

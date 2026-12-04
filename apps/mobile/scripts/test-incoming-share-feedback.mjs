@@ -113,14 +113,16 @@ enum DispatchQueue {
 }
 enum IncomingShareSlot {
   static var snapshot: Data?
+  static var cancelledSnapshot: Data?
   static var fail = false
   static func withDefaults<T>(group: String, _ action: (()) throws -> T) rethrows -> T {
     try action(())
   }
-  static func clear(_ expected: Data, from: Void) throws -> Bool {
+  static func cancel(_ expected: Data, in: Void) throws -> Bool {
     if fail { throw CocoaError(.fileWriteUnknown) }
     guard snapshot == expected else { return false }
-    snapshot = nil
+    cancelledSnapshot = expected
+    snapshot = Data("cancelled".utf8)
     return true
   }
 }
@@ -135,7 +137,6 @@ class ShareIntoViewController: UIResponder {
   var openResultHandled = false
   var cancellingShare = false
   var savedSnapshot: Data?
-  var savedPayloads: [SharePayload] = []
   var extensionContext: Context? = Context()
   var alerts: [UIAlertController] = []
   func present(_ alert: UIAlertController, animated: Bool) { alerts.append(alert) }
@@ -188,12 +189,14 @@ do {
   check(waiting.alerts.count == 1 && waiting.extensionContext!.completions == 0)
 }
 // Integration (#15369): execute generated cancellation with a saved snapshot and deferred
-// App Group access. A late app-open callback cannot close, and a failed clear can be retried.
+// App Group access. A late app-open callback cannot close, a failed cancel can be retried,
+// and a saved share is marked cancelled for the main app instead of deleting copied files.
 do {
   let (controller, app) = make()
   let snapshot = Data([1])
   controller.savedSnapshot = snapshot
   IncomingShareSlot.snapshot = snapshot
+  IncomingShareSlot.cancelledSnapshot = nil
   IncomingShareSlot.fail = true
   controller.didSelectCancel()
   controller.didSelectCancel()
@@ -206,7 +209,8 @@ do {
   IncomingShareSlot.fail = false
   controller.didSelectCancel()
   DispatchQueue.background.flush(); DispatchQueue.main.flush()
-  check(IncomingShareSlot.snapshot == nil && controller.savedSnapshot == nil)
+  check(IncomingShareSlot.cancelledSnapshot == snapshot && IncomingShareSlot.snapshot == Data("cancelled".utf8))
+  check(controller.savedSnapshot == nil)
   check(controller.alerts.isEmpty && controller.extensionContext!.completions == 1)
 }
 // Reception failure uses its own message, and does not close until Done.

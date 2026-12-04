@@ -146,6 +146,40 @@ class IncomingShareAndroidTest {
   }
 
   @Test
+  fun slotCompleteDiscardPreservesNewerUnknownAccountFence() {
+    val slotPrefs = FakeSlotPreferences()
+    val rejectionPrefs = FakeSlotPreferences()
+    val slot = IncomingShareSlot(File(tempRoot, "fence-container"), slotPrefs, rejectionPrefs)
+
+    val shareA = slot.write("""[{"type":"text","value":"share A"}]""")
+    slotPrefs.failRemove = true
+    var threw = false
+    try {
+      slot.discard(shareA)
+    } catch (_: IOException) {
+      threw = true
+    }
+    assertTrue("discard must throw when slot clear fails", threw)
+    assertEquals(shareA, rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
+
+    // Share B replaces A, then an account switch fails to read and writes the unknown-slot fence.
+    slotPrefs.failRemove = false
+    val shareB = slot.write("""[{"type":"text","value":"share B"}]""")
+    slot.rejectUnreadable()
+    assertEquals("", rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
+
+    // Delayed async completion for A must not overwrite or remove the newer unknown-slot fence.
+    assertFalse(slot.completeDiscard(shareA, wait = true))
+    assertEquals("", rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
+    assertEquals(shareB, slotPrefs.getString(IncomingShareSlot.KEY))
+
+    // Next read under the new account rejects and clears B instead of exposing it.
+    assertNull(slot.read(wait = false))
+    assertNull(slotPrefs.getString(IncomingShareSlot.KEY))
+    assertNull(rejectionPrefs.getString(IncomingShareSlot.REJECTED_KEY))
+  }
+
+  @Test
   fun slotCoordinatesSameProcessThreadsWithoutOverlappingFileLockException() {
     val slotPrefs = FakeSlotPreferences()
     val rejectionPrefs = FakeSlotPreferences()

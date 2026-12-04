@@ -32,6 +32,15 @@ public final class CindyIncomingShareModule: Module {
         }
       }
     }
+    let completeDiscard = { (expected: String) throws -> Bool in
+      let bytes = Data(expected.utf8)
+      return try IncomingShareSlot.completeDiscard(bytes) { expected in
+        try IncomingShareSlot.withDefaults(group: self.group, wait: true, retryTimeoutMs: 0) { defaults in
+          guard IncomingShareSlot.isRejected(expected) else { return false }
+          return try IncomingShareSlot.clear(expected, from: defaults)
+        }
+      }
+    }
     // Foreground receipt and fallback acknowledgements can wait on the writer off
     // the JS/UI thread. Synchronous entries remain for atomic fences and old JS bundles.
     Function("readSnapshot") { () throws -> String? in try read(false) }
@@ -45,7 +54,7 @@ public final class CindyIncomingShareModule: Module {
       try IncomingShareSlot.rejectUnreadable()
     }
     Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }
-    AsyncFunction("discardSnapshotAsync") { (expected: String) throws -> Bool in try discard(expected, true, 0) }
+    AsyncFunction("completeDiscardSnapshotAsync") { (expected: String) throws -> Bool in try completeDiscard(expected) }
       .runOnQueue(ioQueue)
     Function("getShareContainerUri") { () -> String? in
       guard let group = try? self.group,

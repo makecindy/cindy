@@ -237,6 +237,7 @@ type IncomingShareNative = {
   getSharedPayloadId?(payloads: SharePayload[]): string | undefined;
   getUnfilteredLegacyPayloads?(payloads: SharePayload[]): SharePayload[];
   isConfirmedEmptyShareRead?(payloads: SharePayload[]): boolean;
+  isCancelledSharedPayloads?(payloads: SharePayload[]): boolean;
   getSharedPayloadCreatedAt?(payloads: SharePayload[]): number | undefined;
   clearSharedPayloads(expected: SharePayload[]): void;
   discardSharedPayloads?(expected: SharePayload[]): void;
@@ -473,7 +474,19 @@ export function consumeIncomingShareBatch(id: string): boolean {
   if (!consumed.owner.accountKey || !isMobileAuthOwnerCurrent(consumed.owner)) return false;
   // Do not expose a removable attachment until consumption is durable. On failure
   // keep the mailbox entry so focusing the screen again can retry the handoff.
-  consumed.acknowledge();
+  try {
+    consumed.acknowledge();
+  } catch (error) {
+    if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') {
+      finalizeConsumedBatch(consumed);
+      rememberDiscardedShare(consumed.id, !!consumed.hasNativeId, false);
+      void deleteIncomingSharedFiles(
+        consumed.payloads.filter(isFilePayload).map((payload) => payload.contentUri ?? payload.value),
+      ).catch(() => undefined);
+      return false;
+    }
+    throw error;
+  }
   finalizeConsumedBatch(consumed);
   return true;
 }
@@ -574,19 +587,57 @@ export function receiveIncomingShare(native: IncomingShareNative): void | Promis
   receive(native.getSharedPayloads());
 }
 
+function invalidateCancelledIncomingShareBatch(id: string, raw: readonly SharePayload[]): void {
+  const fileUris = raw.filter(isFilePayload).map((payload) => payload.value);
+  const index = pendingBatches.findIndex((batch) => batch.id === id);
+  if (index >= 0) {
+    const batch = pendingBatches[index]!;
+    pendingBatches.splice(index, 1);
+    for (const payload of batch.payloads) {
+      if (isFilePayload(payload)) fileUris.push(payload.contentUri ?? payload.value);
+    }
+    refreshCurrentBatch();
+    emit();
+  }
+  void deleteIncomingSharedFiles(fileUris).catch(() => undefined);
+}
+
 function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[], completed?: ReadonlySet<string>): void {
+  const cancelled = !!native.isCancelledSharedPayloads?.(raw);
   // A read can hide a rejected or unusable snapshot while cleanup is still pending.
   // Do not release cancellation or account fences based on such a read.
-  if (raw.length === 0 && native.isConfirmedEmptyShareRead?.(raw) === false) return;
+  if (raw.length === 0 && !cancelled && native.isConfirmedEmptyShareRead?.(raw) === false) return;
   if (rejectedNativeSnapshots.has(native)) {
     const rejected = rejectedNativeSnapshots.get(native);
     if (rejected === null || rejected === nativeSnapshotKey(native, raw)) {
       try { discardNativeShare(native, raw); } catch { return; }
       rejectedNativeSnapshots.delete(native);
+      if (cancelled) {
+        const cancelledId = native.getSharedPayloadId?.(raw);
+        if (cancelledId) invalidateCancelledIncomingShareBatch(cancelledId, raw);
+        else void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
+      }
       return;
     }
     // A different snapshot (or a durably empty slot) cannot expose old content.
     rejectedNativeSnapshots.delete(native);
+  }
+  if (cancelled) {
+    const cancelledId = native.getSharedPayloadId?.(raw);
+    if (dismissedLegacyIds.size > 0) {
+      dismissedLegacyIds.clear();
+      persistIncomingShareLedger();
+    }
+    let nativeFailed = false;
+    try { discardNativeShare(native, raw, cancelledId); } catch { nativeFailed = true; }
+    if (cancelledId) {
+      rememberDiscardedShare(cancelledId, true, nativeFailed);
+      for (const pending of pendingNativeReads) pending.add(cancelledId);
+      invalidateCancelledIncomingShareBatch(cancelledId, raw);
+    } else {
+      void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
+    }
+    return;
   }
   if (raw.length === 0) {
     if (dismissedLegacyIds.size > 0) {

@@ -15,7 +15,7 @@ function patchShareFeedback(source) {
   };
   replace(
     "  private var shareStarted = false",
-    "  private var shareStarted = false\n  private var shareClosed = false\n  private var openResultHandled = false\n  private var cancellingShare = false\n  private var savedSnapshot: Data? = nil\n  private var savedPayloads: [SharePayload] = []",
+    "  private var shareStarted = false\n  private var shareClosed = false\n  private var openResultHandled = false\n  private var cancellingShare = false\n  private var savedSnapshot: Data? = nil",
   );
   // Alerts need a presenter that is already on screen (including very fast failures).
   replace("viewWillAppear", "viewDidAppear", 3);
@@ -87,11 +87,10 @@ function patchShareFeedback(source) {
       guard let self else { return }
       self.cancellingShare = false
       switch result {
-      case .success(let cleared):
-        // If the app already claimed the snapshot, it owns the copied files.
-        if cleared { self.cleanupSharedPayloads(self.savedPayloads) }
+      case .success:
+        // The main app may already hold this batch in memory. Leave file
+        // reclamation to the main app once it invalidates the cancelled snapshot.
         self.savedSnapshot = nil
-        self.savedPayloads = []
         self.close()
       case .failure:
         // Keep the snapshot and Cancel action available if the App Group
@@ -102,7 +101,7 @@ function patchShareFeedback(source) {
     DispatchQueue.global(qos: .userInitiated).async {
       let result = Result {
         try IncomingShareSlot.withDefaults(group: group) { defaults in
-          try IncomingShareSlot.clear(snapshot, from: defaults)
+          try IncomingShareSlot.cancel(snapshot, in: defaults)
         }
       }
       DispatchQueue.main.async { finish(result) }
