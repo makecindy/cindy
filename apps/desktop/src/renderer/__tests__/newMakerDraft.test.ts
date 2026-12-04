@@ -2293,6 +2293,18 @@ describe('Bot default model write-through', () => {
     expect(reloaded.getDraft().agentDeviceId).toBeNull();
     expect(reloaded.getDraft().defaultTupleSelectionCustomized).toBe(true);
   });
+  // PR #14869 (unit): the default mirror and a restarted draft must keep a custom route's
+  // remote source; the existing local replacement case cannot catch a dropped location.
+  it('confirms and restores a local model group with a remote source', async () => {
+    const { store, selection } = await setup();
+    const route = { ...selection.route, providerId: 'remote-provider', agentDeviceId: 'share:source', modelGroup: 'expert' };
+    expect(store.applyAppDefaultModelSelection({ ...selection, route })).toBe(true);
+    expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())).toEqual(route);
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.getDraft()).toMatchObject({ agentDeviceId: 'share:source', modelGroup: { type: 'route', id: 'expert' } });
+    expect(reloaded.appDefaultModelRouteForDraft(reloaded.getDraft())).toEqual(route);
+  });
   it.each(['owner', 'expiry', 'selection', 'disk'] as const)('refuses %s changes without reporting success', async reason => {
     const { store, selection } = await setup();
     if (reason === 'owner') selection.ownerStamp.ownerGeneration = 7;
@@ -2332,6 +2344,7 @@ describe('Bot default model write-through', () => {
     // Switch local built-in -> remote ACP (explicitly acknowledging existing overlays).
     expect(store.applyAppDefaultModelSelection({
       ...selection,
+      expectedRoute: { ...selection.expectedRoute, modelGroup: 'grp-1' },
       route: remoteAcp,
       expectedOverlay: { modelGroupId: 'grp-1', pluginModel: { pluginId: 'g1', modelId: 'm1' } },
     })).toBe(true);

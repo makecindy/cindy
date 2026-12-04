@@ -1,3 +1,6 @@
+import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
 import { readGithubAppToken } from '../git-context/githubAppAuthorization.desktop.js';
@@ -5,11 +8,11 @@ import { createDesktopRuntimePluginHost } from './runtimePluginHost.desktop.js';
 import { setRuntimePluginDefaultsFrom } from './runtimePluginHostCore.js';
 import { callEvaluate, readEvaluationImageFile } from '../cindy-evaluate/runtime.js';
 import { setPluginEnabled } from './pluginEnableService.js';
-import { warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { relocateCompanionPayloadPlugins, warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
-import { hasConversationChanges } from '../localDb/historyChangeCheck.js';
+import { hasConversationChanges, readTaskArchiveHumanRevision } from '../localDb/historyChangeCheck.js';
 import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
@@ -144,6 +147,7 @@ import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginO
 import { createCompanionWatchHub, handlePluginCompanionRequest, type CompanionWatchHub, type PluginCompanionAdapter } from './pluginCompanionSlot.js';
 import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, hasPluginHostToolGroupApproval, pluginCapabilityApproval, PluginTaskApprovalGate, type PluginTaskCapability } from './taskCapability.js';
 import {
+  readTaskArchiveButton,
   registerGhostCardRemoteProvider,
   persistGhostCardWithRemoteChange,
   findGhostForRemotePluginIdentity,
@@ -384,7 +388,7 @@ import {
 } from '../../shared/pluginIdentity.js';
 import { projectInstalledOperationAttribution } from '../../shared/pluginMarket.js';
 import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
-import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
+import { isValidGhostSourceStateArchiveId, type GhostInstallReceipt } from './ghostInstallReceipt.js';
 import { allocateArchiveInstanceKey, selectMarketPluginIdForInstance } from './pluginInstanceRegistry.js';
 import {
   createNamespaceMigrationHost,
@@ -571,6 +575,7 @@ import { sanitizeGhostCardHtml } from './cardSanitizer.js';
 import {
   getGhostCard,
   listGhostCardsBySession,
+  listTaskArchiveCards,
   reassignGhostCards,
   RENAMED_BUILTIN_GHOSTS,
   updateGhostCardHeight,
@@ -2000,6 +2005,10 @@ async function relocateIdleGhostUserData(
       },
       workdirPreferences: relocateGhostWorkdirPrefs,
       cindyPreferences: relocateGhostCindyPrefs,
+      companionPayloadPreferences: (from, to) => {
+        const restore = isValidGhostSourceStateArchiveId(from);
+        return relocateCompanionPayloadPlugins(restore ? to : from, restore ? from : to, restore, assertCurrent);
+      },
       errandPreferences: relocateGhostErrandPrefs,
       pickedDirectories: relocateGhostPickedDirs,
       media: ledger.relocateGhostMediaRefs,
@@ -6942,6 +6951,7 @@ export function getGhostCindySlot(): GhostCindySlot {
                 ...(route.providerId ? { providerId: route.providerId } : {}),
                 agentKind: route.agentKind,
                 model: route.model,
+                disableReasoning: true,
               }
             : {}),
         });
@@ -10110,6 +10120,25 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
   } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
 
+async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnapshot> {
+  const scope = captureDataOwnerBroadcastScope();
+  const current = () => isDataOwnerBroadcastScopeCurrent(scope);
+  if (getDeviceLinkInvokeContext()?.sharedTask || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
+  const rows = await listTaskArchiveCards(sessionId);
+  const keys = new Set<string>();
+  for (const { html } of rows) {
+    const button = readTaskArchiveButton(html);
+    if (button?.auto && !readGhostCardSupersededBy(html)) keys.add(button.key);
+  }
+  if (!current() || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
+  if (!keys.size) return { status: 'disabled', optedOut: true };
+  const humanRevision = await readTaskArchiveHumanRevision(sessionId);
+  const git = await loadGitContextIpc();
+  if (humanRevision === undefined || !current()) return { status: 'disabled' };
+  const snapshot = await git.readOptedInTaskArchiveStatus(sessionId, keys);
+  return current() && !bindingStore.findByTarget(sessionId) && snapshot.status !== 'disabled' ? { ...snapshot, humanRevision } : { status: 'disabled' };
+}
+
 /** Lazy on purpose: git-context/ipc.ts -> scheduler-host -> script-capability-broker -> this module is a real import cycle. */
 const loadGitContextIpc = () => import('../git-context/ipc.js');
 
@@ -10134,7 +10163,7 @@ export function registerGhostIpc(): void {
       onWarmed: options?.onWarmed,
     });
     return { allMerged, attached: !!bindingStore.findByTarget(sessionId) };
-  });
+  }, readTaskArchiveStatus);
   if (ipcRegistered) return;
   ipcRegistered = true;
   registerGhostPanelGuestRegistryIpc({
@@ -10421,13 +10450,14 @@ export function registerGhostIpc(): void {
     const projected = withGhostModelDescriptions(
       projectGhostAgentModels(views, maker.listAvailableAgents(), getModelVisibilityOverride), describeGhostModel);
     if (!projected.ok) return projected;
-    let modelGroupsSummary: Array<{ id: string; name: string; strategy: string; candidateCount: number; effort?: string }> = [];
+    let modelGroupsSummary: Array<{ id: string; name: string; note?: string; strategy: string; candidateCount: number; effort?: string }> = [];
     try {
       modelGroupsSummary = readModelGroupsConfig().routes
         .filter((route) => !route.hidden && !route.parent)
         .map((route) => ({
           id: route.id,
           name: route.name,
+          ...(route.note ? { note: route.note } : {}),
           strategy: route.strategy,
           candidateCount: route.candidates.filter((c) => !c.off).length,
           ...(route.effort ? { effort: route.effort } : {}),
@@ -11591,6 +11621,11 @@ export function registerGhostIpc(): void {
     noteGhostWindowSessionFocused(event.sender, normalizedSessionId);
   });
 
+  ipcMain.handle('ghosts:task-archive-status', (event, id: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof id !== 'string' || !id || id.length > 128) throwIpcError('INVALID_PARAMS', 'Invalid task');
+    return readTaskArchiveStatus(id);
+  });
   // 会话批量取卡(卡槽③;宿主 renderer 会话打开时一次性灌 byCallId)。查询型
   // handler:失败返回 { cards: [] } 让 renderer 照常渲染(缺历史卡自动降级),
   // 不抛(规则 13 显式例外)。含 turn 级自绘卡(callId = assistant 消息 clientId)。

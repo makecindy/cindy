@@ -14,7 +14,7 @@ export const teammateProfilePatch = z.strictObject({
   identitySource: z.string().max(12000).optional(),
   modelChain: z.array(z.strictObject({
     id: z.string().min(1).max(2048).describe('Enabled route id from get_app_default_model.'),
-    effort: z.string().max(64).optional(),
+    effort: z.string().max(64).optional().describe('Only for a concrete model. Omit for a custom route, which uses its own effort configuration.'),
     fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
   })).min(1).max(5).nullable().optional().describe('This buddy\'s model: supply exactly one route (extra routes are validated but only the first is saved), stored in modelChainOverride; null clears that override and follows the buddy default model, which is the application default unless a separate buddy default is set.'),
 });
@@ -59,8 +59,21 @@ export interface BotCapabilityCallbacks {
     current: AppDefaultModelRoute | null;
     location?: string | null;
     locations?: { agentDeviceId: string; name: string }[];
-    available: { id: string; route: AppDefaultModelRoute; efforts: string[]; supportsFastMode?: boolean; supportsUltrafastMode?: boolean;
-      engine?: string; displayName?: string }[];
+    available: {
+      id: string;
+      kind?: 'custom_route';
+      name?: string;
+      note?: string;
+      models?: string[];
+      strategy?: string;
+      route: AppDefaultModelRoute;
+      efforts: string[];
+      supportsFastMode?: boolean;
+      supportsUltrafastMode?: boolean;
+      teammateOnly?: true;
+      engine?: string;
+      displayName?: string;
+    }[];
     pluginEngineCatalogUnavailable?: true;
   }, string>>;
   setDefaultModel?(params: { callerSessionId?: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }): Promise<ControlResult<{
@@ -109,6 +122,8 @@ export interface AppDefaultModelRoute {
   harness: 'claude' | 'codex' | 'pi' | 'acp'; providerId: string | null;
   model: string; effort: string; fastMode: boolean | 'ultrafast';
   agentDeviceId?: string | null;
+  modelGroup?: string;
+  modelGroupName?: string;
 }
 
 export interface BotControlState {
@@ -122,7 +137,7 @@ export interface BotControlState {
   };
   profile: { id: string; name: string; description: string; identitySource: string; version: number; avatar?: string; userContextSource?: string };
   session: { id: string; workingDir: string | null; remoteHostId: string | null };
-  model: { source: "override" | "default"; candidates: { harness: string; providerId?: string | null; model: string }[] };
+  model: { source: "override" | "default"; candidates: { harness: string; providerId?: string | null; model: string; modelGroup?: string; modelGroupName?: string }[] };
   memory: { enabled: boolean; scope: "self" };
   references: { skills: string[]; mcpServers: string[]; toolsets: string[] };
 }
@@ -300,7 +315,7 @@ export function registerAppDefaultModelTools(
 ): void {
   if (deps.callbacks.models) registry.register({
     name: 'get_app_default_model', category: deps.category ?? 'bots',
-    description: '读取当前用户在应用中选择的默认模型，以及所查询位置已连接、已启用且可用的内置模型与插件引擎（ACP）。不传参数默认只查本机并在 locations 中列出同账号其他在线电脑和已授权分享；传入 provider_device_id（兼容 agent_device_id）可查询指定远程电脑或分享上开放的内置模型与插件引擎。修改默认模型或伙伴模型链前先读此表；查询不会更改设置。available 中的 id 同时绑定位置、引擎、来源账号与型号；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。',
+    description: '读取当前用户在应用中选择的默认模型（若为自定义路由则含 modelGroup / modelGroupName），以及所查询位置可用的自定义路由（kind="custom_route"，排在本机 available 最前，带 name、note、models、id="model-group:<routeId>"）和已连接、已启用且可用的内置模型与插件引擎（ACP）。不传参数默认只查本机并在 locations 中列出同账号其他在线电脑和已授权分享；传入 provider_device_id（兼容 agent_device_id）可查询指定远程电脑或分享上开放的内置模型与插件引擎。修改应用默认模型或伙伴模型链前先读此表；当用户提及路由名或用途（如「把默认模型换成专家」）时优先按 name 与 note 选用排在最前的自定义路由 id。查询不会更改设置。available 中的 id 同时绑定位置、路由或型号、来源账号与引擎；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。',
     inputShape: {
       provider_device_id: z.string().trim().min(1).max(128).optional()
         .describe('可选，模型供应商位置：取上次返回的 locations[].provider_device_id（同账号其他在线电脑或已授权分享），或 "local" 表示本机；省略只查本机。'),
@@ -338,9 +353,12 @@ export function registerAppDefaultModelTools(
   });
   if (deps.callbacks.setDefaultModel) registry.register({
     name: 'set_app_default_model', category: deps.category ?? 'bots',
-    description: '用户明确要求更换应用默认模型时，使用 get_app_default_model 返回的可用型号 id（含本机或远程/分享的内置模型与 ACP 插件引擎）保存并读回确认。作用于以后新建的普通任务；伙伴默认链与此独立，不覆盖已有任务、伙伴单独配置的模型或全局伙伴模型链。仅换当前伙伴时不要改这个全局默认值。失败后重新查询，不得声称已修改。',
-    inputShape: { id: z.string().min(1).max(2048), effort: z.string().max(64).optional(),
-      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎不支持 Fast）；省略保留该型号偏好。') },
+    description: '用户明确要求更换应用默认模型时，使用 get_app_default_model 返回的可用自定义路由 id（model-group:<routeId>）或具体型号 id（含本机或远程/分享的内置模型与 ACP 插件引擎）保存并读回确认。作用于以后新建的普通任务；伙伴默认链与此独立，不覆盖已有任务、伙伴单独配置的模型或全局伙伴模型链。仅换当前伙伴时不要改这个全局默认值。失败后重新查询，不得声称已修改。',
+    inputShape: {
+      id: z.string().min(1).max(2048),
+      effort: z.string().max(64).optional().describe('仅具体型号可指定。选择自定义路由时省略，沿用路由及来源的推理强度。'),
+      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎不支持 Fast）；省略保留该型号偏好。'),
+    },
     handler: async (input) => {
       const context = deps.getSessionContext();
       const callerSessionId = context.sessionId;

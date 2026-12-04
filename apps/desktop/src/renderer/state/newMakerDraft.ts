@@ -31,7 +31,6 @@ import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import {
-  EMPTY_APP_DEFAULT_MODEL_OVERLAY,
   sameAppDefaultModelOverlay,
   sameModelRoute,
   type AppDefaultModelOverlay,
@@ -1739,6 +1738,7 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       ...(draft.pluginEngine.deviceId ? { agentDeviceId: draft.pluginEngine.deviceId } : {}),
     };
   }
+  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.remoteModelChoice) {
     const choice = draft.remoteModelChoice;
     return {
@@ -1748,10 +1748,11 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       effort: choice.effort ?? '',
       fastMode: choice.fastMode,
       agentDeviceId: choice.deviceId,
+      ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
     };
   }
   const local = readLocalBuiltinFallbackRoute(draft);
-  return local?.model ? local : null;
+  return local?.model ? { ...local, ...(localModelGroup ? { modelGroup: localModelGroup } : {}) } : null;
 }
 
 /**
@@ -1853,13 +1854,21 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       ? { pluginId: base.pluginModel.pluginId, modelId: base.pluginModel.modelId }
       : null,
   };
-  const expectedOverlay = selection.expectedOverlay ?? EMPTY_APP_DEFAULT_MODEL_OVERLAY;
+  const route = selection.route;
+  const nextModelGroup: ModelGroupSelection | null = route.modelGroup ? { type: 'route', id: route.modelGroup } : null;
+  const expectedOverlay: AppDefaultModelOverlay = selection.expectedOverlay ?? {
+    modelGroupId: selection.expectedRoute?.modelGroup ?? null,
+    pluginModel: null,
+  };
+  const targetOverlay: AppDefaultModelOverlay = {
+    modelGroupId: nextModelGroup?.id ?? null,
+    pluginModel: null,
+  };
   const matchesExpected = sameModelRoute(current, selection.expectedRoute)
     && sameAppDefaultModelOverlay(currentOverlay, expectedOverlay);
   const alreadyTarget = sameModelRoute(current, selection.route)
-    && sameAppDefaultModelOverlay(currentOverlay, EMPTY_APP_DEFAULT_MODEL_OVERLAY);
+    && sameAppDefaultModelOverlay(currentOverlay, targetOverlay);
   if (!matchesExpected && !alreadyTarget) return false;
-  const route = selection.route;
   const preservedLocalVendor = base.localBuiltinVendor
     ?? normalizeLocalBuiltinVendor(persistedDraftVendor(activeDataOwnerId, base.vendor));
   let next: NewMakerDraft;
@@ -1904,7 +1913,8 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       pluginEngine: null,
       pluginEngineSourcePinned: false,
       pluginModel: null,
-      modelGroup: null,
+      modelGroup: nextModelGroup,
+      ...(nextModelGroup ? { sourcePinned: false } : {}),
       agentDeviceId: base.remoteHostId ? null : deviceId,
       agentDeviceName: base.remoteHostId ? null : (deviceName ?? null),
       remoteModelChoice: {
@@ -1915,7 +1925,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
         providerId: route.providerId,
         effort: route.effort as Effort,
         fastMode: route.fastMode,
-        sourcePinned: true,
+        sourcePinned: !nextModelGroup,
       },
       defaultTupleCustomized: true,
       defaultTupleSelectionCustomized: true,
@@ -1930,8 +1940,8 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       pluginEngine: null,
       pluginEngineSourcePinned: false,
       pluginModel: null,
-      modelGroup: null,
-      sourcePinned: true,
+      modelGroup: nextModelGroup,
+      sourcePinned: !nextModelGroup,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,

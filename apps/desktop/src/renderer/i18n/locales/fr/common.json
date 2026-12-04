@@ -5,6 +5,8 @@
     "refresh": "Actualiser le code QR"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "Plugins de la conversation principale",
+    "companionPayloadDescription": "Avec une connexion à un modèle prise en charge sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de cet ami.",
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
     "nativeHooksUnsupported": "Les hooks d’outils prennent uniquement en charge Claude Code et Pi en local.",
@@ -2534,6 +2536,7 @@
         "visibilityHint": "0 % masque le fond d'écran ; 100 % l'affiche sans superposition.",
         "desktopVisibilityLabel": "Transparence du bureau",
         "desktopVisibilityHint": "Laisse voir le bureau et les fenêtres derrière Cindy. Le texte et les commandes restent nets.",
+        "desktopVisibilityHintWindows": "Laisse voir le bureau et les fenêtres derrière Cindy. Le texte et les commandes restent nets. Si le bureau n’apparaît pas après l’activation, redémarrez l’application pour appliquer la modification.",
         "desktopBlurLabel": "Flou du bureau",
         "desktopBlurHint": "Floute le bureau derrière la fenêtre. 0 désactive le flou ; une valeur plus élevée le renforce. Les systèmes sans réglage utilisent leur effet par défaut.",
         "desktopBlurSwitchHint": "Floute le bureau derrière la fenêtre avec l’effet système de Windows. Nécessite Windows 11 version 22H2 ou ultérieure. Après l’avoir désactivé, redémarrez l’application pour appliquer la modification.",
@@ -7976,7 +7979,8 @@
         "deleteFailed": "Échec de la suppression",
         "disconnected": "Toutes les connexions à distance ont été coupées",
         "disconnectFailed": "Échec de la déconnexion à distance",
-        "remoteSessionEnded": "L'appareil distant a mis fin à cette session"
+        "remoteSessionEnded": "L'appareil distant a mis fin à cette session",
+        "remotePowerControlToggleFailed": "Impossible de mettre à jour le réglage de mise en veille et redémarrage à distance"
       },
       "control": "Contrôler",
       "standbyHint": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
@@ -8057,6 +8061,31 @@
         "activityBackgroundOnly": "Aucune tâche de conversation en cours, mais des commandes, générations ou exécutions planifiées en arrière-plan sont actives et seront arrêtées au redémarrage.",
         "activityTasksOnly_many": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
         "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées."
+      },
+      "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
+      "remotePowerControlHint": "Désactivé par défaut pour éviter toute interruption accidentelle. Une fois activé, les autres appareils de votre compte peuvent demander la mise en veille ou le redémarrage de cet ordinateur après confirmation. Wake-on-LAN fonctionne sans activer cette option.",
+      "wol": {
+        "wakeButton": "Réveiller",
+        "wakeAria": "Réveiller {{name}} sur le réseau local",
+        "waking": "Réveil…",
+        "waitingOnline": "En attente…",
+        "sent": "Paquet Wake-on-LAN envoyé à « {{name}} ». En attente de sa mise en ligne…",
+        "alreadyOnline": "« {{name}} » est déjà en ligne.",
+        "proxyUpdateRequired": "Mettez à jour Cindy sur un ordinateur en ligne du même réseau local pour utiliser Wake-on-LAN.",
+        "rateLimited": "Trop de demandes de réveil. Veuillez patienter avant de réessayer.",
+        "noLanProxy": "Aucun ordinateur Cindy en ligne sur le même réseau local ne peut réveiller cet appareil.",
+        "failed": "Impossible de réveiller « {{name}} ».",
+        "sleepButton": "Veille",
+        "sleepAria": "Mettre {{name}} en veille",
+        "sleepConfirmTitle": "Mettre « {{name}} » en veille ?",
+        "sleepConfirmDescription": "« {{name}} » va se mettre en veille et suspendre les connexions à distance actives. Les tâches en cours peuvent être interrompues.",
+        "sleepConfirmAction": "Mettre en veille",
+        "sleepSent": "Commande de mise en veille envoyée à « {{name}} ».",
+        "sleepDisabled": "La mise en veille à distance est désactivée sur « {{name}} ».",
+        "sleepFailed": "Impossible de mettre « {{name}} » en veille.",
+        "trustedProxy": "Relais de réveil",
+        "trustedProxyAria": "Autoriser {{name}} à conserver le profil réseau Wake-on-LAN de cet ordinateur",
+        "trustedProxyFailed": "Impossible de mettre à jour l’autorisation du relais de réveil."
       }
     },
     "imBot": {
@@ -16243,6 +16272,7 @@
       "addRemoteProject": "Ajouter un projet distant"
     },
     "modelSelector": {
+      "accountPoolAlias": "Alias du pool de comptes",
       "displayPricing": {
         "components": {
           "text": "Texte",
@@ -18433,6 +18463,7 @@
       "editStopTimeout": "Délai dépassé en attendant l'arrêt de la tâche : veuillez réessayer",
       "editQueueNotEmpty": "Cette session contient des messages en file d'attente : envoyez-les ou supprimez-les avant de modifier",
       "editNotLast": "Un message plus récent existe dans cette session : celui-ci n'est plus le dernier et ne peut pas être modifié",
+      "editQueuedBatchFollower": "Ce message a été envoyé au même tour que les messages précédents. Revenez au début de ce tour avant de le renvoyer.",
       "editPendingPersist": "Ce message n’a pas encore été envoyé et ne peut pas être modifié",
       "editFailed": "Échec de la modification et du renvoi, veuillez réessayer",
       "editCancel": "Annuler",
@@ -18488,9 +18519,11 @@
         "summaryEmpty": "Aucune modification des fichiers du projet n'a été détectée après ce message. Continuer supprimera la conversation qui suit.",
         "summaryEmptyWithNote": "Les messages suivants seront supprimés.",
         "runningNotice": "La tâche est toujours en cours d'exécution. Confirmer l'arrêtera avant de recalculer et d'appliquer le retour en arrière.",
+        "batchRunningNotice": "La tâche est en cours. Arrêtez-la avant de revenir en arrière sur ce groupe de messages.",
         "runningQueueNotice": "Les messages en file d'attente resteront en pause et ne seront pas envoyés automatiquement.",
         "summaryPrefix": "{{count}} fichiers, ",
         "linesSuffix": "lignes",
+        "queuedBatchMessages": "Ces messages du même tour seront retirés ensemble :",
         "errorHint": "Astuce : vous pouvez dupliquer dans une nouvelle session et continuer à modifier.",
         "cancel": "Annuler",
         "confirm": "Confirmer le retour en arrière",
@@ -25885,6 +25918,9 @@
       "back": "Retour au routage intelligent",
       "name": "Nom",
       "nameHint": "Affiché dans le sélecteur de modèles.",
+      "note": "Note d’usage",
+      "noteHint": "Précisez quand utiliser cette route afin que l’IA puisse la choisir à bon escient.",
+      "notePlaceholder": "ex. architecture complexe, débogage avancé ou tâches courantes rapides",
       "routeType": "Type d'itinéraire",
       "routeTypeModel": "Route personnalisée",
       "routeTypeProvider": "Fournisseur regroupé",

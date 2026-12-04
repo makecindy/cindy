@@ -441,8 +441,13 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
 
 /** Read mutually exclusive draft overlays (model group / plugin model) for app-default CAS checks. */
 export function getSelectedAppDefaultOverlay(ownerScope: string): AppDefaultModelOverlay {
-  if (selectedRouteOwner !== ownerScope || !cache?.selectedOverlay) return EMPTY_APP_DEFAULT_MODEL_OVERLAY;
-  return cache.selectedOverlay;
+  if (selectedRouteOwner !== ownerScope || !cache) return EMPTY_APP_DEFAULT_MODEL_OVERLAY;
+  if (cache.selectedOverlay) return cache.selectedOverlay;
+  const modelGroupId = cache.selectedModelGroup?.id
+    ?? cache.selectedAppDefaultRoute?.modelGroup
+    ?? cache.selectedRoute?.modelGroup
+    ?? null;
+  return modelGroupId ? { modelGroupId, pluginModel: null } : EMPTY_APP_DEFAULT_MODEL_OVERLAY;
 }
 
 /** Read per-remote-device remembered model tuning (effort/Fast) from the same owner-fenced mirror. */

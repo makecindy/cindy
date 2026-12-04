@@ -155,7 +155,7 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
   evictDeviceCapabilities: vi.fn(),
   getCachedCapabilities: () => null,
   prefetchDeviceCapabilities: vi.fn(async () => {}),
-  useAgentCapabilities: () => ({ capabilities: null, loading: false, error: null }),
+  useAgentCapabilities: (_agent: string, deviceId?: string) => ({ capabilities: deviceId === 'fixture-host' ? { models: [] } : null, loading: false, error: null }),
 }));
 
 vi.mock('@/hooks/useApiKey', () => ({
@@ -266,7 +266,8 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
 // 空清单跑 —— trigger 显示占位符。pill 形态的用例需要一个**真实模型名 + 档位**才能验,
 // 故走 hoisted ref 逐用例开洞,默认值不动,既有用例行为逐字节不变。
 const visibleModelsRef = vi.hoisted(() => ({ models: [] as unknown[] }));
-vi.mock('@/lib/providerModels', () => ({
+vi.mock('@/lib/providerModels', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/providerModels')>(),
   providerMonogram: (name: string) => name.slice(0, 1).toUpperCase(),
   isLocalOnlyProviderForAgent: () => false,
   filterChatBridgedCodexProviders: (providers: unknown[]) => providers,
@@ -2937,4 +2938,57 @@ describe('saved user routes', () => {
       window.localStorage.clear();
     }
   });
+});
+
+// #15547, unit: a companion can choose Max alongside the Team pool and their aggregate.
+// The historical alias has the same name as Max and only appears for a saved alias.
+it('picks a standalone Claude Max source in the teammate field separately from its pool and aggregate', async () => {
+  const max = 'anthropic-sub-12345678';
+  const alias = 'anthropic-sub-87654321';
+  const model = 'claude-sonnet';
+  const source = (id: string, name: string) => ({
+    id, name, source: 'builtin', agents: ['claude-code'], auth: { method: 'oauth' }, connected: true,
+    routing: { 'claude-code': {} }, models: { 'claude-code': [{ id: model, name: 'Claude Sonnet', efforts: [] }] },
+  });
+  providersRef.providers = [
+    source('anthropic', 'Team'), { ...source(alias, 'Claude Max'), subscriptionPoolAlias: true, subscriptionPoolTarget: 'anthropic' },
+    { ...source(max, 'Claude Max'), subscriptionAccountKeys: ['fixture-max'] },
+  ];
+  const config: ModelGroupsConfig = {
+    sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', strategy: 'order',
+      sources: [{ providerId: 'anthropic' }, { providerId: max }, { providerId: 'acp-plugin:test:antigravity', sameModelsOnly: true }] }],
+    routes: [{ id: 'src:sonnet', name: 'Claude Sonnet', strategy: 'order', parent: { id: 'auto:anthropic', name: 'Anthropic' },
+      candidates: [{ providerId: 'anthropic', agentKind: 'cc', model }, { providerId: max, agentKind: 'cc', model }] }],
+  };
+  const { BotModelChainEditor } = await import('../features/bots/BotModelChainEditor');
+  const catalogs = await import('@/hooks/useDeviceProviders');
+  const locations = await import('@/hooks/useModelRouteDevices');
+  const devices = vi.spyOn(locations, 'useModelRouteDevices').mockReturnValue({ leadAgentDeviceId: null, devices: undefined });
+  const catalog = vi.spyOn(catalogs, 'useDeviceProviders').mockReturnValue({
+    providers: providersRef.providers as ProviderView[], loading: false, error: null, unsupported: false,
+  });
+  try {
+    const select = vi.fn();
+    const initial = { harness: 'claude' as const, providerId: 'anthropic', model, effort: '', fastMode: false };
+    const editor = (value: typeof initial[]) => <BotModelChainEditor deviceId="fixture-host" value={value}
+      hostModelGroups={config} onChange={select} />;
+    const view = render(editor([initial]));
+    await openDropdown();
+    const row = (providerId: string) => document.querySelector<HTMLElement>(`[data-unified-anchor="model::${providerId}::${model}"]`);
+    const rail = (key: string) => document.querySelector<HTMLElement>(`[data-rail-item="${key}"]`);
+    expect(rail('provider:anthropic')).toBeTruthy();
+    expect(rail('model-groups')).toBeTruthy();
+    expect(rail('provider:' + alias)).toBeNull();
+    await act(async () => fireEvent.click(rail('provider:' + max)!));
+    expect(row(alias)).toBeNull();
+    expect(row(max)).toBeTruthy();
+    await act(async () => fireEvent.click(row(max)!));
+    expect(select).toHaveBeenCalledWith([{ ...initial, providerId: max }]);
+    view.unmount();
+    render(editor(select.mock.lastCall![0]));
+    expect(screen.getByRole('button', { name: /Select model/ }).querySelector('[data-route-source-mark]')).toBeNull();
+  } finally {
+    catalog.mockRestore();
+    devices.mockRestore();
+  }
 });
