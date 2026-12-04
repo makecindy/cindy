@@ -744,7 +744,15 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       },
     });
 
-    if (outcome?.kind === 'success' && errors.length === 0) {
+    if (outcome?.kind === 'success') {
+      // Target account B is already committed on disk and activated in-process. Never report
+      // failure to callers (such as login-flow's commitOutcome, which would revoke B's active
+      // access token via endRefusedSession) even if outgoing runtime teardown logged errors.
+      if (errors.length > 0) {
+        deps.log?.('warn', 'account switch succeeded with outgoing runtime teardown errors', {
+          errorCount: errors.length,
+        });
+      }
       deps.clearEvents();
       deps.publishAuthChanged();
       return;

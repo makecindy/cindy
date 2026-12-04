@@ -939,3 +939,55 @@ test('switchAccount preserves shared Resource session on foreign-device DEVICE_M
     'foreign-device must refuse cleanly instead of deleting resource and falling back to passport exchange',
   );
 });
+
+test('switchAccount and adoptCompletedLogin treat outcome.kind === success as committed even if outgoing teardown recorded errors', async (t) => {
+  const h = await createSwitchHarness(t);
+  let authChangedCount = 0;
+  let activatedOwner = null;
+
+  const switcher = createHostAccountSwitcher({
+    userDataDir: h.dir,
+    packageRegion: 'global',
+    getDeviceId: () => 'host-device-1',
+    openStore: async () => h.store,
+    withVaultLock: async (task) => task(),
+    createAuthClient: () => ({
+      async refresh(token) {
+        return {
+          accessToken: 'acc-b-fresh',
+          refreshToken: `${token}-next`,
+          membership: makeMembership('owner-b'),
+        };
+      },
+      async refreshAccount() { throw new Error('unused'); },
+      async getAccountMemberships() { throw new Error('unused'); },
+      async exchangeAccountMembership() { throw new Error('unused'); },
+    }),
+    isProfileHeld: async () => false,
+    isLogoutInFlight: () => false,
+    isLoginCommitSealed: () => false,
+    hasActiveRuntime: () => true,
+    hasRunningTurns: () => false,
+    getCurrentAccount: () => ({ ownerId: 'owner-a', realm: 'global' }),
+    readProjectionBoundaryState: () => ({ phase: 'stable', ownerId: 'owner-a' }),
+    runBoundary: async ({ afterDispose }) => {
+      // Simulate runOwnerBoundary collecting a non-fatal beforeDispose/dispose error while still running afterDispose.
+      const result = await afterDispose();
+      return { result, errors: [new Error('outgoing cleanup timeout')] };
+    },
+    beforeDispose: async () => undefined,
+    disposeRuntime: async () => undefined,
+    activateRuntime: async ({ ownerId }) => { activatedOwner = ownerId; },
+    reopenPreviousRuntime: async () => undefined,
+    commitVolatileCloud: () => undefined,
+    enterErrorState: () => undefined,
+    clearUnavailable: () => undefined,
+    clearEvents: () => undefined,
+    publishAuthChanged: () => { authChangedCount += 1; },
+  });
+
+  const res = await switcher.switchAccount({ accountKey: h.keyB });
+  assert.deepEqual(res, { switched: true });
+  assert.equal(activatedOwner, 'owner-b');
+  assert.equal(authChangedCount, 1);
+});

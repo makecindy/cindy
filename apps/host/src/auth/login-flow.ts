@@ -241,6 +241,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   let loginFlowState: (AuthFlowState & { retryAt?: number; httpStatus?: number }) | null = null;
   let providerConfig: ProviderConfig | null = null;
+  let providersFlight: { epoch: number; promise: Promise<DesktopLoginState> } | null = null;
   let pendingAuthRealm: AuthRegion | null = null;
   let discoveredMethods: LoginMethod[] = [];
   let handledLoginEmail: string | null = null;
@@ -331,15 +332,34 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     }
   }
 
-  async function loadProviders(expectedEpoch: number): Promise<DesktopLoginState> {
-    const client = deps.createAuthClient(deps.buildRegion);
-    const providers = await client.getProviders();
-    assertFlowCurrent(expectedEpoch);
-    providerConfig = providers;
-    clearSecrets();
-    loginFlowState = reduceAuthFlow(null, { type: 'providers-loaded', providers });
-    touchActivity();
-    return loginFlowState;
+  async function loadProviders(
+    expectedEpoch: number,
+    options?: { forceReplace?: boolean },
+  ): Promise<DesktopLoginState> {
+    const forceReplace = options?.forceReplace === true;
+    if (!forceReplace && providersFlight && providersFlight.epoch === expectedEpoch) {
+      return providersFlight.promise;
+    }
+    const run = (async (): Promise<DesktopLoginState> => {
+      const client = deps.createAuthClient(deps.buildRegion);
+      const providers = await client.getProviders();
+      assertFlowCurrent(expectedEpoch);
+      if (!forceReplace && loginFlowState) {
+        // Another request in the same epoch already initialized or advanced the login state.
+        return loginFlowState;
+      }
+      providerConfig = providers;
+      clearSecrets();
+      loginFlowState = reduceAuthFlow(null, { type: 'providers-loaded', providers });
+      touchActivity();
+      return loginFlowState;
+    })().finally(() => {
+      if (providersFlight?.promise === run) providersFlight = null;
+    });
+    if (!forceReplace) {
+      providersFlight = { epoch: expectedEpoch, promise: run };
+    }
+    return run;
   }
 
   async function discoverOrgRealm(
@@ -590,11 +610,12 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     }
     flowEpoch += 1;
     const expectedEpoch = flowEpoch;
+    providersFlight = null;
     cancelActiveBrowser();
     clearSecrets();
     loginFlowState = null;
     try {
-      const state = await loadProviders(expectedEpoch);
+      const state = await loadProviders(expectedEpoch, { forceReplace: true });
       return { success: true, state: sanitizeLoginState(state)! };
     } catch (error) {
       if (flowEpoch !== expectedEpoch) {
@@ -643,6 +664,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
       return { cancelled: false, sealed: true };
     }
     flowEpoch += 1;
+    providersFlight = null;
     cancelActiveBrowser();
     clearSecrets();
     loginFlowState = null;
@@ -704,7 +726,8 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
     try {
       if (action.type === 'reset') {
-        const state = await loadProviders(actionEpoch);
+        providersFlight = null;
+        const state = await loadProviders(actionEpoch, { forceReplace: true });
         return { success: true, state: sanitizeLoginState(state)! };
       }
 
@@ -1004,6 +1027,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
 
   function dispose(): void {
     flowEpoch += 1;
+    providersFlight = null;
     cancelActiveBrowser();
     clearSecrets();
     loginFlowState = null;

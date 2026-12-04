@@ -987,3 +987,71 @@ test('superseded getState() loadProviders error does not overwrite a newer login
   assert.equal(current.state?.step, 'account-selection');
   flow.dispose();
 });
+
+test('concurrent getState() calls in the same epoch coalesce getProviders() and never reset advanced login state', async () => {
+  let providersStartedResolve;
+  const providersStarted = new Promise((r) => { providersStartedResolve = r; });
+  let releaseProviders;
+  const providersGate = new Promise((r) => { releaseProviders = r; });
+  let providerCalls = 0;
+
+  const flow = createHostLoginFlow({
+    buildRegion: 'global',
+    isProfileHeld: () => false,
+    createAuthClient: () => ({
+      async getProviders() {
+        providerCalls += 1;
+        providersStartedResolve();
+        await providersGate;
+        return PROVIDERS;
+      },
+      async discover() { return []; },
+      async discoverSsoOrg() { throw new Error('unused'); },
+      async requestCode() {},
+      async verifyCode() {
+        return {
+          status: 'select_account',
+          loginTicket: 'ticket-coalesced',
+          accounts: [{
+            membershipId: 'u-coal',
+            passportId: 'p-coal',
+            kind: 'personal',
+            role: 'owner',
+            displayName: 'Coalesced User',
+            email: 'coal@example.invalid',
+            avatarUrl: null,
+            orgId: null,
+            orgName: null,
+            orgLogoUrl: null,
+          }],
+        };
+      },
+      buildAuthorizeUrl() { return 'https://auth.example.invalid'; },
+      async exchangeAuthorizationCode() { throw new Error('unused'); },
+      async signup() { throw new Error('unused'); },
+      async exchangeAccountMembership() { throw new Error('unused'); },
+      async selectAccount() { throw new Error('unused'); },
+      async requestSsoVerificationCode() {},
+      async verifySsoVerification() { throw new Error('unused'); },
+      async requestBindingCode() {},
+      async verifyBinding() { throw new Error('unused'); },
+    }),
+    getEndpoints: () => ({ authApiBaseUrl: 'https://auth.example.invalid' }),
+    openBrowser: async () => {},
+    completeLogin: async () => {},
+  });
+
+  // Two windows call getState() simultaneously when loginFlowState is null (same flowEpoch).
+  const req1 = flow.getState();
+  await providersStarted;
+  const req2 = flow.getState();
+  releaseProviders();
+
+  const [res1, res2] = await Promise.all([req1, req2]);
+  assert.equal(providerCalls, 1, 'concurrent same-epoch getState calls must share one getProviders request');
+  assert.equal(res1.success, true);
+  assert.equal(res2.success, true);
+  assert.equal(res1.state?.step, 'identifier');
+  assert.equal(res2.state?.step, 'identifier');
+  flow.dispose();
+});
