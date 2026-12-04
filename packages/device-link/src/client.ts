@@ -952,10 +952,11 @@ interface PeerTransportState {
   /** 显式关闭后收到的 allowlisted legacy invoke；只放行与 requestId 配对的一次回程。 */
   unlinkedLegacyResponseIds: Set<string>;
   /**
-   * 瞬态像素回复在可靠队列刚满（队首尚未重试、无法走拥塞旁路）时降级产生的有界无像素回包队列
-   * （仅存无像素 `fallbackPayload`，按 peer 有界，收到 ACK 腾出槽位后立即补发）。
+   * 瞬态像素回复在可靠队列刚满（队首尚未重试、无法走拥塞旁路）或共享 socket 暂时背压时
+   * 降级产生的有界无像素回包队列（仅存无像素 `fallbackPayload` 及过期时间，按 peer 有界，
+   * 收到 ACK 腾出槽位或发送排水定时器唤醒时补发）。
    */
-  deferredEphemeralFallbacks?: Map<string, InvokeResultPayload>;
+  deferredEphemeralFallbacks?: Map<string, { payload: InvokeResultPayload; expiresAt: number }>;
   pending: Map<number, PendingReliableMessage>;
   pendingBytes: number;
   retryTimer: ReturnType<typeof setInterval> | null;
@@ -2583,22 +2584,36 @@ export class DeviceLinkClient {
   }
 
   private queueDeferredEphemeralFallback(
+    dst: string,
     peer: PeerTransportState,
     requestId: string,
     fallbackPayload: InvokeResultPayload,
+    expiresAt?: number,
   ): void {
     let queue = peer.deferredEphemeralFallbacks;
     if (!queue) {
       queue = new Map();
       peer.deferredEphemeralFallbacks = queue;
     }
+    const replyKey = `${dst}\u0000${requestId}`;
+    const deadline = expiresAt
+      ?? this.inboundInvokeDeadlines.get(replyKey)
+      ?? (this.monotonicNow() + this.timing.requestTimeoutMs);
     queue.delete(requestId);
     while (queue.size >= DeviceLinkClient.MAX_DEFERRED_EPHEMERAL_FALLBACKS_PER_PEER) {
       const oldest = queue.keys().next().value as string | undefined;
       if (oldest === undefined) break;
       queue.delete(oldest);
     }
-    queue.set(requestId, fallbackPayload);
+    queue.set(requestId, { payload: fallbackPayload, expiresAt: deadline });
+    if (this.isPeerSendReady(peer) && !peer.explicitlyClosed) {
+      const targetIntervalMs = Math.min(250, this.timing.transportRetryIntervalMs);
+      if (peer.retryTimer && (peer.retryIntervalMs === undefined || peer.retryIntervalMs > targetIntervalMs)) {
+        clearInterval(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      this.ensureRetryTimer(dst);
+    }
   }
 
   private sendOrDeferEphemeralFallback(
@@ -2612,7 +2627,7 @@ export class DeviceLinkClient {
       if (err instanceof DeviceLinkError && err.code === 'BACKPRESSURE') {
         const peer = this.peerTransport.get(dst);
         if (peer?.reliable && !peer.explicitlyClosed) {
-          this.queueDeferredEphemeralFallback(peer, requestId, fallbackPayload);
+          this.queueDeferredEphemeralFallback(dst, peer, requestId, fallbackPayload);
           return;
         }
       }
@@ -2623,17 +2638,27 @@ export class DeviceLinkClient {
   private flushDeferredEphemeralFallbacks(dst: string, peer: PeerTransportState): void {
     const queue = peer.deferredEphemeralFallbacks;
     if (!queue || queue.size === 0) return;
+    const now = this.monotonicNow();
+    for (const [id, entry] of queue) {
+      if (now >= entry.expiresAt) queue.delete(id);
+    }
+    if (queue.size === 0) return;
     if (!peer.reliable || peer.explicitlyClosed || !this.isPeerSendReady(peer)) return;
+    if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return;
     while (queue.size > 0 && peer.pending.size < MAX_TRANSPORT_PENDING_MESSAGES) {
-      const first = queue.entries().next().value as [string, InvokeResultPayload] | undefined;
+      const first = queue.entries().next().value as [string, { payload: InvokeResultPayload; expiresAt: number }] | undefined;
       if (!first) break;
-      const [requestId, fallbackPayload] = first;
+      const [requestId, entry] = first;
       queue.delete(requestId);
       try {
-        this.sendInvokeResult(dst, requestId, fallbackPayload);
+        this.sendInvokeResult(dst, requestId, entry.payload);
       } catch (err) {
         if (err instanceof DeviceLinkError && err.code === 'BACKPRESSURE') {
-          this.queueDeferredEphemeralFallback(peer, requestId, fallbackPayload);
+          // Preserve original FIFO order and expiry deadline so stale fallbacks stay strictly bounded.
+          const rest = [...queue.entries()];
+          queue.clear();
+          queue.set(requestId, entry);
+          for (const [k, v] of rest) queue.set(k, v);
           break;
         }
         this.log.debug(`deferred ephemeral fallback send failed dst=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`, err);
@@ -6901,7 +6926,11 @@ export class DeviceLinkClient {
       && ackSeq >= peer.recoveryTrace.replayThroughSeq) {
       this.logRecoveryStage(src, 'replay-backlog-acked', ` ack=${ackSeq}`);
     }
-    if (peer.pending.size === 0 && peer.retryTimer) {
+    if (
+      peer.pending.size === 0
+      && (!peer.deferredEphemeralFallbacks || peer.deferredEphemeralFallbacks.size === 0)
+      && peer.retryTimer
+    ) {
       clearInterval(peer.retryTimer);
       peer.retryTimer = null;
     }
@@ -7086,7 +7115,11 @@ export class DeviceLinkClient {
     }
     peer.pending.delete(seq);
     peer.pendingBytes -= pending.bytes;
-    if (peer.pending.size === 0 && peer.retryTimer) {
+    if (
+      peer.pending.size === 0
+      && (!peer.deferredEphemeralFallbacks || peer.deferredEphemeralFallbacks.size === 0)
+      && peer.retryTimer
+    ) {
       clearInterval(peer.retryTimer);
       peer.retryTimer = null;
     }
@@ -7158,8 +7191,9 @@ export class DeviceLinkClient {
     if (peer.retryTimer) return;
     const fasterForRestart = this.congestionCloseStreak === 0 && this.isRelaySendPaced();
     const burstDrain = [...peer.pending.values()].some(p => !p.sent && p.lastBlockedBy === 'relay-burst');
+    const deferredFallbackDrain = (peer.deferredEphemeralFallbacks?.size ?? 0) > 0;
     peer.retryIntervalMs = burstDrain ? Math.min(RELAY_BURST_INTERVAL_MS, this.timing.transportRetryIntervalMs)
-      : this.isRelaySendPaced() || this.localSendPressure
+      : this.isRelaySendPaced() || this.localSendPressure || deferredFallbackDrain
         ? Math.min(250, this.timing.transportRetryIntervalMs)
         : this.timing.transportRetryIntervalMs;
     peer.retryTimer = setInterval(
@@ -7170,11 +7204,13 @@ export class DeviceLinkClient {
         // the normal retransmission timer, even though its last gate changed.
         const burstDrainPending = burstDrain && [...peer.pending.values()].some(p => !p.sent
           && (p.lastBlockedBy === 'relay-burst' || p.lastBlockedBy === 'pass-budget'));
+        const deferredFallbackStillPending = (peer.deferredEphemeralFallbacks?.size ?? 0) > 0;
         if (((fasterForRestart && !this.isRelaySendPaced())
-          || (burstDrain && !burstDrainPending)) && peer.retryTimer) {
+          || (burstDrain && !burstDrainPending)
+          || (deferredFallbackDrain && !deferredFallbackStillPending)) && peer.retryTimer) {
           clearInterval(peer.retryTimer);
           peer.retryTimer = null;
-          this.ensureRetryTimer(dst);
+          if (peer.pending.size > 0 || deferredFallbackStillPending) this.ensureRetryTimer(dst);
         }
       },
       peer.retryIntervalMs,
@@ -7200,7 +7236,14 @@ export class DeviceLinkClient {
       || (this.status !== 'online' && !this.hasOfflineDirectPath(dst))
     ) return;
     this.retireExpiredInvokeResults(dst, peer);
-    if (peer.pending.size === 0) return;
+    this.flushDeferredEphemeralFallbacks(dst, peer);
+    if (peer.pending.size === 0) {
+      if ((!peer.deferredEphemeralFallbacks || peer.deferredEphemeralFallbacks.size === 0) && peer.retryTimer) {
+        clearInterval(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      return;
+    }
     const now = Date.now();
     // pending 是按 seq 递增插入的 Map,迭代天然旧→新 —— 正是累计 ACK 需要推进的顺序。
     // 对端长期不 ACK 时预算会一直压在队头那几条上,这**不是饥饿**而是正确形状:接收端
@@ -7407,7 +7450,7 @@ export class DeviceLinkClient {
       // discard。这里保持 ready、不进 awaiting-confirm，但仍要结算该记录，
       // 否则每次重复 open 泄漏一条，满 1024 后后续 accept 全 BACKPRESSURE。
       this.settleOutboundRouteAttemptsForId(dst, requestId);
-      if (peer.pending.size > 0) this.ensureRetryTimer(dst);
+      if (peer.pending.size > 0 || (peer.deferredEphemeralFallbacks?.size ?? 0) > 0) this.ensureRetryTimer(dst);
       this.logRecoverySend(dst, peer, 'link-replay', true);
       return;
     }
@@ -7494,7 +7537,7 @@ export class DeviceLinkClient {
       // 同连接同 stream 的重复 open 仍可能带着未确认的可靠帧。确认阶段
       // 会先清掉旧 retryTimer;不能因为这是 duplicate open 就让 pending 永久
       // 停在队列里。这里不做全量 replay,只恢复原有有界重试计时器。
-      if (peer.pending.size > 0) this.ensureRetryTimer(dst);
+      if (peer.pending.size > 0 || (peer.deferredEphemeralFallbacks?.size ?? 0) > 0) this.ensureRetryTimer(dst);
       this.logRecoverySend(dst, peer, 'link-replay', true);
       return;
     }
@@ -7527,7 +7570,15 @@ export class DeviceLinkClient {
 
   private replayPending(dst: string, resumedLink = false): void {
     const peer = this.peerTransport.get(dst);
-    if (!peer || !peer.reliable || !this.isPeerSendReady(peer) || peer.pending.size === 0) return;
+    if (!peer || !peer.reliable || !this.isPeerSendReady(peer)) return;
+    if (peer.pending.size === 0) {
+      if ((peer.deferredEphemeralFallbacks?.size ?? 0) === 0) return;
+      this.flushDeferredEphemeralFallbacks(dst, peer);
+      if (peer.pending.size > 0 || (peer.deferredEphemeralFallbacks?.size ?? 0) > 0) {
+        this.ensureRetryTimer(dst);
+      }
+      return;
+    }
     // 重放前先丢弃队头连续的可丢弃前缀（push 不分新旧 + skip 占位）：重放一旦把
     // 它们写进 WebSocket FIFO 就无法撤回，之后的 invoke-result 驱逐救不回已发出
     // 的帧，接收端仍会按 seq 顺序先消化整段重放洪峰。丢弃后重放的第一帧就是最

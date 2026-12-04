@@ -17001,7 +17001,7 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         peerTransport: Map<string, {
           streamId: string;
           pending: Map<number, { sent: boolean; attempts: number; envelope: Envelope }>;
-          deferredEphemeralFallbacks?: Map<string, InvokeResultPayload>;
+          deferredEphemeralFallbacks?: Map<string, { payload: InvokeResultPayload; expiresAt: number }>;
         }>;
       }).peerTransport.get('ctrl-fresh')!;
       const head = peerState.pending.values().next().value!;
@@ -17041,9 +17041,9 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
       ).toBe(false);
       expect(
-        Array.from(peerState.deferredEphemeralFallbacks?.values() ?? []).some((p) => JSON.stringify(p).includes(SYNTHETIC_JPEG)),
+        Array.from(peerState.deferredEphemeralFallbacks?.values() ?? []).some((e) => JSON.stringify(e.payload).includes(SYNTHETIC_JPEG)),
       ).toBe(false);
-      expect(peerState.deferredEphemeralFallbacks?.get('req-fresh-full-thumb')).toEqual(fallbackPayload);
+      expect(peerState.deferredEphemeralFallbacks?.get('req-fresh-full-thumb')?.payload).toEqual(fallbackPayload);
 
       // Controller ACKs seq 1 -> frees one pending slot -> bounded pixel-free fallback moves into peer.pending.
       ws.push({
@@ -17085,6 +17085,127 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
           return wrapped ? JSON.parse(wrapped.data) : env.payload;
         });
       expect(emittedReplies).toContainEqual(fallbackPayload);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：异步中继 socket 处于共享发送缓冲上限（`bufferedAmount` 满）、对端已就绪但可靠队列为空
+  //   （无在途帧、无任何新 ACK 到达）时，发送合成 JPEG 瞬态缩略图；验证缓冲降零后由发送排水定时器自动补发无像素
+  //   `unavailable`，且异步中继、可靠队列与暂存队列全程零像素；若缓冲持续满到过期则自动清理定时器不泄漏。
+  // - Bug／规则依据：PR #15383 复审指出，仅靠 ACK 触发 `flushDeferredEphemeralFallbacks` 在对端可靠队列为空且遭遇共享
+  //   socket 背压时永远收不到新 ACK，导致无像素回复卡住。
+  // - 现有覆盖缺口：已有用例仅覆盖满队列 + ACK 触发，未覆盖空队列 + 共享 socket 背压排水恢复。
+  // - 最小失败输入：空可靠队列 + 异步中继 `ws.bufferedAmount` 达上限 + 发送合成 JPEG + 缓冲降零推进时钟（无新 ACK）。
+  // - tier：unit（fake WebSocket + fake timers）。
+  it('flushes deferred pixel-free unavailable when shared relay socket backpressure drains without any new ACK', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 4,
+        requestTimeoutMs: 5_000,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-socket-bp', 1, 'ctrl-bp');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+      ws.sent.length = 0;
+
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, {
+          pending: Map<number, { envelope: Envelope }>;
+          deferredEphemeralFallbacks?: Map<string, { payload: InvokeResultPayload; expiresAt: number }>;
+          retryTimer: ReturnType<typeof setInterval> | null;
+        }>;
+      }).peerTransport.get('ctrl-bp')!;
+      expect(peerState.pending.size).toBe(0);
+
+      // Saturate shared relay socket bufferedAmount so the initial fallback send hits socket BACKPRESSURE.
+      ws.bufferedAmount = 32 * 1024 * 1024;
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_SOCKET_BACKPRESSURE_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-bp',
+        'req-socket-bp-thumb',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixels anywhere while socket is saturated; pixel-free fallback is deferred and drain timer armed.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(peerState.pending.size).toBe(0);
+      expect(peerState.deferredEphemeralFallbacks?.get('req-socket-bp-thumb')?.payload).toEqual(fallbackPayload);
+      expect(peerState.retryTimer).not.toBeNull();
+
+      // Shared relay socket drains back to 0 with NO ACK arriving at all -> retry/drain timer flushes fallback.
+      ws.bufferedAmount = 0;
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+      const emitted = ws.sent
+        .filter((env) => env.kind === 'invoke-result' && env.id === 'req-socket-bp-thumb')
+        .map((env) => {
+          const wrapped = parseTransportPayload(env.payload);
+          return wrapped ? JSON.parse(wrapped.data) : env.payload;
+        });
+      expect(emitted).toContainEqual(fallbackPayload);
+
+      // Bounded lifetime check: if socket stays permanently saturated past requestTimeoutMs,
+      // expired deferred fallbacks are dropped and the empty peer stops its retryTimer cleanly.
+      peerState.pending.clear();
+      ws.sent.length = 0;
+      ws.bufferedAmount = 32 * 1024 * 1024;
+      h.client.sendInvokeResult(
+        'ctrl-bp',
+        'req-socket-bp-expire',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+      expect(peerState.deferredEphemeralFallbacks?.has('req-socket-bp-expire')).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(peerState.retryTimer).toBeNull();
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
     } finally {
       h.client.stop();
       vi.useRealTimers();
