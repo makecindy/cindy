@@ -15,6 +15,13 @@ const rich = (...ops: Record<string, unknown>[]) => '```cindy-ui\n' + ops.map((o
   JSON.stringify({ version: 1, seq: i + 1, op: 'create', id: `n${i}`, ...op })).join('\n') + '\n```';
 // Unit: public preparation entry; fake ledger/files isolate authorization and
 // Markdown collection from settlement. Actual task importer has its own tests.
+const mockGroupSession = (workingDir: string) => {
+  let calls = 0;
+  f.db.select = vi.fn(() => {
+    const rows = calls++ === 0 ? [{ role: 'group', routeKey: 'group:g' }] : [{ workingDir, remoteHostId: null, status: 'active' }];
+    return { from: () => ({ where: () => ({ limit: async () => rows }) }) };
+  });
+};
 describe('generated reply image attachments', () => {
   beforeEach(() => {
     vi.resetAllMocks(); f.realpath.mockImplementation(async (source: string) => source); f.canRead.mockResolvedValue(true);
@@ -38,6 +45,34 @@ describe('generated reply image attachments', () => {
     f.materialize.mockResolvedValue({ text: source.replace(local, url), replacements: new Map([[local, url]]), failures: [] });
     const result = await prepareChatReplyImages(source, 'lane', vi.fn());
     expect(result.attachments.map(a => a.sourceOffset)).toEqual([source.indexOf('![chart]'), source.indexOf('![next]')]);
+  });
+  it('imports a relative Markdown image from the turn working directory', async () => {
+    const workingDir = path.resolve('fixture', 'workdir');
+    const sourcePath = path.join(workingDir, 'xiamen_travel_map.png');
+    mockGroupSession(workingDir);
+    const importImage = vi.fn().mockResolvedValue(url);
+    f.materialize.mockImplementation(async (_session, text) => materializeTaskImageMarkdown(text, { importImage }));
+    const result = await prepareChatReplyImages('看这张 ![示意图](xiamen_travel_map.png)', 'lane', vi.fn());
+    expect(importImage).toHaveBeenCalledExactlyOnceWith(sourcePath);
+    expect(result.attachments).toEqual([expect.objectContaining({ url, category: 'image', path: null })]);
+    expect(result.text).toBe('看这张 示意图');
+  });
+  it('does not read a relative image outside the turn working directory', async () => {
+    const workingDir = path.resolve('fixture', 'workdir');
+    mockGroupSession(workingDir);
+    const text = '![outside](../outside.png)';
+    expect(await prepareChatReplyImages(text, 'lane', vi.fn())).toEqual({ text, attachments: [] });
+    expect(f.materialize).not.toHaveBeenCalled();
+    expect(f.stat).not.toHaveBeenCalled();
+  });
+  it('leaves relative images unchanged outside group replies', async () => {
+    f.db.select = vi.fn(() => ({
+      from: () => ({ where: () => ({ limit: async () => [{ role: 'personal', routeKey: 'personal' }] }) }),
+    }));
+    const text = '![image](image.png)';
+    expect(await prepareChatReplyImages(text, 'lane', vi.fn())).toEqual({ text, attachments: [] });
+    expect(f.materialize).not.toHaveBeenCalled();
+    expect(f.stat).not.toHaveBeenCalled();
   });
   it('leaves text, code samples, external images and unreferenced definitions unchanged', async () => {
     const text = `Hello \`![sample](${url})\`\n![web](https://example.test/image.png)\n\n[unused]: ${url}`;
