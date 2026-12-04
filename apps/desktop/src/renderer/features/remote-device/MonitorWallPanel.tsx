@@ -217,6 +217,7 @@ export function MonitorWallPanel({
 
   const openDesktop = useCallback(
     (deviceId: string, name: string) => {
+      if (!active) return;
       const opener =
         onOpenRemoteDesktop ??
         ((id: string, title: string) => window.electronAPI.openRemoteDesktop({ deviceId: id, name: title }));
@@ -224,7 +225,7 @@ export function MonitorWallPanel({
         toast.error(t('remoteDesktop.connectionError'));
       });
     },
-    [onOpenRemoteDesktop, t],
+    [active, onOpenRemoteDesktop, t],
   );
 
   return (
@@ -279,7 +280,7 @@ export function MonitorWallPanel({
               const pendingHandoff = (entry?.attention?.pendingHandoffCount ?? 0) > 0;
               const pendingInteraction = (entry?.attention?.pendingInteractionCount ?? 0) > 0;
               const hasAttention = pendingHandoff || pendingInteraction;
-              const canEnterDesktop = device.online && entry?.status !== 'disabled';
+              const canEnterDesktop = active && device.online && entry?.status !== 'disabled';
 
               return (
                 <button

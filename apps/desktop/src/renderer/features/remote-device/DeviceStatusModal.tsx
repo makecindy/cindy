@@ -103,6 +103,7 @@ export function DeviceStatusModal() {
     () => (mode === 'cloud' ? s : { ...s, devices: [] }),
     [mode, s],
   );
+  const visibleDevices = deviceCardsSettings.devices;
   const peerLinks = usePeerLinks(active);
   const relay = useSelfHostedRelayState(active);
   const recent = useRecentPresence(active);
@@ -150,17 +151,17 @@ export function DeviceStatusModal() {
   );
 
   const deviceNames = useMemo(
-    () => new Map((s.devices ?? []).map((device) => [device.deviceId, device.name] as const)),
-    [s.devices],
+    () => new Map((visibleDevices ?? []).map((device) => [device.deviceId, device.name] as const)),
+    [visibleDevices],
   );
   const onlineDeviceIds = useMemo(
-    () => new Set((s.devices ?? []).filter((device) => device.online).map((device) => device.deviceId)),
-    [s.devices],
+    () => new Set((visibleDevices ?? []).filter((device) => device.online).map((device) => device.deviceId)),
+    [visibleDevices],
   );
 
-  const self = (s.devices ?? []).find((d) => d.isSelf) ?? null;
+  const self = (visibleDevices ?? []).find((d) => d.isSelf) ?? null;
   const selfName = self ? selfDeviceName(self) : t('settings.devices.thisDevice');
-  const others = useMemo(() => (s.devices ?? []).filter((d) => !d.isSelf), [s.devices]);
+  const others = useMemo(() => (visibleDevices ?? []).filter((d) => !d.isSelf), [visibleDevices]);
   const onlineOtherCount = useMemo(() => others.filter((d) => d.online).length, [others]);
   const onlineDesktopCount = useMemo(
     () => others.filter((d) => d.online && canBeControlledPlatform(d.platform)).length,
@@ -213,13 +214,13 @@ export function DeviceStatusModal() {
     {
       id: 'devices',
       label: t('remoteDevice.statusModal.nav.devices'),
-      badge: s.devices ? `${onlineOtherCount}/${others.length}` : '—',
+      badge: visibleDevices ? `${onlineOtherCount}/${others.length}` : '—',
       Icon: Monitor,
     },
     {
       id: 'monitor-wall',
       label: t('remoteDevice.statusModal.nav.monitorWall'),
-      badge: s.devices ? String(onlineDesktopCount) : '—',
+      badge: visibleDevices ? String(onlineDesktopCount) : '—',
       Icon: LayoutGrid,
     },
     {
@@ -577,16 +578,16 @@ export function DeviceStatusModal() {
                   {/* 复用同一套卡片网格与详情抽屉，并直接融合云主机与全设备远程设置/更新 */}
                   <CloudDeviceDirectory
                     enabled={active}
-                    directory={s.listError ? [] : (s.devices?.map((d) => d.deviceId) ?? null)}
+                    directory={s.listError ? [] : (visibleDevices?.map((d) => d.deviceId) ?? null)}
                     names={deviceNames}
-                    offline={s.devices?.filter((d) => !d.online).map((d) => d.deviceId)}
+                    offline={visibleDevices?.filter((d) => !d.online).map((d) => d.deviceId)}
                     devicesOpen
                   >
                     {(cisCloud) => (
                       <CloudComputerSlotProvider
                         enabled={active}
                         entry={cloudComputerEntry}
-                        directory={s.listError ? [] : (s.devices?.map((d) => d.deviceId) ?? null)}
+                        directory={s.listError ? [] : (visibleDevices?.map((d) => d.deviceId) ?? null)}
                         onlineDeviceIds={onlineDeviceIds}
                         sshHosts={sshHosts.hosts}
                       >
@@ -619,7 +620,7 @@ export function DeviceStatusModal() {
                 <MonitorWallPanel
                   active={active && modal.tab === 'monitor-wall'}
                   accountKey={accountKey}
-                  devices={s.devices ?? []}
+                  devices={visibleDevices ?? []}
                 />
               )}
 

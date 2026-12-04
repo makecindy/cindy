@@ -134,9 +134,14 @@ describe('MonitorWallPanel', () => {
 
     const callsBeforeHide = invoke.mock.calls.length;
 
-    // Leaving tab (active=false) immediately wipes in-memory images and stops polling.
+    // Leaving tab (active=false) immediately wipes in-memory images, disables desktop entry, and stops polling.
     view.rerender(<MonitorWallPanel active={false} accountKey="acct-1" devices={devices} />);
-    expect(screen.getByTestId('monitor-wall-card-mac-ok').querySelector('img')).toBeNull();
+    const hiddenOkCard = screen.getByTestId('monitor-wall-card-mac-ok') as HTMLButtonElement;
+    expect(hiddenOkCard.querySelector('img')).toBeNull();
+    expect(hiddenOkCard.disabled).toBe(true);
+    openRemoteDesktop.mockClear();
+    fireEvent.click(hiddenOkCard);
+    expect(openRemoteDesktop).not.toHaveBeenCalled();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000);
     });
