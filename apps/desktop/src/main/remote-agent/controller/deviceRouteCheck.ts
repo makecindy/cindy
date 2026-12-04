@@ -11,6 +11,8 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { findCatalogModel, type ProviderView } from '@cindy/model-providers';
 
+import { readProviderGroupSummary } from '../../../shared/providerGroup.js';
+
 /** 那台电脑的目录里能否按这个 (Agent, 来源, 模型) 运行；providerId 为 null = 任一授权来源。 */
 export function deviceOffersModel(
   views: readonly ProviderView[],
@@ -18,14 +20,25 @@ export function deviceOffersModel(
   providerId: string | null,
   modelId: string,
 ): boolean {
-  return views.some(view => {
-    if (view.removed || (providerId !== null && view.id !== providerId)) return false;
-    const model = findCatalogModel(view, modelId, agent);
-    // Connected routes retain the normal downstream model admission checks.
-    if (!model) return false;
-    if (view.connected) return true;
-    return !view.suspended && !view.routing?.[agent]?.disabled && !model.disabled && model.status !== 'retired';
-  });
+  return classifyDeviceRoute(views, agent, providerId, modelId) === null;
+}
+
+function classifyDeviceRoute(
+  views: readonly ProviderView[], agent: AgentKind, providerId: string | null, modelId: string,
+): 'not-offered' | 'provider-disconnected' | null {
+  let disconnected = false;
+  for (const view of views) {
+    if (view.removed || (providerId !== null && view.id !== providerId)) continue;
+    // A group selects its execution member at dispatch. Its owner's login is local to that member.
+    const canSelect = view.connected || !!readProviderGroupSummary((view as { group?: unknown }).group, view.id);
+    const model = findCatalogModel(view, modelId, agent, { exact: !canSelect });
+    if (!model) continue;
+    if (canSelect) return null;
+    if (!view.suspended && !view.routing?.[agent]?.disabled && !model.disabled && model.status !== 'retired') {
+      disconnected = true;
+    }
+  }
+  return disconnected ? 'provider-disconnected' : 'not-offered';
 }
 
 /** 分享来的供应商不可用时保留具体原因(已暂停 / 已不可用 / 暂时不可用)，不归为「连不上」。 */
@@ -57,8 +70,5 @@ export async function checkDeviceRoute(
     const share = SHARE_REJECTION.exec(error instanceof Error ? error.message : '')?.[1];
     return share ? share as ProviderShareRouteRejection : 'unreachable';
   }
-  if (deviceOffersModel(views.filter(view => view.connected), agent, providerId, modelId)) return null;
-  // A disconnected source can still advertise its models. Keep its saved binding recoverable.
-  return deviceOffersModel(views.filter(view => !view.connected), agent, providerId, modelId)
-    ? 'provider-disconnected' : 'not-offered';
+  return classifyDeviceRoute(views, agent, providerId, modelId);
 }

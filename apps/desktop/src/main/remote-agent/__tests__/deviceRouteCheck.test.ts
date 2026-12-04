@@ -59,6 +59,13 @@ describe('checkDeviceRoute', () => {
     await expect(checkDeviceRoute(readViews, 'codex', subscription.id, model)).resolves.toBe('not-offered');
   });
 
+  it('defers member selection for a remote group and requires the saved model on a disconnected member', async () => {
+    const member = { ...view('sub', { codex: ['glm-5.2'] }), connected: false };
+    const group = { ...member, group: { members: [{ kind: 'device', agentDeviceId: 'other-pc', providerId: 'sub' }] } };
+    await expect(checkDeviceRoute(async () => [group], 'codex', 'sub', 'glm-5.2')).resolves.toBeNull();
+    await expect(checkDeviceRoute(async () => [member], 'codex', 'sub', 'glm-5.2[1m]')).resolves.toBe('not-offered');
+  });
+
   it('分享来的供应商不可用时保留分享原因', async () => {
     for (const code of ['REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_UNAVAILABLE']) {
       await expect(checkDeviceRoute(async () => { throw new Error(`[${code}] nope`); }, 'claude-code', null, 'x'))
