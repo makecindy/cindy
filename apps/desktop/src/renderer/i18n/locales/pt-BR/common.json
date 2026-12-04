@@ -18091,7 +18091,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} tokens economizados",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "Compactação manual",
         "auto": "Compactação automática",
         "aria": "Conversa compactada"

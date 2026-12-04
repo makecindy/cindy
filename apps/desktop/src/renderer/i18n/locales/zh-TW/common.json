@@ -17881,7 +17881,7 @@
         }
       },
       "compact": {
-        "savedTokens": "節省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手動壓縮",
         "auto": "自動壓縮",
         "aria": "對話已壓縮"

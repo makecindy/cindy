@@ -17882,7 +17882,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} トークンを節約",
+        "tokensBeforeAfter": "{{before}} → {{after}} トークン",
         "manual": "手動圧縮",
         "auto": "自動圧縮",
         "aria": "会話を圧縮しました"

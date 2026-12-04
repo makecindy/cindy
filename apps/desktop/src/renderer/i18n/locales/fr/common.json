@@ -18091,7 +18091,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} jetons économisés",
+        "tokensBeforeAfter": "{{before}} → {{after}} jetons",
         "manual": "Compaction manuelle",
         "auto": "Compaction automatique",
         "aria": "Conversation compactée"

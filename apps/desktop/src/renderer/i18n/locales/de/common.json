@@ -17923,7 +17923,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} Tokens gespart",
+        "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
         "manual": "Manuelle Komprimierung",
         "auto": "Automatische Komprimierung",
         "aria": "Chat komprimiert"

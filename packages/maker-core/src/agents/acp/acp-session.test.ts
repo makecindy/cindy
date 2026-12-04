@@ -1461,6 +1461,293 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
   });
 });
 
+// 测试价值
+// - 生产入口与可观察结果：openAcpSession / AcpSession 在对端自己压缩上下文后产出的 AgentEvent：一条与内置
+//   引擎自动压缩同形的 `compact_boundary`（`trigger: 'auto'`，带可信的压缩前后 token）。回合中途压缩时留在
+//   当前回合、插在当时的位置（不出 done、回合继续）；回合之间为后台事件。
+// - Bug／规则依据：2026-12-04 维护者要求插件引擎自动压缩在任务里出分隔线。agy 不发显式信号，本机长会话的
+//   上下文涨到约 40–50 万 token 后自动降到 3–5 万（窗口 1,048,576）；此前 markCompacted 只在后台刷新
+//   briefing，界面上没有任何痕迹。见 docs/dev-rules/acp-plugin-harness.md §5「插件引擎自动压缩分隔线」。
+// - 现有覆盖缺口：「durable briefing recovery」只断言压缩后的补注，「native compaction」只覆盖手动 /compact，
+//   都不断言自动压缩的事件；也没有用例防止恢复、回放、切模型时把骤降当成压缩显示出来。
+// - 最小失败输入：一轮里 usage_update 486,723 → 45,177（改前没有 compact_boundary）；同样的骤降出现在
+//   加载回放、恢复后首个读数、切模型或思考档位后、review 模式、关闭中或手动 /compact 之后，不得出分隔线。
+// - tier：unit（进程内假 ACP 对端，无真实等待）。
+describe('AcpSession automatic compaction divider (the agent compacts on its own)', () => {
+  const AGY_WINDOW = 1_048_576;
+  const reading = (used: number, extra: AcpRecord = {}): AcpRecord => ({ sessionUpdate: 'usage_update', used, size: AGY_WINDOW, ...extra });
+  const boundaries = (events: AgentEvent[]) => events
+    .filter((event) => event.type === 'compact_boundary')
+    .map(({ turnScope, data }) => ({ turnScope, data }));
+  const SELECTION = [
+    {
+      id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-3-pro',
+      options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }, { value: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+    },
+    {
+      id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'high',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    },
+  ];
+
+  /** An agent that applies selection changes, as agy does. */
+  function selectingAgent(): FakeAgent {
+    let current: AcpRecord[] = SELECTION;
+    return createFakeAgent({
+      configOptions: SELECTION,
+      handlers: {
+        'session/set_config_option': (params) => {
+          current = current.map((option) => option.id === params.configId ? { ...option, currentValue: params.value } : option);
+          return { configOptions: current };
+        },
+      },
+    });
+  }
+
+  it('shows each compaction mid-turn where it happened, with the context before and after, and keeps the turn going', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'refactor the parser' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(452_310));
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reading the remaining files.' } });
+    agent.update(reading(486_723));
+    agent.update(reading(45_177));
+    await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
+    const at = events.findIndex((event) => event.type === 'compact_boundary');
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    // The reply so far closes above the divider; the context ring follows the smaller context.
+    expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
+    await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
+    expect(session.isTurnRunning()).toBe(true);
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+
+    agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Continuing from the summary.' } });
+    agent.update(reading(47_902));
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    // The same reading again is not another compaction.
+    agent.update(reading(33_244));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([
+      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    ]);
+    expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
+  });
+
+  it('shows a compaction reported between turns as background, with no turn or work around it', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'summarize the logs' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    const mark = events.length;
+    agent.update(reading(45_177));
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(mark));
+    expect(session.isTurnRunning()).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+    expect(events.slice(mark)).toEqual([
+      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+    ]);
+  });
+
+  it('shows an explicit compaction signal once, with only the numbers it can trust', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    // No reading with it: the size after is unknown.
+    agent.update({ sessionUpdate: 'context_compacted' });
+    // The same compaction flagged again on its reading: not a second divider.
+    agent.update(reading(45_177, { _meta: { cindy: { compacted: true } } }));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(120_000));
+    agent.update(reading(18_000, { _meta: { cindy: { compacted: true } } }));
+    agent.update(reading(30_000));
+    // A flagged reading that did not go down may be the summarizing request: no numbers.
+    agent.update(reading(31_000, { _meta: { cindy: { compacted: true } } }));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([
+      { trigger: 'auto', preTokens: 486_723 },
+      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { trigger: 'auto' },
+    ]);
+  });
+
+  // PR #15424 review (Greptile): a drop followed by `context_compacted`, or the flagged reading sent
+  // twice, showed two dividers for one compaction. Only a context that grew again can be compacted again.
+  const FLAGGED = { _meta: { cindy: { compacted: true } } };
+  it.each([
+    { name: 'a drop, then context_compacted', updates: [reading(45_177), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'the flagged reading sent twice', updates: [reading(45_177, FLAGGED), reading(45_177, FLAGGED)], first: { postTokens: 45_177 } },
+    { name: 'a flagged reading, then context_compacted', updates: [reading(45_177, FLAGGED), { sessionUpdate: 'context_compacted' }], first: { postTokens: 45_177 } },
+    { name: 'context_compacted, then the drop', updates: [{ sessionUpdate: 'context_compacted' }, reading(45_177), reading(45_177, FLAGGED)], first: {} },
+  ])('shows one divider when the same compaction is reported as $name', async ({ updates, first }) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    for (const update of updates) agent.update(update);
+    // The context grows again, and the next compaction still shows.
+    agent.update(reading(47_902));
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([
+      { trigger: 'auto', preTokens: 486_723, ...first },
+      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+    ]);
+  });
+
+  it.each([
+    { name: 'the smaller context', during: 45_177 },
+    { name: 'only the summarizing request', during: 490_112 },
+  ])('shows only the manual divider for the agent\'s own /compact when it reports $name', async ({ during }) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    agent.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] });
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(during));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await compact;
+    // The next turn reports that compaction again (its size, a late signal, a flagged reading): already shown.
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    agent.update(reading(45_177));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.update(reading(45_177, FLAGGED));
+    agent.update(reading(47_000));
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => (data as AcpRecord).trigger)).toEqual(['manual']);
+  });
+
+  it.each([
+    { name: 'a model switch', change: (session: AcpSession) => session.setModel('gemini-3-flash') },
+    { name: 'a thinking level switch', change: (session: AcpSession) => session.setEffort('low') },
+  ])('does not take the first drop after $name for a compaction', async ({ change }) => {
+    const agent = selectingAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await change(session);
+    await session.send({ type: 'user', content: 'two' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update(reading(45_177));
+    // Later compactions under the new selection still show.
+    agent.update(reading(499_066));
+    agent.update(reading(33_244));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+  });
+
+  it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const refresh = vi.fn(async () => ({ text: 'RESTORED_MEMORY' }));
+    const { session, events, ended } = await open(agent, {
+      resumeSessionId: 'old-1',
+      refreshDurableBriefing: refresh,
+      initialContextWatermark: { peakContextTokens: 499_066, contextWindow: AGY_WINDOW, briefingRefreshPending: false },
+    });
+    agent.update(reading(33_244), 'old-1');
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect((agent.prompts[0]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_MEMORY');
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([]);
+  });
+
+  it('does not show compactions replayed while loading a session', async () => {
+    const agent: FakeAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: {
+        'session/load': () => {
+          agent.update(reading(486_723), 'old-1');
+          agent.update(reading(45_177), 'old-1');
+          agent.update({ sessionUpdate: 'context_compacted' }, 'old-1');
+          return {};
+        },
+      },
+    });
+    const { session, events, ended } = await open(agent, { resumeSessionId: 'old-1' });
+    expect(session.resumeOutcome).toBe('loaded');
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(46_000), 'old-1');
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(boundaries(events)).toEqual([]);
+  });
+
+  it('shows nothing in a read-only review or while the session closes', async () => {
+    const review = createFakeAgent({ handlers: { initialize: () => ({
+      protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { permissionGate: { supported: true } },
+    }) } });
+    const reviewing = await open(review, { reviewMode: true });
+    await reviewing.session.send({ type: 'user', content: 'review the diff' });
+    await vi.waitFor(() => expect(review.prompts).toHaveLength(1));
+    review.update(reading(486_723));
+    review.update(reading(45_177));
+    review.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(reviewing.session.isTurnRunning()).toBe(false));
+    await reviewing.session.close();
+    await reviewing.ended;
+    expect(boundaries(reviewing.events)).toEqual([]);
+
+    const agent: FakeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { close: {} } },
+      handlers: { 'session/close': () => { agent.update(reading(45_177)); return {}; } },
+    });
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update(reading(486_723));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    await session.close();
+    await ended;
+    expect(agent.methods()).toContain('session/close');
+    expect(boundaries(events)).toEqual([]);
+  });
+});
+
 describe('AcpSession permissions', () => {
   it.each([
     { name: 'allow once', mode: 'ask' as const, decision: { kind: 'permission', behavior: 'allow' }, optionId: 'yes', asked: true },
