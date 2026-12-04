@@ -1225,6 +1225,27 @@ describe('plugin model price quotes', () => {
     expect(entries['sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
   });
 
+  it('returns each quote once when a provider-prefixed name and its bare form both resolve', async () => {
+    const f = fixture();
+    const withOpenai = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['chatgpt/gpt-5.5', 'gpt-5.5'], 'quote', withOpenai))
+        .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
+    );
+    // 宿主候选会把 `chatgpt/gpt-5.5` 剥成 `gpt-5.5`，下一个 key `gpt-5.5` 又命中同一份；
+    // 聚合按报价身份去重，同一报价只出现一次（重复项会让插件重复计金额）。
+    expect(entries['chatgpt/gpt-5.5']).toHaveLength(1);
+    expect(entries['chatgpt/gpt-5.5'][0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5', inputPerMtok: 1.25 });
+    expect(entries['gpt-5.5']).toHaveLength(1);
+  });
+
   it('keeps the engine dimension when engines carry different tariffs', async () => {
     const f = fixture();
     const split = {

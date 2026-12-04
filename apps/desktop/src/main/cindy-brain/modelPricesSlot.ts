@@ -227,14 +227,26 @@ export function resolvePluginModelPrices(
       hintedProviders.length > 0 ? hintedProviders : [...index.routeModelIds.keys()];
     const restrict = hintedProviders.length > 0;
     let hits: PluginModelPriceQuote[] = [];
+    // 同一份报价可能经多个 key 候选命中（如 `chatgpt/gpt-5.5`：宿主候选剥掉
+    // `chatgpt/` 后命中 `gpt-5.5`，下一个 key `gpt-5.5` 又命中同一份）。聚合
+    // 按报价身份去重——插件不会看到重复项，按报价累加金额也不会重复计。
+    const seen = new Set<string>();
+    const dedupe = (quotes: PluginModelPriceQuote[]) =>
+      quotes.filter((quote) => {
+        const signature = priceSignatureOfProjection(quote);
+        if (seen.has(signature)) return false;
+        seen.add(signature);
+        return true;
+      });
     for (const key of keys) {
       for (const providerId of providers) {
         const candidates = modelPriceQuoteCandidates(providerId, key, index.routeModelIds.get(providerId));
         for (const candidate of candidates) {
           const found = (index.byModel.get(candidate.toLowerCase()) ?? [])
             .filter((quote) => quote.providerId === providerId);
-          if (found.length === 0) continue;
-          hits = restrict ? found : [...hits, ...found];
+          const fresh = dedupe(found);
+          if (fresh.length === 0) continue;
+          hits = restrict ? fresh : [...hits, ...fresh];
           break;
         }
       }
