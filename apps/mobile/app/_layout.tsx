@@ -173,6 +173,13 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         name="add-account"
         options={{ animation: 'fade', gestureEnabled: false }}
       />
+      <Stack.Screen
+        name="incoming-share"
+        options={{
+          presentation: 'modal',
+          animation: Platform.OS === 'android' ? 'slide_from_bottom' : 'default',
+        }}
+      />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
   ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }

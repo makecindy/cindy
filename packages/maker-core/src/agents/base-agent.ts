@@ -8,6 +8,7 @@
  */
 
 import type { ChildProcess } from 'node:child_process';
+import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
 import { filterDisabledSkillEntries } from './shared/skill-activation.js';
@@ -150,10 +151,11 @@ export interface PiMcpServerRef {
   };
 }
 
-/** One Host MCP `tools/call` output recorded for ACP empty-result backfill. */
+/** One Host MCP `tools/call` output recorded for ACP empty-result / media backfill. */
 export interface McpToolResultReceipt {
   fullText: string;
   isError: boolean;
+  processMedia?: NativeToolMedia[];
 }
 
 export interface McpToolResultQuery {

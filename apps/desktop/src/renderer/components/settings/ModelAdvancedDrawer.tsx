@@ -79,6 +79,7 @@ import {
   isAgentSelectableModel,
   isOrganizationManagedProvider,
   modelProtocolComparison,
+  openAiSpecializedModelDefaults,
   pickRecommendedAgent,
 } from '@cindy/model-providers';
 import type {
@@ -1401,6 +1402,12 @@ export function ModelAdvancedDrawer({
                           </div>
                         )}
                       </FormField>
+                    )}
+                    {primaryModel.interfaceUnavailable && openAiSpecializedModelDefaults(primaryModel.id,
+                      primaryModel.route?.baseUrl ?? provider.routing?.[primaryAgent]?.upstream)?.mode === 'web_search' && (
+                      <p className="mb-2 text-12 leading-relaxed text-[var(--text-secondary)]">
+                        {t('settings.providers.models.advanced.searchModelUnavailable')}
+                      </p>
                     )}
                     {description && (
                       <p className="mb-2 text-12 leading-relaxed text-[var(--text-secondary)]">{description}</p>

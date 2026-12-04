@@ -741,12 +741,17 @@ export function createPendingAgentSwitchRegistry(
       } else if (current?.persistedModelChoice) {
         const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
         if (!cleared && expectedRevision !== undefined) return null;
-      } else if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding) {
+      } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
+          (intent.runtimeSource !== 'agent' || intent.routeChangeAttribution?.reason === 'explicit')) {
         const saved = await persistence.read(sessionId);
         assertCurrent();
-        if (saved) {
+        // A concrete set_session_runtime selection supersedes a deferred group
+        // route just like the picker. Other durable receipts retain their owner.
+        if (saved && (saved.choice.kind === 'route' || isUserPendingAgentSwitchIntent(intent))) {
+          if (!await persistence.clear(sessionId, saved.raw)) {
+            throwIpcError('PRECONDITION_FAILED', 'Model selection changed while staging the next send');
+          }
           clearedDeferredRoute = saved.choice.kind === 'route';
-          await persistence.clear(sessionId, saved.raw);
         }
       }
       assertCurrent();
@@ -1153,6 +1158,7 @@ export async function performSessionAgentSwitch(
     scheduledModelSwitch?: boolean;
     /** 仅限 main 内部：由智能路由选路或持续托管发起的切换，保留/更新智能路由绑定而不解绑。 */
     preserveModelGroupBinding?: boolean;
+    modelGroupPickedKey?: string;
     /** 仅限 main 内部：记录此次路由切换的发起方与原因码。 */
     routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
     /**
@@ -1483,6 +1489,7 @@ export async function performSessionAgentSwitch(
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
         ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+        ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
         ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
         ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
@@ -1561,6 +1568,7 @@ export async function performSessionAgentSwitch(
       ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
       ...(params.configStaged === true ? { configStaged: true } : {}),
       ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+      ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
       ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
       targetAgentKind,
       model,

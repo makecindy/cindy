@@ -5,6 +5,7 @@ import { Tip } from '@/components/ui/tooltip';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
+import { PluginAuthorUsageSection } from './PluginSharedUsage';
 import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import './plugin-detail-layout.css';
 
@@ -24,6 +25,7 @@ export interface PluginDetailHeroProps {
   version?: string | null;
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
+  showAuthorUsage?: boolean;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
   installationPending?: boolean;
@@ -47,6 +49,7 @@ export function PluginDetailHero({
   version,
   versionLabel = 'current',
   marketItem,
+  showAuthorUsage,
   origin,
   publisherKind,
   installationPending,
@@ -156,6 +159,7 @@ export function PluginDetailHero({
           })}
         </dl>
       ) : null}
+      {showAuthorUsage && sharedMarketItem ? <PluginAuthorUsageSection pluginId={sharedMarketItem.pluginId} /> : null}
     </div>
   );
 }

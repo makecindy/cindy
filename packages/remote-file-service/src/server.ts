@@ -35,6 +35,7 @@ import {
   type SearchEvent,
 } from '@cindy/file-browser-core';
 
+import { inspectSlackFile, postSlackFile } from './slackUpload.js';
 import { NdjsonLineDecoder, encodeNdjsonFrame } from './codec.js';
 import { WorkdirWatchManager } from './watch.js';
 import {
@@ -147,6 +148,14 @@ export function runFileService(
         maxEntries: p?.maxEntries,
       });
       return { entries };
+    },
+    inspectSlackFile: p => inspectSlackFile(requireString(p?.workdir, 'workdir'), requireString(p?.file, 'file')),
+    postSlackFile: async p => {
+      try {
+        await postSlackFile(requireString(p?.workdir, 'workdir'), requireString(p?.file, 'file'),
+          p.snapshot, requireString(p?.url, 'url'), () => {});
+        return { uploaded: true };
+      } catch { throw new Error('Slack file upload did not complete'); }
     },
     readFile: (p) =>
       readFile(requireString(p?.workdir, 'workdir'), requireString(p?.relPath, 'relPath')),
@@ -261,7 +270,7 @@ export function runFileService(
   };
 
   const decoder = new NdjsonLineDecoder({
-    onCorruptLine: (line, err) => logger.warn('corrupt request line', err.message, line.slice(0, 120)),
+    onCorruptLine: () => logger.warn('corrupt request line'),
   });
 
   return new Promise<void>((resolve) => {
@@ -270,7 +279,7 @@ export function runFileService(
         if (isFsRpcRequest(frame)) {
           dispatch(frame);
         } else {
-          logger.warn('dropping non-request frame', JSON.stringify(frame).slice(0, 120));
+          logger.warn('dropping non-request frame');
         }
       }
     });
