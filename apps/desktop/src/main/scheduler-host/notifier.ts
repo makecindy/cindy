@@ -25,8 +25,7 @@ export interface ScheduleNotifierDeps {
 export interface ScheduleNotifierRuntime {
   getMobileNotifyGeneration(): number;
   isSessionNotificationsMutedSync(sessionId: string): boolean;
-  /** Project-level Do-Not-Disturb (Plan B): silences normal completion while preserving failure alerts. */
-  isProjectMutedSync?(workingDir: string): boolean;
+  isRunProjectMuted?(target: { sessionId?: string; workingDir?: string }): Promise<boolean>;
   showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error' }): void;
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
@@ -49,15 +48,14 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('scheduler failure dedup lookup failed', error);
       }
     }
+    const mutedByProject =
+      run.status === 'success' &&
+      run.completionNotificationRequested !== true &&
+      (await this.runtime.isRunProjectMuted?.({ sessionId: run.sessionId, workingDir: schedule.workingDir })) === true;
     if (this.runtime.getMobileNotifyGeneration() !== generation) return;
     // 「消息免打扰」任务不再发个人提醒。wecomGroup 是共享群通知,不跟个人静音走;
     // 手机通道在 sendMobileSessionNotify 内另有同一道门,覆盖不走这里的调用方。
     const mutedBySession = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
-    const mutedByProject =
-      run.status === 'success' &&
-      run.completionNotificationRequested !== true &&
-      Boolean(schedule.workingDir) &&
-      this.runtime.isProjectMutedSync?.(schedule.workingDir!) === true;
     const muted = mutedBySession || mutedByProject;
     if (
       schedule.notify.desktop &&
