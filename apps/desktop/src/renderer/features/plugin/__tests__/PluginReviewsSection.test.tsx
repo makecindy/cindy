@@ -169,6 +169,33 @@ describe('PluginReviewsSection', () => {
     expect(putMyReview).toHaveBeenCalledWith(target, { anonymous: true, stars: 5, text: 'Updated' });
     expect(onChanged).toHaveBeenCalledOnce();
   });
+  // Unit: two open editors for the same review must not send competing writes.
+  it('blocks a second editor while the same review is saving and keeps its draft', async () => {
+    const firstWrite = deferred<unknown>();
+    const latest = { ...mine, text: 'Second draft', textModerationStatus: 'pending' };
+    putMyReview.mockImplementationOnce(() => firstWrite.promise)
+      .mockResolvedValueOnce({ review: latest, summary });
+    render(<>
+      <section aria-label="First entry"><PluginReviewsSection request={target} name="Example" /></section>
+      <section aria-label="Second entry"><PluginReviewsSection request={target} name="Example" /></section>
+    </>);
+    const first = within(screen.getByRole('region', { name: 'First entry' }));
+    const second = within(screen.getByRole('region', { name: 'Second entry' }));
+    for (const [entry, text] of [[first, 'First draft'], [second, latest.text]] as const) {
+      fireEvent.click(await entry.findByRole('button', { name: 'settings.ghosts.reviews.edit' }));
+      fireEvent.change(await entry.findByRole('textbox'), { target: { value: text } });
+    }
+    const update = 'settings.ghosts.reviews.update';
+    fireEvent.click(first.getByRole('button', { name: update }));
+    fireEvent.submit(second.getByRole('form'));
+    expect(putMyReview).toHaveBeenCalledOnce();
+    expect((second.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true);
+    await act(async () => firstWrite.resolve({ review: { ...mine, text: 'First draft' }, summary }));
+    expect((second.getByRole('textbox') as HTMLTextAreaElement).value).toBe(latest.text);
+    fireEvent.click(second.getByRole('button', { name: update }));
+    await waitFor(() => expect(first.getByText(latest.text)).toBeTruthy());
+    expect(putMyReview).toHaveBeenCalledTimes(2);
+  });
   it('discards the old account’s response and reloads the new owner', async () => {
     const oldMine = deferred<unknown>();
     myReview.mockImplementationOnce(() => oldMine.promise);

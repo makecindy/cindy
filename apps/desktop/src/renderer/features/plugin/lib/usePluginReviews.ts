@@ -10,8 +10,9 @@ interface ReviewState {
   summary?: PluginRatingSummary;
   page?: PluginReviewsPage;
   revision: number;
+  busy: boolean;
 }
-const EMPTY: ReviewState = { revision: 0 };
+const EMPTY: ReviewState = { revision: 0, busy: false };
 const states = new Map<string, ReviewState>();
 const listeners = new Map<string, Set<() => void>>();
 const flights = new Map<string, Promise<unknown>>();
@@ -37,7 +38,10 @@ function subscribe(key: string | null, listener: () => void) {
   set.add(listener);
   return () => {
     set!.delete(listener);
-    if (!set!.size) { listeners.delete(key); states.delete(key); }
+    if (!set!.size) {
+      listeners.delete(key);
+      if (!states.get(key)?.busy) states.delete(key);
+    }
   };
 }
 function publish(target: PluginReviewTarget, patch: Partial<ReviewState>, owner: DataOwnerGeneration) {
@@ -47,7 +51,7 @@ function publish(target: PluginReviewTarget, patch: Partial<ReviewState>, owner:
   // Only user-opened targets are cached; retain at most 64 inactive views.
   for (const candidate of states.keys()) {
     if (states.size <= 64) break;
-    if (candidate !== key && !listeners.has(candidate)) states.delete(candidate);
+    if (candidate !== key && !listeners.has(candidate) && !states.get(candidate)?.busy) states.delete(candidate);
   }
   listeners.get(key)?.forEach(listener => listener());
 }
@@ -94,7 +98,6 @@ export function usePluginReviews(
   const loadedReview = useRef<{ scope: string; key: string; canReadMine: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
   const pageFlight = useRef<object | null>(null);
@@ -105,6 +108,7 @@ export function usePluginReviews(
   const canWrite = Boolean(target?.installedVersion && target.canReadOwnReview !== false);
   const key = target ? pluginReviewKey(target) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
+  const { busy } = state;
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
@@ -177,17 +181,21 @@ export function usePluginReviews(
   }, [includePublic, target, state.revision, state.page, loadPublic]);
 
   async function save(stars: PluginReviewStars, text: string, anonymous: boolean): Promise<boolean> {
-    if (!target || !canWrite || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || busy || !ready) return false;
+    if (!target || !canWrite || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || !ready) return false;
+    const key = pluginReviewKey(target);
+    // Read synchronously so two submit events cannot both use a stale render.
+    if (snapshot(key).busy) return false;
     const owner = resolved.owner;
-    setBusy(true); setError(null);
+    publish(target, { busy: true }, owner);
+    setError(null);
     try {
       const result = await window.electronAPI.pluginMarket.putMyReview(target, { anonymous, stars, text });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
-      publish(target, { review: result.review, summary: result.summary, page: undefined, revision: snapshot(pluginReviewKey(target)).revision + 1 }, owner);
+      publish(target, { review: result.review, summary: result.summary, page: undefined, revision: snapshot(key).revision + 1 }, owner);
       onChanged?.();
       return true;
     } catch (err) { if (isDataOwnerGenerationCurrent(owner)) setError(pluginReviewErrorKey(err)); return false; }
-    finally { if (isDataOwnerGenerationCurrent(owner)) setBusy(false); }
+    finally { publish(target, { busy: false }, owner); }
   }
   const nextCursor = state.page?.nextCursor;
   const loadMore = useCallback(async () => {
@@ -208,6 +216,6 @@ export function usePluginReviews(
     }
   }, [target, nextCursor, busy, loadPublic]);
 
-  return { target, ...state, loading, ready, canWrite, error, busy, loadingMore, pageError, save, loadMore,
+  return { target, ...state, loading, ready, canWrite, error, loadingMore, pageError, save, loadMore,
     retry: () => setReload(value => value + 1) };
 }
