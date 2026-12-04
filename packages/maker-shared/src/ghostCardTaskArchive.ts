@@ -142,6 +142,8 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
       const entry = armed.get(sessionId);
       if (on) {
         if (!entry) {
+          const view = enabledViews.get(sessionId);
+          if (view) view.continuedWithoutCard = false;
           armed.set(sessionId, { cards: new Set([cardId]), baseline: lastUserMessage.get(sessionId) });
           changed(sessionId);
         } else entry.cards.add(cardId);

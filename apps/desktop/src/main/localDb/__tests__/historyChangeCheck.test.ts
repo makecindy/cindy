@@ -70,3 +70,11 @@ it('changes the archive revision for human messages including official IM hooks'
   add('hook', 's', 7, { origin: { kind: 'scheduler', scheduleId: 'hook:slack:team' } });
   expect(await readTaskArchiveHumanRevision('s')).not.toBe(human);
 });
+
+// #14888, DB tier: manually archived tasks retain their messages and must stop polling.
+it('stops issuing an archive revision once the task is archived', async () => {
+  openHistory();
+  expect(await readTaskArchiveHumanRevision('s')).toBe('empty');
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 's'");
+  expect(await readTaskArchiveHumanRevision('s')).toBeUndefined();
+});

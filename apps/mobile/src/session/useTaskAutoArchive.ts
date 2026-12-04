@@ -172,16 +172,12 @@ async function hostArchiveStatus(invoke: RemoteInvoke, deviceId: string, session
 
 /** 静默归档没有确认框兜底:查询失败按「有改动」处理,保留任务。 */
 async function worktreeConfirmedClean(invoke: RemoteInvoke, deviceId: string, sessionId: string): Promise<boolean> {
-  try {
-    const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
-    if (!preview || typeof preview !== 'object') return false;
-    if (preview.hasWorktree === false) return true;
-    if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return false;
-    if (preview.state !== undefined) return preview.state === 'clean' && preview.dirty === false;
-    return preview.dirty === false;
-  } catch {
-    return false;
-  }
+  const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
+  if (!preview || typeof preview !== 'object') return false;
+  if (preview.hasWorktree === false) return true;
+  if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return false;
+  if (preview.state !== undefined) return preview.state === 'clean' && preview.dirty === false;
+  return preview.dirty === false;
 }
 
 async function hasComposerDraft(sessionId: string): Promise<boolean> {
@@ -219,14 +215,23 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (status === 'waiting' || remoteSessionStore.isSessionRunning(sessionId))
     return waitIfActive();
   if (!ok()) return;
+  // The schedule helper preserves its fail-closed null contract. Retain only
+  // explicit transport failures so the existing visit can retry its reads.
+  let scheduleReadError: unknown;
+  const readSchedule: RemoteInvoke = <T,>(...args: Parameters<RemoteInvoke>) => invoke<T>(...args).catch(error => {
+    if (isTransientRemoteError(error)) scheduleReadError = error;
+    throw error;
+  });
   const bound = await loadConfirmedActiveBoundScheduleNames({
     deviceId,
-    invoke,
+    invoke: readSchedule,
     sessionId,
     source: session.source,
     orcaRole: session.orcaRole,
   });
-  if (!ok() || !bound) return;
+  if (!ok()) return;
+  if (!bound && scheduleReadError) throw scheduleReadError;
+  if (!bound) return;
   if (bound.length > 0) return waitIfActive();
   if (await hasComposerDraft(sessionId) || !ok()) return;
   if (!await worktreeConfirmedClean(invoke, deviceId, sessionId) || !ok()) return;

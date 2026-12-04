@@ -10122,7 +10122,7 @@ async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnap
   if (!keys.size || !current()) return { status: 'disabled' };
   const humanRevision = await readTaskArchiveHumanRevision(sessionId);
   const git = await loadGitContextIpc();
-  if (!current()) return { status: 'disabled' };
+  if (humanRevision === undefined || !current()) return { status: 'disabled' };
   const snapshot = await git.readOptedInTaskArchiveStatus(sessionId, keys);
   return current() && !bindingStore.findByTarget(sessionId) && snapshot.status !== 'disabled' ? { ...snapshot, humanRevision } : { status: 'disabled' };
 }

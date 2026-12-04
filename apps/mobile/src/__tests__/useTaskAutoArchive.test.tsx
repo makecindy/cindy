@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   hostAuto: true as boolean | 'error' | 'waiting' | 'unconfirmed',
   statusReadError: null as Error | null,
   failStatusReadAfter: 0,
+  preflightFailure: null as 'maker:schedule:list' | 'worktree:removal-preview' | null,
   bound: [] as string[] | null,
   draft: null as string | null,
   preview: { hasWorktree: true, dirty: false } as unknown,
@@ -37,7 +38,12 @@ vi.mock('@/device-link/remoteResources', () => ({
     return { blocks: [{ primitive: 'plugin-card-actions', data: { taskArchive: { auto: h.hostAuto } } }] };
   },
 }));
-vi.mock('@/session/archiveScheduleConfirm', () => ({ loadConfirmedActiveBoundScheduleNames: async () => h.bound }));
+vi.mock('@/session/archiveScheduleConfirm', () => ({
+  loadConfirmedActiveBoundScheduleNames: async ({ invoke }: { invoke: (device: string, channel: string) => Promise<unknown> }) =>
+    h.preflightFailure === 'maker:schedule:list'
+      ? invoke('mac', 'maker:schedule:list').catch(() => null)
+      : h.bound,
+}));
 vi.mock('@/session/composerDraftStore', () => ({ readComposerDraft: async () => h.draft, readComposerDocumentDraft: async () => null }));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { getSessions: () => h.sessions, isSessionRunning: () => h.running },
@@ -52,6 +58,7 @@ afterEach(() => {
   h.humanRevision = "first";
   h.statusReadError = null;
   h.failStatusReadAfter = 0;
+  h.preflightFailure = null;
   h.hostSessionStatus = 'active';
   taskAutoArchive.setArmed('s', 'card', false);
   Object.assign(h, { focused: true, pathname: '/sessions/s', gate: null, running: false, hostAuto: true, bound: [], draft: null, preview: { hasWorktree: true, dirty: false } });
@@ -67,6 +74,7 @@ const patchSession = vi.fn(async (target: Record<string, unknown>, patch: { stat
   h.sessions = patch.status === 'active' ? [{ ...target, status: 'active' }] : [];
 });
 const invoke = vi.fn(async (_d: string, channel: string) => {
+  if (channel === h.preflightFailure) throw Object.assign(new Error('read failed'), { code: 'DEVICE_OFFLINE' });
   if (channel === 'worktree:removal-preview') return h.preview;
   if (channel === 'local-db:sessions:get') return h.hostSessionStatus && { id: session.id, status: h.hostSessionStatus };
   throw new Error(`unexpected ${channel}`);
@@ -172,6 +180,47 @@ describe('auto-archive when leaving the phone task page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #14888, unit: the same visit must survive an offline read from either preflight.
+  it.each(['maker:schedule:list', 'worktree:removal-preview'] as const)('rechecks after a transient %s failure', async (channel) => {
+    vi.useFakeTimers();
+    try {
+      h.hostAuto = 'waiting';
+      h.sessions = [session];
+      patches.length = 0;
+      const root = createRoot(document.createElement('div'));
+      await act(async () => root.render(createElement(Page, { id: 's' })));
+      await act(async () => root.unmount());
+      h.hostAuto = true;
+      h.preflightFailure = channel;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches).toEqual([]);
+      h.preflightFailure = null;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+      expect(patches.map(({ patch }) => patch.status)).toEqual(['archived']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #14888, unit: a card that becomes pending after a pre-merge reply starts a new baseline.
+  it('archives when a card becomes pending after a human reply', async () => {
+    h.sessions = [session];
+    patches.length = 0;
+    h.hostAuto = 'waiting';
+    const root = createRoot(document.createElement('div'));
+    const render = (clientId: string) => act(async () => root.render(createElement(Page, {
+      id: 's',
+      messages: [{ role: 'user', clientId }],
+    })));
+    await render('history');
+    await render('pre-merge-reply');
+    h.hostAuto = true;
+    taskAutoArchive.setArmed('s', 'card', true);
+    await act(async () => root.unmount());
+    await settle();
+    expect(patches.map(({ patch }) => patch.status)).toEqual(['archived']);
   });
 
   // #14888, unit: an already waiting visit survives a lost read but never forgets the
