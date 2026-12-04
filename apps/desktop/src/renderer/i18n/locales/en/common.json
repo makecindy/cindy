@@ -5976,10 +5976,16 @@
     "composer": {
       "title": "Message input",
       "sendShortcut": {
-        "label": "Use {{shortcut}} to send",
+        "label": "Send shortcut",
         "hint": "Enter sends. Shift+Enter inserts a new line.",
-        "ariaLabel": "Use {{shortcut}} to send messages",
-        "hintModifierEnter": "{{shortcut}} sends. Enter inserts a new line."
+        "hintSmart": "Enter sends single lines. {{shortcut}} sends multi-line messages; Enter inserts a new line.",
+        "ariaLabel": "Message send shortcut",
+        "hintModifierEnter": "{{shortcut}} sends. Enter inserts a new line.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Smart",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "While a task is running",
@@ -17497,6 +17503,9 @@
       "usageLimitAutoContinueTitle": "If you haven't acted by the time the usage limit resets, this task continues automatically",
       "usageLimitAutoContinueCancel": "Cancel",
       "usageLimitAutoContinueCancelTitle": "Cancel automatic continuation. The error and Retry stay available.",
+      "networkRecoveryAutoContinue": "Continues automatically when network returns",
+      "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
+      "networkRecoveryAutoContinueTitle": "This task will continue automatically once connectivity returns, unless you handle it first",
       "usageLimitReached": "This model account has reached its usage limit",
       "usageLimitReachedWithReset": "This model account has reached its usage limit. Usage is expected to reset at {{resetAt}}.",
       "usageLimitReachedNoReset": "This model account has reached its usage limit. Wait for the limit to reset, or switch to another model before retrying.",
@@ -17620,6 +17629,10 @@
       "later": "Not now",
       "continueFailed_one": "{{count}} session couldn't resume. Open it to try again.",
       "continueFailed_other": "{{count}} sessions couldn't resume. Open them to try again."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "Automatically continued {{count}} interrupted task(s)",
+      "waitingNetworkToast": "Found {{count}} interrupted task(s); will continue automatically when network returns"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "The model list could not be confirmed. Your selected model has been kept. Refresh the model list and try again.",
@@ -18052,6 +18065,7 @@
         "labelFailed": "Reconnect failed",
         "labelNeutral": "Reconnect",
         "labelUsageReset": "Usage reset, continued automatically",
+        "labelNetworkRecovered": "Network restored — continued automatically",
         "detail": {
           "reason": "Interruption reason",
           "attempt": "Attempt {{attempt}}/{{total}}",
@@ -22644,7 +22658,8 @@
       "complete": "Completed",
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
-      "capacityLimited": "Model service busy"
+      "capacityLimited": "Model service busy",
+      "networkWaiting": "Waiting for network"
     },
     "turns": "{{used}} turns",
     "turnsWithMax": "{{used}} / {{max}} turns",
@@ -22671,6 +22686,7 @@
     "capacityRetryAt": "Retrying at {{time}}",
     "usageResumeNotice": "Usage limit reset — resuming the goal",
     "capacityRetryNotice": "Model service was busy — retrying the goal",
+    "networkResumeNotice": "Network restored — resuming the goal",
     "complete": {
       "record": "Goal achieved · {{turns}} turns · {{duration}}"
     },

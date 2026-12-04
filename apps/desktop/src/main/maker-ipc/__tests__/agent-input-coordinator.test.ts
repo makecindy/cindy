@@ -8868,6 +8868,32 @@ describe('AgentInputCoordinator send transaction', () => {
   // 测试价值：经真实 onTurnEvent / autoRetryLastError / drain 入口。自动重试再次启动失败时，队首副本被丢弃，
   // 后续副本原先留在队列里单独派发（PR #15296 复核）。启动前拒绝覆盖不了落库后再次换副本的身份。
   // 最小输入：两行批次零产出失败、自动重试在落库前或落库后被拒绝。tier: unit。
+  // 测试价值：经真实 restoreNetworkRecovery / snapshotNetworkRecovery 入口。断网快照
+  // 原先只存首条 item，跨重启会丢掉批次后续报告（PR #15316 round 9）。
+  // 最小输入：一条 active-turn 快照带一个 follower。tier: unit。
+  it('restores network-recovery batch followers into the next snapshot', () => {
+    const h = createHarness();
+    const sid = 'batch-network-restore';
+    const head = makeOrcaBatchItem('a', 'one');
+    const follower = makeOrcaBatchItem('b', 'two');
+    const token = h.coordinator.restoreNetworkRecovery(
+      sid,
+      {
+        kind: 'active-turn',
+        item: head,
+        error: 'connect ECONNREFUSED',
+        batch: { source: 'orca-report-batch', followers: [follower] },
+      },
+      0,
+    );
+    expect(token).not.toBeNull();
+    expect(
+      h.coordinator
+        .snapshotNetworkRecovery(sid, token!)
+        ?.batch?.followers.map((item) => item.clientId),
+    ).toEqual(['b']);
+  });
+
   it.each(['before-persist', 'after-persist'] as const)('discards the whole automatic batch replay when its start fails (%s)', async stage => {
     const takeover = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
     const h = createHarness();

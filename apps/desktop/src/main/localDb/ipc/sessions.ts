@@ -1072,6 +1072,17 @@ let _onUserTitleWritten: UserTitleListener | null = null;
  * 智能标题会把他刚保存的名字覆盖掉(PR #510 review P1)。`sessions` 表没有「谁写的」
  * 这一列,所以由改名出口显式说一声,自动起名据此收手。
  */
+type StartupAutoResumeSummaryReader = () => Promise<{
+  mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+  count: number;
+}>;
+let startupAutoResumeSummaryReader: StartupAutoResumeSummaryReader | null = null;
+
+/** Inject the main-process startup interrupted-task auto-resume summary reader without circular imports. */
+export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSummaryReader | null): void {
+  startupAutoResumeSummaryReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1463,6 +1474,15 @@ export function registerSessionIpc(
           ?? lastToolUse.toolName)
         : null,
     }));
+  });
+
+  // 启动期无人值守中断任务自动恢复结果（在线已自动错峰继续 / 离线已挂网络恢复等待 / 总开关关闭）。
+  ipcMain.handle('local-db:sessions:startup-auto-resume-summary', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    if (!startupAutoResumeSummaryReader) {
+      return { mode: 'none' as const, count: 0 };
+    }
+    return startupAutoResumeSummaryReader();
   });
 
   // 「尾部停在未 dismissed 错误行」的 active 会话 id —— 红点派生的周期性重算源。

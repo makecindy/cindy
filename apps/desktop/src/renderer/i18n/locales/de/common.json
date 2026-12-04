@@ -5977,10 +5977,16 @@
     "composer": {
       "title": "Nachrichteneingabe",
       "sendShortcut": {
-        "label": "Mit {{shortcut}} senden",
+        "label": "Senden-Kurzbefehl",
         "hint": "Enter sendet. Shift+Enter fügt einen Zeilenumbruch ein.",
-        "ariaLabel": "Mit {{shortcut}} Nachrichten senden",
-        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein."
+        "hintSmart": "Einzelne Zeilen werden mit Enter gesendet. Mehrzeilige Nachrichten mit {{shortcut}}; Enter fügt einen Zeilenumbruch ein.",
+        "ariaLabel": "Kurzbefehl zum Senden von Nachrichten",
+        "hintModifierEnter": "{{shortcut}} sendet. Enter fügt einen Zeilenumbruch ein.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Smart",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Senden während der Ausführung",
@@ -17462,6 +17468,9 @@
       "usageLimitAutoContinueTitle": "Wenn du bis zum Zurücksetzen des Nutzungslimits nichts unternommen hast, wird diese Aufgabe automatisch fortgesetzt",
       "usageLimitAutoContinueCancel": "Abbrechen",
       "usageLimitAutoContinueCancelTitle": "Automatische Fortsetzung abbrechen. Der Fehler und „Erneut versuchen“ bleiben verfügbar.",
+      "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+      "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
+      "networkRecoveryAutoContinueTitle": "Diese Aufgabe wird automatisch fortgesetzt, sobald die Verbindung wiederhergestellt ist, sofern du nicht vorher eingreifst",
       "usageLimitReached": "Das Modellkonto hat sein Nutzungslimit erreicht",
       "usageLimitReachedWithReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Die Nutzung wird voraussichtlich um {{resetAt}} zurückgesetzt.",
       "usageLimitReachedNoReset": "Das Modellkonto hat sein Nutzungslimit erreicht. Warte, bis das Limit zurückgesetzt wird, oder wechsle vor dem erneuten Versuch zu einem anderen Modell.",
@@ -17585,6 +17594,10 @@
       "later": "Nicht jetzt",
       "continueFailed_one": "{{count}} Sitzung konnte nicht fortgesetzt werden. Öffne sie, um es erneut zu versuchen.",
       "continueFailed_other": "{{count}} Sitzungen konnten nicht fortgesetzt werden. Öffne sie, um es erneut zu versuchen."
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "{{count}} unterbrochene Aufgabe(n) automatisch fortgesetzt",
+      "waitingNetworkToast": "{{count}} unterbrochene Aufgabe(n) gefunden; wird automatisch fortgesetzt, sobald das Netzwerk zurück ist"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
@@ -18017,6 +18030,7 @@
         "labelFailed": "Erneute Verbindung fehlgeschlagen",
         "labelNeutral": "Erneut verbinden",
         "labelUsageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+        "labelNetworkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
         "detail": {
           "reason": "Unterbrechungsgrund",
           "attempt": "Versuch {{attempt}}/{{total}}",
@@ -22646,7 +22660,8 @@
       "complete": "Abgeschlossen",
       "budgetLimited": "Limit erreicht",
       "usageLimited": "Nutzung eingeschränkt",
-      "capacityLimited": "Modelldienst ausgelastet"
+      "capacityLimited": "Modelldienst ausgelastet",
+      "networkWaiting": "Warte auf Netzwerk"
     },
     "turns": "{{used}} Runden",
     "turnsWithMax": "{{used}} / {{max}} Runden",
@@ -22673,6 +22688,7 @@
     "capacityRetryAt": "Erneuter Versuch um {{time}}",
     "usageResumeNotice": "Nutzungslimit zurückgesetzt — Ziel wird weiterverfolgt",
     "capacityRetryNotice": "Modelldienst war ausgelastet — Ziel wird erneut versucht",
+    "networkResumeNotice": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
     "complete": {
       "record": "Ziel erreicht · {{turns}} Runden · {{duration}}"
     },
