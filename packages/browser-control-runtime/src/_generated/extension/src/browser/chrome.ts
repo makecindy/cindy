@@ -990,11 +990,29 @@ export async function launchOpenClawChrome(
   if (!profile.cdpIsLoopback) {
     throw new Error(`Profile "${profile.name}" is remote; cannot launch local Chrome.`);
   }
-  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, launchOptions);
+  const launchDisplayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+  const effectiveEnv: NodeJS.ProcessEnv = {
+    ...omitChromeProxyEnv(process.env),
+    ...(launchDisplayEnv
+      ? { DISPLAY: launchDisplayEnv.DISPLAY, XAUTHORITY: launchDisplayEnv.XAUTHORITY }
+      : {}),
+    // Reduce accidental sharing with the user's env.
+    HOME: os.homedir(),
+  };
+  if (process.platform === "linux") {
+    const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
+    effectiveEnv.XDG_CONFIG_HOME ??= chromiumStateDir;
+    effectiveEnv.XDG_CACHE_HOME ??= chromiumStateDir;
+  }
+  const effectiveLaunchOptions: ManagedBrowserHeadlessOptions = {
+    ...launchOptions,
+    env: launchOptions.env ?? effectiveEnv,
+  };
+  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, effectiveLaunchOptions);
   const missingDisplayError = getManagedBrowserMissingDisplayError(
     resolved,
     profile,
-    launchOptions,
+    effectiveLaunchOptions,
   );
   if (missingDisplayError) {
     throw new BrowserProfileUnavailableError(missingDisplayError);
@@ -1048,7 +1066,12 @@ export async function launchOpenClawChrome(
     const stderrHint = redacted
       ? `\nChrome stderr:\n${redacted.slice(0, CHROME_STDERR_HINT_MAX_CHARS)}`
       : "";
-    const hints = chromeLaunchHints({ stderrOutput, resolved, profile, launchOptions });
+    const hints = chromeLaunchHints({
+      stderrOutput,
+      resolved,
+      profile,
+      launchOptions: effectiveLaunchOptions,
+    });
     const metadata = err as NodeJS.ErrnoException & {
       path?: string; spawnargs?: string[]; exitCode?: number; signal?: NodeJS.Signals;
     };
@@ -1089,27 +1112,13 @@ export async function launchOpenClawChrome(
       }
       exe = replacement;
     }
-    const launchDisplayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
-    const env: NodeJS.ProcessEnv = {
-      ...omitChromeProxyEnv(process.env),
-      ...(launchDisplayEnv
-        ? { DISPLAY: launchDisplayEnv.DISPLAY, XAUTHORITY: launchDisplayEnv.XAUTHORITY }
-        : {}),
-      // Reduce accidental sharing with the user's env.
-      HOME: os.homedir(),
-    };
     const args = buildOpenClawChromeLaunchArgs({
       resolved,
       profile,
       userDataDir,
-      env,
-      ...launchOptions,
+      ...effectiveLaunchOptions,
     });
-    if (process.platform === "linux") {
-      const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
-      env.XDG_CONFIG_HOME ??= chromiumStateDir;
-      env.XDG_CACHE_HOME ??= chromiumStateDir;
-    }
+    const env = effectiveEnv;
     // stdio tuple: discard stdout to prevent buffer saturation in constrained
     // environments (e.g. Docker), while keeping stderr piped for diagnostics.
     // Cast to ChildProcessWithoutNullStreams so callers can use .stderr safely;

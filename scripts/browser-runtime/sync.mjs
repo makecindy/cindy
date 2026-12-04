@@ -1819,6 +1819,39 @@ async function pageTargetId(page: Page): Promise<string | null> {
   ],
   'extension/src/browser/chrome.ts': [
     {
+      desc: 'share per-spawn Linux Xvfb display/XAUTHORITY env across pre-checks, args, and child spawn without mutating process.env',
+      find: `  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, launchOptions);
+  const missingDisplayError = getManagedBrowserMissingDisplayError(
+    resolved,
+    profile,
+    launchOptions,
+  );`,
+      replace: `  const launchDisplayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
+  const effectiveEnv: NodeJS.ProcessEnv = {
+    ...omitChromeProxyEnv(process.env),
+    ...(launchDisplayEnv
+      ? { DISPLAY: launchDisplayEnv.DISPLAY, XAUTHORITY: launchDisplayEnv.XAUTHORITY }
+      : {}),
+    // Reduce accidental sharing with the user's env.
+    HOME: os.homedir(),
+  };
+  if (process.platform === "linux") {
+    const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
+    effectiveEnv.XDG_CONFIG_HOME ??= chromiumStateDir;
+    effectiveEnv.XDG_CACHE_HOME ??= chromiumStateDir;
+  }
+  const effectiveLaunchOptions: ManagedBrowserHeadlessOptions = {
+    ...launchOptions,
+    env: launchOptions.env ?? effectiveEnv,
+  };
+  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, effectiveLaunchOptions);
+  const missingDisplayError = getManagedBrowserMissingDisplayError(
+    resolved,
+    profile,
+    effectiveLaunchOptions,
+  );`,
+    },
+    {
       desc: 'read the selected managed Chrome profile for silent macOS startup',
       find: `import path from "node:path";`,
       replace: `import path from "node:path";\nimport { getBrowserLaunchDisplayEnv } from "../../../../shim/chrome-launch-env.js";\nimport { loadJsonFile } from "../../../../shim/json-store.js";`,
@@ -2084,7 +2117,12 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
     const stderrHint = redacted
       ? \`\\nChrome stderr:\\n\${redacted.slice(0, CHROME_STDERR_HINT_MAX_CHARS)}\`
       : "";
-    const hints = chromeLaunchHints({ stderrOutput, resolved, profile, launchOptions });
+    const hints = chromeLaunchHints({
+      stderrOutput,
+      resolved,
+      profile,
+      launchOptions: effectiveLaunchOptions,
+    });
     const metadata = err as NodeJS.ErrnoException & {
       path?: string; spawnargs?: string[]; exitCode?: number; signal?: NodeJS.Signals;
     };
@@ -2137,23 +2175,19 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
       ...omitChromeProxyEnv(process.env),
       // Reduce accidental sharing with the user's env.
       HOME: os.homedir(),
-    };`,
-          `    const launchDisplayEnv = process.platform === "linux" ? getBrowserLaunchDisplayEnv() : null;
-    const env: NodeJS.ProcessEnv = {
-      ...omitChromeProxyEnv(process.env),
-      ...(launchDisplayEnv
-        ? { DISPLAY: launchDisplayEnv.DISPLAY, XAUTHORITY: launchDisplayEnv.XAUTHORITY }
-        : {}),
-      // Reduce accidental sharing with the user's env.
-      HOME: os.homedir(),
     };
-    const args = buildOpenClawChromeLaunchArgs({
+    if (process.platform === "linux") {
+      const chromiumStateDir = path.join(resolvePreferredOpenClawTmpDir(), ".chromium");
+      env.XDG_CONFIG_HOME ??= chromiumStateDir;
+      env.XDG_CACHE_HOME ??= chromiumStateDir;
+    }`,
+          `    const args = buildOpenClawChromeLaunchArgs({
       resolved,
       profile,
       userDataDir,
-      env,
-      ...launchOptions,
-    });`,
+      ...effectiveLaunchOptions,
+    });
+    const env = effectiveEnv;`,
         ],
         [
           `    const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {

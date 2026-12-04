@@ -178,6 +178,8 @@ export interface X11WindowProbeParams {
   xauthority: string;
   pid: number;
   x11SocketDir?: string;
+  /** Optional explicit IPC endpoint override (allows cross-platform tests using Windows named pipes). */
+  socketPath?: string;
   timeoutMs?: number;
 }
 
@@ -202,7 +204,8 @@ export async function hasViewableX11WindowForPid(params: X11WindowProbeParams): 
   const cookie = parseXauthorityCookie(rawAuth, displayNum);
   if (!cookie) return false;
 
-  const socketPath = path.join(params.x11SocketDir ?? '/tmp/.X11-unix', `X${displayNum}`);
+  const socketPath =
+    params.socketPath ?? path.join(params.x11SocketDir ?? '/tmp/.X11-unix', `X${displayNum}`);
   const timeoutMs = params.timeoutMs ?? X11_PROBE_TIMEOUT_MS;
 
   let socket: net.Socket | null = null;

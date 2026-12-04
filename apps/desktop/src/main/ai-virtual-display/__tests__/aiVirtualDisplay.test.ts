@@ -794,7 +794,10 @@ describe('AiVirtualDisplayService', () => {
     await fs.writeFile(authFile, writeAuthRecord('99', cookie));
 
     let windowsOnDisplay: Array<{ id: number; mapState: number; pid: number }> = [];
-    const socketPath = path.join(tmpDir, 'X99');
+    const socketPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\cindy-x11-probe-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+        : path.join(tmpDir, 'X99');
     const server = net.createServer((conn) => {
       let buf = Buffer.alloc(0);
       let handshakeDone = false;
@@ -905,7 +908,7 @@ describe('AiVirtualDisplayService', () => {
         verifyManagedChromePid: () => true,
         readProcessEnv: async () => parseProcEnviron(`DISPLAY=:99\0XAUTHORITY=${authFile}\0`),
         verifyX11WindowOnDisplay: (p: { display: string; xauthority: string; pid: number }) =>
-          hasViewableX11WindowForPid({ ...p, x11SocketDir: tmpDir }),
+          hasViewableX11WindowForPid({ ...p, socketPath }),
       };
 
       // 1. Browser process matches env, but has NO window yet -> moved: false.

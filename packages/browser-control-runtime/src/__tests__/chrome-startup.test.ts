@@ -437,6 +437,58 @@ describe('managed Chrome startup failures', () => {
     }
   });
 
+  it.each([
+    { label: 'explicit headed', headless: false as boolean | undefined },
+    { label: 'auto mode', headless: undefined as boolean | undefined },
+  ])(
+    'sees active Xvfb in startup pre-check and reported headless state when parent host has no DISPLAY/WAYLAND_DISPLAY ($label)',
+    async ({ headless }) => {
+      useLinux();
+      vi.stubEnv('DISPLAY', '');
+      vi.stubEnv('WAYLAND_DISPLAY', '');
+      vi.stubEnv('XAUTHORITY', '');
+      setBrowserLaunchDisplayEnvProvider(() => ({
+        DISPLAY: ':99',
+        XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority',
+      }));
+      try {
+        plans = ['ready'];
+        const resolved = resolveBrowserConfig({
+          ...(headless !== undefined ? { headless } : {}),
+          defaultProfile: 'Cindy',
+          profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+        });
+        const profile = resolveProfile(resolved, 'Cindy');
+        if (!profile) throw new Error('test profile missing');
+
+        const launching = launchOpenClawChrome(resolved, profile);
+        // Concurrent unrelated spawn must still observe the parent host's absent display vars.
+        const unrelatedSpawnEnv = { ...process.env };
+        const running = await launching;
+
+        expect(running.headless).toBe(false);
+        const [spawnCmd, spawnArgs, spawnOpts] = vi.mocked(spawn).mock.calls[0] as [
+          string,
+          string[],
+          { env?: NodeJS.ProcessEnv },
+        ];
+        expect(spawnCmd).toBeTruthy();
+        // OOM wrapper passes Chrome args after `exec "$@"`; inspect the full argv.
+        expect(spawnArgs).toContain('--no-startup-window');
+        expect(spawnArgs).not.toContain('--headless=new');
+        expect(spawnOpts.env?.DISPLAY).toBe(':99');
+        expect(spawnOpts.env?.XAUTHORITY).toBe('/tmp/cindy-xvfb-99/Xauthority');
+
+        expect(unrelatedSpawnEnv.DISPLAY).toBe('');
+        expect(unrelatedSpawnEnv.XAUTHORITY).toBe('');
+        expect(process.env.DISPLAY).toBe('');
+        expect(process.env.XAUTHORITY).toBe('');
+      } finally {
+        setBrowserLaunchDisplayEnvProvider(null);
+      }
+    },
+  );
+
   it.each(['global', 'profile'] as const)('keeps explicit Linux %s preference after wrapped disappearance', async (scope) => {
     useLinux();
     plans = [{ exitCode: 127, removeExecutable: true, stderr: 'exec: Chrome: not found' }];
