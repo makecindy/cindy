@@ -149,4 +149,21 @@ describe('mobile custom URL scheme support', () => {
     expect(allowScheme).not.toHaveBeenCalled();
     expect(openURL).not.toHaveBeenCalled();
   });
+
+  // Basis: Android Alert.alert can be dismissed via hardware back / outside tap.
+  // Gap: Without onDismiss handling, dismissing the confirmation dialog left the promise pending.
+  // Minimal failing input: openCustomExternalUrlMobile('eudic://dict/cut%20back') dismissed via options.onDismiss.
+  // Tier: unit.
+  it('resolves cancelled when the native alert is dismissed without pressing a button', async () => {
+    const openURL = vi.fn().mockResolvedValue(undefined);
+    const res = await openCustomExternalUrlMobile('eudic://dict/cut%20back', {
+      isAllowed: async () => false,
+      openURL,
+      alert: (_title, _message, _buttons, options) => {
+        options?.onDismiss?.();
+      },
+    });
+    expect(res).toEqual({ ok: false, status: 'cancelled', scheme: 'eudic' });
+    expect(openURL).not.toHaveBeenCalled();
+  });
 });

@@ -62,6 +62,13 @@ async function defaultShowMessageBox(
   if (focused && !focused.isDestroyed()) {
     return dialog.showMessageBox(focused, options);
   }
+  // On macOS, MessageBoxOptions.signal only dismisses sheets attached to a parent window.
+  const fallbackWindow =
+    BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && win.isVisible()) ??
+    BrowserWindow.getAllWindows().find((win) => !win.isDestroyed());
+  if (fallbackWindow) {
+    return dialog.showMessageBox(fallbackWindow, options);
+  }
   return dialog.showMessageBox(options);
 }
 
@@ -104,7 +111,7 @@ export async function openCustomExternalUrl(
 
     let response: number;
     try {
-      const dialogResult = await showMessageBox(deps.parentWindow ?? null, {
+      const dialogPromise = showMessageBox(deps.parentWindow ?? null, {
         type: 'question',
         title: translate('customUrlScheme.confirmTitle'),
         message: translate('customUrlScheme.confirmMessage', { scheme: schemeDisplay }),
@@ -119,7 +126,38 @@ export async function openCustomExternalUrl(
         noLink: true,
         ...(controller ? { signal: controller.signal } : {}),
       });
-      response = dialogResult.response;
+      if (controller) {
+        // Suppress late unhandled rejections if the timeout wins while the dialog is still closing.
+        dialogPromise.catch(() => undefined);
+        const raced = await new Promise<
+          | { expired: true }
+          | { expired: false; result: Electron.MessageBoxReturnValue }
+        >((resolve, reject) => {
+          const onAbort = () => resolve({ expired: true });
+          if (controller.signal.aborted) {
+            onAbort();
+            return;
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          dialogPromise.then(
+            (result) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve({ expired: false, result });
+            },
+            (err) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              reject(err);
+            },
+          );
+        });
+        if (raced.expired) {
+          return { ok: false, status: 'expired', scheme: parsed.scheme };
+        }
+        response = raced.result.response;
+      } else {
+        const dialogResult = await dialogPromise;
+        response = dialogResult.response;
+      }
     } catch {
       if (controller?.signal.aborted) {
         return { ok: false, status: 'expired', scheme: parsed.scheme };
