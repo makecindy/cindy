@@ -16,6 +16,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits.js';
 import type { BotGroupChatService } from './botGroupChatService.js';
+import { isBotPlanWorkDirUnavailableText } from './botWorkspaceRuntime.js';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
@@ -167,6 +168,9 @@ export async function settleUndispatchedBotGroupTurn(
     failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'dispatch', sessionId),
     undispatched: true,
     imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
+    // The plan work directory is probed while the lane starts, so this rejection arrives as
+    // `LAZY_CREATE_FAILED: <message>`; the class code is gone and only the marker survives.
+    workdirUnavailable: isBotPlanWorkDirUnavailableText(error instanceof Error ? error.message : error),
   });
 }
 

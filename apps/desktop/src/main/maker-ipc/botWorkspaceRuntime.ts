@@ -46,11 +46,23 @@ async function probeWorkspace(deps: BotWorkspaceRuntimeDeps, dir: string): Promi
   }
 }
 
+/**
+ * The group lane dispatches through the durable queue, so this error is caught at session start,
+ * not at the dispatch call: `makerSendTransaction` flattens it into `LAZY_CREATE_FAILED: <message>`
+ * and the custom `code` is gone by the time the group settles the lane. Keep the code in the text
+ * so the workdir notice survives that hop (same reason `prepareStartOptions` carries stable
+ * markers in its messages).
+ */
 export class BotPlanWorkDirUnavailableError extends Error {
   readonly code = 'BOT_GROUP_WORKDIR_UNAVAILABLE';
   constructor() {
-    super('分工的工作目录不可用');
+    super('[BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用');
   }
+}
+
+/** Group settlement only sees the flattened send-failure text, so it reads the marker back from it. */
+export function isBotPlanWorkDirUnavailableText(value: unknown): boolean {
+  return typeof value === 'string' && value.includes('[BOT_GROUP_WORKDIR_UNAVAILABLE]');
 }
 
 /**
