@@ -440,7 +440,7 @@
       "handoffTitleEnglishSource": "Transfert : le résumé du contexte envoyé à la suite de cette conversation (ne fait pas partie de la transcription de la conversation ; affiché uniquement ici)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} jetons économisés",
+      "tokensBeforeAfter": "{{before}} → {{after}} jetons",
       "manual": "Compactage manuel",
       "auto": "Compactage automatique",
       "aria": "Conversation compactée"

@@ -999,6 +999,7 @@
     "hint": "Clique para selecionar uma janela ou elemento, ou arraste para selecionar uma área · Desloque para alterar o âmbito · Espaço: selecionar toda a janela · C: copiar cor · Esc: sair",
     "hintWithLast": "Clique para selecionar uma janela ou elemento, ou arraste para selecionar uma área · Desloque para alterar o âmbito · Espaço: selecionar toda a janela · R: última área · C: copiar cor · Esc: sair",
     "copy": "Copiar",
+    "composerEntry": "Fazer captura de ecrã…",
     "cancel": "Sair da captura de ecrã",
     "captureFailed": "Não foi possível capturar o ecrã",
     "permission": {
@@ -1037,6 +1038,7 @@
     },
     "ai": {
       "ask": "Perguntar a {{appName}}",
+      "attach": "Adicionar ao campo",
       "translate": "Traduzir",
       "explain": "Explicar",
       "extract": "Extrair texto"
@@ -1627,6 +1629,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Tudo esgotado",
+      "unread": "Quota ainda não consultada",
+      "empty": "Ainda não há fontes com quota",
+      "low": "{{n}} contas estão a esgotar-se",
+      "usedOne": "{{name}} esgotou-se",
+      "usedMany": "{{n}} contas esgotaram-se",
+      "fineOne": "{{name}} tem margem",
+      "fineBoth": "As duas contas têm margem",
+      "fineAll": "As {{n}} contas têm margem",
+      "count": "{{n}} contas"
+    },
+    "pool": {
+      "lowAll": "Todas a esgotar-se",
+      "low": "{{n}} a esgotar-se",
+      "usedAll": "Todas esgotadas",
+      "used": "{{n}} esgotadas",
+      "nextReset": "primeira reposição"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plano",
@@ -1786,7 +1807,8 @@
       "deviceSynced": "{{name}} (sincronizado em {{date}})",
       "deviceNotSynced": "{{name}} (ainda não sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos os dispositivos = {{list}}."
+      "allDevices": "Todos os dispositivos = {{list}}.",
+      "spendLine": "{{spent}} gasto · valor da subscrição {{value}}"
     },
     "manage": {
       "balance": "Saldo · não é reposto automaticamente",
@@ -1890,7 +1912,17 @@
       "updatedDays_many": "Atualizado há {{n}} dias",
       "moreTasks_many": "Mais {{n}} tarefas",
       "wideCaptionMoney_many": "Últimos {{n}} dias · Valor da subscrição",
-      "listModels_many": "Modelos · {{n}} dias"
+      "listModels_many": "Modelos · {{n}} dias",
+      "needsInput_one": "{{n}} tarefa precisa da sua intervenção",
+      "needsInput_other": "{{n}} tarefas precisam da sua intervenção",
+      "needsInput_many": "{{n}} tarefas precisam da sua intervenção",
+      "unreadCount_one": "{{n}} não lida",
+      "unreadCount_other": "{{n}} não lidas",
+      "unreadCount_many": "{{n}} não lidas",
+      "moreRunning": "+{{n}} em execução",
+      "runningCount_one": "{{n}} em execução",
+      "runningCount_other": "{{n}} em execução",
+      "runningCount_many": "{{n}} em execução"
     }
   },
   "settings": {
@@ -4554,6 +4586,7 @@
           "engines": "Suporte do motor",
           "enginesHint": "O modo de compatibilidade converte os pedidos localmente na Cindy. Está desativado por predefinição e pode ser ativado quando necessário.",
           "engineUnsupported": "Não suportado",
+          "searchModelUnavailable": "Este modelo requer web_search_options no pedido de Chat Completions. Os motores de conversa da Cindy não enviam esse parâmetro.",
           "engineNotConfigured": "Não configurado",
           "engineNoFast": "Sem Fast",
           "vision": {
@@ -4802,7 +4835,22 @@
         },
         "retryPlugin": "Tentar novamente",
         "officialModelPlugins": "Plugins oficiais de modelos",
-        "moreLocal": "Mais servidores locais"
+        "moreLocal": "Mais servidores locais",
+        "googleGeminiSubscription": {
+          "subtitle": "Ligue a sua subscrição do Google Gemini através do plugin oficial do Antigravity, sem API key.",
+          "preparing": "A preparar o plugin Antigravity…",
+          "enabling": "A ativar o plugin Antigravity…",
+          "installing": "A instalar o plugin Antigravity…",
+          "awaitingConsent": "Confirme a instalação do plugin Antigravity na caixa de permissão.",
+          "cancelledNote": "Instale o plugin Antigravity para ligar a sua subscrição do Google Gemini.",
+          "installAction": "Instalar plugin Antigravity",
+          "detecting": "A verificar o ambiente do Google Gemini…",
+          "connectedHeading": "Contas Google ligadas",
+          "signInWithGoogle": "Iniciar sessão com a Google",
+          "addAnotherAccount": "Iniciar sessão noutra conta Google",
+          "signingInHint": "Conclua o início de sessão Google na janela do navegador aberta.",
+          "cliSetupHint": "Instale a CLI local do Antigravity abaixo para avançar automaticamente para o início de sessão Google."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -10183,6 +10231,7 @@
         "deleteDone": "Dados de trabalho movidos para o lixo",
         "deleteFailed": "Falha ao eliminar",
         "pickFailed": "O local selecionado não pode ser utilizado",
+        "noFileIdentity": "Este disco não fornece identificadores de ficheiro, pelo que a biblioteca não pode ser lida nem escrita aqui de forma fiável. Selecione um local numa unidade local (NTFS / APFS).",
         "installLocationLabel": "Local de armazenamento da biblioteca",
         "installLocationDefault": "Predefinido (local gerido pelo Cindy)",
         "installLocationPickedPrefix": "Selecionado:",
@@ -10378,7 +10427,27 @@
         "downloadExplanation": "Pedidos acumulados de URL de transferência. Cada URL de pacote emitido com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitem um novo URL. Não é uma contagem de instalações concluídas.",
         "downloadsValue": "{{value}} transferências",
         "usesValue": "{{value}} utilizações",
-        "usesExplanation": "Chamadas de ferramentas partilhadas acumuladas em todas as versões para o público autorizado."
+        "usesExplanation": "Chamadas de ferramentas partilhadas acumuladas em todas as versões para o público autorizado.",
+        "author": {
+          "title": "Dispositivos ativos",
+          "average": "Média diária dos últimos 7 dias",
+          "caption": "As datas seguem o fuso UTC. Um dispositivo pode aparecer em várias categorias. O total conta cada dispositivo uma vez por dia.",
+          "kind": "Categoria",
+          "below_minimum": "Menos de 5",
+          "suppressed": "Oculto",
+          "unavailable": "Sem dados",
+          "kinds": {
+            "total": "Total",
+            "tool": "Chamadas a ferramentas",
+            "execution": "Execuções",
+            "main-view": "Páginas do plug-in",
+            "panel": "Painéis laterais",
+            "task-view": "Páginas de tarefas",
+            "card-action": "Ações em cartões",
+            "control-point": "Pontos de controlo",
+            "engine-turn": "Turnos do motor"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Novo resultado do plugin",
@@ -11788,7 +11857,6 @@
     "historyForwardUnavailable": "Sem tarefa seguinte",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
-
     "restore": "Restaurar",
     "close": "Fechar",
     "menuItems": {
@@ -17226,6 +17294,7 @@
     "prevMessageJump": "Ir para o pedido anterior: {{preview}}",
     "sessionLoading": "A carregar tarefa",
     "askUserQuestion": {
+      "recommended": "Recomendado",
       "unanswered": "Sem resposta",
       "withdrawn": "Já não precisa de resposta",
       "withdrawnDraft": "Esta pergunta já não precisa de resposta.\n{{reason}}\nO rascunho foi guardado e pode ser enviado como complemento.",
@@ -18025,7 +18094,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} tokens poupados",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "Compactação manual",
         "auto": "Compactação automática",
         "aria": "Conversa compactada"
@@ -18200,6 +18269,7 @@
       "botSentNamed": "Enviado pelo amigo «{{name}}»",
       "groupThreadSent": "Enviado por «{{name}}» num tópico de «{{group}}»",
       "groupRequestSent": "Do grupo «{{group}}» · {{name}}",
+      "groupViewChat": "Ver conversa de grupo",
       "orcaFromLead": "Mensagem do Lead",
       "orcaFromWorker": "Mensagem do Worker",
       "orcaFromWorkerBatch": "Relatório do sistema: {{count}} resultados de Worker",
@@ -24434,6 +24504,12 @@
     "presetReference": "Referência"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Permitir o envio de ficheiros no Slack",
+    "slackAccess": "Permitir o envio de ficheiros em {{team}}.",
+    "slackDm": "a conversa direta selecionada",
+    "slackChannel": "o canal selecionado",
+    "slackSendThread": "Após a autorização em {{team}}, {{file}} será enviado como resposta no tópico em {{target}}.",
+    "slackSend": "Após a autorização, {{file}} será enviado para {{target}} em {{team}}.",
     "title": "Autorizar início de sessão do plugin",
     "description": "Abra {{host}} neste dispositivo para autorizar o plugin que executa esta tarefa. As credenciais permanecem no dispositivo de origem."
   },
@@ -25541,8 +25617,11 @@
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
-      "taskEffortHint": "Aplica-se apenas a esta tarefa; o padrão da rota «{{name}}» mantém-se",
-      "draftEffortHint": "Aplica-se apenas a esta nova tarefa; o padrão da rota «{{name}}» mantém-se"
+      "taskEffortHint": "Apenas esta tarefa",
+      "draftEffortHint": "Apenas esta tarefa",
+      "routeSettings": "Definições de rota",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Repor personalizado"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",
@@ -25607,10 +25686,13 @@
       "moreStrategies": "Mais opções",
       "retiredStrategies": "Já não é disponibilizado",
       "effort": "Esforço de raciocínio",
-      "effortUnset": "Não definido",
-      "effortHint": "Se o modelo escolhido não suportar este nível, corre com a sua própria predefinição.",
+      "effortHint": "Predefinição para fontes que seguem a rota; se o modelo não suportar o nível, utiliza o nível suportado mais próximo.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
+      "invalidKey": "Chave de API inválida",
+      "temporarilyUnavailable": "Temporariamente indisponível",
+      "billingRecovery": "Saldo insuficiente. A distribuição é retomada após um teste de ligação bem-sucedido.",
+      "quotaResetTime": "Quota esgotada, será reposta às {{time}}",
       "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que pode usar",
       "sourcesEmpty": "Podem coexistir modelos diferentes · A tarefa indica qual foi usado · Adicione abaixo um modelo ligado",

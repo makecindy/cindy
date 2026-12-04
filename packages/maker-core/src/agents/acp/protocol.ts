@@ -521,7 +521,7 @@ export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
  */
 export function normalizeTurnThoughtTokens(raw: unknown): number | undefined {
   const usage = asRecord(asRecord(raw).usage);
-  const thought = tokenCount(usage.thoughtTokens);
+  const thought = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens);
   if (thought === null) return undefined;
   const output = tokenCount(usage.outputTokens);
   return output !== null ? Math.min(output, thought) : thought;
@@ -534,7 +534,7 @@ export function readAcpCindyRequestUsage(update: unknown): AcpCindyRequestUsage 
   if (output === null || output <= 0) return null;
   const outputTokens = Math.floor(output);
   if (outputTokens <= 0) return null;
-  const thought = tokenCount(raw.thoughtTokens);
+  const thought = tokenCount(raw.thoughtTokens) ?? tokenCount(raw.reasoningTokens);
   const duration = typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs > 0
     ? raw.durationMs
     : undefined;

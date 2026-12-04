@@ -2863,7 +2863,7 @@ it.each([
       // by its successful commit port. The real handler writes the binding/choice.
       const source = readFileSync(new URL('../../../renderer/features/cc-agent/CCAgentSessionView.tsx', import.meta.url), 'utf8');
       const start = source.indexOf('  const switchTaskByModelGroup = useCallback(');
-      const callback = source.slice(start, source.indexOf('  const taskModelGroups =', start));
+      const callback = source.slice(start, source.indexOf('\n  const ', start));
       const compile = (text: string, deps: Record<string, unknown>) => new Function(...Object.keys(deps),
         ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(deps));
       const result = { outcome: 'routed', supportsDeferredSessionSelection: true, route: b, groupName: 'New route', modelName: b.model, sourceName: b.providerId };
