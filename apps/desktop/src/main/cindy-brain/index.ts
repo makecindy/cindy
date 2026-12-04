@@ -13196,7 +13196,14 @@ function broadcastGhostsChanged(
     }, taskEventIndex.subscribedKinds());
     managerSingleton?.invalidateNotificationCandidates();
     refreshPluginApps(ghosts, { find: findGhostForInstanceId,
-      evidence: id => getGhostManager().approvedInstallEvidence(id), available: () => !isGhostBoundaryPending() });
+      evidence: id => getGhostManager().approvedInstallEvidence(id), available: () => !isGhostBoundaryPending(),
+      ...(typeof getGhostManager().readInstalledInstanceAppAuth === 'function' ? {
+        verify: id => {
+          const auth = getGhostManager().readInstalledInstanceAppAuth(id);
+          if (auth === undefined) return undefined;
+          return auth && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(auth.manifest)) ? auth : null;
+        },
+      } : {}) });
     getGhostSetupManifestTracker().note(ghosts);
     sweepRevokedGhostUnread(ghosts, rosterAuthoritative);
     // 浏览器扩展桥接跟着花名册走:启用即开、停用/卸载/换版即关。
@@ -13341,7 +13348,14 @@ export function refreshGhostLocalization(previousLocale: SupportedLocale): void 
     broadcastChanged: (ghosts) => {
       // App configs retain localized titles/tool descriptions used by newly published cards.
       refreshPluginApps(ghosts, { find: findGhostForInstanceId,
-        evidence: id => manager.approvedInstallEvidence(id), available: () => !isGhostBoundaryPending() });
+        evidence: id => manager.approvedInstallEvidence(id), available: () => !isGhostBoundaryPending(),
+        ...(typeof manager.readInstalledInstanceAppAuth === 'function' ? {
+          verify: id => {
+            const auth = manager.readInstalledInstanceAppAuth(id);
+            if (auth === undefined) return undefined;
+            return auth && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(auth.manifest)) ? auth : null;
+          },
+        } : {}) });
       // 执行引擎名称按界面语言选取，语言变了要重算(只重投影，不是花名册对账)。
       reconcilePluginHarnesses(ghosts);
       broadcastGhostsChanged(ghosts, false, { projectionOnly: true });
@@ -13367,6 +13381,14 @@ export function getGhostRuntimeStates(): ReturnType<GhostRuntime['listStates']> 
 }
 
 export function refreshInstalledPluginApps(): void {
-  refreshPluginApps(getGhostManager().list(), { find: findGhostForInstanceId,
-    evidence: id => getGhostManager().approvedInstallEvidence(id), available: () => !isGhostBoundaryPending() });
+  const manager = getGhostManager();
+  refreshPluginApps(manager.list(), { find: findGhostForInstanceId,
+    evidence: id => manager.approvedInstallEvidence(id), available: () => !isGhostBoundaryPending(),
+    ...(typeof manager.readInstalledInstanceAppAuth === 'function' ? {
+      verify: id => {
+        const auth = manager.readInstalledInstanceAppAuth(id);
+        if (auth === undefined) return undefined;
+        return auth && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(auth.manifest)) ? auth : null;
+      },
+    } : {}) });
 }
