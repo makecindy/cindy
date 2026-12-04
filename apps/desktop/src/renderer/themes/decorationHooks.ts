@@ -12,5 +12,11 @@ export function themeDecorRowProps(selected: boolean) {
   } as const;
 }
 
+/**
+ * A list whose selection may glide between its rows (`row.selected.glideMs`).
+ * Rows glide only within one pane; the pane clips the moving ornament.
+ */
+export const THEME_DECOR_PANE_PROPS = { 'data-theme-decor-pane': '' } as const;
+
 /** The framed message composer card. */
 export const THEME_DECOR_COMPOSER_PROPS = { 'data-theme-decor': 'composer' } as const;

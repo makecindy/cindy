@@ -253,7 +253,9 @@ def validate_decorations(value: object) -> None:
             if placement not in ("frame", "underline"):
                 raise ValueError(f"{name}.placement: expected frame or underline.")
             extra = {"tile", "height", "offset"} if placement == "underline" else {"slice"}
-            obj(raw, DECORATION_ART | {"placement", "inset", "revealMs", "fadeMs", "fadeFrom"} | extra, name)
+            if "glideMs" in raw and state != "selected":
+                raise ValueError(f"{name}.glideMs: only row.selected glides between rows.")
+            obj(raw, DECORATION_ART | {"placement", "inset", "revealMs", "fadeMs", "fadeFrom", "glideMs"} | extra, name)
             size = art(raw, name)
             corner(raw, size, name, False)
             if "tile" in raw and type(raw["tile"]) is not bool:
@@ -265,6 +267,7 @@ def validate_decorations(value: object) -> None:
             optional(raw, "fadeMs", 0, 1000, name)
             if optional(raw, "fadeFrom", 0, 1, name) is not None and "fadeMs" not in raw:
                 raise ValueError(f"{name}.fadeFrom requires fadeMs.")
+            optional(raw, "glideMs", 0, 400, name)
     if "composer" in root:
         composer = obj(root["composer"], {"rest", "focus"}, "decorations.composer")
         for state, raw in composer.items():

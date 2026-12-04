@@ -74,10 +74,15 @@ Host 启动时没有主题包投影；renderer 按当前选择先同步应用配
 v2 主题包文档可带 `decorations`（`shared/themeDecorations.ts` 解析），只含路径数据、数字和颜色，
 不进入外观覆盖链：renderer 的 `themes/theme-service.ts` 与配色同步写入单张生成样式表
 `#theme-decorations`（`themes/decorations.ts`），组件只暴露 `themes/decorationHooks.ts` 的稳定
-挂点；签名由 `ThemeSignature` 在启动品牌画布书写一次、新建任务页静态展示。内置、loose 主题
+挂点；签名由 `ThemeSignature` 在启动品牌画布书写一次、新建任务页静态展示。`row.selected.glideMs`
+由 `themes/decorationGlide.ts` 实现：主题选用时才挂一个只看 `data-theme-decor-state` 的属性观察器，
+外加 `data-theme-decor-pane`（侧栏、设置导航）内的指针与导航键监听（输入时先记下起点行，点击可能
+先重排列表）；选中项在同一 pane 内移动时用临时覆盖层只动画 `transform`，落地行自身装饰隐藏到落地。
+内置、loose 主题
 和 v1 包不带装饰；装饰内未知字段忽略以兼容更新的包，某个槽位的已知字段非法时只丢弃该槽位，
 主题其余部分照常生效（校验脚本仍报错）。回归入口为 `packages.test.ts`、`theme-service.test.ts`、
-`ThemeBrandLockup.test.tsx` 和 `LoginHandoffContext.test.tsx`（签名替换 wordmark 不阻塞启动衔接）。
+`ThemeBrandLockup.test.tsx`、`LoginHandoffContext.test.tsx`（签名替换 wordmark 不阻塞启动衔接）和
+`decorationGlide.test.ts`。
 
 全量恢复仅清外观覆盖，不重置主题模式或家族。字号恢复不清字体家族，壁纸恢复不清字体。
 密度／动效默认 1，不添加可见设置项；动效服从系统减少动效。主题格式与素材限制见内置

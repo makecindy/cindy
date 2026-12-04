@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
-import { themeDecorRowProps } from '@/themes/decorationHooks';
+import { THEME_DECOR_PANE_PROPS, themeDecorRowProps } from '@/themes/decorationHooks';
 import { TAB_LABEL_KEY, type SettingsTab, type VisibleSettingsTab } from '@/lib/tabLabels';
 import { SettingsSearchBox } from './SettingsSearchBox';
 import type { SettingsSearchDocument } from './settingsSearchCatalog';
@@ -161,7 +161,7 @@ export function SettingsSidebarNav({
         additionalDocuments={pluginSearchDocuments}
         onSelect={onSelectSearchResult}
       />
-      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5">
+      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5" {...THEME_DECOR_PANE_PROPS}>
         {items.map(({ id: tabId, label, icon: Icon, selected, onSelect }) => {
           return (
             <button

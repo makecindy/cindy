@@ -121,7 +121,8 @@ export function ThemeSignature({ signature, write = false, label, className, sty
                 d={stroke.d}
                 pathLength={1}
                 fill="none"
-                stroke="#fff"
+                // Luminance mask: white only reveals the artwork; it is not an interface color.
+                stroke="white"
                 strokeWidth={stroke.width ?? defaultPenWidth}
                 strokeLinecap="round"
                 strokeLinejoin="round"

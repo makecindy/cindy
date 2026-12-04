@@ -82,7 +82,7 @@ placement and animation. For example:
 {
   "row": {
     "hover": { "placement": "underline", "viewBox": [0, 0, 120, 8], "fills": ["M0 5 C30 2 60 7 120 4 L120 5 C60 8 30 3 0 6 Z"], "tile": true, "color": "text-primary", "revealMs": 180 },
-    "selected": { "placement": "frame", "viewBox": [0, 0, 96, 40], "paths": ["M5 6 C30 3 70 5 91 5 C93 15 92 28 90 35 C60 37 30 36 6 34 C4 25 4 14 5 6 Z"], "slice": 14, "fadeMs": 70, "fadeFrom": 0.4 }
+    "selected": { "placement": "frame", "viewBox": [0, 0, 96, 40], "paths": ["M5 6 C30 3 70 5 91 5 C93 15 92 28 90 35 C60 37 30 36 6 34 C4 25 4 14 5 6 Z"], "slice": 14, "fadeMs": 70, "fadeFrom": 0.4, "glideMs": 230 }
   },
   "composer": { "rest": { "viewBox": [0, 0, 96, 64], "paths": ["M6 6 C40 3 70 5 90 6 C92 25 91 45 89 58 C60 60 30 59 7 57 C5 40 5 20 6 6 Z"], "slice": 20, "outset": 2 } },
   "selection": { "style": "wavy-underline", "color": "#e8618c" },
@@ -92,7 +92,7 @@ placement and animation. For example:
 
 | Slot | Where Cindy draws it | Fields |
 | --- | --- | --- |
-| `row.hover`, `row.selected` | Sidebar rows (new task, tasks, plugin pages) and settings navigation | `placement: "frame"` covers the row: `slice` keeps corners undistorted, `inset` −8–16px. `placement: "underline"` sits under the content: `inset` 0–48px each side, `height` 2–24px, `offset` −8–16px from the bottom, `tile` repeats at the artwork's aspect ratio. `revealMs` 0–1000 draws in left to right; `fadeMs` 0–1000 settles opacity from `fadeFrom` 0–1. |
+| `row.hover`, `row.selected` | Sidebar rows (new task, tasks, plugin pages) and settings navigation | `placement: "frame"` covers the row: `slice` keeps corners undistorted, `inset` −8–16px. `placement: "underline"` sits under the content: `inset` 0–48px each side, `height` 2–24px, `offset` −8–16px from the bottom, `tile` repeats at the artwork's aspect ratio. `revealMs` 0–1000 draws in left to right; `fadeMs` 0–1000 settles opacity from `fadeFrom` 0–1. `row.selected` only: `glideMs` 0–400 slides the ornament from the previously selected row in the same list (sidebar or settings navigation), slightly past it and back; a row scrolled out of view enters from that edge. |
 | `composer.rest`, `composer.focus` | Border of the framed message composer; `focus` falls back to `rest` | Required `slice`; corners render 1 viewBox unit = 1px. `outset` 0–8px. |
 | `selection` | Selected text outside input fields | `wavy-underline` or `underline` with `thickness` 1–4px and optional `background`; `highlight` requires `background`. Input fields keep the palette highlight. |
 | `signature` | Replaces the wordmark on the startup brand stage, written once per launch, and the logo on the new task page, static | `fill` and/or `lines` (with `lineWidth`). `pen` lists strokes in writing order with `width`; give every stroke `delayMs` and `durationMs`, or none and let `writeMs` 0–1800 divide time by stroke length. Writing ends within 1,800ms so it finishes before the shortest startup screen fades. `pen` defaults to `lines`: with `fill` and `lines` but no `pen`, only the lines are written and the fill appears when writing ends. Fill-only artwork needs `pen` to write. |

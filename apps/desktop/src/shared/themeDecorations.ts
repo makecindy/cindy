@@ -42,6 +42,11 @@ export interface ThemeRowStateDecoration extends ThemeDecorationArt {
   /** Opacity settle when the state starts, from `fadeFrom` to 1. */
   fadeMs?: number;
   fadeFrom?: number;
+  /**
+   * Selected only: when the selection moves within a list, the ornament slides
+   * from the previous row to the new one for up to this long. 0 or absent jumps.
+   */
+  glideMs?: number;
 }
 
 /** A 9-slice frame drawn around a surface, replacing its plain border. */
@@ -106,6 +111,8 @@ export const THEME_DECORATION_LIMITS = {
   underlineOffset: [-8, 16],
   rowMs: [0, 1000],
   fadeFrom: [0, 1],
+  /** A glide is a short transition between rows, within the base motion range. */
+  glideMs: [0, 400],
   selectionThickness: [1, 4],
   signatureWidth: [0.1, 100],
   /** Writing ends within the shortest startup screen (2s for returning sessions). */
@@ -220,6 +227,9 @@ function parseRowState(value: unknown, field: string): ThemeRowStateDecoration {
   const fadeMs = optionalNumber(raw.fadeMs, `${field}.fadeMs`, L.rowMs);
   const fadeFrom = optionalNumber(raw.fadeFrom, `${field}.fadeFrom`, L.fadeFrom);
   if (fadeFrom !== undefined && fadeMs === undefined) fail(`${field}.fadeFrom`);
+  // Only a selection moves between rows; a hover ornament has nowhere to glide from.
+  if (raw.glideMs !== undefined && field !== 'row.selected') fail(`${field}.glideMs`);
+  const glideMs = optionalNumber(raw.glideMs, `${field}.glideMs`, L.glideMs);
   return {
     placement: raw.placement,
     ...base,
@@ -231,6 +241,7 @@ function parseRowState(value: unknown, field: string): ThemeRowStateDecoration {
     ...(revealMs !== undefined ? { revealMs } : {}),
     ...(fadeMs !== undefined ? { fadeMs } : {}),
     ...(fadeFrom !== undefined ? { fadeFrom } : {}),
+    ...(glideMs !== undefined ? { glideMs } : {}),
   };
 }
 

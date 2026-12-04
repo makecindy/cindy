@@ -104,7 +104,7 @@ describe('ThemeService package decorations', () => {
       colors: { ...defaultLight.colors, 'text-primary': 'red;}body{display:none}', 'chat-input-border': 'url(x)' },
       decorations: { composer: { rest: { viewBox, paths: ['M2 2 L38 38'], slice: 12, color: 'chat-input-border' } } } });
     const css = document.getElementById('theme-decorations')!.textContent!;
-    expect(css).toContain(encodeURIComponent('stroke="#000000"'));
+    expect(css).toContain(encodeURIComponent('stroke="currentColor"'));
     expect(css).not.toContain('display');
     expect(css).not.toContain(encodeURIComponent('url(x)'));
   });

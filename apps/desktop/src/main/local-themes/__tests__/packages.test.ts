@@ -229,10 +229,11 @@ describe('theme package installation and loading', () => {
   // No earlier coverage: decorations are new. Unit, real ZIP/disk.
   it('loads v2 decorations and ignores slots this client does not know', async () => {
     const hover = { placement: 'underline', viewBox: [0, 0, 120, 8], paths: ['M0 4 Q30 0 60 4 T120 4'], tile: true, color: 'accent', revealMs: 160 };
+    const selected = { placement: 'frame', viewBox: [0, 0, 48, 34], paths: ['M9 2 Q24 1 39 2 Q46 2 46 9 L46 25 Q46 32 39 32 L9 32 Q2 32 2 25 L2 9 Q2 2 9 2'], slice: 9, glideMs: 230 };
     const signature = { viewBox: [0, 0, 200, 60], lines: ['M10 40 C40 10 60 50 90 20'], lineWidth: 3, writeMs: 1200 };
-    const theme = { ...light, decorations: { row: { hover: { ...hover, glide: 'future' } }, signature, sticker: { at: 'corner' } } };
+    const theme = { ...light, decorations: { row: { hover: { ...hover, wobble: 'future' }, selected }, signature, sticker: { at: 'corner' } } };
     await installThemePackage(await packageFile([theme], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
-    expect(loadLocalThemesSync().themes[0].decorations).toEqual({ row: { hover }, signature });
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual({ row: { hover, selected }, signature });
     expect((await loadLocalThemes()).themes).toEqual(loadLocalThemesSync().themes);
   });
 
@@ -245,6 +246,8 @@ describe('theme package installation and loading', () => {
   it.each([
     [{ row: { hover: { placement: 'underline', viewBox: [0, 0, 10, 4], paths: ['M0 2"/><script>'] }, selected: frame } }, { row: { selected: frame } }],
     [{ row: { selected: { ...frame, slice: 20 } }, selection }, { selection }],
+    [{ row: { hover: { ...frame, glideMs: 200 }, selected: frame } }, { row: { selected: frame } }],
+    [{ row: { selected: { ...frame, glideMs: 401 } }, selection }, { selection }],
     [{ row: { hover: { ...frame, placement: 'corner' } }, selection }, { selection }],
     [{ composer: { rest: { ...frame, placement: undefined, outset: 99 } }, selection }, { selection }],
     [{ composer: { rest: { viewBox: [0, 0, 4096, 40], paths: ['M0 0 L40 40'], slice: 8 } }, selection }, { selection }],

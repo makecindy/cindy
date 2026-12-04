@@ -1,5 +1,6 @@
 import { MODEL_SPECTRUM_COLORS } from '@cindy/model-providers/branding';
 import { colorRegistry } from './color-registry';
+import { setThemeRowGlide } from './decorationGlide';
 import { serializeThemeDecorationCss } from './decorations';
 import { Emitter } from './event';
 import type { ColorIdentifier, ColorValue, Theme } from './types';
@@ -68,6 +69,7 @@ export class ThemeService {
     const decorations = serializeThemeDecorationCss(theme, id => resolveThemeValue(theme, id));
     const decorationStyle = decorations ? this.getOrCreateStyle(THEME_DECORATION_STYLE_ID) : document.getElementById(THEME_DECORATION_STYLE_ID);
     if (decorationStyle) decorationStyle.textContent = decorations;
+    setThemeRowGlide(theme.decorations?.row?.selected?.glideMs);
 
     const root = document.documentElement;
     root.dataset.theme = theme.id;
