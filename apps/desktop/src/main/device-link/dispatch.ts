@@ -1678,6 +1678,31 @@ const acceptedLinkControllers = new Map<string, {
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
 
+const CONTROLLER_RETAINED_VERSION_LIMIT = 4096;
+/**
+ * Tracks the revocation versions `{ control, device }` under which an ordinary peer's
+ * retained reconnect state (remembered topics, offlinePushQueue, remoteInvokeResultOutbox,
+ * completed invoke dedup, history view deltas) was last admitted. Unlike
+ * `acceptedLinkControllers`, entries survive ordinary disconnect (`deactivateControllerState`)
+ * and are cleared only on explicit purge (`purgeRevokedController`) or global teardown
+ * (`dropAllControllers`), so an offline peer reconnecting after a cross-instance revoke->restore
+ * cannot flush pre-revocation backlog.
+ */
+const controllerRetainedStateVersion = new Map<string, { control: number; device: number }>();
+
+function recordControllerRetainedStateVersion(
+  deviceId: string,
+  control: number,
+  device: number,
+): void {
+  if (!deviceId || isScopedPeer(deviceId)) return;
+  controllerRetainedStateVersion.delete(deviceId);
+  if (controllerRetainedStateVersion.size >= CONTROLLER_RETAINED_VERSION_LIMIT) {
+    controllerRetainedStateVersion.delete(controllerRetainedStateVersion.keys().next().value!);
+  }
+  controllerRetainedStateVersion.set(deviceId, { control, device });
+}
+
 function clearAcceptedControllerLinks(): void {
   for (const link of acceptedLinkControllers.values()) {
     link.pendingCatalog?.dispose();
@@ -3610,6 +3635,7 @@ function dropAllControllers(
   remoteExecutionTracker.clearAll();
   topicSubscriptionControllers.clear();
   clearAcceptedControllerLinks();
+  controllerRetainedStateVersion.clear();
   controllerConnectionEpochByDevice.clear();
   controllerLinkGenerationByDevice.clear();
   reportedControllerNameByDevice.clear();
@@ -3760,7 +3786,9 @@ function forgetControllerInvokeState(deviceId: string): void {
 function getTrackedControllerIds(): string[] {
   const ids = new Set<string>([
     ...acceptedLinkControllers.keys(),
+    ...controllerRetainedStateVersion.keys(),
     ...subscriptions.getControllerIds(),
+    ...subscriptions.getKnownControllerIds(),
     ...topicSubscriptionControllers,
     ...reportedControllerNameByDevice.keys(),
   ]);
@@ -3825,14 +3853,45 @@ function isExistingLinkStaleForSettings(src: string, settings: DeviceLinkSetting
   );
 }
 
+function hasRetainedControllerState(deviceId: string): boolean {
+  if (controllerRetainedStateVersion.has(deviceId)) return true;
+  if (topicSubscriptionControllers.has(deviceId)) return true;
+  if (subscriptions.getKnownControllerIds().includes(deviceId)) return true;
+  if (offlinePushQueue.snapshot(deviceId).length > 0) return true;
+  if (remoteInvokeResultOutboxState(deviceId).messages > 0) return true;
+  const prefix = `${deviceId}\u0000`;
+  for (const key of completedRemoteInvokeResults.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether an offline (or active) ordinary peer holds retained reconnect state
+ * (remembered subscriptions, offline pushes, pending invoke results) admitted before
+ * a persisted revocation. Fail-closed when retained state exists without a tracked
+ * version after map eviction and a revocation version is non-zero.
+ */
+function isRetainedStateStaleForSettings(src: string, settings: DeviceLinkSettings): boolean {
+  const controlVer = settings.remoteControlRevocationVersion ?? 0;
+  const deviceVer = effectiveControllerRevocationVersion(settings, src);
+  const retained = controllerRetainedStateVersion.get(src);
+  if (retained) {
+    return retained.control < controlVer || retained.device < deviceVer;
+  }
+  return hasRetainedControllerState(src) && (controlVer > 0 || deviceVer > 0);
+}
+
 /** 显式撤销时清理短时离线队列与 remembered topic，避免恢复后重放撤权期间数据。 */
 function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
   stopFilePeers?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
+  controllerRetainedStateVersion.delete(deviceId);
   topicSubscriptionControllers.delete(deviceId);
   offlinePushQueue.clear(deviceId);
+  clearHistoryViewDeltas(deviceId);
   const wasKnown = subscriptions.getKnownControllerIds().includes(deviceId);
   subscriptions.forgetKnownController(deviceId);
   remoteExecutionTracker.clearDevice(deviceId);
@@ -4107,9 +4166,10 @@ function handleLinkOpen(
   // before admitting the restored link so pre-revocation queued work is fenced immediately.
   syncRemoteControlAccessGeneration();
   noteControllerAccessAllowed(src);
-  if (isExistingLinkStaleForSettings(src, settings)) {
-    // Retire stale pre-revocation state for this peer before accepting its fresh link,
-    // without calling client.closeLink(src) so the new inbound offer remains intact.
+  if (isExistingLinkStaleForSettings(src, settings) || isRetainedStateStaleForSettings(src, settings)) {
+    // Retire stale pre-revocation link and offline reconnect backlog (remembered topics,
+    // offline push queue, pending invoke results, history deltas) BEFORE admitting the
+    // restored link or flushing any backlog, without closing the new inbound offer.
     forgetControllerInvokeState(src);
     purgeRevokedController(src, true);
   }
@@ -4163,6 +4223,11 @@ function handleLinkOpen(
     link.admittedControlRevocationVersion = admittedControlRevocationVersion;
     link.admittedDeviceRevocationVersion = admittedDeviceRevocationVersion;
   }
+  recordControllerRetainedStateVersion(
+    src,
+    admittedControlRevocationVersion,
+    admittedDeviceRevocationVersion,
+  );
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -4594,8 +4659,19 @@ function currentRemoteInvokeAdmissionFailure(src: string): InvokeResultPayload |
     try { activeClient?.closeLink(src, 'revoked', 'inbound'); } catch { /* ignore */ }
     return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
   }
+  if (isRetainedStateStaleForSettings(src, settings)) {
+    forgetControllerInvokeState(src);
+    purgeRevokedController(src);
+  }
   syncRemoteControlAccessGeneration();
   noteControllerAccessAllowed(src);
+  if (!controllerRetainedStateVersion.has(src)) {
+    recordControllerRetainedStateVersion(
+      src,
+      settings.remoteControlRevocationVersion ?? 0,
+      effectiveControllerRevocationVersion(settings, src),
+    );
+  }
   return null;
 }
 
@@ -5629,9 +5705,20 @@ function handleSubscriptionFrame(
     try { activeClient?.closeLink(src, 'revoked', 'inbound'); } catch { /* ignore */ }
     return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
   }
+  if (!isSharedTaskPeer(src) && isRetainedStateStaleForSettings(src, settings)) {
+    forgetControllerInvokeState(src);
+    purgeRevokedController(src);
+  }
   if (!isSharedTaskPeer(src)) {
     syncRemoteControlAccessGeneration();
     noteControllerAccessAllowed(src);
+    if (!controllerRetainedStateVersion.has(src)) {
+      recordControllerRetainedStateVersion(
+        src,
+        settings.remoteControlRevocationVersion ?? 0,
+        effectiveControllerRevocationVersion(settings, src),
+      );
+    }
   }
   const arg = (payload.args ?? [])[0];
   const o =
@@ -7100,6 +7187,7 @@ const __testing = {
     remoteInvokeLinkEpoch.clear();
     topicSubscriptionControllers.clear();
     clearAcceptedControllerLinks();
+    controllerRetainedStateVersion.clear();
     controllerConnectionEpochByDevice.clear();
     controllerLinkGenerationByDevice.clear();
     controllerDisplayNameByDevice.clear();

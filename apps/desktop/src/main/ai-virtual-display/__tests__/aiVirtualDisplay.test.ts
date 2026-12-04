@@ -2487,6 +2487,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       onPeerSendProgress: () => () => undefined,
       getConnectionEpoch: () => 1,
       getPeerLinkGeneration: (peer: string) => linkGenerations.get(peer) ?? 0,
+      getStatus: () => 'online',
       sendLinkAccept,
       closeLink,
       sendPresence,
@@ -2911,6 +2912,252 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         pid: 3004,
         windowId: undefined,
         title: undefined,
+      });
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Offline reconnect + cross-instance revoke/restore + delayed poll regression (tier: unit).
+   * Verifies that retained reconnect backlog (remembered subscriptions, offline push queue,
+   * pending invoke result outbox) carries its admitted revocation version across ordinary
+   * disconnect, is purged BEFORE admitting/flushing on reconnect after a cross-instance
+   * revoke->restore, and the newly restored link stays alive across the subsequent owner poll.
+   */
+  it('purges pre-revocation offline backlog on reconnect after ordinary disconnect + cross-instance revoke->restore while preserving the new link on later poll', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-offline-reconnect-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+      const { client, dispatch, poller, closeLink, sendLinkAccept, unwire } =
+        createHolderDispatchAndPoller(storeHolder, accessHolder, handleRemoteHolder);
+
+      try {
+        poller.refreshBaseline();
+        // Legacy peer connects (subscribes to wildcard '*') under version 0.
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-a-1', payload: {} });
+        expect(sendLinkAccept).toHaveBeenCalledWith('peer-a', 'open-a-1', expect.any(Object));
+
+        // Force an invoke result into remoteInvokeResultOutbox (transient send failure).
+        client.sendInvokeResult.mockImplementationOnce(() => {
+          throw new Error('BACKPRESSURE');
+        });
+        client.emitFrame({
+          v: 1,
+          kind: 'invoke',
+          src: 'peer-a',
+          id: 'req-pre-revoke',
+          payload: { channel: AI_VIRTUAL_DISPLAY_CHANNEL, args: [{ op: 'status' }] },
+        });
+        await vi.waitFor(() => {
+          expect(dispatch.__testing.remoteInvokeResultOutboxSize()).toBe(1);
+        });
+
+        // Ordinary disconnect: removes acceptedLinkControllers entry, retains backlog.
+        dispatch.handleControllerOffline('peer-a');
+        expect(dispatch.getActiveControllers().map((c) => c.deviceId)).not.toContain('peer-a');
+
+        // Push while offline: lands in offlinePushQueue for peer-a's remembered subscription.
+        dispatch.pushToTopicSubscribers('maker:event', {
+          sessionId: 'sess-pre-revoke',
+          event: { type: 'text', text: 'pre-revoke-secret' },
+        });
+        expect(dispatch.__testing.queuedPushesFor('peer-a').length).toBeGreaterThan(0);
+
+        // Passive instance revokes and immediately restores peer-a before any owner poll runs.
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
+        await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+          ids.filter((id) => id !== 'peer-a'),
+        );
+
+        client.sendInvokeResult.mockClear();
+        client.sendPush.mockClear();
+
+        // Peer reconnects BEFORE poller.poll(): must purge pre-revocation outbox & offline pushes
+        // BEFORE accepting/flushing, and never deliver any pre-revocation data.
+        client.emitFrame({ v: 1, kind: 'link-open', src: 'peer-a', id: 'open-a-2', payload: {} });
+        expect(sendLinkAccept).toHaveBeenCalledWith('peer-a', 'open-a-2', expect.any(Object));
+        expect(dispatch.__testing.remoteInvokeResultOutboxSize()).toBe(0);
+        expect(dispatch.__testing.queuedPushesFor('peer-a')).toEqual([]);
+        expect(client.sendInvokeResult).not.toHaveBeenCalled();
+        expect(client.sendPush).not.toHaveBeenCalled();
+
+        // Subsequent owner poll MUST preserve the newly restored link.
+        poller.poll();
+        expect(closeLink).not.toHaveBeenCalledWith('peer-a', expect.anything(), expect.anything());
+        expect(dispatch.getActiveControllers().map((c) => c.deviceId)).toContain('peer-a');
+
+        // Fresh work over the restored link succeeds cleanly.
+        const freshStatus = await dispatch.runInvoke('peer-a', {
+          channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+          args: [{ op: 'status' }],
+        });
+        expect(freshStatus).toMatchObject({ ok: true, result: { ok: true, op: 'status' } });
+      } finally {
+        unwire();
+      }
+    } finally {
+      await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * In-memory observation/bump eviction regression (tier: unit).
+   * Verifies that filling and evicting remoteControlAccessCore's in-memory per-device table
+   * while a virtual-display request is queued NEVER causes a revoked-then-restored device's
+   * generation to compare equal on dequeue — for both persisted cross-instance revocations
+   * and pure in-memory revocations.
+   */
+  it('fences queued virtual-display requests even after in-memory device generation table eviction', async () => {
+    const sharedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ai-vd-mem-evict-'));
+    try {
+      const storeHolder = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      const storeExternal = createDeviceLinkSettingsStore({
+        getUserDataDir: () => sharedDir,
+        withAvailabilityPolicyMutation: (_providerId, work) => work(),
+      });
+      await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
+
+      const accessHolder = createRemoteControlAccess({
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        deviceGenerationLimit: 2,
+      });
+      const h = createHarness();
+      const handleRemoteHolder = createAiVirtualDisplayRemoteHandler({
+        service: h.service,
+        readDeviceLinkSettings: storeHolder.readDeviceLinkSettings,
+        remoteControlAccessGeneration: accessHolder.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessHolder.deviceAccessGeneration,
+        isControllerAccessAllowed: accessHolder.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessHolder.noteControllerAccessDenied,
+      });
+
+      const createHold = h.holdNextCreate();
+      const createPromise = h.service.create({ width: 1280, height: 800 });
+      await createHold.entered;
+
+      // peer-a enqueues work under generation 0.
+      const staleQueuedPromise = handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 4001,
+      });
+
+      // Flood both idle reads and explicit local bumps well past deviceGenerationLimit (2).
+      for (let i = 0; i < 6; i++) {
+        accessHolder.deviceAccessGeneration(`idle-${i}`);
+      }
+      accessHolder.bumpDeviceAccessGeneration('other-1');
+      accessHolder.bumpDeviceAccessGeneration('other-2');
+      accessHolder.bumpDeviceAccessGeneration('other-3');
+
+      // Passive instance revokes and immediately restores peer-a on shared disk (persisted version 1).
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) => [...ids, 'peer-a']);
+      await storeExternal.updateDeviceLinkSetting('revokedControllers', (ids) =>
+        ids.filter((id) => id !== 'peer-a'),
+      );
+
+      createHold.release();
+      const [, staleResult] = await Promise.all([createPromise, staleQueuedPromise]);
+      expect(staleResult).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(h.routeWindowSpy).not.toHaveBeenCalled();
+
+      // Fresh request after restore succeeds cleanly.
+      const freshResult = await handleRemoteHolder('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 4002,
+      });
+      expect(freshResult).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
+      });
+
+      // Also verify pure in-memory revocation followed by in-memory eviction of peer-a's entry.
+      const memSettings = {
+        agentNetEnabled: true,
+        agentNetOnlyEncrypted: false,
+        remoteDesktopEnabled: false,
+        remoteControlEnabled: true,
+        keepAwake: false,
+        revokedControllers: [] as string[],
+        disabledControlDeviceIds: [] as string[],
+        lastKnownDeviceNames: {} as Record<string, string>,
+      };
+      const accessMem = createRemoteControlAccess({
+        readDeviceLinkSettings: () => memSettings,
+        deviceGenerationLimit: 2,
+      });
+      const hMem = createHarness();
+      const handleRemoteMem = createAiVirtualDisplayRemoteHandler({
+        service: hMem.service,
+        readDeviceLinkSettings: () => memSettings,
+        remoteControlAccessGeneration: accessMem.remoteControlAccessGeneration,
+        deviceAccessGeneration: accessMem.deviceAccessGeneration,
+        isControllerAccessAllowed: accessMem.isControllerAccessAllowed,
+        noteControllerAccessDenied: accessMem.noteControllerAccessDenied,
+      });
+
+      const createHoldMem = hMem.holdNextCreate();
+      const createPromiseMem = hMem.service.create({ width: 1280, height: 800 });
+      await createHoldMem.entered;
+
+      const staleMemPromise = handleRemoteMem('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 4003,
+      });
+
+      // Bump peer-a locally, then evict peer-a's in-memory entry by bumping 2 other devices.
+      accessMem.bumpDeviceAccessGeneration('peer-a');
+      accessMem.bumpDeviceAccessGeneration('evict-1');
+      accessMem.bumpDeviceAccessGeneration('evict-2');
+
+      createHoldMem.release();
+      const [, staleMemResult] = await Promise.all([createPromiseMem, staleMemPromise]);
+      expect(staleMemResult).toMatchObject({
+        ok: false,
+        errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      });
+      expect(hMem.routeWindowSpy).not.toHaveBeenCalled();
+
+      const freshMemResult = await handleRemoteMem('peer-a', {
+        op: 'route-window',
+        target: 'window',
+        pid: 4004,
+      });
+      expect(freshMemResult).toMatchObject({
+        ok: true,
+        op: 'route-window',
+        result: { moved: true, displayId: 'vd-1' },
       });
     } finally {
       await fs.rm(sharedDir, { recursive: true, force: true });
