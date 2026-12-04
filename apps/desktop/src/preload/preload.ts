@@ -9386,6 +9386,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       clientId: string,
     ): Promise<{
       canRewind: boolean;
+      queuedBatchMessages?: { clientId: string; content: string }[];
       error?: string;
       filesChanged?: string[];
       insertions?: number;
@@ -9394,7 +9395,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     rewindCommit: (
       sessionId: string,
       clientId: string,
-      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
     ): Promise<unknown> => ipcRenderer.invoke('maker:rewind:commit', sessionId, clientId, opts),
     createSideChat: (sourceSessionId: string) => ipcRenderer.invoke('maker:side-chat:v1', sourceSessionId),
     listSideChats: (sourceSessionId: string) => ipcRenderer.invoke('maker:side-chat:list:v1', sourceSessionId),
