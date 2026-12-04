@@ -6235,7 +6235,7 @@ export class AgentInputCoordinator {
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
     const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
       const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
-        dispatchRefusal: _refusal, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
+        dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
       const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
         ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
         : undefined;
@@ -6385,6 +6385,7 @@ export class AgentInputCoordinator {
     delete (projected as SnapshotQueueItem).dispatchRefusal;
     delete (projected as SnapshotQueueItem).unsentGeneration;
     delete (projected as SnapshotQueueItem).ownedAttachmentReceipts;
+    delete (projected as SnapshotQueueItem).acceptedReplay;
     Reflect.deleteProperty(projected, MCP_APP_MESSAGE_GUARD);
     Reflect.deleteProperty(projected, TASK_ACTION_INPUT_GUARD);
     Reflect.deleteProperty(projected, TELEGRAM_QUESTION_ORIGIN);
@@ -6846,14 +6847,16 @@ export class AgentInputCoordinator {
     state: SessionInputState,
     active: ActiveTurn,
     members: readonly AgentInputQueuedMessage[],
-  ): void {
-    this.restoreBatchRows(state, members.map((member) => {
+  ): AgentInputQueuedMessage[] {
+    const restored = members.map((member) => {
       if (!this.mayHoldStoredRow(active, member)) return member;
       if (active.batchPersistedClientIds?.has(member.clientId)) {
         this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
       }
       return this.storedRowRetryCopy(member);
-    }));
+    });
+    this.restoreBatchRows(state, restored);
+    return restored;
   }
 
   /** Before vendor dispatch the head settles as a single input; its followers go back to
@@ -6862,7 +6865,16 @@ export class AgentInputCoordinator {
     const followers = active.batchItems?.filter(member => member !== head) ?? [];
     if (!followers.length) return;
     this.persistedBatchFollowers.delete(head);
-    this.requeueBatchMembers(sessionId, state, active, followers);
+    const restored = this.requeueBatchMembers(sessionId, state, active, followers);
+    // A replay may itself fail after storing some of its rows. Keep ownership
+    // on the replacement objects, so abandoning its head cannot leave an
+    // automatic follower queued alone (and a preserved attempt can retry it).
+    const replay = this.replayBatches.get(head);
+    if (replay) {
+      const replacements = new Map(followers.map((member, index) => [member, restored[index]!]));
+      this.replayBatches.set(head, { ...replay,
+        followers: replay.followers.map(member => replacements.get(member) ?? member) });
+    }
     active.persisted = active.persisted || active.batchPersistedClientIds?.has(head.clientId) === true;
     active.batchItems = undefined;
     active.replyInputClientIds = undefined;

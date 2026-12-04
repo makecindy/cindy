@@ -7612,7 +7612,7 @@ describe('AgentInputCoordinator send transaction', () => {
           live.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', `${reason} private provider details`));
         }
         const item = makeItem('original', 'first');
-        if (scenario === 'ordinary queue') Object.assign(item, { dispatchRefusal: reason.slice(1, -1) });
+        if (scenario === 'ordinary queue') Object.assign(item, { dispatchRefusal: reason.slice(1, -1), acceptedReplay: true });
         live.coordinator.enqueue(sid, item);
         if (scenario === 'head reordered') {
           live.coordinator.enqueue(sid, makeItem('later', 'second'));
@@ -7637,7 +7637,13 @@ describe('AgentInputCoordinator send transaction', () => {
         const payload = sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
           .pluck().get(sid);
         expect(payload).not.toContain('private provider details');
-        if (scenario === 'ordinary queue') expect(payload).not.toContain('dispatchRefusal');
+        if (scenario === 'ordinary queue') {
+          expect(payload).not.toContain('dispatchRefusal');
+          // #15296: queue input metadata is untrusted; only an internal replay
+          // may write the snapshot's accepted-history-replay marker.
+          expect(payload).not.toContain('accepted-history-replay');
+          expect(payload).not.toContain('acceptedReplay');
+        }
 
         const reopened = createHarness();
         reopened.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
@@ -8781,8 +8787,9 @@ describe('AgentInputCoordinator send transaction', () => {
   });
 
   // 测试价值：经真实 onTurnEvent / autoRetryLastError / drain 入口。自动重试再次启动失败时，队首副本被丢弃，
-  // 后续副本原先留在队列里单独派发（PR #15296 复核）。最小输入：两行批次零产出失败、自动重试的启动失败。tier: unit。
-  it('discards the whole automatic batch replay when its start fails', async () => {
+  // 后续副本原先留在队列里单独派发（PR #15296 复核）。启动前拒绝覆盖不了落库后再次换副本的身份。
+  // 最小输入：两行批次零产出失败、自动重试在落库前或落库后被拒绝。tier: unit。
+  it.each(['before-persist', 'after-persist'] as const)('discards the whole automatic batch replay when its start fails (%s)', async stage => {
     const takeover = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
     const h = createHarness();
     const sid = 'batch-auto-replay-start-failure';
@@ -8801,17 +8808,24 @@ describe('AgentInputCoordinator send transaction', () => {
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'error', takeover.error, { sdkError: 'server_error' });
     await flush();
-    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'remote host unavailable'));
-    const discarded = deferred<void>();
-    h.onDiscardedQueuedMessage.mockImplementation(() => {
-      if (h.onDiscardedQueuedMessage.mock.calls.length === 2) discarded.resolve();
-    });
+    if (stage === 'before-persist') {
+      h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'remote host unavailable'));
+    } else {
+      h.sendToAgent.mockImplementationOnce(async (_session, _message, _create, opts) => {
+        await persistQueuedUserMessage(sid, opts);
+        return sessionDispatchFailure('batch-replay');
+      });
+    }
     await expect(h.coordinator.autoRetryLastError(sid, takeover.sessionTotal)).resolves.toBe('resumed');
-    await discarded.promise;
+    await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     const replayIds = queuedSendClientIds(h.sendToAgent.mock.calls[1]![3]);
     expect(replayIds).toHaveLength(2);
-    expect(h.onDiscardedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual(replayIds);
+    const discardedItems = h.onDiscardedQueuedMessage.mock.calls.map(([, item]) => item);
+    expect(discardedItems.map(item => item.retrySourceClientId)).toEqual(['a', 'b']);
+    expect(discardedItems[0]?.clientId).toBe(replayIds[0]);
+    if (stage === 'before-persist') expect(discardedItems[1]?.clientId).toBe(replayIds[1]);
+    else expect(discardedItems[1]?.supersedesUserClientId).toBe(replayIds[1]);
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
