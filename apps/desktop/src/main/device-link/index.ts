@@ -79,15 +79,39 @@ import {
   type InvokeResultPayload,
   type LinkAcceptPayload,
   type LinkClosePayload,
+  type LinkOpenPayload,
   type NotifyPayload,
   type Envelope,
+  type PushOwnerStamp,
   type PushPayload,
   type NotifySender,
+  PROTOCOL_VERSION,
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
   SSH_ACCESS_ANNOUNCE_CHANNEL,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
+import {
+  closeOutboundLinkViaRemoteDaemon,
+  getActiveRemoteDaemonBridge,
+  invokeOutboundViaRemoteDaemon,
+  isRemoteDesktopDelegatedToDaemon,
+  notifyRemoteDaemonNetworkChanged,
+  openOutboundLinkViaRemoteDaemon,
+  revokeRemoteDaemonEdge,
+  sendNotifyViaRemoteDaemon,
+  sendPushViaRemoteDaemon,
+  syncEdgeConfigToRemoteDaemon,
+  syncSettingsToRemoteDaemon,
+} from '../remote-daemon-bridge/index.desktop.js';
+import type {
+  DaemonInboundLinkSnapshot,
+  RemoteDaemonEdgeConfig,
+  RemoteDaemonEdgeState,
+} from '../../../../remote-daemon/src/protocol.js';
+import { readRelaySecrets } from './selfHostedRelayConfig.js';
+import { createProcessPushSender } from './processPush.js';
+import { ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS } from './agentNetOfficial.js';
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
@@ -132,6 +156,10 @@ import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createDnsFallbackLookup } from './dnsFallbackLookup';
 import {
   wireInboundDispatch,
+  attachDaemonInboundBridge,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  noteDaemonEdgeOffline,
   hasRemoteInvokeWorkForPeer,
   remoteInvokeEpoch,
   setControllersChangedListener,
@@ -654,8 +682,10 @@ const transportTimeoutReopen = createTransportTimeoutReopenLoop({
   // link-close('revoked') 经 routeLinkCloseForReopen 的永久关闭分支终止循环。
   shouldAbort: (deviceId) =>
     shouldAbortTransportTimeoutReopen({
-      clientOnline: client !== null && client.connectionFor(deviceId).getStatus() === 'online',
-      isOwner: arbiter === null || arbiter.isOwner(),
+      clientOnline: isDelegatedToLiveDaemon()
+        ? daemonEdgeState?.connected === true
+        : client !== null && client.connectionFor(deviceId).getStatus() === 'online',
+      isOwner: isDelegatedToLiveDaemon() || arbiter === null || arbiter.isOwner(),
       // 与 openRemoteLink 的 fail-closed 门同源(#1408):本机已对该设备关闭控制
       // 时不重建,避免把被禁用的链路反复拉起又失败空转。
       controlDisabledLocally: readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
@@ -891,6 +921,16 @@ export function hasOfflineDirectPath(deviceId: string): boolean {
 /** A stale REST row may claim online only when this target's current data path is verified. */
 export function isDeviceDataPathAvailable(deviceId: string): boolean {
   if (isAppSessionBoundaryPending()) return false;
+  if (isDelegatedToLiveDaemon()) {
+    return isVerifiedControllerDataPath({
+      linkStatus: daemonEdgeState?.connected ? 'online' : 'stopped',
+      linkReady: daemonOutboundLinks.has(deviceId),
+      offlineDirect: false,
+      presenceAvailable: presenceAvailableByDevice.get(deviceId),
+      revoked: revokedByRemote.has(deviceId),
+      locallyDisabled: readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
+    });
+  }
   const connection = client?.connectionFor(deviceId);
   return isVerifiedControllerDataPath({
     linkStatus: connection?.getStatus() ?? 'stopped',
@@ -1024,8 +1064,8 @@ const pluginSyncAccess = new PluginSyncAccess({
   revokedByRemote: deviceId => revokedByRemote.has(deviceId),
   invalidate: deviceId => pluginDeviceSync.invalidatePeer(deviceId),
   send: (deviceId, frame) => {
-    if (!client) throw new Error('device link unavailable');
-    client.sendPush(deviceId, PLUGIN_SYNC_CHANNEL, frame);
+    if (!client && !isDelegatedToLiveDaemon()) throw new Error('device link unavailable');
+    sendProcessPush(deviceId, PLUGIN_SYNC_CHANNEL, frame);
   },
 });
 
@@ -1084,6 +1124,10 @@ function recoverFromRelayAuthFailure(crossAccount = false, freshRejection = true
 
 /** Only revive currently owned, officially authenticated connections rejected with 401. */
 function reconnectAfterAccessTokenRefresh(): void {
+  if (delegatedToDaemon) {
+    void syncDesktopEdgeConfigToDaemon(true);
+    return;
+  }
   // Read the live client synchronously: no captured client/owner may survive a
   // teardown, account transition or ownership demotion while refresh was pending.
   if (!client || linkTornDown || isAppSessionBoundaryPending() || !arbiter?.isOwner()) return;
@@ -1117,6 +1161,7 @@ export interface DeviceLinkServiceOptions {
     subscribeTaskOverview(listener: () => void): () => void;
   };
   onUpdateRelaunchBusyChanged?: (busy: boolean) => void;
+  onOnline?: () => void;
   /** Host chrome follows the same controller set as CONTROLLED_STATE. */
   onControlledStateChanged?: () => void;
 }
@@ -1124,8 +1169,356 @@ export interface DeviceLinkServiceOptions {
 let stopNetworkWatch: (() => void) | null = null;
 /** Re-uploads this computer's phone share when the remote-control switch decides whether it counts. */
 let taskActivityShareChanged: (() => void) | null = null;
+let delegatedToDaemon = false;
+let daemonEdgeState: RemoteDaemonEdgeState | null = null;
+let onOnlineCallback: (() => void) | undefined;
+const daemonOutboundLinks = new Set<string>();
+const daemonEdgeOnlineWaiters = new Set<{ resolve: () => void; reject: (err: Error) => void }>();
+let onIncomingPresence: ((received: PresenceSnapshot) => void) | null = null;
+let onIncomingFrame: ((env: Envelope) => void) | null = null;
+
+function isDelegatedToLiveDaemon(): boolean {
+  return delegatedToDaemon && isRemoteDesktopDelegatedToDaemon();
+}
+
+/**
+ * Process-level pushes (dictionary, plugin sync, SSH announce) are produced
+ * outside dispatch, so they cannot rely on its active-client routing. While
+ * the daemon owns the edge, send them over the daemon bridge instead of the
+ * stopped embedded client.
+ */
+const sendProcessPush = createProcessPushSender({
+  isDelegatedToLiveDaemon,
+  sendViaRemoteDaemon: (targetDeviceId, channel, payload) =>
+    sendPushViaRemoteDaemon(targetDeviceId, channel, payload),
+  sendEmbedded: (targetDeviceId, channel, payload) => {
+    client?.sendPush(targetDeviceId, channel, payload);
+  },
+});
+
+function isOutboundLinkTornDown(): boolean {
+  return !isDelegatedToLiveDaemon() && linkTornDown;
+}
+
+function settleDaemonEdgeOnlineWaiters(connected: boolean, reason = 'Remote daemon edge is not connected'): void {
+  for (const waiter of [...daemonEdgeOnlineWaiters]) {
+    daemonEdgeOnlineWaiters.delete(waiter);
+    if (connected) waiter.resolve();
+    else waiter.reject(new DeviceLinkError('NOT_CONNECTED', reason));
+  }
+}
+
+function waitForDaemonEdgeOnline(timeoutMs: number): Promise<void> {
+  if (!isDelegatedToLiveDaemon()) {
+    return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
+  }
+  if (daemonEdgeState?.connected) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const waiter = {
+      resolve: () => {
+        clearTimeout(timer);
+        daemonEdgeOnlineWaiters.delete(waiter);
+        resolve();
+      },
+      reject: (err: Error) => {
+        clearTimeout(timer);
+        daemonEdgeOnlineWaiters.delete(waiter);
+        reject(err);
+      },
+    };
+    const timer = setTimeout(() => {
+      waiter.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon edge not online within budget'));
+    }, timeoutMs);
+    timer.unref?.();
+    daemonEdgeOnlineWaiters.add(waiter);
+  });
+}
+
+function bindDaemonInboundBridge(): void {
+  const bridge = getActiveRemoteDaemonBridge();
+  if (!bridge || !isDelegatedToLiveDaemon()) {
+    attachDaemonInboundBridge(null);
+    return;
+  }
+  attachDaemonInboundBridge({
+    isOnline: () => isDelegatedToLiveDaemon() && daemonEdgeState?.connected === true,
+    getConnectionEpoch: () => getActiveRemoteDaemonBridge()?.currentConnectionEpoch ?? 0,
+    getPeerLinkGeneration: (peer) => getActiveRemoteDaemonBridge()?.getInboundLinkGeneration(peer) ?? 0,
+    sendPush: (dst, channel, payload, guard, ownerStamp) => {
+      sendPushViaRemoteDaemon(dst, channel, payload, guard, ownerStamp);
+    },
+  });
+  for (const link of bridge.currentInboundLinks) {
+    noteDaemonInboundLinkAccepted(link);
+  }
+  for (const snap of bridge.currentPresenceSnapshots) {
+    handleDaemonPeerPresence(snap);
+  }
+}
+
+export function handleDaemonInboundLinkAccepted(link: DaemonInboundLinkSnapshot): void {
+  if (!isDelegatedToLiveDaemon()) return;
+  noteDaemonInboundLinkAccepted(link);
+}
+
+export function handleDaemonInboundLinkClosed(event: {
+  srcDeviceId: string;
+  connectionEpoch: number;
+  linkGeneration: number;
+  reason: string;
+}): void {
+  if (!isDelegatedToLiveDaemon()) return;
+  noteDaemonInboundLinkClosed(event.srcDeviceId, event.connectionEpoch, event.linkGeneration);
+}
+
+export function handleDaemonPeerPresence(snapshot: PresenceSnapshot): void {
+  if (!isDelegatedToLiveDaemon()) return;
+  if (!snapshot.online) daemonOutboundLinks.delete(snapshot.deviceId);
+  onIncomingPresence?.(snapshot);
+}
+
+export function handleDaemonRemotePush(event: {
+  srcDeviceId: string;
+  channel: string;
+  payload: unknown;
+  ownerStamp?: PushOwnerStamp;
+}): void {
+  if (!isDelegatedToLiveDaemon()) return;
+  onIncomingFrame?.({
+    v: PROTOCOL_VERSION,
+    kind: 'push',
+    src: event.srcDeviceId,
+    payload: {
+      channel: event.channel,
+      payload: event.payload,
+      ...(event.ownerStamp ? { ownerStamp: event.ownerStamp } : {}),
+    },
+  });
+}
+
+export function handleDaemonRemoteLinkClose(event: {
+  srcDeviceId: string;
+  reason?: LinkClosePayload['reason'];
+}): void {
+  if (!isDelegatedToLiveDaemon()) return;
+  if (event.reason !== 'transport-timeout') {
+    daemonOutboundLinks.delete(event.srcDeviceId);
+  }
+  onIncomingFrame?.({
+    v: PROTOCOL_VERSION,
+    kind: 'link-close',
+    src: event.srcDeviceId,
+    payload: { reason: event.reason },
+  });
+}
+
+function decodeJwtExpiresAtMs(token: string): number | undefined {
+  const parts = token.split('.');
+  if (parts.length < 2) return undefined;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > 0
+      ? claims.exp * 1000
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Build revocable, remote-connection-only edge authorization for the independent
+ * Cindy Remote Daemon (Scheme B-精简):
+ *   1. Official or self-hosted Agent-Net V2: enrolled revocable device certificate
+ *      (Ed25519/X25519, expiresAt verified, no account refresh token).
+ *   2. Self-hosted V1 relay: revocable relay credential + frame-auth seed.
+ *   3. Legacy official V1 relay: short-lived access token kept in daemon memory ONLY.
+ * Never reads or exports `refreshToken`.
+ */
+export async function buildDesktopRemoteDaemonEdgeConfig(renewOfficial = false): Promise<RemoteDaemonEdgeConfig | null> {
+  if (!authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) {
+    return null;
+  }
+  const reportedName = normalizeAgentNetReportedName(deviceName(), 'Cindy');
+  const relay = activeSelfHostedRelay();
+  const allowsLegacy = agentNetAllowsLegacy();
+  const now = Date.now();
+
+  if (isAgentNetActive()) {
+    if (relay) {
+      const secrets = readRelaySecrets(relay.relayId);
+      const enrolled = secrets?.agentNet;
+      if (enrolled && enrolled.certificate.expiresAt > now) {
+        return {
+          mode: 'agent-net',
+          deviceName: reportedName,
+          relayUrl: relay.baseUrl,
+          certificate: enrolled.certificate,
+          rootPublicKey: enrolled.rootPublicKey,
+          signingPrivateKey: enrolled.signingPrivateKey,
+          transportPrivateKey: enrolled.transportPrivateKey,
+          ...(allowsLegacy && relay.credential && relay.ownerPublicKey && relay.signingSeed
+            ? {
+                fallbackWsUrl: wsUrl(),
+                fallbackAuthorizationScheme: 'CindyRelay',
+                fallbackAccessToken: relay.credential,
+                fallbackRelayIdentity: {
+                  relayId: relay.relayId,
+                  deviceId: relay.deviceId,
+                  ownerPublicKey: relay.ownerPublicKey,
+                  signingSeed: relay.signingSeed,
+                },
+              }
+            : {}),
+        };
+      }
+    } else {
+      const base = officialAgentNetBase();
+      if (base) {
+        const secrets = readRelaySecrets(officialAgentNetSlot(base));
+        let enrolled = secrets?.agentNet;
+        if (renewOfficial && enrolled && enrolled.certificate.expiresAt - now <= OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS) {
+          try {
+            await ensureOfficialAgentNetClient(reportedName);
+            enrolled = readRelaySecrets(officialAgentNetSlot(base), { fresh: true })?.agentNet;
+          } catch {
+            return null;
+          }
+        }
+        if (enrolled && enrolled.certificate.expiresAt > Date.now()) {
+          const fallbackToken = allowsLegacy ? authManager.getAccessToken() : null;
+          return {
+            mode: 'agent-net',
+            deviceName: reportedName,
+            relayUrl: base,
+            certificate: enrolled.certificate,
+            rootPublicKey: enrolled.rootPublicKey,
+            signingPrivateKey: enrolled.signingPrivateKey,
+            transportPrivateKey: enrolled.transportPrivateKey,
+            ...(fallbackToken
+              ? {
+                  fallbackWsUrl: officialWsUrl(),
+                  fallbackAuthorizationScheme: 'Bearer',
+                  fallbackAccessToken: fallbackToken,
+                  fallbackExpiresAt: decodeJwtExpiresAtMs(fallbackToken),
+                }
+              : {}),
+          };
+        }
+      }
+    }
+  }
+
+  if (!allowsLegacy) return null;
+
+  if (relay && relay.credential) {
+    return {
+      mode: 'self-hosted-relay',
+      deviceName: reportedName,
+      relayId: relay.relayId,
+      baseUrl: relay.baseUrl,
+      wsUrl: wsUrl(),
+      deviceId: relay.deviceId,
+      ownerPublicKey: relay.ownerPublicKey,
+      credential: relay.credential,
+      ...(relay.signingSeed ? { signingSeed: relay.signingSeed } : {}),
+    };
+  }
+
+  const accessToken =
+    authManager.getAccessToken() ??
+    ((await authManager.refresh().catch(() => false)) ? authManager.getAccessToken() : null);
+  if (!accessToken) return null;
+  return {
+    mode: 'delegated-relay',
+    deviceName: reportedName,
+    wsUrl: officialWsUrl(),
+    accessToken,
+    expiresAt: decodeJwtExpiresAtMs(accessToken),
+  };
+}
+
+export async function syncDesktopEdgeConfigToDaemon(allowRenewal = false): Promise<void> {
+  if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon() ||
+      !authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) return;
+  const renewOfficial = allowRenewal && daemonEdgeState?.issue !== 'device-removed';
+  const owner = activeOwnerScopeKey();
+  const selection = agentNetSelectionKey();
+  const config = await buildDesktopRemoteDaemonEdgeConfig(renewOfficial);
+  if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon() ||
+      !authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending() ||
+      owner !== activeOwnerScopeKey() || selection !== agentNetSelectionKey() ||
+      (renewOfficial && daemonEdgeState?.issue === 'device-removed')) return;
+  if (config || !agentNetAllowsLegacy()) syncEdgeConfigToRemoteDaemon(config);
+}
+
+/**
+ * Hand off single-owner Device Link connection ownership between Desktop's
+ * embedded client and the independent Remote Daemon so at most one process
+ * registers this device identity with the relay / Agent-Net at any time.
+ */
+export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
+  if (delegatedToDaemon === delegated) {
+    if (delegated) {
+      bindDaemonInboundBridge();
+      // teardownActiveLink() reset the sync service when Desktop handed the edge
+      // over; the embedded arbiter will never run onAcquire in this mode.
+      if (authManager.getAuthState().isAuthenticated) pluginDeviceSync.setActive(true);
+      void syncDesktopEdgeConfigToDaemon();
+    }
+    return;
+  }
+  delegatedToDaemon = delegated;
+  if (delegated) {
+    // Release Desktop's embedded connection ownership before daemon takes over.
+    void stopArbitrationAndTeardown().finally(() => {
+      if (!delegatedToDaemon) return;
+      bindDaemonInboundBridge();
+      if (authManager.getAuthState().isAuthenticated) {
+        // The takeover teardown reset plugin sync; keep installed plugins online
+        // now that their frames travel over the daemon bridge.
+        pluginDeviceSync.setActive(true);
+        void syncDesktopEdgeConfigToDaemon(true);
+      }
+    });
+  } else {
+    attachDaemonInboundBridge(null);
+    daemonOutboundLinks.clear();
+    settleDaemonEdgeOnlineWaiters(false, 'Device Link delegation ended');
+    daemonEdgeState = null;
+    if (client && arbiter && authManager.getAuthState().isAuthenticated) {
+      syncWithAuthState(true);
+    }
+  }
+}
+
+export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null): void {
+  const wasConnected = daemonEdgeState?.connected === true;
+  daemonEdgeState = edge;
+  if (!delegatedToDaemon) return;
+  if (edge === null) {
+    attachDaemonInboundBridge(null);
+    daemonOutboundLinks.clear();
+    settleDaemonEdgeOnlineWaiters(false, 'Remote daemon upstream detached');
+  } else if (wasConnected && !edge.connected) {
+    noteDaemonEdgeOffline();
+    daemonOutboundLinks.clear();
+    presenceOnlineByDevice.clear();
+    presenceAvailableByDevice.clear();
+    presenceRemoteDesktopByDevice.clear();
+  }
+  broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
+    status: getDeviceLinkStatus(),
+    directDataDeviceIds: getDirectDataDeviceIds(),
+  });
+  if (edge?.connected && !wasConnected) {
+    settleDaemonEdgeOnlineWaiters(true);
+    onOnlineCallback?.();
+    replayActiveSubscriptions('daemon-edge-online');
+  }
+}
 
 export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): void {
+  onOnlineCallback = options.onOnline;
   installAgentNetMediaRouting();
   // 「保持电脑唤醒」按持久化偏好在启动时应用(与登录 / relay 无关,幂等)。
   const initialSettings = readDeviceLinkSettings();
@@ -1506,6 +1899,31 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // remoteInvoke 的外层门禁,否则自旋)。曾协商可靠传输的 peer 必须先恢复 link，
     // 否则 sessions:list 也只会滞留发送队列，反复得到 BACKPRESSURE。
     probeInvoke: async (deviceId, channel, args) => {
+      if (isDelegatedToLiveDaemon()) {
+        const scope = activeOwnerScopeKey();
+        const closeEpoch = openLinkCloseEpochs.get(deviceId) ?? 0;
+        const assertCurrent = (): void => {
+          if (revokedByRemote.has(deviceId)) {
+            throw new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device');
+          }
+          if (!isDelegatedToLiveDaemon() || activeOwnerScopeKey() !== scope
+            || isAppSessionBoundaryPending() || (openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
+            throw new DeviceLinkError('NOT_CONNECTED', 'responsiveness probe superseded');
+          }
+          assertRemoteControlTargetEnabled(deviceId);
+        };
+        await ensureInvokeLinkReady(
+          () => !daemonOutboundLinks.has(deviceId),
+          () => openRemoteLink(deviceId, { observed: false }),
+          assertCurrent,
+        );
+        assertCurrent();
+        return invokeOutboundViaRemoteDaemon(
+          deviceId,
+          { channel, args },
+          resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        );
+      }
       if (!client)
         throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
       if (parseSharedTaskPeer(deviceId)) {
@@ -1547,7 +1965,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 恢复时主动重放该设备的订阅:熔断 open 期间 subscribe 都被快速失败挡掉了,
       // 不重放的话 push 驱动的列表 / 会话镜像会一直缺流,直到用户手动重试。
       // linkTornDown 闸:teardown 的 resetAll 也会触发本回调,那时不能再发订阅。
-      if (recovered && !linkTornDown && client?.connectionFor(deviceId).getStatus() === 'online') {
+      if (
+        recovered &&
+        !isOutboundLinkTornDown() &&
+        (isDelegatedToLiveDaemon()
+          ? daemonEdgeState?.connected === true
+          : client?.connectionFor(deviceId).getStatus() === 'online')
+      ) {
         replayActiveSubscriptions(`responsiveness-recovered:${shortDeviceRef(deviceId)}`, deviceId);
       }
     },
@@ -1560,8 +1984,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // 真实建链/请求的分享授权检查仍然生效。
     isProbeEligible: (deviceId) =>
       isDeviceResponsivenessProbeEligible({
-        relayOnline: client?.connectionFor(deviceId).getStatus() === 'online' || client?.hasOfflineDirectPath(deviceId) === true,
-        ownsRelay: arbiter?.isOwner() === true,
+        relayOnline: isDelegatedToLiveDaemon()
+          ? daemonEdgeState?.connected === true
+          : client?.connectionFor(deviceId).getStatus() === 'online' || client?.hasOfflineDirectPath(deviceId) === true,
+        ownsRelay: isDelegatedToLiveDaemon() || arbiter?.isOwner() === true,
         presenceAvailable: parseProviderSharePeer(deviceId)?.role === 'host'
           ? isProviderShareHostProbeEligible(deviceId, {
             findActiveShare: (shareId) => findReceivedShareForExecution(shareId, { existingLease: true }),
@@ -1686,6 +2112,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 重连即投递被控端积压的 invoke-result:离线期间 outbox 只做慢速 TTL 出清,
       // 不再自旋重试,上线事件是它的主投递触发点。
       flushRemoteInvokeResultOutboxOnReconnect();
+      options.onOnline?.();
       emitConnectivitySignal({ kind: 'relay-online' });
     }
   });
@@ -1752,7 +2179,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     transportTimeoutReopen.trigger(deviceId);
     return true;
   });
-  client.onPresenceChanged((received: PresenceSnapshot) => {
+  const handlePresenceEvent = (received: PresenceSnapshot): void => {
     const snap = { ...received, app: received.app ?? getControllerApp(received.deviceId) };
     markControllerPresenceFresh(controllerPresenceFreshness, snap.deviceId);
     if (snap.online === true && snap.remoteControlEnabled === false) {
@@ -1830,7 +2257,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }
     // A new app version lifts the controller's "needs a Cindy update" mark for that device.
     if (!isScopedPeer(snap.deviceId)) sshAccessController?.notePeerVersion(snap.deviceId, snap.appVersion);
-  });
+  };
+  onIncomingPresence = handlePresenceEvent;
+  client.onPresenceChanged(handlePresenceEvent);
 
   let updateRelaunchControllersBusy = false;
   let remoteInvokeBusy = false;
@@ -1894,7 +2323,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
 
   // 控制端:被控端转发回来的 push 帧 → re-broadcast 给 renderer 远程视图,
   // 带上来源 deviceId(src),renderer 据此把事件路由到对应远程设备的 store
-  client.onFrame((env: Envelope) => {
+  const handleInboundControlFrame = (env: Envelope): void => {
     if (!env.src) return;
     handleProviderMetadataSourcePush(env);
     // 控制端:被控端撤销访问权限会发 link-close('revoked')。据此移除该被控端的项目/对话 +
@@ -2000,12 +2429,14 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       ...(p.ownerStamp ? { ownerStamp: p.ownerStamp } : {}),
       ...(sourceEpoch !== undefined ? { sourceEpoch } : {}),
     });
-  });
+  };
+  onIncomingFrame = handleInboundControlFrame;
+  client.onFrame(handleInboundControlFrame);
 
   // 词典对等同步:传输能力注入驱动,驱动只管什么时候发、发给谁。
   initVoiceDictionarySync({
     sendState: (deviceId, payload) => {
-      client?.sendPush(deviceId, DL_VOICE_DICTIONARY_SYNC_CHANNEL, payload);
+      sendProcessPush(deviceId, DL_VOICE_DICTIONARY_SYNC_CHANNEL, payload);
     },
     listOnlineDesktopDevices: () =>
       [...presenceOnlineByDevice.entries()]
@@ -2019,7 +2450,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         )
         .map(([deviceId]) => deviceId),
     sendMobileSnapshot: (deviceId, payload) => {
-      client?.sendPush(deviceId, DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL, payload);
+      sendProcessPush(deviceId, DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL, payload);
     },
     listOnlineMobileDevices: () =>
       [...presenceOnlineByDevice.entries()]
@@ -2041,7 +2472,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       })
       .map(deviceId => ({ deviceId, deviceName: presenceNameByDevice.get(deviceId) ?? deviceId.slice(0, 8) })),
     allowed: deviceId => pluginSyncAccess.allowed(deviceId),
-    send: (deviceId, frame) => { if (!client) throw new Error('device link unavailable'); client.sendPush(deviceId, PLUGIN_SYNC_CHANNEL, frame); },
+    send: (deviceId, frame) => {
+      if (!client && !isDelegatedToLiveDaemon()) throw new Error('device link unavailable');
+      sendProcessPush(deviceId, PLUGIN_SYNC_CHANNEL, frame);
+    },
   });
   if (unsubscribeDictionaryChanged) unsubscribeDictionaryChanged();
   unsubscribeDictionaryChanged = onVoiceInputDictionaryChanged((options) => {
@@ -2055,7 +2489,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       .filter(([deviceId, online]) => online && !isScopedPeer(deviceId) && deviceId !== client?.getSelfDeviceId()
         && isDesktopPlatform(getControllerPlatform(deviceId)))
       .map(([deviceId]) => deviceId),
-    sendAnnounce: (deviceId, payload) => client?.sendPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
+    sendAnnounce: (deviceId, payload) => sendProcessPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
     revokeDevice: (deviceId) => revokeController(deviceId),
     deviceName: (deviceId) => getControllerName(deviceId),
     readDeviceDirectory: () => readSshAccessDeviceDirectory(),
@@ -2240,6 +2674,20 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
 }
 
 function syncWithAuthState(isAuthenticated: boolean, realmChanged = false): void {
+  if (!isAuthenticated) {
+    void revokeRemoteDaemonEdge('logout');
+  } else if (delegatedToDaemon) {
+    if (realmChanged) {
+      void revokeRemoteDaemonEdge('account-switch').finally(() => {
+        if (delegatedToDaemon && authManager.getAuthState().isAuthenticated) {
+          void syncDesktopEdgeConfigToDaemon();
+        }
+      });
+    } else {
+      void syncDesktopEdgeConfigToDaemon();
+    }
+    return;
+  }
   if (!client || !arbiter) return;
   if (isAuthenticated) {
     if (realmChanged) {
@@ -2286,6 +2734,12 @@ function restartDeviceLinkForAuthRealmChange(): void {
  * 再按最新地址 / 凭证重新参与仲裁。不重连就会一直连着旧中转。
  */
 export function restartDeviceLinkForRelayChange(): void {
+  if (delegatedToDaemon) {
+    if (authManager.getAuthState().isAuthenticated) {
+      void syncDesktopEdgeConfigToDaemon();
+    }
+    return;
+  }
   if (!client || !arbiter) return;
   if (!authManager.getAuthState().isAuthenticated) return;
   const generation = ++authRealmReconnectGeneration;
@@ -2320,6 +2774,7 @@ function stopArbitrationAndTeardown(): Promise<void> {
  * 这里 await DELETE 真正落盘(带 1.5s 超时兜底,worker 卡死不阻塞登出)。
  */
 export async function releaseDeviceLinkOwnershipBeforeLogout(): Promise<void> {
+  await revokeRemoteDaemonEdge('logout');
   const released = stopArbitrationAndTeardown();
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
@@ -2418,14 +2873,17 @@ export function setRemoteInputPeerReadyListener(listener: (deviceId: string) => 
 
 function replayActiveSubscriptions(reason: string, deviceId?: string): void {
   subscriptionReplayScheduler.replay(reason, deviceId);
-  if (deviceId && !linkTornDown) notifyRemoteInputPeerReady?.(deviceId);
+  if (deviceId && !isOutboundLinkTornDown()) notifyRemoteInputPeerReady?.(deviceId);
 }
 
 const subscriptionReplayScheduler = createSubscriptionReplayScheduler({
   snapshotSubscriptions,
   remoteSubscribe,
-  isLinkTornDown: () => linkTornDown,
-  isRelayOnline: (deviceId) => client?.connectionFor(deviceId).getStatus() === 'online',
+  isLinkTornDown: () => isOutboundLinkTornDown(),
+  isRelayOnline: (deviceId) =>
+    isDelegatedToLiveDaemon()
+      ? daemonEdgeState?.connected === true
+      : client?.connectionFor(deviceId).getStatus() === 'online',
   hasOfflineDirectPath,
   isDeviceUnresponsive: (deviceId) => responsivenessTracker?.isUnresponsive(deviceId) ?? false,
   getPresenceAvailability: (deviceId) => presenceAvailableByDevice.get(deviceId)
@@ -2442,6 +2900,10 @@ function cancelSubscriptionReplay(deviceId: string): void {
 }
 
 export function getDeviceLinkStatus(): DeviceLinkStatus {
+  if (delegatedToDaemon) {
+    if (!authManager.getAuthState().isAuthenticated) return 'stopped';
+    return daemonEdgeState?.connected ? 'online' : 'connecting';
+  }
   return client?.getStatus() ?? 'stopped';
 }
 
@@ -2546,6 +3008,13 @@ export function clearDeviceResponsiveness(deviceId: string): void {
  * client 不拉起,但持有权 / 登录双闸仍在前面,不绕过仲裁。
  */
 export function handleDeviceLinkSystemResume(): void {
+  if (delegatedToDaemon) {
+    if (authManager.getAuthState().isAuthenticated) {
+      notifyRemoteDaemonNetworkChanged();
+      void syncDesktopEdgeConfigToDaemon();
+    }
+    return;
+  }
   if (!client || linkTornDown) return;
   if (arbiter && !arbiter.isOwner()) return;
   if (!authManager.getAuthState().isAuthenticated) return;
@@ -2615,6 +3084,7 @@ export function rejoinThisDevice(options?: { agentNet?: boolean }): Promise<{ ag
  * 未登录 / 服务未初始化不是“被占用”,不能让 UI 显示一条无从处理的占用提示。
  */
 export function isDeviceLinkStandby(): boolean {
+  if (isDelegatedToLiveDaemon()) return false;
   return arbiter?.isStandby() ?? false;
 }
 
@@ -2664,6 +3134,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   // receiving link-close, and it must run before an in-flight inspect/admit
   // can resume after the permission change.
   syncRemoteControlAccessGeneration();
+  syncSettingsToRemoteDaemon();
   client?.sendPresence({ remoteControlEnabled: enabled });
   if (!enabled && client) {
     // 开关关闭立即踢断所有在控链路(server 侧此后也拒转发,双保险)
@@ -2694,6 +3165,7 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
     appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteDesktopEnabled: enabled };
   }
   pollExternalSettingsChange();
+  syncSettingsToRemoteDaemon();
   if (readDeviceLinkSettings().remoteDesktopEnabled === enabled) {
     client?.sendPresence({ remoteDesktopEnabled: enabled });
   }
@@ -2736,6 +3208,7 @@ export async function revokeController(deviceId: string): Promise<void> {
     await updateDeviceLinkSetting('revokedControllers', (latest) =>
       latest.includes(deviceId) ? latest : [...latest, deviceId],
     );
+    syncSettingsToRemoteDaemon();
     pluginSyncAccess.invalidate(deviceId);
     // A revocation is a per-device permission boundary: retire only this
     // controller's retained routing contexts before closing its link.
@@ -2772,6 +3245,7 @@ export async function restoreController(deviceId: string): Promise<void> {
   await updateDeviceLinkSetting('revokedControllers', (latest) =>
     latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest,
   );
+  syncSettingsToRemoteDaemon();
   const { remoteControlEnabled } = readDeviceLinkSettings();
   // Restoration is a new permission for this controller, not another closure.
   // The revoke bump already fenced every context from before it; advancing the
@@ -2796,11 +3270,14 @@ let busyTimer: ReturnType<typeof setInterval> | null = null;
 function startBusyReporting(): void {
   if (busyTimer) return;
   busyTimer = setInterval(() => {
+    // 一次 tick 共用一份 settings 读取，避免 5s 定时器里重复触发同步 stat/read。
+    const latestSettings = readDeviceLinkSettings();
     // keep-awake 与 relay 持有权无关,所有实例都跟随共享 settings:先于 client 守卫执行,
     // 避免被动实例(client 恒 null)漏应用其它实例对 keepAwake 的改写。
-    pollExternalKeepAwakeChange();
+    pollExternalKeepAwakeChange(latestSettings);
+    syncSettingsToRemoteDaemon();
     if (!client) return;
-    pollExternalSettingsChange();
+    pollExternalSettingsChange(latestSettings);
     // Another instance may have changed the master switch, a revocation or the SSH access choice (cheap compare).
     sshAccessTarget?.settingsChanged();
     sshAccessController?.settingsChanged();
@@ -2833,10 +3310,13 @@ function refreshAppliedSettingsSnapshot(): void {
  * 移除撤销 → 补发一次 presence 让控制端重试订阅自动恢复(对齐 restoreController)。
  * 本实例自己的修改在各 mutator 里已即时生效并同步快照,不会走到这里重复应用。
  */
-function pollExternalSettingsChange(): void {
+function pollExternalSettingsChange(
+  prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
+): void {
   if (!client || !arbiter?.isOwner()) return;
   const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } =
+    prefetchedSettings ?? readDeviceLinkSettings();
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
@@ -2897,8 +3377,10 @@ function pollExternalSettingsChange(): void {
  * 共享 settings 里 keepAwake 翻转 → 本进程 start/stop 自己的 blocker。apply 幂等,
  * 基线相等时直接短路。本实例自己的修改在 setKeepAwakeEnabled 里已即时应用并同步基线。
  */
-function pollExternalKeepAwakeChange(): void {
-  const { keepAwake } = readDeviceLinkSettings();
+function pollExternalKeepAwakeChange(
+  prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
+): void {
+  const { keepAwake } = prefetchedSettings ?? readDeviceLinkSettings();
   if (keepAwake === appliedKeepAwake) return;
   appliedKeepAwake = keepAwake;
   keepAwakeController.apply(keepAwake);
@@ -2912,6 +3394,7 @@ function pollExternalKeepAwakeChange(): void {
 /** 控制端 API 的被动态守卫:被动实例的 client 永远 stopped,给出可诊断的明确错误
  * 而不是笼统的 NOT_CONNECTED(renderer 会把后者显示成"重连中"误导用户)。 */
 function assertNotStandby(): void {
+  if (isDelegatedToLiveDaemon()) return;
   if (arbiter && !arbiter.isOwner()) {
     throw new Error(
       '[DEVICE_LINK_STANDBY] device-link is owned by another instance on this machine; use that instance for remote control',
@@ -2935,6 +3418,10 @@ function assertRemoteControlTargetEnabled(deviceId: string): void {
 const CONNECT_READY_TIMEOUT_MS = 1_500;
 
 async function ensureOnlineForRequest(deviceId?: string): Promise<void> {
+  if (isDelegatedToLiveDaemon()) {
+    await waitForDaemonEdgeOnline(CONNECT_READY_TIMEOUT_MS);
+    return;
+  }
   const connection = deviceId ? client?.connectionFor(deviceId) : client;
   if (!connection || connection.getStatus() === 'online'
     || (deviceId && client?.hasOfflineDirectPath(deviceId))) return;
@@ -2953,11 +3440,17 @@ export function getRemoteLinkCloseEpoch(deviceId: string): number {
 /** Bind a multi-call operation to the original target's control grant. */
 export function captureRemoteControlTargetAccess(deviceId: string): () => void {
   const originalClient = client;
+  const originalDelegated = isDelegatedToLiveDaemon();
+  const originalBridge = originalDelegated ? getActiveRemoteDaemonBridge() : null;
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
   return () => {
     assertRemoteControlTargetEnabled(deviceId);
     if (revokedByRemote.has(deviceId)) throw new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device');
-    if (client !== originalClient || getRemoteLinkCloseEpoch(deviceId) !== closeEpoch) {
+    if (
+      isDelegatedToLiveDaemon() !== originalDelegated ||
+      (originalDelegated ? getActiveRemoteDaemonBridge() !== originalBridge : client !== originalClient) ||
+      getRemoteLinkCloseEpoch(deviceId) !== closeEpoch
+    ) {
       throw new DeviceLinkError('NOT_CONNECTED', 'Remote task link changed');
     }
   };
@@ -3035,7 +3528,9 @@ export async function openRemoteLink(
 ): Promise<LinkAcceptPayload> {
   assertNotStandby();
   assertRemoteControlTargetEnabled(deviceId);
-  if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+  if (!isDelegatedToLiveDaemon() && !client) {
+    throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+  }
   // 自动 recover/probe 由 recoverLink + isProbeEligible 挡。presence / subscribe
   // 可以在对端重新授权后走这里接回；终态只在成功建链后清除,失败重试不得提前解闩。
   const existing = openLinkInFlight.get(deviceId);
@@ -3057,7 +3552,9 @@ export async function openRemoteLink(
     if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    if (!isDelegatedToLiveDaemon() && !client) {
+      throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    }
     const existingAfterProbe = openLinkInFlight.get(deviceId);
     if (existingAfterProbe) return existingAfterProbe;
   }
@@ -3069,11 +3566,10 @@ export async function openRemoteLink(
     if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
     }
-    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
     const hasControlSubscription = snapshotSubscriptions(deviceId).some((ref) =>
       ref.topics.some((topic) => topic.startsWith('session:')),
     );
-    const accepted = await client.openLink(deviceId, {
+    const openPayload: LinkOpenPayload = {
       controllerName: deviceName(),
       protocolVersion: 1,
       appVersion: app.getVersion(),
@@ -3083,7 +3579,22 @@ export async function openRemoteLink(
         CONTROLLER_CAPABILITIES,
         hasControlSubscription,
       ),
-    });
+    };
+    if (isDelegatedToLiveDaemon()) {
+      const accepted = await openOutboundLinkViaRemoteDaemon(deviceId, openPayload);
+      if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
+        closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
+      }
+      daemonOutboundLinks.add(deviceId);
+      revokedByRemote.delete(deviceId);
+      if (!isProviderSharePeer(deviceId)) {
+        replayActiveSubscriptions(`daemon-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
+      }
+      return accepted;
+    }
+    if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    const accepted = await client.openLink(deviceId, openPayload);
     revokedByRemote.delete(deviceId);
     return accepted;
   };
@@ -3131,6 +3642,10 @@ export function closeRemoteLink(deviceId: string): void {
   for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
     try { listener(); } catch { /* A consumer must not prevent the explicit close. */ }
   }
+  daemonOutboundLinks.delete(deviceId);
+  if (isDelegatedToLiveDaemon()) {
+    closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
+  }
   client?.closeLink(deviceId, 'user');
 }
 
@@ -3150,6 +3665,9 @@ function assertRemoteControlTargetEnabledAfterReopen(deviceId: string): void {
  * 控制端生成的 `?device=` 链接可能被带回归属设备本机粘贴发送。
  */
 export function getSelfDeviceId(): string | null {
+  if (isDelegatedToLiveDaemon()) {
+    return daemonEdgeState?.selfDeviceId ?? null;
+  }
   return client?.getSelfDeviceId() ?? null;
 }
 
@@ -3233,6 +3751,16 @@ async function remoteInvokeLive(
   // reopen the remote session just to dispose its now-unwanted allocation.
   if (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close') {
     preSend();
+    if (isDelegatedToLiveDaemon()) {
+      if (!daemonOutboundLinks.has(deviceId)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
+      }
+      return invokeOutboundViaRemoteDaemon(
+        deviceId,
+        { channel, args },
+        resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+      );
+    }
     if (!client?.isLinkReady(deviceId))
       throw new DeviceLinkError('LINK_NOT_OPEN', 'file cleanup requires an existing link');
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
@@ -3243,6 +3771,26 @@ async function remoteInvokeLive(
     // fail-closed 边界不得跨 await 失效:等待期间用户可能已关闭该设备控制(复验
     // 授权),或显式 CLOSE_LINK(复验取消代次)(review P1 ×2)。
     preSend();
+    if (isDelegatedToLiveDaemon()) {
+      await ensureInvokeLinkReady(
+        () => !daemonOutboundLinks.has(deviceId),
+        () => openRemoteLink(deviceId, { observed: false }),
+        preSend,
+      );
+      preSend();
+      try {
+        return await invokeOutboundViaRemoteDaemon(
+          deviceId,
+          { channel, args },
+          resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        );
+      } catch (err) {
+        if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
+          daemonOutboundLinks.delete(deviceId);
+        }
+        throw err;
+      }
+    }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
     // 同账号专用的 tryPeerInvoke 不用于 scoped peer；供应商分享直连由 DeviceLinkClient 的可靠传输层处理。
     if (!isScopedPeer(deviceId)) {
@@ -3450,7 +3998,10 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
 
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: BackgroundInvokeOptions): Promise<InvokeResultPayload> {
   options?.preSend?.();
-  if (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId)) {
+  const needsOpen = isDelegatedToLiveDaemon()
+    ? !daemonOutboundLinks.has(deviceId)
+    : (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId));
+  if (needsOpen) {
     assertBackgroundLinkAccepted(await openRemoteLink(deviceId), {
       hasOutboundSubscriptions: () => snapshotSubscriptions(deviceId).length > 0,
       closeLink: () => closeRemoteLink(deviceId),
@@ -3471,7 +4022,9 @@ export async function remoteSubscribe(
   topics = sharedTaskTopics(deviceId, topics);
   assertNotStandby();
   assertRemoteControlTargetEnabled(deviceId);
-  if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+  if (!isDelegatedToLiveDaemon() && !client) {
+    throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+  }
   // 等待期间(上线等待 / 建链等待)窗口可能已退订/销毁(refcount 引用已移除):
   // 按当前快照过滤,只发仍被引用的 topics——照旧发送会在被控端留下本地已无
   // 引用、以后也不会退订的幽灵订阅(mobile 等待后 shouldSend 复验同款)。
@@ -3492,6 +4045,37 @@ export async function remoteSubscribe(
     await ensureOnlineForRequest(deviceId);
     let liveTopics = liveTopicsNow();
     if (liveTopics.length === 0) return { ok: true, result: null };
+    if (isDelegatedToLiveDaemon()) {
+      if (!daemonOutboundLinks.has(deviceId)) {
+        if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
+          throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
+        }
+        await openRemoteLink(deviceId, { observed: false });
+        liveTopics = liveTopicsNow();
+        if (liveTopics.length === 0) return { ok: true, result: null };
+      }
+      if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while restoring subscriptions');
+      }
+      assertRemoteControlTargetEnabledAfterReopen(deviceId);
+      try {
+        return await invokeOutboundViaRemoteDaemon(deviceId, {
+          channel: DL_SUBSCRIBE_CHANNEL,
+          args: [
+            {
+              topics: liveTopics,
+              controllerName: deviceName(),
+              capabilities: [...CONTROLLER_CAPABILITIES],
+            },
+          ],
+        });
+      } catch (err) {
+        if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
+          daemonOutboundLinks.delete(deviceId);
+        }
+        throw err;
+      }
+    }
     if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
     if (client.needsLinkRecovery(deviceId) || (requiresSessionLink(liveTopics) && !client.isLinkReady(deviceId))) {
       if ((openLinkCloseEpochs.get(deviceId) ?? 0) !== closeEpoch) {
@@ -3532,6 +4116,12 @@ export async function remoteUnsubscribe(
 ): Promise<InvokeResultPayload> {
   topics = sharedTaskTopics(deviceId, topics);
   assertNotStandby();
+  if (isDelegatedToLiveDaemon()) {
+    return invokeOutboundViaRemoteDaemon(deviceId, {
+      channel: DL_UNSUBSCRIBE_CHANNEL,
+      args: [{ topics }],
+    });
+  }
   if (!client) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
   return client.invoke(deviceId, { channel: DL_UNSUBSCRIBE_CHANNEL, args: [{ topics }] });
 }
@@ -3585,7 +4175,7 @@ export function sendMobileSessionNotify(payload: {
   /** The alert offers a text reply into this task. */
   reply?: boolean;
 }): boolean {
-  if (!client) return false;
+  if (!isDelegatedToLiveDaemon() && !client) return false;
   // 「消息免打扰」任务不推手机。放在这里而不是各调用方:代输入等旁路不经过
   // notification:show-session-event,这里是所有发起方的唯一出口。
   if (!payload.muteExempt && isSessionNotificationsMutedSync(payload.sessionId)) return false;
@@ -3595,7 +4185,7 @@ export function sendMobileSessionNotify(payload: {
     );
     return false;
   }
-  const selfDeviceId = client.getSelfDeviceId();
+  const selfDeviceId = getSelfDeviceId();
   if (!selfDeviceId) return false;
   const notificationId = mobileNotificationIdentity(payload.remoteDeviceId ?? selfDeviceId, payload.sessionId, payload.kind, payload.eventId);
   // A watching desktop may forward the same stable event even when this host
@@ -3612,23 +4202,24 @@ export function sendMobileSessionNotify(payload: {
   if (!mobileNotifyDeduper.shouldSend(payload.sessionId, payload.kind, now, payload.eventId)) return false;
   const activity = !payload.remoteDeviceId ? notificationActivity?.(payload.sessionId) : undefined;
   if (!payload.muteExempt && shouldSuppressForActivity(payload.kind, activity, payload.attentionExempt)) return false;
-  const sent = sendNotifyToPhones(client,
-    { notificationId, recipientId: authManager.getCurrentUserId() ?? undefined, ...buildSessionNotifyPayload({
-      sessionId: payload.sessionId,
-      title: payload.title,
-      kind: payload.kind,
-      selfDeviceId,
-      ...(payload.remoteDeviceId ? { targetDeviceId: payload.remoteDeviceId } : {}),
-      fallbackBody: payload.fallbackBody ?? getSessionNotificationBody(payload.kind),
-      detail: payload.detail,
-      imageFallback: getNotificationImageLabel(),
-      ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
-      ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
-      ...(payload.permission ? { permission: payload.permission } : {}),
-      ...(payload.question ? { question: payload.question } : {}),
-      ...(payload.reply ? { reply: true } : {}),
-    }) },
-  );
+  const notifyPayload = { notificationId, recipientId: authManager.getCurrentUserId() ?? undefined, ...buildSessionNotifyPayload({
+    sessionId: payload.sessionId,
+    title: payload.title,
+    kind: payload.kind,
+    selfDeviceId,
+    ...(payload.remoteDeviceId ? { targetDeviceId: payload.remoteDeviceId } : {}),
+    fallbackBody: payload.fallbackBody ?? getSessionNotificationBody(payload.kind),
+    detail: payload.detail,
+    imageFallback: getNotificationImageLabel(),
+    ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    ...(payload.permission ? { permission: payload.permission } : {}),
+    ...(payload.question ? { question: payload.question } : {}),
+    ...(payload.reply ? { reply: true } : {}),
+  }) };
+  const sent = isDelegatedToLiveDaemon()
+    ? sendNotifyViaRemoteDaemon(notifyPayload)
+    : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) {
     mobileNotifyDeduper.recordSent(payload.sessionId, payload.kind, now, payload.eventId);
     log.debug(`mobile notify sent: session=${payload.sessionId.slice(0, 8)} kind=${payload.kind}`);
@@ -3664,19 +4255,22 @@ export function sendMobileBotGroupNotify(payload: {
   eventId: string;
   generation?: number;
 }): boolean {
-  if (!client) return false;
+  if (!isDelegatedToLiveDaemon() && !client) return false;
   if (payload.generation !== undefined && payload.generation !== mobileNotifyGeneration) return false;
-  const selfDeviceId = client.getSelfDeviceId();
+  const selfDeviceId = getSelfDeviceId();
   if (!selfDeviceId) return false;
   const key = `bot-group:${payload.groupId}`;
   const now = Date.now();
   if (!mobileNotifyDeduper.shouldSend(key, 'needs-reply', now, payload.eventId)) return false;
-  const sent = sendNotifyToPhones(client, buildBotGroupNotifyPayload({
+  const notifyPayload = buildBotGroupNotifyPayload({
     groupId: payload.groupId,
     title: payload.title,
     body: payload.body,
     selfDeviceId,
-  }));
+  });
+  const sent = isDelegatedToLiveDaemon()
+    ? sendNotifyViaRemoteDaemon(notifyPayload)
+    : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) mobileNotifyDeduper.recordSent(key, 'needs-reply', now, payload.eventId);
   return sent;
 }

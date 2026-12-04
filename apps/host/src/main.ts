@@ -36,6 +36,12 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../remote-daemon/src/protocol.js';
+import {
+  attachHostToRemoteDaemon,
+  isHostRemoteDaemonOptIn,
+  type AttachedHostRemoteDaemonBridge,
+} from './remote-daemon-bridge.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
@@ -57,6 +63,7 @@ import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers, type DeviceView,
+  remoteDesktopVideoIcePath, resolveDesktopVideoIceConfig,
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
@@ -102,7 +109,12 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
-import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
+import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
+import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
+import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -135,6 +147,7 @@ import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
 import { createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { createHostOrca, type HostOrca } from './agent/orca.js';
 import { createHostRemoteWorker } from './agent/orca-remote-worker.js';
@@ -691,6 +704,109 @@ let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
+let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
+
+async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
+  const bridge = remoteDaemonBridge;
+  const link = deviceLink;
+  const owner = activeOwner;
+  const deviceId = currentDeviceId;
+  const isCurrent = () => bridge?.client.isConnected === true && bridge === remoteDaemonBridge &&
+    link === deviceLink && owner === activeOwner && deviceId === currentDeviceId &&
+    !shuttingDown && !isAppSessionBoundaryPending() && account.authenticated && remoteIdentityReady;
+  if (!link || !isCurrent()) return;
+  const config = await link.buildRemoteDaemonEdgeConfig().catch(() => null);
+  if (config && isCurrent()) {
+    bridge?.syncEdgeConfig(config);
+  }
+}
+
+async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteDaemonBridge | null = null): Promise<void> {
+  if (!isHostRemoteDaemonOptIn() || !deviceLink) return;
+  const activeDeviceLink = deviceLink;
+  const isCurrent = () => !shuttingDown && !isAppSessionBoundaryPending() &&
+    deviceLink === activeDeviceLink && remoteDaemonBridge === restartingBridge;
+  if (!isCurrent()) return;
+  let attached: AttachedHostRemoteDaemonBridge | null = null;
+  attached = await attachHostToRemoteDaemon({
+    hostVersion: layout.version,
+    capabilities: activeDeviceLink.sameAccountCapabilities(),
+    ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
+    onInvoke: (src, channel, args) => activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args),
+    onInboundLinkAccepted: (link) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+      }
+    },
+    onInboundLinkClosed: (event) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.handleDaemonInboundLinkClosed(event);
+      }
+    },
+    loadDesktopVideoIce: async (peerDeviceId) => {
+      const owner = activeOwner;
+      const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+      const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+      const isAttached = () => attached !== null && remoteDaemonBridge === attached &&
+        deviceLink === activeDeviceLink && owner === activeOwner && account.authenticated &&
+        !shuttingDown && !isAppSessionBoundaryPending();
+      if (!baseUrl || !isAttached()) return { kind: 'stun' };
+      const ice = await resolveDesktopVideoIceConfig(() => serverApi(
+        peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
+        { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
+      ));
+      return isAttached() ? ice : { kind: 'stun' };
+    },
+    onEdgeStateChanged: (edge) => {
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+      }
+    },
+    onDisconnected: (reason) => {
+      if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
+      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
+      if (reason === 'daemon-shutdown') {
+        void maybeAttachHostRemoteDaemon(attached);
+      } else {
+        remoteDaemonBridge = null;
+        activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null, null);
+      }
+    },
+  });
+  if (!isCurrent()) {
+    attached?.dispose();
+    return;
+  }
+  if (!attached) {
+    if (restartingBridge) {
+      remoteDaemonBridge = null;
+      activeDeviceLink.setDelegatedToDaemon(false, null, null);
+    }
+    return;
+  }
+  remoteDaemonBridge = attached;
+  const currentBridge = attached;
+  const edge = attached.client.currentEdgeState;
+  if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+  activeDeviceLink.setDelegatedToDaemon(
+    true,
+    (patch) => currentBridge.syncSettings(patch),
+    {
+      isOnline: () =>
+        remoteDaemonBridge === currentBridge &&
+        currentBridge.client.isConnected &&
+        currentBridge.client.currentEdgeState?.connected === true,
+      getConnectionEpoch: () => currentBridge.client.currentConnectionEpoch,
+      getPeerLinkGeneration: (peer) => currentBridge.client.getInboundLinkGeneration(peer),
+      sendPush: (dst, channel, payload, guard, ownerStamp) =>
+        currentBridge.sendPush(dst, channel, payload, guard, ownerStamp),
+    },
+  );
+  for (const link of currentBridge.client.currentInboundLinks) {
+    activeDeviceLink.handleDaemonInboundLinkAccepted(link);
+  }
+  await syncHostRemoteDaemonEdgeConfig();
+}
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
@@ -784,6 +900,7 @@ async function performAuthRefresh(): Promise<boolean> {
       account = { authenticated: true, realm: account.realm ?? resolveHostRegion() };
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
       scheduleAuthRefresh(epoch);
+      void syncHostRemoteDaemonEdgeConfig();
       return true;
     }
     deferAuthRefresh(epoch, null);
@@ -1120,7 +1237,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     assertProviderExecutionSupported,
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
-    admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews()),
+    admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews(), readModelDisableOverrides()),
     selfDeviceId: () => currentDeviceId,
     remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
       if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
@@ -1584,6 +1701,60 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       }
     };
     await startScheduler();
+    if (getCurrentDbClientSnapshot()?.client === schedulerOwner && agentGraph) {
+      startupQueuedResumeRunner?.cancel();
+      const resumeScope = activeOwnerScopeKey();
+      const isCurrent = () =>
+        getCurrentDbClientSnapshot()?.client === schedulerOwner &&
+        agentGraph !== null &&
+        activeOwnerScopeKey() === resumeScope &&
+        !isAppSessionBoundaryPending() &&
+        !authClosed &&
+        !inputQueue.isHeldForDesktop();
+      const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
+      const networkRecoveryStore = createNetworkRecoveryStore({
+        filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
+        scopeKey: activeOwnerScopeKey,
+        log: hostLog,
+      });
+      const runner = new StartupQueuedInputResumeRunner({
+        isCurrent,
+        listCandidateSessionIds: listResumableQueuedSessionIds,
+        ensureQueueRestored: async (sessionId) => {
+          await inputQueue.ensureQueueRestored(sessionId);
+        },
+        isEligible: async (sessionId) => {
+          if (!isCurrent() || inputQueue.isTurnRunning(sessionId)) return false;
+          const row = await getSessionRowSnapshot(sessionId);
+          if (!row || row.status !== 'active' || !row.workingDir) return false;
+          if (typeof row.activeTurnStartedAt === 'number' && row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0)) {
+            return false;
+          }
+          if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+          return !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
+            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId)
+            && !networkRecoveryStore.blocksStartupQueueResume(sessionId);
+        },
+        resumeSessionQueue: (sessionId) => inputQueue.resumeRestoredQueueForStartup(sessionId),
+        setTimer: (fn, delayMs) => {
+          const timer = setTimeout(fn, delayMs);
+          timer.unref?.();
+          return timer;
+        },
+        clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        log: (message, fields) => hostLog.info(message, fields),
+      });
+      startupQueuedResumeRunner = runner;
+      void runner.run().catch((error: unknown) => {
+        hostLog.warn('startup queued input auto-resume failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
   }
   void hostModelGroups.refresh();
   const telegramOwner = getCurrentDbClientSnapshot();
@@ -1670,7 +1841,14 @@ setOnSessionTurnEndedPersisted(
 );
 setSessionOpeningModelAdmission(async body => {
   if (isPluginEngineKind(body.agentKind)) {
-    return admitPluginEngineSession(body, getPluginHarnessRegistry().list(), pluginEngineModelsOf, pluginEngineSettingsOf);
+    return admitPluginEngineSession(
+      body,
+      getPluginHarnessRegistry().list(),
+      pluginEngineModelsOf,
+      pluginEngineSettingsOf,
+      undefined,
+      readModelDisableOverrides(),
+    );
   }
   const kind = body.agentKind === 'cc' ? 'claude-code' : body.agentKind;
   const snapshot = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
@@ -2082,8 +2260,12 @@ configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   invalidate: () => {}, // A hand-over rebuilds the canonical runtime before admitting work.
 }));
 
+let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
+
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  startupQueuedResumeRunner?.cancel();
+  startupQueuedResumeRunner = null;
   stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
@@ -2414,6 +2596,9 @@ const serverDeps = {
       // session; the server revoke is best effort (auth/logout.mjs), a failed revoke does not fail the logout.
       const { result, errors } = await runOwnerBoundary(ownerBoundary, {
         beforeDispose: async () => {
+          await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
+          remoteDaemonBridge?.dispose();
+          remoteDaemonBridge = null;
           // Signing out: this profile's SSH keys leave the authorized keys file (ssh-access.ts); never fails the logout.
           await deviceLink?.sshAccessSignedOut().catch(() => undefined);
           return authRefreshFlight;
@@ -2907,6 +3092,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     try { await operation(); } catch (error) { errors.push(error); }
   };
   try {
+    startupQueuedResumeRunner?.cancel();
+    startupQueuedResumeRunner = null;
     // Keep storage alive until all execution and memory writers have settled,
     // but still release every resource when any individual teardown fails.
     await attempt(() => hostScheduler.stop());
@@ -3686,6 +3873,7 @@ server.listen(PORT, '127.0.0.1', () => {
     }
     await ensureRuntime(owner);
     startDeviceLink();
+    void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     if (account.authenticated) { scheduleAuthRefresh(); return; }
@@ -3730,6 +3918,11 @@ const stop = () => {
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
       // Always drain every in-flight writer before releasing the profile lease,
       // including when another startup/auth operation rejected.
+      if (remoteDaemonBridge) {
+        remoteDaemonBridge.prepareForHostUpgrade(layout.version);
+        remoteDaemonBridge.dispose();
+        remoteDaemonBridge = null;
+      }
       const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },

@@ -1812,7 +1812,19 @@
       "resetCount_many": "{{n}} réinitialisations",
       "full": "Plein",
       "notStarted": "Démarre à l'usage",
-      "fromDevice": "Depuis {{name}}"
+      "fromDevice": "Depuis {{name}}",
+      "weeklyCapacity": "Capacité hebd. est.",
+      "monthlyCapacity": "Capacité mens. est.",
+      "windowCapacity": "Capacité est.",
+      "capacitySub": "{{remaining}} restants · ~{{tokens}} tokens",
+      "capacityTokensOnly": "~{{tokens}} tokens",
+      "capacityLeftOnly": "{{remaining}} restants",
+      "capacityLocalOnly": "Estimation locale",
+      "capacityDetail": "Estimé localement à partir de {{samples}} variations de quota ({{delta}}% au total) selon les tarifs API publics. La consommation sur d’autres appareils est exclue.",
+      "capacityDetailCache": "Estimé localement à partir de {{samples}} variations de quota ({{delta}}% au total, {{cache}}% lus en cache) selon les tarifs API publics. La consommation sur d’autres appareils est exclue.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% mesurés",
+      "capacityWarmingEmpty": "Calibration en cours",
+      "capacityWarmingDetail": "Les estimations s’affichent dès {{target}}% de quota consommé localement sur cette période."
     },
     "action": {
       "newTask": "Démarrer une tâche avec {{name}}",
@@ -1961,7 +1973,13 @@
       "moreRunning": "+{{n}} en cours",
       "runningCount_one": "{{n}} en cours",
       "runningCount_other": "{{n}} en cours",
-      "runningCount_many": "{{n}} en cours"
+      "runningCount_many": "{{n}} en cours",
+      "listPlans": "Forfaits",
+      "plansNote": "Estimé localement selon les tarifs API publics et les variations de quota observées sur cet ordinateur."
+    },
+    "plans": {
+      "meta": "{{remaining}} restants · ~{{tokens}} tokens · {{percent}}%",
+      "metaNoTokens": "{{remaining}} restants · {{percent}}%"
     }
   },
   "settings": {
@@ -11767,6 +11785,7 @@
     "modelWeeklyLabel": "{{model}} hebdomadaire",
     "usedPercent": "Utilisé : {{percent}} %",
     "remainingPercent": "Restant : {{percent}} %",
+    "exhausted": "Épuisé",
     "resetIn": "Réinitialisation dans {{duration}}",
     "resetPending": "Réinitialisation : en attente de mise à jour",
     "resetAt": "Réinitialisation {{at}}",
@@ -11789,7 +11808,9 @@
     "paceTrendFast": "Tendance rapide au rythme moyen actuel (estimation approximative)",
     "paceTrendNormal": "Tendance normale au rythme moyen actuel (estimation approximative)",
     "paceTrendSlow": "Tendance lente au rythme moyen actuel (estimation approximative)",
-    "includedLabel": "Dont {{name}}"
+    "includedLabel": "Dont {{name}}",
+    "capacityLine": "{{remaining}} restants / {{full}} total (~{{tokens}} tokens)",
+    "capacityLineNoTokens": "{{remaining}} restants / {{full}} total"
   },
   "usageDetails": {
     "durationSeconds": "{{value}} s",
@@ -18427,6 +18448,18 @@
       "orcaFromWorker": "Message du Worker",
       "orcaFromWorkerBatch": "Rapport système : {{count}} résultats de Worker",
       "orcaFromWorkerNamed": "Message du Worker « {{role}} »",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "{{count}} rapports de Worker",
+        "task": "Autre tâche",
+        "autoDone": "Renvoyé automatiquement à la fin du Worker",
+        "autoFailed": "Worker arrêté sur une erreur · renvoyé automatiquement",
+        "openWorker": "Afficher dans le panneau de collaboration",
+        "openTask": "Ouvrir la tâche",
+        "expand": "Afficher le message entier",
+        "collapse": "Réduire"
+      },
       "hookChannelFrom": "Depuis {{channel}}",
       "deviceSentMobileNamed": "Envoyé depuis le téléphone « {{name}} »",
       "deviceSentMobile": "Envoyé depuis un téléphone",
@@ -19345,12 +19378,14 @@
         "flat": "Liste simple",
         "device": "Appareil",
         "dialogue": "Conversation",
-        "automation": "Automatisation"
+        "automation": "Automatisation",
+        "im": "IM"
       },
       "filterGroupByHint": {
         "device": "Niveau extérieur",
         "dialogue": "Sessions sans projet",
-        "automation": "Exécutions d’automatisations"
+        "automation": "Exécutions d’automatisations",
+        "im": "Tâches des canaux IM"
       },
       "filterGroupByDeviceManualTip": "Le regroupement par appareil n'est pas disponible en tri manuel",
       "deviceGroup": {
@@ -19410,7 +19445,8 @@
       "hideOptions": {
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
-        "teammates": "Tâches des amis"
+        "teammates": "Tâches des amis",
+        "im": "Tâches IM"
       },
       "filterCreatorsNone": "Tout masquer",
       "filterSelectedCreators": "{{count}} sélectionnés",
@@ -19739,6 +19775,10 @@
         "rename": "Renommer le projet",
         "pin": "Épingler le projet",
         "unpin": "Désépingler le projet",
+        "hideProject": "Masquer le projet",
+        "hideProjectTitle": "Masquer {{name}} de la liste des projets ?",
+        "hideProjectDescription": "Les fichiers dans {{path}} et l’historique des tâches seront conservés. La recherche permet de rouvrir les tâches précédentes, y compris celles archivées.",
+        "hideProjectFailed": "Impossible de masquer le projet.",
         "removeFromSidebar": "Retirer le projet de Cindy…",
         "removeFromSidebarConfirmTitle": "Retirer {{name}} de Cindy ?",
         "removeFromSidebarConfirmDescription": "Tâches actives : {{count}}. Elles resteront accessibles dans les conversations.",
@@ -19775,7 +19815,8 @@
         "project": "Projet",
         "dialogue": "Conversation",
         "automation": "Automatisation",
-        "device": "Appareil"
+        "device": "Appareil",
+        "im": "IM"
       },
       "taskStatusHeading": "Statut des sessions",
       "taskStatus": {
@@ -23349,6 +23390,64 @@
           "contact": "Personne à contacter",
           "phone": "Numéro de téléphone",
           "email": "E-mail"
+        },
+        "selfService": {
+          "subtitle": "Saisissez les informations de facturation pour envoyer la demande automatiquement.",
+          "orderSummaryLabel": "Résumé de la commande",
+          "titleTypeLabel": "Type de titulaire",
+          "personalTab": "Particulier",
+          "companyTab": "Entreprise",
+          "titlePlaceholder": "Votre nom ou « Particulier »",
+          "deliveryEmail": "E-mail de réception",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "Contact (facultatif)",
+          "contactPlaceholder": "Nom du contact",
+          "phoneOptional": "Téléphone (facultatif)",
+          "phonePlaceholder": "Numéro de téléphone",
+          "holdHint": "La demande est transmise au service financier 7 jours après le paiement et la facture vous est envoyée par e-mail.",
+          "companyMailHint": "Envoyez l’attestation de remboursement tamponnée et les détails de la commande à",
+          "submitAction": "Envoyer la demande",
+          "submitting": "Envoi…",
+          "detailTitle": "Statut de la facture",
+          "statusLabel": "Statut",
+          "invoiceNumber": "Numéro de facture",
+          "copyNumber": "Copier le numéro de facture",
+          "issuedAt": "Date d’émission",
+          "cancelAction": "Retirer la demande",
+          "canceling": "Retrait…",
+          "statuses": {
+            "REQUESTED": "En attente",
+            "SENT": "En cours",
+            "ISSUED": "Émise",
+            "VOID_REQUESTED": "Annulation en cours",
+            "VOIDED": "Annulée",
+            "REJECTED": "Refusée",
+            "CANCELED": "Retirée"
+          },
+          "statusHints": {
+            "REQUESTED": "Sera transmise au service financier 7 jours après le paiement. Vous pouvez la retirer avant.",
+            "SENT": "Transmise au service financier. Vous recevrez la facture par e-mail dès son émission.",
+            "ISSUED": "Votre facture a été émise et envoyée par e-mail.",
+            "VOID_REQUESTED": "En attente d’annulation par le service financier.",
+            "VOIDED": "Cette facture a été annulée.",
+            "REJECTED": "Cette demande a été refusée. Vous pouvez en soumettre une nouvelle.",
+            "CANCELED": "Cette demande a été retirée. Vous pouvez en soumettre une nouvelle."
+          },
+          "toasts": {
+            "submitted": "Demande de facture envoyée",
+            "canceled": "Demande de facture retirée",
+            "numberCopied": "Numéro de facture copié",
+            "numberCopyFailed": "Impossible de copier le numéro de facture"
+          },
+          "errors": {
+            "titleRequired": "Veuillez saisir l’intitulé de la facture.",
+            "emailInvalid": "Veuillez saisir une adresse e-mail valide.",
+            "invalidParams": "Vérifiez l’intitulé et l’adresse e-mail puis réessayez.",
+            "notAvailable": "Impossible de demander une facture pour cette commande actuellement.",
+            "submitFailed": "Échec de l’envoi de la demande. Réessayez plus tard.",
+            "cancelNotAllowed": "Cette demande est déjà prise en charge et ne peut plus être retirée.",
+            "cancelFailed": "Échec du retrait de la demande. Actualisez puis réessayez."
+          }
         }
       },
       "states": {
@@ -25666,7 +25765,19 @@
     "quotaUpdating": "Quota en attente de mise à jour",
     "quotaResetSoon": "Réinitialisation proche",
     "quotaAverageHint": "Quota hebdomadaire · Poids égal par compte",
-    "quotaResetHint": "Au rythme actuel, du quota pourrait rester à la réinitialisation : jaune sous 24 heures, rouge sous 6 heures."
+    "quotaResetHint": "Au rythme actuel, du quota pourrait rester à la réinitialisation : jaune sous 24 heures, rouge sous 6 heures.",
+    "capacity": {
+      "weeklyLabel": "Capacité hebd. estimée",
+      "monthlyLabel": "Capacité mens. estimée",
+      "readyFull": "{{full}} ({{remaining}} restants · ~{{tokens}} tokens)",
+      "readyTokens": "{{full}} (~{{tokens}} tokens)",
+      "readyRemaining": "{{full}} ({{remaining}} restants)",
+      "warmingProgress": "Calibration ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Calibration avec la consommation locale",
+      "provenance": "Estimé localement d’après {{samples}} variations de quota ({{delta}}% au total) aux tarifs API publics. Le volume réel de tokens dépend des modèles et du cache.",
+      "provenanceCache": "Estimé localement d’après {{samples}} variations de quota ({{delta}}% au total, {{cache}}% lus en cache) aux tarifs API publics. Le volume réel de tokens dépend des modèles et du cache.",
+      "warmingDetail": "Les estimations apparaissent après {{target}}% de consommation de quota observée localement."
+    }
   },
   "sessionNotify": {
     "finished": "Cette tâche a terminé son tour. Sa réponse finale :",

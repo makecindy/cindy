@@ -39,6 +39,8 @@ import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostGroupEntry } from './group-entry.ts';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
+import { installTaskTitleWriter } from '../../../desktop/src/main/maker-ipc/createdTaskTitles.ts';
+import { createHostAutoTitle } from './auto-title.ts';
 import { bindHostGroupExecutionRuntime } from './group-execution-runtime.ts';
 import { createHostSessionReader } from './companion-assembly.ts';
 import { createHostWorktreeLifecycle } from './worktree-lifecycle.ts';
@@ -662,6 +664,31 @@ test('stops new claims at a home move, and settles the already leased input once
   await f.advance();
   assert.equal(f.requests.filter(req => req.route === '/executions/claim' && req.body.executorId.startsWith('host-group:')).length, 1);
   assert.equal(session.sent.length, 1);
+});
+
+// #15489 / Host integration: a mention-only opening must still accept the first topic on reuse.
+test('names the existing group Cindy task from the first later request with text', async t => {
+  const f = await fixture(t);
+  const patches = [];
+  const titles = createHostAutoTitle({
+    getAutoReview: () => null, getMaker: () => null, profileHoldReason: () => null,
+    hasEnabledUserMessageHookGhost: () => false, publish: event => patches.push(event),
+  });
+  installTaskTitleWriter(titles.createdTaskTitleWriter);
+  t.after(() => installTaskTitleWriter(undefined));
+  await f.send('@Cindy', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy task');
+  const first = [...f.executions.values()][0];
+  const title = async () => (await f.database.queryOne('SELECT title FROM sessions WHERE id = ?', [session.id])).title;
+  assert.match(await title(), /Design review$/);
+  done(session);
+  await until(() => first.status === 'succeeded', 'the first execution receipt');
+  await f.send('@Cindy Check the proposal', [f.assistantId]);
+  await f.advance();
+  await until(() => patches.some(event => event.sessionId === session.id && event.patch?.title?.endsWith('Check the proposal')), 'the first topic on the reused task');
+  assert.match(await title(), /Cindy · Check the proposal$/);
+  done(session);
 });
 
 test('routes group Cindy into a visible task, and stops only its leased input', async t => {

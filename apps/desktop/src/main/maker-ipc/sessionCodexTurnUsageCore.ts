@@ -30,7 +30,7 @@ import {
 import { isExclusiveXaiModelId } from '../../shared/subscriptionModels.js';
 import { isCodexGatewayWireModel } from '@cindy/model-providers';
 import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
-import { recordProviderAccountActivity, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
+import { recordProviderAccountActivity, recordSubscriptionCapacityTurn, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import {
   rebroadcastCodexTodayUsage,
@@ -345,6 +345,18 @@ export function recordSessionCodexTurnUsage(
             (segment) => (segment.model ?? turnModel) === row.model,
           );
           const money = computePriceQuoteTurnMoney(row, price, rowSegments);
+          if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+            recordSubscriptionCapacityTurn({
+              sessionId: session.id,
+              agentKind: 'codex',
+              providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+              model: rowModel,
+              billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
+              money,
+              tokens: row,
+              atMs: recordedAt,
+            });
+          }
           if (!money) continue;
           if (isSubscriptionValue || price?.source === 'gateway') {
             await recordModelTurnUsage({
@@ -655,6 +667,18 @@ export function recordSessionCodexTurnUsage(
                 : codexUsageSegments
               : [];
             const money = computePriceQuoteTurnMoney(row, price, segments);
+            if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap && !isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+              recordSubscriptionCapacityTurn({
+                sessionId: session.id,
+                agentKind: 'codex',
+                providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                model: rowModel,
+                billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
+                money,
+                tokens: row,
+                atMs: recordedAt,
+              });
+            }
             if (!money) continue;
             // Only gateway sale prices are actual API spend. Reference quotes
             // remain message-only estimates so history cannot reclassify them.
@@ -694,6 +718,18 @@ export function recordSessionCodexTurnUsage(
                 ? unrecordedSegments.filter(segment => (segment.model ?? turnModel) === row.model)
                 : unrecordedSegments;
               const money = computePriceQuoteTurnMoney(row, price, segments);
+              if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+                recordSubscriptionCapacityTurn({
+                  sessionId: session.id,
+                  agentKind: 'codex',
+                  providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                  model: rowModel,
+                  billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
+                  money,
+                  tokens: row,
+                  atMs: recordedAt,
+                });
+              }
               if (!money) continue;
               if (isSubscriptionValue || price?.source === 'gateway') {
                 await recordModelTurnUsage({
