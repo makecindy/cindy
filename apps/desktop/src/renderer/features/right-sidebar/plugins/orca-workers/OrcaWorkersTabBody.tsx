@@ -15,6 +15,9 @@ import { mergeSessionSources } from '@/features/cc-agent/lib/mergeSessionSources
 import { useDocumentVisible, useWindowVisible } from '@/hooks/useWindowVisible';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { createLogger } from '@/lib/logger';
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { mergeSidebarWindowBack } from '../../lib/mergeSidebarWindowBack';
 import { SidebarHostSessionProvider } from '../../lib/sidebarHostSession';
 import type { TabKindBodyProps } from '../../types';
@@ -69,13 +72,36 @@ export function OrcaWorkersTabBody({
   const { requestStop } = useStopOrcaCollabWithoutNavigation({
     leadSessionId: ctx.sessionId,
   });
-  const closeHandler = useCallback(() => {
-    if (closeDecision === 'close') return true;
-    if (closeDecision === 'stop-team') return requestStop();
-    return false;
-  }, [closeDecision, requestStop]);
+  const canReadLocalBuddy = !isLoading && !leadSession && !ctx.remoteHostId && ctx.deviceLinkDeviceId === null;
+  useEffect(() => {
+    let disposed = false;
+    let closing = false;
+    const stopIntercepting = ctx.setCloseInterceptor(async () => {
+      if (closeDecision === 'close') return true;
+      if (closeDecision === 'stop-team') return requestStop();
+      if (closing || !canReadLocalBuddy || getStickySessionDeviceId(ctx.sessionId) !== undefined) return false;
 
-  useEffect(() => ctx.setCloseInterceptor(closeHandler), [closeHandler, ctx]);
+      // Buddy chats can own a team without appearing in the ordinary task list.
+      const owner = getDataOwnerGeneration();
+      closing = true;
+      try {
+        const session = await readLocalSessionInFlight(ctx.sessionId);
+        if (
+          disposed || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(ctx.sessionId) !== undefined ||
+          session?.id !== ctx.sessionId || session.source !== 'bot' || session.status === 'deleted'
+        ) return false;
+
+        const decision = getOrcaWorkersCloseDecision({ isLoading: false, leadSession: session });
+        return decision === 'stop-team' ? await requestStop() : decision === 'close';
+      } finally {
+        closing = false;
+      }
+    });
+    return () => {
+      disposed = true;
+      stopIntercepting();
+    };
+  }, [canReadLocalBuddy, closeDecision, ctx, requestStop]);
   useEffect(() => {
     if (!active || !shellVisible || !windowVisible) return;
     void revalidateActiveWorkersProjection(ctx.sessionId);

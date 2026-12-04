@@ -10,10 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OrcaWorkersTabBody } from '../OrcaWorkersTabBody';
 import type { OrcaWorkersState } from '../actions';
-import { _resetStore, ensureHydrated, getBucket, importTabSnapshot } from '../../../store';
+import { _resetStore, closeTab, ensureHydrated, getBucket, importTabSnapshot, setTabCloseInterceptor } from '../../../store';
 
 const mocks = vi.hoisted(() => ({
   panelProps: null as Record<string, unknown> | null,
+  getSession: vi.fn(),
+  requestStop: vi.fn(),
 }));
 
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => true }));
@@ -24,6 +26,9 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => [],
   getSessionDeviceId: () => undefined,
 }));
+vi.mock('@/features/device-link/stickySessionOrigin', () => ({
+  getStickySessionDeviceId: () => undefined,
+}));
 vi.mock('@/hooks/useWindowVisible', () => ({
   useWindowVisible: () => true,
   useDocumentVisible: () => true,
@@ -32,7 +37,7 @@ vi.mock('@/features/cc-agent/hooks/useOrcaWorkerAttentionWatcher', () => ({
   useOrcaWorkerAttentionByLeadIds: vi.fn(),
 }));
 vi.mock('@/features/cc-agent/hooks/useStopOrcaCollab', () => ({
-  useStopOrcaCollabWithoutNavigation: () => ({ requestStop: vi.fn() }),
+  useStopOrcaCollabWithoutNavigation: () => ({ requestStop: mocks.requestStop }),
 }));
 vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
   useWorkerProjectionOwner: vi.fn(),
@@ -54,7 +59,8 @@ const ctx = {
   deviceLinkDeviceId: null,
   patchState: vi.fn(),
   onVisibilityChange: vi.fn(),
-  setCloseInterceptor: vi.fn(() => vi.fn()),
+  setCloseInterceptor: (interceptor: Parameters<typeof setTabCloseInterceptor>[1]) =>
+    setTabCloseInterceptor('orca-tab', interceptor),
 };
 
 function deferred<T>() {
@@ -79,9 +85,12 @@ describe('OrcaWorkersTabBody view Worker in main window', () => {
   beforeEach(() => {
     _resetStore();
     mocks.panelProps = null;
+    mocks.getSession.mockReset();
+    mocks.requestStop.mockReset();
     setDetached = vi.fn().mockResolvedValue({ detached: false, lastOpen: true, open: false });
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       platform: 'darwin',
+      localDb: { sessions: { get: mocks.getSession } },
       rightSidebarWindow: { setDetached },
     };
   });
@@ -90,6 +99,48 @@ describe('OrcaWorkersTabBody view Worker in main window', () => {
     cleanup();
     _resetStore();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('honors the stop confirmation when a local Buddy Lead is absent from the task list (#14955)', async () => {
+    importTabSnapshot({
+      sessionId: 'lead-1',
+      tabs: [{ id: 'orca-tab', kind: 'orca-workers', state: {} }],
+      activeTabId: 'orca-tab',
+      persistable: false,
+    });
+    mocks.getSession.mockResolvedValue({ id: 'lead-1', source: 'bot', orcaRole: 'lead' });
+    mocks.requestStop.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
+
+    await act(() => closeTab('lead-1', 'orca-tab'));
+    expect(mocks.requestStop).toHaveBeenCalledOnce();
+    expect(getBucket('lead-1').activeTabId).toBe('orca-tab');
+
+    await act(() => closeTab('lead-1', 'orca-tab'));
+    expect(mocks.requestStop).toHaveBeenCalledTimes(2);
+    expect(getBucket('lead-1').tabs).toEqual([]);
+  });
+
+  it.each([
+    { deviceLinkDeviceId: null, orcaRole: null, closes: true },
+    { deviceLinkDeviceId: 'remote-1', orcaRole: 'lead', closes: false },
+    { deviceLinkDeviceId: undefined, orcaRole: 'lead', closes: false },
+  ])('closes a stale local Buddy tab and vetoes unresolved device ownership ($deviceLinkDeviceId)', async ({
+    deviceLinkDeviceId, orcaRole, closes,
+  }) => {
+    importTabSnapshot({
+      sessionId: 'lead-1',
+      tabs: [{ id: 'orca-tab', kind: 'orca-workers', state: {} }],
+      activeTabId: 'orca-tab',
+      persistable: false,
+    });
+    mocks.getSession.mockResolvedValue({ id: 'lead-1', source: 'bot', orcaRole });
+    render(<OrcaWorkersTabBody ctx={{ ...ctx, deviceLinkDeviceId }} state={{}} active />);
+
+    await act(() => closeTab('lead-1', 'orca-tab'));
+    expect(mocks.getSession).toHaveBeenCalledTimes(closes ? 1 : 0);
+    expect(mocks.requestStop).not.toHaveBeenCalled();
+    expect(getBucket('lead-1').tabs).toHaveLength(closes ? 0 : 1);
   });
 
   it('hands the Worker selection intent to the main window with the memory-only tab snapshot', async () => {
