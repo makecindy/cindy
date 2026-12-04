@@ -5610,4 +5610,53 @@ test('host resumable file transfer rejects inbox, local: workdir, and existing t
     callTransfer({ action: 'finalize', transferId: localDownload.transferId }),
     /FILE_TRANSFER_DENIED/,
   );
+
+  // 5. In-flight finalize when canRegister() flips false AFTER finalize enters atomicCommitStagedFile
+  //    (overwrite target must remain untouched and no commit temp file left behind).
+  canRegisterFlag = true;
+  const overwriteTarget = path.join(localWorkdir, 'keep-original.txt');
+  fs.writeFileSync(overwriteTarget, 'KEEP-ORIGINAL', 'utf8');
+  const overwriteInit = await callTransfer({
+    action: 'init',
+    direction: 'upload',
+    fileName: 'keep-original.txt',
+    size: seedPayload.length,
+    sha256: seedSha,
+    target: { kind: 'workdir', workdir: localWorkdir },
+    conflictPolicy: 'overwrite',
+  });
+  await callTransfer({
+    action: 'chunk',
+    transferId: overwriteInit.transferId,
+    offset: 0,
+    data: seedPayload.toString('base64'),
+    chunkSha256: seedSha,
+  });
+
+  const origLstat = fs.promises.lstat;
+  let targetLstatHits = 0;
+  fs.promises.lstat = async (...args) => {
+    const res = await origLstat.apply(fs.promises, args);
+    if (String(args[0]) === overwriteTarget) {
+      targetLstatHits += 1;
+      // 2nd lstat is `beforeRename` right before atomic fs.rename inside atomicCommitStagedFile.
+      if (targetLstatHits === 2) {
+        canRegisterFlag = false;
+      }
+    }
+    return res;
+  };
+  try {
+    await assert.rejects(
+      callTransfer({ action: 'finalize', transferId: overwriteInit.transferId }),
+      /FILE_TRANSFER_DENIED/,
+    );
+  } finally {
+    fs.promises.lstat = origLstat;
+  }
+  assert.equal(fs.readFileSync(overwriteTarget, 'utf8'), 'KEEP-ORIGINAL');
+  assert.deepEqual(
+    fs.readdirSync(localWorkdir).filter((name) => name.startsWith('.cindy-commit-')),
+    [],
+  );
 });

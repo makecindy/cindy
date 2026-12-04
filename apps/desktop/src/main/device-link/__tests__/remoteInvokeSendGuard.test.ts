@@ -688,6 +688,91 @@ it('stops in-flight Desktop upload and download after closeRemoteLink during loc
       expect(downloaded.savedPath).toBeTruthy();
       expect(await fs.readFile(downloaded.savedPath!)).toEqual(downloadBytes);
     }
+
+    // 4. Upload disconnects during pre-hash (computeFileSha256): rejects cleanly, no pending entry stuck, no RPC/reopen.
+    {
+      const h = makeHarness();
+      let enteredPreHash!: () => void;
+      const preHashPaused = new Promise<void>((r) => {
+        enteredPreHash = r;
+      });
+      let releasePreHash!: () => void;
+      const preHashGate = new Promise<void>((r) => {
+        releasePreHash = r;
+      });
+      let pausedOnce = false;
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (!pausedOnce && String(args[0]) === localSrcPath) {
+          pausedOnce = true;
+          const realRead = handle.read.bind(handle);
+          handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+            enteredPreHash();
+            await preHashGate;
+            return realRead(...readArgs);
+          }) as typeof handle.read;
+        }
+        return handle;
+      });
+      try {
+        const uploadPromise = h.manager.sendFile({
+          peerDeviceId: 'host',
+          localFilePath: localSrcPath,
+          target: { kind: 'workdir', workdir: remoteWorkdir },
+          chunkSize,
+        });
+        await preHashPaused;
+        h.closeRemoteLink('host');
+        releasePreHash();
+        await expect(uploadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(h.manager.list()).toEqual([]);
+        expect(h.sentActions).toEqual([]);
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+
+    // 5. Download disconnects during staging directory preparation: rejects cleanly, no pending entry stuck, no RPC/reopen.
+    {
+      const h = makeHarness();
+      let enteredDirPrep!: () => void;
+      const dirPrepPaused = new Promise<void>((r) => {
+        enteredDirPrep = r;
+      });
+      let releaseDirPrep!: () => void;
+      const dirPrepGate = new Promise<void>((r) => {
+        releaseDirPrep = r;
+      });
+      let pausedOnce = false;
+      const realMkdir = fs.mkdir.bind(fs);
+      const mkdirSpy = vi.spyOn(fs, 'mkdir').mockImplementation(async (...args) => {
+        if (!pausedOnce && String(args[0]) === localStaging) {
+          pausedOnce = true;
+          enteredDirPrep();
+          await dirPrepGate;
+        }
+        return realMkdir(...args);
+      });
+      try {
+        const downloadPromise = h.manager.receiveFile({
+          peerDeviceId: 'host',
+          source: { kind: 'workdir', workdir: remoteWorkdir, relPath: 'download-source.bin' },
+          localDestDir: localReceive,
+          chunkSize,
+        });
+        await dirPrepPaused;
+        h.closeRemoteLink('host');
+        releaseDirPrep();
+        await expect(downloadPromise).rejects.toThrow(/FILE_TRANSFER_CANCELLED/);
+        expect(h.manager.list()).toEqual([]);
+        expect(h.sentActions).toEqual([]);
+        expect(h.reopen).not.toHaveBeenCalled();
+      } finally {
+        mkdirSpy.mockRestore();
+      }
+    }
   } finally {
     await remoteHost.dispose();
     await fs.rm(root, { recursive: true, force: true });

@@ -355,9 +355,11 @@ export async function atomicCommitStagedFile(
   expectedSha256: string,
   expectedSize: number,
   fsOverrides?: AtomicCommitFsOverrides,
+  assertAuthorized?: () => void,
 ): Promise<{ savedPath: string; finalName: string }> {
   const safeName = sanitizeTransferFileName(fileName);
   if (!safeName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
+  assertAuthorized?.();
 
   const linkFile = fsOverrides?.linkFile ?? ((src: string, dst: string) => fs.link(src, dst));
   const openRead = fsOverrides?.openRead ?? ((p: string, flags: number) => fs.open(p, flags));
@@ -367,6 +369,7 @@ export async function atomicCommitStagedFile(
   const ensureStagedDestTemp = async (): Promise<string> => {
     if (stagedDestTempPath) return stagedDestTempPath;
 
+    assertAuthorized?.();
     // Open and verify the source file BEFORE creating any temp file in `destDir`.
     const srcHandle = await openRead(partPath, constants.O_RDONLY | O_NOFOLLOW);
     let dstHandle: FileHandle | null = null;
@@ -374,6 +377,7 @@ export async function atomicCommitStagedFile(
     try {
       const srcStat = await srcHandle.stat({ bigint: true });
       if (!srcStat.isFile()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+      assertAuthorized?.();
 
       dstHandle = await fs.open(
         tempPath,
@@ -384,6 +388,7 @@ export async function atomicCommitStagedFile(
       let written = 0;
       const buf = Buffer.allocUnsafe(256 * 1024);
       while (true) {
+        assertAuthorized?.();
         const { bytesRead } = await srcHandle.read(buf, 0, buf.length, null);
         if (bytesRead === 0) break;
         const slice = buf.subarray(0, bytesRead);
@@ -402,6 +407,7 @@ export async function atomicCommitStagedFile(
       await dstHandle.sync().catch(() => {});
       await dstHandle.close();
       dstHandle = null;
+      assertAuthorized?.();
       stagedDestTempPath = tempPath;
       return tempPath;
     } catch (error) {
@@ -426,6 +432,7 @@ export async function atomicCommitStagedFile(
     }
     // Fast path: atomic hardlink on same filesystem (fails with EEXIST if racing).
     if (!stagedDestTempPath) {
+      assertAuthorized?.();
       try {
         await linkFile(partPath, candidatePath);
         return 'placed';
@@ -442,6 +449,7 @@ export async function atomicCommitStagedFile(
     // then publish atomically and exclusively via `link` without overwriting any existing file.
     // Never fall back to overwriting `rename` under `'rename'` or `'reject'` policies.
     const verifiedTemp = await ensureStagedDestTemp();
+    assertAuthorized?.();
     try {
       await linkFile(verifiedTemp, candidatePath);
       return 'placed';
@@ -466,6 +474,7 @@ export async function atomicCommitStagedFile(
       const tempPath = path.join(destDir, `.cindy-commit-${randomUUID()}.tmp`);
       let publishSource: string | null = null;
       try {
+        assertAuthorized?.();
         try {
           await linkFile(partPath, tempPath);
           publishSource = tempPath;
@@ -476,9 +485,10 @@ export async function atomicCommitStagedFile(
           }
           publishSource = await ensureStagedDestTemp();
         }
-        // Re-check destination is still not a symlink before atomic rename.
+        // Re-check destination is still not a symlink and authorization is still current before atomic rename.
         const beforeRename = await fs.lstat(candidatePath).catch(() => null);
         if (beforeRename?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
+        assertAuthorized?.();
         await fs.rename(publishSource, candidatePath);
         if (publishSource === stagedDestTempPath) stagedDestTempPath = null;
         return { savedPath: candidatePath, finalName: safeName };
@@ -757,6 +767,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
                 const partStat = await fs
                   .lstat(partFilePath(root, existing.transferId))
                   .catch(() => null);
+                check();
                 if (existing.state !== 'completed' && partStat && !partStat.isSymbolicLink()) {
                   existing.receivedBytes = Math.min(partStat.size, existing.size);
                 }
@@ -1062,6 +1073,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
         if (meta.state === 'cancelled') throw new Error('FILE_TRANSFER_CANCELLED');
         if (meta.state !== 'completed') {
           const stat = await fs.lstat(partPath).catch(() => null);
+          check();
           if (!stat || stat.isSymbolicLink()) {
             await removeUploadArtifacts(root, transferId);
             throw new Error('FILE_TRANSFER_NOT_FOUND');
@@ -1110,6 +1122,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
             const existing = Buffer.allocUnsafe(bytes.length);
             let readPos = 0;
             while (readPos < bytes.length) {
+              check();
               const { bytesRead } = await handle.read(
                 existing,
                 readPos,
@@ -1119,6 +1132,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
               if (bytesRead === 0) break;
               readPos += bytesRead;
             }
+            check();
             if (readPos === bytes.length && existing.equals(bytes)) {
               meta.receivedBytes = currentSize;
               meta.updatedAt = now();
@@ -1193,6 +1207,8 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
           meta.conflictPolicy,
           meta.sha256,
           meta.size,
+          undefined,
+          check,
         );
         await fs.rm(partPath, { force: true }).catch(() => {});
         meta.state = 'completed';
@@ -1460,6 +1476,13 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     const { sha256, size } = await computeFileSha256(absPath);
     if (size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
     if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+    if (
+      initialCloseEpoch !== undefined &&
+      deps.getCloseEpoch &&
+      deps.getCloseEpoch(params.peerDeviceId) !== initialCloseEpoch
+    ) {
+      throw new Error('FILE_TRANSFER_CANCELLED');
+    }
 
     const id = randomUUID();
     const control = createResumableTransferControl();
@@ -1495,9 +1518,11 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           throw new Error('FILE_TRANSFER_CANCELLED');
         }
       };
-      assertRunLinkCurrent();
-      const handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
+      let handle: FileHandle | null = null;
       try {
+        assertRunLinkCurrent();
+        handle = await fs.open(absPath, constants.O_RDONLY | O_NOFOLLOW);
+        const activeHandle = handle;
         const invoke: ResumableInvoke = async <T = unknown>(req: ResumableFileTransferRequest) => {
           assertRunLinkCurrent();
           return (await deps.invokePeer(params.peerDeviceId, req, {
@@ -1521,7 +1546,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
             const buf = Buffer.allocUnsafe(length);
             let totalRead = 0;
             while (totalRead < length) {
-              const { bytesRead } = await handle.read(
+              const { bytesRead } = await activeHandle.read(
                 buf,
                 totalRead,
                 length - totalRead,
@@ -1566,7 +1591,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
         emit();
         throw error;
       } finally {
-        await handle.close().catch(() => {});
+        await handle?.close().catch(() => {});
       }
     };
 
@@ -1629,6 +1654,14 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
       !params.localDestDir,
     );
     await fs.mkdir(scope.stagingRoot, { recursive: true, mode: 0o700 });
+    if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+    if (
+      initialCloseEpoch !== undefined &&
+      deps.getCloseEpoch &&
+      deps.getCloseEpoch(params.peerDeviceId) !== initialCloseEpoch
+    ) {
+      throw new Error('FILE_TRANSFER_CANCELLED');
+    }
 
     const id = randomUUID();
     const localPartPath = path.join(scope.stagingRoot, `dl-${id}.part`);
@@ -1686,21 +1719,21 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
           throw new Error('FILE_TRANSFER_CANCELLED');
         }
       };
-      assertRunLinkCurrent();
-      const existingStat = await fs.lstat(localPartPath).catch(() => null);
-      let initialOffset = 0;
-      if (existingStat && !existingStat.isSymbolicLink() && existingStat.isFile()) {
-        initialOffset = existingStat.size;
-      } else {
-        await fs.writeFile(localPartPath, '', { flag: 'wx', mode: 0o600 });
-      }
-      const invoke: ResumableInvoke = async <T = unknown>(req: ResumableFileTransferRequest) => {
-        assertRunLinkCurrent();
-        return (await deps.invokePeer(params.peerDeviceId, req, {
-          preSend: assertRunLinkCurrent,
-        })) as T;
-      };
       try {
+        assertRunLinkCurrent();
+        const existingStat = await fs.lstat(localPartPath).catch(() => null);
+        let initialOffset = 0;
+        if (existingStat && !existingStat.isSymbolicLink() && existingStat.isFile()) {
+          initialOffset = existingStat.size;
+        } else {
+          await fs.writeFile(localPartPath, '', { flag: 'wx', mode: 0o600 });
+        }
+        const invoke: ResumableInvoke = async <T = unknown>(req: ResumableFileTransferRequest) => {
+          assertRunLinkCurrent();
+          return (await deps.invokePeer(params.peerDeviceId, req, {
+            preSend: assertRunLinkCurrent,
+          })) as T;
+        };
         const result = await runResumableDownload({
           source: params.source,
           transferId: remoteId,
@@ -1751,6 +1784,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
               params.conflictPolicy ?? 'rename',
               meta.sha256,
               meta.size,
+              undefined,
+              () => {
+                if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
+              },
             );
             await fs.rm(localPartPath, { force: true }).catch(() => {});
             item.record.fileName = finalName;

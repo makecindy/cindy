@@ -1378,4 +1378,229 @@ describe('resumableFileTransferCore + dispatch security boundaries', () => {
     );
     expect(okRecv.ok).toBe(true);
   });
+
+  // Test value (engineering-conventions §3.2)
+  // - Basis: PR #15382 review — authorization loss mid-request (after entering finalize, upload resume,
+  //   or idempotent chunk replay) must block final file publication / target overwrite / metadata writes
+  //   and clean up any cross-volume staging temp files.
+  // - Coverage gap: prior tests only flipped authorization before the request entered handle().
+  // - Minimal failing input: revoking authorization during cross-volume finalize staging (before rename/link),
+  //   during resume lstat, or during idempotent chunk replay read previously published files or rewrote meta.json.
+  // - Tier: integration (real createResumableFileTransferHost + real filesystem + fs spies).
+  it('blocks in-flight finalize publish, upload resume, and idempotent chunk replay when authorization is revoked mid-request', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-inflight-revoke-'));
+    const workdir = path.join(root, 'workdir');
+    const stagingRoot = path.join(root, 'staging');
+    const receiveRoot = path.join(root, 'receive');
+    await Promise.all([
+      fs.mkdir(workdir, { recursive: true }),
+      fs.mkdir(stagingRoot, { recursive: true }),
+      fs.mkdir(receiveRoot, { recursive: true }),
+    ]);
+
+    let clock = 1_700_000_000_000;
+    let authorized = true;
+    const assertAuthorized = () => {
+      if (!authorized) throw new Error('FILE_TRANSFER_DENIED');
+    };
+    const host = createResumableFileTransferHost({
+      captureOwner: () => ({
+        ownerKey: 'owner-inflight',
+        stagingRoot,
+        receiveRoot,
+        current: () => authorized,
+      }),
+      validateWorkdir: async (dir) => ({ ok: true, canonicalDir: dir }),
+      now: () => clock,
+    });
+
+    const uploadPayload = Buffer.from('NEW-UPLOAD-PAYLOAD-BYTES', 'utf8');
+    const uploadSha = sha256(uploadPayload);
+
+    const seedUploaded = async (
+      fileName: string,
+      conflictPolicy: 'rename' | 'overwrite',
+    ): Promise<string> => {
+      authorized = true;
+      const init = (await host.handle(
+        'peer-1',
+        {
+          action: 'init',
+          direction: 'upload',
+          fileName,
+          size: uploadPayload.length,
+          sha256: uploadSha,
+          target: { kind: 'workdir', workdir },
+          conflictPolicy,
+        },
+        assertAuthorized,
+      )) as { transferId: string };
+      await host.handle(
+        'peer-1',
+        {
+          action: 'chunk',
+          transferId: init.transferId,
+          offset: 0,
+          data: uploadPayload.toString('base64'),
+          chunkSha256: uploadSha,
+        },
+        assertAuthorized,
+      );
+      return init.transferId;
+    };
+
+    try {
+      // 1. In-flight cross-volume overwrite finalize: revoke right before final rename.
+      //    Original target file must remain intact and zero `.cindy-commit-*.tmp` files may remain.
+      {
+        const targetPath = path.join(workdir, 'existing.txt');
+        await fs.writeFile(targetPath, 'ORIGINAL-TARGET-CONTENT', 'utf8');
+        const txId = await seedUploaded('existing.txt', 'overwrite');
+
+        const realLink = fs.link.bind(fs);
+        const linkSpy = vi.spyOn(fs, 'link').mockImplementation(async (src, dst) => {
+          if (String(dst).startsWith(workdir)) {
+            const err = new Error('EXDEV') as NodeJS.ErrnoException;
+            err.code = 'EXDEV';
+            throw err;
+          }
+          return realLink(src, dst);
+        });
+        const realLstat = fs.lstat.bind(fs);
+        let lstatTargetCount = 0;
+        const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
+          const res = await realLstat(...args);
+          if (String(args[0]) === targetPath) {
+            lstatTargetCount += 1;
+            // 1st lstat is initial overwrite check; 2nd lstat is `beforeRename` right after cross-volume copy+sync.
+            if (lstatTargetCount === 2) {
+              authorized = false;
+            }
+          }
+          return res;
+        });
+        try {
+          await expect(
+            host.handle('peer-1', { action: 'finalize', transferId: txId }, assertAuthorized),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          linkSpy.mockRestore();
+          lstatSpy.mockRestore();
+        }
+        expect(await fs.readFile(targetPath, 'utf8')).toBe('ORIGINAL-TARGET-CONTENT');
+        const leftoverTmp = (await fs.readdir(workdir)).filter((name) =>
+          name.startsWith('.cindy-commit-'),
+        );
+        expect(leftoverTmp).toEqual([]);
+      }
+
+      // 2. In-flight cross-volume rename finalize: revoke right after staging temp sync, before final link.
+      //    Final file must not be created and staging temp file must be removed.
+      {
+        const txId = await seedUploaded('brand-new.txt', 'rename');
+        const realLink = fs.link.bind(fs);
+        const linkSpy = vi.spyOn(fs, 'link').mockImplementation(async (src, dst) => {
+          if (String(src).endsWith('.part') && String(dst).startsWith(workdir)) {
+            const err = new Error('EXDEV') as NodeJS.ErrnoException;
+            err.code = 'EXDEV';
+            throw err;
+          }
+          return realLink(src, dst);
+        });
+        const realOpen = fs.open.bind(fs);
+        const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await realOpen(...args);
+          if (String(args[0]).includes('.cindy-commit-')) {
+            const realSync = handle.sync.bind(handle);
+            handle.sync = async () => {
+              await realSync();
+              authorized = false;
+            };
+          }
+          return handle;
+        });
+        try {
+          await expect(
+            host.handle('peer-1', { action: 'finalize', transferId: txId }, assertAuthorized),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          linkSpy.mockRestore();
+          openSpy.mockRestore();
+        }
+        const entries = await fs.readdir(workdir);
+        expect(entries).not.toContain('brand-new.txt');
+        expect(entries.filter((name) => name.startsWith('.cindy-commit-'))).toEqual([]);
+      }
+
+      // 3. In-flight upload resume: revoke during async lstat(partPath) before writeMetaAtomic.
+      {
+        const txId = await seedUploaded('resume-check.txt', 'rename');
+        const metaPath = path.join(stagingRoot, `${txId}.meta.json`);
+        const partPath = path.join(stagingRoot, `${txId}.part`);
+        const metaBefore = await fs.readFile(metaPath, 'utf8');
+        clock += 5_000;
+
+        const realLstat = fs.lstat.bind(fs);
+        const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
+          const res = await realLstat(...args);
+          if (String(args[0]) === partPath) {
+            authorized = false;
+          }
+          return res;
+        });
+        try {
+          await expect(
+            host.handle('peer-1', { action: 'resume', transferId: txId }, assertAuthorized),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          lstatSpy.mockRestore();
+        }
+        expect(await fs.readFile(metaPath, 'utf8')).toBe(metaBefore);
+      }
+
+      // 4. In-flight idempotent chunk replay: revoke during async handle.read before writeMetaAtomic.
+      {
+        const txId = await seedUploaded('replay-check.txt', 'rename');
+        const metaPath = path.join(stagingRoot, `${txId}.meta.json`);
+        const partPath = path.join(stagingRoot, `${txId}.part`);
+        const metaBefore = await fs.readFile(metaPath, 'utf8');
+        clock += 5_000;
+
+        const realOpen = fs.open.bind(fs);
+        const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await realOpen(...args);
+          if (String(args[0]) === partPath) {
+            const realRead = handle.read.bind(handle);
+            handle.read = (async (...readArgs: Parameters<typeof handle.read>) => {
+              const res = await realRead(...readArgs);
+              authorized = false;
+              return res;
+            }) as typeof handle.read;
+          }
+          return handle;
+        });
+        try {
+          await expect(
+            host.handle(
+              'peer-1',
+              {
+                action: 'chunk',
+                transferId: txId,
+                offset: 0,
+                data: uploadPayload.toString('base64'),
+                chunkSha256: uploadSha,
+              },
+              assertAuthorized,
+            ),
+          ).rejects.toThrow(/FILE_TRANSFER_DENIED/);
+        } finally {
+          openSpy.mockRestore();
+        }
+        expect(await fs.readFile(metaPath, 'utf8')).toBe(metaBefore);
+      }
+    } finally {
+      await host.dispose();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
