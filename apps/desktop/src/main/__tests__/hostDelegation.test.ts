@@ -10,6 +10,7 @@ import {
   PROXIED_CHANNELS,
   claimProxiedChannels,
   createHostClient,
+  createHostRelaunchActivityClientDelegate,
   installUnsupportedMakerFallbacks,
   registerHostDelegatedIpc,
   resolveHostDelegation,
@@ -571,4 +572,132 @@ it('enforces trusted renderer admission for local-db:messages:work-details in Ho
     client: { request: async () => ({ messages: [] }) },
   });
   await expect(noGuardHandlers.get('local-db:messages:work-details')!(event, 's1', {}, {})).rejects.toThrow(/Trusted renderer admission is required/);
+});
+
+it('proxies update-relaunch:blocking-activity and blocking-summary with trusted admission, local driver busy, post-await re-check, and unconditional fail-closed', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const ipcMain = {
+    handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
+    removeHandler: (ch: string) => handlers.delete(ch),
+  };
+  const trusted = { sender: { id: 1 } } as unknown as IpcMainInvokeEvent;
+  const untrusted = { sender: { id: 2 } } as unknown as IpcMainInvokeEvent;
+  let localBusy = false;
+  let flipLocalBusyDuringRequest = false;
+  let nextResponse: unknown = { busy: false };
+  let nextError: Error | null = null;
+  const calls: Array<{ path: string; body: unknown }> = [];
+  const client = {
+    request: async (reqPath: string, body: unknown) => {
+      calls.push({ path: reqPath, body });
+      if (flipLocalBusyDuringRequest) localBusy = true;
+      if (nextError) throw nextError;
+      return nextResponse;
+    },
+  };
+
+  registerHostDelegatedIpc({
+    ipcMain,
+    client,
+    assertTrusted: (ev) => {
+      if (ev !== trusted) throw new Error('PERMISSION_DENIED');
+    },
+    relaunchActivity: {
+      isLocalBusy: () => localBusy,
+    },
+  });
+
+  const blocking = handlers.get('update-relaunch:blocking-activity')!;
+  const summary = handlers.get('update-relaunch:blocking-summary')!;
+  expect(blocking).toBeTypeOf('function');
+  expect(summary).toBeTypeOf('function');
+
+  // 1. Untrusted sender is rejected before touching local state or Host
+  await expect(blocking(untrusted)).rejects.toThrow('PERMISSION_DENIED');
+  await expect(summary(untrusted)).rejects.toThrow('PERMISSION_DENIED');
+  expect(calls).toHaveLength(0);
+
+  // 2. Host idle -> false; silent flag sanitized strictly to boolean true
+  await expect(blocking(trusted, { silent: true, extra: 'drop' })).resolves.toBe(false);
+  expect(calls.at(-1)).toEqual({ path: '/api/relaunch/blocking-activity', body: { silent: true } });
+  await expect(blocking(trusted, { silent: 'yes' })).resolves.toBe(false);
+  expect(calls.at(-1)).toEqual({ path: '/api/relaunch/blocking-activity', body: {} });
+
+  // 3. Host busy summary forwards categories and companionNames; malformed response fails closed with empty arrays
+  nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: ['companion'], companionNames: ['Alice'] });
+  nextResponse = { busy: 'not-a-bool', categories: ['companion'], companionNames: ['Alice'] };
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+
+  // 4. Local driver maintenance short-circuits both blocking-activity and blocking-summary (generic warning, no partial categories)
+  localBusy = true;
+  nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
+  const callsBeforeLocal = calls.length;
+  await expect(blocking(trusted)).resolves.toBe(true);
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+  expect(calls.length).toBe(callsBeforeLocal);
+  localBusy = false;
+
+  // 5. Local driver maintenance starting mid-flight during await flips idle Host responses to busy (generic warning)
+  nextResponse = { busy: false, categories: [], companionNames: [] };
+  flipLocalBusyDuringRequest = true;
+  await expect(blocking(trusted)).resolves.toBe(true);
+  localBusy = false;
+  nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+  flipLocalBusyDuringRequest = false;
+  localBusy = false;
+
+  // 6. All Host errors (network, start error, bare 409 owner_runtime_unavailable) fail closed unconditionally
+  nextError = new Error('connect ECONNREFUSED');
+  await expect(blocking(trusted)).resolves.toBe(true);
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+  nextError = new Error(JSON.stringify({ error: 'owner_runtime_unavailable' }));
+  await expect(blocking(trusted)).resolves.toBe(true);
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+
+  // 7. Main-process delegate covers readBlockingActivity / readActivityStatus / readBackgroundActivity + mid-flight localBusy
+  const delegate = createHostRelaunchActivityClientDelegate(client, {
+    isLocalBusy: () => localBusy,
+  });
+  await expect(delegate.readBlockingActivity()).resolves.toEqual({ busy: true, reasons: ['host-probe-failed'] });
+  await expect(delegate.readActivityStatus()).resolves.toEqual({ busy: true });
+  await expect(delegate.readBackgroundActivity()).resolves.toEqual({ busy: true, reasons: ['host-probe-failed'] });
+
+  nextError = null;
+  nextResponse = { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+  await expect(delegate.readBlockingActivity()).resolves.toEqual({ busy: false, reasons: [] });
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: false,
+    activeTaskCount: 0,
+    hasNonResumableBackgroundWork: false,
+  });
+  await expect(delegate.readBackgroundActivity()).resolves.toEqual({ busy: false, reasons: [] });
+
+  // Mid-flight localBusy during delegate calls
+  flipLocalBusyDuringRequest = true;
+  await expect(delegate.readBlockingActivity()).resolves.toEqual({ busy: true, reasons: ['computer-driver-maintenance'] });
+  localBusy = false;
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: true,
+    activeTaskCount: 0,
+    hasNonResumableBackgroundWork: true,
+  });
+  localBusy = false;
+  await expect(delegate.readBackgroundActivity()).resolves.toEqual({ busy: true, reasons: ['computer-driver-maintenance'] });
+  flipLocalBusyDuringRequest = false;
+  localBusy = false;
+
+  nextResponse = { busy: true, activeTaskCount: 2, hasNonResumableBackgroundWork: false };
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: true,
+    activeTaskCount: 2,
+    hasNonResumableBackgroundWork: false,
+  });
+  localBusy = true;
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: true,
+    activeTaskCount: 2,
+    hasNonResumableBackgroundWork: true,
+  });
 });

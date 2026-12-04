@@ -576,6 +576,10 @@ import {
   showComputerPermissionGuideWindow,
   startComputerPermissionAppDrag,
 } from '../computer-permission-guide/window.js';
+import {
+  beginComputerDriverMaintenance,
+  isComputerDriverMaintenancePaused,
+} from '../host-platform/computer-maintenance-lease.js';
 import { MAC_ACCESSIBILITY_SETTINGS_URL, parseComputerPermissionGrantRequest } from '../computer-permission-guide/request.js';
 import { getComputerPermissionGuideMode } from './computerPermissionGuideEligibility.js';
 import {
@@ -27832,10 +27836,17 @@ export function registerComputerUseIpc(): void {
   );
 
   ipcMain.handle(MAKER_INVOKE.COMPUTER_INSTALL_DRIVER, async () => {
+    let releaseMaintenance: (() => void) | null = null;
     try {
+      releaseMaintenance = beginComputerDriverMaintenance();
       return await installComputerDriver();
     } catch (err) {
+      if ((err as { code?: unknown })?.code === 'DESKTOP_CLIENT_UPGRADING') {
+        throwIpcError('PRECONDITION_FAILED', err instanceof Error ? err.message : String(err));
+      }
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
+    } finally {
+      releaseMaintenance?.();
     }
   });
 
@@ -27845,14 +27856,17 @@ export function registerComputerUseIpc(): void {
     if (!options) {
       throwIpcError('INVALID_PARAMS', 'Invalid Computer Use permission request');
     }
-    const generation = ++permissionGrantGeneration;
-    const guideMode = getComputerPermissionGuideMode({
-      systemVersion: process.platform === 'darwin' ? process.getSystemVersion?.() : undefined,
-      platform: process.platform,
-      showGuide: options.showGuide,
-      appBundlePath: getComputerDriverAppBundlePath(),
-    });
+    let releaseMaintenance: (() => void) | null = null;
+    let guideMode: ReturnType<typeof getComputerPermissionGuideMode> | null = null;
     try {
+      releaseMaintenance = beginComputerDriverMaintenance();
+      const generation = ++permissionGrantGeneration;
+      guideMode = getComputerPermissionGuideMode({
+        systemVersion: process.platform === 'darwin' ? process.getSystemVersion?.() : undefined,
+        platform: process.platform,
+        showGuide: options.showGuide,
+        appBundlePath: getComputerDriverAppBundlePath(),
+      });
       // Permission snapshots are mutable TCC state and cannot be accepted from
       // Renderer. Re-establish the state in Main immediately before guide side
       // effects, bypassing both daemon and probe caches.
@@ -27897,7 +27911,12 @@ export function registerComputerUseIpc(): void {
       return await grantComputerDriverPermissions(initialStatus);
     } catch (err) {
       if (guideMode === 'drag') closeComputerPermissionGuideWindow();
+      if ((err as { code?: unknown })?.code === 'DESKTOP_CLIENT_UPGRADING') {
+        throwIpcError('PRECONDITION_FAILED', err instanceof Error ? err.message : String(err));
+      }
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
+    } finally {
+      releaseMaintenance?.();
     }
   });
 
@@ -27917,6 +27936,7 @@ export function registerComputerUseIpc(): void {
   ipcMain.on(
     MAKER_SEND.COMPUTER_PERMISSION_APP_DRAG_START,
     (_event, payload?: { iconDataUrl?: unknown }) => {
+      if (isComputerDriverMaintenancePaused()) return;
       startComputerPermissionAppDrag(_event.sender, payload?.iconDataUrl);
     },
   );
@@ -27962,7 +27982,12 @@ export function registerComputerUseIpc(): void {
   ipcMain.handle(
     MAKER_INVOKE.COMPUTER_UPDATE_DRIVER,
     async (_event, opts?: { joinOnly?: boolean }) => {
+      const joinOnly = opts?.joinOnly === true;
+      let releaseMaintenance: (() => void) | null = null;
       try {
+        if (!joinOnly) {
+          releaseMaintenance = beginComputerDriverMaintenance();
+        }
         return await updateComputerDriver(
           (progress) => {
             for (const win of BrowserWindow.getAllWindows()) {
@@ -27971,10 +27996,15 @@ export function registerComputerUseIpc(): void {
               }
             }
           },
-          { joinOnly: opts?.joinOnly === true },
+          { joinOnly },
         );
       } catch (err) {
+        if ((err as { code?: unknown })?.code === 'DESKTOP_CLIENT_UPGRADING') {
+          throwIpcError('PRECONDITION_FAILED', err instanceof Error ? err.message : String(err));
+        }
         throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
+      } finally {
+        releaseMaintenance?.();
       }
     },
   );

@@ -1621,6 +1621,7 @@ export function createInputQueue(deps) {
        * part of the turn that overflowed): the hold is not released before they end.
        */
       hasRunningTurns: () => [...states.keys()].some(id => executor.isRunning(id) || executor.isRecovering(id)),
+      listRunningTurnSessionIds: () => [...states.keys()].filter(id => executor.isRunning(id) || executor.isRecovering(id)),
       /** One scan of every idle-release watcher, for tests. */
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
       /**
