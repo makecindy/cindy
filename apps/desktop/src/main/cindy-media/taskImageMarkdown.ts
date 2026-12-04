@@ -54,14 +54,10 @@ export function taskImageReferences(text: string): TaskImageReference[] {
 }
 
 /** CommonMark destination for a rewritten reference; bare spaces need `<...>`. */
-export function markdownImageDestination(url: string, enclose = false): string {
-  // Preserve native separators when CommonMark reparses a generated destination
-  // such as C:\work\.cindy-worktrees. Backslash before punctuation is an escape.
-  if (/^[A-Za-z]:\\/.test(url)) {
-    const escaped = url.replaceAll('\\', '\\\\').replaceAll('&', '&amp;');
-    return `<${escaped}>`;
-  }
-  return enclose || /\s/.test(url) ? `<${url}>` : url;
+export function markdownImageDestination(url: string, alwaysBracket = false): string {
+  // CommonMark treats a backslash before punctuation as an escape (e.g. a Windows dot-directory).
+  const destination = url.replace(/[\\<>]/g, '\\$&').replaceAll('&', '&amp;');
+  return alwaysBracket || /[\s()]/.test(destination) ? `<${destination}>` : destination;
 }
 
 export function localTaskImagePath(url: string): string | null {
