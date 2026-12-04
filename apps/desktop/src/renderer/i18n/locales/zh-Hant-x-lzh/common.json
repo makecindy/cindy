@@ -7842,7 +7842,9 @@
         "updateAria": "察理「{{name}}」之更新",
         "offlineReason": "此器已離線",
         "controlOffReason": "未許遙控此器",
-        "notReadyReason": "今狀不可用"
+        "notReadyReason": "今狀不可用",
+        "menuAria": "「{{name}}」之餘者",
+        "deleteOnlineReason": "此器離線方可刪"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
