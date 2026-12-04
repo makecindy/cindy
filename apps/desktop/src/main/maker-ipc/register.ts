@@ -268,7 +268,7 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
-import { configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
+import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
 import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerPrivateCloudManagementCall } from '../host-settings/managementCalls.js';
@@ -1002,6 +1002,7 @@ import {
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
+  getSelectedAppDefaultRoute,
   getSelectedNewMakerModelGroup,
   getSelectedNewMakerPermissionMode,
   getGroupAssistantPluginSelection,
@@ -8394,6 +8395,11 @@ export function applyNewMakerDraftRoute(route: BotModelRoute): void {
 export function registerModelVisibilitySyncIpc(): void {
   registerPreferenceControlIpc();
   registerModelFavoritesSync(broadcastToAllWindows);
+  configureAppDefaultModelLocations({
+    listLocations: listWorkerAgentLocations,
+    getSelfDeviceId,
+    findShareProviderId: (shareId) => findReceivedShare(shareId)?.providerId,
+  });
   configureAppDefaultModelSelection((appDefaultSelection) => {
     broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
       agent: appDefaultSelection.route.harness === 'claude' ? 'claude-code' : appDefaultSelection.route.harness,
@@ -16477,7 +16483,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         resolveLocal: input => resolveSessionExecution({ agentKind: input.agentKind, model: input.model, effort: input.effort, fastMode: input.fast }),
         readDefault: () => {
           const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
-          return route ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
+          return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
             model: route.model, effort: (route.effort || undefined) as Effort | undefined, fastMode: route.fastMode } : undefined;
         },
         readRemoteRouting: async (id, agent) => deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, id), agent),
@@ -16779,6 +16785,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         let remoteEngine = false;
         try { pluginSelection = getGroupAssistantPluginSelection(ownerScope); }
         catch (error) { if (!(error instanceof GroupCindyRemoteEngineError)) throw error; remoteEngine = true; }
+        const effectiveDefault = getSelectedAppDefaultRoute(ownerScope);
         const route = remoteEngine ? undefined : getSelectedNewMakerRoute(ownerScope);
         const agentKind = route ? (route.harness === 'claude' ? 'claude-code' : route.harness) : undefined;
         let modelFallback: { name?: string } | undefined;
@@ -16786,8 +16793,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const openAvailableModel = async (from: string) => {
           const { available } = await inspectAppDefaultModel();
           assertOwner();
-          const pick = available[0]?.route;
-          if (!pick) {
+          const pick = available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId)?.route;
+          if (!pick || pick.harness === 'acp') {
             // Reuse the local picker policy, including hidden/disabled models and engine defaults.
             const engines = listPluginEngineViews();
             const plugin = teammatePluginEngineModelChoices(engines)[0];
@@ -16813,7 +16820,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(pickEngineKind).permissionMode),
           } });
         };
-        const draftSource = pluginSelection ?? route;
+        const draftSource = effectiveDefault ?? pluginSelection ?? route;
+        const draftFastMode = effectiveDefault
+          ? (effectiveDefault.harness === 'acp' ? undefined : effectiveDefault.fastMode)
+          : (pluginSelection ? undefined : route?.fastMode);
         const group = getSelectedNewMakerModelGroup(ownerScope);
         if (group && !group.deviceId) {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -16822,7 +16832,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
           keptModelName: draftSource?.model ?? '',
           throwOnResolveError: true,
-          context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
+          context: { effort: draftSource?.effort || undefined, fastMode: draftFastMode || undefined },
         }).catch(() => {
           assertOwner();
           throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
@@ -16852,7 +16862,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               effort: tuning.effort, fastMode: picked.fastMode, permissionMode: tuning.permissionMode,
             } });
           }
-          if (group?.deviceId || remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
+          if (group?.deviceId || remoteEngine || (!pluginSelection && (effectiveDefault?.agentDeviceId || route?.agentDeviceId))) return openAvailableModel('remote-engine');
           try {
             if (pluginSelection) {
               const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(
@@ -17415,7 +17425,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     readDefault: () => {
       const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
-      return route ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
+      return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
         model: route.model, providerId: route.providerId, effort: (route.effort || undefined) as Effort | undefined,
         fastMode: route.fastMode } : undefined;
     },

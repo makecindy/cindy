@@ -4,8 +4,10 @@ import {
   createGhostAgentModelsCache,
   GHOST_AGENT_MODELS_CACHE_MAX_CATALOGS,
   projectGhostAgentModels,
+  projectGhostModelGroups,
   withGhostModelDescriptions,
 } from '../ghostAgentModels.js';
+import type { ModelGroupRoute } from '../../../shared/modelGroups.js';
 
 const provider = (id: string, efforts: string[]) =>
   ({
@@ -146,6 +148,59 @@ describe('plugin model projection', () => {
     expect(before.ok && before.models.map(m => m.agent)).toEqual(['codex']);
     const after = projectGhostAgentModels([p], ['codex', 'pi']);
     expect(after.ok && after.models.map(m => m.agent)).toEqual(['codex', 'pi']);
+  });
+  // 回归依据：/agent-models 此前用 !route.parent 过滤掉所有合并供应商路由（src:...），导致插件页面看不到这些路由。
+  // 主干 #14869 已经通过此端点返回自定义路由用途说明。带 note 的自定义路由用于保证合并后保留此字段。
+  // 最小失败输入：1 条自定义路由 + 1 条可见合并供应商路由 + 1 条隐藏合并路由。tier: unit。
+  it('projects both custom and visible merged-provider model groups while excluding hidden routes', () => {
+    const routes: ModelGroupRoute[] = [
+      {
+        id: 'custom-pr',
+        name: 'PR Follow',
+        note: 'Review pull requests',
+        strategy: 'order',
+        effort: 'high',
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol' },
+          { agentKind: 'codex', providerId: 'openai-b', model: 'gpt-6.2-sol', off: true },
+        ],
+      },
+      {
+        id: 'src:auto:openai:gpt-6.2-sol',
+        name: 'GPT-6.2-Sol',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-6.2-sol' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol' },
+          { agentKind: 'codex', providerId: 'openai-b', model: 'gpt-6.2-sol' },
+        ],
+      },
+      {
+        id: 'src:auto:openai:hidden-model',
+        name: 'Hidden Model',
+        strategy: 'expiring',
+        hidden: true,
+        parent: { id: 'auto:openai', name: 'OpenAI', model: 'hidden-model' },
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'hidden-model' }],
+      },
+    ];
+    expect(projectGhostModelGroups(routes)).toEqual([
+      {
+        id: 'custom-pr',
+        name: 'PR Follow',
+        note: 'Review pull requests',
+        strategy: 'order',
+        candidateCount: 1,
+        effort: 'high',
+      },
+      {
+        id: 'src:auto:openai:gpt-6.2-sol',
+        name: 'GPT-6.2-Sol',
+        strategy: 'expiring',
+        candidateCount: 2,
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+      },
+    ]);
   });
 
   it('projects a remote location with catalog defaults and distinct provider rows', async () => {

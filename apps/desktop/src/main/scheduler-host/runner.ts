@@ -772,11 +772,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ? schedule.agentKind : undefined);
     if (schedule.executionMode === 'script' || !agentKind || !schedule.model?.trim()) return;
     const routeKeys = ['executionMode', 'targetSessionId', 'agentKind', 'agentDeviceId', 'modelAgentDeviceId',
-      'modelAgentKind', 'model', 'providerId'] as const;
+      'modelAgentKind', 'model', 'providerId', 'modelGroup'] as const;
     const explicitLocation = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
     const axesChanged = this.deps.validateRemoteScheduleAxes && explicitLocation && previous &&
       (schedule.effort !== previous.effort || schedule.fastMode !== previous.fastMode);
     if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
+    // 选着模式时新建任务由模式选来源，存下的具体模型只是兜底：模式此刻能选出可用来源就放行(只看不提交)，
+    // 选不出来才要求兜底模型可用（含兜底恰好是插件引擎 ACP 的情况）。
+    const groupId = schedule.modelGroup?.trim();
+    if (groupId && this.deps.modelGroupStart) {
+      const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
+        .catch(() => false);
+      if (usable) return;
+    }
     if (agentKind === 'acp') {
       // 插件引擎在保存时就确认本机或目标电脑此刻提供它(停用 / 卸载 / 不可用 / 离线都明确拒绝)。
       const target = schedule.targetSessionId
@@ -790,14 +798,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
         : schedule.modelAgentDeviceId || null;
       await this.admitScheduledPluginEngine(schedule, agentDeviceId);
       return;
-    }
-    // 选着模式时新建任务由模式选来源，存下的具体模型只是兜底：模式此刻能选出可用来源就放行(只看不提交)，
-    // 选不出来才要求兜底模型可用。
-    const groupId = schedule.modelGroup?.trim();
-    if (groupId && this.deps.modelGroupStart) {
-      const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
-        .catch(() => false);
-      if (usable) return;
     }
     const target = schedule.targetSessionId
       ? await this.runtime.getSessionRowSnapshot(schedule.targetSessionId) : null;
@@ -1291,10 +1291,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
         fastMode: undefined, modelAgentKind: undefined, modelAgentDeviceId: undefined };
     }
     if (groupApplies && startsNewTask) {
+      const routeContext = schedule.effort || schedule.fastMode
+        ? {
+            ...(schedule.effort ? { effort: schedule.effort } : {}),
+            ...(schedule.fastMode ? { fastMode: schedule.fastMode } : {}),
+          }
+        : undefined;
       const prepared = await this.deps.modelGroupStart!.prepare(groupId!, {
         scheduled: true,
         keptModelName: schedule.model?.trim() || schedule.modelAgentKind || schedule.agentKind,
         localOnly: !!schedule.primaryHostKey?.trim(),
+        ...(routeContext ? { context: routeContext } : {}),
       }).catch((error: unknown) => {
         this.deps.logger.warn?.('[runner] model group pick failed; using the saved model', {
           scheduleId: schedule.id,
@@ -1308,7 +1315,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const routedAgentKind: EngineKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
         schedule = {
           ...schedule,
-          fastMode: false,
+          fastMode: routedAgentKind === 'acp' ? false : (route.fastMode ?? false),
           ...(routedAgentKind === 'acp' ? { agentKind: 'acp' } : {}),
           modelAgentKind: routedAgentKind,
           model: route.model, providerId: route.providerId, effort: route.effort,

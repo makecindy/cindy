@@ -40,7 +40,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
           const localIds = new Set(savedIds);
           for (const row of remoteSessionStore.getSessions()) {
             if (row.pendingLocalCreation && row.source === 'side-chat' && row.parentSessionId === sessionId
-              && row.deviceLinkDeviceId === deviceId) localIds.add(row.id);
+              && (row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId)) localIds.add(row.id);
           }
           setSnapshot(previous => {
             const sameTask = previous?.deviceId === deviceId && previous.sessionId === sessionId && previous.owner === owner;
@@ -58,7 +58,8 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
       if (sessions !== cachedSessions) {
         cachedSessions = sessions;
         cachedMembership = JSON.stringify(sessions
-          .filter(row => row.deviceLinkDeviceId === deviceId && row.parentSessionId === sessionId
+          .filter(row => (row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId)
+            && row.parentSessionId === sessionId
             && row.source === 'side-chat' && (row.status === 'active' || row.status === 'archived'))
           .map(row => row.id).sort());
       }
