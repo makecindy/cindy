@@ -45,7 +45,12 @@ export function providerDisplayNameById(
 }
 
 /** Append recognized account identity without repeating generated connection names. */
-export function providerAccountLabel(label: string, identity: string | undefined, t: TFunc): string {
+export function providerAccountLabel(
+  label: string,
+  identity: string | undefined,
+  t: TFunc,
+  customName?: boolean,
+): string {
   if (!identity || label === identity) return label;
   // Independent logins already name the connection "Provider · identity".
   // OpenAI also truncates that generated name to 50 characters and may add (2).
@@ -65,7 +70,7 @@ export function providerAccountLabel(label: string, identity: string | undefined
   // When a multi-account pool still carries an auto-generated single-account name for
   // another email ("OpenAI · sub1@huang.co"), strip the stale email before appending the
   // active account so we never display two different emails in one label.
-  if (connectionName.includes(' · ')) {
+  if (!customName && connectionName.includes(' · ')) {
     const generatedBrand = extractGeneratedSubscriptionBrand(connectionName);
     if (generatedBrand) {
       return `${generatedBrand}${hasAliasSuffix ? suffix : ''} · ${identity}`;
