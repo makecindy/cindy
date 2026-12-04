@@ -34,7 +34,7 @@
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | 修改 device-link 重试/超时/断链恢复或跨设备执行路径之前 | 路径 |
 | [仓库结构与核心入口速查](repo-map.md) | 首次定位模块归属、跨端入口或不确定改动影响面之前 | 主题 |
 | [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
-| [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增/调整产品功能、权衡复杂度归属或设计人机交互之前 | 主题 |
+| [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增或调整产品功能、判断能力应进入 Core / Skill / 插件、设计人机交互或多端体验之前 | 主题 |
 
 ## 适用路径
 

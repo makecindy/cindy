@@ -1073,3 +1073,35 @@ test("root AGENTS.md stays within its size and entry budget", () => {
 		`AGENTS.md has ${entries} entries (limit ${ROOT_AGENTS_MAX_ENTRIES}); declare 读取时机／适用路径 in the rule doc instead`,
 	);
 });
+
+// 产品哲学是最不可机械化的价值判断，不得在后续精简中丢失或被压缩成空壳。
+test("product philosophy stays anchored in AGENTS.md and intact in core-product-principles.md", () => {
+	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");
+	assert.match(agents, /^## 产品方向$/m, "AGENTS.md must keep the 「产品方向」 section");
+	assert.match(agents, /面向大众用户/, "AGENTS.md must state Cindy's everyday-user positioning");
+	assert.match(agents, /每一分简单/, "AGENTS.md must state the core simplicity philosophy");
+	assert.match(
+		agents,
+		/docs\/product-rules\/core-product-principles\.md/,
+		"AGENTS.md must link directly to docs/product-rules/core-product-principles.md",
+	);
+
+	const principles = readText("docs/product-rules/core-product-principles.md").replace(/\r\n/g, "\n");
+	for (const required of [
+		"## 服务大众，追求极致",
+		"提出或实现新功能前，先回答：",
+		"## 由产品承担复杂度，把控制留给人",
+		"## 多端连接与任务连续性",
+		"Cindy 是 Agent 的上游 GUI",
+		"用户能操作的自己的资源，Agent 也有可发现的工具",
+		"## 清楚的分工，让能力持续生长",
+		"Cindy 的所有界面都可以通过插件来修改，所有信息都可以通过插件来获取",
+		"伙伴是一个带对外身份的项目",
+		"## 原则与现状",
+	]) {
+		assert.ok(
+			principles.includes(required),
+			`docs/product-rules/core-product-principles.md is missing required product philosophy anchor: ${required}`,
+		);
+	}
+});

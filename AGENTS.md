@@ -2,6 +2,10 @@
 
 本仓负责 `apps/desktop`、`apps/mobile`、`apps/host`、`apps/cindy-headless`、`apps/remote-daemon` 与共享 `packages/*`（服务端在独立仓库，未要求勿跨仓改；模块与关键入口速查见 [repo-map.md](docs/dev-rules/repo-map.md)）。
 
+## 产品方向
+
+Cindy 是面向大众用户的开源 AI 助手，连接模型、工具与设备，帮助用户在自己的文件与应用中完成工作。我们追求极致的体验：用户面前的每一分简单，都是产品在背后承担的复杂和匠心。产品、UI 与架构的取舍，以[产品原则](docs/product-rules/core-product-principles.md)、[设计规范](docs/design-rules/DESIGN.md)与[架构原则](docs/dev-rules/architecture-invariants.md)为准。
+
 ## 自动化门禁（优先以代码与 CI 为准，不凭文档记忆）
 
 - 架构/Electron 安全/IPC/SVG 动效/跨平台 inode/Memo 比较器：`pnpm check:engineering-guards`

@@ -2,7 +2,11 @@
   "files": [
     {
       "path": "AGENTS.md",
-      "description": "Core verification commands, mechanical guards, and repository ground rules."
+      "description": "Core product direction, verification commands, mechanical guards, and repository ground rules."
+    },
+    {
+      "path": "docs/product-rules/core-product-principles.md",
+      "description": "Authoritative Cindy product philosophy: simplicity for everyday users, product absorbs complexity, upstream GUI non-degradation, agent-user parity, and Core/Skill/Plugin/Teammate boundaries."
     },
     {
       "path": "REVIEW.md",
