@@ -1283,7 +1283,8 @@
       "checkInterrupted": "Impossibile confermare lo stato di questo computer al momento. Verrà verificato di nuovo la prossima volta che lo visualizzi.",
       "unresponsive": "Questo computer al momento non risponde. Verrà controllato di nuovo automaticamente quando tornerà a rispondere.",
       "screenRecordingRequired": "Sul Mac remoto, apri Impostazioni di sistema → Privacy e sicurezza e consenti la registrazione dello schermo per Cindy. Riapri Cindy se richiesto.",
-      "noDisplay": "Nessuno schermo disponibile su questo computer."
+      "noDisplay": "Nessuno schermo disponibile su questo computer.",
+      "label": "Desktop"
     },
     "viewer": {
       "displayPanel": "Schermo e audio",
@@ -1943,30 +1944,46 @@
       "wideCaptionTokens_other": "Ultimi {{n}} giorni · Utilizzo dei token",
       "wideCaptionTokens_many": "Ultimi {{n}} giorni · Utilizzo dei token",
       "listPlans": "Piani",
-      "plansNote": "Stima calcolata localmente in base ai prezzi di riferimento pubblici delle API e alle variazioni della quota rilevate su questo computer."
+      "plansNote": "Stima calcolata localmente in base ai prezzi di riferimento pubblici delle API e alle variazioni della quota rilevate su questo computer.",
+      "routingScope": "Vista quota",
+      "routingManage": "Gestisci l'instradamento intelligente",
+      "routingOpenLayer": "Mostra cosa compone {{name}}"
     },
-    "verdict": {
-      "none": "Tutte le quote sono esaurite",
-      "unread": "Quota non ancora letta",
-      "empty": "Ancora nessun elemento con una quota",
-      "low": "{{n}} account hanno la quota quasi esaurita",
-      "usedOne": "{{name}} ha esaurito la quota",
-      "usedMany": "{{n}} account hanno esaurito la quota",
-      "fineOne": "{{name}} ha quota disponibile",
-      "fineBoth": "Entrambi gli account hanno quota disponibile",
-      "fineAll": "Tutti i {{n}} account hanno quota disponibile",
-      "count": "{{n}} account"
-    },
-    "pool": {
-      "lowAll": "Tutte le quote quasi esaurite",
-      "low": "{{n}} quote quasi esaurite",
-      "usedAll": "Tutte le quote esaurite",
-      "used": "{{n}} quote esaurite",
-      "nextReset": "primo ripristino"
-    },
+    "verdict": {},
+    "pool": {},
     "plans": {
       "meta": "{{remaining}} rimanenti · ~{{tokens}} token · {{percent}}%",
       "metaNoTokens": "{{remaining}} rimanenti · {{percent}}%"
+    },
+    "routing": {
+      "scopeMerged": "Fornitori",
+      "scopeRoutes": "Instradamento intelligente",
+      "left": "{{name}} ha ancora il {{n}}% disponibile.",
+      "unread": "{{name}} non ha ancora rilevazioni.",
+      "expiring_one": "{{count}} quota in scadenza non utilizzata",
+      "expiring_other": "{{count}} quote in scadenza non utilizzate",
+      "expiring_many": "{{count}} quote in scadenza non utilizzate",
+      "expiringShort": "In scadenza",
+      "expiringBadge_one": "{{count}} in scadenza",
+      "expiringBadge_other": "{{count}} in scadenza",
+      "expiringBadge_many": "{{count}} in scadenza",
+      "accounts_one": "{{count}} account",
+      "accounts_other": "{{count}} account",
+      "accounts_many": "{{count}} account",
+      "sources_one": "{{count}} fonte",
+      "sources_other": "{{count}} fonti",
+      "sources_many": "{{count}} fonti",
+      "models_one": "{{count}} modello",
+      "models_other": "{{count}} modelli",
+      "models_many": "{{count}} modelli",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "Nessuna rilevazione",
+      "a11y": "{{name}}, {{n}}% disponibile, {{detail}}"
+    },
+    "alert": {
+      "none": "Tutte le quote sono esaurite",
+      "used": "{{n}} quote esaurite",
+      "usedOne": "{{name}} ha esaurito la quota"
     }
   },
   "settings": {
@@ -11335,6 +11352,60 @@
         "openAria": "Apri le Impostazioni dettagliate per questo dispositivo (desktop remoto, SSH e percorso di inoltro)",
         "controlOff": "Controllo disattivato"
       }
+    },
+    "iconEditor": {
+      "title": "Modifica l'icona del dispositivo",
+      "edit": "Modifica icona",
+      "sectionLabel": "Icona",
+      "default": "Ripristina il valore predefinito",
+      "defaultPlatformHint": "Predefinito (piattaforma del sistema operativo)",
+      "defaultCloudHint": "Predefinito (Cindy Cloud)",
+      "ownImage": "Immagine personalizzata",
+      "imageError": "Impossibile leggere l'immagine. Prova un file PNG, JPG o WebP.",
+      "cancel": "Annulla",
+      "save": "Salva",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Portatile",
+        "desktop": "Desktop",
+        "pc-case": "Stazione di lavoro",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Telefono",
+        "tablet": "Tablet",
+        "terminal": "Terminale",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Casa",
+        "building": "Ufficio",
+        "briefcase": "Lavoro",
+        "globe": "Regione remota",
+        "sparkles": "Principale",
+        "rocket": "Compilazione e rilascio",
+        "wrench": "Sviluppo e debug",
+        "shield": "Sicuro",
+        "bot": "Host IA",
+        "gamepad": "Dispositivo di test",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Dispositivo portatile"
+      },
+      "defaultDetectedHint": "Predefinito · Rilevato {{label}}"
     }
   },
   "accountDeletion": {
@@ -19328,13 +19399,13 @@
         "tasksLoadFailed": "Impossibile accedere alle sessioni su {{device}} al momento — nuovo tentativo automatico in corso…",
         "tasksPartiallyFailed": "Impossibile accedere alle sessioni su {{device}} al momento — nuovo tentativo automatico in corso; vengono mostrati i dati già caricati",
         "devicesLoading": "Caricamento dei dispositivi remoti…",
-        "remoteSettings": "Impostazioni della connessione remota",
         "multiSelect": "Selezione multipla",
         "deselect": "Deseleziona",
         "menuTrigger": "Ambito della sessione",
         "selectedCount_one": "{{count}} dispositivo",
         "selectedCount_other": "{{count}} dispositivi",
-        "selectedCount_many": "{{count}} dispositivi"
+        "selectedCount_many": "{{count}} dispositivi",
+        "manageDevices": "Gestisci dispositivi"
       },
       "pinned": "Fissato",
       "pinnedToggleExpand": "Espandi gli elementi fissati",
@@ -19489,7 +19560,10 @@
         "worktree": "albero di lavoro",
         "openWorktree": "Apri la cartella del worktree",
         "tokens": "Token",
-        "cost": "Costo"
+        "cost": "Costo",
+        "projectName": "Nome del progetto",
+        "automation": "Icona dell'automazione",
+        "remote": "Icona del dispositivo remoto"
       },
       "taskInfoSection": {
         "identity": "Marcatori della sessione",
