@@ -25,7 +25,7 @@ import { cindyMakeManager } from '../cindy-make/manager.js';
 import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { isManagedCloudInstance } from '../host-settings/personalization.js';
-import { clearCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
+import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
 /**
  * apps/desktop/src/main/maker-host
  *
@@ -282,7 +282,10 @@ import {
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
-import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
+import {
+  clearPluginEngineBackgroundActivity,
+  noteExecutorBackgroundCommandWork,
+} from './claude-session-background-activity.js';
 import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
@@ -334,6 +337,7 @@ import {
   unregister as unregisterCodexProxyPrompt,
 } from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
+import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
 import { getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
@@ -1597,7 +1601,7 @@ export function getMaker(): Maker {
         ),
       ),
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
-      getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),
+      getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
       // 远端 Claude 会话的路由 materialization:把该会话真实上游 + 鉴权 + 定制头解析成 cc
       // env(native OAuth 订阅 / 自定义 Claude Code 供应商),覆盖「远端恒用网关」旧行为。
       // 返回 null = 有效路由是 XD 网关,maker-core 维持既有网关远端路径。见 remote-claude-route.ts。
@@ -2127,6 +2131,7 @@ export function getMaker(): Maker {
       'claude-code': withSubscriptionAccounts(claudeAgent, {
         getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
         routedAccount: readModelGroupRoutedAccount,
+        peekClaudeSubscriptionUsage: peekClaudeSubscriptionUsageSnapshot,
       }),
       codex: withSubscriptionAccounts(codexAgent, {
         getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
@@ -2651,6 +2656,8 @@ export function getMaker(): Maker {
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
         // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
         backgroundCommandWork: noteExecutorBackgroundCommandWork,
+        // 远程插件引擎连接释放旧远端进程(重启/闲置收回/让出名额)时清空旧运行实例遗留的后台活动态。
+        onRemotePluginEngineReset: clearPluginEngineBackgroundActivity,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
@@ -3253,6 +3260,7 @@ export function resetMaker(): void {
   // Anthropic 清单探测同样捕获了旧 maker:注销后,旧实例的在途结果也不再生效。
   setAnthropicModelProbe(null);
   _initialCustomMcpRefresh = undefined;
+  clearHostToolProviders();
   resetPluginRegistry();
   resetCustomMcpRegistry();
   // 轮 27 MEDIUM-2:resetMaker 是 account 边界收口 —— PI bridge 必须一并

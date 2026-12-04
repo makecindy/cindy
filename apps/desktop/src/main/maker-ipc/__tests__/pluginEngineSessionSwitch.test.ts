@@ -744,4 +744,361 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
       agentKind: 'acp', model: 'second-model', providerId: OTHER_ENGINE, agentDeviceId: null, sdkSessionId: null,
     }));
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：performSessionAgentSwitch 在任务处于定时任务临时覆盖期间
+  //   （DB 行是临时 codex，scheduledModelBaseline 指向原 acp 插件引擎，含本机与远端位置）
+  //   用户切回所见插件引擎时，应撤销此前登记的跨引擎切换意图并返回 sameEngineRevision，
+  //   不再重复登记新的 acp 切换意图；存在 pendingBotProfileVersion 时不误判为临时覆盖基线。
+  // - Bug／规则依据：2026-12-03 线上回归（定时任务临时切到 codex 后，acp 任务改模型/思考强度报错）。
+  // - 现有覆盖缺口：此前用例只测 row.agentKind === 'acp'，未覆盖 row.agentKind !== 'acp' 但
+  //   scheduledModelBaseline.agentKind === 'acp' 的投影一致场景。
+  // - 最小失败输入：row.agentKind='codex' + scheduledModelBaseline(agentKind='acp', providerId=ENGINE)，
+  //   先登记一个待切意图，再调用 performSessionAgentSwitch 选回 ENGINE。
+  // - tier：unit（沿用本文件 harness）。
+  it.each([null, 'mini'] as const)(
+    'cancels a pending switch instead of restaging when returning to a scheduled plugin baseline (agentDeviceId=%s)',
+    async (baselineDeviceId) => {
+      const baseline = JSON.stringify({
+        scopeId: 'sched-1',
+        agentKind: 'acp',
+        agentDeviceId: baselineDeviceId,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'xhigh',
+        fastMode: false,
+      });
+      const row = makeRow({
+        agentKind: 'codex',
+        model: 'auto',
+        providerId: 'xd',
+        scheduledModelBaseline: baseline,
+      });
+      const { deps, pendingSwitches } = makeDeps(row);
+      await pendingSwitches.set('s1', {
+        targetAgentKind: 'claude-code',
+        model: 'claude-fable-5',
+        providerId: 'xd',
+      });
+
+      const result = await performSessionAgentSwitch(deps, {
+        sessionId: 's1',
+        targetAgentKind: 'acp',
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        ...(baselineDeviceId ? { agentDeviceId: baselineDeviceId } : {}),
+      });
+
+      expect(result).toMatchObject({ switched: false, agentKind: 'acp', sameEngineRevision: expect.any(Number) });
+      expect(result.deferred).toBeUndefined();
+      expect(pendingSwitches.get('s1')).toBeUndefined();
+      expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      if (baselineDeviceId) {
+        expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('does not treat a pendingBotProfileVersion baseline as a temporary scheduled plugin baseline', async () => {
+    const row = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'bot-save',
+        pendingBotProfileVersion: 2,
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'high',
+        fastMode: false,
+      }),
+    });
+    const { deps, pendingSwitches } = makeDeps(row);
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+    });
+    expect(result).toMatchObject({ switched: false, deferred: true, agentKind: 'acp' });
+    expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'acp', providerId: ENGINE });
+  });
+
+  it.each([
+    { name: 'configStaged', extra: { configStaged: true as const } },
+    { name: 'runtimeSource=agent', extra: { runtimeSource: 'agent' as const } },
+  ])('still stages internal $name switches instead of cancelling against a scheduled baseline', async ({ extra }) => {
+    const row = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-internal',
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'high',
+        fastMode: false,
+      }),
+    });
+    const { deps, pendingSwitches } = makeDeps(row);
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      ...extra,
+    });
+    expect(result).toMatchObject({ switched: false, deferred: true, agentKind: 'acp' });
+    expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'acp', providerId: ENGINE });
+  });
+
+  it('cancels a pending switch when returning to a built-in scheduled baseline while the DB row is temporarily ACP', async () => {
+    const row = makeRow({
+      agentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-builtin-return',
+        agentKind: 'claude-code',
+        agentDeviceId: null,
+        model: 'claude-fable-5',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'bypassPermissions',
+      }),
+    });
+    const selectSameAgentModel = vi.fn();
+    const { deps, pendingSwitches } = makeDeps(row, { selectSameAgentModel });
+    await pendingSwitches.set('s1', {
+      targetAgentKind: 'pi',
+      model: 'glm-5',
+      providerId: 'xd',
+    });
+
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+    });
+    expect(result).toMatchObject({ switched: false, agentKind: 'claude-code', sameEngineRevision: expect.any(Number) });
+    expect(result.deferred).toBeUndefined();
+    expect(pendingSwitches.get('s1')).toBeUndefined();
+    expect(selectSameAgentModel).not.toHaveBeenCalled();
+  });
+
+  it('defaults omitted agentDeviceId and route admission to the scheduled baseline location instead of the temporary DB row', async () => {
+    const localBaselineRow = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      agentDeviceId: 'studio',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-cross-device',
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'xhigh',
+        fastMode: false,
+      }),
+    });
+    const localHarness = makeDeps(localBaselineRow);
+    const localResult = await performSessionAgentSwitch(localHarness.deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+    });
+    expect(localResult).toMatchObject({ switched: false, deferred: true, agentKind: 'codex' });
+    expect(localHarness.deps.assertModelRouteUsable).toHaveBeenCalledWith(
+      'codex', 'gpt-6.2-astra', 'openai', 's1', null,
+    );
+    expect(localHarness.pendingSwitches.get('s1')).toMatchObject({
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      targetAgentDeviceId: null,
+    });
+
+    const remoteBaselineRow = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      agentDeviceId: null,
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-cross-device-remote',
+        agentKind: 'claude-code',
+        agentDeviceId: 'studio',
+        model: 'claude-fable-5',
+        providerId: 'remote-only-provider',
+        effort: 'high',
+        fastMode: false,
+      }),
+    });
+    const remoteHarness = makeDeps(remoteBaselineRow);
+    const remoteResult = await performSessionAgentSwitch(remoteHarness.deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-opus-4-6',
+      providerId: 'remote-only-provider',
+    });
+    expect(remoteResult).toMatchObject({ switched: false, agentKind: 'claude-code', sameEngineRevision: expect.any(Number) });
+    expect(remoteHarness.deps.assertModelRouteUsable).toHaveBeenCalledWith(
+      'claude-code', 'claude-opus-4-6', 'remote-only-provider', 's1', 'studio',
+    );
+  });
+
+  // 2026-12-03 regression: a task whose physical row temporarily switched to a local
+  // scheduled override (agentDeviceId=null) while an un-restored scheduledModelBaseline still
+  // projects a remote agentDeviceId to the renderer must emit explicit targetAgentDeviceId=null
+  // on local picks. Omitting it left the renderer falling back to the projected remote device,
+  // breaking local plugin engine lookup ("插件引擎 · 模型信息暂不可用") and local catalog display.
+  // Production entry: performSessionAgentSwitch + projectPendingAgentSwitchIntent. Tier: unit.
+  it.each([
+    {
+      name: 'local plugin engine under remote scheduled baseline',
+      targetAgentKind: 'acp' as const,
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      withBaseline: true,
+      expectedDeviceId: null as string | null | undefined,
+    },
+    {
+      name: 'local built-in engine under remote scheduled baseline',
+      targetAgentKind: 'pi' as const,
+      model: 'glm-5',
+      providerId: 'xd',
+      withBaseline: true,
+      expectedDeviceId: null as string | null | undefined,
+    },
+    {
+      name: 'local plugin engine without scheduled baseline keeps location omitted',
+      targetAgentKind: 'acp' as const,
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      withBaseline: false,
+      expectedDeviceId: undefined as string | null | undefined,
+    },
+  ])('projects pending targetAgentDeviceId accurately: $name', async (example) => {
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    const onPendingSwitchChanged = vi.fn();
+    const { deps, pendingSwitches } = makeDeps(
+      makeRow({
+        agentKind: 'codex',
+        model: 'auto',
+        providerId: 'xd',
+        agentDeviceId: null,
+        orcaRole: 'worker',
+        scheduledModelBaseline: example.withBaseline ? remoteBaseline : null,
+      }),
+      { onPendingSwitchChanged },
+    );
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: example.targetAgentKind,
+      model: example.model,
+      providerId: example.providerId,
+      effort: 'high',
+      agentDeviceId: null,
+    });
+
+    const staged = pendingSwitches.get('s1');
+    expect(staged).toBeDefined();
+    expect(staged?.targetAgentDeviceId).toBe(example.expectedDeviceId);
+    expect(onPendingSwitchChanged).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({
+        targetAgentKind: example.targetAgentKind,
+        model: example.model,
+        providerId: example.providerId,
+      }),
+    );
+    const projected = onPendingSwitchChanged.mock.calls.at(-1)?.[1] as { agentDeviceId?: string | null };
+    expect(projected.agentDeviceId).toBe(example.expectedDeviceId);
+  });
+
+  // 2026-12-03 regression: when a temporary scheduled override placed the physical row on a
+  // local plugin engine while scheduledModelBaseline projects a different remote engine, the
+  // renderer submits switchSessionAgent (not SET_MODEL) for that plugin engine. Must stage and
+  // commit instead of swallowing as a same-engine no-op; scheduledModelSwitch restore stays no-op.
+  it('stages and commits picking a local plugin engine hidden behind a remote scheduled baseline', async () => {
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-2',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    const onUserRouteSelectionLanded = vi.fn(async () => {});
+    const onPendingSwitchChanged = vi.fn();
+    const { deps, pendingSwitches } = makeDeps(
+      makeRow({
+        agentKind: 'acp',
+        model: 'old-model',
+        providerId: ENGINE,
+        agentDeviceId: null,
+        sdkSessionId: 'acp-temp',
+        scheduledModelBaseline: remoteBaseline,
+      }),
+      { onUserRouteSelectionLanded, onPendingSwitchChanged },
+    );
+
+    const staged = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      effort: 'high',
+      agentDeviceId: null,
+    });
+    expect(staged).toMatchObject({ deferred: true, agentKind: 'acp', model: 'deepseek-v4' });
+    expect(pendingSwitches.get('s1')).toMatchObject({
+      targetAgentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      targetAgentDeviceId: null,
+    });
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      effort: 'high',
+      sdkSessionId: null,
+    }));
+    expect(onUserRouteSelectionLanded).toHaveBeenCalledWith('s1');
+    expect(pendingSwitches.get('s1')).toBeUndefined();
+
+    // Internal scheduledModelSwitch restore still treats matching physical ACP row as no-op.
+    vi.mocked(deps.applyAgentSwitchToDb).mockClear();
+    const restoreNoop = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'acp',
+      model: 'old-model',
+      providerId: ENGINE,
+      agentDeviceId: null,
+      applyNow: true,
+      scheduledModelSwitch: true,
+    });
+    expect(restoreNoop).toMatchObject({ switched: false });
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  });
 });

@@ -51,6 +51,11 @@ import { invokeGhostMobileRelay, fetchGhostMobilePage, fetchGhostSettings } from
 import { remoteResourceRegistry } from '../device-link/remoteResourceRegistry.js';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, PLUGIN_COLLECTION, type PluginPagePoll } from '@cindy/device-link';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
+import {
+  GhostPanelGuestRegistry,
+  registerGhostPanelGuestRegistryIpc,
+  type GhostPanelGuestWebContentsLike,
+} from './ghostPanelGuestRegistry.js';
 
 let mobilePluginPages: MobilePluginPages | null = null;
 let remotePluginManagement: RemotePluginManagement | null = null;
@@ -745,7 +750,11 @@ import {
 } from './prPublishFallback.js';
 import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
 import { workdirWriteVerdict } from './fsSlot.js';
-import { deriveGhostSessionContext } from '../../shared/ghost.js';
+import {
+  buildGhostHostCapabilities,
+  deriveGhostSessionContext,
+  toGhostSessionContextSnapshot,
+} from '../../shared/ghost.js';
 import type { PrRef } from '../git-context/prRefExtractor.js';
 import { setTaskChangeListener } from '../localDb/taskEvents.js';
 import {
@@ -800,7 +809,13 @@ import { checkGithubPluginRelease, downloadGithubPluginRelease, findGithubPlugin
 import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
 import { guardedOutboundFetch, outboundFetch, createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
 import { setGhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
-import { createHostToolRuntime, disposePluginHostTools, hasPluginHostTools, reconcilePluginHostTools } from '../mcp-integrations/hostToolCaller.js';
+import {
+  createHostToolRuntime,
+  disposePluginHostTools,
+  hasPluginHostTools,
+  hostServiceCatalog,
+  reconcilePluginHostTools,
+} from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from './hostToolSlot.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
@@ -1621,6 +1636,7 @@ export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
   pluginDeviceSync.reset();
   pluginLiveScreenViews.endAll();
   await getGhostLibrarySlot().disposeAll();
+  panelGuestRegistrySingleton?.dispose();
   if (libraryExtraDirSync) {
     await libraryExtraDirSync(null).catch((error) => {
       log.warn('library extraDirs owner-boundary sync failed', {
@@ -1668,6 +1684,23 @@ export async function suspendAllGhosts(): Promise<void> {
   }
 }
 let ipcRegistered = false;
+let panelGuestRegistrySingleton: GhostPanelGuestRegistry | null = null;
+function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
+  if (!panelGuestRegistrySingleton) {
+    panelGuestRegistrySingleton = new GhostPanelGuestRegistry({ log });
+  }
+  return panelGuestRegistrySingleton;
+}
+
+/** did-attach-webview 将实际附加的 guest WebContents 绑定到对应签发 token 的单活许可。 */
+export function attachGhostPanelGuestWebContents(
+  instanceKey: string,
+  ownerId: number,
+  guest: GhostPanelGuestWebContentsLike,
+  options: { token?: string; scope?: string },
+): void {
+  panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, options);
+}
 
 /** 意识仓库根(userData/cindy-brain;旧 brain 目录首次解析时原地迁移)。 */
 let brainRootCache: GhostRepoRootCacheEntry | null = null;
@@ -3978,13 +4011,11 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
             : Promise.resolve(false),
         ]);
         if (!snapshot) return null;
-        return {
-          workingDir: snapshot.workingDir ?? null,
-          remoteHostId: snapshot.remoteHostId ?? null,
+        return toGhostSessionContextSnapshot(snapshot, {
           workdirIsReadOnly:
             workdirWriteVerdict(snapshot.permissionMode, snapshot.planModeEnabled) === 'deny',
           goalActive,
-        };
+        });
       },
       resolveGithubTarget: async (workingDir) => {
         const installed = await listInstalledGhostsAsync();
@@ -4009,12 +4040,7 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
         };
       },
       buildSessionContext: (sid, snapshot) =>
-        deriveGhostSessionContext(sid, snapshot.workingDir, {
-          workingDir: snapshot.workingDir,
-          remoteHostId: snapshot.remoteHostId,
-          workdirIsReadOnly: snapshot.workdirIsReadOnly,
-          goalActive: snapshot.goalActive,
-        }) as unknown as Record<string, unknown>,
+        deriveGhostSessionContext(sid, snapshot.workingDir, snapshot) as unknown as Record<string, unknown>,
       registerCardCall: (callId, target, sid) => {
         getGhostCardService().registerCall(callId, {
           ghostId: target.instanceId,
@@ -10030,6 +10056,11 @@ export function registerGhostIpc(): void {
   });
   if (ipcRegistered) return;
   ipcRegistered = true;
+  registerGhostPanelGuestRegistryIpc({
+    ipcMain,
+    assertTrustedSender: assertTrustedAppRendererEvent,
+    registry: getGhostPanelGuestRegistry(),
+  });
   // 插件工具审批按真实已装实例与 receipt 判定，调用参数里的名字只用来定位。
   setGhostToolApprovalResolver(runtimePluginHost.resolveToolApproval, runtimePluginHost.resolveStartupToolApproval);
   const readMail = createMailReader({
@@ -10430,7 +10461,10 @@ export function registerGhostIpc(): void {
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
     uiLocale: () => currentGhostAppContext().context.uiLocale,
-    ownerScopeKey: () => JSON.stringify(captureDataOwnerBroadcastScope()),
+    ownerScopeKey: () => JSON.stringify({
+      ...captureDataOwnerBroadcastScope(),
+      boundaryPending: isAppSessionBoundaryPending(),
+    }),
     spawn: (ghostId, harnessId, options) => getGhostNodeRuntimeBroker().spawnHarness(ghostId, harnessId, options),
     requestRefresh: (ghostId) => sendToGhostLogic(ghostId, { type: 'harnesses-refresh-requested' }),
     readUsage: async (ghostId, harnessId, accountDir) => {
@@ -10676,7 +10710,11 @@ export function registerGhostIpc(): void {
   // 旧凭证迁移保持 best-effort，不阻塞其他插件；任一迁移异常会把本 owner scope
   // 保持为 retry-pending，避免被 coordinator 误记为完成。
   const activateGhostsAndMigrateLegacyAccounts = (): 'completed' | 'retry-pending' => {
-    for (const ghost of manager.list()) spawnIfResident(ghost);
+    const ghosts = manager.list();
+    // 内置插件无变更时 builtinReconcile 会跳过 broadcastGhostsChanged；这里主动对账一次，
+    // 确保重启后已安装的插件引擎立刻注册到 Maker，避免恢复中的 ACP 任务命中启动空窗。
+    reconcilePluginHarnesses(ghosts);
+    for (const ghost of ghosts) spawnIfResident(ghost);
     void manager.reconcilePendingRootNamespaces(false).catch((error) => {
       log.warn('namespace migration reconcile failed', {
         err: error instanceof Error ? error.message : String(error),
@@ -10965,6 +11003,36 @@ export function registerGhostIpc(): void {
     if (type === 'host-request') {
       const kind = (payload as { kind?: unknown } | null)?.kind;
       if (kind === 'app-context') return currentGhostAppContext();
+      if (kind === 'capabilities') {
+        const ghost = findGhostForInstanceId(id);
+        return buildGhostHostCapabilities({
+          hostVersion: app.getVersion(),
+          hostKind: 'desktop',
+          surfaces: {
+            card: true,
+            mcpApps: true,
+            nativeUi: true,
+            pick: true,
+            form: true,
+            mobileRelay: true,
+          },
+          features: {
+            'task.autoRenameGuard': true,
+            'task.contextSnapshot': true,
+            'scheduler.dedicatedSession': true,
+            'scheduler.modelGroup': true,
+            'scheduler.prTrigger': true,
+            'models.remoteRoutes': true,
+            'tasks.hiddenTasks': true,
+            'tasks.pluginDefaultModel': true,
+            'card.liveSlots': true,
+            'card.taskArchive': true,
+            'card.copyLink': true,
+          },
+          manifest: ghost?.manifest ?? null,
+          catalogServices: hostServiceCatalog.projectForCapabilities(),
+        });
+      }
       if (kind === 'control-points') return { ok: true, points: ghostControlPointInfo(id) };
       if (kind === 'cindy-preference') {
         return getGhostConfiguredMediaModel(
