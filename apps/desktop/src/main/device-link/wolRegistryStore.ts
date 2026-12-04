@@ -319,18 +319,6 @@ export function createWolRegistryStore(ports: WolRegistryStorePorts) {
     } else {
       byDirectory.set(directoryScope, new Set(registeredDeviceIds));
     }
-    const pendingAdopt = pendingScopedAdoptUntaggedByAccount.get(accountScopeKey)?.get(directoryScope);
-    if (pendingAdopt) {
-      for (const id of [...pendingAdopt]) {
-        if (!registeredDeviceIds.has(id)) pendingAdopt.delete(id);
-      }
-    }
-    const pendingAttach = pendingScopedAttachByAccount.get(accountScopeKey)?.get(directoryScope);
-    if (pendingAttach) {
-      for (const id of [...pendingAttach]) {
-        if (!registeredDeviceIds.has(id)) pendingAttach.delete(id);
-      }
-    }
   }
 
   function applyTombstones(data: WolRegistryFileData): WolRegistryFileData {

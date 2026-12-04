@@ -2915,4 +2915,94 @@ describe('WolService & WolRegistryStore', () => {
       interfaces: [{ mac: 'A4:83:E7:AA:40:01', broadcastAddress: '10.0.3.255', subnetCidr: '10.0.3.0/24' }],
     });
   });
+
+  // Regression (PR #15380): when an untagged profile (saved by a partial directory sync) is on disk
+  // and disk continuously returns EIO while the complete directory FIRST confirms membership and
+  // NEXT removes that device, recovery + flush MUST still adopt and prune the removed device from
+  // disk while preserving independent other-relay profiles.
+  // Tier: unit.
+  it('prunes an untagged profile confirmed and then removed during continuous disk EIO after flush recovery while preserving independent relay scopes', async () => {
+    let continuousReadEio = false;
+    const h = makeHarness({
+      registryFsOps: {
+        statSync: ((...args: Parameters<typeof fs.statSync>) => {
+          if (continuousReadEio) {
+            throw Object.assign(new Error('injected continuous statSync EIO'), { code: 'EIO' });
+          }
+          return fs.statSync(...args);
+        }) as typeof fs.statSync,
+      },
+      invokePeerWol: async (deviceId) => ({
+        version: 1,
+        interfaces: [
+          {
+            mac: deviceId === 'peer-untagged-eio' ? 'A4:83:E7:55:00:01' : 'A4:83:E7:55:00:02',
+            broadcastAddress: '192.168.1.255',
+            subnetCidr: '192.168.1.0/24',
+          },
+        ],
+        remotePowerEnabled: false,
+      }),
+    });
+
+    const selfRow: WolAccountDevice = {
+      deviceId: 'proxy-mac',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: true,
+    };
+    const peerUntagged: WolAccountDevice = {
+      deviceId: 'peer-untagged-eio',
+      online: true,
+      platform: 'win32',
+      remoteControlEnabled: true,
+      controlEnabled: true,
+      isSelf: false,
+    };
+
+    // 1. Seed an independent relay-other profile and save an untagged profile via partial official sync.
+    h.registryStore.upsertDevice('global:user-1', 'peer-other-relay', [
+      { mac: 'A4:83:E7:55:00:99', broadcastAddress: '10.0.9.255', subnetCidr: '10.0.9.0/24' },
+    ], undefined, { directoryScope: 'relay:other' });
+    await h.service.syncOnlinePeers({
+      authoritative: false,
+      directoryScope: 'official',
+      pruneAuthoritative: false,
+      devices: [selfRow, peerUntagged],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'peer-untagged-eio')).toMatchObject({
+      interfaces: [{ mac: 'A4:83:E7:55:00:01', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+    });
+    expect(h.registryStore.getDevice('global:user-1', 'peer-untagged-eio')?.directoryScopes).toBeUndefined();
+
+    // 2. Disk continuously returns EIO: official complete directory first confirms peer-untagged-eio
+    //    as a member, then the next refresh removes it.
+    continuousReadEio = true;
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow, { ...peerUntagged, online: false }],
+    });
+    await h.service.syncOnlinePeers({
+      authoritative: true,
+      directoryScope: 'official',
+      devices: [selfRow],
+    });
+    expect(h.registryStore.hasPendingPersistenceFailure()).toBe(true);
+
+    // 3. Disk recovers and flushes -> brand-new reader MUST NOT see the removed untagged profile,
+    //    while the independent `'relay:other'` profile remains intact on disk.
+    continuousReadEio = false;
+    expect(h.registryStore.flushPendingChanges()).toEqual({ persisted: true });
+    expect(h.registryStore.hasPendingPersistenceFailure()).toBe(false);
+
+    const freshReader = createWolRegistryStore({ getUserDataDir: () => tempDir });
+    expect(freshReader.getDevice('global:user-1', 'peer-untagged-eio')).toBeNull();
+    expect(freshReader.getDevice('global:user-1', 'peer-other-relay')).toMatchObject({
+      directoryScopes: ['relay:other'],
+      interfaces: [{ mac: 'A4:83:E7:55:00:99', broadcastAddress: '10.0.9.255', subnetCidr: '10.0.9.0/24' }],
+    });
+  });
 });
