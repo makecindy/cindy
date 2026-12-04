@@ -88,11 +88,6 @@ const ALLOWLIST: Array<{ file: string; snippet: string; reason: string }> = [
     reason: '智能路由角标空心四角星的线宽：按角标边长换算进 24 单位 viewBox 的图形几何，与桌面 RouteSourceMark 同值',
   },
   {
-    file: 'src/session/MobileProviderMark.tsx',
-    snippet: 'strokeWidth={0.5 * ROUTED_BADGE_UNIT}',
-    reason: '智能路由角标两颗细小星的线宽：同上，图形几何，非阶梯图标描边',
-  },
-  {
     file: 'src/widgets/UsageQuotaColumns.tsx',
     snippet: 'strokeWidth={source.emphasized ? 1.25 : 1}',
     reason: '额度管管壁:对齐小组件的 1pt 细线(强调态 1.25pt),图形几何,非阶梯图标描边',
