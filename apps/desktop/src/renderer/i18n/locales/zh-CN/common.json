@@ -1813,6 +1813,7 @@
       "back": "返回",
       "usageTitle": "用量",
       "wideCaptionMoney_other": "近 {{n}} 天 · 订阅等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 天 · Token 用量",
       "scopeLocal": "这台电脑",
       "scopeAll": "全部设备",
       "noUsage": "没有用量",

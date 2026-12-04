@@ -17,6 +17,20 @@ export function money(view: MenubarView, value: number, symbol = view.moneySymbo
   }).format(value);
 }
 
+export function tokens(value: number): string {
+  const safe = Math.max(0, Number.isFinite(value) ? value : 0);
+  if (safe >= 999_500_000) return `${(safe / 1e9).toFixed(1)}B`;
+  if (safe >= 99_950_000) return `${Math.round(safe / 1e6)}M`;
+  if (safe >= 999_500) return `${(safe / 1e6).toFixed(1)}M`;
+  if (safe >= 99_950) return `${Math.round(safe / 1e3)}K`;
+  if (safe >= 999.5) return `${(safe / 1e3).toFixed(1)}K`;
+  return String(Math.round(safe));
+}
+
+function dayTokens(day: MenubarUsageScopeData['daily'][number]): number {
+  return day.tokens.reduce((a, b) => a + b, 0);
+}
+
 export function relative(view: MenubarView, time: number | null, now: number, updated = false): string {
   if (!time) return '';
   const minutes = Math.max(0, Math.floor((now - time) / 60_000));
@@ -38,19 +52,26 @@ export function Logo({ svg }: { svg: string }) {
 export function Chart({ daily, onSelect }: {
   daily: MenubarUsageScopeData['daily']; onSelect?: (index: number | null) => void;
 }) {
-  const totals = daily.map(day => day.money.reduce((a, b) => a + b, 0));
+  const totals = daily.map(dayTokens);
   const max = Math.max(1, ...totals);
   const points = (series: number[]) => series.map((value, i) =>
     `${i * 100 / Math.max(1, series.length - 1)},${29 - 27 * value / max}`);
+  const layers: Array<{ name: string; pick: (day: MenubarUsageScopeData['daily'][number]) => number }> = [
+    { name: 'codex', pick: day => day.tokens[1] ?? 0 },
+    { name: 'claude', pick: day => day.tokens[0] ?? 0 },
+    { name: 'pi', pick: day => day.tokens[2] ?? 0 },
+    ...(daily.some(day => (day.tokens[4] ?? 0) > 0) ? [{ name: 'acp', pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[4] ?? 0 }] : []),
+    ...(daily.some(day => (day.tokens[3] ?? 0) > 0) ? [{ name: 'auxiliary', pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[3] ?? 0 }] : []),
+  ];
   return <svg className="chart" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"
     onMouseLeave={() => onSelect?.(null)} onMouseMove={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
       onSelect?.(Math.min(daily.length - 1, Math.max(0, Math.round((event.clientX - bounds.left) / bounds.width * (daily.length - 1)))));
     }}>
-    {['claude', 'codex', 'pi'].map((name, index) => {
-      const lower = daily.map(day => day.money.slice(0, index).reduce((a, b) => a + b, 0));
-      const upper = daily.map((day, i) => lower[i] + day.money[index]);
-      return <polygon key={name} className={name} points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
+    {layers.map((layer, index) => {
+      const lower = daily.map(day => layers.slice(0, index).reduce((a, prev) => a + prev.pick(day), 0));
+      const upper = daily.map((day, i) => lower[i] + layer.pick(day));
+      return <polygon key={layer.name} className={layer.name} points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
     })}
     <polyline points={points(totals).join(' ')} fill="none" stroke="currentColor" strokeWidth=".6"/>
   </svg>;
@@ -171,34 +192,44 @@ export function Usage({ view }: { view: MenubarView }) {
   const daily = scope.daily.slice(-range);
   const dates = view.usage.days.slice(-range);
   const shown = selected === null ? daily : daily.slice(selected, selected + 1);
-  const total = shown.reduce((sum, day) => sum + day.money.reduce((a, b) => a + b, 0), 0);
+  const totalTokens = shown.reduce((sum, day) => sum + dayTokens(day), 0);
+  const paid = shown.reduce((sum, day) => sum + day.paid, 0);
+  const caption = text(view, 'wideCaptionTokens', { n: range }) || text(view, 'wideCaptionMoney', { n: range });
+  const acpTokens = shown.reduce((sum, day) => sum + (day.tokens[4] ?? 0), 0);
+  const harnesses: Array<{ key: string; value: number }> = [
+    { key: 'codex', value: shown.reduce((a, day) => a + (day.tokens[1] ?? 0), 0) },
+    { key: 'claude-code', value: shown.reduce((a, day) => a + (day.tokens[0] ?? 0), 0) },
+    { key: 'pi', value: shown.reduce((a, day) => a + (day.tokens[2] ?? 0), 0) },
+    ...(acpTokens > 0 ? [{ key: 'acp', value: acpTokens }] : []),
+  ];
+  const models = [...scope.models[String(range) as '7' | '30' | '90']]
+    .filter(model => model.tokens > 0 || model.money > 0)
+    .sort((a, b) => (b.tokens - a.tokens) || (b.money - a.money))
+    .slice(0, 5);
   return <div className="usage-page">
     <nav className="range">{([7, 30, 90] as const).map(n => <button key={n} aria-pressed={range === n}
       onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
-    <b className="usage-total metric">{money(view, total)}</b>
-    <p className="secondary">{selected === null ? text(view, 'wideCaptionMoney', { n: range }) : dates[selected]}</p>
-    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {money(view, total / Math.max(1, shown.length))}</small>
-    <p className="secondary"><small>{view.strings.paid} {money(view, shown.reduce((sum, day) => sum + day.paid, 0))} · {
-      new Intl.NumberFormat(view.locale, { notation: 'compact' }).format(shown.reduce((sum, day) => sum + day.tokens.reduce((a, b) => a + b, 0), 0))
-    } {view.strings.tokenUnit}</small></p>
+    <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
+    <p className="secondary">{selected === null ? caption : dates[selected]}</p>
+    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
     <Chart daily={daily} onSelect={setSelected}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
-    <div className="tile">{(['claude-code', 'codex', 'pi'] as const).map((harness, index) => <div className="setting" key={harness}>
-      <span>{view.strings['harness.' + harness]}</span><b>{money(view, shown.reduce((a, day) => a + day.money[index], 0))}</b>
+    <div className="tile">{harnesses.map(({ key, value }) => <div className="setting" key={key}>
+      <span>{view.strings['harness.' + key] ?? key.toUpperCase()}</span><b>{tokens(value)}</b>
     </div>)}</div>
     <nav className="tabs">
       <button aria-pressed={list === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>
       <button aria-pressed={list === 'tasks'} onClick={() => setList('tasks')}>{view.strings.listTasks}</button>
     </nav>
     {list === 'tasks' && !view.tasks.length && <p className="empty">{view.strings.noTasksToday}</p>}
-    {list === 'tasks' ? [...view.tasks].sort((a, b) => b.value - a.value).map(task =>
+    {list === 'tasks' ? [...view.tasks].sort((a, b) => (b.tokens - a.tokens) || (b.value - a.value)).map(task =>
       <button key={task.sessionId} className="task-row" onClick={() => window.quotaTray.openSession(task.sessionId)}>
         <span className="task-icon"><Logo svg={task.logoSvg}/></span>
-        <span className="task-content"><span className="task-title"><strong>{task.title}</strong><small>{money(view, task.value, view.taskMoneySymbol)}</small></span>
+        <span className="task-content"><span className="task-title"><strong>{task.title}</strong><small>{task.tokens > 0 || task.value <= 0 ? tokens(task.tokens) : money(view, task.value, view.taskMoneySymbol)}</small></span>
           <span className="task-preview">{[task.running ? view.strings.running : task.idleStatus, task.meta].filter(Boolean).join(' · ')}</span></span>
-      </button>) : scope.models[String(range) as '7' | '30' | '90'].slice(0, 5).map((model, i) => <div className="setting" key={i}>
-      <span>{model.name}</span><b>{model.money > 0 ? money(view, model.money) : '—'}</b>
+      </button>) : models.map((model, i) => <div className="setting" key={i}>
+      <span>{model.name}{model.harness === 'acp' ? <small> {model.engineName ?? view.strings['harness.acp'] ?? 'ACP'}</small> : null}</span><b>{model.tokens > 0 ? tokens(model.tokens) : (model.money > 0 ? money(view, model.money) : '—')}</b>
     </div>)}
-    <p className="secondary">{scope.note}</p>
+    {scope.note && <p className="secondary">{scope.note}</p>}
   </div>;
 }

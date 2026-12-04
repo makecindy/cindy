@@ -414,9 +414,9 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     lastReportedModelUsageBySession: new Map(),
     claudeOutputLagTimingGuard: new ClaudeOutputLagTimingGuard(),
     lastReportedCostUsdBySession: new Map<string, number>(),
-    unpricedSubscriptionValueMarker: () => ({
+    unpricedSubscriptionValueMarker: (currency: 'USD' | 'CNY' = 'USD') => ({
       amount: 0,
-      currency: 'USD',
+      currency,
       approximate: true,
       kind: 'value-estimate',
       estimateReasons: ['subscription-value'],
@@ -3243,11 +3243,14 @@ describe('usage through the production event pipeline', () => {
       expect(effects.fn('recordTurnSpend')).toHaveBeenCalledTimes(subscription ? 0 : 1);
       expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledTimes(subscription ? 0 : 1);
       if (source === 'codex') {
-        expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
+        expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(subscription ? 1 : 2);
         expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
           model: `test-model#billing=${subscription ? 'subscription' : 'api'}`,
           money: expect.objectContaining({ kind: subscription ? 'value-estimate' : 'actual-cost' }),
-          inputTokensDelta: 0, outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0,
+          inputTokensDelta: subscription ? 100 : 0,
+          outputTokensDelta: subscription ? 20 : 0,
+          cacheReadTokensDelta: subscription ? 10 : 0,
+          cacheCreateTokensDelta: 0,
         }));
         expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
           turnUsageDetails: expect.objectContaining({
@@ -3261,6 +3264,43 @@ describe('usage through the production event pipeline', () => {
       await h.dispose();
     },
   );
+
+  // 单测：CNY 账本下跑 USD 订阅参考价时，Codex 与 Pi 的 token 行和估值行必须落在同一 USD 币种下，
+  // 不能再出现 Phase 1 落 CNY token=N/金额=0、Phase 2 落 USD token=0/金额=$X 的拆分双行。
+  it('writes Codex and Pi subscription tokens and estimates in quote currency on a CNY ledger', async () => {
+    const h = harness();
+    pricing(true);
+    effects.fn('currentLedgerCurrency').mockReturnValue('CNY');
+    const piWrites = vi.fn(async () => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: piWrites, queryOne: async () => null });
+
+    h.emit(event('done', { usage: { ...usage('codex'), reasoningTokens: 5 } }, { source: 'codex' }));
+    await microtasks();
+    expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(1);
+    expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex',
+      model: 'test-model#billing=subscription',
+      money: expect.objectContaining({ currency: 'USD', kind: 'value-estimate' }),
+      inputTokensDelta: 100,
+      outputTokensDelta: 20,
+      cacheReadTokensDelta: 10,
+    }));
+
+    h.emit(event('account_usage', {
+      type: 'pi/request_usage',
+      usage: {
+        ...usage('pi'),
+        settlementId: 'cny-ledger-pi-sub',
+        receipts: [{ ...segment, recordedAt: Date.now(), id: 'pi:cny-sub-1' }],
+      },
+    }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(piWrites).toHaveBeenCalledTimes(2);
+    for (const [, rows] of piWrites.mock.calls as unknown as Array<[string, Array<{ currency: string; model: string }>]>) {
+      expect(rows[0]).toMatchObject({ currency: 'USD', model: 'test-model#billing=subscription' });
+    }
+    await h.dispose();
+  });
 
   // Unit regression: local billing may recognize a saved custom provider even
   // when this Codex run explicitly used a gateway key. Only the direct run

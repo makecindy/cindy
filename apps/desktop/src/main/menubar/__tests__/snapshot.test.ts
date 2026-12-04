@@ -68,17 +68,72 @@ function input(sources: MenubarSourceInput[], options: { locale?: SupportedLocal
 }
 
 describe('buildMenubarView', () => {
-  // Unit: selecting all devices must preserve the currency of local task rates, including the status item.
-  it('keeps a two-dollar local task in USD while the all-device overview displays CNY', () => {
+  // Unit: selecting all devices preserves local task currency metadata while status text reports tokens.
+  it('preserves task currency metadata and formats status bar usage by tokens', () => {
     const data = input([], { settings: { scope: 'all' } });
     data.moneySymbol = '¥';
     data.usage.scopes.local = { ...data.usage.scopes.local, currency: 'USD' };
     data.usage.scopes.all = { ...data.usage.scopes.all, currency: 'CNY' };
-    data.tasks = [{ sessionId: 'one', title: 'Task', harness: 'codex', model: 'gpt', tokensToday: 10,
+    data.tasks = [{ sessionId: 'one', title: 'Task', harness: 'codex', model: 'gpt', tokensToday: 1_500_000,
       valueToday: 2, contextPercent: null, running: true, startedAtMs: NOW, lastActiveAtMs: NOW }];
     const view = buildMenubarView(data);
-    expect(view).toMatchObject({ moneySymbol: '¥', taskMoneySymbol: '$', tasks: [{ value: 2 }] });
-    expect(view.statusTextByMode).toMatchObject({ task: '$2.00', today: '¥2.00' });
+    expect(view).toMatchObject({ moneySymbol: '¥', taskMoneySymbol: '$', tasks: [{ value: 2, tokens: 1_500_000 }] });
+    expect(view.statusTextByMode).toMatchObject({ task: '1.5M', today: '20' });
+  });
+
+  // 单测：今日状态栏用量计入全部 token 槽位（含 ACP 插件槽位 tokens[4]），且任务按 token 降序排列。
+  it('includes ACP tokens in today status text and ranks tasks by tokens', () => {
+    const data = input([]);
+    const daily = data.usage.scopes.all.daily.map((day, idx, arr) =>
+      idx === arr.length - 1 ? { ...day, tokens: [1_000_000, 2_000_000, 0, 500_000, 1_500_000] as [number, number, number, ...number[]] } : day,
+    );
+    data.usage.scopes.all = { ...data.usage.scopes.all, daily };
+    data.usage.scopes.local = { ...data.usage.scopes.local, daily };
+    data.tasks = [
+      { sessionId: 'expensive-small', title: 'Small', harness: 'claude-code', model: 'opus', tokensToday: 50_000,
+        valueToday: 20, contextPercent: null, running: false, startedAtMs: null, lastActiveAtMs: NOW },
+      { sessionId: 'acp-large', title: 'Large ACP', harness: 'acp', model: 'gemini-4-neon', tokensToday: 2_500_000,
+        valueToday: 0, contextPercent: 40, running: true, startedAtMs: NOW, lastActiveAtMs: NOW },
+    ];
+    const view = buildMenubarView(data);
+    expect(view.statusTextByMode.today).toBe('5.0M');
+    expect(view.statusTextByMode.task).toBe('2.5M');
+    expect(view.tasks.map((t) => t.sessionId)).toEqual(['acp-large', 'expensive-small']);
+    expect(view.tasks[0].meta).toBe('Plugin engine · gemini-4-neon · context 40%');
+    expect(view.usage.scopes.all.monthLine).toBe(view.usage.scopes.all.monthSummary?.join(' · '));
+  });
+
+  // 单测：30 天摘要行与 token 紧凑格式覆盖 0 用量、实付叠加、进位边界（不产出 1000 / 100.0K / 1000K / 1000M）。
+  it('formats token-first monthSummary/monthLine across zero, recorded spend, and rounding boundaries', () => {
+    const emptyDaily = [{ money: [0, 0, 0] as [number, number, number], paid: 0, tokens: [0, 0, 0] as [number, number, number] }];
+    const zeroData = input([]);
+    zeroData.usage = {
+      days: ['2026-04-17'],
+      scopes: {
+        local: { daily: emptyDaily, models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: emptyDaily, models: { '7': [], '30': [], '90': [] }, devices: [], monthAmounts: { recorded: 12.5, estimated: 99 } },
+      },
+    };
+    const zeroView = buildMenubarView(zeroData);
+    expect(zeroView.usage.scopes.local.monthSummary).toEqual(['0 tokens']);
+    expect(zeroView.usage.scopes.local.monthLine).toBe('0 tokens');
+    expect(zeroView.usage.scopes.all.monthSummary).toEqual(['0 tokens', 'Recorded spend $12.50']);
+    expect(zeroView.usage.scopes.all.monthLine).toBe('0 tokens · Recorded spend $12.50');
+
+    const cases: Array<[number, string]> = [
+      [999.4, '999'],
+      [999.5, '1.0K'],
+      [99_950, '100K'],
+      [999_500, '1.0M'],
+      [99_950_000, '100M'],
+      [999_500_000, '1.0B'],
+    ];
+    for (const [tokens, expected] of cases) {
+      const data = input([]);
+      data.tasks = [{ sessionId: 'b', title: 'Boundary', harness: 'codex', model: 'gpt', tokensToday: tokens,
+        valueToday: 0, contextPercent: null, running: true, startedAtMs: NOW, lastActiveAtMs: NOW }];
+      expect(buildMenubarView(data).statusTextByMode.task).toBe(expected);
+    }
   });
 
   // #10110, unit: two accounts on one peer must have distinct labels in both panel and

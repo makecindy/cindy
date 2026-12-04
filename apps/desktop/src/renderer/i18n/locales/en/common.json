@@ -1842,6 +1842,8 @@
       "usageTitle": "Usage",
       "wideCaptionMoney_one": "Last {{n}} day · Subscription value",
       "wideCaptionMoney_other": "Last {{n}} days · Subscription value",
+      "wideCaptionTokens_one": "Last {{n}} day · Token usage",
+      "wideCaptionTokens_other": "Last {{n}} days · Token usage",
       "scopeLocal": "This computer",
       "scopeAll": "All devices",
       "noUsage": "No usage",

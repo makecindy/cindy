@@ -1813,6 +1813,7 @@
       "back": "歸",
       "usageTitle": "耗用",
       "wideCaptionMoney_other": "近 {{n}} 日 · 訂閱等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 日 · Token 之耗",
       "scopeLocal": "此機",
       "scopeAll": "諸機",
       "noUsage": "無耗用",

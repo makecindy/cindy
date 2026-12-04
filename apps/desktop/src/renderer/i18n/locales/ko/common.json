@@ -1813,6 +1813,7 @@
       "back": "뒤로",
       "usageTitle": "사용량",
       "wideCaptionMoney_other": "최근 {{n}}일 · 구독 환산",
+      "wideCaptionTokens_other": "최근 {{n}}일 · 토큰 사용량",
       "scopeLocal": "이 컴퓨터",
       "scopeAll": "모든 기기",
       "noUsage": "사용량 없음",

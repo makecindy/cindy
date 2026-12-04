@@ -1813,6 +1813,7 @@
       "back": "戻る",
       "usageTitle": "使用量",
       "wideCaptionMoney_other": "直近 {{n}} 日 · サブスク換算",
+      "wideCaptionTokens_other": "直近 {{n}} 日 · トークン使用量",
       "scopeLocal": "このコンピュータ",
       "scopeAll": "すべてのデバイス",
       "noUsage": "使用量なし",

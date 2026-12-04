@@ -1842,6 +1842,8 @@
       "usageTitle": "Penggunaan",
       "wideCaptionMoney_one": "{{n}} hari terakhir · Nilai langganan",
       "wideCaptionMoney_other": "{{n}} hari terakhir · Estimasi nilai langganan",
+      "wideCaptionTokens_one": "{{n}} hari terakhir · Penggunaan token",
+      "wideCaptionTokens_other": "{{n}} hari terakhir · Penggunaan token",
       "scopeLocal": "Komputer ini",
       "scopeAll": "Semua perangkat",
       "noUsage": "Tidak ada penggunaan",

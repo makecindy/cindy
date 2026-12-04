@@ -20,8 +20,17 @@ mountPage({
     };
     flatten(i18n.getResourceBundle(ctx.locale, 'common').menubar.ui);
     const days = Array.from({ length: 90 }, (_, i) => new Date(now - (89 - i) * 86400000).toISOString().slice(0, 10));
-    const daily = days.map((_, i) => ({ money: [i % 3, (i % 7) * 5, 0] as [number, number, number], paid: 0, tokens: [10, 20, 0] as [number, number, number] }));
-    const scope = { daily, models: { '7': [], '30': [], '90': [] }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
+    const daily = days.map((_, i) => ({
+      money: [i % 3, (i % 7) * 5, 0] as [number, number, number],
+      paid: i % 5 === 0 ? 12 : 0,
+      tokens: [(i % 4 + 1) * 2_500_000, ((i % 7) + 1) * 4_000_000, (i % 3) * 300_000, 0, (i % 2) * 1_200_000] as [number, number, number, ...number[]],
+    }));
+    const models = [
+      { name: 'Opus 5.5', harness: 'claude-code' as const, money: 120, tokens: 48_600_000 },
+      { name: 'GPT-6.2 Sol', harness: 'codex' as const, money: 80, tokens: 22_200_000 },
+      { name: 'Gemini 4 Neon', harness: 'acp' as const, money: 0, tokens: 11_700_000 },
+    ];
+    const scope = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;
     let unread = true;
@@ -67,13 +76,22 @@ mountPage({
         value: 25, tokens: 10, running: false, startedAtMs: null, idleStatus: '', meta: '' }];
       if (ctx.case === 'usage-money') {
         const usage = view.usage.scopes[view.settings.scope];
-        usage.daily = daily.map(day => ({ ...day, money: [0, 0, 0], paid: 0 }));
+        usage.daily = daily.map(day => ({ ...day, money: [0, 0, 0], paid: 0, tokens: [0, 0, 0] }));
         const last = usage.daily[usage.daily.length - 1];
         last.money = [9_999.99, 10_000, 6_221.18];
         last.paid = 10_001;
-        usage.models['7'] = [{ name: 'Example model', harness: 'codex', money: 100.01, tokens: 20 }];
+        last.tokens = [12_400_000, 48_600_000, 933_000, 0, 11_700_000];
+        usage.models['7'] = [
+          { name: 'Opus 5.5', harness: 'claude-code', money: 100.01, tokens: 48_600_000 },
+          { name: 'Example fee model', harness: 'codex', money: 100.01, tokens: 0 },
+        ];
         view.taskMoneySymbol = '$';
-        view.tasks[0].value = 26_221.17;
+        view.tasks = [
+          { sessionId: 'usage-task', title: 'Usage task', harness: 'codex', logoSvg: familyLogo('codex'),
+            value: 26_221.17, tokens: 12_400_000, running: false, startedAtMs: null, idleStatus: '', meta: '' },
+          { sessionId: 'fee-task', title: 'Fee-only task', harness: 'codex', logoSvg: familyLogo('codex'),
+            value: 26_221.17, tokens: 0, running: false, startedAtMs: null, idleStatus: '', meta: '' },
+        ];
       }
       view.activities = Array.from({ length: 8 }, (_, i) => ({
         sessionId: 'preview-' + i, title: 'Review task ' + (i + 1), logoSvg: familyLogo('codex'),

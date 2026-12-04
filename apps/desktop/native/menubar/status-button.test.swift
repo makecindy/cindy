@@ -103,15 +103,16 @@ enum StatusButtonTests {
     }
     print("PASS: status button updates in Light and Dark")
 
-    // Usage page model list: a plugin engine (tokens, no value) used to be filtered out.
+    // Usage page model list: ranked by tokens first (including unpriced ACP models), falling back to money.
     let listed = MBModelUsage.listed([
       MBModelUsage(name: "Gemini", harness: "acp", money: 0, tokens: 29_000_000),
       MBModelUsage(name: "Idle", harness: "codex", money: 0, tokens: 0),
       MBModelUsage(name: "Claude", harness: "claude-code", money: 8, tokens: 1_000_000),
       MBModelUsage(name: "GPT", harness: "codex", money: 0, tokens: 1_000_000),
+      MBModelUsage(name: "Media", harness: "codex", money: 12, tokens: 0),
     ])
-    check(listed.map(\.name) == ["Claude", "Gemini", "GPT"], "token-only models listed after valued ones")
-    print("PASS: usage model list keeps token-only models")
+    check(listed.map(\.name) == ["Gemini", "Claude", "GPT", "Media"], "models ranked by tokens first, then money")
+    print("PASS: usage model list ranks by tokens first")
 
     // Integration: the production chart accessor must accept snapshots with three slots,
     // and account for the fifth token slot and separate estimate on new snapshots.
@@ -121,6 +122,39 @@ enum StatusButtonTests {
     precondition(plugin.usage(at: 4, money: false) == 40 && plugin.usage(at: 4, money: true) == 4)
     precondition(plugin.acpMissingPrice == true)
     print("PASS: legacy and plugin usage chart amounts")
+
+    // Harness share rounding: independent rounding made [54.129, 57.548, 1.762] sum to 101%.
+    let shares = roundedSharePercents([54.129, 57.548, 1.762])
+    check(shares == [48, 51, 1], "largest-remainder shares sum to 100%, got \(shares)")
+    check(shares.reduce(0, +) == 100, "non-zero shares must total 100%")
+    check(roundedSharePercents([0, 0, 0]) == [0, 0, 0], "zero shares remain zero")
+    check(roundedSharePercents([1, 1, 1]) == [34, 33, 33], "equal three-way split totals 100%")
+    check(roundedSharePercents([52.5, 67.1, 0.933, 11.9]).reduce(0, +) == 100, "4-harness split totals 100%")
+
+    // Compact token formatting matches main snapshot formatter without "0K", "1000", "1000K", or "1000M".
+    check(Fmt.tokens(0) == "0", "0 tokens")
+    check(Fmt.tokens(520) == "520", "520 tokens")
+    check(Fmt.tokens(999.4) == "999", "999.4 stays 999")
+    check(Fmt.tokens(999.5) == "1.0K", "999.5 carries to 1.0K")
+    check(Fmt.tokens(12_400) == "12.4K", "12.4K tokens")
+    check(Fmt.tokens(99_949) == "99.9K", "99_949 stays 99.9K")
+    check(Fmt.tokens(99_950) == "100K", "99_950 carries to 100K")
+    check(Fmt.tokens(450_000) == "450K", "450K tokens")
+    check(Fmt.tokens(999_499) == "999K", "999_499 stays 999K")
+    check(Fmt.tokens(999_500) == "1.0M", "999_500 carries to 1.0M")
+    check(Fmt.tokens(12_400_000) == "12.4M", "12.4M tokens")
+    check(Fmt.tokens(99_950_000) == "100M", "99_950_000 carries to 100M")
+    check(Fmt.tokens(450_000_000) == "450M", "450M tokens")
+    check(Fmt.tokens(999_499_999) == "999M", "999_499_999 stays 999M")
+    check(Fmt.tokens(999_500_000) == "1.0B", "999_500_000 carries to 1.0B")
+    check(Fmt.tokens(132_500_000_000) == "132.5B", "132.5B tokens")
+
+    // Daily totals include extended token slots (auxiliary + ACP).
+    let dailyJson = #"{"money":[10,20,5],"paid":10,"tokens":[100,200,50,10,40],"acpEstimate":4.5}"#.data(using: .utf8)!
+    let daily = try JSONDecoder().decode(MBDaily.self, from: dailyJson)
+    check(abs(daily.totalTokens - 400) < 1e-9, "totalTokens must include all slots")
+    check(abs(daily.acpTokens - 40) < 1e-9, "acpTokens reads index 4")
+    print("PASS: usage harness shares, token formatting, and daily totals")
 
     // Pooled providers (docs/design-rules/macos-menu-bar-quota.md, "Pooled providers"): main
     // marks which accounts share a provider row; the helper decides which lines that makes.

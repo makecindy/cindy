@@ -46,6 +46,7 @@ import {
 import {
   sumMoneyByCurrency,
   usdMoney,
+  type MoneyCurrency,
   type RegionalMoney,
 } from '../../shared/regionalMoney.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
@@ -72,7 +73,7 @@ export interface RecordSessionClaudeTurnUsageDeps {
   readonly claudeOutputLagTimingGuard: Pick<ClaudeOutputLagTimingGuard, 'evaluate'>;
   readonly lastReportedCostUsdBySession: Map<string, number>;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
-  readonly unpricedSubscriptionValueMarker: () => RegionalMoney;
+  readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
 }
 
 export function recordSessionClaudeTurnUsage(
@@ -361,13 +362,16 @@ export function recordSessionClaudeTurnUsage(
         }
         for (const m of perModel) {
           const isSubscriptionValueRow = m.source === 'subscription';
+          const subscriptionQuote = isSubscriptionValueRow
+            ? ((sessionProviderForBilling
+                ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
+                : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing))
+            : undefined;
           const subscriptionEstimate =
             isSubscriptionValueRow
               ? computePriceQuoteTurnMoney(
                   m.deltas,
-                  (sessionProviderForBilling
-                    ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
-                    : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing),
+                  subscriptionQuote,
                   m.segments,
                 )
               : null;
@@ -380,7 +384,7 @@ export function recordSessionClaudeTurnUsage(
             m.money?.kind === 'actual-cost'
               ? m.money
               : isSubscriptionValueRow
-                ? (subscriptionEstimate ?? deps.unpricedSubscriptionValueMarker())
+                ? (subscriptionEstimate ?? deps.unpricedSubscriptionValueMarker(subscriptionQuote?.currency))
                 : null;
           modelUsageWrites.push(
             recordModelTurnUsage({

@@ -1842,6 +1842,8 @@
       "usageTitle": "Nutzung",
       "wideCaptionMoney_one": "Letzter {{n}} Tag · Abonnementwert",
       "wideCaptionMoney_other": "Letzte {{n}} Tage · Abonnementwert",
+      "wideCaptionTokens_one": "Letzter {{n}} Tag · Token-Nutzung",
+      "wideCaptionTokens_other": "Letzte {{n}} Tage · Token-Nutzung",
       "scopeLocal": "Dieser Computer",
       "scopeAll": "Alle Geräte",
       "noUsage": "Keine Nutzung",
