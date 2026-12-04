@@ -389,6 +389,8 @@ describe('agent process discovery', () => {
       `9003|${process.pid}|C:\\Windows\\System32\\cmd.exe /c dir`, // 非 agent 子进程
     ].join('\r\n');
     await expect(__testing.scanWindows()).resolves.toEqual([{ pid: 9001, kind: 'pi' }]);
+    // #15682: keep large CIM snapshots above Node's default 1 MiB buffer readable.
+    expect(cpMock.lastArgs[2]).toMatchObject({ maxBuffer: 8 * 1024 * 1024 });
     // 查询脚本必须真的由名单常量拼出:若实现改回硬编码绕开常量,这里即红
     const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
     const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
