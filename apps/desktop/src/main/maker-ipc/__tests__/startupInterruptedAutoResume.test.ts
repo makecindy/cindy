@@ -19,6 +19,7 @@ function createHarness(overrides: Partial<StartupInterruptedAutoResumeDeps> = {}
     isAutoResumeEnabled: () => true,
     listCandidates: vi.fn(async () => []),
     isEligible: vi.fn(async () => true),
+    isAutoResumeStopped: vi.fn(async () => false),
     probeConnectivity: vi.fn(async () => true),
     isStillEligible: vi.fn(async () => true),
     resumeSessionNow: vi.fn(async () => true),
@@ -92,6 +93,21 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 2 });
     expect(h.deps.parkForNetworkRecovery).toHaveBeenCalledTimes(2);
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
+  });
+
+  it('skips an interrupted turn whose previous startup wait already expired', async () => {
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'expired', interruptedAt: 200 },
+        { sessionId: 'fresh', interruptedAt: 100 },
+      ]),
+      isAutoResumeStopped: vi.fn(async (id) => id === 'expired'),
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 1 });
+    await h.advanceBy(0);
+    expect(h.deps.resumeSessionNow).toHaveBeenCalledOnce();
+    expect(h.deps.resumeSessionNow).toHaveBeenCalledWith('fresh');
   });
 
   it('cancels pending staggered dispatches on owner teardown and skips user-superseded tasks', async () => {

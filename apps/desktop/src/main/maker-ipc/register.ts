@@ -2395,6 +2395,40 @@ async function isNetworkRecoveryAutoResumeEligible(sessionId: string): Promise<b
   return activeOwnerScopeKey() === owner && !agentInputCoordinatorHolder?.isExecutionPaused(sessionId);
 }
 
+type SessionRowSnapshot = NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>;
+
+/** The saved startup wait still belongs to the exact interrupted turn it was created for. */
+function isSameStartupInterruptedTurn(
+  record: SavedNetworkRecoveryWait,
+  row: SessionRowSnapshot | null | undefined,
+): boolean {
+  return Boolean(
+    row &&
+      record.startupInterruptedAt !== undefined &&
+      row.activeTurnStartedAt === record.startupInterruptedAt &&
+      (row.lastTurnEndedAt ?? 0) < record.startupInterruptedAt &&
+      (row.clearedAt ?? 0) < record.startupInterruptedAt,
+  );
+}
+
+/** A stopped tombstone is scoped to the interrupted turn, so a later manual retry can resume. */
+async function hasStartupAutoResumeStopped(sessionId: string): Promise<boolean> {
+  const stopped = networkRecoveryStore
+    .readAll()
+    .filter(
+      (record) =>
+        record.sessionId === sessionId &&
+        record.autoResumeStoppedAt !== undefined &&
+        record.startupInterruptedAt !== undefined,
+    );
+  if (stopped.length === 0) return false;
+  const row = await getSessionRowSnapshot(sessionId);
+  if (!row) return false;
+  return stopped.some(
+    (record) => record.startupInterruptedAt === row.activeTurnStartedAt,
+  );
+}
+
 async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait): Promise<boolean> {
   if (Date.now() >= record.expiresAt) return false;
   const row = await getSessionRowSnapshot(record.sessionId);
@@ -2484,7 +2518,33 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
   if (scope !== activeOwnerScopeKey() || networkRecoverySuspended || savedNetworkRecoveryWaits.has(sessionId)) {
     return;
   }
+  if (record.autoResumeStoppedAt !== undefined) {
+    const row = await getSessionRowSnapshot(sessionId);
+    if (!isSameStartupInterruptedTurn(record, row)) {
+      await networkRecoveryStore.take(sessionId, record.id);
+    }
+    return;
+  }
   if (!valid) {
+    // An expired startup wait must leave a durable tombstone: otherwise the startup
+    // scan still sees activeTurnStartedAt > lastTurnEndedAt and immediately starts
+    // the same turn with a fresh 24h window.
+    if (record.startupInterruptedAt !== undefined && Date.now() >= record.expiresAt) {
+      const row = await getSessionRowSnapshot(sessionId);
+      if (
+        scope === activeOwnerScopeKey() &&
+        !networkRecoverySuspended &&
+        row?.status === 'active' &&
+        isSameStartupInterruptedTurn(record, row) &&
+        (row.userSendAt ?? 0) <= record.savedAt
+      ) {
+        await networkRecoveryStore.save(
+          { ...record, autoResumeStoppedAt: Date.now() },
+          () => scope === activeOwnerScopeKey() && !networkRecoverySuspended,
+        );
+        return;
+      }
+    }
     await networkRecoveryStore.take(sessionId, record.id);
     return;
   }
@@ -2870,6 +2930,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       if (scope !== activeOwnerScopeKey()) return false;
       return isStartupInterruptedCandidateEligible(sessionId);
     },
+    isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
     isStillEligible: async (sessionId) =>
       scope === activeOwnerScopeKey() && isStartupInterruptedCandidateEligible(sessionId),

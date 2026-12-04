@@ -30,6 +30,8 @@ export interface StartupInterruptedAutoResumeDeps {
   listCandidates(): Promise<readonly StartupInterruptedCandidate[]>;
   /** Filter out sessions already running, paused, shared, Goal-owned, or already waiting. */
   isEligible(sessionId: string): Promise<boolean>;
+  /** A previous startup wait expired and must not be re-armed by this scan. */
+  isAutoResumeStopped(sessionId: string): Promise<boolean>;
   probeConnectivity(): Promise<boolean>;
   /** Re-verify immediately before staggered dispatch in case the user took over. */
   isStillEligible(sessionId: string): Promise<boolean>;
@@ -70,7 +72,9 @@ export class StartupInterruptedAutoResumeRunner {
     for (const candidate of ordered) {
       if (this.cancelled) return { mode: 'none', count: 0 };
       const ok = await this.deps.isEligible(candidate.sessionId).catch(() => false);
-      if (ok) eligible.push(candidate.sessionId);
+      if (ok && !(await this.deps.isAutoResumeStopped(candidate.sessionId).catch(() => false))) {
+        eligible.push(candidate.sessionId);
+      }
     }
     if (this.cancelled || eligible.length === 0) {
       return { mode: 'none', count: 0 };

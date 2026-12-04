@@ -11,6 +11,31 @@ export interface NetworkRecoverySnapshot {
   item: AgentInputQueuedMessage;
   error: string;
   errorReason?: string;
+  /** Stored members behind a failed batch head; older readers ignore this optional field. */
+  batch?: { source: string; followers: AgentInputQueuedMessage[] };
+}
+
+function readRecoveryBatch(value: unknown): NetworkRecoverySnapshot['batch'] {
+  const batch = value as { source?: unknown; followers?: unknown } | null | undefined;
+  if (
+    !batch ||
+    typeof batch.source !== 'string' ||
+    !batch.source ||
+    !Array.isArray(batch.followers) ||
+    batch.followers.length === 0 ||
+    batch.followers.length > 16 ||
+    !batch.followers.every(
+      (member) => isRestorableQueuedMessage(member) && !member.sharedTaskAuthor,
+    )
+  ) {
+    return undefined;
+  }
+  return {
+    source: batch.source,
+    followers: (batch.followers as AgentInputQueuedMessage[]).map((member) =>
+      sanitizeQueuedMessageForPersistence(member),
+    ),
+  };
 }
 
 export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
@@ -24,6 +49,8 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   savedAt: number;
   route: string;
   startupInterruptedAt?: number;
+  /** A 24h startup wait expired; keep a tombstone so restart scanning cannot auto-resume it again. */
+  autoResumeStoppedAt?: number;
 }
 
 /** Reuse the owner-scoped atomic file store, including its cross-process lock. */
@@ -72,6 +99,8 @@ export function createNetworkRecoveryStore(options: {
             !Number.isFinite(v.savedAt) ||
             (v.startupInterruptedAt !== undefined &&
               (!Number.isFinite(v.startupInterruptedAt) || v.startupInterruptedAt <= 0 || v.kind !== 'queue-head')) ||
+            (v.autoResumeStoppedAt !== undefined &&
+              (!Number.isFinite(v.autoResumeStoppedAt) || v.autoResumeStoppedAt <= 0 || v.kind !== 'queue-head')) ||
             !Number.isInteger(v.onlineAttempts) ||
             v.onlineAttempts < 0 ||
             (v.agentDeviceId !== undefined &&
@@ -82,11 +111,17 @@ export function createNetworkRecoveryStore(options: {
           ) {
             continue;
           }
+          const { batch: rawBatch, ...wait } = v;
+          const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           Object.defineProperty(waits, sid, {
             enumerable: true,
             configurable: true,
             writable: true,
-            value: { ...v, item: sanitizeQueuedMessageForPersistence(v.item) },
+            value: {
+              ...wait,
+              item: sanitizeQueuedMessageForPersistence(v.item),
+              ...(batch ? { batch } : {}),
+            },
           });
         }
       }

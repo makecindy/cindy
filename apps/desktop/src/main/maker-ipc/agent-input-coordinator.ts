@@ -10648,6 +10648,9 @@ export class AgentInputCoordinator {
     const item = recovery.kind === 'active-turn'
       ? recovery.item
       : state.pendingQueue.find((queued) => queued.clientId === recovery.clientId);
+    const batch = recovery.kind === 'active-turn'
+      ? this.persistedBatchFollowers.get(recovery.item)
+      : undefined;
     return item && !item.sharedTaskAuthor
       ? {
           kind: recovery.kind,
@@ -10657,6 +10660,16 @@ export class AgentInputCoordinator {
           }),
           error,
           ...(errorReason ? { errorReason } : {}),
+          ...(batch?.followers.length
+            ? {
+                batch: {
+                  source: batch.source,
+                  followers: batch.followers.map((member) =>
+                    sanitizeQueuedMessageForPersistence(member),
+                  ),
+                },
+              }
+            : {}),
         }
       : null;
   }
@@ -10695,6 +10708,14 @@ export class AgentInputCoordinator {
       state.recovery = { kind: 'queue-head', clientId: item.clientId };
     } else {
       state.recovery = { kind: 'active-turn', item };
+      if (snapshot.batch?.followers.length) {
+        this.persistedBatchFollowers.set(item, {
+          source: snapshot.batch.source,
+          followers: snapshot.batch.followers.map((member) => ({
+            ...sanitizeQueuedMessageForPersistence(member),
+          })),
+        });
+      }
     }
     state.error = snapshot.error;
     state.errorReason = snapshot.errorReason ?? null;

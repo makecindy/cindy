@@ -527,6 +527,51 @@ describe('createNetworkRecoveryStore', () => {
     expect(makeStore().readAll()).toEqual([]);
     expect(readFileSync(join(root, 'owner-a.json'), 'utf8')).toBe('{corrupt');
   });
+
+  it('persists startup-expiry tombstones and batch followers across reloads', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cindy-net-tombstone-'));
+    dirs.push(root);
+    const makeStore = () =>
+      createNetworkRecoveryStore({
+        filePath: () => join(root, 'waits.json'),
+        scopeKey: () => 'owner',
+        log: { info() {}, warn() {} },
+      });
+    const base: SavedNetworkRecoveryWait = {
+      id: 'nw-expired',
+      sessionId: 'expired-session',
+      reason: 'network',
+      firstFailedAt: 1_000,
+      expiresAt: 2_000,
+      onlineAttempts: 0,
+      savedAt: 1_000,
+      route: 'route',
+      kind: 'queue-head',
+      error: 'network unavailable',
+      startupInterruptedAt: 500,
+      autoResumeStoppedAt: 2_001,
+      item: makeQueuedItem('expired-head', 'continue'),
+    };
+    expect(await makeStore().save(base)).toBe(true);
+    expect(makeStore().readAll()).toEqual([base]);
+
+    const batchRecord: SavedNetworkRecoveryWait = {
+      ...base,
+      id: 'nw-batch',
+      sessionId: 'batch-session',
+      kind: 'active-turn',
+      startupInterruptedAt: undefined,
+      autoResumeStoppedAt: undefined,
+      batch: {
+        source: 'orca-report-batch',
+        followers: [makeQueuedItem('follower-b', 'report two')],
+      },
+    };
+    expect(await makeStore().save(batchRecord)).toBe(true);
+    const restored = makeStore().readAll().find((record) => record.sessionId === 'batch-session');
+    expect(restored?.batch?.followers.map((item) => item.clientId)).toEqual(['follower-b']);
+  });
+
 });
 
 function makeQueuedItem(clientId: string, text = 'continue work'): AgentInputQueuedMessage {
