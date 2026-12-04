@@ -17,7 +17,7 @@
     "working": "Preparing…",
     "uploading": "Uploading…",
     "sending": "Sending to task…",
-    "failed": "Could not finish. Please try again.",
+    "failed": "Couldn't finish. Try again.",
     "retry": "Retry",
     "messageRecent": "Mobile diagnostic logs (last 30 minutes)",
     "messageAll": "Mobile diagnostic logs (all records)",
