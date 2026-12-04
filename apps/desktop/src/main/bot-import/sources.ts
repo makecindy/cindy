@@ -11,6 +11,7 @@ import { discoverImportSkills } from './skills.js';
 import { indexAutomationDependencies, normalizeAutomation } from './sourceAutomations.js';
 import { memoryFileContent } from './memoryFiles.js';
 import { CompanionImportError, object, string, type ImportItem, type ImportSnapshot, type ImportSource } from './types.js';
+import { discoverGrokBotSources, inspectGrokBotSource } from './grokBot.js';
 import { isLooseBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import type { CompanionImportBotPlatform } from '@cindy/maker-shared/companion-import';
 
@@ -108,6 +109,7 @@ export async function discoverImportSources(deps: SourceReaderDeps, reader = cre
         workspace: sourcePath(deps.home, deps.env.OPENCLAW_WORKSPACE_DIR || string(row.workspace) || string(defaults.workspace) || path.join(clawRoot, id === 'main' ? 'workspace' : `workspace-${id}`), clawRoot) });
     }
   }
+  results.push(...await discoverGrokBotSources(deps.home));
   return results;
 }
 
@@ -541,6 +543,7 @@ export function createImportSourceReader(deps: SourceReaderDeps, budget = create
   };
   const readConfig = (root: string, file: string) => config(root, file, budget, [], readText, configs);
   const readRedactions = async (source: ImportSource): Promise<Record<string, string>> => {
+    if (source.kind === 'grok-bot') return {};
     const values = await readConfig(path.dirname(source.configFile), source.configFile);
     const items: ImportItem[] = [];
     // Skill credential settings live in config; no manifest/resource read is
@@ -563,6 +566,7 @@ export function createImportSourceReader(deps: SourceReaderDeps, budget = create
 
 /** Snapshot immutable bytes once, then give the client only a safe selection projection. */
 export async function inspectImportSource(source: ImportSource, deps: SourceReaderDeps, budget = createImportBudget(), options: { bots?: boolean } = {}): Promise<ImportSnapshot> {
+  if (source.kind === 'grok-bot') return inspectGrokBotSource(source, deps.env, budget);
   const values = await config(path.dirname(source.configFile), source.configFile, budget);
   const items: ImportItem[] = [];
   const workspace = source.workspace;

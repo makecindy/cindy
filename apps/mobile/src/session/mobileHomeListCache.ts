@@ -58,10 +58,19 @@ export async function getCachedHomeListSnapshot(userId: string): Promise<CachedH
   return (await getCachedHomeListState(userId)).devices;
 }
 
-export async function getCachedHomeListState(userId: string): Promise<{ devices: CachedHomeDeviceSnapshot[]; displayOrder: HomeDisplayOrder | null }> {
-  const empty = { devices: [], displayOrder: null };
+export type CachedHomeListState = {
+  devices: CachedHomeDeviceSnapshot[];
+  displayOrder: HomeDisplayOrder | null;
+};
+
+let prefetchedHomeList: { userId: string; promise: Promise<CachedHomeListState> } | null = null;
+
+async function readCachedHomeListStateFromStorage(userId: string): Promise<CachedHomeListState> {
+  const empty: CachedHomeListState = { devices: [], displayOrder: null };
   // 废弃的 v1 全局 key 顺带清掉(fire-and-forget,不阻塞冷启动首帧)。
-  void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
+  if (typeof AsyncStorage.removeItem === 'function') {
+    void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
+  }
   if (!userId.trim()) return empty;
   const raw = await AsyncStorage.getItem(storageKeyForUser(userId)).catch(() => null);
   if (!raw) return empty;
@@ -70,11 +79,41 @@ export async function getCachedHomeListState(userId: string): Promise<{ devices:
     const devices = isRecord(parsed) && Array.isArray((parsed as StoredHomeListCache).devices)
       ? (parsed as StoredHomeListCache).devices
       : [];
-    return { devices: normalizeSnapshotDevices(devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
-      displayOrder: isRecord(parsed) ? normalizeHomeDisplayOrder(parsed.displayOrder) : null };
+    return {
+      devices: normalizeSnapshotDevices(devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
+      displayOrder: isRecord(parsed) ? normalizeHomeDisplayOrder(parsed.displayOrder) : null,
+    };
   } catch {
     return empty;
   }
+}
+
+/**
+ * Start reading the cached home list snapshot in parallel while the startup
+ * splash is still up, so HomeSurface can hydrate immediately on mount.
+ */
+export function prefetchCachedHomeListState(userId: string): void {
+  const trimmed = userId.trim();
+  if (!trimmed) return;
+  if (prefetchedHomeList?.userId === trimmed) return;
+  const epoch = writeEpoch;
+  const promise = readCachedHomeListStateFromStorage(trimmed).then((state) => {
+    if (epoch !== writeEpoch && prefetchedHomeList?.promise === promise) {
+      prefetchedHomeList = null;
+    }
+    return state;
+  });
+  prefetchedHomeList = { userId: trimmed, promise };
+}
+
+export async function getCachedHomeListState(userId: string): Promise<CachedHomeListState> {
+  const trimmed = userId.trim();
+  if (trimmed && prefetchedHomeList?.userId === trimmed) {
+    const { promise } = prefetchedHomeList;
+    prefetchedHomeList = null;
+    return promise;
+  }
+  return readCachedHomeListStateFromStorage(userId);
 }
 
 // 写入快照:入参是 store 里已 stamp 的合并会话列表(带 deviceLinkDeviceId/Name),内部按设备分组
@@ -149,6 +188,7 @@ async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSe
       await AsyncStorage.removeItem(storageKey).catch(() => undefined);
     } else if (wrote) {
       lastPersistedContentByUser.set(userId, contentSerialized);
+      if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
     }
     return;
   }
@@ -197,6 +237,7 @@ export function scheduleHomeListSnapshotPersist(
 export async function clearCachedHomeListSnapshot(): Promise<void> {
   // 自增代际,作废所有 in-flight 的 cacheHomeListSnapshot 写入(见其代际核对)。
   writeEpoch += 1;
+  prefetchedHomeList = null;
   displayOrderOwner = '';
   displayOrder = null;
   lastPersistedContentByUser.clear();
@@ -269,7 +310,7 @@ function normalizeSnapshotDevices(
 // 累计 Token / 费用保留:显示菜单「任务信息」会在行内展示,冷启动丢掉会让这两项等同步回来才出现。
 // 草稿类标记(hasDraft / hasPausedQueue / composerDraft)保留——它们在被控端持久化,冷启动展示不失真。
 function coerceCachedSession(item: unknown): RemoteSession | null {
-  if (!isRecord(item)) return null;
+  if (!isRecord(item) || item.creationPreviewOnly === true) return null;
   const id = typeof item.id === 'string' ? item.id : '';
   const createdAt = typeof item.createdAt === 'string' ? item.createdAt : '';
   if (!id || !createdAt) return null;

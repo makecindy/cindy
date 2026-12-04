@@ -110,8 +110,17 @@ describe('AskUserQuestionPrompt identity', () => {
     } finally {
       lightboxCard.remove();
     }
-    // Clicking the option button still submits the choice label.
-    fireEvent.click(view.getByRole('button', { name: /Send \(Recommended\)/ }));
+    // P3-3: the visible title is clean and the badge is announced, but the receipt retains the raw label.
+    const option = view.getByRole('button', { name: /Send.*Recommended/ });
+    expect(option.textContent).not.toContain('Send (Recommended)');
+    expect(option.contains(view.getByText('Recommended', { exact: true }))).toBe(true);
+    fireEvent.click(option);
+    expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('req-preview', {
+      'Send this group message?': 'Send (Recommended)',
+    });
+    // With the lightbox closed, the same numbered option also submits the original label.
+    props.onAnswer.mockClear();
+    fireEvent.keyDown(window, { key: '1' });
     expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('req-preview', {
       'Send this group message?': 'Send (Recommended)',
     });

@@ -197,6 +197,8 @@ export interface MobileOutboxThumb {
 
 /** InlineQueueSection 渲染 outbox 行所需的最小视图数据。 */
 export interface MobileOutboxDisplayItem {
+  /** View-only evidence from the durable outbox: the host acknowledged ownership. */
+  deliveryAccepted?: boolean;
   waitingForPrevious?: boolean;
   historyConfirmation?: import('./durableOutbox').OutboxHistoryConfirmation;
   clientId: string;

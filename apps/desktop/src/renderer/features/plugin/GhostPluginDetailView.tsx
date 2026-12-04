@@ -37,9 +37,10 @@ import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { PluginReadmeSection, usePluginReadme } from './PluginReadmeSection';
 import { PluginDetailDisclosure, PluginRecentUpdates, usePluginTextLines } from './PluginRecentUpdates';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
-import { PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
+import { PluginDetailEnableControl, PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
 import { pluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import type { PluginMarketItem, PluginMarketUpdate } from '../../../shared/pluginMarket';
+import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { GhostLibrarySection } from './GhostLibrarySection';
 import { GhostHandoffFilesSection } from './GhostHandoffFilesSection';
 import { GhostAccountReuseSection } from './GhostAccountReuseSection';
@@ -115,6 +116,7 @@ interface GhostPluginDetailViewProps {
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onReviewChanged?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
   onOpenRelated?: (item: PluginMarketItem) => void;
@@ -169,6 +171,7 @@ export function GhostPluginDetailView({
   panelStatus,
   enabledOverride,
   onBack,
+  onReviewChanged,
   backLabel,
   relatedCatalog,
   onOpenRelated,
@@ -213,7 +216,6 @@ export function GhostPluginDetailView({
   const targetReleaseNotes = updateVersion ? updateNotes?.trim() : undefined;
   const noteVersion = targetReleaseNotes && updateVersion ? updateVersion : detail.version;
   const fallbackNotes = targetReleaseNotes || detail.releaseNotes?.trim();
-  const enableSwitchId = useId();
   const publicationBlocked = publishingPreview?.preflight?.actions.canSubmit === false;
   const [githubConnectionVersion, setGithubConnectionVersion] = useState(0);
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
@@ -300,11 +302,22 @@ export function GhostPluginDetailView({
   }
 
   return (
+    <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
+      pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
+      name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
+    {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
     <PluginInstalledDetailFrame
       label={backLabel ?? t('settings.ghosts.detail.backToList')}
-      onBack={() => { layout.rememberBack(); onBack(); }}
+      onBack={() => {
+        layout.rememberBack();
+        if (leaveDetail) leaveDetail(onBack);
+        else onBack();
+      }}
       layout={layout}
       actions={<>
+          {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
+            <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
+          </span> : null}
           {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -354,6 +367,7 @@ export function GhostPluginDetailView({
         </>}
     >
         <PluginDetailHeader
+          renderDetails={renderDetails}
           id={detail.id}
           name={detail.name}
           description={summary}
@@ -366,6 +380,7 @@ export function GhostPluginDetailView({
           author={detail.author}
           version={detail.version}
           marketItem={marketItem}
+          showAuthorUsage={!remote}
           origin={presentationOrigin}
           publisherKind={publisherKind}
           installationPending={installationPending}
@@ -458,38 +473,9 @@ export function GhostPluginDetailView({
               ) : null}
             </>
           }
-          enableControl={
-            <label
-              htmlFor={enableSwitchId}
-              className={cn(
-                'flex items-center gap-2 rounded-full py-1 pl-2 transition-colors duration-[var(--motion-fast)]',
-                'hover:bg-[var(--surface-hover-soft)]',
-                toggleDisabled || needsReapproval ? 'cursor-not-allowed' : 'cursor-pointer',
-              )}
-            >
-              <span
-                className={cn(
-                  'min-w-0 text-13 text-[var(--text-secondary)] [overflow-wrap:anywhere]',
-                  (toggleDisabled || needsReapproval) && 'opacity-60',
-                )}
-              >
-                {t(
-                  enabled
-                    ? 'settings.ghosts.detail.enabledLabel'
-                    : 'settings.ghosts.detail.disabledLabel',
-                )}
-              </span>
-              <Switch
-                id={enableSwitchId}
-                checked={enabled}
-                disabled={toggleDisabled || needsReapproval}
-                onCheckedChange={onToggle}
-                aria-label={t('settings.ghosts.enableAria', { name: detail.name })}
-              />
-            </label>
-          }
-        >
-
+          enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
+            disabled={toggleDisabled || needsReapproval} onToggle={onToggle} />}
+          notices={<>
           {needsReapproval ? (
             <div className={cn('mt-5 rounded-xl px-4 py-3.5', DETAIL_SURFACE_CLASS)} role="status">
               <p className="text-13 font-medium text-[var(--text-primary)]">
@@ -512,15 +498,15 @@ export function GhostPluginDetailView({
               {detail.hasSettingsUi && ghost?.oauthScopeStale ? <OauthScopeStaleBadge /> : null}
             </div>
           ) : null}
-        </PluginDetailHeader>
-
+          </>}
+          sections={<>
         <PluginRecentUpdates key={`updates:${detail.id}`} updates={releaseUpdates} fallback={fallbackNotes ? {
           version: noteVersion, releaseNotes: fallbackNotes,
           publishedAt: marketItem?.sourceType === 'server' && marketItem.version === noteVersion ? marketItem.publishedAt : undefined,
         } : undefined} />
 
         {remote ? remoteConfiguration : hasConfiguration ? (
-          <PluginDetailSection title={t('settings.ghosts.detail.configurationTitle')}>
+          <PluginDetailSection title={t('settings.ghosts.detail.configurationTitle')} titleId="ghost-configuration-title">
             <div className="min-w-0 space-y-3">
               {ghost?.manifest.browserExtension ? (
                 <div className="flex flex-wrap items-center gap-3">
@@ -743,7 +729,11 @@ export function GhostPluginDetailView({
           <PluginMoreDetails detailId={marketItem?.pluginId ?? `installed:${detail.id}`} catalog={relatedCatalog}
             onSelect={onOpenRelated && (item => { layout.rememberForward(item.pluginId); onOpenRelated(item); })} />
         ) : null}
+          </>}
+        />
     </PluginInstalledDetailFrame>
+    )}
+    </PluginDetailReviewNavigation>
   );
 }
 
@@ -765,22 +755,35 @@ export function PluginDetailHeader({
   description,
   readme,
   sourceNotice,
+  notices,
+  sections,
+  renderDetails,
   children,
   ...hero
 }: PluginDetailHeroProps & {
   description: string;
   readme?: GhostReadmeContent | null;
   sourceNotice?: ReactNode;
+  notices?: ReactNode;
+  sections?: ReactNode;
+  renderDetails?: (details: ReactNode) => ReactNode;
   children?: ReactNode;
 }) {
-  return (
+  const descriptionBlock = <>
+    <PluginDetailDescription key={hero.id} description={description} readme={readme} />
+    {sourceNotice}
+    {notices}
+    {children}
+  </>;
+  return renderDetails ? (
+    <PluginDetailHero {...hero} renderAfterIdentity={facts => renderDetails(<>{facts}<header>{descriptionBlock}</header>{sections}</>)} />
+  ) : <>
     <header>
       <PluginDetailHero {...hero} />
-      <PluginDetailDescription key={hero.id} description={description} readme={readme} />
-      {sourceNotice}
-      {children}
+      {descriptionBlock}
     </header>
-  );
+    {sections}
+  </>;
 }
 
 export function PluginDetailDescription({ description, readme }: {

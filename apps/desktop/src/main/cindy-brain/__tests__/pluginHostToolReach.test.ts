@@ -16,7 +16,8 @@ import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/s
 // Pi installation and task-authorized theme files.
 const TASK_ONLY_SETTINGS = new Set([
   'list_model_providers', 'get_model_configuration', 'manage_media_guide', 'set_model_configuration',
-  'configure_model_provider', 'configure_model_connection', 'get_pi_runtime', 'update_pi_runtime', 'import_theme_package',
+  'configure_model_provider', 'configure_model_connection', 'manage_custom_routes',
+  'get_pi_runtime', 'update_pi_runtime', 'import_theme_package',
 ]);
 const CURRENT_TASK_ONLY = new Set([
   'set_current_session_title', 'create_task_worktree', 'get_shared_task_state', 'create_shared_task_invitation',

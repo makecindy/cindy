@@ -333,6 +333,7 @@ export function ModelSourceDetails({
       return {
         countdown: pending ? t('quotaCard.resetPending') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
+        remaining: expired ? null : remaining,
         title: expired
           ? pending
             ? t('quotaCard.resetPending')
@@ -355,7 +356,7 @@ export function ModelSourceDetails({
     : pickerAccount
       ? pickerAccount.identity
       : accountIdentity;
-  const source = [providerAccountLabel(label, identity), plan].filter(Boolean).join(' · ');
+  const source = [providerAccountLabel(label, identity, t), plan].filter(Boolean).join(' · ');
   return (
     <div
       data-model-source-details
@@ -382,7 +383,7 @@ export function ModelSourceDetails({
             {tightest.percentage !== null && (
               <>
                 {' '}
-                <span className={QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
+                <span className={tightest.remaining !== null && tightest.remaining <= 0 ? 'text-[var(--text-tertiary)]' : QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
                   {tightest.percentage}
                 </span>
               </>

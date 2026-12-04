@@ -5,10 +5,22 @@ import { MemoryRouter, RouterProvider, createMemoryRouter, useLocation } from 'r
 import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatGroupSettings } from '../ChatGroupSettings';
+import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
 import { BotSettingsDrawer } from '../BotSettingsDrawer';
 import type { BotGroupMutationResult, BotGroupSummary } from '../../../../shared/botGroupChat';
-const mocks = vi.hoisted(() => ({ manage: vi.fn(), updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })), ownedBots: vi.fn(), refresh: vi.fn(), confirm: vi.fn(), toastSuccess: vi.fn(), toastError: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  manage: vi.fn(),
+  updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })),
+  ownedBots: vi.fn(),
+  refresh: vi.fn(),
+  confirm: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; isSelf?: boolean }> | null,
+  registeredDeviceIds: null as ReadonlySet<string> | null,
+  directoryAuthoritative: false,
+}));
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
 }));
@@ -20,7 +32,10 @@ vi.mock('../botPronounContext', () => ({
   BotPronounProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
-vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => null }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => mocks.deviceList,
+  useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
+}));
 vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: [] as string[] }) }));
 vi.mock('../BotsHomeView', () => ({
@@ -288,6 +303,80 @@ it('lets an ordinary member move their group Cindy to a named computer', async (
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'assistantDevice', deviceId: 'win' } }));
   rerender(<MemoryRouter><ChatGroupSettings group={{ ...initial, assistantDeviceId: 'win' }} /></MemoryRouter>);
   expect(picker().textContent).toContain('Windows');
+});
+
+// Component: both the composer waiting card and group settings share directory name resolution,
+// stale device filtering, online/self sorting, and the self badge ("本机").
+it('resolves directory names, filters retired devices, orders self/online first, and badges this computer in card and settings', async () => {
+  mocks.deviceList = [
+    { deviceId: 'offline-win', name: 'Office PC', online: false, isSelf: false },
+    { deviceId: 'online-mbp', name: 'Travel Mac', online: true, isSelf: false },
+    { deviceId: 'self-mac', name: 'Dash Studio', online: true, isSelf: true },
+  ];
+  mocks.registeredDeviceIds = new Set(['offline-win', 'online-mbp', 'self-mac']);
+  mocks.directoryAuthoritative = true;
+  const waitingGroup: BotGroupSummary = {
+    ...group(),
+    assistantDeviceId: null,
+    assistantSelfDeviceId: 'self-mac',
+    assistantComputers: [
+      { id: 'old-vm', name: 'VM-0-26-ubuntu' },
+      { id: 'offline-win', name: 'WIN-RAW.local' },
+      { id: 'online-mbp', name: 'Dashs-MacBook-Pro.local' },
+      { id: 'self-mac', name: 'DashdeMac-Studio.local' },
+    ],
+    assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+  };
+  try {
+    const cardView = render(<BotGroupAssistantDeviceCard group={waitingGroup} />);
+    const cardPicker = within(cardView.container).getByRole('combobox', { name: key('assistantComputer') });
+    // Defaults to this computer (sorted first) with the self badge.
+    expect(cardPicker.textContent).toContain('Dash Studio');
+    expect(cardPicker.textContent).toContain(key('thisComputer'));
+    fireEvent.click(cardPicker);
+    const cardOptions = screen.getAllByRole('option').map(el => el.textContent ?? '');
+    expect(cardOptions).toEqual([
+      `Dash Studio${key('thisComputer')}`,
+      'Travel Mac',
+      'Office PC',
+    ]);
+    cardView.unmount();
+
+    render(<MemoryRouter><ChatGroupSettings group={{ ...waitingGroup, assistantDeviceId: 'self-mac' }} /></MemoryRouter>);
+    const settingsPicker = screen.getByRole('combobox', { name: key('assistantComputer') });
+    expect(settingsPicker.textContent).toContain('Dash Studio');
+    expect(settingsPicker.textContent).toContain(key('thisComputer'));
+    fireEvent.click(settingsPicker);
+    const settingsOptions = screen.getAllByRole('option').map(el => el.textContent ?? '');
+    expect(settingsOptions).toEqual([
+      `Dash Studio${key('thisComputer')}`,
+      'Travel Mac',
+      'Office PC',
+    ]);
+  } finally {
+    mocks.deviceList = null;
+    mocks.registeredDeviceIds = null;
+    mocks.directoryAuthoritative = false;
+  }
+});
+
+// PR #15182: a partial refresh can omit a newly available computer even after a full load.
+it('keeps a newly available computer selectable when the current directory is partial', () => {
+  mocks.deviceList = [{ deviceId: 'self', name: 'Studio', isSelf: true }];
+  mocks.registeredDeviceIds = new Set(['self']);
+  try {
+    render(<BotGroupAssistantDeviceCard group={{
+      ...group(),
+      assistantDeviceId: null,
+      assistantComputers: [{ id: 'self', name: 'Studio' }, { id: 'new', name: 'New Mac' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+    }} />);
+    fireEvent.click(screen.getByRole('combobox', { name: key('assistantComputer') }));
+    expect(screen.getByRole('option', { name: 'New Mac' })).toBeTruthy();
+  } finally {
+    mocks.deviceList = null;
+    mocks.registeredDeviceIds = null;
+  }
 });
 
 it('lets an ordinary member choose notifications and follows the confirmed cross-device value', async () => {

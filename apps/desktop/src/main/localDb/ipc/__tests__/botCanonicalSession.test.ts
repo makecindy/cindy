@@ -318,6 +318,8 @@ function createDb(filename = ':memory:'): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       workspace_kind TEXT NOT NULL DEFAULT 'project',
@@ -987,6 +989,26 @@ describe('Bot canonical Session lifecycle', () => {
         expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').all()).toEqual(before);
       }
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
+  });
+
+  // #15547, DB tier: two teammates choose the same model from separate Claude providers.
+  // Reopen the stored profiles and create sessions through IPC to check the provider survives both.
+  it('persists each teammate Claude source through profile reload and canonical session creation', async () => {
+    const model = 'claude-sonnet';
+    const max = 'anthropic-sub-12345678';
+    for (const [id, providerId] of [['team-bot', 'anthropic'], ['max-bot', max]]) {
+      const bot = await invoke('local-db:bots:create', { id, name: id });
+      const route = { harness: 'claude', providerId, model, effort: '', fastMode: false };
+      await invoke('local-db:bots:update', { id, capabilities: { modelChainOverride: [route] } });
+      const reopened = await invoke('local-db:bots:get', id);
+      expect(reopened.capabilities.modelChainOverride).toEqual([route]);
+      const result = await invoke('local-db:bots:create-canonical-session', {
+        botId: id, expectedCanonicalSessionId: bot.canonicalSessionId ?? null,
+        expectedProfileVersion: reopened.currentVersion,
+      });
+      expect(h.sqlite!.prepare('SELECT provider_id, model FROM sessions WHERE id = ?').get(result.session.id))
+        .toEqual({ provider_id: providerId, model });
+    }
   });
 
   it.each(['available', 'implicit', 'disconnected', 'deleted'])('validates the primary route before Desktop settings persist: %s', async state => {
@@ -1760,6 +1782,28 @@ describe('Bot canonical Session lifecycle', () => {
     const updated = await invoke('local-db:bots:update', { id: 'bot-1', name: 'New name' });
     expect(updated.name).toBe('New name');
     expect(updated.invitation.stage).toBe('avatar');
+  });
+
+  // #6448: the read-back test above checks only the returned profile. This one also checks the saved
+  // profile version in SQLite and the update response, so a save that drops either choice is caught
+  // even if a later read happens to show it. Absent keys mean the defaults (follow off, handoff on).
+  it('persists scheduler follow and input handoff choices to the saved profile version in both directions', async () => {
+    for (const capabilities of [
+      { allowSchedulerFollow: true, inputHandoff: false },
+      { allowSchedulerFollow: false, inputHandoff: true },
+    ]) {
+      const saved = await invoke('local-db:bots:update', { id: 'bot-1', capabilities });
+      const loaded = await invoke('local-db:bots:get', 'bot-1');
+      const version = h.sqlite!.prepare(
+        'SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = ?',
+      ).get('bot-1', saved.currentVersion) as { capabilities_json: string };
+
+      expect(JSON.parse(version.capabilities_json)).toMatchObject(capabilities);
+      for (const profile of [saved.capabilities, loaded.capabilities]) {
+        expect(profile.allowSchedulerFollow === true).toBe(capabilities.allowSchedulerFollow);
+        expect(profile.inputHandoff !== false).toBe(capabilities.inputHandoff);
+      }
+    }
   });
 
   it.each([['ask', 'ask'], ['auto', 'auto'], ['trusted', 'bypassPermissions']])('applies saved %s permissions to the existing chat and live runtime', async (permissions, mode) => {
@@ -2889,9 +2933,10 @@ describe('Bot canonical Session lifecycle', () => {
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
     // The owner archived the lane from the task list: the next message resumes it, not a second lane.
-    // Restoring re-reads the task row with its tags, as in the production schema.
+    // Restoring re-reads the task row with its tags and IM origin, as in the production schema.
     h.sqlite!.exec(`CREATE TABLE IF NOT EXISTS task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);`);
+      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
+      CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
@@ -6209,6 +6254,37 @@ describe('Teammate model selection shares profile persistence and route reconcil
       service: createBotCapabilityService(capabilityDeps),
       id: JSON.stringify(['pi', 'xd', model.id]), model };
   }
+
+  // DB regression (model-groups §6.2): the profile must not save a per-buddy effort that a group ignores.
+  // Concrete-model tests do not cover a model-group id plus an explicit effort.
+  it('requires a custom route to own the teammate effort', async () => {
+    const { service, sessionId, model } = await setupModelControl();
+    const { configureTaskModelGroupPreview } = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const { readModelGroupsConfig, writeModelGroupsConfig } = await import('../../../model-groups/store.js');
+    const previous = readModelGroupsConfig();
+    const id = 'model-group:fixture-expert';
+    const picked = { harness: 'pi' as const, providerId: 'xd', model: model.id, effort: 'low', fastMode: false };
+    try {
+      writeModelGroupsConfig({ ...previous, routes: [...previous.routes, { id: 'fixture-expert', name: 'Fixture expert',
+        strategy: 'order', effort: 'low', candidates: [{ agentKind: 'pi', providerId: 'xd', model: model.id }] }] });
+      configureTaskModelGroupPreview(async groupId => groupId === 'fixture-expert' ? picked : null);
+      const before = await invoke('local-db:bots:get', 'bot-1');
+      const patch = { callerSessionId: sessionId, expectedVersion: before.currentVersion };
+      for (const effort of ['high', '']) {
+        expect(await service.updateProfile({ ...patch, modelChain: [{ id, effort }] }))
+          .toMatchObject({ ok: false, errorCode: 'BOT_PROFILE_UPDATE_FAILED' });
+      }
+      expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+      expect(await service.updateProfile({ ...patch, modelChain: [{ id }] })).toMatchObject({ ok: true });
+      const after = await invoke('local-db:bots:get', 'bot-1');
+      expect(after.capabilities.modelChainOverride).toEqual([{ ...picked, modelGroup: 'fixture-expert' }]);
+      const listed = await service.models({ callerSessionId: sessionId });
+      expect(listed).toMatchObject({ ok: true, available: expect.arrayContaining([expect.objectContaining({ id, efforts: [] })]) });
+    } finally {
+      configureTaskModelGroupPreview(null);
+      writeModelGroupsConfig(previous);
+    }
+  });
 
   // #7177, DB tier: an explicit same-value tool selection must reach the
   // acceptance transaction; a plain metadata edit must retain the old scope.

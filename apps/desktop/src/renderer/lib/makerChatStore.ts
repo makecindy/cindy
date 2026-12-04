@@ -1,11 +1,10 @@
+import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
-import { markInboxDisposition, settleInboxDisposition, type InboxClearOrigin } from '@/features/cc-agent/sidebar/inboxClearCelebration';
-import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
@@ -17,7 +16,7 @@ import {
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
   type AskQuestionResponder,
 } from '@cindy/maker-shared/interaction';
-import { isComposerTypingRecently } from './composerTypingActivity';
+import { clearComposerTypingActivity, isComposerTypingRecently } from './composerTypingActivity';
 import { findErrorTailMessage } from './errorTailMessage';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
@@ -465,7 +464,9 @@ function liveErrorBannerText(message: string, reason: string | undefined): strin
       ? i18n.t('logic.errors.turnFailed')
       : reason === 'codex-auto-review-unavailable'
         ? i18n.t('logic.errors.codexAutoReviewUnavailable')
-        : remoteErrorMessageForBanner(message);
+        : reason === 'malformed-tool-markup'
+          ? i18n.t('logic.errors.malformedToolMarkup')
+          : remoteErrorMessageForBanner(message);
 }
 // 专门给"出现在用户面前的红色 ErrorBanner"打日志,scope 以 `maker/` 开头
 // 是为了让它落在统一 agent 流(agent-*.ndjson,跟 agent runtime 抛出的底层错误同一份,
@@ -658,6 +659,7 @@ export interface ChatMessage {
   hiddenThinkingAfter?: boolean;
   /** user 消息投递方式:普通新 turn 或运行中 steer。 */
   delivery?: 'turn' | 'steer';
+  queuedBatchHeadClientId?: string;
   /** Hook 来源元数据(IM 平台 + 用户干净原文 + thread 上下文),UserMessage 据此渲染 Cindy 任务卡片。 */
   hookSource?: ImMessageSource;
   /** /goal 目标设定/更新标记:该 user 消息是目标文案,renderer 在气泡上方渲「目标 / 目标已更新」徽标。 */
@@ -1252,7 +1254,6 @@ interface RemoteOptimisticSendRecord {
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
-  settleInboxReply?: SendMessageOpts['settleInboxReply'];
   /** Media needed by either dispatch or composer recovery while this item is pending. */
   attachmentUrls: string[];
   /** 点击时副作用中必须等附件烧录成功的部分（当前为自动起名）。 */
@@ -1829,7 +1830,6 @@ function registerRemoteOptimisticSend(
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
-    settleInboxReply: opts?.settleInboxReply,
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -2013,9 +2013,6 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
-  const settleInboxReply = record.settleInboxReply;
-  record.settleInboxReply = undefined;
-  settleInboxReply?.(true);
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -2263,9 +2260,7 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
 
 function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
   const records = remoteOptimisticSends.get(sessionId);
-  const record = records?.get(clientId);
   const deleted = records?.delete(clientId) === true;
-  record?.settleInboxReply?.(false);
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
   cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
   const removed = remoteOptimisticLocallyRemoved.get(sessionId);
@@ -2276,9 +2271,7 @@ function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
 }
 
 function clearRemoteOptimisticSendsForSession(sessionId: string): void {
-  const records = remoteOptimisticSends.get(sessionId);
   const deleted = remoteOptimisticSends.delete(sessionId);
-  for (const record of records?.values() ?? []) record.settleInboxReply?.(false);
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
   clearRemoteOptimisticRetryTimer(sessionId);
@@ -2464,6 +2457,8 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
   pendingThinkingDeltaBatches.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   remotePresenceOnlineByDevice.clear();
@@ -2867,6 +2862,7 @@ export interface SessionChatState {
    * 只在 error 仍在时有值;老被控端缺省 = null。
    */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /**
    * Main coordinator 中已经离开 pendingQueue、但仍占有 dispatch/turn 边界的
    * Continue clientId。用于让中断横幅在「离队 → running/session patch」窗口
@@ -3083,6 +3079,8 @@ export interface SessionChatState {
   lastStopWasIm?: boolean;
   /** The last turn ran in a hidden Bot group lane; the group chat owns its alerts. */
   lastStopWasGroupLane?: boolean;
+  incompleteGroupInput?: string;
+  lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   /**
    * 后台 subagent「唤醒桥接」标记(claude-code 专用)。
    *
@@ -3183,6 +3181,7 @@ export type SessionChatLightState = Pick<
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
+  | 'networkRecoveryWait'
   | 'continuationInFlightClientId'
   | 'continuationTurnClientId'
   | 'continuationInFlightProjectionCapability'
@@ -3264,6 +3263,7 @@ function createInitialState(): SessionChatState {
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
+    networkRecoveryWait: null,
     continuationInFlightClientId: null,
     continuationTurnClientId: null,
     continuationInFlightProjectionCapability: 'unknown',
@@ -3354,6 +3354,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -3543,7 +3544,44 @@ const HIGH_FREQUENCY_NOTIFY_INTERVAL_MS = 32;
 const TYPING_PRIORITY_NOTIFY_INTERVAL_MS = 250;
 const HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK = 8;
 const pendingDeferredStateNotifications = new Set<string>();
+const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
+
+function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
+  return (
+    prev.agentStatus !== next.agentStatus ||
+    prev.isStreaming !== next.isStreaming ||
+    prev.error !== next.error ||
+    prev.recoverableError !== next.recoverableError ||
+    prev.lastStopWasSideTask !== next.lastStopWasSideTask ||
+    prev.turnStoppedByUser !== next.turnStoppedByUser ||
+    prev.pendingAskUser !== next.pendingAskUser ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks ||
+    prev.pendingPermission !== next.pendingPermission ||
+    prev.pendingPlanReview !== next.pendingPlanReview ||
+    prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
+    prev.pendingInputHandoff !== next.pendingInputHandoff ||
+    prev.pendingIssueConfirm !== next.pendingIssueConfirm ||
+    prev.pendingRenameSessionsConfirm !== next.pendingRenameSessionsConfirm ||
+    prev.pendingGhostGrantConfirm !== next.pendingGhostGrantConfirm ||
+    prev.pendingGhostGrantConfirmQueue !== next.pendingGhostGrantConfirmQueue ||
+    prev.pendingRemoteDesktopConfirmation !== next.pendingRemoteDesktopConfirmation ||
+    prev.pendingRemoteDesktopConfirmationQueue !== next.pendingRemoteDesktopConfirmationQueue ||
+    prev.pendingAppPermissions !== next.pendingAppPermissions ||
+    prev.pendingQueue !== next.pendingQueue ||
+    prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
+    prev.queuePaused !== next.queuePaused ||
+    prev.queueInteractionLocks !== next.queueInteractionLocks ||
+    prev.queueAbortPending !== next.queueAbortPending ||
+    prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev._authRetryInFlight !== next._authRetryInFlight ||
+    prev.pendingTaskWake !== next.pendingTaskWake ||
+    prev.taskUpdates !== next.taskUpdates ||
+    prev.remoteHostId !== next.remoteHostId
+  );
+}
 
 function hasDeferredStateWork(): boolean {
   return pendingDeferredStateNotifications.size > 0;
@@ -3577,18 +3615,23 @@ function flushDeferredStateNotifications(): void {
     0,
     HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK,
   );
-  let stateChanged = false;
+  let shouldNotifyGlobal = false;
   for (const sessionId of sessionIds) {
     if (pendingDeferredStateNotifications.delete(sessionId)) {
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       // 把同一 session 已攒批的 text / thinking delta 先合入 state，避免同拍
       // textDeltaFlushTimer 再触发第二次订阅通知。
       flushPendingTextDelta(sessionId, true);
       pendingDeferredStateNotifications.delete(sessionId);
-      stateChanged = true;
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       emitStateNotifications(sessionId);
     }
   }
-  if (stateChanged) {
+  if (shouldNotifyGlobal) {
     globalListeners.forEach((cb) => {
       cb();
     });
@@ -3596,14 +3639,18 @@ function flushDeferredStateNotifications(): void {
   if (hasDeferredStateWork()) scheduleDeferredStateNotifications();
 }
 
-function queueDeferredStateNotification(sessionId: string): void {
+function queueDeferredStateNotification(sessionId: string, globalStatusChanged = true): void {
   pendingDeferredStateNotifications.add(sessionId);
+  if (globalStatusChanged) pendingDeferredGlobalSessions.add(sessionId);
   scheduleDeferredStateNotifications();
 }
 
 function discardDeferredStateWork(sessionId: string): void {
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
 }
 
 /**
@@ -3914,6 +3961,7 @@ function _purgeSession(sessionId: string): void {
   cancelRemoteOptimisticSendsForSessionPurge(sessionId);
   clearWakeBridgeReconcileTimer(sessionId);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
   syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
@@ -3934,6 +3982,7 @@ function _purgeSession(sessionId: string): void {
   // 冷缓存 hydrate 的两个守卫随会话一起收掉(会话都没了,守卫留着只是无用条目)。
   _cacheHydrateStarted.delete(sessionId);
   _cacheHydrateSuppressed.delete(sessionId);
+  _viewedSessions.delete(sessionId);
   _lastViewedAt.delete(sessionId);
   _lastInboundEventAt.delete(sessionId);
   _pendingErrorClearOnLeave.delete(sessionId);
@@ -4407,7 +4456,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
     }
     if (prefixCharacters < LONG_TURN_COMPACT_SESSION_CHARACTERS) return;
   }
-  if (!_rowsAreReloadable(sessionId)) return;
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
 
   const completedToolUseIds = new Set<string>();
   for (const row of state.messages) {
@@ -4749,6 +4798,10 @@ const SOFT_EVICTION_CHECK_INTERVAL_MS = 30_000;
 const REMOTE_TASK_SELF_HEAL_IDLE_MS = 5 * 60_000;
 
 const _lastViewedAt = new Map<string, number>();
+// MEM-OPT-3：记录本窗口真正打开过（enterView）的会话，与 _lastViewedAt 解耦。
+// listMessage / prefetch 也会写入 _lastViewedAt 以便超预算软淘汰，但这些会话从未在
+// 本窗口打开过，仍应受 MEM-OPT-3 后台裁剪与 canRetireUnopenedRemote 约束。
+const _viewedSessions = new Set<string>();
 
 /** Retained raw rows can render but cannot confirm a new visit. */
 export type HistoryReadSource = 'outline' | 'raw' | { readonly kind: 'retained' };
@@ -4867,6 +4920,7 @@ function enterView(sessionId: string): () => void {
   if (deviceId) view?.setNetworkAvailable(!isRemoteDeviceMarkedDisconnected(deviceId));
   const resumingHistory = view && !view.isActive();
   view?.setActive(true);
+  _viewedSessions.add(sessionId);
   _activeViewSessions.set(sessionId, (_activeViewSessions.get(sessionId) ?? 0) + 1);
   _lastViewedAt.delete(sessionId);
   _ensureSoftEvictionTimer();
@@ -4991,6 +5045,7 @@ function leaveView(sessionId: string): void {
   const view = getRemoteHistoryView(sessionId);
   view?.setActive(false);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   _lastViewedAt.set(sessionId, Date.now());
   if (isRemoteSession(sessionId)) {
     setState(sessionId, (s) => s.historyReadSource === 'outline' && view?.getSnapshot().ready ? s
@@ -5051,7 +5106,7 @@ function pinVisibleSurfaceSession(sessionId: string): () => void {
 /** 这个窗口从没打开、也没亲手碰过的会话：纯后台，可以只留一小段。 */
 function _isBackgroundOnlySession(sessionId: string): boolean {
   if (_activeViewSessions.has(sessionId)) return false;
-  if (_lastViewedAt.has(sessionId)) return false;
+  if (_viewedSessions.has(sessionId)) return false;
   if (_visibleSurfaceSessions.has(sessionId)) return false;
   if (_locallyEngagedSessions.has(sessionId)) return false;
   return true;
@@ -5092,24 +5147,48 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   if (state.historyLoaded) return;
   // 本地乐观行还没落库：库里取不回来，不能丢（与软淘汰同一条口径）。
   if (state.messages.some((message) => message.isPendingPersist === true)) return;
-  // 正在流式生成的这一行还没落库：文本块落库前库里没有它，丢了用户就看不到
-  // 「正在生成的回复」，而后续增量只会去替换那条已经不存在的行。
-  if (state.streamingClientId !== null) return;
   // 远端行取不回来（设备断开 / 远端视图不能再拉详情）：不能丢。
   if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
+  const hasStreamingRows =
+    state.streamingClientId !== null ||
+    state.messages.some((message) => message.isStreaming === true);
   let characters = 0;
+  let nonStreamingKept = 0;
+  let nonStreamingBudgetFull = false;
   const kept: ChatMessage[] = [];
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
     const message = state.messages[index];
     if (!message) continue;
+    // 正在流式生成的行还没落库：文本块落库前库里没有它，后续增量也会去替换那条行，
+    // 必须原样保留；但同会话里更早的已完成/落库行仍须受预算约束，防止长流式 turn
+    // 把几十个后台会话的 tool 行积压成 GiB 级 V8 堆。
+    const isLiveStreamingRow =
+      message.isStreaming === true ||
+      (state.streamingClientId !== null && message.clientId === state.streamingClientId);
+    if (isLiveStreamingRow) {
+      kept.push(message);
+      continue;
+    }
+    if (nonStreamingBudgetFull) {
+      if (!hasStreamingRows) break;
+      continue;
+    }
     const size = _messageCharacters(message);
     // 单行就超过预算：这一行正是内存大户（tool 行带完整 toolInput，Write 可能是一整个
     // 文件），而内容随时能从库里取回 —— 跳过它。
     if (size > UNOPENED_SESSION_CHARACTER_BUDGET) continue;
-    if (characters + size > UNOPENED_SESSION_CHARACTER_BUDGET) break;
+    if (characters + size > UNOPENED_SESSION_CHARACTER_BUDGET) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+      continue;
+    }
     characters += size;
+    nonStreamingKept += 1;
     kept.push(message);
-    if (kept.length >= UNOPENED_SESSION_MESSAGE_CAP) break;
+    if (nonStreamingKept >= UNOPENED_SESSION_MESSAGE_CAP) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+    }
   }
   if (kept.length >= state.messages.length) return;
   cancelIdlePlanDiscovery(sessionId);
@@ -5117,11 +5196,18 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   // 作废 in-flight 的翻页 / 跳转补齐。
   bumpMessagesEpoch(sessionId);
   const retained = kept.reverse();
+  const inputIndex = state.messages.findLastIndex(row => row.role === 'user');
+  const inputId = state.messages[inputIndex]?.clientId;
+  const groupInput = isBotGroupInTaskClientId(inputId);
+  const retainedRows = groupInput ? new Set(retained) : undefined;
+  const omittedOutput = retainedRows && state.messages.slice(inputIndex + 1).some(row =>
+    row.role !== 'thinking' && !retainedRows.has(row));
   setState(
     sessionId,
     (s) => (s === state ? {
       ...s,
       messages: retained,
+      incompleteGroupInput: omittedOutput ? inputId : s.incompleteGroupInput,
       hasMoreMessages: true,
       oldestMessageId: null,
       isLoadingMore: false,
@@ -5392,20 +5478,30 @@ function setState(
     syncAskUserDraftAttachmentUrls();
   }
   // running-status 快照缓存失效(getRunningSnapshot 纯 getter 契约:只有
-  // mutation 才允许让下一次读重算)。必须在 notify 之前置位。
-  markStatusSnapshotDirty();
+  // 全局状态相关字段 mutation 才允许让下一次读重算)。纯文本/思考增量不会改
+  // 变任何全局运行/待处理状态，跳过置脏与 globalListeners 广播，避免每帧唤醒
+  // 侧栏上百个 subscribeAll 订阅者。必须在 notify 之前置位。
+  const globalStatusChanged = !existing || didGlobalStatusFieldsChange(prev, next);
+  if (globalStatusChanged) {
+    markStatusSnapshotDirty();
+  }
   if (opts.deferNotification) {
-    queueDeferredStateNotification(sessionId);
+    queueDeferredStateNotification(sessionId, globalStatusChanged);
     return;
   }
   // 控制事件优先：当前通知已经包含此前同步写入的所有高频状态，撤掉迟到批次。
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  const hadDeferredGlobalForSession = pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
   emitStateNotifications(sessionId);
-  // F-SB-7: notify global listeners so Sidebar can track all sessions
-  globalListeners.forEach((cb) => {
-    cb();
-  });
+  // F-SB-7: notify global listeners only when global/sidebar-visible status changed.
+  if (globalStatusChanged || hadDeferredGlobalForSession) {
+    globalListeners.forEach((cb) => {
+      cb();
+    });
+  }
 }
 
 /**
@@ -5962,6 +6058,18 @@ function applyInputProjection(
           ? s.usageLimitWait?.resumeAt === projection.usageLimitWait.resumeAt
             ? s.usageLimitWait
             : { resumeAt: projection.usageLimitWait.resumeAt }
+          : null,
+      networkRecoveryWait:
+        projection.error && projection.networkRecoveryWait
+          ? s.networkRecoveryWait?.expiresAt === projection.networkRecoveryWait.expiresAt &&
+            s.networkRecoveryWait?.reason === projection.networkRecoveryWait.reason
+            ? s.networkRecoveryWait
+            : {
+                expiresAt: projection.networkRecoveryWait.expiresAt,
+                ...(projection.networkRecoveryWait.reason
+                  ? { reason: projection.networkRecoveryWait.reason }
+                  : {}),
+              }
           : null,
       continuationInFlightClientId: projection.continuationInFlightClientId ?? null,
       continuationTurnClientId: projectedContinuationTurnClientId,
@@ -7430,6 +7538,21 @@ export function handleStreamEvent(
             ).messages
           : cleanedMessages;
 
+      // Only a whole, plain-text task result is covered by reading its group copy.
+      const accepted = incomingMeta?.replyToClientId;
+      const answer = doneMessages.at(-1);
+      let groupReply: SessionChatState['lastGroupTaskReply'];
+      if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
+        && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.botTaskResults?.length && !answer.botLearning?.length) {
+        const input = doneMessages.findLastIndex(row => row.role === 'user');
+        if (doneMessages[input]?.clientId === accepted
+          && doneMessages.slice(input + 1, -1).every(row => row.role === 'thinking')) {
+          groupReply = { clientId: accepted, content: answer.content, answerId: answer.clientId };
+        }
+      }
+
       // F1-a Option C: tool-result-image 孤儿 flush(turn 末残留 pendingFullText)已收口
       // main(messagePersistBroadcaster.flushOrphanToolResults),落库后经 onCreated append
       // 到 renderer。renderer done 不再自建 orphan、不再持有 toolUseId/pendingFullText 任何
@@ -7438,6 +7561,7 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
         recoverableError: null,
@@ -8472,6 +8596,7 @@ function handleStatusUpdate(
     ...state,
     // 真实 turn 的起/止都把 side-task 标记复位(它只描述「最近一次 stop」)。
     lastStopWasSideTask: false,
+    lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
@@ -8555,7 +8680,7 @@ let globalListenersInitialized = false;
  */
 const ipcUnsubscribers: Array<() => void> = [];
 
-const TEXT_DELTA_BATCH_INTERVAL_MS = 32;
+const TEXT_DELTA_BATCH_INTERVAL_MS = 16;
 // 多个后台 session 同时流式补文本时，单 tick 限流避免同步 store 提交挤占前台交互。
 const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
@@ -8671,8 +8796,33 @@ const backgroundTaskReconcileEpoch = new Map<string, number>();
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
 const remoteMessageRepairTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; noticedAt: number }>();
 
+function cancelRemoteMessageRepair(sessionId: string): void {
+  const pending = remoteMessageRepairTimers.get(sessionId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  remoteMessageRepairTimers.delete(sessionId);
+}
+
+function clearAllRemoteMessageRepairTimers(): void {
+  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
+  remoteMessageRepairTimers.clear();
+}
+
 function scheduleRemoteMessageRepair(sessionId: string): void {
   if (!sessionId) return;
+  if (!_activeViewSessions.has(sessionId)) {
+    const view = getRemoteHistoryView(sessionId);
+    if (view && !view.isActive()) return;
+    const state = sessions.get(sessionId);
+    if (
+      !view &&
+      _isBackgroundOnlySession(sessionId) &&
+      !state?.historyLoaded &&
+      !_historyFetchInFlight.has(sessionId)
+    ) {
+      return;
+    }
+  }
   const pending = remoteMessageRepairTimers.get(sessionId);
   if (pending) {
     // Debounce stays anchored to the first push, but a later push in the window
@@ -9656,6 +9806,19 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification);
+    if (
+      _isBackgroundOnlySession(sessionId) &&
+      (event.type === 'tool_use' ||
+        event.type === 'tool_result' ||
+        event.type === 'tool_result_full' ||
+        isProductTurnDoneEvent(event))
+    ) {
+      const latestState = sessions.get(sessionId);
+      if (latestState) {
+        _ensureSoftEvictionTimer();
+        _capUnopenedSessionMessages(sessionId, latestState);
+      }
+    }
     if (persistDeferredAfterDispatch) {
       persistTurnErrorDeferredTracked(
         sessionId,
@@ -10320,7 +10483,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     // 每个会话的消息广播，不压住的话几十个后台任务的 tool 行会把渲染器堆顶到几个 GiB。
     // 放在合并之后：新行本身也要一起过预算（单行超预算的大 tool 行会被丢掉）。
     const mergedState = sessions.get(sessionId);
-    if (mergedState) _capUnopenedSessionMessages(sessionId, mergedState);
+    if (mergedState) {
+      if (_isBackgroundOnlySession(sessionId)) _ensureSoftEvictionTimer();
+      _capUnopenedSessionMessages(sessionId, mergedState);
+    }
   }
 
   // 消息本地删除推送:本机多窗口与 device-link 控制端共用同一 reducer。
@@ -10587,6 +10753,18 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 return;
               }
               if (!state.historyLoaded) {
+                // Purely background sessions never opened/prefetched in this window must
+                // not be promoted into full remote history reads (which would also create
+                // an active HistoryViewController that keeps refreshing on every push).
+                if (
+                  !_activeViewSessions.has(sessionId) &&
+                  _isBackgroundOnlySession(sessionId) &&
+                  !_historyFetchInFlight.has(sessionId) &&
+                  !_historyLoadOrigin.has(sessionId)
+                ) {
+                  bumpMessagesEpoch(sessionId);
+                  return;
+                }
                 // A first page captured before the repair must not clear its
                 // meaning. Existing invalidated-load settlement starts one new read.
                 bumpMessagesEpoch(sessionId);
@@ -11186,9 +11364,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
-      const p = raw as { instanceId?: unknown; sessionId?: unknown; focus?: unknown } | null;
+      const p = raw as {
+        instanceId?: unknown; sessionId?: unknown; focus?: unknown;
+        usageActivation?: import('../../shared/pluginUsage').PluginViewUsageActivation;
+      } | null;
       if (!p || typeof p.instanceId !== 'string' || typeof p.sessionId !== 'string') return;
-      void openPluginTaskTab(p.sessionId, p.instanceId, { userInitiated: p.focus === true }).catch(() => {
+      void openPluginTaskTab(p.sessionId, p.instanceId, {
+        userInitiated: p.focus === true,
+        ...(p.usageActivation ? { usageActivation: p.usageActivation } : {}),
+      }).catch(() => {
         /* 标签落地失败(任务桶异常等)不致命,静默 */
       });
     },
@@ -11244,8 +11428,9 @@ function __teardownGlobalListeners(): void {
   pendingThinkingDeltaBatches.clear();
   for (const timer of backgroundTaskReconcileTimers.values()) clearTimeout(timer);
   backgroundTaskReconcileTimers.clear();
-  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
-  remoteMessageRepairTimers.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
+  _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   _pendingErrorClearOnLeave.clear();
@@ -11454,6 +11639,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
+    networkRecoveryWait: state.networkRecoveryWait,
     continuationInFlightClientId: state.continuationInFlightClientId,
     continuationTurnClientId: state.continuationTurnClientId,
     continuationInFlightProjectionCapability: state.continuationInFlightProjectionCapability,
@@ -11516,6 +11702,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
+    a.networkRecoveryWait === b.networkRecoveryWait &&
     a.continuationInFlightClientId === b.continuationInFlightClientId &&
     a.continuationTurnClientId === b.continuationTurnClientId &&
     a.continuationInFlightProjectionCapability === b.continuationInFlightProjectionCapability &&
@@ -14826,6 +15013,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
   if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) return Promise.resolve(false);
   const view = getRemoteHistoryView(sessionId);
   if (view && (view.getSnapshot().ready || opts?.freshHistory || opts?.repair)) {
+    if (!view.isActive() && !opts?.activationRead) return Promise.resolve(false);
     const runHistoryView = (flight?: HistoryViewForceFlight) => {
       const syncToken = noteRemoteSessionSyncStarted(sessionId);
       // A post-notice read satisfies the "read after the signal" rule below by
@@ -17122,8 +17310,6 @@ function maybeAutoNameUnnamedSession(
  * 不能丢)。
  */
 type SendMessageOpts = {
-  sendOrigin?: InboxClearOrigin;
-  settleInboxReply?: (accepted: boolean) => void;
   /** Reuse the bubble already displayed during remote creation. */
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
@@ -17237,6 +17423,8 @@ function sendMessage(
   // Allow send if there is text OR files
   if ((!text.trim() && (!files || files.length === 0)) || !workingDir)
     return Promise.resolve(false);
+  // 提交瞬间解除 typing-first 限速，让首字流式增量立刻按 16ms/8ms 全速下发。
+  clearComposerTypingActivity();
   // 用户在这个会话里发了消息：它是「用户亲手碰过」的会话，别按后台会话压行（MEM-OPT-3）。
   _locallyEngagedSessions.add(sessionId);
   if (isRemoteDeletedSessionSendBlocked(sessionId)) return Promise.resolve(false);
@@ -17260,16 +17448,6 @@ function sendMessage(
   }
   const clearGenerationAtStart =
     remoteScopeAtStart?.clearGeneration ?? rendererClearGenerationBySession.get(sessionId) ?? 0;
-  const sendOwner = getDataOwnerGeneration();
-  const replyRowKey = opts?.sendOrigin
-    ? sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteScopeAtStart?.deviceId })
-    : null;
-  const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey, { origin: opts?.sendOrigin }) : null;
-  const settleInboxReply = (accepted: boolean) => {
-    if (!replyRowKey || !replyAttempt) return;
-    settleInboxDisposition(replyRowKey, replyAttempt, accepted && isDataOwnerGenerationCurrent(sendOwner));
-  };
-  if (replyAttempt && remoteScopeAtStart) opts = { ...opts, settleInboxReply };
 
   // 共享发送边界兜住 composer 之外的入口（编辑重发、恢复等）。ChatInput 会从引用
   // 水合阶段先持有一层 token；这里允许嵌套登记，确保未来新增调用方也不会绕过
@@ -17390,12 +17568,10 @@ function sendMessage(
     },
   ).then(
     (ok) => {
-      if (!remoteScopeAtStart || !ok) settleInboxReply(ok);
       if (!ok) clearSessionStarting(sessionId);
       return ok;
     },
     (err) => {
-      settleInboxReply(false);
       clearSessionStarting(sessionId);
       throw err;
     },
@@ -19089,6 +19265,11 @@ function enqueueCindyMakeCardPersistence(
     })
     .catch((error) => {
       log.warn('Failed to persist Cindy Make card:', error);
+    })
+    .finally(() => {
+      if (cindyMakeCardQueues.get(key) === next) {
+        cindyMakeCardQueues.delete(key);
+      }
     });
   cindyMakeCardQueues.set(key, next);
 }
@@ -19174,42 +19355,6 @@ function updateSystemCardData(
 // or lost receipt rechecks Host state, keeping a still-pending card and draft.
 const questionDecisionsInFlight = new Set<string>();
 
-function inboxReplyRowKey(sessionId: string, deviceId?: string): string {
-  return sessionRowKey({
-    id: sessionId,
-    deviceLinkDeviceId:
-      deviceId ?? getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId),
-  });
-}
-
-function resolveConfirmWithInboxDisposition(
-  sessionId: string,
-  requestId: string,
-  decision: Record<string, unknown>,
-  clearPending: () => void,
-  errorMessage: string,
-  deviceId?: string,
-): void {
-  const owner = getDataOwnerGeneration();
-  const replyRowKey = inboxReplyRowKey(sessionId, deviceId);
-  const replyAttempt = markInboxDisposition(replyRowKey);
-  clearPending();
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, decision)
-    .then((receipt) => {
-      settleInboxDisposition(
-        replyRowKey,
-        replyAttempt,
-        receipt?.accepted === true && isDataOwnerGenerationCurrent(owner),
-      );
-    })
-    .catch((err) => {
-      settleInboxDisposition(replyRowKey, replyAttempt, false);
-      log.error(errorMessage, err);
-    });
-}
-
 function submitQuestionDecision(
   sessionId: string,
   requestId: string,
@@ -19225,9 +19370,6 @@ function submitQuestionDecision(
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
   const origin = remoteProjectsStore.getSessionDeviceId(sessionId);
-  const replyRowKey = decision.dismissed === true ? null : inboxReplyRowKey(sessionId, targetDevice);
-  const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey) : null;
-  let replyAccepted = false;
   const isSameSession = () => isDataOwnerGenerationCurrent(owner) &&
     (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
     (targetDevice
@@ -19246,7 +19388,6 @@ function submitQuestionDecision(
       ]);
       if (!isCurrent()) return;
       if (receipt?.accepted !== true) throw new Error('Interaction decision was not accepted');
-      replyAccepted = true;
       bumpInteractionReconcileEpoch(sessionId);
       onAccepted();
     } catch (error) {
@@ -19281,7 +19422,6 @@ function submitQuestionDecision(
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     } finally {
       if (timer) clearTimeout(timer);
-      if (replyRowKey && replyAttempt) settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
       questionDecisionsInFlight.delete(key);
       // A relay reset invalidates old receipts, but the same pending card must become retryable.
       if (isSameSession()) onSettled?.();
@@ -19580,9 +19720,6 @@ async function sendProtectedQuestionSupplement(
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const origin = getStickySessionDeviceId(sessionId);
-  const replyRowKey = inboxReplyRowKey(sessionId, origin);
-  const replyAttempt = markInboxDisposition(replyRowKey);
-  let replyAccepted = false;
   // A protected reply outlives the original turn. Terminal events invalidate
   // queue snapshots, not this draft; operation responses keep their own guard.
   const current = () => isDataOwnerGenerationCurrent(owner) &&
@@ -19615,7 +19752,6 @@ async function sendProtectedQuestionSupplement(
     );
     if (!current()) return;
     if (!needsSupplement) {
-      replyAccepted = true;
       setState(sessionId, (s) => ({ ...s, ...removePendingQuestion(s, requestId, true) }));
       syncAskUserDraftAttachmentUrls();
       return;
@@ -19650,7 +19786,6 @@ async function sendProtectedQuestionSupplement(
         touchUserSend: true, ...getRemoteInputClearBoundaryOpts(sessionId),
       });
       if (steered === true) {
-        replyAccepted = true;
         if (current()) clear();
         return;
       }
@@ -19665,7 +19800,6 @@ async function sendProtectedQuestionSupplement(
       projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
     }
     if (!current()) return;
-    replyAccepted = true;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     clear();
   } catch (error) {
@@ -19674,7 +19808,6 @@ async function sendProtectedQuestionSupplement(
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     }
   } finally {
-    settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
     questionDecisionsInFlight.delete(key);
   }
 }
@@ -19838,10 +19971,6 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
     !!sessions.get(sessionId) && selected(sessions.get(sessionId)!)?.requestId === requestId;
   bumpInteractionReconcileEpoch(sessionId);
 
-  const replyRowKey = inboxReplyRowKey(sessionId, stickyDevice ?? origin);
-  const replyAttempt = markInboxDisposition(replyRowKey);
-  let replyAccepted = false;
-
   update({ submitting: true, submissionFailed: false });
 
   // Bound both local IPC and remote delivery; a lost reply must not disable the
@@ -19870,7 +19999,6 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
           ? result.updatedPermissions
           : undefined,
       }));
-      replyAccepted = receipt?.accepted === true && isCurrent();
       if (!hasCurrentCard()) return;
       if (receipt?.accepted === true) {
         bumpInteractionReconcileEpoch(sessionId);
@@ -19895,8 +20023,6 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       }
       if (!hasCurrentCard()) return;
       update({ submitting: false, submissionFailed: true });
-    } finally {
-      settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
     }
   })();
 }
@@ -19939,14 +20065,11 @@ function respondToIssueConfirm(
   bumpInteractionReconcileEpoch(sessionId);
 
   // 先清 UI,再回包(同 respondToPermission 的时序)。
-  resolveConfirmWithInboxDisposition(
-    sessionId,
-    requestId,
-    result,
-    () => setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null })),
-    'Failed to respond to issue confirm:',
-    device,
-  );
+  setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null }));
+
+  makerApiFor(sessionId)
+    .resolveInteraction(requestId, result)
+    .catch((err) => log.error('Failed to respond to issue confirm:', err));
 }
 
 function parseRenameSessionsConfirmItem(
@@ -19986,13 +20109,11 @@ function respondToRenameSessionsConfirm(
   const { requestId } = state.pendingRenameSessionsConfirm;
   bumpInteractionReconcileEpoch(sessionId);
 
-  resolveConfirmWithInboxDisposition(
-    sessionId,
-    requestId,
-    result,
-    () => setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null })),
-    'Failed to respond to rename sessions confirm:',
-  );
+  setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null }));
+
+  makerApiFor(sessionId)
+    .resolveInteraction(requestId, result)
+    .catch((err) => log.error('Failed to respond to rename sessions confirm:', err));
 }
 
 /** ghost_grant_confirm 请求 payload 校验(shape 非法整条丢弃,不渲染半残卡)。 */
@@ -20117,14 +20238,11 @@ function respondToGhostGrantConfirm(
   }
 
   bumpInteractionReconcileEpoch(sessionId);
-  resolveConfirmWithInboxDisposition(
-    sessionId,
-    requestId,
-    { kind: 'ghost_grant_confirm', ...result },
-    () => setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId)),
-    'Failed to respond to ghost grant confirm:',
-    device,
-  );
+  setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId));
+
+  makerApiFor(sessionId)
+    .resolveInteraction(requestId, { kind: 'ghost_grant_confirm', ...result })
+    .catch((err) => log.error('Failed to respond to ghost grant confirm:', err));
 }
 
 /**
@@ -20434,12 +20552,18 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string, origin?: string | null): void {
+function closeSessionQuery(
+  sessionId: string,
+  origin?: string | null,
+  opts?: { onlyIfIdle?: boolean },
+): void {
   if (!sessionId) return;
   const maker = origin === undefined ? makerApiFor(sessionId)
     : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
-  maker.closeSession(sessionId)
-    .catch((err) => log.warn('maker.closeSession failed:', err));
+  const pending = opts?.onlyIfIdle
+    ? maker.closeSession(sessionId, { onlyIfIdle: true })
+    : maker.closeSession(sessionId);
+  pending.catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
 /**
@@ -20979,6 +21103,13 @@ export const makerChatStore = {
   wasLastStopQuietCompletion: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
     return state?.lastStopWasPrivateReply === true || state?.lastStopWasIm === true;
+  },
+  getLastGroupTaskReply: (sessionId: string) => {
+    const state = sessions.get(sessionId);
+    const source = state?.lastGroupTaskReply;
+    const latest = state?.messages.at(-1);
+    return source && latest?.clientId === source.answerId && latest.content === source.content
+      && !latest.files?.length && !latest.images?.length ? source : undefined;
   },
   wasLastStopGroupLane: (sessionId: string): boolean =>
     sessions.get(sessionId)?.lastStopWasGroupLane === true,
@@ -22311,6 +22442,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
+        ...(typeof m.agentMeta?.queuedBatchHeadClientId === 'string' ? { queuedBatchHeadClientId: m.agentMeta.queuedBatchHeadClientId } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),
         // 子代理内部的 user 行(SDK parent_tool_use_id):投影给计划归属判定,

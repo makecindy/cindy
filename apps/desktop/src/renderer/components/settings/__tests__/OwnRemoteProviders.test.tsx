@@ -708,10 +708,12 @@ describe('plugin engines my other computers open for remote use', () => {
     const row = await screen.findByTestId('own-remote-plugin-engine-row');
     expect(screen.getAllByTestId('own-remote-plugin-engine-row')).toHaveLength(1);
     expect(row.getAttribute('aria-label')).toBe(
-      'settings.providers.remote.rowLabel:{"provider":"Antigravity","device":"Studio Desktop"}',
+      'settings.providers.remote.rowLabel:{"provider":"Google Gemini","device":"Studio Desktop"}',
     );
     fireEvent.click(row);
     const detail = screen.getByTestId('own-remote-plugin-engine-detail');
+    expect(within(detail).getByText('Google Gemini')).toBeTruthy();
+    expect(within(detail).getByText('Antigravity')).toBeTruthy();
     expect(within(detail).getByText('Studio Desktop')).toBeTruthy();
     expect(within(detail).getByText('Gemini 3 Pro')).toBeTruthy();
     expect(within(detail).getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeTruthy();

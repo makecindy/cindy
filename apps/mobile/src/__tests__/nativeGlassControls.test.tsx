@@ -106,13 +106,27 @@ vi.mock("@expo/ui", () => ({
     <div data-host-layout={JSON.stringify({ matchContents, style })}>{children}</div>
   ),
 }));
-vi.mock("@expo/ui/swift-ui", () => {
+vi.mock("@expo/ui/swift-ui", async () => {
+  const { useRef } = await import("react");
   const Container = ({ children }: any) => <div>{children}</div>;
   return {
     HStack: ({ children, modifiers }: any) => <div data-hstack-style={JSON.stringify(modifiers)}>{children}</div>,
     VStack: Container,
     Spacer: () => null,
     RNHostView: Container,
+    ContextMenu: Object.assign(Container, { Trigger: Container, Items: Container }),
+    SwipeActions: Object.assign(Container, { Actions: Container }),
+    TextField: Container,
+    useNativeState: (initial: string) =>
+      useRef({
+        value: initial,
+        get() {
+          return this.value;
+        },
+        set(value: string) {
+          this.value = value;
+        },
+      }).current,
     Text: ({ children, modifiers, testID }: any) => (
       <span data-testid={testID} data-text-style={JSON.stringify(modifiers)}>{children}</span>
     ),
@@ -175,6 +189,12 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => {
     "menuIndicator",
     "menuOrder",
     "menuActionDismissBehavior",
+    "autocorrectionDisabled",
+    "onSubmit",
+    "submitLabel",
+    "textFieldStyle",
+    "textInputAutocapitalization",
+    "scrollDismissesKeyboard",
   ];
   return {
     ...Object.fromEntries(
@@ -655,6 +675,25 @@ it("does not dispatch the disabled current project membership", () => {
   expect(row.disabled).toBe(true);
   act(() => row.click());
   expect(props.onProject).not.toHaveBeenCalled();
+});
+
+// PR #14562 / unit: missing host directories stay removable on iOS but cannot be selected into a draft.
+it("disables selecting a missing workspace row on iOS while keeping its remove button active", () => {
+  const onRemoveWorkspace = vi.fn();
+  const props = directoryProps({
+    page: "workspace",
+    onRemoveWorkspace,
+    workspaces: [{ title: "Gone", workingDir: "/gone", exists: false, removable: true }],
+  });
+  const host = mount(<NewTaskSelectionSheet {...props} />);
+  const row = host.querySelector('[data-testid="newSession.workspaceProjectOption"]') as HTMLButtonElement;
+  const removeBtn = host.querySelector('[data-testid="newSession.workspaceProjectRemove"]') as HTMLButtonElement;
+  expect(row.disabled).toBe(true);
+  act(() => row.click());
+  expect(props.onProject).not.toHaveBeenCalled();
+  expect(removeBtn.disabled).toBe(false);
+  act(() => removeBtn.click());
+  expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("/gone");
 });
 
 // PR #9826: browseLoading may stay true after returning to workspace on the new-task page.

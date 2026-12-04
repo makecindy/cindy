@@ -153,6 +153,26 @@ The adapter drops `since` for older drivers that do not advertise it. The
 permission-switch locator also discovers the installed schema once per connection
 and explicitly requests structured elements when supported.
 
+## Window utilities and guarded batching (2026-12-04)
+
+- `invoke_menu`, `bring_to_front`, and `set_window_frame` expose the native
+  driver's menu-bar invocation, window activation, and window positioning tools
+  through the same session, contract, and input-ownership path. `bring_to_front`
+  steals foreground focus and is therefore subject to `USER_INPUT_ACTIVE`.
+- `run_steps` runs 1 to 8 sequential window-scoped actions against one exact
+  `pid`/`window_id` through Cindy's normal per-step dispatch guards (Zod,
+  snapshot freshness, password-field refusal, hotkey blocklist, user-input yield)
+  with one optional final `observe` read, halting immediately on the first
+  refusal, error, or uncertain outcome. Desktop targets and nested batches or
+  trajectory replays are rejected before step 0 runs.
+- Automatic post-action evidence (`postcheck`) omits driver `snapshot_id` and
+  structured `elements` so models cannot build unregistered `<snapshot>:<row>`
+  tokens from non-reusable evidence.
+- Password-field protection checks observed AX/UIA secure metadata first (across
+  all platforms), covers printable `press_key` typing as well as `type_text` and
+  `set_value`, and fails closed (`SECURE_FIELD_CHECK_UNAVAILABLE`) if the host
+  secure-target probe throws.
+
 ## Validation and cost, 2026-10-22
 
 Measured through the production MCP server and an in-memory driver, against

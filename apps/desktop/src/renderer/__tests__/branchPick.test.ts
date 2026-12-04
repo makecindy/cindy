@@ -88,7 +88,7 @@ describe('resolveBranchPick', () => {
     }
   });
 
-  it('worktree OFF + fallbackToWorktree: picking another branch switches into worktree with that source', () => {
+  it('worktree OFF + fallbackToWorktree: picking another branch activates one-off worktree without changing defaults', () => {
     for (const { currentBranch, picked } of [
       { currentBranch: 'cindy/old', picked: 'refs/remotes/origin/main' },
       { currentBranch: 'main', picked: 'refs/remotes/origin/main' },
@@ -104,8 +104,22 @@ describe('resolveBranchPick', () => {
           },
           picked,
         ),
-      ).toEqual({ kind: 'use-worktree', branch: picked });
+      ).toEqual({ kind: 'use-worktree-once', branch: picked });
     }
+  });
+
+  it('worktree OFF + inExistingWorktree: picking main repo current branch returns to main directory', () => {
+    expect(
+      resolveBranchPick(
+        {
+          worktreeEnabled: false,
+          currentBranch: 'main',
+          sourceBranch: '',
+          inExistingWorktree: true,
+        },
+        'main',
+      ),
+    ).toEqual({ kind: 'return-to-main' });
   });
 
   it('worktree OFF + fallbackToWorktree: picking the current branch stays a no-op', () => {

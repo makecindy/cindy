@@ -364,3 +364,55 @@ it('uses snooze in the inbox secondary slot, while ordinary rows retain More', (
   act(() => (host.querySelector('[data-testid="swipe.optionsAction"]') as HTMLButtonElement).click());
   expect(controls.onShowOptions).toHaveBeenLastCalledWith(session, { pinnedSection: true });
 });
+
+// Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
+// Inbox Working rows disable left-swipe actions (no Done/Snooze/Archive and no full left swipe)
+// while preserving right-swipe Pin/MarkRead and closing any open swipe when transitioning into Working.
+it('hides right swipe actions and blocks full left swipe on inbox working rows while keeping right swipe', () => {
+  const onSnooze = vi.fn();
+  const onComplete = vi.fn();
+  const session = { id: 'working', status: 'active' } as RemoteSession;
+  act(() => root.render(
+    <SwipeableSessionRow
+      {...controls}
+      onSnooze={onSnooze}
+      onComplete={onComplete}
+      inboxMode
+      session={session}
+      testID="swipe"
+    >
+      row
+    </SwipeableSessionRow>,
+  ));
+  expect(host.querySelector('[data-testid="swipe.archiveAction"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="swipe.optionsAction"]')).not.toBeNull();
+
+  runtime.close.mockClear();
+  act(() => root.render(
+    <SwipeableSessionRow
+      {...controls}
+      onSnooze={onSnooze}
+      onComplete={onComplete}
+      inboxMode={false}
+      hideRightActions
+      session={session}
+      testID="swipe"
+    >
+      row
+    </SwipeableSessionRow>,
+  ));
+  expect(runtime.close).toHaveBeenCalledOnce();
+  expect(host.querySelector('[data-testid="swipe.archiveAction"]')).toBeNull();
+  expect(host.querySelector('[data-testid="swipe.optionsAction"]')).toBeNull();
+
+  // Full left swipe must not trigger archive or complete.
+  drag(-260);
+  release('left');
+  expect(controls.onArchive).not.toHaveBeenCalled();
+  expect(onComplete).not.toHaveBeenCalled();
+
+  // Right swipe (Pin / MarkRead) still works.
+  drag(260);
+  release('right');
+  expect(controls.onMarkRead).toHaveBeenCalledWith(session);
+});

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/input';
 import { SearchInput } from '@/components/ui/search-input';
-import { companionImportReasonKey, companionImportErrorCode, compactCompanionImportSelection, areCompanionImportEntriesSelected, toggleCompanionImportEntries, companionImportCategories, type CompanionImportCategory, type CompanionImportEntry, type CompanionImportApi, type CompanionImportPreview, type CompanionImportResult, type CompanionImportSelection, type CompanionImportSource } from '@cindy/maker-shared/companion-import';
+import { Spinner } from '@/components/ui/spinner';
+import { notifyFirstRunGuideCompanionImported } from '@/features/first-run-guide/firstRunGuideStore';
+import { companionImportReasonKey, companionImportErrorCode, companionImportSourceLabel, compactCompanionImportSelection, areCompanionImportEntriesSelected, toggleCompanionImportEntries, companionImportCategories, type CompanionImportCategory, type CompanionImportEntry, type CompanionImportApi, type CompanionImportPreview, type CompanionImportResult, type CompanionImportSelection, type CompanionImportSource, type GrokBotImportGuide } from '@cindy/maker-shared/companion-import';
 import { normalizeBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
 import { useBotProfiles } from './botStore';
@@ -10,15 +13,25 @@ import { extractIpcError } from '../../utils/ipcError';
 import { Checkbox } from '@/components/ui/checkbox';
 
 /** Import only adds a selection step. Identity and all later settings use the normal teammate UI. */
-export function BotImportForm({ api = window.electronAPI.companionImport, onBack, onCreated, onBusy }: {
-  api?: CompanionImportApi; onBack(): void; onCreated(botId: string): void; onBusy(busy: boolean): void;
+export function BotImportForm({ api = window.electronAPI.companionImport, initialSourceId, onBack, onCreated, onBusy }: {
+  api?: CompanionImportApi; initialSourceId?: string; onBack(): void; onCreated(botId: string): void; onBusy(busy: boolean): void;
 }) {
   const { t } = useTranslation();
   const tr = (key: string) => t(`bots.import.${key}`);
   // Bots read as "platform · name"; their owner alternatives differ only by owner ID.
   const entryLabel = (entry: CompanionImportEntry) => entry.platform ? `${t(`bots.channels.platform.${entry.platform}`)} · ${entry.name}` : entry.name;
   const bots = useBotProfiles();
-  const [sources, setSources] = useState<CompanionImportSource[]>();
+  const [discoveredSources, setDiscoveredSources] = useState<CompanionImportSource[]>();
+  const [manualSources, setManualSources] = useState<CompanionImportSource[]>([]);
+  const manualIds = new Set(manualSources.map(source => source.id));
+  const sources = discoveredSources || manualSources.length
+    ? [...manualSources, ...(discoveredSources ?? []).filter(source => !manualIds.has(source.id))]
+    : undefined;
+  const [grokGuide, setGrokGuide] = useState<GrokBotImportGuide>();
+  const [grokOpen, setGrokOpen] = useState(false);
+  const [grokCopied, setGrokCopied] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
   const [preview, setPreview] = useState<CompanionImportPreview>();
   const [selected, setSelected] = useState<string[]>([]);
   const [name, setName] = useState('');
@@ -29,6 +42,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const [page, setPage] = useState(0);
   const [takeover, setTakeover] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadingSourceId, setLoadingSourceId] = useState<string>();
   const [error, setError] = useState<string>();
   const [details, setDetails] = useState(false);
   const [detailPage, setDetailPage] = useState(0);
@@ -37,8 +51,34 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const intent = useRef<CompanionImportSelection | undefined>(undefined);
   const alive = useRef(true);
   const lock = useRef(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const autoChosenRef = useRef<string | undefined>(undefined);
+  const guideRecordedRef = useRef<string | undefined>(undefined);
   const duplicate = bots.some(bot => bot.id !== result?.botId && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
-  useEffect(() => { alive.current = true; void api.sources().then(value => { if (alive.current) setSources(value); }).catch(cause => { if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED'); }); return () => { alive.current = false; }; }, [api]);
+  useEffect(() => {
+    alive.current = true;
+    void api.sources().then(value => { if (alive.current) setDiscoveredSources(value); }).catch(cause => { if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED'); });
+    if (api.grokBotGuide) {
+      void api.grokBotGuide().then(value => { if (alive.current) setGrokGuide(value); }).catch(() => { /* Optional local detection */ });
+    }
+    return () => { alive.current = false; if (copiedTimer.current) clearTimeout(copiedTimer.current); };
+  }, [api]);
+  // Auto-open the Grok Bot guide when no sources exist or Grok Bot is installed without an export yet.
+  const hasGrokSource = Boolean(sources?.some(source => source.kind === 'grok-bot'));
+  const grokExpanded = grokOpen || (Boolean(grokGuide) && !hasGrokSource && (sources?.length === 0 || grokGuide?.installed === true));
+  // Silently refresh ~/Downloads exports when returning from Grok Bot.
+  useEffect(() => {
+    if (preview || !api.grokBotGuide) return;
+    const onFocus = () => {
+      if (lock.current || !alive.current) return;
+      void api.sources().then(value => {
+        if (!alive.current) return;
+        setDiscoveredSources(value);
+      }).catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [api, preview]);
   const act = async (fn: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true; setBusy(true); onBusy(true); setError(undefined);
@@ -46,29 +86,88 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
       const code = extractIpcError(cause)?.code;
       // Only definitive creation/preflight rejections unlock editing. An ambiguous ACK
       // keeps the same request ID and is reconciled before any retry.
-      if (code && ['INVALID_SELECTION', 'PROFILE_TEXT_TOO_LARGE', 'IMPORT_NAME_EXISTS', 'SOURCE_SNAPSHOT_TOO_LARGE', 'SOURCE_TOO_MANY_FILES', 'SOURCE_FILE_TOO_LARGE', 'SOURCE_ITEM_TOO_LARGE', 'SOURCE_LINK_OUTSIDE_FOLDER', 'SOURCE_LINK_CYCLE', 'SOURCE_NOT_REGULAR_FILE', 'SOURCE_CHANGED'].includes(code)) {
+      if (code && ['INVALID_SELECTION', 'PROFILE_TEXT_TOO_LARGE', 'IMPORT_NAME_EXISTS', 'SOURCE_SNAPSHOT_TOO_LARGE', 'SOURCE_TOO_MANY_FILES', 'SOURCE_FILE_TOO_LARGE', 'SOURCE_ITEM_TOO_LARGE', 'SOURCE_LINK_OUTSIDE_FOLDER', 'SOURCE_LINK_CYCLE', 'SOURCE_NOT_REGULAR_FILE', 'SOURCE_CHANGED', 'SOURCE_EXPORT_INVALID', 'SOURCE_EXPORT_CONTAINS_SECRETS'].includes(code)) {
         intent.current = undefined;
         if (alive.current) setResult(undefined);
       }
       if (code === 'PREVIEW_EXPIRED' || code === 'SELECTION_CHANGED') {
         intent.current = undefined;
         if (alive.current) { setPreview(undefined); setResult(undefined); }
+        if (code === 'PREVIEW_EXPIRED' && alive.current) setManualSources([]);
         // Host restarts invalidate source IDs too. Reuse the existing source step.
-        try { const refreshed = await api.sources(); if (alive.current) setSources(refreshed); } catch { /* Existing source buttons allow another attempt. */ }
+        try { const refreshed = await api.sources(); if (alive.current) setDiscoveredSources(refreshed); } catch { /* Existing source buttons allow another attempt. */ }
       }
       if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED');
     }
     finally { lock.current = false; if (alive.current) { setBusy(false); onBusy(false); } }
   };
-  const choose = (source: CompanionImportSource) => act(async () => {
-    const next = await api.preview(source.id);
-    const avatar = next.avatarImageBase64 ? `data:image/png;base64,${next.avatarImageBase64}` : await galleryPortrait(initialPortrait);
-    if (!alive.current) return;
-    setPreview(next); setSelected(next.entries.filter(item => item.selected).map(item => item.id)); setName(next.name); setPortrait(avatar);
+  const openPreview = async (source: CompanionImportSource) => {
+    setLoadingSourceId(source.id);
+    try {
+      const next = await api.preview(source.id);
+      const avatar = next.avatarImageBase64 ? `data:image/png;base64,${next.avatarImageBase64}` : await galleryPortrait(initialPortrait);
+      if (!alive.current) return;
+      setPreview(next);
+      setSelected(next.entries.filter(item => item.selected).map(item => item.id));
+      setName(next.name);
+      setPortrait(avatar);
+      setTakeover(next.source.kind !== 'grok-bot');
+    } finally {
+      if (alive.current) setLoadingSourceId(undefined);
+    }
+  };
+  const choose = (source: CompanionImportSource) => act(() => openPreview(source));
+  const acceptGrokSources = async (imported: CompanionImportSource[] | undefined) => {
+    if (!imported?.length || !alive.current) return;
+    setPasteOpen(false);
+    setPasteText('');
+    setManualSources(current => {
+      const ids = new Set(imported.map(item => item.id));
+      return [...imported, ...current.filter(item => !ids.has(item.id))];
+    });
+    if (imported.length === 1) {
+      await openPreview(imported[0]!);
+      return;
+    }
+    setGrokOpen(false);
+  };
+  const copyGrokPrompt = async () => {
+    if (!grokGuide?.prompt) return;
+    try {
+      await navigator.clipboard.writeText(grokGuide.prompt);
+      if (!alive.current) return;
+      setGrokCopied(true);
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => { if (alive.current) setGrokCopied(false); }, 2000);
+    } catch {
+      if (alive.current) setError('IMPORT_PERMISSION_DENIED');
+    }
+  };
+  const importFromClipboard = () => act(async () => {
+    if (!api.importGrokBotExportText) return;
+    let text = '';
+    try { text = await navigator.clipboard.readText(); } catch { setPasteOpen(true); return; }
+    if (!text.trim()) { setError('SOURCE_EXPORT_INVALID'); return; }
+    await acceptGrokSources(await api.importGrokBotExportText(text));
   });
+  const importFromPaste = () => act(async () => {
+    if (!api.importGrokBotExportText) return;
+    await acceptGrokSources(await api.importGrokBotExportText(pasteText));
+  });
+  const pickGrokFile = () => act(async () => {
+    if (!api.pickGrokBotExportFile) return;
+    await acceptGrokSources(await api.pickGrokBotExportFile());
+  });
+  useEffect(() => {
+    if (!initialSourceId || !sources || preview || busy || autoChosenRef.current === initialSourceId) return;
+    const matched = sources.find(source => source.id === initialSourceId);
+    if (!matched) return;
+    autoChosenRef.current = initialSourceId;
+    void choose(matched);
+  }, [initialSourceId, sources, preview, busy]);
   const submit = () => act(async () => {
     if (!preview || !portrait) return;
-    intent.current ??= { requestId: crypto.randomUUID(), previewId: preview.id, name: name.trim(), avatarImageBase64: portrait.split(',')[1], ...compactCompanionImportSelection(preview, selected), takeover, deferSetup: true };
+    intent.current ??= { requestId: crypto.randomUUID(), previewId: preview.id, name: name.trim(), avatarImageBase64: portrait.split(',')[1], ...compactCompanionImportSelection(preview, selected), takeover: preview.source.kind === 'grok-bot' ? false : takeover, deferSetup: true };
     // A lost acknowledgement is reconciled before retrying the same host operation.
     let next = await api.status(intent.current.requestId);
     if (!next || next.status === 'needs-attention') next = await api.start(intent.current);
@@ -90,6 +189,11 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const finished = result && result.status !== 'running';
   const openedRequest = useRef<string | undefined>(undefined);
   const enterChat = !!finished && saved && !incomplete && !!result?.canonicalSessionId;
+  useEffect(() => {
+    if (!saved || !result || guideRecordedRef.current === result.requestId) return;
+    guideRecordedRef.current = result.requestId;
+    notifyFirstRunGuideCompanionImported(name.trim() || preview?.name || '');
+  }, [saved, result, name, preview?.name]);
   useEffect(() => {
     if (!enterChat || !result || openedRequest.current === result.requestId) return;
     openedRequest.current = result.requestId;
@@ -128,10 +232,37 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
     </div> : result?.status === 'running' ? <div role="status" className="space-y-3 py-5">
       <p className="text-16 font-medium">{tr('running')}</p>
       <p className="text-13 text-[var(--text-secondary)]">{result.checks.length} / {selected.length}</p>
-    </div> : !preview ? <div className="space-y-2">
-      {sources?.map(source => <Button key={source.id} variant="secondary" size="lg" className="w-full justify-between" disabled={busy} onClick={() => void choose(source)}>{source.name}<span>{source.kind === 'hermes' ? 'Hermes' : 'OpenClaw'}</span></Button>)}
-      {error && !sources ? <Button variant="secondary" disabled={busy} onClick={() => void act(async () => { const value = await api.sources(); if (alive.current) setSources(value); })}>{tr('retry')}</Button> : null}
-      {sources?.length === 0 ? <p className="text-13 text-[var(--text-secondary)]">{tr('empty')}</p> : null}
+    </div> : !preview ? <div className="space-y-3">
+      {sources === undefined && !error ? <div role="status" className="flex items-center gap-2 py-4 text-13 text-[var(--text-secondary)]"><Spinner size={14} /><span>{tr('loading')}</span></div> : null}
+      {sources?.length ? <div className="space-y-2">
+        {sources.map(source => <Button key={source.id} variant="secondary" size="lg" className="w-full justify-between" loading={loadingSourceId === source.id} disabled={busy} onClick={() => void choose(source)}>{source.name}<span>{companionImportSourceLabel(source.kind)}</span></Button>)}
+      </div> : null}
+      {error && !sources ? <Button variant="secondary" disabled={busy} onClick={() => void act(async () => { const value = await api.sources(); if (alive.current) setDiscoveredSources(value); })}>{tr('retry')}</Button> : null}
+      {sources?.length === 0 && !grokGuide ? <p className="text-13 text-[var(--text-secondary)]">{tr('empty')}</p> : null}
+      {grokGuide ? <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3">
+        {!grokExpanded ? <button type="button" disabled={busy} onClick={() => setGrokOpen(true)} className="flex min-h-8 w-full items-center justify-between gap-3 text-left text-14 font-medium text-[var(--text-primary)]">
+          <span>{tr('grokBotTitle')}</span>
+          <span className="text-13 font-normal text-[var(--text-secondary)]" aria-hidden="true">›</span>
+        </button> : <div className="space-y-3">
+          <div className="space-y-1">
+            <p className="text-14 font-medium text-[var(--text-primary)]">{tr('grokBotTitle')}</p>
+            <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{tr('grokBotHint')}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="md" disabled={busy} onClick={() => void copyGrokPrompt()}>{tr(grokCopied ? 'grokBotPromptCopied' : 'grokBotCopyPrompt')}</Button>
+            {grokGuide.canOpenApp && api.openGrokBotApp ? <Button variant="secondary" size="md" disabled={busy} onClick={() => void api.openGrokBotApp?.()}>{tr('grokBotOpenApp')}</Button> : null}
+            {api.importGrokBotExportText ? <Button variant="secondary" size="md" disabled={busy} onClick={() => void importFromClipboard()}>{tr('grokBotImportClipboard')}</Button> : null}
+            {api.pickGrokBotExportFile ? <Button variant="secondary" size="md" disabled={busy} onClick={() => void pickGrokFile()}>{tr('grokBotChooseFile')}</Button> : null}
+            {api.importGrokBotExportText ? <Button variant="secondary" size="md" tone="quiet" disabled={busy} onClick={() => setPasteOpen(open => !open)}>{tr('grokBotPasteToggle')}</Button> : null}
+          </div>
+          {pasteOpen && api.importGrokBotExportText ? <div className="space-y-2 pt-1">
+            <Textarea rows={4} value={pasteText} disabled={busy} placeholder={tr('grokBotPastePlaceholder')} onChange={setPasteText} />
+            <div className="flex justify-end">
+              <Button variant="secondary" size="md" disabled={busy || !pasteText.trim()} onClick={() => void importFromPaste()}>{tr('grokBotPasteSubmit')}</Button>
+            </div>
+          </div> : null}
+        </div>}
+      </div> : null}
     </div> : category ? <section className="space-y-3">
       <div className="flex items-center justify-between gap-3"><h3 className="text-16 font-medium">{tr(category)}</h3>
         <label className="flex items-center gap-2 text-13">{checkbox(categoryEntries.map(entry => entry.id), areCompanionImportEntriesSelected(categoryEntries, selected), tr('selectAll'))}{tr('selectAll')}</label></div>
@@ -162,18 +293,28 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
           return <div key={group} className="flex min-h-12 items-center gap-3 py-1">
             {checkbox(entries.map(item => item.id), allSelected, tr(group), count > 0 && !allSelected)}
             <button type="button" disabled={locked} className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-3 text-left text-14" onClick={() => openCategory(group)}>
-              <span className="min-w-0">{tr(group)}{group === 'bots' ? <span className="mt-1 block text-13 text-[var(--text-secondary)]">{t('bots.import.botsNote', { source: preview.source.kind === 'hermes' ? 'Hermes' : 'OpenClaw' })}</span> : null}</span>
+              <span className="min-w-0">{tr(group)}{group === 'bots' ? <span className="mt-1 block text-13 text-[var(--text-secondary)]">{t('bots.import.botsNote', { source: companionImportSourceLabel(preview.source.kind) })}</span> : null}</span>
               <span className="shrink-0 text-[var(--text-secondary)]">{count} / {entries.length} <span aria-hidden="true">›</span></span>
             </button>
           </div>;
         })}
       </div>
-      {preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <label className="flex items-start gap-3 text-13"><Checkbox checked={takeover} disabled={locked} onChange={event => setTakeover(event.target.checked)} className="mt-1" /><span>{tr('takeover')}</span></label> : null}
+      {preview.source.kind === 'grok-bot' ? <>
+        {preview.entries.some(entry => (entry.category === 'memory' || entry.category === 'automations') && !selectedSet.has(entry.id)) ? <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{tr('grokBotReviewNote')}</p> : null}
+        {preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{tr('grokBotPausedNote')}</p> : null}
+      </> : preview.entries.some(entry => entry.category === 'automations' && selectedSet.has(entry.id)) ? <label className="flex items-start gap-3 text-13"><Checkbox checked={takeover} disabled={locked} onChange={event => setTakeover(event.target.checked)} className="mt-1" /><span>{tr('takeover')}</span></label> : null}
     </>}
     {(error || duplicate) ? <p role="alert" className="text-13 text-[var(--text-danger)]">{duplicate ? t('bots.guided.duplicateName') : tr(companionImportReasonKey(error))}</p> : null}
     </div>
     <div className="flex shrink-0 flex-wrap justify-between gap-3 py-3">
-      {!saved ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => category ? setCategory(undefined) : onBack()}>{tr('back')}</Button> : null}
+      {!saved ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => {
+        if (category) setCategory(undefined);
+        else if (preview && !intent.current && (sources?.length ?? 0) > 1) {
+          setPreview(undefined);
+          setSelected([]);
+          setError(undefined);
+        } else onBack();
+      }}>{tr('back')}</Button> : null}
       {finished ? <>{!saved || incomplete ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => void submit()}>{tr('retry')}</Button> : null}<Button variant="cta" size="lg" className={saved ? 'ml-auto' : undefined} disabled={!result.canonicalSessionId} onClick={() => onCreated(result.botId)}>{tr('open')}</Button></> : preview && !category ? <Button variant="cta" size="lg" loading={busy} disabled={busy || !name.trim() || !portrait || duplicate} onClick={() => void submit()}>{tr('submit')}</Button> : null}
     </div>
   </div>;
