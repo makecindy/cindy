@@ -28,6 +28,11 @@ export const ACP_PERMISSION_MODES: readonly PermissionModeDescriptor[] = [
     description: 'Every permission request from the agent is shown to you for a decision.',
   },
   {
+    id: 'auto',
+    displayName: 'Auto-review',
+    description: 'Permission requests from the agent are reviewed by an AI model; you confirm when needed.',
+  },
+  {
     id: 'bypassPermissions',
     displayName: 'Full access',
     description: 'Permission requests from the agent are approved automatically. Use only for trusted tasks.',
@@ -35,6 +40,29 @@ export const ACP_PERMISSION_MODES: readonly PermissionModeDescriptor[] = [
 ];
 
 export const ACP_SUPPORTED_PERMISSION_MODES: ReadonlySet<PermissionMode> = new Set(ACP_PERMISSION_MODES.map((mode) => mode.id));
+
+/**
+ * Ensures Cindy's Auto-Review mode (`auto`) is offered for an ACP permission list even when the
+ * external agent does not declare its own `auto` mode (or an older remote host omitted it).
+ * Preserves the agent's own `auto` entry and ordering when already present.
+ */
+export function ensureAcpAutoPermissionMode(modes: readonly PermissionModeDescriptor[]): PermissionModeDescriptor[] {
+  if (modes.some((mode) => mode.id === 'auto')) return [...modes];
+  const auto = ACP_PERMISSION_MODES.find((mode) => mode.id === 'auto')!;
+  const out = [...modes];
+  const planIndex = out.findIndex((mode) => mode.id === 'plan');
+  if (planIndex >= 0) {
+    out.splice(planIndex, 0, auto);
+    return out;
+  }
+  const bypassIndex = out.findIndex((mode) => mode.id === 'bypassPermissions');
+  if (bypassIndex >= 0) {
+    out.splice(bypassIndex, 0, auto);
+    return out;
+  }
+  out.push(auto);
+  return out;
+}
 
 /**
  * Cindy permission modes an agent's own `mode` option can stand for. A value maps when it names
@@ -71,15 +99,18 @@ export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMod
 
 /**
  * Permission modes offered for an ACP task. An agent that publishes modes Cindy can name offers
- * those (the agent switches its own mode; in `auto` Cindy reviews permission requests via AI
- * Auto-Review, while other non-Full-access modes ask you), followed by Full access; any other
- * agent offers Ask each time / Full access.
+ * those together with Cindy's `auto` (AI Auto-Review) and Full access (in `auto`, Cindy reviews
+ * permission requests via AI Auto-Review, while other non-Full-access modes ask you); any other
+ * agent offers Default permissions / Auto-review / Full access.
  */
 export function acpPermissionModes(options: readonly AcpConfigOption[]): PermissionModeDescriptor[] {
   const agentModes = mapModeValues(findModeOption(options));
   if (agentModes.length === 0) return [...ACP_PERMISSION_MODES];
   const fullAccess = ACP_PERMISSION_MODES.find((mode) => mode.id === 'bypassPermissions')!;
-  return [...agentModes.map((mapped) => ({ id: mapped.mode, displayName: mapped.name })), fullAccess];
+  return ensureAcpAutoPermissionMode([
+    ...agentModes.map((mapped) => ({ id: mapped.mode, displayName: mapped.name })),
+    fullAccess,
+  ]);
 }
 
 export function findModelOption(options: readonly AcpConfigOption[]): AcpConfigOption | undefined {

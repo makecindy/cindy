@@ -60,9 +60,13 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
     else remoteAccess.allowed.delete(providerId);
   },
 }));
-// Cindy's two generic permission modes; the engine's permission menu is not what this file is about.
+// Cindy's generic permission modes for ACP engines.
 vi.mock('@cindy/maker-core', () => ({
-  ACP_PERMISSION_MODES: [{ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
+  ACP_PERMISSION_MODES: [
+    { id: 'ask', displayName: 'Ask' },
+    { id: 'auto', displayName: 'Auto-review' },
+    { id: 'bypassPermissions', displayName: 'Allow all' },
+  ],
 }));
 
 import {
@@ -189,7 +193,11 @@ describe('plugin engines with the settings from Settings → Model providers', (
         { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
         { id: 'deepseek-lite', displayName: 'DeepSeek Lite' },
       ],
-      permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Ask' },
+        { id: 'auto', displayName: 'Auto-review' },
+        { id: 'bypassPermissions', displayName: 'Allow all' },
+      ],
       defaultPermissionMode: 'ask',
       remoteUse: { supported: true, enabled: false, shareSupported: false },
     };
@@ -197,6 +205,20 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(JSON.stringify(ipc.list())).toBe(JSON.stringify([unchanged]));
     expect(JSON.stringify(ipc.listFromAnotherDevice())).toBe(JSON.stringify([unchanged]));
     expect(fs.existsSync(ipc.prefsFile())).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：listPluginEngineViews 对仅声明 [default, plan]（无 auto）的 ACP 插件，仍把 Cindy 的 auto 档插在 plan 之前、bypassPermissions 置末；已声明 auto 的插件则保持原顺序。
+  // - 最小失败输入与 tier：unit，harness.modes = ['default', 'plan']。
+  it('includes Cindy auto permission mode for engines whose declared modes omit auto', () => {
+    const ipc = register([dsh({ modes: ['default', 'plan'], defaultMode: 'default' })]);
+    expect(ipc.list()[0]?.permissionModes.map((m) => m.id)).toEqual(['default', 'auto', 'plan', 'bypassPermissions']);
+    expect(ipc.list()[0]?.defaultPermissionMode).toBe('default');
+
+    const withAuto = register([dsh({ modes: ['default', 'auto', 'acceptEdits', 'plan'], defaultMode: 'default' })]);
+    expect(withAuto.list()[0]?.permissionModes.map((m) => m.id)).toEqual([
+      'default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions',
+    ]);
   });
 
   // #13225, unit: build the actual LIST reply for one engine with an in-budget icon.

@@ -2454,6 +2454,75 @@ describe('AcpSession agent modes', () => {
     expect(modeChanges(agent)).toEqual(['accept-edits', 'plan', 'default']);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession + Session.setPermissionMode('auto' / 'ask') 面对未宣告自有 `auto` 模式的外部 ACP 引擎（含仅报 default/accept-edits/plan 或完全不报 mode 选项）时，仍在 capabilities.permissionModes 提供 `auto`，切到 `auto` 时将对端从 plan/accept-edits 切回 default 以交由 Cindy Auto-Review 裁决，且 `Session` 接受 `ask` ↔ `default` 等价切换而不抛 NotSupportedError。
+  // - 规则依据：2026-12-04 真实故障复盘（外部 IM 群切到远程 ACP 引擎后触发 `followImProject(permissionMode='auto')` 被 Session.assertPermissionModeSupported 拦死并误报模型不可用）。
+  // - 现有覆盖缺口：此前用例只覆盖了引擎自身宣告 `auto` 且直接调 AcpSession handle 的场景，未覆盖未宣告 `auto` 与经由 Session 外层校验的路径。
+  // - 最小失败输入与 tier：unit，ACP 仅上报 `[default, accept-edits, plan]` 或不报 mode 选项，经 Session 调用 `setPermissionMode('auto')` 与 `setPermissionMode('ask')`。
+  it('offers Cindy auto mode when an ACP agent omits auto, switches agent back to default, and accepts ask via Session', async () => {
+    const noAutoOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'accept-edits',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    let currentMode = 'accept-edits';
+    const agent = createFakeAgent({
+      configOptions: noAutoOptions,
+      handlers: {
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'mode' && typeof value === 'string') currentMode = value;
+          return {
+            configOptions: noAutoOptions.map((opt) => (opt.id === 'mode' ? { ...opt, currentValue: currentMode } : opt)),
+          };
+        },
+      },
+    });
+    const review = vi.fn<AutoReviewDelegate>(async () => ({ verdict: 'allow', reason: 'safe command' }));
+    const { session: handle } = await open(agent, { reviewAutoPermissionAction: review });
+    expect(handle.capabilities.permissionModes.map((mode) => mode.id)).toEqual([
+      'default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions',
+    ]);
+
+    const wrapped = new Session({
+      id: 'acp-no-auto-wrapped',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      logger: silentLogger,
+      capabilities: handle.capabilities,
+      turnStallMs: 0,
+    });
+    await wrapped.setPermissionMode('auto');
+    expect(modeChanges(agent)).toEqual(['default']);
+    await wrapped.send({ type: 'user', content: 'run dry-run deploy check' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 't-auto', title: 'Run deploy dry-run', kind: 'execute', rawInput: { command: 'npm run deploy -- --dry-run' } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(wrapped.isTurnRunning()).toBe(false));
+
+    // Canonical 'ask' maps to the agent's 'default' mode through Session without throwing NotSupportedError.
+    await wrapped.setPermissionMode('plan');
+    await wrapped.setPermissionMode('ask');
+    expect(modeChanges(agent)).toEqual(['default', 'plan', 'default']);
+    await wrapped.close();
+
+    // An ACP agent with no mode config option at all still offers ask / auto / bypassPermissions.
+    const plainAgent = createFakeAgent({ configOptions: [] });
+    const { session: plain } = await open(plainAgent);
+    expect(plain.capabilities.permissionModes.map((mode) => mode.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
+    await plain.close();
+  });
+
   it('applies the stored mode when the task starts and still asks you about permission requests', async () => {
     const agent = createFakeAgent({ configOptions });
     const { session } = await open(agent, { permissionMode: 'plan' });

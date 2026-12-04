@@ -263,6 +263,53 @@ describe('Maker: agent on another computer', () => {
     await partialMaker.shutdown();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：控制端通过 Maker.createSession 连接运行旧版本 Cindy 的远端 ACP 执行端（negotiatedCapabilities 未包含 auto 且使用 default）时，Session.capabilities 与 onCapabilitiesChange 仍暴露 auto，且 setPermissionMode('auto') / setPermissionMode('ask') 均能正常透传到远端 handle。
+  // - 规则依据：跨端兼容要求升级控制端后即刻修复远程 ACP 的群成员自动审批，无需强依赖远端同步升级。
+  // - 最小失败输入与 tier：unit，远端 ACP handle 的 negotiatedCapabilities.permissionModes 仅有 [default, plan, bypassPermissions]。
+  it('exposes Cindy auto mode and ask<->default equivalence for remote ACP sessions from older peers', async () => {
+    const setPermissionMode = vi.fn(async () => {});
+    const capListeners = new Set<(caps: Capabilities) => void>();
+    const legacyPeerCaps = {
+      permissionModes: [
+        { id: 'default', displayName: 'Default' },
+        { id: 'plan', displayName: 'Plan' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      setPermissionModeMidSession: { supported: true },
+    } as unknown as Capabilities;
+    const remoteAcp = {
+      ...handle('remote-acp-legacy'),
+      agentKind: 'acp' as const,
+      negotiatedCapabilities: legacyPeerCaps,
+      setPermissionMode,
+      onCapabilitiesChange: (listener: (caps: Capabilities) => void) => {
+        capListeners.add(listener);
+        return () => capListeners.delete(listener);
+      },
+    } as unknown as AgentSessionHandle;
+    const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => remoteAcp });
+    const session = await maker.createSession({
+      id: 'task-remote-acp-auto',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+      agentDeviceId: 'dev-b',
+    });
+
+    expect(session.capabilities.permissionModes.map((m) => m.id)).toEqual(['default', 'auto', 'plan', 'bypassPermissions']);
+    const pushed: string[][] = [];
+    session.onCapabilitiesChange((caps) => pushed.push(caps.permissionModes.map((m) => m.id)));
+    for (const listener of capListeners) listener(legacyPeerCaps);
+    expect(pushed).toEqual([['default', 'auto', 'plan', 'bypassPermissions']]);
+
+    await session.setPermissionMode('auto');
+    await session.setPermissionMode('ask');
+    expect(setPermissionMode.mock.calls).toEqual([['auto'], ['default']]);
+    await maker.shutdown();
+  });
+
   it('keeps the agent capabilities untouched for local tasks', async () => {
     const agent = localAgent();
     const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
