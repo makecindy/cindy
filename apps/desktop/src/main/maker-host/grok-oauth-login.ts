@@ -1078,7 +1078,11 @@ function createGrokAccount(providerId: string) {
     const notLoggedIn = 'xAI 未登录:请先在「设置 → 模型供应商」登录 xAI(SuperGrok)';
     const blob = readBlob();
     if (!blob) throw new Error(notLoggedIn);
-    const { blob: fresh, outcome } = await refreshBlob(blob, false);
+    const { blob: fresh, outcome } = await refreshBlob(blob, false).catch((err: unknown) => {
+      // 清凭证失败与 owner 切换叠加时以 owner 边界为准:订阅桥据此回 503,而不是 authentication_error。
+      throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
+      throw err;
+    });
     throwIfOwnerBoundDispatchUnsafe(scopeAtStart);
     // 凭证在本次等待期间被清空(本次或排队在前的调用经统一出口作废,或用户登出):
     // 旧 token 发出去只会再失败一次,直接按未登录返回。

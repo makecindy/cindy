@@ -31,7 +31,12 @@ vi.mock('electron', () => ({
 /** 内存凭证库替身 —— 绝不碰真实 safeStorage / userData。 */
 const store = new Map<string, string>();
 /** 删除失败注入:内置 xai 的 secret store remove 抛错 / 额外账号的 remove 返回 false。 */
-const removeFailure = { builtinThrows: false, extraReturnsFalse: false };
+const removeFailure = {
+  builtinThrows: false,
+  extraReturnsFalse: false,
+  /** 删除进行中发生的副作用(如 owner 切换),在返回结果前执行。 */
+  duringExtraRemove: null as (() => void) | null,
+};
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   getProviderSecretStore: () => ({
     get: (id: string) => store.get(id) ?? null,
@@ -49,6 +54,7 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
     read: (id: string) => store.get(id) ?? null,
     write: (id: string, value: string) => { store.set(id, value); return true; },
     remove: (id: string) => {
+      removeFailure.duringExtraRemove?.();
       if (removeFailure.extraReturnsFalse) return false;
       store.delete(id);
       return true;
@@ -82,6 +88,8 @@ import {
   peekGrokAccessToken,
 } from '../grok-oauth-login.desktop.js';
 import { invalidateXaiBridgeAuth, setXaiAuthInvalidatedHandler } from '../xai-auth-invalidation-host.js';
+import { beginAppSessionBoundary } from '../../appSessionState.js';
+import { isOwnerBoundaryPendingError } from '../owner-boundary-error.js';
 
 const SECRET_ID = 'xai';
 /** 上游拒掉的那把 access_token —— 收口必须绑定到它。 */
@@ -121,6 +129,7 @@ beforeEach(() => {
   bound = true;
   removeFailure.builtinThrows = false;
   removeFailure.extraReturnsFalse = false;
+  removeFailure.duringExtraRemove = null;
   resetGrokOAuthMemoryCache();
 });
 
@@ -590,6 +599,22 @@ describe('作废后清凭证失败', () => {
       failedAccessToken: 'second-token',
     }, 'xai-second')).rejects.toThrow('Failed to remove xAI credentials');
     expect(store.has('xai-second')).toBe(true);
+    expect(loggedOut).not.toHaveBeenCalled();
+  });
+
+  it('删除失败与 owner 切换叠加时按 owner 边界失败,订阅桥据此回 503 而不是 authentication_error', async () => {
+    seedExtraExpired();
+    removeFailure.extraReturnsFalse = true;
+    let releaseBoundary: (() => void) | null = null;
+    removeFailure.duringExtraRemove = () => { releaseBoundary = beginAppSessionBoundary(); };
+    vi.stubGlobal('fetch', vi.fn(async () => tokenResponse(400, { error: 'invalid_grant' })));
+
+    try {
+      const error = await getGrokAccessToken('xai-second').then(() => null, (err: unknown) => err);
+      expect(isOwnerBoundaryPendingError(error)).toBe(true);
+    } finally {
+      (releaseBoundary as (() => void) | null)?.();
+    }
     expect(loggedOut).not.toHaveBeenCalled();
   });
 
