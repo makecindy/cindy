@@ -564,6 +564,23 @@ describe('model advanced editor', () => {
     expect(screen.queryByRole('checkbox', { name: 'effortLevels.high' })).toBeNull();
   });
 
+  it('seeds the declaration from projected tiers when reasoning is on without a stored list', () => {
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true,
+        discoveredMetadata: { efforts: ['low', 'high'], defaultEffort: 'low' },
+      }] },
+    } }), connected: true } as ProviderView;
+    const primary = source.models.pi![0]!;
+    expect(primary.efforts).toEqual(['low', 'high']);
+    render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+      onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    // 继承来的档位要显示为已勾选；否则勾一个再保存会只写入这一个。
+    expect((screen.getByRole('checkbox', { name: 'effortLevels.low' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'effortLevels.high' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'effortLevels.max' }) as HTMLInputElement).checked).toBe(false);
+  });
+
   it('keeps the effective model default when no explicit default is stored', () => {
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{

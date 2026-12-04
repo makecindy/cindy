@@ -348,8 +348,10 @@ export function ModelAdvancedDrawer({
    */
   const explicitReasoning = primaryModel?.userModelConfig?.reasoning === true;
   const declaredReasoningEfforts = useMemo<PiReasoningEffort[]>(() => {
+    // 显式开启推理但没存列表时，目录/接口/发现的投影档位仍应作为草稿起点；
+    // 否则界面显示全未勾选，勾一个再保存会把继承来的整组档位和默认值替换掉。
     const configured = explicitReasoning
-      ? primaryModel?.userModelConfig?.reasoningEfforts
+      ? (primaryModel?.userModelConfig?.reasoningEfforts ?? primaryModel?.efforts)
       : primaryModel?.userModelConfig?.reasoning === false
         ? []
         : primaryModel?.efforts;
